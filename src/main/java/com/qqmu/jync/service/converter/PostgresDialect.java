@@ -31,6 +31,17 @@ public class PostgresDialect extends AbstractSqlDialect {
     }
 
     /**
+     * PostgreSQL-family {@code bytea} wants a real {@code byte[]}. Some pgjdbc-derived
+     * drivers (notably GaussDB) reject the generic binary stream for {@code bytea} with
+     * "incorrect binary data format in bind parameter N"; materializing the value avoids
+     * that driver-specific wire mismatch.
+     */
+    @Override
+    public boolean bindsBinaryLobAsBytes() {
+        return true;
+    }
+
+    /**
      * PgJDBC 42.x converts a zone-less {@code LocalDateTime} through
      * {@code Timestamp.valueOf}, which reads the fields in the JVM zone; a pre-1949
      * Shanghai DST-gap wall clock (1948-05-01 00:00, say) is stored as 01:00. The same

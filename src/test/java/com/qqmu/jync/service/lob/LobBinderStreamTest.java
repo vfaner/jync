@@ -164,6 +164,50 @@ class LobBinderStreamTest {
     }
 
     @Test
+    void postgresBinaryLobIsMaterializedIntoSetBytesForBytea() throws Exception {
+        PreparedStatement ps = mock(PreparedStatement.class);
+        byte[] payload = new byte[70_000];
+        payload[0] = 1;
+        payload[payload.length - 1] = 2;
+        LobValue value = LobValues.oneShotBinary(
+                new java.io.ByteArrayInputStream(payload), payload.length);
+
+        assertThat(LobBinder.bind(ps, 1, value, Types.BLOB, new PostgresDialect(),
+                LobBinder.NOOP)).isTrue();
+
+        ArgumentCaptor<byte[]> bound = ArgumentCaptor.forClass(byte[].class);
+        verify(ps).setBytes(eq(1), bound.capture());
+        assertThat(bound.getValue()).isEqualTo(payload);
+    }
+
+    @Test
+    void postgresBinaryLobAlsoUsesSetBytesForVarbinaryTargets() throws Exception {
+        PreparedStatement ps = mock(PreparedStatement.class);
+        byte[] payload = new byte[] {7, 8, 9};
+        LobValue value = LobValues.oneShotBinary(
+                new java.io.ByteArrayInputStream(payload), payload.length);
+
+        assertThat(LobBinder.bind(ps, 1, value, Types.VARBINARY, new PostgresDialect(),
+                LobBinder.NOOP)).isTrue();
+
+        verify(ps).setBytes(eq(1), eq(payload));
+    }
+
+    @Test
+    void gaussDbInheritsTheByteaBytesBinding() throws Exception {
+        PreparedStatement ps = mock(PreparedStatement.class);
+        byte[] payload = new byte[] {3, 4, 5};
+        LobValue value = LobValues.oneShotBinary(
+                new java.io.ByteArrayInputStream(payload), payload.length);
+
+        assertThat(LobBinder.bind(ps, 1, value, Types.BLOB,
+                new com.qqmu.jync.service.converter.GaussDbDialect(), LobBinder.NOOP))
+                .isTrue();
+
+        verify(ps).setBytes(eq(1), eq(payload));
+    }
+
+    @Test
     void mysqlBinaryGoesThroughSetBinaryStream() throws Exception {
         PreparedStatement ps = mock(PreparedStatement.class);
         LobValue value = LobValues.binary(new byte[9000]);

@@ -102,6 +102,20 @@ public interface SqlDialect {
     }
 
     /**
+     * Whether binary LOB values should be materialized and bound with {@code setBytes}
+     * instead of the generic streamed LOB path.
+     *
+     * <p>PostgreSQL-family {@code bytea} columns are the reason: pgjdbc and the
+     * openGauss/GaussDB drivers accept a {@code byte[]} for {@code bytea}, but some
+     * versions reject the generic binary stream with
+     * {@code incorrect binary data format in bind parameter N}. The caller still gets a
+     * warning for very large values; this only changes the wire representation.
+     */
+    default boolean bindsBinaryLobAsBytes() {
+        return false;
+    }
+
+    /**
      * Whether a streamed LOB must first be copied into a server-side temporary LOB.
      * Oracle's MERGE projection binds the placeholder as a LONG, so
      * {@code setCharacterStream} fails the same way {@code setString} does;

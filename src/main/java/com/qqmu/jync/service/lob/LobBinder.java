@@ -1,5 +1,8 @@
 package com.qqmu.jync.service.lob;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.sql.Blob;
 import java.sql.Clob;
 import java.sql.PreparedStatement;
@@ -24,6 +27,9 @@ import lombok.extern.slf4j.Slf4j;
  */
 @Slf4j
 public final class LobBinder {
+
+    /** Warn when a PostgreSQL-family bytea value is materialized instead of streamed. */
+    static final long BINARY_LOB_WARN_BYTES = 16L * 1024 * 1024;
 
     /** Collects the temporary LOBs created for one batch, so they can be freed together. */
     public interface Tracker {
@@ -70,7 +76,7 @@ public final class LobBinder {
             return false;
         }
         if (value instanceof LobValue) {
-            return bindLobValue(ps, index, (LobValue) value, dialect, tracker);
+            return bindLobValue(ps, index, (LobValue) value, targetType, dialect, tracker);
         }
         if (targetType == null) {
             return false;
@@ -102,6 +108,11 @@ public final class LobBinder {
         }
         if (value instanceof byte[] && isBinaryLob(targetType)) {
             byte[] bytes = (byte[]) value;
+            if (dialect.bindsBinaryLobAsBytes() && bytes.length > BINARY_LOB_WARN_BYTES) {
+                log.warn("Binding a {} byte binary value to a PostgreSQL-family bytea target;"
+                        + " this increases heap usage. Consider excluding the column or"
+                        + " raising the JVM heap.", bytes.length);
+            }
             if (bytes.length <= dialect.maxInlineBinaryBindBytes()) {
                 return false;
             }
@@ -130,8 +141,29 @@ public final class LobBinder {
      * time, which is why a non-replayable value must be executed before the cursor moves.
      */
     private static boolean bindLobValue(PreparedStatement ps, int index, LobValue lob,
-                                        SqlDialect dialect, @Nullable Tracker tracker)
+                                        @Nullable Integer targetType, SqlDialect dialect,
+                                        @Nullable Tracker tracker)
             throws SQLException {
+        // PostgreSQL-family bytea: the generic binary stream is rejected by some
+        // pgjdbc-derived drivers (GaussDB) with "incorrect binary data format in bind
+        // parameter N". A byte[] is the portable representation for bytea. Large values
+        // still go through; the warning only makes the heap cost visible.
+        if (lob.kind() == LobValue.Kind.BINARY && dialect.bindsBinaryLobAsBytes()
+                && targetType != null && isBinaryTarget(targetType)) {
+            byte[] bytes;
+            try (InputStream stream = lob.openStream()) {
+                bytes = readAll(stream);
+            } catch (IOException e) {
+                throw new SQLException("Failed to read a binary LOB for a bytea target", e);
+            }
+            if (bytes.length > BINARY_LOB_WARN_BYTES) {
+                log.warn("Materializing a {} byte binary LOB for a PostgreSQL-family bytea"
+                        + " target; this increases heap usage. Consider excluding the column"
+                        + " or raising the JVM heap.", bytes.length);
+            }
+            ps.setBytes(index, bytes);
+            return true;
+        }
         try {
             if (lob.kind() == LobValue.Kind.TEXT) {
                 java.io.Reader reader = lob.openReader();
@@ -208,6 +240,16 @@ public final class LobBinder {
         }
     }
 
+    private static byte[] readAll(InputStream stream) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int n;
+        while ((n = stream.read(buffer)) != -1) {
+            out.write(buffer, 0, n);
+        }
+        return out.toByteArray();
+    }
+
     private static void copy(java.io.Reader reader, java.io.Writer out)
             throws java.io.IOException {
         char[] buffer = new char[8192];
@@ -282,6 +324,11 @@ public final class LobBinder {
 
     private static boolean isBinaryLob(int jdbcType) {
         return jdbcType == Types.BLOB || jdbcType == Types.LONGVARBINARY;
+    }
+
+    private static boolean isBinaryTarget(int jdbcType) {
+        return isBinaryLob(jdbcType)
+                || jdbcType == Types.BINARY || jdbcType == Types.VARBINARY;
     }
 
     private static final class Tracking implements Tracker {
