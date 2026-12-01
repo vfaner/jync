@@ -107,6 +107,11 @@ public class UserAdminController {
         boolean self = isSelf(principal, id);
         try {
             UserAdminService.RoleOutcome outcome = service.changeRole(id, role, actor(principal));
+            if (outcome.oldRole() == outcome.newRole()) {
+                // Saving the unchanged role is a no-op; do not announce a change that did not
+                // happen (the select posts its current value when the admin only wanted to look).
+                return "redirect:/users";
+            }
             if (self && outcome.newRole() != UserRole.ADMIN) {
                 endSession(request);
                 return "redirect:/login/local?roleChanged";
