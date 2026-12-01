@@ -108,11 +108,6 @@ public final class LobBinder {
         }
         if (value instanceof byte[] && isBinaryLob(targetType)) {
             byte[] bytes = (byte[]) value;
-            if (dialect.bindsBinaryLobAsBytes() && bytes.length > BINARY_LOB_WARN_BYTES) {
-                log.warn("Binding a {} byte binary value to a PostgreSQL-family bytea target;"
-                        + " this increases heap usage. Consider excluding the column or"
-                        + " raising the JVM heap.", bytes.length);
-            }
             if (bytes.length <= dialect.maxInlineBinaryBindBytes()) {
                 return false;
             }
@@ -152,7 +147,7 @@ public final class LobBinder {
                 && targetType != null && isBinaryTarget(targetType)) {
             byte[] bytes;
             try (InputStream stream = lob.openStream()) {
-                bytes = readAll(stream);
+                bytes = readAll(stream, lob.length());
             } catch (IOException e) {
                 throw new SQLException("Failed to read a binary LOB for a bytea target", e);
             }
@@ -240,8 +235,18 @@ public final class LobBinder {
         }
     }
 
-    private static byte[] readAll(InputStream stream) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
+    /**
+     * Reads a binary stream into a byte[].
+     *
+     * <p>{@code knownLength} pre-sizes the buffer when the source reported one. Without
+     * it {@link ByteArrayOutputStream} keeps doubling: a 200 MB value transiently holds
+     * ~400 MB of capacity plus the final copy. The bound is the same either way — a bytea
+     * bind cannot avoid materializing — but the peak is friendlier to the heap.
+     */
+    private static byte[] readAll(InputStream stream, long knownLength) throws IOException {
+        int initial = knownLength > 0 && knownLength <= Integer.MAX_VALUE
+                ? (int) knownLength : 8192;
+        ByteArrayOutputStream out = new ByteArrayOutputStream(initial);
         byte[] buffer = new byte[8192];
         int n;
         while ((n = stream.read(buffer)) != -1) {
