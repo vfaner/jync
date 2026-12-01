@@ -183,14 +183,15 @@ class MysqlToOpenGaussIT extends CdcMySqlContainerHarnessIT {
                     + " 18446744073709551615)");
         }
         try (Connection tgt = targetJdbc(); Statement st = tgt.createStatement()) {
-            // 目标表由测试手工建立,刻意把 TINYINT(1) 建成严格的 BOOLEAN(用户自建表的
-            // 场景);Jync 自己的结构同步现在会把它建成 SMALLINT,保留 2..127。这里值
-            // 只取 1,所以布尔目标能原样收下。其余映射:YEAR→INT,JSON/ENUM/SET→TEXT,
-            // BIT→SMALLINT,UNSIGNED BIGINT→NUMERIC(20)。
+            // 目标表由测试手工建立,但 TINYINT(1) 按新规则建成 SMALLINT:MySQL 协议的
+            // TINYINT(1) 是 1 字节整数,2..127 必须原样保留(布尔折叠治理),Jync 自己的
+            // 结构同步也建 SMALLINT。数值源配布尔目标会被基线前置校验拦下,所以目标不能
+            // 再用 BOOLEAN。其余映射:YEAR→INT,JSON/ENUM/SET→TEXT,BIT→SMALLINT,
+            // UNSIGNED BIGINT→NUMERIC(20)。
             st.execute("DROP TABLE IF EXISTS og_mytypes");
             st.execute("CREATE TABLE og_mytypes (id INT PRIMARY KEY,"
                     + " c_year INT, c_json TEXT, c_enum VARCHAR(8),"
-                    + " c_set VARCHAR(16), c_bit SMALLINT, c_tiny BOOLEAN,"
+                    + " c_set VARCHAR(16), c_bit SMALLINT, c_tiny SMALLINT,"
                     + " c_ubig NUMERIC(20))");
         }
         Project project = newProject("og-mytypes", cdcConfig("og_mytypes"));
@@ -206,7 +207,8 @@ class MysqlToOpenGaussIT extends CdcMySqlContainerHarnessIT {
         // openGauss JDBC returns int2 columns as Integer (PostgreSQL returns Short);
         // compare the numeric value rather than the carrier type.
         assertThat(((Number) row.get("c_bit")).intValue()).isEqualTo(0b10101010);
-        assertThat(row.get("c_tiny")).isEqualTo(true);
+        // openGauss returns int2 as Integer; the source TINYINT(1) value 1 stays numeric.
+        assertThat(((Number) row.get("c_tiny")).intValue()).isEqualTo(1);
         assertThat(row.get("u")).isEqualTo("18446744073709551615");
         manager.ensureStopped(project.getId());
         disableProject(project);
