@@ -338,6 +338,11 @@ public final class VendorTypeMap {
             case "XMLTYPE":
             case "SQL_VARIANT":
             case "UNIQUEIDENTIFIER":
+            // PostgreSQL's uuid is OTHER (1111) on both sides; Jync reads and writes it as
+            // text, so a uuid source belongs with strings — which is also what lets a
+            // natively-typed uuid target pass the shape check instead of being reported as
+            // "source JDBC type 1111 vs target 1111" incompatible.
+            case "UUID":
             case "JSON":
             case "JSONB":
             case "ENUM":

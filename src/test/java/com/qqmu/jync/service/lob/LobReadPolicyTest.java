@@ -72,6 +72,21 @@ class LobReadPolicyTest {
                 .hasMessageContaining("sync.lob.force-inline-max-bytes");
     }
 
+    /**
+     * pgjdbc reports Integer.MAX_VALUE for types without a declared width (uuid, text,
+     * bytea). That is "unknown", not a 2 GB value: a uuid primary key must stay inline
+     * instead of aborting the table before the first row.
+     */
+    @Test
+    void anUnknownWidthDoesNotTripTheForceInlineCeiling() {
+        LobReadPolicy policy = LobReadPolicy.forTable("t_doc", LobReadPolicy.Mode.ONE_SHOT,
+                1024, 1 << 20, List.of("id"))
+                .withDeclaredSizes(java.util.Map.of("id", (long) Integer.MAX_VALUE));
+
+        assertThat(policy.modeFor("id", Types.OTHER)).isEqualTo(LobReadPolicy.Mode.INLINE);
+        assertThat(policy.modeFor("id", Types.VARCHAR)).isEqualTo(LobReadPolicy.Mode.INLINE);
+    }
+
     @Test
     void declaredSizesFromMetadataDriveTheSizeCheck() {
         LobReadPolicy policy = LobReadPolicy.forTable("t_doc", LobReadPolicy.Mode.ONE_SHOT,

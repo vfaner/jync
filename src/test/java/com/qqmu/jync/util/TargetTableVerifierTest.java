@@ -52,6 +52,20 @@ class TargetTableVerifierTest {
         assertThat(reason).isNull();
     }
 
+    /**
+     * An operator who aligns a pre-created table to PostgreSQL's native uuid must not be told
+     * "source JDBC type 1111 vs target 1111": both sides carry text/written-as-text values.
+     */
+    @Test
+    void aNativeUuidTargetAcceptsAPostgresUuidSource() throws SQLException {
+        createTarget("CREATE TABLE T (ID UUID, NAME VARCHAR(100))");
+
+        String reason = TargetTableVerifier.verify(conn, null, "T",
+                source(col("ID", "uuid", Types.OTHER), col("NAME", "varchar", Types.VARCHAR)));
+
+        assertThat(reason).isNull();
+    }
+
     @Test
     void actualColumnNamesExposeTheCatalogSpelling() throws SQLException {
         createTarget("CREATE TABLE T (\"id\" BIGINT, \"werks\" VARCHAR(10))");

@@ -79,6 +79,36 @@ class DataSourceManagerJdbcUrlTest {
         assertThat(url).isEqualTo("jdbc:gaussdb://192.168.1.10:5160/db?blobMode=off");
     }
 
+    /**
+     * pgjdbc sends a String as varchar by default, and PostgreSQL has no implicit
+     * varchar→uuid conversion — a uuid cursor answers "operator does not exist: uuid <=
+     * character varying". Sending string parameters as unknown lets the server infer the
+     * column's own type.
+     */
+    @Test
+    void postgresConnectionsSendStringsAsUnknown() {
+        DatabaseConfig c = config(DatabaseType.POSTGRESQL, "192.168.1.10", 5432);
+
+        assertThat(manager.buildJdbcUrl(c))
+                .isEqualTo("jdbc:postgresql://192.168.1.10:5432/db?stringtype=unspecified");
+    }
+
+    @Test
+    void anExplicitStringtypeOnAPostgresUrlIsRespected() {
+        DatabaseConfig c = config(DatabaseType.POSTGRESQL, "h", 5432);
+        c.setCustomUrl("jdbc:postgresql://h:5432/db?stringtype=varchar");
+
+        assertThat(manager.buildJdbcUrl(c))
+                .isEqualTo("jdbc:postgresql://h:5432/db?stringtype=varchar");
+    }
+
+    @Test
+    void otherProductsDoNotGetThePostgresStringtype() {
+        DatabaseConfig c = config(DatabaseType.MYSQL, "h", 3306);
+
+        assertThat(manager.buildJdbcUrl(c)).doesNotContain("stringtype");
+    }
+
     @Test
     void aCustomGaussDbUrlGetsBlobModeOffToo() {
         DatabaseConfig c = config(DatabaseType.GAUSSDB, "ignored", 8000);
@@ -137,8 +167,11 @@ class DataSourceManagerJdbcUrlTest {
 
     @Test
     void otherPresetsKeepTheirBinaryBindingMode() {
+        // PostgreSQL gets no blobMode; the stringtype property is a separate fix with its own
+        // test. OpenGauss carries neither.
         assertThat(manager.buildJdbcUrl(config(DatabaseType.POSTGRESQL, "h", 5432)))
-                .isEqualTo("jdbc:postgresql://h:5432/db");
+                .isEqualTo("jdbc:postgresql://h:5432/db?stringtype=unspecified")
+                .doesNotContain("blobMode");
         assertThat(manager.buildJdbcUrl(config(DatabaseType.OPENGAUSS, "h", 5432)))
                 .isEqualTo("jdbc:opengauss://h:5432/db");
     }

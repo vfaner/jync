@@ -361,6 +361,7 @@ public class DataSourceManager {
         }
         url = disableTinyIntBooleanCollapse(appendExtraParams(url, config));
         url = disableGaussDbBlobMode(url);
+        url = forcePostgresUnspecifiedStrings(url);
         url = disableStreamingResultTimeout(url);
         url = appendSocketTimeout(url);
         // The extraParams blacklist alone is not enough: a custom URL or an interpolated
@@ -405,6 +406,41 @@ public class DataSourceManager {
         }
         return appendGaussDbParam(url, "blobMode=off");
     }
+
+    /**
+     * Forces {@code stringtype=unspecified} on PostgreSQL URLs unless the operator set it.
+     *
+     * <p>pgjdbc binds a {@code String} as {@code varchar} by default, and PostgreSQL has no
+     * implicit varchar→uuid (or varchar→jsonb) conversion: a uuid cursor column answers
+     * {@code operator does not exist: uuid <= character varying}, and an insert into a uuid
+     * column answers "column ... is of type uuid but expression is of type character
+     * varying". Jync reads those PostgreSQL-only types as text, so sending the value as
+     * unknown lets the server infer the column's own type at Parse.
+     *
+     * <p>Scoped to {@code jdbc:postgresql:} on purpose: openGauss, GaussDB and the other
+     * PostgreSQL-derived products have their own drivers and properties, and their URL-level
+     * quirks are handled separately. An explicit {@code stringtype} (extra parameter or
+     * custom URL) is respected.
+     */
+    private String forcePostgresUnspecifiedStrings(String url) {
+        if (url == null) {
+            return null;
+        }
+        if (!url.toLowerCase(java.util.Locale.ROOT).startsWith("jdbc:postgresql:")) {
+            return url;
+        }
+        if (STRINGTYPE_PARAM.matcher(url).find()) {
+            return url;
+        }
+        if (url.endsWith("?") || url.endsWith("&")) {
+            return url + "stringtype=unspecified";
+        }
+        return url + (url.indexOf('?') >= 0 ? "&" : "?") + "stringtype=unspecified";
+    }
+
+    /** Matches a real {@code stringtype} parameter pair, not the same text inside a value. */
+    private static final java.util.regex.Pattern STRINGTYPE_PARAM =
+            java.util.regex.Pattern.compile("(?i)[?&]\\s*stringtype=");
 
     /** Appends one GaussDB property, picking the separator from the URL's own style. */
     private static String appendGaussDbParam(String url, String pair) {

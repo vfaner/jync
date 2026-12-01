@@ -27,6 +27,15 @@ public final class LobReadPolicy {
 
     public static final String FORCE_INLINE_MAX_BYTES_KEY = "sync.lob.force-inline-max-bytes";
 
+    /**
+     * The size pgjdbc reports for a type without a declared width — {@code uuid}, {@code text},
+     * {@code bytea} — through {@code ResultSetMetaData.getPrecision} (its configurable
+     * "unknown length" default). It is not a real byte count, so it must never be read as one:
+     * a uuid primary key would otherwise look like a 2 GB LOB and abort the table before the
+     * first row.
+     */
+    static final long UNKNOWN_DECLARED_SIZE = Integer.MAX_VALUE;
+
     public enum Mode { INLINE, ONE_SHOT, SPILL }
 
     private static final LobReadPolicy DISABLED = new LobReadPolicy(
@@ -129,7 +138,10 @@ public final class LobReadPolicy {
             return Mode.INLINE;
         }
         if (forceInline(column)) {
-            if (declaredSize > forceInlineMaxBytes) {
+            // An unknown width is not a size. Every force-inline column is read whole
+            // regardless, so refusing it would only break legitimate uuid/text keys; the
+            // ceiling exists for a driver that positively declares a huge width.
+            if (declaredSize > forceInlineMaxBytes && declaredSize < UNKNOWN_DECLARED_SIZE) {
                 throw new LobLimitExceededException("Column " + qualified(column)
                         + " is " + declaredSize + " characters/bytes, above "
                         + FORCE_INLINE_MAX_BYTES_KEY + "=" + forceInlineMaxBytes
