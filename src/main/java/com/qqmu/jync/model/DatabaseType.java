@@ -93,6 +93,10 @@ public enum DatabaseType {
      * reader, so it gets a preset of its own. The driver is not redistributable, hence the
      * external-jar path. The default port is the usual GaussDB instance port; deployments
      * with a different one edit the field.
+     *
+     * <p>{@code blobMode=off} is added when the URL is assembled (see
+     * {@code DataSourceManager}), not here, so a custom {@code jdbc:gaussdb:} URL gets it
+     * too.
      */
     GAUSSDB("db.type.GAUSSDB", "com.huawei.gaussdb.jdbc.Driver",
             "jdbc:gaussdb://%s:%d/%s",

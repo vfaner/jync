@@ -360,6 +360,7 @@ public class DataSourceManager {
             }
         }
         url = disableTinyIntBooleanCollapse(appendExtraParams(url, config));
+        url = disableGaussDbBlobMode(url);
         url = disableStreamingResultTimeout(url);
         url = appendSocketTimeout(url);
         // The extraParams blacklist alone is not enough: a custom URL or an interpolated
@@ -368,6 +369,52 @@ public class DataSourceManager {
         rejectSelfMetadataStore(url, config.getName());
         return url;
     }
+
+    /**
+     * Forces {@code blobMode=off} on GaussDB URLs.
+     *
+     * <p>The Huawei driver defaults {@code blobMode} to {@code on}, where
+     * {@code setBytes}/{@code setBinaryStream} bind values as the Oracle-style {@code blob}
+     * type. Jync's GaussDB dialect creates targets from the PostgreSQL mapping
+     * ({@code bytea}), so a blob-typed parameter is rejected — "column ... is of type bytea
+     * but expression is of type blob", or in batch mode "incorrect binary data format in
+     * bind parameter N". Huawei's migration guide recommends {@code off} for systems
+     * coming from PostgreSQL, which is exactly this mapping. An explicit operator setting
+     * wins; a custom URL gets the same treatment as the preset. The preset can also be a
+     * source, so the same rule applies to both roles; a deployment whose existing binary
+     * columns are the A-compatibility {@code blob} type can set {@code blobMode=on}
+     * explicitly in the connection's extra parameters.
+     */
+    private String disableGaussDbBlobMode(String url) {
+        if (url == null) {
+            return null;
+        }
+        String lower = url.toLowerCase(java.util.Locale.ROOT);
+        if (!lower.startsWith("jdbc:gaussdb:")
+                || BLOB_MODE_PARAM.matcher(url).find()) {
+            return url;
+        }
+        // Pick the separator from the URL's own style. A trailing ';' only closes the
+        // parameter list on a semicolon-style URL; on a '?'-style URL it is part of the
+        // last value, so the next pair must still start with '&'.
+        String sep;
+        if (url.endsWith("?") || url.endsWith("&")) {
+            sep = "";
+        } else if (url.indexOf('?') >= 0) {
+            sep = "&";
+        } else if (url.endsWith(";")) {
+            sep = "";
+        } else if (url.indexOf(';') >= 0) {
+            sep = ";";
+        } else {
+            sep = "?";
+        }
+        return url + sep + "blobMode=off";
+    }
+
+    /** Matches a real {@code blobMode} parameter pair, not the same text inside a value. */
+    private static final java.util.regex.Pattern BLOB_MODE_PARAM =
+            java.util.regex.Pattern.compile("(?i)[?&;]\\s*blobMode=");
 
     /** Matches an existing {@code tinyInt1isBit} pair and nothing else in the query. */
     private static final java.util.regex.Pattern TINY_INT_BIT_PARAM =

@@ -45,12 +45,29 @@ class GaussDbDialectTest {
         assertThat(DatabaseType.GAUSSDB.getFamily()).isEqualTo(DatabaseType.DialectFamily.POSTGRES);
     }
 
+    /**
+     * 华为特化决策必须留在 GaussDbDialect 里，不能再继承 openGauss 的实现：
+     * openGauss 5.0 的 upsert / guard 决定会随它自己的版本演进，不能悄悄改变 GaussDB。
+     */
+    @Test
+    void gaussDbOwnsItsDecisionsInsteadOfInheritingOpenGauss() {
+        assertThat(GaussDbDialect.class.getSuperclass()).isEqualTo(PostgresDialect.class);
+        assertThat(gaussDb.supportsUpsertGuard()).isFalse();
+    }
+
+    @Test
+    void keyOnlyTablesStillGetAnIdempotentUpsert() {
+        String sql = gaussDb.getUpsertSql("public", "flags", List.of("id"), List.of("id"));
+
+        assertThat(sql).contains("ON DUPLICATE KEY UPDATE \"id\" = \"id\"");
+    }
+
     @Test
     void upsertUsesTheFormGaussDbAccepts() {
         String sql = gaussDb.getUpsertSql(
                 "public", "orders", List.of("id", "name", "amount"), List.of("id"));
-        // GaussDB refuses to update key columns in ON DUPLICATE KEY UPDATE; the inherited
-        // builder only assigns non-key columns, so the statement stays within the limit.
+        // GaussDB refuses to update key columns in ON DUPLICATE KEY UPDATE; the suffix
+        // only assigns non-key columns, so the statement stays within that limit.
         assertThat(sql).contains("ON DUPLICATE KEY UPDATE")
                 .doesNotContain("ON CONFLICT")
                 .doesNotContain("\"id\" = VALUES(\"id\")");

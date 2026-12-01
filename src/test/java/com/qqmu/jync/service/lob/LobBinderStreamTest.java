@@ -2,6 +2,7 @@ package com.qqmu.jync.service.lob;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -163,8 +164,12 @@ class LobBinderStreamTest {
         }
     }
 
+    /**
+     * 普通 PostgreSQL 不应被 GaussDB 的驱动问题连累：大 bytea 继续流式绑定，
+     * 整块物化只留给 openGauss / GaussDB 这些确实拒绝二进制流的驱动。
+     */
     @Test
-    void postgresBinaryLobIsMaterializedIntoSetBytesForBytea() throws Exception {
+    void postgresBinaryLobKeepsStreamingInsteadOfMaterializing() throws Exception {
         PreparedStatement ps = mock(PreparedStatement.class);
         byte[] payload = new byte[70_000];
         payload[0] = 1;
@@ -175,13 +180,12 @@ class LobBinderStreamTest {
         assertThat(LobBinder.bind(ps, 1, value, Types.BLOB, new PostgresDialect(),
                 LobBinder.NOOP)).isTrue();
 
-        ArgumentCaptor<byte[]> bound = ArgumentCaptor.forClass(byte[].class);
-        verify(ps).setBytes(eq(1), bound.capture());
-        assertThat(bound.getValue()).isEqualTo(payload);
+        verify(ps).setBinaryStream(eq(1), any(java.io.InputStream.class), eq(70_000L));
+        verify(ps, never()).setBytes(anyInt(), any(byte[].class));
     }
 
     @Test
-    void postgresBinaryLobAlsoUsesSetBytesForVarbinaryTargets() throws Exception {
+    void postgresBinaryLobAlsoStreamsIntoVarbinaryTargets() throws Exception {
         PreparedStatement ps = mock(PreparedStatement.class);
         byte[] payload = new byte[] {7, 8, 9};
         LobValue value = LobValues.oneShotBinary(
@@ -190,11 +194,25 @@ class LobBinderStreamTest {
         assertThat(LobBinder.bind(ps, 1, value, Types.VARBINARY, new PostgresDialect(),
                 LobBinder.NOOP)).isTrue();
 
+        verify(ps).setBinaryStream(eq(1), any(java.io.InputStream.class), eq(3L));
+    }
+
+    @Test
+    void openGaussMaterializesByteaLobsIntoSetBytes() throws Exception {
+        PreparedStatement ps = mock(PreparedStatement.class);
+        byte[] payload = new byte[] {9, 8, 7};
+        LobValue value = LobValues.oneShotBinary(
+                new java.io.ByteArrayInputStream(payload), payload.length);
+
+        assertThat(LobBinder.bind(ps, 1, value, Types.BLOB,
+                new com.qqmu.jync.service.converter.OpenGaussDialect(), LobBinder.NOOP))
+                .isTrue();
+
         verify(ps).setBytes(eq(1), eq(payload));
     }
 
     @Test
-    void gaussDbInheritsTheByteaBytesBinding() throws Exception {
+    void gaussDbOwnsTheByteaBytesBinding() throws Exception {
         PreparedStatement ps = mock(PreparedStatement.class);
         byte[] payload = new byte[] {3, 4, 5};
         LobValue value = LobValues.oneShotBinary(

@@ -64,6 +64,63 @@ class DataSourceManagerJdbcUrlTest {
         assertThat(url).contains("jdbc:sqlserver://172.16.0.10:1450;databaseName=db;");
     }
 
+    /**
+     * GaussDB's driver defaults {@code blobMode=on}, binding binary values as Oracle's
+     * {@code blob}; Jync's GaussDB mapping creates {@code bytea} columns. The connection
+     * has to ask for bytea semantics or every BLOB sync fails at bind time.
+     */
+    @Test
+    void gaussDbConnectionsBindBinaryValuesAsBytea() {
+        DatabaseConfig c = config(DatabaseType.GAUSSDB, "192.168.1.10", 5160);
+
+        String url = manager.buildJdbcUrl(c);
+
+        assertThat(url).isEqualTo("jdbc:gaussdb://192.168.1.10:5160/db?blobMode=off");
+    }
+
+    @Test
+    void aCustomGaussDbUrlGetsBlobModeOffToo() {
+        DatabaseConfig c = config(DatabaseType.GAUSSDB, "ignored", 8000);
+        c.setCustomUrl("jdbc:gaussdb://192.168.1.10:5160/db?batchMode=on");
+
+        assertThat(manager.buildJdbcUrl(c))
+                .isEqualTo("jdbc:gaussdb://192.168.1.10:5160/db?batchMode=on&blobMode=off");
+    }
+
+    @Test
+    void blobModeTextInsideAnotherValueIsNotAnExplicitSetting() {
+        DatabaseConfig c = config(DatabaseType.GAUSSDB, "h", 8000);
+        c.setCustomUrl("jdbc:gaussdb://h:8000/db?note=xblobMode=on");
+
+        assertThat(manager.buildJdbcUrl(c))
+                .isEqualTo("jdbc:gaussdb://h:8000/db?note=xblobMode=on&blobMode=off");
+    }
+
+    @Test
+    void aTrailingSemicolonOnAQueryUrlDoesNotSwallowTheBlobModePair() {
+        DatabaseConfig c = config(DatabaseType.GAUSSDB, "h", 8000);
+        c.setCustomUrl("jdbc:gaussdb://h:8000/db?currentSchema=public;");
+
+        assertThat(manager.buildJdbcUrl(c))
+                .isEqualTo("jdbc:gaussdb://h:8000/db?currentSchema=public;&blobMode=off");
+    }
+
+    @Test
+    void anExplicitBlobModeSettingIsNotOverridden() {
+        DatabaseConfig c = config(DatabaseType.GAUSSDB, "h", 8000);
+        c.setExtraParams("blobMode=on");
+
+        assertThat(manager.buildJdbcUrl(c)).contains("blobMode=on");
+    }
+
+    @Test
+    void otherPresetsKeepTheirBinaryBindingMode() {
+        assertThat(manager.buildJdbcUrl(config(DatabaseType.POSTGRESQL, "h", 5432)))
+                .isEqualTo("jdbc:postgresql://h:5432/db");
+        assertThat(manager.buildJdbcUrl(config(DatabaseType.OPENGAUSS, "h", 5432)))
+                .isEqualTo("jdbc:opengauss://h:5432/db");
+    }
+
     @Test
     void otherPresetsStillUseTheirDefaultPortWhenTheFieldIsBlank() {
         assertThat(manager.buildJdbcUrl(config(DatabaseType.MYSQL, "h", null)))

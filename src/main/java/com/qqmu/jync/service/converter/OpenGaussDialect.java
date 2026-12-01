@@ -28,6 +28,18 @@ public class OpenGaussDialect extends PostgresDialect {
         return DatabaseType.OPENGAUSS;
     }
 
+    /**
+     * openGauss's pgjdbc-derived driver rejects the generic binary stream for
+     * {@code bytea} ("incorrect binary data format in bind parameter N"); a real
+     * {@code byte[]} is the portable representation. Scoped to this dialect so stock
+     * PostgreSQL, KingBase, HighGo and the other PG-family targets keep streaming large
+     * values instead of materializing them on the heap.
+     */
+    @Override
+    public boolean bindsBinaryLobAsBytes() {
+        return true;
+    }
+
     @Override
     public boolean supportsUpsertGuard() {
         return false;

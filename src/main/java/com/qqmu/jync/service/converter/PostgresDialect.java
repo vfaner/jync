@@ -16,10 +16,11 @@ import com.qqmu.jync.model.DatabaseType;
 
 /**
  * PostgreSQL dialect, shared with 人大金仓 (KingBase), 瀚高 (HighGo) and the other
- * PG-9.5+ derivatives. Three products diverge on the upsert and have their own dialect:
- * openGauss/GaussDB ({@link OpenGaussDialect}) use the MySQL-flavoured form, Vastbase
- * ({@link VastbaseDialect}) accepts ON CONFLICT but rejects the unchanged-row WHERE, and
- * 神通 OSCAR ({@link OscarDialect}) speaks Oracle-style MERGE.
+ * PG-9.5+ derivatives. The products that diverge on the upsert have their own dialect:
+ * openGauss ({@link OpenGaussDialect}) and Huawei GaussDB ({@link GaussDbDialect}) use the
+ * MySQL-flavoured form (GaussDB owns its copy so openGauss changes do not reach it),
+ * Vastbase ({@link VastbaseDialect}) accepts ON CONFLICT but rejects the unchanged-row
+ * WHERE, and 神通 OSCAR ({@link OscarDialect}) speaks Oracle-style MERGE.
  */
 @Component
 @Slf4j
@@ -28,17 +29,6 @@ public class PostgresDialect extends AbstractSqlDialect {
     @Override
     public DatabaseType.DialectFamily family() {
         return DatabaseType.DialectFamily.POSTGRES;
-    }
-
-    /**
-     * PostgreSQL-family {@code bytea} wants a real {@code byte[]}. Some pgjdbc-derived
-     * drivers (notably GaussDB) reject the generic binary stream for {@code bytea} with
-     * "incorrect binary data format in bind parameter N"; materializing the value avoids
-     * that driver-specific wire mismatch.
-     */
-    @Override
-    public boolean bindsBinaryLobAsBytes() {
-        return true;
     }
 
     /**

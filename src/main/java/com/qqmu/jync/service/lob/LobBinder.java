@@ -139,22 +139,27 @@ public final class LobBinder {
                                         @Nullable Integer targetType, SqlDialect dialect,
                                         @Nullable Tracker tracker)
             throws SQLException {
-        // PostgreSQL-family bytea: the generic binary stream is rejected by some
-        // pgjdbc-derived drivers (GaussDB) with "incorrect binary data format in bind
-        // parameter N". A byte[] is the portable representation for bytea. Large values
-        // still go through; the warning only makes the heap cost visible.
+        // openGauss / GaussDB bytea: those drivers reject the generic binary stream with
+        // "incorrect binary data format in bind parameter N". A byte[] is the portable
+        // representation for bytea. Large values still go through; the warning only makes
+        // the heap cost visible.
         if (lob.kind() == LobValue.Kind.BINARY && dialect.bindsBinaryLobAsBytes()
                 && targetType != null && isBinaryTarget(targetType)) {
+            long declaredLength = lob.length();
+            // Warn before the allocation when the source told us the size; a one-shot
+            // stream reports -1 and can only be described after it has been read.
+            if (declaredLength > BINARY_LOB_WARN_BYTES) {
+                warnLargeMaterialization(declaredLength);
+            }
             byte[] bytes;
             try (InputStream stream = lob.openStream()) {
-                bytes = readAll(stream, lob.length());
+                bytes = readAll(stream, declaredLength);
             } catch (IOException e) {
-                throw new SQLException("Failed to read a binary LOB for a bytea target", e);
+                throw new SQLException(
+                        "Failed to read a binary LOB for an openGauss/GaussDB target", e);
             }
-            if (bytes.length > BINARY_LOB_WARN_BYTES) {
-                log.warn("Materializing a {} byte binary LOB for a PostgreSQL-family bytea"
-                        + " target; this increases heap usage. Consider excluding the column"
-                        + " or raising the JVM heap.", bytes.length);
+            if (declaredLength <= 0L && bytes.length > BINARY_LOB_WARN_BYTES) {
+                warnLargeMaterialization(bytes.length);
             }
             ps.setBytes(index, bytes);
             return true;
@@ -243,6 +248,12 @@ public final class LobBinder {
      * ~400 MB of capacity plus the final copy. The bound is the same either way — a bytea
      * bind cannot avoid materializing — but the peak is friendlier to the heap.
      */
+    private static void warnLargeMaterialization(long bytes) {
+        log.warn("Materializing a {} byte binary LOB for an openGauss/GaussDB target;"
+                + " this increases heap usage. Consider excluding the column or raising"
+                + " the JVM heap.", bytes);
+    }
+
     private static byte[] readAll(InputStream stream, long knownLength) throws IOException {
         int initial = knownLength > 0 && knownLength <= Integer.MAX_VALUE
                 ? (int) knownLength : 8192;

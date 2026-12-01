@@ -1,5 +1,8 @@
 package com.qqmu.jync.service.converter;
 
+import java.util.List;
+import java.util.stream.Collectors;
+
 import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.model.DatabaseType;
@@ -8,16 +11,66 @@ import com.qqmu.jync.model.DatabaseType;
  * Huawei GaussDB dialect.
  *
  * <p>GaussDB is a separate product from openGauss (different driver and URL), but its SQL
- * is PostgreSQL-derived and its parser takes the same MySQL-flavoured upsert: Huawei's
- * reference documents {@code INSERT … ON DUPLICATE KEY UPDATE}, with the caveat that key
- * columns cannot be updated — {@link OpenGaussDialect} only assigns non-key columns, so the
- * form stays within that limit. Everything else is inherited from the PostgreSQL family.
+ * is PostgreSQL-derived: it uses the PostgreSQL catalogs, type system and identifier
+ * rules, so it belongs to the {@code POSTGRES} dialect family. It deliberately extends
+ * {@link PostgresDialect} directly rather than {@link OpenGaussDialect}: the openGauss
+ * class also carries decisions made for stock openGauss 5.0 (its A-compatibility upsert
+ * form, its guard behaviour), and those must not leak into GaussDB silently as openGauss
+ * evolves. Everything GaussDB-specific lives in this class.
+ *
+ * <p>The driver itself adds another layer of divergence that SQL cannot express — for
+ * example {@code blobMode} defaults to {@code on} and binds binary values as Oracle-style
+ * {@code blob} although this dialect creates {@code bytea} columns. That is handled where
+ * the connection URL is assembled ({@code DataSourceManager}), not here.
  */
 @Component
-public class GaussDbDialect extends OpenGaussDialect {
+public class GaussDbDialect extends PostgresDialect {
 
     @Override
     public DatabaseType explicitType() {
         return DatabaseType.GAUSSDB;
+    }
+
+    /**
+     * GaussDB's driver rejects the generic binary stream for {@code bytea}; a real
+     * {@code byte[]} is the portable representation. This is a Huawei-driver quirk, so it
+     * lives here (and on openGauss) instead of on the shared {@link PostgresDialect},
+     * where it would force every PG-family target to materialize large values.
+     */
+    @Override
+    public boolean bindsBinaryLobAsBytes() {
+        return true;
+    }
+
+    /**
+     * GaussDB's MySQL-flavoured upsert has no {@code WHERE} clause on the update side, so
+     * there is nowhere to attach "only when the row actually changed".
+     */
+    @Override
+    public boolean supportsUpsertGuard() {
+        return false;
+    }
+
+    /**
+     * Huawei's reference documents the MySQL-flavoured {@code INSERT … ON DUPLICATE KEY
+     * UPDATE} for GaussDB, with the caveat that key columns cannot be updated — only
+     * non-key columns are assigned, which keeps the statement inside that limit.
+     */
+    @Override
+    protected String upsertSuffix(String tableRef, List<String> columns, List<String> pkColumns,
+                                  java.util.Map<String, Integer> columnJdbcTypes,
+                                  boolean guardUnchangedRows) {
+        // The guard cannot be expressed in this syntax, so a replayed unchanged row still
+        // counts as a write on a GaussDB target.
+        List<String> updatable = nonKeyColumns(columns, pkColumns);
+        if (updatable.isEmpty()) {
+            // Key-only table: a self-assignment keeps the statement an idempotent insert.
+            String anyCol = quoteIdentifier(columns.get(0));
+            return " ON DUPLICATE KEY UPDATE " + anyCol + " = " + anyCol;
+        }
+        String updates = updatable.stream()
+                .map(c -> quoteIdentifier(c) + " = VALUES(" + quoteIdentifier(c) + ")")
+                .collect(Collectors.joining(", "));
+        return " ON DUPLICATE KEY UPDATE " + updates;
     }
 }
