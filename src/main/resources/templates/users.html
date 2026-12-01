@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: page(~{::content}, ~{::scripts}, 'users', 'users.title')}">
+<body>
+<th:block th:fragment="content" th:remove="tag">
+<div th:remove="tag">
+
+    <div class="page-head">
+        <div>
+            <h1 th:text="#{users.title}">Users</h1>
+            <p class="sub" th:text="#{users.hint}">
+                Local accounts. External (SSO) users are managed by the portal.
+            </p>
+        </div>
+    </div>
+
+    <!--/* 新建账号：管理员设置初始密码；之后可在下方逐行改角色 / 重置密码。 */-->
+    <div class="card">
+        <div class="card-head">
+            <h2><svg class="ico"><use href="#plus-lg"/></svg>
+                <span th:text="#{users.create}">New account</span></h2>
+        </div>
+        <div class="card-body">
+            <form method="post" th:action="@{/users/create}"
+                  style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">
+                <div class="field" style="margin:0;min-width:180px">
+                    <label for="new-username">
+                        <span th:text="#{users.username}">Login name</span><span class="req">*</span>
+                    </label>
+                    <input class="input" id="new-username" name="username" required
+                           maxlength="64" autocomplete="off">
+                </div>
+                <div class="field" style="margin:0;min-width:180px">
+                    <label for="new-password">
+                        <span th:text="#{users.password}">Initial password</span><span class="req">*</span>
+                    </label>
+                    <input class="input" id="new-password" name="password" type="password"
+                           required minlength="6" maxlength="128" autocomplete="new-password">
+                </div>
+                <div class="field" style="margin:0;min-width:140px">
+                    <label for="new-role" th:text="#{users.role}">Role</label>
+                    <select class="select" id="new-role" name="role">
+                        <option value="VIEWER" th:text="#{role.viewer}">Viewer</option>
+                        <option value="OPS" th:text="#{role.ops}">Ops</option>
+                        <option value="ADMIN" th:text="#{role.admin}">Admin</option>
+                    </select>
+                </div>
+                <button class="btn btn-primary btn-sm" type="submit">
+                    <svg class="ico"><use href="#plus-lg"/></svg>
+                    <span th:text="#{users.createSubmit}">Create</span>
+                </button>
+            </form>
+            <p class="help small muted" th:text="#{users.createHint}">
+                The initial password can be the default one; signing in then forces a change.
+            </p>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-body tight">
+            <div class="tbl-wrap">
+                <table class="tbl">
+                    <thead>
+                    <tr>
+                        <th th:text="#{users.username}">Login name</th>
+                        <th th:text="#{users.role}">Role</th>
+                        <th th:text="#{users.createdAt}">Created</th>
+                        <th th:text="#{users.rename}">Rename</th>
+                        <th th:text="#{users.resetPassword}">Reset password</th>
+                        <th th:text="#{common.delete}">Delete</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    <tr th:each="u : ${users}">
+                        <td>
+                            <span style="font-weight:600" th:text="${u.username}">admin</span>
+                            <span class="badge badge-brand" th:if="${u.id == currentUserId}"
+                                  th:text="#{users.you}">You</span>
+                        </td>
+                        <td>
+                            <form method="post" th:action="@{/users/role}"
+                                  style="display:flex;gap:6px;align-items:center">
+                                <input type="hidden" name="id" th:value="${u.id}">
+                                <select class="select" name="role" style="max-width:110px">
+                                    <option value="VIEWER" th:selected="${u.role.name() == 'VIEWER'}"
+                                            th:text="#{role.viewer}">Viewer</option>
+                                    <option value="OPS" th:selected="${u.role.name() == 'OPS'}"
+                                            th:text="#{role.ops}">Ops</option>
+                                    <option value="ADMIN" th:selected="${u.role.name() == 'ADMIN'}"
+                                            th:text="#{role.admin}">Admin</option>
+                                </select>
+                                <button class="btn-icon" type="submit" th:title="#{users.saveRole}">
+                                    <svg class="ico"><use href="#check-lg"/></svg>
+                                </button>
+                            </form>
+                        </td>
+                        <td class="mono small"
+                            th:text="${u.createdAt != null ? #temporals.format(u.createdAt, 'yyyy-MM-dd HH:mm') : '—'}">—</td>
+                        <td>
+                            <form method="post" th:action="@{/users/rename}"
+                                  style="display:flex;gap:6px;align-items:center">
+                                <input type="hidden" name="id" th:value="${u.id}">
+                                <input class="input" name="newUsername" required maxlength="64"
+                                       th:placeholder="${u.username}" autocomplete="off"
+                                       style="max-width:160px">
+                                <button class="btn-icon" type="submit" th:title="#{users.renameSave}">
+                                    <svg class="ico"><use href="#pencil"/></svg>
+                                </button>
+                            </form>
+                        </td>
+                        <td>
+                            <form method="post" th:action="@{/users/password}"
+                                  style="display:flex;gap:6px;align-items:center">
+                                <input type="hidden" name="id" th:value="${u.id}">
+                                <input class="input" type="password" name="newPassword" required
+                                       minlength="6" maxlength="128" autocomplete="new-password"
+                                       th:placeholder="#{users.newPassword}" style="max-width:160px">
+                                <button class="btn-icon" type="submit" th:title="#{users.resetPassword}">
+                                    <svg class="ico"><use href="#key"/></svg>
+                                </button>
+                            </form>
+                        </td>
+                        <td>
+                            <form method="post" th:action="@{/users/delete}"
+                                  th:if="${u.id != currentUserId}"
+                                  th:attr="data-confirm=#{users.deleteConfirm(${u.username})}">
+                                <input type="hidden" name="id" th:value="${u.id}">
+                                <button class="btn-icon is-danger" type="submit" th:title="#{common.delete}">
+                                    <svg class="ico"><use href="#trash"/></svg>
+                                </button>
+                            </form>
+                        </td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+            <p class="help small muted" th:text="#{users.renameHint}">
+                Renaming migrates every resource this account owns; the user must sign in again.
+            </p>
+            <p class="help small muted" th:text="#{users.deleteHint}">
+                Deleting an account keeps its resources; only administrators can edit them afterwards.
+            </p>
+            <p class="help small muted" th:text="#{users.selfHint}">
+                Changing your own role or password, or renaming yourself, signs you out.
+            </p>
+        </div>
+    </div>
+</div>
+</th:block>
+<th:block th:fragment="scripts" th:remove="tag"></th:block>
+</body>
+</html>

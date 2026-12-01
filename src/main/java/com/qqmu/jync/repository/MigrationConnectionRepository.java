@@ -20,4 +20,12 @@ public interface MigrationConnectionRepository extends JpaRepository<MigrationCo
     Page<MigrationConnection> findAllByOrderByNameAsc(Pageable pageable);
 
     List<MigrationConnection> findByKindInOrderByNameAsc(Collection<MigrationConnectionKind> kinds);
+
+    /** Moves every resource this account owns to its new sign-in name (see UserAdminService). */
+    @org.springframework.data.jpa.repository.Modifying
+    @org.springframework.data.jpa.repository.Query(
+            "update MigrationConnection n set n.ownerUsername = :newName"
+            + " where n.ownerUsername = :oldName")
+    int renameOwner(@org.springframework.data.repository.query.Param("oldName") String oldName,
+                    @org.springframework.data.repository.query.Param("newName") String newName);
 }

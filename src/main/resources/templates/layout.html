@@ -147,7 +147,7 @@
                    用户可见。更新提示放两处：折叠状态下挂在「系统管理」触发器角上，展开后
                    「系统信息」项角上仍有一枚，位置与 id 都与旧版一致。 */-->
             <div class="nav-group nav-links-group nav-system"
-                 th:classappend="${activeNav == 'settings' or activeNav == 'systemConfig'} ? 'is-active' : ''">
+                 th:classappend="${activeNav == 'settings' or activeNav == 'systemConfig' or activeNav == 'users'} ? 'is-active' : ''">
                 <button type="button" class="nav-trigger nav-link-trigger"
                         aria-haspopup="true" aria-expanded="false">
                     <svg class="ico"><use href="#gear"/></svg>
@@ -165,6 +165,10 @@
                           hidden>!</span>
                 </button>
                 <div class="nav-menu">
+                    <a class="menu-item" th:if="${isAdmin}" th:href="@{/users}" th:classappend="${activeNav == 'users'} ? 'is-active' : ''">
+                        <svg class="ico"><use href="#key"/></svg>
+                        <span th:text="#{nav.users}">Users</span>
+                    </a>
                     <a class="menu-item" th:if="${isAdmin}" th:href="@{/system-config}" th:classappend="${activeNav == 'systemConfig'} ? 'is-active' : ''">
                         <svg class="ico"><use href="#sliders"/></svg>
                         <span th:text="#{nav.systemConfig}">System settings</span>

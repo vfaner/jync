@@ -16,4 +16,12 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
     List<EtlTask> findByBatchIdOrderByIdAsc(Long batchId);
 
     long countByEnabledTrue();
+
+    /** Moves every resource this account owns to its new sign-in name (see UserAdminService). */
+    @org.springframework.data.jpa.repository.Modifying
+    @org.springframework.data.jpa.repository.Query(
+            "update EtlTask t set t.ownerUsername = :newName"
+            + " where t.ownerUsername = :oldName")
+    int renameOwner(@org.springframework.data.repository.query.Param("oldName") String oldName,
+                    @org.springframework.data.repository.query.Param("newName") String newName);
 }

@@ -78,6 +78,16 @@ public enum AuditAction {
      * detail carries the action, the resource name and the outcome — never SQL or credentials.
      */
     AI_SUPPORT_ACTION,
+    /** A local account's sign-in name was changed; the resources it owned moved with it. */
+    USER_RENAME,
+    /** A local account was created by an administrator. */
+    USER_CREATE,
+    /** A local account's role was changed. */
+    USER_ROLE,
+    /** An administrator set a new password for another local account. */
+    USER_PASSWORD_RESET,
+    /** A local account was deleted; the resources it owned stay and become admin-only. */
+    USER_DELETE,
     /**
      * Legacy: the 系统配置 metadata-database connection tester wrote this before it was
      * removed. Kept so the append-only rows still load ({@code @Enumerated(STRING)} is

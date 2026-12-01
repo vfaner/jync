@@ -19,4 +19,12 @@ public interface MigrationTaskRepository extends JpaRepository<MigrationTask, Lo
     long countByType(MigrationType type);
 
     long countBySourceConnectionIdOrTargetConnectionId(Long source, Long target);
+
+    /** Moves every resource this account owns to its new sign-in name (see UserAdminService). */
+    @org.springframework.data.jpa.repository.Modifying
+    @org.springframework.data.jpa.repository.Query(
+            "update MigrationTask m set m.ownerUsername = :newName"
+            + " where m.ownerUsername = :oldName")
+    int renameOwner(@org.springframework.data.repository.query.Param("oldName") String oldName,
+                    @org.springframework.data.repository.query.Param("newName") String newName);
 }

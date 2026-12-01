@@ -77,6 +77,18 @@
                 Password changed. Sign in again.
             </div>
         </div>
+        <div class="alert alert-ok" th:if="${param.renamed}">
+            <svg class="ico"><use href="#check-circle-fill"/></svg>
+            <div class="alert-body" th:text="#{login.usernameChanged}">
+                Login name changed. Sign in again with the new name.
+            </div>
+        </div>
+        <div class="alert alert-ok" th:if="${param.roleChanged}">
+            <svg class="ico"><use href="#check-circle-fill"/></svg>
+            <div class="alert-body" th:text="#{login.roleChanged}">
+                Your role changed. Sign in again.
+            </div>
+        </div>
         <div class="alert alert-danger" th:if="${param.oaError}">
             <svg class="ico"><use href="#x-circle-fill"/></svg>
             <div class="alert-body" th:text="#{login.oaFailed}">

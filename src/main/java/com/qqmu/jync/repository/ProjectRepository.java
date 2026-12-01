@@ -35,4 +35,12 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
     boolean existsByTargetRedisId(Long targetRedisId);
 
     List<Project> findByTargetRedisId(Long targetRedisId);
+
+    /** Moves every resource this account owns to its new sign-in name (see UserAdminService). */
+    @org.springframework.data.jpa.repository.Modifying
+    @org.springframework.data.jpa.repository.Query(
+            "update Project p set p.ownerUsername = :newName"
+            + " where p.ownerUsername = :oldName")
+    int renameOwner(@org.springframework.data.repository.query.Param("oldName") String oldName,
+                    @org.springframework.data.repository.query.Param("newName") String newName);
 }

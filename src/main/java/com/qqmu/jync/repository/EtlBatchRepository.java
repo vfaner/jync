@@ -13,4 +13,12 @@ public interface EtlBatchRepository extends JpaRepository<EtlBatch, Long> {
     List<EtlBatch> findByEnabledTrue();
 
     long countByEnabledTrue();
+
+    /** Moves every resource this account owns to its new sign-in name (see UserAdminService). */
+    @org.springframework.data.jpa.repository.Modifying
+    @org.springframework.data.jpa.repository.Query(
+            "update EtlBatch b set b.ownerUsername = :newName"
+            + " where b.ownerUsername = :oldName")
+    int renameOwner(@org.springframework.data.repository.query.Param("oldName") String oldName,
+                    @org.springframework.data.repository.query.Param("newName") String newName);
 }

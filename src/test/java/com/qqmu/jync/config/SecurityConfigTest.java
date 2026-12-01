@@ -495,6 +495,17 @@ class SecurityConfigTest {
     @Autowired
     private com.qqmu.jync.repository.AuditEventRepository auditRepository;
 
+    /**
+     * Account administration is the administrator's: renaming a login moves the ownership of
+     * everything that account owns, so an operator must never reach the page or the write.
+     */
+    @Test
+    void theUsersPageIsAdminOnly() throws Exception {
+        assertThat(statusOf(get("/users").with(asViewer()))).isEqualTo(302);
+        assertThat(statusOf(get("/users").with(asOps()))).isEqualTo(302);
+        assertThat(statusOf(get("/users").with(asAdmin()))).isEqualTo(200);
+    }
+
     /** The trail is about admins; a viewer is not even offered the page (see ADMIN_ONLY_GET). */
     @Test
     void theAuditPageIsAdminOnly() throws Exception {

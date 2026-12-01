@@ -30,4 +30,12 @@ public interface DatabaseConfigRepository extends JpaRepository<DatabaseConfig, 
     Page<DatabaseConfig> findByRoleOrderByNameAsc(ConnectionRole role, Pageable pageable);
 
     List<DatabaseConfig> findByRoleOrderByNameAsc(ConnectionRole role);
+
+    /** Moves every resource this account owns to its new sign-in name (see UserAdminService). */
+    @org.springframework.data.jpa.repository.Modifying
+    @org.springframework.data.jpa.repository.Query(
+            "update DatabaseConfig c set c.ownerUsername = :newName"
+            + " where c.ownerUsername = :oldName")
+    int renameOwner(@org.springframework.data.repository.query.Param("oldName") String oldName,
+                    @org.springframework.data.repository.query.Param("newName") String newName);
 }

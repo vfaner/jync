@@ -103,6 +103,11 @@ public class AuditDetailRenderer {
         if (arg.startsWith("@kind:")) {
             return label("migration.kind." + arg.substring("@kind:".length()), locale, arg);
         }
+        if (arg.startsWith("@role:")) {
+            // UserRole constants are upper-case; the bundles key their labels lower-case.
+            return label("role." + arg.substring("@role:".length()).toLowerCase(Locale.ROOT),
+                    locale, arg);
+        }
         if (arg.startsWith("@strategy:")) {
             return label("audit.strategy." + arg.substring("@strategy:".length()), locale, arg);
         }

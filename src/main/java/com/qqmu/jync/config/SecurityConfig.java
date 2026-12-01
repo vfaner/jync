@@ -100,6 +100,10 @@ public class SecurityConfig {
             // the AI switch and the configuration package — every one of them an administrative
             // action, and every POST is admin-only by the rules below.
             "/system-config",
+            // Account administration: renaming a login moves the ownership of every resource
+            // that account owns (and the matching POST is admin-only below). An operator must
+            // not be able to rename accounts, least of all their own, to reach another's data.
+            "/users",
             // The audit trail is about what administrators did; an operator has no use for it,
             // and showing one would advertise that their own actions are never in it.
             "/audits",
@@ -184,7 +188,7 @@ public class SecurityConfig {
      * {@code SecurityConfigTest}, so this list cannot quietly go stale.
      */
     static final String[] ADMIN_ONLY_POST = {
-            "/system-config/**", "/external-auth/**", "/alert-settings/**",
+            "/system-config/**", "/external-auth/**", "/alert-settings/**", "/users/**",
             "/ai/**", "/api/ai/**",
             "/api/upgrade/**", "/api/diagnostics/**",
             "/change-logs/purge", "/audits/purge", "/system-logs/purge",

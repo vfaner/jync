@@ -12,4 +12,12 @@ public interface RedisTargetRepository extends JpaRepository<RedisTarget, Long> 
     List<RedisTarget> findAllByOrderByNameAsc();
 
     Optional<RedisTarget> findByName(String name);
+
+    /** Moves every resource this account owns to its new sign-in name (see UserAdminService). */
+    @org.springframework.data.jpa.repository.Modifying
+    @org.springframework.data.jpa.repository.Query(
+            "update RedisTarget r set r.ownerUsername = :newName"
+            + " where r.ownerUsername = :oldName")
+    int renameOwner(@org.springframework.data.repository.query.Param("oldName") String oldName,
+                    @org.springframework.data.repository.query.Param("newName") String newName);
 }
