@@ -7,9 +7,12 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -25,12 +28,16 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.service.converter.GaussDbDialect;
 import com.qqmu.jync.service.converter.GenericSqlDialect;
+import com.qqmu.jync.service.lob.LobValue;
+import com.qqmu.jync.service.lob.LobValues;
 import com.qqmu.jync.service.sync.SyncContext;
 
 /**
@@ -547,5 +554,50 @@ class CdcEventApplierTest {
                 .applyUpserts(target, unmatched, List.of(row)))
                 .isInstanceOf(SQLException.class);
         assertThat(stats.getPrunedColumns()).isZero();
+    }
+
+    /**
+     * openGauss/GaussDB materialize spilled binary LOBs at bind time and the byte[] stays
+     * alive until {@code executeBatch}. Without a byte budget a CDC transaction carrying
+     * many large values would hold all of them on the heap at once.
+     */
+    @Test
+    void materializedBinaryLobsAreFlushedBySizeNotJustByRowCount(@TempDir Path dir)
+            throws Exception {
+        TableMeta meta = new TableMeta();
+        meta.setName("docs");
+        meta.getColumns().add(column("id", Types.BIGINT, true));
+        meta.getColumns().add(column("payload", Types.BLOB, false));
+        meta.getPrimaryKeys().add("id");
+        CdcTableBinding docs = CdcTableBinding.of("src", "docs", meta, "docs", null);
+
+        SyncContext ctx = SyncContext.builder()
+                .config(new SyncConfig())
+                .targetDialect(new GaussDbDialect())
+                .targetType(DatabaseType.GAUSSDB)
+                .batchSize(100)
+                .build();
+        Connection conn = mock(Connection.class);
+        PreparedStatement ps = mock(PreparedStatement.class);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeBatch()).thenReturn(new int[0]);
+
+        Path file = Files.write(dir.resolve("payload.bin"), new byte[40]);
+        LobValue blob = LobValues.spilled(file, LobValue.Kind.BINARY, 40);
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (long id = 1; id <= 3; id++) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", id);
+            row.put("payload", blob);
+            rows.add(row);
+        }
+        // 40 + 40 fits the 100-byte budget; the third row needs a flush first. The final
+        // executeBatch closes the tail.
+        CdcEventApplier applier = new CdcEventApplier(ctx, stats, 0,
+                new CdcWritePlanCache(ctx), true, () -> 100, 100L);
+
+        applier.applyUpserts(conn, docs, rows);
+
+        verify(ps, times(2)).executeBatch();
     }
 }

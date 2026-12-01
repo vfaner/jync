@@ -584,10 +584,12 @@ public final class CdcRuntimeStats {
         this.lastBatchNanos = bounded;
         this.lastBatchRows = Math.max(0, rows);
         this.lastBatchAtMillis = clockMillis.getAsLong();
-        this.batchCount.incrementAndGet();
         this.batchRows.addAndGet(Math.max(0, rows));
         this.batchNanos.addAndGet(bounded);
         maxBatchNanos.accumulateAndGet(bounded, Math::max);
+        // Publish the count last: a reader that sees batchCount > 0 must also see this
+        // batch's values, otherwise the panel shows last=120ms next to peak=0ms for one poll.
+        this.batchCount.incrementAndGet();
     }
 
     /** Rows per second over the batch window, or 0 before any batch. */
@@ -606,8 +608,9 @@ public final class CdcRuntimeStats {
     }
 
     public long maxBatchMillis() {
-        long max = maxBatchNanos.get();
-        return max == 0L ? -1L : max / 1_000_000L;
+        // The sentinel is "no batch recorded", not "the maximum measured zero": a batch
+        // that completed inside the clock resolution is still a real 0ms sample.
+        return batchCount.get() == 0L ? -1L : maxBatchNanos.get() / 1_000_000L;
     }
 
     /** Display labels, so the template does not hard-code a millisecond suffix. */

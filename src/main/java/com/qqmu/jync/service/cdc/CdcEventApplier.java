@@ -13,6 +13,7 @@ import java.util.function.IntSupplier;
 
 import com.qqmu.jync.service.converter.GenericSqlDialect;
 import com.qqmu.jync.service.lob.LobBinder;
+import com.qqmu.jync.service.lob.LobValue;
 import com.qqmu.jync.service.sync.ColumnCleanser;
 import com.qqmu.jync.service.sync.EmulatedUpsert;
 import com.qqmu.jync.service.sync.JdbcRowMapper;
@@ -67,6 +68,18 @@ public final class CdcEventApplier {
      */
     private final IntSupplier batchSize;
 
+    /**
+     * Heap budget for binary LOBs materialized by {@link LobBinder} on openGauss/GaussDB
+     * while they wait in the JDBC batch; {@code <= 0} disables the extra flush. A CDC
+     * transaction can carry hundreds of megabytes of spilled LOBs (the row/byte budget
+     * counts a spill handle as a few dozen bytes), and each bound row keeps its byte[]
+     * alive until {@code executeBatch}. The value mirrors the LOB batch budget's default
+     * ({@code sync.lob.batch-max-bytes}); the consumer does not carry SyncProperties here.
+     */
+    private final long materializedBatchBytes;
+
+    static final long DEFAULT_MATERIALIZED_BATCH_BYTES = 16L * 1024 * 1024;
+
     /** No-timeout convenience overload; existing call sites keep their behavior. */
     public CdcEventApplier(SyncContext ctx, CdcRuntimeStats stats) {
         this(ctx, stats, 0);
@@ -89,12 +102,20 @@ public final class CdcEventApplier {
     CdcEventApplier(SyncContext ctx, CdcRuntimeStats stats, int queryTimeoutSeconds,
                     CdcWritePlanCache plans, boolean countTableMetrics,
                     IntSupplier batchSize) {
+        this(ctx, stats, queryTimeoutSeconds, plans, countTableMetrics, batchSize,
+                DEFAULT_MATERIALIZED_BATCH_BYTES);
+    }
+
+    CdcEventApplier(SyncContext ctx, CdcRuntimeStats stats, int queryTimeoutSeconds,
+                    CdcWritePlanCache plans, boolean countTableMetrics,
+                    IntSupplier batchSize, long materializedBatchBytes) {
         this.ctx = ctx;
         this.stats = stats;
         this.queryTimeoutSeconds = queryTimeoutSeconds;
         this.plans = plans;
         this.countTableMetrics = countTableMetrics;
         this.batchSize = batchSize == null ? ctx::getBatchSize : batchSize;
+        this.materializedBatchBytes = materializedBatchBytes;
     }
 
     /** The live batch budget; a non-positive supplier value falls back to the run context. */
@@ -381,17 +402,33 @@ public final class CdcEventApplier {
                                     List<Map<String, Object>> rows) throws SQLException {
         // Temporary LOBs live until the batch is executed; they are freed right after.
         LobBinder.Tracker lobTracker = LobBinder.newTracker();
+        boolean materializesBinary = ctx.getTargetDialect() != null
+                && ctx.getTargetDialect().bindsBinaryLobAsBytes();
+        // Bytes of materialized binary LOBs currently sitting in the JDBC batch.
+        long pendingLobBytes = 0L;
         try (PreparedStatement ps = targetConn.prepareStatement(plan.sql)) {
             JdbcUtil.applyQueryTimeout(ps, queryTimeoutSeconds);
             int inBatch = 0;
             for (Map<String, Object> row : rows) {
+                long rowLobBytes = materializesBinary ? materializedBinaryBytes(row) : 0L;
+                if (inBatch > 0 && materializedBatchBytes > 0
+                        && pendingLobBytes + rowLobBytes > materializedBatchBytes) {
+                    // Draining by size only, order preserved: the transaction still commits
+                    // once; only the number of executeBatch calls grows.
+                    ps.executeBatch();
+                    lobTracker.releaseAll();
+                    inBatch = 0;
+                    pendingLobBytes = 0L;
+                }
                 JdbcRowMapper.bind(ps, row, plan.bindOrder, plan.types,
                         ctx.getTargetDialect(), lobTracker);
                 ps.addBatch();
+                pendingLobBytes += rowLobBytes;
                 if (++inBatch >= currentBatchSize()) {
                     ps.executeBatch();
                     lobTracker.releaseAll();
                     inBatch = 0;
+                    pendingLobBytes = 0L;
                 }
             }
             if (inBatch > 0) {
@@ -400,6 +437,23 @@ public final class CdcEventApplier {
         } finally {
             lobTracker.releaseAll();
         }
+    }
+
+    /**
+     * Approximate bytes a row's binary {@link LobValue}s will hold once the binder
+     * materializes them for openGauss/GaussDB. Spilled values report their real file size;
+     * an unknown length ({@code -1}, a one-shot stream) contributes nothing — CDC buffers
+     * are spilled, so those lengths are known.
+     */
+    static long materializedBinaryBytes(Map<String, Object> row) {
+        long total = 0L;
+        for (Object value : row.values()) {
+            if (value instanceof LobValue lob && lob.kind() == LobValue.Kind.BINARY
+                    && lob.length() > 0L) {
+                total += lob.length();
+            }
+        }
+        return total;
     }
 
     /**

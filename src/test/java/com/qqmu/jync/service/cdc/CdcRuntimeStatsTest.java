@@ -254,6 +254,17 @@ class CdcRuntimeStatsTest {
     }
 
     @Test
+    void aBatchThatCompletedInsideTheClockResolutionStillHasALabel() {
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        stats.recordApplyBatch(0L, 3);
+
+        assertThat(stats.lastBatchLabel()).isEqualTo("0ms");
+        assertThat(stats.averageBatchLabel()).isEqualTo("0ms");
+        // A recorded zero must not read as the "no data" dash next to two 0ms values.
+        assertThat(stats.maxBatchLabel()).isEqualTo("0ms");
+    }
+
+    @Test
     void aFanoutTransactionCountsItsTableMetricsOnlyOnce() {
         CdcRuntimeStats stats = new CdcRuntimeStats();
         assertThat(stats.claimFanoutTableMetric("tx-1", "orders", true)).isTrue();
