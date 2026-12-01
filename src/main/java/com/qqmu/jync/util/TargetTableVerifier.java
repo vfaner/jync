@@ -76,7 +76,8 @@ public final class TargetTableVerifier {
                         + " or add it yourself.";
             }
             if (!compatibleFamilies(sourceFamily(sourceColumn),
-                    targetFamily(found, targetType))) {
+                    targetFamily(found, targetType))
+                    && !isMysqlTinyIntBooleanPair(sourceColumn, found, targetType)) {
                 return "target table " + lookupTable + " column " + sourceColumn.getName()
                         + " has an incompatible type (source JDBC type " + sourceColumn.getJdbcType()
                         + " vs target " + found.jdbcType() + "). Align the column types.";
@@ -628,6 +629,28 @@ public final class TargetTableVerifier {
      */
     private static boolean compatibleFamilies(int sourceFamily, int targetFamily) {
         return sourceFamily == targetFamily || (sourceFamily == 5 && targetFamily == 2);
+    }
+
+    /**
+     * Whether the pair is MySQL's {@code tinyint(1)} reported by two drivers that disagree on
+     * its JDBC type: Connector/J with {@code tinyInt1isBit=false} (which Jync forces on
+     * {@code jdbc:mysql:}/{@code jdbc:mariadb:} URLs) answers {@code TINYINT} (-6), while
+     * OceanBase's and other vendor drivers may answer {@code BIT} (-7) or {@code BOOLEAN}
+     * (16). The storage is the same 1-byte integer, so a TINYINT source may land in a
+     * single-bit target on a product whose tinyint(1) is numeric — but only then: a wide
+     * BIT source is a byte array and the family rule above still refuses it.
+     */
+    private static boolean isMysqlTinyIntBooleanPair(ColumnMeta sourceColumn, TargetColumn target,
+                                                     DatabaseType targetType) {
+        if (targetType == null || !targetType.tinyIntOneIsNumeric()) {
+            return false;
+        }
+        if (sourceColumn.getJdbcType() != java.sql.Types.TINYINT) {
+            return false;
+        }
+        int targetJdbcType = target.jdbcType();
+        return targetJdbcType == java.sql.Types.BIT
+                || targetJdbcType == java.sql.Types.BOOLEAN;
     }
 
     /**

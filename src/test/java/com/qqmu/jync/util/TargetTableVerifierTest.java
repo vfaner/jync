@@ -3,6 +3,7 @@ package com.qqmu.jync.util;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -64,6 +65,65 @@ class TargetTableVerifierTest {
                 source(col("ID", "uuid", Types.OTHER), col("NAME", "varchar", Types.VARCHAR)));
 
         assertThat(reason).isNull();
+    }
+
+    /**
+     * MySQL-protocol drivers disagree about tinyint(1): one reports TINYINT (-6), another
+     * reports BIT (-7). The column is the same 1-byte integer, so the shape check must not
+     * call it "incompatible" — that was the OceanBase report.
+     */
+    @Test
+    void aTinyIntOneSourceMatchesABitOneTargetOnAMysqlProtocolProduct() throws SQLException {
+        Connection conn = mockTargetColumns("evaluate_teacher", "is_set",
+                Types.BIT, 1, "BIT");
+
+        String reason = TargetTableVerifier.verify(conn, null, "evaluate_teacher",
+                source(col("is_set", Types.TINYINT)), DatabaseType.OCEANBASE);
+
+        assertThat(reason).isNull();
+    }
+
+    /** BOOLEAN is TINYINT(1) in MySQL; a driver may report that name instead of the integer. */
+    @Test
+    void aTinyIntOneSourceMatchesABooleanTargetOnAMysqlProtocolProduct() throws SQLException {
+        createTarget("CREATE TABLE T (IS_SET BOOLEAN)");
+
+        String reason = TargetTableVerifier.verify(conn, null, "T",
+                source(col("IS_SET", Types.TINYINT)), DatabaseType.MYSQL);
+
+        assertThat(reason).isNull();
+    }
+
+    /**
+     * The equivalence is MySQL-specific: a genuine PostgreSQL bit(1) cannot take an integer,
+     * so the same pair must still be refused there.
+     */
+    @Test
+    void theBitEquivalenceStopsAtTheMysqlFamily() throws SQLException {
+        Connection conn = mockTargetColumns("t", "is_set", Types.BIT, 1, "BIT");
+
+        String reason = TargetTableVerifier.verify(conn, null, "t",
+                source(col("is_set", Types.TINYINT)), DatabaseType.POSTGRESQL);
+
+        assertThat(reason).contains("incompatible");
+    }
+
+    /** A catalog lookup for one table with one column of a chosen JDBC shape. */
+    private static Connection mockTargetColumns(String table, String column,
+                                                int jdbcType, int size, String typeName)
+            throws SQLException {
+        Connection conn = mock(Connection.class);
+        DatabaseMetaData md = mock(DatabaseMetaData.class);
+        ResultSet columns = mock(ResultSet.class);
+        when(conn.getMetaData()).thenReturn(md);
+        when(md.getColumns(any(), any(), eq(table), any())).thenReturn(columns);
+        when(columns.next()).thenReturn(true, false);
+        when(columns.getString("TABLE_NAME")).thenReturn(table);
+        when(columns.getString("COLUMN_NAME")).thenReturn(column);
+        when(columns.getInt("DATA_TYPE")).thenReturn(jdbcType);
+        when(columns.getInt("COLUMN_SIZE")).thenReturn(size);
+        when(columns.getString("TYPE_NAME")).thenReturn(typeName);
+        return conn;
     }
 
     @Test
