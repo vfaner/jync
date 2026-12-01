@@ -136,8 +136,8 @@
                 </div>
                 <div class="kv" th:if="${stats.batchCount != null and stats.batchCount > 0}">
                     <dt th:text="#{cdc.status.batch}">Target batch</dt>
-                    <dd th:text="#{cdc.status.batch.value(${stats.lastBatchMillis},
-                              ${stats.averageBatchMillis}, ${stats.maxBatchMillis})}">0 ms</dd>
+                    <dd th:text="#{cdc.status.batch.value(${stats.lastBatchLabel},
+                              ${stats.averageBatchLabel}, ${stats.maxBatchLabel})}">0ms</dd>
                 </div>
                 <div class="kv">
                     <dt th:text="#{cdc.status.rows}">Rows applied</dt>

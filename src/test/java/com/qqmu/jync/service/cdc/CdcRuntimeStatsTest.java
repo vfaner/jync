@@ -236,12 +236,21 @@ class CdcRuntimeStatsTest {
         assertThat(stats.maxBatchMillis()).isEqualTo(120L);
         assertThat(stats.lastBatchRows()).isEqualTo(300);
         assertThat(stats.batchRowsPerSecond()).isGreaterThan(0.0);
+        assertThat(stats.lastBatchLabel()).isEqualTo("120ms");
+        assertThat(stats.averageBatchLabel()).isEqualTo("100ms");
+        assertThat(stats.maxBatchLabel()).isEqualTo("120ms");
 
         stats.recordPosition("mysql-bin.000001", 42L, null);
         clock.addAndGet(15_000L);
         assertThat(stats.positionAgeSeconds()).isEqualTo(15L);
         assertThat(stats.snapshot()).containsKeys("lastBatchMillis",
-                "averageBatchMillis", "maxBatchMillis", "positionAgeSeconds");
+                "averageBatchMillis", "maxBatchMillis", "positionAgeSeconds",
+                // The status panel reads the labels off this map; missing keys would
+                // render as null instead of a duration.
+                "lastBatchLabel", "averageBatchLabel", "maxBatchLabel")
+                .containsEntry("lastBatchLabel", "120ms")
+                .containsEntry("averageBatchLabel", "100ms")
+                .containsEntry("maxBatchLabel", "120ms");
     }
 
     @Test

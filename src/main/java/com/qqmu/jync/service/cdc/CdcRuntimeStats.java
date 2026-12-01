@@ -18,6 +18,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
+import com.qqmu.jync.util.DurationFormat;
+
 /**
  * Counters and status for one project's CDC pipeline, shared by the row mapper,
  * applier, stream handler and consumer (they run on different threads, so every
@@ -608,6 +610,19 @@ public final class CdcRuntimeStats {
         return max == 0L ? -1L : max / 1_000_000L;
     }
 
+    /** Display labels, so the template does not hard-code a millisecond suffix. */
+    public String lastBatchLabel() {
+        return DurationFormat.formatAdaptive(lastBatchMillis());
+    }
+
+    public String averageBatchLabel() {
+        return DurationFormat.formatAdaptive(averageBatchMillis());
+    }
+
+    public String maxBatchLabel() {
+        return DurationFormat.formatAdaptive(maxBatchMillis());
+    }
+
     public int lastBatchRows() {
         return lastBatchRows;
     }
@@ -809,9 +824,19 @@ public final class CdcRuntimeStats {
         snapshot.put("lastEventAt", getLastEventAt());
         snapshot.put("eventsPerSecond", eventsPerSecond());
         snapshot.put("batchCount", batchCount());
-        snapshot.put("lastBatchMillis", lastBatchMillis());
-        snapshot.put("averageBatchMillis", averageBatchMillis());
-        snapshot.put("maxBatchMillis", maxBatchMillis());
+        // One read per value: a consumer compares the number with its label, and the
+        // writer thread may record a batch between two reads of the same field.
+        long lastBatch = lastBatchMillis();
+        long averageBatch = averageBatchMillis();
+        long maxBatch = maxBatchMillis();
+        snapshot.put("lastBatchMillis", lastBatch);
+        snapshot.put("averageBatchMillis", averageBatch);
+        snapshot.put("maxBatchMillis", maxBatch);
+        // The template consumes this map, so the adaptive labels have to travel with it:
+        // a map lookup for a key that is not here renders null, not a number.
+        snapshot.put("lastBatchLabel", DurationFormat.formatAdaptive(lastBatch));
+        snapshot.put("averageBatchLabel", DurationFormat.formatAdaptive(averageBatch));
+        snapshot.put("maxBatchLabel", DurationFormat.formatAdaptive(maxBatch));
         snapshot.put("lastBatchRows", lastBatchRows());
         snapshot.put("batchRowsPerSecond", batchRowsPerSecond());
         snapshot.put("lastBatchAt", lastBatchAt());

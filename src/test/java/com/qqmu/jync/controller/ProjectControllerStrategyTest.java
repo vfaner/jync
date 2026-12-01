@@ -568,6 +568,28 @@ class ProjectControllerStrategyTest {
         assertThat(fragment).contains(expected);
     }
 
+    /**
+     * 批量耗时在卡片上按量级换单位:短批量是 {@code 120ms},长批量会是 {@code 33.143s}。
+     * 标签来自 snapshot() 的 Map,不是 CdcRuntimeStats 对象——键漏一个就会渲染成 null,
+     * 所以这里走真实片段渲染而不是只断言 getter。
+     */
+    @Test
+    void cdcCardRendersAdaptiveBatchLatencyLabels() throws Exception {
+        stubCdcDetail(true);
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        stats.setConnected(true);
+        stats.recordApplyBatch(120_000_000L, 10);
+        when(cdcConsumerManager.statsFor(1L)).thenReturn(stats);
+
+        String fragment = mvc.perform(get("/projects/1/cdc-card").locale(Locale.ENGLISH))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(fragment).contains("Target batch");
+        assertThat(fragment).contains("last 120ms / average 120ms / peak 120ms");
+        assertThat(fragment).doesNotContain("null");
+    }
+
     @Test
     void cdcCardFragmentIsEmptyForNonCdcProject() throws Exception {
         stubDetail(DatabaseType.MYSQL);   // 默认 POLLING
