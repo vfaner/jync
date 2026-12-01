@@ -417,7 +417,8 @@ public final class CdcEventApplier {
         try (PreparedStatement insert = targetConn.prepareStatement(plan.sql);
              PreparedStatement update = plan.updateSql == null ? null
                      : targetConn.prepareStatement(plan.updateSql);
-             PreparedStatement exists = targetConn.prepareStatement(existsSql)) {
+             PreparedStatement exists = existsSql == null ? null
+                     : targetConn.prepareStatement(existsSql)) {
             JdbcUtil.applyQueryTimeout(insert, queryTimeoutSeconds);
             JdbcUtil.applyQueryTimeout(update, queryTimeoutSeconds);
             JdbcUtil.applyQueryTimeout(exists, queryTimeoutSeconds);

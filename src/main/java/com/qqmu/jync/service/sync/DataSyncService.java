@@ -2986,7 +2986,8 @@ public class DataSyncService {
         try (PreparedStatement insert = targetConn.prepareStatement(insertSql);
              PreparedStatement update = updateSql == null ? null
                      : targetConn.prepareStatement(updateSql);
-             PreparedStatement exists = targetConn.prepareStatement(existsSql)) {
+             PreparedStatement exists = existsSql == null ? null
+                     : targetConn.prepareStatement(existsSql)) {
             JdbcUtil.applyQueryTimeout(insert, properties.getQueryTimeoutSeconds());
             JdbcUtil.applyQueryTimeout(update, properties.getQueryTimeoutSeconds());
             JdbcUtil.applyQueryTimeout(exists, properties.getQueryTimeoutSeconds());
