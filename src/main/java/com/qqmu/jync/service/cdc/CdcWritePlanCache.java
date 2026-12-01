@@ -95,9 +95,16 @@ final class CdcWritePlanCache {
         List<String> pkColumns = List.copyOf(binding.pkNames());
         Map<String, Integer> types = immutable(binding.typeByColumn(
                 dialect, ctx.effectiveSourceType()));
-        if (!pkColumns.isEmpty() && dialect instanceof GenericSqlDialect generic
-                && !generic.supportsNativeUpsert()) {
-            return emulated(generic, binding, kept, pkColumns, types);
+        boolean genericEmulation = dialect instanceof GenericSqlDialect generic
+                && !generic.supportsNativeUpsert();
+        // openGauss/GaussDB cannot assign a key column in ON DUPLICATE KEY UPDATE, so a
+        // table whose columns are all key has no valid native form.
+        boolean keyOnlyEmulation = dialect.emulatesKeyOnlyUpsert()
+                && !pkColumns.isEmpty() && pkColumns.size() == kept.size()
+                && pkColumns.stream().allMatch(pk ->
+                        CollectionUtil.containsIgnoreCase(kept, pk));
+        if (!pkColumns.isEmpty() && (genericEmulation || keyOnlyEmulation)) {
+            return emulated(dialect, binding, kept, pkColumns, types);
         }
         Map<String, String> declarations = immutable(binding.declarationByColumn(
                 dialect, ctx.effectiveSourceType()));
@@ -112,11 +119,11 @@ final class CdcWritePlanCache {
      * Update-then-insert fallback. Declarations cost nothing here: the emulated statements
      * carry no typed markers, so the CAST map is never built for this path.
      */
-    private UpsertPlan emulated(GenericSqlDialect generic, CdcTableBinding binding,
+    private UpsertPlan emulated(SqlDialect generic, CdcTableBinding binding,
                                 List<String> columns, List<String> pkColumns,
                                 Map<String, Integer> types) {
         String updateSql = generic.getUpdateByPkSql(ctx.getTargetSchema(),
-                binding.getTargetTable(), columns, pkColumns);
+                binding.getTargetTable(), columns, pkColumns, false);
         String insertSql = generic.getUpsertSql(ctx.getTargetSchema(),
                 binding.getTargetTable(), columns, List.of(), types);
         List<String> updateBindOrder = List.of();

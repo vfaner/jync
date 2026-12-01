@@ -31,8 +31,10 @@ import lombok.extern.slf4j.Slf4j;
  *
  * <p>Idempotency is the whole point — at-least-once delivery replays the overlap window,
  * so a row already present must converge instead of colliding. Targets whose dialect has
- * no single-statement upsert ({@link GenericSqlDialect}) get the same update-then-insert
- * emulation the polling engine uses; every other dialect's native upsert is batched.
+ * no single-statement upsert ({@link GenericSqlDialect}), and key-only tables on dialects
+ * whose upsert cannot assign a key column (openGauss/GaussDB), get the same
+ * update-then-insert emulation the polling engine uses; every other dialect's native upsert
+ * is batched.
  *
  * <p>Deliberately transaction-dumb: no setAutoCommit, no commit, no rollback. The
  * consumer owns the transaction so that one XID (binlog transaction boundary) maps to
@@ -464,7 +466,7 @@ public final class CdcEventApplier {
      */
     private void applyEmulatedUpserts(Connection targetConn, CdcWritePlanCache.UpsertPlan plan,
                                       List<Map<String, Object>> rows) throws SQLException {
-        GenericSqlDialect generic = (GenericSqlDialect) ctx.getTargetDialect();
+        com.qqmu.jync.service.converter.SqlDialect generic = ctx.getTargetDialect();
         String existsSql = plan.pkColumns.isEmpty() ? null
                 : generic.getSelectByPkSql(
                         ctx.getTargetSchema(), plan.targetTable, plan.pkColumns);

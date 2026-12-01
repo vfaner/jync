@@ -41,6 +41,11 @@ public class OpenGaussDialect extends PostgresDialect {
     }
 
     @Override
+    public boolean emulatesKeyOnlyUpsert() {
+        return true;
+    }
+
+    @Override
     public boolean supportsUpsertGuard() {
         return false;
     }

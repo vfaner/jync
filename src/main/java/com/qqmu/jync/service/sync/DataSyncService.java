@@ -396,7 +396,7 @@ public class DataSyncService {
             return incrementalLoad(sourceConn, targetConn, table, targetTable, strategy,
                     progress, ctx, result);
         } catch (SQLException e) {
-            String message = explainFailure(e);
+            String message = explainFailure(e, ctx.effectiveTargetType());
             log.error("Data sync failed for table {}: {}", table.getName(), message);
             result.error = message;
             // Deliberately leaves newCursorValue null so the window is retried next cycle.
@@ -414,7 +414,7 @@ public class DataSyncService {
      * the two patterns get that answer appended. Anything else is returned verbatim: inventing
      * advice for an error we do not recognise would only mislead.
      */
-    static String explainFailure(SQLException e) {
+    static String explainFailure(SQLException e, DatabaseType targetType) {
         String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
         if (ranOutOfTime(e)) {
             return message + " (the statement ran longer than its timeout: raise"
@@ -426,7 +426,7 @@ public class DataSyncService {
             return message + " (the pooled connection was closed or retired mid-read; this"
                     + " table is retried on the next cycle)";
         }
-        return message;
+        return message + com.qqmu.jync.util.JdbcErrorAdvice.hintFor(message, targetType);
     }
 
     private static boolean ranOutOfTime(Throwable error) {
@@ -2326,6 +2326,11 @@ public class DataSyncService {
                 boolean emulateUpsert = pkColumns.isEmpty()
                         || (targetDialect instanceof GenericSqlDialect
                             && !((GenericSqlDialect) targetDialect).supportsNativeUpsert())
+                        // openGauss/GaussDB cannot assign a key column in ON DUPLICATE KEY
+                        // UPDATE, so a table whose columns are all key has no valid native
+                        // form: emulate it (the exists-probe makes the duplicate a no-op).
+                        || (targetDialect.emulatesKeyOnlyUpsert()
+                            && coversAllColumns(sqlPkColumns, sqlColumns))
                         // Vastbase's native ON CONFLICT has no place for the guard, so a
                         // guarded incremental window is written UPDATE-then-INSERT; bulk
                         // loads keep the single statement.
@@ -4257,6 +4262,12 @@ public class DataSyncService {
                     + (failedIndex >= 0 ? " at row " + (failedIndex + 1) + " of the batch" : "")
                     + ": " + e.getMessage(), e.getSQLState(), e.getErrorCode(), e);
         }
+    }
+
+    /** Whether the primary-key list covers every column of the table. */
+    static boolean coversAllColumns(List<String> keys, List<String> columns) {
+        return !keys.isEmpty() && keys.size() == columns.size()
+                && keys.stream().allMatch(k -> CollectionUtil.containsIgnoreCase(columns, k));
     }
 
     /** True for a MySQL-protocol target, whose rewritten batches hide per-row counts. */

@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
+import com.qqmu.jync.service.converter.GaussDbDialect;
 import com.qqmu.jync.service.converter.GenericSqlDialect;
 import com.qqmu.jync.service.sync.SyncContext;
 
@@ -93,6 +94,29 @@ class CdcWritePlanCacheTest {
         row.put("name", name);
         row.put("amount", amount == null ? null : new java.math.BigDecimal(amount));
         return row;
+    }
+
+    @Test
+    void aKeyOnlyTableOnGaussDbUsesTheEmulatedPlan() {
+        SyncContext gauss = SyncContext.builder()
+                .config(new SyncConfig())
+                .targetDialect(new GaussDbDialect())
+                .batchSize(2)
+                .build();
+        TableMeta meta = new TableMeta();
+        meta.setName("flags");
+        meta.getColumns().add(column("id", Types.BIGINT, true));
+        meta.getPrimaryKeys().add("id");
+        CdcTableBinding flags = CdcTableBinding.of("src", "flags", meta, "flags", null);
+
+        CdcWritePlanCache.UpsertPlan plan =
+                new CdcWritePlanCache(gauss).upsertPlan(flags, List.of("id"));
+
+        // ON DUPLICATE KEY UPDATE cannot assign the key column, so the plan is a plain
+        // INSERT plus an exists-probe; the UPDATE half is null.
+        assertThat(plan.emulated).isTrue();
+        assertThat(plan.updateSql).isNull();
+        assertThat(plan.sql).startsWith("INSERT INTO").doesNotContain("ON DUPLICATE");
     }
 
     @Test
@@ -191,9 +215,9 @@ class CdcWritePlanCacheTest {
 
         @Override
         public String getUpdateByPkSql(String schema, String table, List<String> columns,
-                                       List<String> pkColumns) {
+                                       List<String> pkColumns, boolean guardUnchanged) {
             updateStatements++;
-            return super.getUpdateByPkSql(schema, table, columns, pkColumns, false);
+            return super.getUpdateByPkSql(schema, table, columns, pkColumns, guardUnchanged);
         }
 
         @Override

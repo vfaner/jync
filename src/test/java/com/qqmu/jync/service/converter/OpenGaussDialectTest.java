@@ -50,11 +50,14 @@ class OpenGaussDialectTest {
                 .contains("\"amount\" = VALUES(\"amount\")");
     }
 
+    /**
+     * openGauss 5.0 实测：{@code ON DUPLICATE KEY UPDATE "id" = "id"} 会被服务端拒绝
+     * （"don't allow update on primary key or unique key"）。所有列都是主键的表因此没有
+     * 合法的原生写法，引擎改用 update-then-insert 模拟，靠 exists 探测把重复变成 no-op。
+     */
     @Test
-    void keyOnlyTableUpsertIsStillIdempotent() {
-        String sql = openGauss.getUpsertSql("public", "kv", List.of("id"), List.of("id"));
-        assertThat(sql).contains("ON DUPLICATE KEY UPDATE")
-                .doesNotContain("ON CONFLICT");
+    void keyOnlyTablesUseTheEmulatedUpsertPath() {
+        assertThat(openGauss.emulatesKeyOnlyUpsert()).isTrue();
     }
 
     @Test
