@@ -117,6 +117,36 @@ public interface SqlDialect {
     }
 
     /**
+     * Whether numeric values must be bound with the target column's JDBC type rather than
+     * the Java carrier's own type.
+     *
+     * <p>GaussDB's driver enables {@code batchMode} by default, and its proprietary batch
+     * packet derives each column's type from the first row's bound value. A source
+     * {@code Integer} written into a target {@code BIGINT} column (or the reverse) is then
+     * encoded as int4 while the server decodes int8 — "incorrect binary data format in bind
+     * parameter N" at bind time, with no bad SQL or data involved. Binding with the
+     * column's type keeps the inference aligned and leaves the batch fast path usable.
+     * Other targets keep the carrier type they always used.
+     */
+    default boolean bindsNumbersWithTargetType() {
+        return false;
+    }
+
+    /**
+     * Whether a table whose columns are all part of the primary key must be written through
+     * the update-then-insert emulation.
+     *
+     * <p>openGauss/GaussDB's MySQL-flavoured {@code ON DUPLICATE KEY UPDATE} refuses to
+     * assign a key column ("don't allow update on primary key or unique key", verified on a
+     * real openGauss 5.0.0), so a key-only table has no valid native suffix at all. The
+     * emulation's exists-probe turns the duplicate into a no-op, which is the idempotent
+     * meaning this table shape actually has.
+     */
+    default boolean emulatesKeyOnlyUpsert() {
+        return false;
+    }
+
+    /**
      * Whether a streamed LOB must first be copied into a server-side temporary LOB.
      * Oracle's MERGE projection binds the placeholder as a LONG, so
      * {@code setCharacterStream} fails the same way {@code setString} does;

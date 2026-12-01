@@ -55,11 +55,13 @@ class GaussDbDialectTest {
         assertThat(gaussDb.supportsUpsertGuard()).isFalse();
     }
 
+    /**
+     * GaussDB 与 openGauss 一样禁止在 ON DUPLICATE KEY UPDATE 里给主键赋值，所有列都是
+     * 主键的表没有原生写法；引擎改走 update-then-insert 模拟（exists 探测把重复变 no-op）。
+     */
     @Test
-    void keyOnlyTablesStillGetAnIdempotentUpsert() {
-        String sql = gaussDb.getUpsertSql("public", "flags", List.of("id"), List.of("id"));
-
-        assertThat(sql).contains("ON DUPLICATE KEY UPDATE \"id\" = \"id\"");
+    void keyOnlyTablesUseTheEmulatedUpsertPath() {
+        assertThat(gaussDb.emulatesKeyOnlyUpsert()).isTrue();
     }
 
     @Test

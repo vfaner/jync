@@ -67,7 +67,8 @@ class DataSourceManagerJdbcUrlTest {
     /**
      * GaussDB's driver defaults {@code blobMode=on}, binding binary values as Oracle's
      * {@code blob}; Jync's GaussDB mapping creates {@code bytea} columns. The connection
-     * has to ask for bytea semantics or every BLOB sync fails at bind time.
+     * has to ask for bytea semantics or every binary sync fails at bind time. The driver's
+     * batch fast path ({@code batchMode}) stays untouched.
      */
     @Test
     void gaussDbConnectionsBindBinaryValuesAsBytea() {
@@ -97,6 +98,15 @@ class DataSourceManagerJdbcUrlTest {
     }
 
     @Test
+    void aSemicolonInsideAQueryValueDoesNotCountAsASetting() {
+        DatabaseConfig c = config(DatabaseType.GAUSSDB, "h", 8000);
+        c.setCustomUrl("jdbc:gaussdb://h:8000/db?options=a;blobMode=on");
+
+        assertThat(manager.buildJdbcUrl(c))
+                .isEqualTo("jdbc:gaussdb://h:8000/db?options=a;blobMode=on&blobMode=off");
+    }
+
+    @Test
     void aTrailingSemicolonOnAQueryUrlDoesNotSwallowTheBlobModePair() {
         DatabaseConfig c = config(DatabaseType.GAUSSDB, "h", 8000);
         c.setCustomUrl("jdbc:gaussdb://h:8000/db?currentSchema=public;");
@@ -111,6 +121,18 @@ class DataSourceManagerJdbcUrlTest {
         c.setExtraParams("blobMode=on");
 
         assertThat(manager.buildJdbcUrl(c)).contains("blobMode=on");
+    }
+
+    @Test
+    void theDriversBatchModeIsLeftToTheOperator() {
+        // The private batch fast path must not be silently disabled: the type mismatch it
+        // exposed is fixed at bind time (GaussDbDialect), not by downgrading the connection.
+        assertThat(manager.buildJdbcUrl(config(DatabaseType.GAUSSDB, "h", 8000)))
+                .doesNotContain("batchMode=");
+
+        DatabaseConfig explicit = config(DatabaseType.GAUSSDB, "h", 8000);
+        explicit.setExtraParams("batchMode=on");
+        assertThat(manager.buildJdbcUrl(explicit)).contains("batchMode=on");
     }
 
     @Test

@@ -43,6 +43,28 @@ public class GaussDbDialect extends PostgresDialect {
     }
 
     /**
+     * {@code batchMode} is on by default and its batch packet types every column from the
+     * first row's bound value; a carrier type that differs from the column (an
+     * {@code Integer} id into a {@code BIGINT} column) is encoded under the wrong type and
+     * rejected with "incorrect binary data format in bind parameter N". Binding numbers
+     * with the column's type keeps the fast batch path and the wire format consistent.
+     */
+    @Override
+    public boolean bindsNumbersWithTargetType() {
+        return true;
+    }
+
+    /**
+     * A key-only table has no assignable column in {@code ON DUPLICATE KEY UPDATE}
+     * (GaussDB rejects key-column assignments), so it takes the update-then-insert
+     * emulation, whose exists-probe makes the duplicate a no-op.
+     */
+    @Override
+    public boolean emulatesKeyOnlyUpsert() {
+        return true;
+    }
+
+    /**
      * GaussDB's MySQL-flavoured upsert has no {@code WHERE} clause on the update side, so
      * there is nowhere to attach "only when the row actually changed".
      */

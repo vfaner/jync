@@ -1,0 +1,47 @@
+package com.qqmu.jync.util;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import org.junit.jupiter.api.Test;
+
+import com.qqmu.jync.model.DatabaseType;
+
+/**
+ * 只有在错误措辞足够明确时才追加建议：二进制绑定格式错误是 GaussDB 私有批量报文的典型
+ * 症状，运维可以按提示把 batchMode（以及 bytea 列的 blobMode）关掉再试；其他库、其他
+ * 错误原样返回，不让建议误导人。
+ */
+class JdbcErrorAdviceTest {
+
+    private static final String MESSAGE = "Batch write failed at row 1 of the batch:"
+            + " ERROR: incorrect binary data format in bind parameter 1";
+
+    @Test
+    void aGaussDbTargetGetsTheConcreteRemedy() {
+        assertThat(JdbcErrorAdvice.hintFor(MESSAGE, DatabaseType.GAUSSDB))
+                .contains("batchMode=off")
+                .contains("blobMode=off");
+    }
+
+    @Test
+    void anUnknownTargetGetsTheConditionalWording() {
+        assertThat(JdbcErrorAdvice.hintFor(MESSAGE, null))
+                .contains("if the target is Huawei GaussDB")
+                .contains("batchMode=off");
+    }
+
+    @Test
+    void otherTargetsAndUnrelatedErrorsAreLeftAlone() {
+        assertThat(JdbcErrorAdvice.hintFor(MESSAGE, DatabaseType.POSTGRESQL)).isEmpty();
+        assertThat(JdbcErrorAdvice.hintFor("duplicate key value violates unique constraint",
+                DatabaseType.GAUSSDB)).isEmpty();
+        assertThat(JdbcErrorAdvice.hintFor(null, DatabaseType.GAUSSDB)).isEmpty();
+    }
+
+    @Test
+    void aMessageThatAlreadyCarriesTheHintIsNotAdvisedTwice() {
+        String advised = MESSAGE + JdbcErrorAdvice.hintFor(MESSAGE, DatabaseType.GAUSSDB);
+
+        assertThat(JdbcErrorAdvice.hintFor(advised, DatabaseType.GAUSSDB)).isEmpty();
+    }
+}

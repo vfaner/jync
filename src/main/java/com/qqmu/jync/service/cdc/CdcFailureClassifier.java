@@ -251,6 +251,8 @@ public final class CdcFailureClassifier {
             root = root.getCause();
         }
         String message = root.getMessage() != null ? root.getMessage() : root.getClass().getName();
-        return message.length() > 500 ? message.substring(0, 500) + "…" : message;
+        String trimmed = message.length() > 500 ? message.substring(0, 500) + "…" : message;
+        // The classifier has no target product to hand; the hint names GaussDB conditionally.
+        return trimmed + com.qqmu.jync.util.JdbcErrorAdvice.hintFor(trimmed, null);
     }
 }

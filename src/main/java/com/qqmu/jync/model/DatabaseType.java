@@ -96,7 +96,7 @@ public enum DatabaseType {
      *
      * <p>{@code blobMode=off} is added when the URL is assembled (see
      * {@code DataSourceManager}), not here, so a custom {@code jdbc:gaussdb:} URL gets it
-     * too.
+     * too; an explicit operator setting wins.
      */
     GAUSSDB("db.type.GAUSSDB", "com.huawei.gaussdb.jdbc.Driver",
             "jdbc:gaussdb://%s:%d/%s",

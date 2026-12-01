@@ -371,32 +371,46 @@ public class DataSourceManager {
     }
 
     /**
-     * Forces {@code blobMode=off} on GaussDB URLs.
+     * Forces {@code blobMode=off} on GaussDB URLs unless the operator set it explicitly
+     * (in extra parameters or a custom URL).
      *
      * <p>The Huawei driver defaults {@code blobMode} to {@code on}, where
      * {@code setBytes}/{@code setBinaryStream} bind values as the Oracle-style {@code blob}
      * type. Jync's GaussDB dialect creates targets from the PostgreSQL mapping
      * ({@code bytea}), so a blob-typed parameter is rejected — "column ... is of type bytea
-     * but expression is of type blob", or in batch mode "incorrect binary data format in
-     * bind parameter N". Huawei's migration guide recommends {@code off} for systems
-     * coming from PostgreSQL, which is exactly this mapping. An explicit operator setting
-     * wins; a custom URL gets the same treatment as the preset. The preset can also be a
-     * source, so the same rule applies to both roles; a deployment whose existing binary
+     * but expression is of type blob". Huawei's migration guide recommends {@code off} for
+     * systems coming from PostgreSQL, which is exactly this mapping. The preset can also be
+     * a source, so the rule applies to both roles; a deployment whose existing binary
      * columns are the A-compatibility {@code blob} type can set {@code blobMode=on}
-     * explicitly in the connection's extra parameters.
+     * explicitly. A custom {@code jdbc:gaussdb:} URL gets the same treatment as the preset.
+     *
+     * <p>{@code batchMode} is deliberately left alone: the driver's private batch fast
+     * path stays enabled, and the type-inference mismatch that used to surface as
+     * "incorrect binary data format in bind parameter N" is handled where the value is
+     * bound ({@code GaussDbDialect#bindsNumbersWithTargetType}).
      */
     private String disableGaussDbBlobMode(String url) {
         if (url == null) {
             return null;
         }
-        String lower = url.toLowerCase(java.util.Locale.ROOT);
-        if (!lower.startsWith("jdbc:gaussdb:")
-                || BLOB_MODE_PARAM.matcher(url).find()) {
+        if (!url.toLowerCase(java.util.Locale.ROOT).startsWith("jdbc:gaussdb:")) {
             return url;
         }
-        // Pick the separator from the URL's own style. A trailing ';' only closes the
-        // parameter list on a semicolon-style URL; on a '?'-style URL it is part of the
-        // last value, so the next pair must still start with '&'.
+        // ';' separates parameters only on a semicolon-style URL (no '?'); inside a '?'
+        // query it can be part of a value, so treat it as data there.
+        java.util.regex.Pattern explicit = url.indexOf('?') >= 0
+                ? BLOB_MODE_QUERY_PARAM : BLOB_MODE_PARAM;
+        if (explicit.matcher(url).find()) {
+            return url;
+        }
+        return appendGaussDbParam(url, "blobMode=off");
+    }
+
+    /** Appends one GaussDB property, picking the separator from the URL's own style. */
+    private static String appendGaussDbParam(String url, String pair) {
+        // A trailing ';' only closes the parameter list on a semicolon-style URL; on a
+        // '?'-style URL it is part of the last value, so the next pair must still start
+        // with '&'.
         String sep;
         if (url.endsWith("?") || url.endsWith("&")) {
             sep = "";
@@ -409,12 +423,15 @@ public class DataSourceManager {
         } else {
             sep = "?";
         }
-        return url + sep + "blobMode=off";
+        return url + sep + pair;
     }
 
     /** Matches a real {@code blobMode} parameter pair, not the same text inside a value. */
     private static final java.util.regex.Pattern BLOB_MODE_PARAM =
             java.util.regex.Pattern.compile("(?i)[?&;]\\s*blobMode=");
+    /** Same, for a '?'-style URL where ';' inside the query is data, not a separator. */
+    private static final java.util.regex.Pattern BLOB_MODE_QUERY_PARAM =
+            java.util.regex.Pattern.compile("(?i)[?&]\\s*blobMode=");
 
     /** Matches an existing {@code tinyInt1isBit} pair and nothing else in the query. */
     private static final java.util.regex.Pattern TINY_INT_BIT_PARAM =

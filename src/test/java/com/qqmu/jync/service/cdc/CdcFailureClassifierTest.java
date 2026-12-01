@@ -398,6 +398,16 @@ class CdcFailureClassifierTest {
     }
 
     @Test
+    void aBinaryBindFormatFailureDescribesTheGaussDbRemedy() {
+        String described = CdcFailureClassifier.describe(new java.sql.SQLException(
+                "ERROR: incorrect binary data format in bind parameter 1"));
+
+        assertThat(described)
+                .startsWith("ERROR: incorrect binary data format in bind parameter 1")
+                .contains("batchMode=off");
+    }
+
+    @Test
     void ourMissingArchiveFileWrapperIsPurgedNotTransient() {
         assertThat(CdcFailureClassifier.classify(new java.sql.SQLException(
                 "LogMiner cannot add archive file 'D:/APP/ADMIN/ARC_1_1042222.ARC'"

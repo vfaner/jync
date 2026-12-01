@@ -551,6 +551,10 @@ public final class JdbcRowMapper {
             } else {
                 ps.setBytes(idx, bytes);
             }
+        } else if (value instanceof Number
+                && targetDialect != null && targetDialect.bindsNumbersWithTargetType()
+                && bindNumberWithTargetType(ps, idx, (Number) value, targetType)) {
+            // Bound with the target column's type; see SqlDialect#bindsNumbersWithTargetType.
         } else if (value instanceof Boolean && isNumericType(targetType)) {
             // A BIT(1) source value arriving as Boolean must be accepted by an integer
             // target; PostgreSQL-family drivers do not coerce Boolean→INTEGER.
@@ -815,6 +819,97 @@ public final class JdbcRowMapper {
             default:
                 return false;
         }
+    }
+
+    /**
+     * Binds a number with the target column's JDBC type when that is a safe, lossless
+     * widening/narrowing for this value; returns false (caller falls through to the
+     * carrier-type bind) when it is not.
+     *
+     * <p>Only dialects that ask for it take this path — GaussDB, whose batch packet types
+     * every column from the first row. A value that does not fit the column (a
+     * {@code Long} beyond int4, a fractional decimal into an integer) is left alone: the
+     * database is a better judge of that error than a silent truncation here.
+     */
+    private static boolean bindNumberWithTargetType(PreparedStatement ps, int idx, Number number,
+                                                    Integer targetType) throws SQLException {
+        if (targetType == null) {
+            return false;
+        }
+        switch (targetType) {
+            case Types.BIGINT:
+                if (isIntegralCarrier(number) && fitsLong(number)) {
+                    ps.setLong(idx, number.longValue());
+                    return true;
+                }
+                return false;
+            case Types.INTEGER:
+                if (isIntegralCarrier(number) && fitsLong(number)) {
+                    long value = number.longValue();
+                    if (value >= Integer.MIN_VALUE && value <= Integer.MAX_VALUE) {
+                        ps.setInt(idx, (int) value);
+                        return true;
+                    }
+                }
+                return false;
+            case Types.SMALLINT:
+            case Types.TINYINT:
+                if (isIntegralCarrier(number) && fitsLong(number)) {
+                    long value = number.longValue();
+                    if (value >= Short.MIN_VALUE && value <= Short.MAX_VALUE) {
+                        ps.setShort(idx, (short) value);
+                        return true;
+                    }
+                }
+                return false;
+            case Types.NUMERIC:
+            case Types.DECIMAL:
+                if (isNonFinite(number)) {
+                    // NaN/Infinity have no decimal form; leave the driver to reject or
+                    // convert instead of throwing NumberFormatException inside bind().
+                    return false;
+                }
+                ps.setBigDecimal(idx, toBigDecimal(number));
+                return true;
+            case Types.DOUBLE:
+            case Types.FLOAT:
+                ps.setDouble(idx, number.doubleValue());
+                return true;
+            case Types.REAL:
+                ps.setFloat(idx, number.floatValue());
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static boolean isIntegralCarrier(Number number) {
+        return number instanceof Byte || number instanceof Short || number instanceof Integer
+                || number instanceof Long || number instanceof java.math.BigInteger;
+    }
+
+    /** {@code longValue()} is lossless for a BigInteger only inside the signed 64-bit range. */
+    private static boolean fitsLong(Number number) {
+        return !(number instanceof java.math.BigInteger)
+                || ((java.math.BigInteger) number).bitLength() <= 63;
+    }
+
+    private static boolean isNonFinite(Number number) {
+        return (number instanceof Double d && !Double.isFinite(d))
+                || (number instanceof Float f && !Float.isFinite(f));
+    }
+
+    private static BigDecimal toBigDecimal(Number number) {
+        if (number instanceof BigDecimal decimal) {
+            return decimal;
+        }
+        if (number instanceof java.math.BigInteger integer) {
+            return new BigDecimal(integer);
+        }
+        if (isIntegralCarrier(number)) {
+            return BigDecimal.valueOf(number.longValue());
+        }
+        return new BigDecimal(number.toString());
     }
 
     private static final java.time.format.DateTimeFormatter WALL_CLOCK_FORMAT =

@@ -190,6 +190,7 @@
             <div class="kv wide" th:if="${lastErrorShort != null}">
                 <dt th:text="#{cdc.status.lastError}">Last error</dt>
                 <dd><span class="small mono" style="color:var(--danger)"
+                          th:attr="title=${lastError}"
                           th:text="${lastErrorShort}">last error</span></dd>
             </div>
         </dl>
