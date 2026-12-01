@@ -63,6 +63,18 @@ class TargetTableVerifierTest {
     }
 
     @Test
+    void targetColumnTypeNamesAreKeyedByUpperCasedName() throws SQLException {
+        // The write path asks for the catalog's type name to tell A-compatibility blob from
+        // bytea; the key has to match the source column name it maps back to.
+        createTarget("CREATE TABLE T (ID BIGINT, PAYLOAD BLOB)");
+
+        assertThat(TargetTableVerifier.columnTypeNamesByUpperName(conn, null, "T",
+                DatabaseType.GAUSSDB, false))
+                .containsEntry("ID", "BIGINT")
+                .containsKey("PAYLOAD");
+    }
+
+    @Test
     void preserveCaseFindsAnOracleTargetCreatedWithTheSourceSpelling() throws SQLException {
         // The project option creates the table quoted exactly as the source spells it. The
         // catalog lookup must not fold that name, otherwise every column looks missing and

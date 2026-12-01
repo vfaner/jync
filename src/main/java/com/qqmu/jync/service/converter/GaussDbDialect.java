@@ -43,6 +43,18 @@ public class GaussDbDialect extends PostgresDialect {
     }
 
     /**
+     * A {@code blob} column is not a {@code bytea} column: the driver declares
+     * {@code setBytes} as bytea, and the server then decodes the payload as blob —
+     * "incorrect binary data format in bind parameter N". Tables migrated by an external
+     * tool keep the Oracle-flavoured {@code blob}/{@code clob} types, so the write plan
+     * reads the target catalog and binds those columns through {@code setBlob}.
+     */
+    @Override
+    public boolean bindsACompatibilityBlobColumns() {
+        return true;
+    }
+
+    /**
      * {@code batchMode} is on by default and its batch packet types every column from the
      * first row's bound value; a carrier type that differs from the column (an
      * {@code Integer} id into a {@code BIGINT} column) is encoded under the wrong type and

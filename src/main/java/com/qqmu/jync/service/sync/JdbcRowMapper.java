@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -475,6 +476,22 @@ public final class JdbcRowMapper {
                             com.qqmu.jync.service.converter.SqlDialect targetDialect,
                             com.qqmu.jync.service.lob.LobBinder.Tracker lobTracker)
             throws SQLException {
+        bind(ps, row, bindOrder, types, targetDialect, lobTracker, Set.of());
+    }
+
+    /**
+     * As the 6-arg form, plus the target columns the catalog declared as the A-compatibility
+     * {@code blob} type. Those values go through the driver's blob path ({@code setBlob})
+     * instead of {@code setBytes}: the driver declares the two differently, and a batch whose
+     * target column is {@code blob} rejects the {@code bytea} payload with
+     * "incorrect binary data format in bind parameter N".
+     */
+    public static void bind(PreparedStatement ps, Map<String, Object> row, List<String> bindOrder,
+                            Map<String, Integer> types,
+                            com.qqmu.jync.service.converter.SqlDialect targetDialect,
+                            com.qqmu.jync.service.lob.LobBinder.Tracker lobTracker,
+                            Set<String> blobColumns)
+            throws SQLException {
         Map<String, Object> folded = null;
         for (int i = 0; i < bindOrder.size(); i++) {
             String column = bindOrder.get(i);
@@ -498,29 +515,73 @@ public final class JdbcRowMapper {
                         : column.toUpperCase(java.util.Locale.ROOT));
             }
             int idx = i + 1;
+            // Empty for almost every table; when it is not, the set compares case-insensitively
+            // so this costs no per-row string on the hot bind path.
+            boolean blobTarget = !blobColumns.isEmpty() && column != null
+                    && blobColumns.contains(column);
             if (value == null) {
-                // Some drivers (Oracle in particular) reject setObject(idx, null) without a type.
-                Integer type = types.get(column);
-                ps.setNull(idx, type == null ? Types.NULL : type);
+                bindNull(ps, idx, types.get(column), targetDialect, blobTarget);
             } else {
                 bindValue(ps, idx, value, types.get(column),
                         targetDialect != null && targetDialect.requiresTypedTemporalBind(),
-                        targetDialect, lobTracker);
+                        targetDialect, lobTracker, blobTarget);
             }
         }
     }
 
 
+    /**
+     * Binds a SQL NULL with a type the target driver will accept.
+     *
+     * <p>GaussDB's driver maps {@link Types#BLOB} to the A-compatibility {@code blob} type
+     * while {@code setBytes} declares {@code bytea}. With {@code batchMode=on} the whole
+     * batch column takes its type from the first row, so a NULL bound as a blob followed by
+     * a row carrying bytes makes the server decode those bytes as blob binary —
+     * "incorrect binary data format in bind parameter N". Binding the NULL through
+     * {@code setBytes(idx, null)} declares the same type as the rows that carry a value.
+     * Only dialects whose driver has this bytea/blob split opt in; everyone else keeps the
+     * typed {@code setNull}, which Oracle in particular requires.
+     */
+    public static void bindNull(PreparedStatement ps, int idx, Integer targetType,
+                                com.qqmu.jync.service.converter.SqlDialect targetDialect)
+            throws SQLException {
+        bindNull(ps, idx, targetType, targetDialect, false);
+    }
+
+    /**
+     * As the 4-arg form, with {@code blobTarget} saying the catalog declared this column as
+     * the A-compatibility {@code blob} type. The NULL then carries {@code Types.BLOB}, the
+     * same parameter type the rows that hold a value declare through {@code setBlob} — a
+     * batch types each column from its first row, so mixing the two types breaks that row.
+     */
+    public static void bindNull(PreparedStatement ps, int idx, Integer targetType,
+                                com.qqmu.jync.service.converter.SqlDialect targetDialect,
+                                boolean blobTarget)
+            throws SQLException {
+        if (blobTarget) {
+            ps.setNull(idx, Types.BLOB);
+            return;
+        }
+        if (targetType != null && targetType == Types.BLOB
+                && targetDialect != null && targetDialect.bindsBinaryLobAsBytes()) {
+            ps.setBytes(idx, null);
+            return;
+        }
+        // Some drivers (Oracle in particular) reject setObject(idx, null) without a type.
+        ps.setNull(idx, targetType == null ? Types.NULL : targetType);
+    }
+
     private static void bindValue(PreparedStatement ps, int idx, Object value,
                                   Integer targetType, boolean typedTemporal,
                                   com.qqmu.jync.service.converter.SqlDialect targetDialect,
-                                  com.qqmu.jync.service.lob.LobBinder.Tracker lobTracker)
+                                  com.qqmu.jync.service.lob.LobBinder.Tracker lobTracker,
+                                  boolean blobTarget)
             throws SQLException {
         // A value above the target's inline ceiling (Oracle's MERGE binds placeholders as
         // LONGs once they outgrow VARCHAR2's 4000 bytes) needs a server-side temporary LOB;
         // an empty string into a CLOB must go the same way, because Oracle binds '' as NULL.
         if (com.qqmu.jync.service.lob.LobBinder.bind(ps, idx, value, targetType,
-                targetDialect, lobTracker)) {
+                targetDialect, lobTracker, blobTarget)) {
             return;
         }
         // Normalize the java.time types some drivers return so every target accepts them.
@@ -548,6 +609,12 @@ public final class JdbcRowMapper {
                     && (targetType == Types.BIT || targetType == Types.BOOLEAN)
                     && bytes.length == 1) {
                 ps.setBoolean(idx, bytes[0] != 0);
+            } else if (blobTarget) {
+                // The catalog says this column is the A-compatibility blob type: the driver
+                // declares setBytes as bytea, and the server then decodes the payload as
+                // blob. setBlob names the column's own type (and the driver streams the
+                // bytes), so the batch keeps one parameter type per column.
+                ps.setBlob(idx, new java.io.ByteArrayInputStream(bytes), bytes.length);
             } else {
                 ps.setBytes(idx, bytes);
             }
@@ -687,9 +754,24 @@ public final class JdbcRowMapper {
                                        com.qqmu.jync.service.converter.SqlDialect targetDialect,
                                        com.qqmu.jync.service.lob.LobBinder.Tracker lobTracker)
             throws SQLException {
+        bindTargetValue(ps, idx, value, targetType, targetDialect, lobTracker, false);
+    }
+
+    /**
+     * As the 6-arg form, with {@code blobTarget} saying the target catalog declared this
+     * column as the A-compatibility {@code blob} type (see
+     * {@link com.qqmu.jync.service.converter.SqlDialect#bindsACompatibilityBlobColumns()}).
+     * The ETL copy loop binds positionally and resolves the marker once per written column.
+     */
+    public static void bindTargetValue(PreparedStatement ps, int idx, Object value,
+                                       Integer targetType,
+                                       com.qqmu.jync.service.converter.SqlDialect targetDialect,
+                                       com.qqmu.jync.service.lob.LobBinder.Tracker lobTracker,
+                                       boolean blobTarget)
+            throws SQLException {
         bindValue(ps, idx, value, targetType,
                 targetDialect != null && targetDialect.requiresTypedTemporalBind(),
-                targetDialect, lobTracker);
+                targetDialect, lobTracker, blobTarget);
     }
 
     /**

@@ -1,9 +1,15 @@
 package com.qqmu.jync.service.cdc;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.DriverManager;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
@@ -19,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
+import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.service.converter.GaussDbDialect;
 import com.qqmu.jync.service.converter.GenericSqlDialect;
 import com.qqmu.jync.service.sync.SyncContext;
@@ -110,7 +117,7 @@ class CdcWritePlanCacheTest {
         CdcTableBinding flags = CdcTableBinding.of("src", "flags", meta, "flags", null);
 
         CdcWritePlanCache.UpsertPlan plan =
-                new CdcWritePlanCache(gauss).upsertPlan(flags, List.of("id"));
+                new CdcWritePlanCache(gauss).upsertPlan(flags, List.of("id"), target);
 
         // ON DUPLICATE KEY UPDATE cannot assign the key column, so the plan is a plain
         // INSERT plus an exists-probe; the UPDATE half is null.
@@ -141,9 +148,9 @@ class CdcWritePlanCacheTest {
         CdcTableBinding v1 = binding(orders());
         CdcTableBinding v2 = binding(orders("note"));
 
-        var first = cache.upsertPlan(v1, v1.columnNames());
-        var again = cache.upsertPlan(v1, v1.columnNames());
-        var second = cache.upsertPlan(v2, v2.columnNames());
+        var first = cache.upsertPlan(v1, v1.columnNames(), target);
+        var again = cache.upsertPlan(v1, v1.columnNames(), target);
+        var second = cache.upsertPlan(v2, v2.columnNames(), target);
 
         assertThat(again).isSameAs(first);
         assertThat(second).isNotSameAs(first);
@@ -155,11 +162,11 @@ class CdcWritePlanCacheTest {
         CdcWritePlanCache cache = new CdcWritePlanCache(ctx);
         CdcTableBinding binding = binding(orders());
 
-        var full = cache.upsertPlan(binding, List.of("id", "name", "amount"));
-        var projected = cache.upsertPlan(binding, List.of("id", "name"));
+        var full = cache.upsertPlan(binding, List.of("id", "name", "amount"), target);
+        var projected = cache.upsertPlan(binding, List.of("id", "name"), target);
 
         assertThat(projected.sql).doesNotContain("amount");
-        assertThat(cache.upsertPlan(binding, List.of("id", "name", "amount"))).isSameAs(full);
+        assertThat(cache.upsertPlan(binding, List.of("id", "name", "amount"), target)).isSameAs(full);
     }
 
     @Test
@@ -173,11 +180,46 @@ class CdcWritePlanCacheTest {
 
         assertThat(byName.getLayoutSignature()).isEqualTo(byId.getLayoutSignature());
 
-        var first = cache.upsertPlan(byId, byId.columnNames());
-        var second = cache.upsertPlan(byName, byName.columnNames());
+        var first = cache.upsertPlan(byId, byId.columnNames(), target);
+        var second = cache.upsertPlan(byName, byName.columnNames(), target);
 
         assertThat(second).isNotSameAs(first);
         assertThat(second.pkColumns).containsExactly("name");
+    }
+
+    @Test
+    void anACompatibilityBlobColumnIsMarkedForTheBlobBind() throws SQLException {
+        // The catalog is the only place that tells A-compatibility blob from bytea: create a
+        // target whose type name is literally "blob" (H2's own BLOB reports a long alias).
+        Connection conn = mock(Connection.class);
+        DatabaseMetaData md = mock(DatabaseMetaData.class);
+        ResultSet columns = mock(ResultSet.class);
+        when(conn.getMetaData()).thenReturn(md);
+        when(md.getColumns(any(), any(), eq("media"), any())).thenReturn(columns);
+        when(columns.next()).thenReturn(true, true, false);
+        when(columns.getString("TABLE_NAME")).thenReturn("media");
+        when(columns.getString("COLUMN_NAME")).thenReturn("id", "payload");
+        when(columns.getInt("DATA_TYPE")).thenReturn(Types.BIGINT, Types.BLOB);
+        when(columns.getString("TYPE_NAME")).thenReturn("int8", "blob");
+
+        TableMeta meta = new TableMeta();
+        meta.setName("media");
+        meta.getColumns().add(column("id", Types.BIGINT, true));
+        meta.getColumns().add(column("payload", Types.BLOB, false));
+        meta.getPrimaryKeys().add("id");
+        CdcTableBinding media = CdcTableBinding.of("src", "media", meta, "media", null);
+
+        SyncContext gauss = SyncContext.builder()
+                .config(new SyncConfig())
+                .targetType(DatabaseType.GAUSSDB)
+                .targetDialect(new GaussDbDialect())
+                .batchSize(2)
+                .build();
+
+        CdcWritePlanCache.UpsertPlan plan = new CdcWritePlanCache(gauss)
+                .upsertPlan(media, media.columnNames(), conn);
+
+        assertThat(plan.blobColumns).containsExactly("PAYLOAD");
     }
 
     @Test

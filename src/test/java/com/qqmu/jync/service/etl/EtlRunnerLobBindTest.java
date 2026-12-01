@@ -125,6 +125,28 @@ class EtlRunnerLobBindTest {
     }
 
     @Test
+    void aBlobColumnOnGaussDbBindsThroughTheDriversBlobPath() throws SQLException {
+        byte[] value = {1, 2, 3};
+
+        EtlRunner.bindRow(insert, List.of(Types.BLOB), new Object[] {value},
+                new com.qqmu.jync.service.converter.GaussDbDialect(), LobBinder.NOOP,
+                new boolean[] {true});
+
+        verify(insert).setBlob(org.mockito.ArgumentMatchers.eq(1),
+                any(java.io.InputStream.class), org.mockito.ArgumentMatchers.eq(3L));
+        verify(insert, never()).setBytes(anyInt(), any(byte[].class));
+    }
+
+    @Test
+    void aNullInABlobColumnKeepsTheBlobType() throws SQLException {
+        EtlRunner.bindRow(insert, List.of(Types.BLOB), new Object[] {null},
+                new com.qqmu.jync.service.converter.GaussDbDialect(), LobBinder.NOOP,
+                new boolean[] {true});
+
+        verify(insert).setNull(1, Types.BLOB);
+    }
+
+    @Test
     void aNullCarriesTheTargetMappedType() throws SQLException {
         EtlRunner.bindRow(insert, List.of(Types.CLOB), new Object[] {null},
                 new OracleDialect(), LobBinder.NOOP);

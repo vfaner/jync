@@ -1,17 +1,22 @@
 package com.qqmu.jync.service.cdc;
 
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
+import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.service.converter.GenericSqlDialect;
 import com.qqmu.jync.service.converter.SqlDialect;
 import com.qqmu.jync.service.sync.ColumnCleanser;
 import com.qqmu.jync.service.sync.SyncContext;
 import com.qqmu.jync.util.CollectionUtil;
+import com.qqmu.jync.util.TargetTableVerifier;
 
 /**
  * Per-run cache of the source-layout-dependent half of a CDC write: the upsert statement,
@@ -61,7 +66,7 @@ final class CdcWritePlanCache {
     }
 
     /** The upsert plan for this binding and the (possibly projected) column list. */
-    UpsertPlan upsertPlan(CdcTableBinding binding, List<String> columns) {
+    UpsertPlan upsertPlan(CdcTableBinding binding, List<String> columns, Connection targetConn) {
         UpsertKey key = new UpsertKey(binding, columns);
         UpsertPlan plan = upsertPlans.get(key);
         if (plan != null) {
@@ -70,13 +75,13 @@ final class CdcWritePlanCache {
         if (upsertPlans.size() >= MAX_PLANS) {
             upsertPlans.clear();
         }
-        plan = buildUpsertPlan(binding, columns);
+        plan = buildUpsertPlan(binding, columns, targetConn);
         upsertPlans.put(key, plan);
         return plan;
     }
 
     /** The delete-by-PK plan for this binding. */
-    DeletePlan deletePlan(CdcTableBinding binding) {
+    DeletePlan deletePlan(CdcTableBinding binding, Connection targetConn) {
         DeletePlan plan = deletePlans.get(binding);
         if (plan != null) {
             return plan;
@@ -84,17 +89,19 @@ final class CdcWritePlanCache {
         if (deletePlans.size() >= MAX_PLANS) {
             deletePlans.clear();
         }
-        plan = buildDeletePlan(binding);
+        plan = buildDeletePlan(binding, targetConn);
         deletePlans.put(binding, plan);
         return plan;
     }
 
-    private UpsertPlan buildUpsertPlan(CdcTableBinding binding, List<String> columns) {
+    private UpsertPlan buildUpsertPlan(CdcTableBinding binding, List<String> columns,
+                                       Connection targetConn) {
         SqlDialect dialect = ctx.getTargetDialect();
         List<String> kept = List.copyOf(columns);
         List<String> pkColumns = List.copyOf(binding.pkNames());
         Map<String, Integer> types = immutable(binding.typeByColumn(
                 dialect, ctx.effectiveSourceType()));
+        Set<String> blobColumns = blobColumns(binding, targetConn);
         boolean genericEmulation = dialect instanceof GenericSqlDialect generic
                 && !generic.supportsNativeUpsert();
         // openGauss/GaussDB cannot assign a key column in ON DUPLICATE KEY UPDATE, so a
@@ -104,15 +111,54 @@ final class CdcWritePlanCache {
                 && pkColumns.stream().allMatch(pk ->
                         CollectionUtil.containsIgnoreCase(kept, pk));
         if (!pkColumns.isEmpty() && (genericEmulation || keyOnlyEmulation)) {
-            return emulated(dialect, binding, kept, pkColumns, types);
+            return emulated(dialect, binding, kept, pkColumns, types, blobColumns);
         }
         Map<String, String> declarations = immutable(binding.declarationByColumn(
                 dialect, ctx.effectiveSourceType()));
         String sql = dialect.getUpsertSql(ctx.getTargetSchema(), binding.getTargetTable(),
                 kept, pkColumns, types, false, declarations);
         List<String> bindOrder = List.copyOf(dialect.upsertBindOrder(kept, pkColumns));
-        return new UpsertPlan(binding.getTargetTable(), kept, pkColumns, types,
+        return new UpsertPlan(binding.getTargetTable(), kept, pkColumns, types, blobColumns,
                 sql, bindOrder, false, null, List.of());
+    }
+
+    /**
+     * The target columns the catalog declares as the A-compatibility {@code blob} type.
+     *
+     * <p>Read once per binding per run (the plan cache is the natural home): the answer is a
+     * function of the binding's layout, and a DDL rebuilds the binding — and therefore this
+     * plan — with a fresh lookup. Only dialects whose driver splits blob from bytea ask, and
+     * only tables that actually carry a binary column pay for the catalog query.
+     */
+    private Set<String> blobColumns(CdcTableBinding binding, Connection targetConn) {
+        SqlDialect dialect = ctx.getTargetDialect();
+        if (dialect == null || !dialect.bindsACompatibilityBlobColumns()
+                || !hasBinaryColumn(binding)) {
+            return Set.of();
+        }
+        try {
+            return TargetTableVerifier.aCompatibilityBlobColumns(targetConn,
+                    ctx.getTargetSchema(), binding.getTargetTable(), ctx.getTargetType(),
+                    ctx.targetPreservesIdentifierCase());
+        } catch (SQLException | RuntimeException e) {
+            // Metadata must never stop the stream: an unreadable catalog keeps the bytea
+            // bind, which is what previous releases did.
+            return Set.of();
+        }
+    }
+
+    private static boolean hasBinaryColumn(CdcTableBinding binding) {
+        if (binding.getMeta() == null || binding.getMeta().getColumns() == null) {
+            return false;
+        }
+        for (ColumnMeta column : binding.getMeta().getColumns()) {
+            int type = column.getJdbcType();
+            if (type == java.sql.Types.BLOB || type == java.sql.Types.BINARY
+                    || type == java.sql.Types.VARBINARY || type == java.sql.Types.LONGVARBINARY) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -121,7 +167,7 @@ final class CdcWritePlanCache {
      */
     private UpsertPlan emulated(SqlDialect generic, CdcTableBinding binding,
                                 List<String> columns, List<String> pkColumns,
-                                Map<String, Integer> types) {
+                                Map<String, Integer> types, Set<String> blobColumns) {
         String updateSql = generic.getUpdateByPkSql(ctx.getTargetSchema(),
                 binding.getTargetTable(), columns, pkColumns, false);
         String insertSql = generic.getUpsertSql(ctx.getTargetSchema(),
@@ -138,18 +184,18 @@ final class CdcWritePlanCache {
             order.addAll(pkColumns);
             updateBindOrder = List.copyOf(order);
         }
-        return new UpsertPlan(binding.getTargetTable(), columns, pkColumns, types,
+        return new UpsertPlan(binding.getTargetTable(), columns, pkColumns, types, blobColumns,
                 insertSql, List.of(), true, updateSql, updateBindOrder);
     }
 
-    private DeletePlan buildDeletePlan(CdcTableBinding binding) {
+    private DeletePlan buildDeletePlan(CdcTableBinding binding, Connection targetConn) {
         SqlDialect dialect = ctx.getTargetDialect();
         List<String> pkColumns = List.copyOf(binding.pkNames());
         Map<String, Integer> types = immutable(binding.typeByColumn(
                 dialect, ctx.effectiveSourceType()));
         String sql = dialect.getDeleteByPkSql(ctx.getTargetSchema(),
                 binding.getTargetTable(), pkColumns);
-        return new DeletePlan(pkColumns, types, sql);
+        return new DeletePlan(pkColumns, types, blobColumns(binding, targetConn), sql);
     }
 
     private static <V> Map<String, V> immutable(Map<String, V> source) {
@@ -163,6 +209,8 @@ final class CdcWritePlanCache {
         final List<String> columns;
         final List<String> pkColumns;
         final Map<String, Integer> types;
+        /** Target columns the catalog declared as A-compatibility {@code blob}. */
+        final Set<String> blobColumns;
         /** The native upsert statement, or the plain INSERT when {@link #emulated}. */
         final String sql;
         final List<String> bindOrder;
@@ -173,12 +221,14 @@ final class CdcWritePlanCache {
         final List<String> updateBindOrder;
 
         private UpsertPlan(String targetTable, List<String> columns, List<String> pkColumns,
-                           Map<String, Integer> types, String sql, List<String> bindOrder,
+                           Map<String, Integer> types, Set<String> blobColumns,
+                           String sql, List<String> bindOrder,
                            boolean emulated, String updateSql, List<String> updateBindOrder) {
             this.targetTable = targetTable;
             this.columns = columns;
             this.pkColumns = pkColumns;
             this.types = types;
+            this.blobColumns = blobColumns;
             this.sql = sql;
             this.bindOrder = bindOrder;
             this.emulated = emulated;
@@ -192,11 +242,15 @@ final class CdcWritePlanCache {
 
         final List<String> pkColumns;
         final Map<String, Integer> types;
+        /** Target columns the catalog declared as A-compatibility {@code blob}. */
+        final Set<String> blobColumns;
         final String sql;
 
-        private DeletePlan(List<String> pkColumns, Map<String, Integer> types, String sql) {
+        private DeletePlan(List<String> pkColumns, Map<String, Integer> types,
+                           Set<String> blobColumns, String sql) {
             this.pkColumns = pkColumns;
             this.types = types;
+            this.blobColumns = blobColumns;
             this.sql = sql;
         }
     }

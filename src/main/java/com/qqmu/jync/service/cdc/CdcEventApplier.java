@@ -133,7 +133,7 @@ public final class CdcEventApplier {
         }
         cleanse(binding, rows);
         List<String> columns = projectColumns(targetConn, binding);
-        CdcWritePlanCache.UpsertPlan plan = plans.upsertPlan(binding, columns);
+        CdcWritePlanCache.UpsertPlan plan = plans.upsertPlan(binding, columns, targetConn);
         long started = System.nanoTime();
         try {
             write(targetConn, plan, rows);
@@ -345,13 +345,14 @@ public final class CdcEventApplier {
         // A cleansed primary key must be transformed the same way the upsert was, or the
         // delete would look for a row the target does not hold.
         cleanse(binding, rows);
-        CdcWritePlanCache.DeletePlan plan = plans.deletePlan(binding);
+        CdcWritePlanCache.DeletePlan plan = plans.deletePlan(binding, targetConn);
         long started = System.nanoTime();
         try (PreparedStatement ps = targetConn.prepareStatement(plan.sql)) {
             JdbcUtil.applyQueryTimeout(ps, queryTimeoutSeconds);
             int inBatch = 0;
             for (Map<String, Object> row : rows) {
-                JdbcRowMapper.bind(ps, row, plan.pkColumns, plan.types, ctx.getTargetDialect());
+                JdbcRowMapper.bind(ps, row, plan.pkColumns, plan.types, ctx.getTargetDialect(),
+                        null, plan.blobColumns);
                 ps.addBatch();
                 if (++inBatch >= currentBatchSize()) {
                     ps.executeBatch();
@@ -423,7 +424,7 @@ public final class CdcEventApplier {
                     pendingLobBytes = 0L;
                 }
                 JdbcRowMapper.bind(ps, row, plan.bindOrder, plan.types,
-                        ctx.getTargetDialect(), lobTracker);
+                        ctx.getTargetDialect(), lobTracker, plan.blobColumns);
                 ps.addBatch();
                 pendingLobBytes += rowLobBytes;
                 if (++inBatch >= currentBatchSize()) {
@@ -487,13 +488,16 @@ public final class CdcEventApplier {
                             false, true, (statement, kind) -> {
                                 switch (kind) {
                                     case EXISTS -> JdbcRowMapper.bind(statement, row,
-                                            plan.pkColumns, plan.types, ctx.getTargetDialect());
+                                            plan.pkColumns, plan.types, ctx.getTargetDialect(),
+                                            null, plan.blobColumns);
                                     case UPDATE -> JdbcRowMapper.bind(statement, row,
                                             plan.updateBindOrder, plan.types,
-                                            ctx.getTargetDialect(), lobTracker);
+                                            ctx.getTargetDialect(), lobTracker,
+                                            plan.blobColumns);
                                     case INSERT -> JdbcRowMapper.bind(statement, row,
                                             plan.columns, plan.types,
-                                            ctx.getTargetDialect(), lobTracker);
+                                            ctx.getTargetDialect(), lobTracker,
+                                            plan.blobColumns);
                                 }
                             });
                     if (outcome == EmulatedUpsert.Outcome.NOOP) {

@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
@@ -162,6 +163,61 @@ public final class TargetTableVerifier {
             names.put(e.getKey(), e.getValue().name());
         }
         return names;
+    }
+
+    /**
+     * The target table's column type names, keyed by upper-cased column name.
+     *
+     * <p>The write path needs them where a JDBC type code cannot tell two catalog types apart:
+     * openGauss/GaussDB A-compatibility {@code blob} and {@code bytea} are both binary, but
+     * the driver declares a different parameter type for each, and an external migration tool
+     * may have created either. A column absent from the answer (metadata unreadable) must keep
+     * the default bind — the check only diverts the ones it positively identifies.
+     */
+    public static Map<String, String> columnTypeNamesByUpperName(Connection conn, String schema,
+                                                                 String tableName,
+                                                                 DatabaseType targetType,
+                                                                 boolean preserveCase)
+            throws SQLException {
+        boolean oracleFamily = isOracleFamily(targetType);
+        Map<String, TargetColumn> columns = readTargetColumns(conn,
+                lookupName(oracleFamily, false, normalizeSchema(schema)),
+                lookupName(oracleFamily, preserveCase, tableName), targetType);
+        Map<String, String> names = new LinkedHashMap<>();
+        for (Map.Entry<String, TargetColumn> e : columns.entrySet()) {
+            names.put(e.getKey(), e.getValue().typeName());
+        }
+        return names;
+    }
+
+    /**
+     * Upper-cased names of the target columns declared as the A-compatibility {@code blob}
+     * type, in a case-insensitive set.
+     *
+     * <p>The write path binds those through {@code setBlob}: openGauss/GaussDB's driver
+     * declares {@code setBytes} as {@code bytea}, and the server decodes a bytea payload sent
+     * to a blob column as blob — "incorrect binary data format in bind parameter N". A table
+     * Jync created has {@code bytea}; one an external migration tool created usually has
+     * {@code blob}, and only the catalog says which.
+     *
+     * <p>Case-insensitive so the row binder can test a bind-order column as the catalog
+     * spells it without upper-casing a string for every column of every row.
+     */
+    public static Set<String> aCompatibilityBlobColumns(Connection conn, String schema,
+                                                        String tableName,
+                                                        DatabaseType targetType,
+                                                        boolean preserveCase)
+            throws SQLException {
+        Map<String, String> typeNames = columnTypeNamesByUpperName(conn, schema, tableName,
+                targetType, preserveCase);
+        Set<String> blobs = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        for (Map.Entry<String, String> entry : typeNames.entrySet()) {
+            String type = entry.getValue();
+            if (type != null && "blob".equalsIgnoreCase(type.trim())) {
+                blobs.add(entry.getKey());
+            }
+        }
+        return blobs;
     }
 
     /**

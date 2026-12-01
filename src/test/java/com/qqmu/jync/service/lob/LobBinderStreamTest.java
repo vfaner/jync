@@ -225,6 +225,25 @@ class LobBinderStreamTest {
         verify(ps).setBytes(eq(1), eq(payload));
     }
 
+    /**
+     * A-compatibility blob 列：服务端按 blob 解码，bytea 载荷会被判成二进制格式错误，
+     * 因此流式二进制值也物化后走驱动的 blob 通道（setBlob）。
+     */
+    @Test
+    void gaussDbMaterializesBlobColumnLobsIntoSetBlob() throws Exception {
+        PreparedStatement ps = mock(PreparedStatement.class);
+        byte[] payload = new byte[] {6, 5, 4};
+        LobValue value = LobValues.oneShotBinary(
+                new java.io.ByteArrayInputStream(payload), payload.length);
+
+        assertThat(LobBinder.bind(ps, 1, value, Types.BLOB,
+                new com.qqmu.jync.service.converter.GaussDbDialect(), LobBinder.NOOP, true))
+                .isTrue();
+
+        verify(ps).setBlob(eq(1), any(java.io.InputStream.class), eq(3L));
+        verify(ps, never()).setBytes(anyInt(), any(byte[].class));
+    }
+
     @Test
     void mysqlBinaryGoesThroughSetBinaryStream() throws Exception {
         PreparedStatement ps = mock(PreparedStatement.class);

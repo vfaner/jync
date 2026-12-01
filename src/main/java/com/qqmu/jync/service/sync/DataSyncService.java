@@ -2320,6 +2320,14 @@ public class DataSyncService {
                     }
                 }
 
+                // A table an external migration tool created keeps the tool's types, typically
+                // Oracle-flavoured blob columns. The JDBC type code is binary for both blob and
+                // bytea, so only the catalog tells them apart — and the driver declares a
+                // different parameter type for each. Empty when the dialect does not need it or
+                // the metadata cannot be read; every binary value then keeps the bytea bind.
+                Set<String> blobColumns = blobColumnNames(targetConn, ctx, targetTable,
+                        targetDialect, jdbcTypes);
+
                 // An INSERT has no match clause, so the key columns only decide that shape —
                 // the cursor and replay logic above keeps using the real key list.
                 List<String> statementKeys = insertFirst ? List.of() : sqlPkColumns;
@@ -2387,10 +2395,10 @@ public class DataSyncService {
                     boolean guardEmulated = guardReplayedRows && canGuard;
                     total = emulated
                             ? writeWithEmulatedUpsert(targetConn, targetTable, sqlColumns, sqlPkColumns,
-                                    typeByColumn, rs, readPlan, ctx, cleanser, pkTrack,
+                                    typeByColumn, blobColumns, rs, readPlan, ctx, cleanser, pkTrack,
                                     sink, throughput, batchSize, spillSession, guardEmulated)
                             : writeWithNativeUpsert(targetConn, upsertSql, bindOrder, typeByColumn,
-                                    rs, readPlan, ctx, cleanser, pkTrack,
+                                    blobColumns, rs, readPlan, ctx, cleanser, pkTrack,
                                     sink, throughput, batchSize, spillSession, commitEachBatch);
                 } finally {
                     if (spillSession != null) {
@@ -2680,6 +2688,52 @@ public class DataSyncService {
     }
 
     /**
+     * Target columns declared as the A-compatibility {@code blob} type, upper-cased.
+     *
+     * <p>Only the catalog distinguishes {@code blob} from {@code bytea} — both are binary in
+     * JDBC terms, but the driver binds a different parameter type for each, and binding bytes
+     * as {@code bytea} into a {@code blob} column makes the server reject the payload with
+     * "incorrect binary data format in bind parameter N". A table Jync created has
+     * {@code bytea}; a table an external migration tool created usually has {@code blob}, so
+     * the write plan asks the target rather than assuming either.
+     *
+     * <p>Unreadable metadata (or a dialect without the blob/bytea split) yields an empty set:
+     * every binary value then keeps the bytea bind, which is what previous releases did.
+     */
+    private static Set<String> blobColumnNames(Connection targetConn, SyncContext ctx,
+                                               String targetTable, SqlDialect targetDialect,
+                                               List<Integer> jdbcTypes) {
+        if (!targetDialect.bindsACompatibilityBlobColumns()
+                || !hasBinaryColumn(jdbcTypes)) {
+            return Set.of();
+        }
+        try {
+            return TargetTableVerifier.aCompatibilityBlobColumns(targetConn,
+                    ctx.getTargetSchema(), targetTable,
+                    ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase());
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not read the target column types of {} ({}); binary values keep"
+                    + " the bytea bind", targetTable, e.toString());
+            return Set.of();
+        }
+    }
+
+    /**
+     * Whether any result column is binary at all. A table without one cannot have a binary
+     * bind to mis-type, so the target catalog read — one query per table per copy pass, and
+     * a copy pass runs every polling cycle — is skipped for it.
+     */
+    private static boolean hasBinaryColumn(List<Integer> jdbcTypes) {
+        for (Integer type : jdbcTypes) {
+            if (type != null && (type == Types.BLOB || type == Types.BINARY
+                    || type == Types.VARBINARY || type == Types.LONGVARBINARY)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Builds the per-table read policy: every PK/cursor/cleansed column stays inline, and
      * declared sizes come from the result-set metadata. An emulated-upsert target spills
      * large values so the row can be bound repeatedly, and a source driver that invalidates
@@ -2776,6 +2830,7 @@ public class DataSyncService {
     private WriteStats writeWithNativeUpsert(Connection targetConn, String upsertSql,
                                              List<String> bindOrder,
                                              Map<String, Integer> typeByColumn,
+                                             Set<String> blobColumns,
                                              ResultSet rs,
                                              RowReadPlan readPlan,
                                              SyncContext ctx, ColumnCleanser cleanser,
@@ -2846,7 +2901,7 @@ public class DataSyncService {
                         oneShotBytes = 0L;
                     }
                     JdbcRowMapper.bind(upsert, row, bindOrder, typeByColumn,
-                            ctx.getTargetDialect(), lobTracker);
+                            ctx.getTargetDialect(), lobTracker, blobColumns);
                     if (immediate) {
                         executeSingle(upsert, stats, ctx, throughput);
                         lobTracker.releaseAll();
@@ -2943,7 +2998,8 @@ public class DataSyncService {
      */
     private WriteStats writeWithEmulatedUpsert(Connection targetConn, String targetTable,
                                                List<String> columns, List<String> pkColumns,
-                                               Map<String, Integer> typeByColumn, ResultSet rs,
+                                               Map<String, Integer> typeByColumn,
+                                               Set<String> blobColumns, ResultSet rs,
                                                RowReadPlan readPlan,
                                                SyncContext ctx, ColumnCleanser cleanser,
                                                List<String> pkTrack, PkCursor sink,
@@ -3044,12 +3100,14 @@ public class DataSyncService {
                             (statement, kind) -> {
                                 switch (kind) {
                                     case EXISTS -> JdbcRowMapper.bind(statement, row, pkColumns,
-                                            typeByColumn, ctx.getTargetDialect());
+                                            typeByColumn, ctx.getTargetDialect(), null,
+                                            blobColumns);
                                     case UPDATE -> JdbcRowMapper.bind(statement, row,
                                             updateBindOrder, typeByColumn,
-                                            ctx.getTargetDialect(), lobTracker);
+                                            ctx.getTargetDialect(), lobTracker, blobColumns);
                                     case INSERT -> JdbcRowMapper.bind(statement, row, columns,
-                                            typeByColumn, ctx.getTargetDialect(), lobTracker);
+                                            typeByColumn, ctx.getTargetDialect(), lobTracker,
+                                            blobColumns);
                                 }
                             });
                     if (outcome == EmulatedUpsert.Outcome.INSERTED) {

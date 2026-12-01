@@ -117,6 +117,26 @@ public interface SqlDialect {
     }
 
     /**
+     * Whether a target column whose catalog type is the A-compatibility {@code blob} must
+     * be bound through the driver's blob path ({@code setBlob}) instead of {@code setBytes}.
+     *
+     * <p>openGauss/GaussDB in A compatibility mode have a {@code blob} type that is distinct
+     * from {@code bytea} ({@code blobMode} chooses which one a binary bind declares). A table
+     * created by an external migration tool has whatever types the tool picked — typically
+     * Oracle-flavoured {@code blob}/{@code clob} — so the write plan cannot assume the
+     * PostgreSQL mapping ({@code bytea}) that a Jync-created table has. Binding bytes as
+     * {@code bytea} into a {@code blob} column makes the server decode them as blob:
+     * "incorrect binary data format in bind parameter N".
+     *
+     * <p>A dialect answering {@code true} also has the write path read the target table's
+     * column type names, so only a column positively identified as {@code blob} takes the
+     * blob path; anything else keeps its existing bind.
+     */
+    default boolean bindsACompatibilityBlobColumns() {
+        return false;
+    }
+
+    /**
      * Whether numeric values must be bound with the target column's JDBC type rather than
      * the Java carrier's own type.
      *

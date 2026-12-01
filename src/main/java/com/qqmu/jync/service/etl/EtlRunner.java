@@ -34,6 +34,7 @@ import com.qqmu.jync.service.lob.LobBinder;
 import com.qqmu.jync.service.sync.JdbcRowMapper;
 import com.qqmu.jync.service.sync.UniqueViolations;
 import com.qqmu.jync.service.etl.mongo.MongoFilterParser;
+import com.qqmu.jync.util.TargetTableVerifier;
 
 /**
  * Copies the rows of a customer-authored query into a target table.
@@ -275,6 +276,15 @@ public class EtlRunner {
                 List<Integer> updateTypes = updateIndexes.stream()
                         .map(writeTypes::get).toList();
                 List<Integer> keyTypes = keyIndexes.stream().map(writeTypes::get).toList();
+                // A target created by an external migration tool keeps its Oracle-flavoured
+                // blob columns; only the catalog tells them apart from bytea, and the driver
+                // declares a different parameter type for each. Resolved once per run for the
+                // written columns, then picked per statement (UPDATE / probe) by position.
+                boolean[] writeBlobFlags = blobFlags(writeColumns,
+                        blobColumns(target, targetDialect, targetConfig, task.getTargetTable(),
+                                writeTypes));
+                boolean[] updateBlobFlags = pickFlags(writeBlobFlags, updateIndexes);
+                boolean[] keyBlobFlags = pickFlags(writeBlobFlags, keyIndexes);
                 // Rows of the transaction being written. Only the emulation needs them: its
                 // UPDATEs are queued, and their counts alone cannot tell a missing key from an
                 // unchanged row, so the values are kept until the batch has been sent.
@@ -382,9 +392,11 @@ public class EtlRunner {
                         stage = Side.TARGET;
                         if (emulatedUpsert) {
                             queueUpsertRow(update, updateTypes, updateIndexes,
-                                    row, targetDialect, lobTracker, pendingUpsertRows);
+                                    row, targetDialect, lobTracker, pendingUpsertRows,
+                                    updateBlobFlags);
                         } else {
-                            bindRow(insert, writeTypes, row, targetDialect, lobTracker);
+                            bindRow(insert, writeTypes, row, targetDialect, lobTracker,
+                                    writeBlobFlags);
                             insert.addBatch();
                         }
                         pending++;
@@ -395,7 +407,8 @@ public class EtlRunner {
                                 // One round trip for the transaction's UPDATEs, then the
                                 // insert path only for the keys the batch could not update.
                                 flushUpsertRows(update, insert, probe, writeTypes, keyTypes,
-                                        keyIndexes, pendingUpsertRows, targetDialect, lobTracker);
+                                        keyIndexes, pendingUpsertRows, targetDialect, lobTracker,
+                                        writeBlobFlags, keyBlobFlags);
                             } else {
                                 insert.executeBatch();
                             }
@@ -415,7 +428,8 @@ public class EtlRunner {
                         stage = Side.TARGET;
                         if (emulatedUpsert) {
                             flushUpsertRows(update, insert, probe, writeTypes, keyTypes,
-                                    keyIndexes, pendingUpsertRows, targetDialect, lobTracker);
+                                    keyIndexes, pendingUpsertRows, targetDialect, lobTracker,
+                                    writeBlobFlags, keyBlobFlags);
                         } else {
                             insert.executeBatch();
                         }
@@ -471,7 +485,14 @@ public class EtlRunner {
         } catch (SQLException e) {
             log.warn("ETL task {} failed on the {} side: {}", task.getId(), stage, e.getMessage());
             safeRollback(target);
-            return EtlRunResult.failure(rowsRead, rowsWritten, stage, e.getMessage(),
+            // The same GaussDB batch-mode remedy the sync and CDC paths attach: an operator
+            // who hits "incorrect binary data format in bind parameter N" here needs the URL
+            // change, and the raw driver message does not imply it.
+            String raw = e.getMessage();
+            String message = stage != Side.TARGET || raw == null ? raw
+                    : raw + com.qqmu.jync.util.JdbcErrorAdvice.hintFor(
+                            raw, targetConfig.effectiveType());
+            return EtlRunResult.failure(rowsRead, rowsWritten, stage, message,
                     skippedColumns);
         } catch (RuntimeException e) {
             log.warn("ETL task {} failed in the program: {}", task.getId(), e.getMessage());
@@ -733,15 +754,89 @@ public class EtlRunner {
      */
     static void bindRow(PreparedStatement insert, List<Integer> targetTypes, Object[] values,
                         SqlDialect dialect, LobBinder.Tracker tracker) throws SQLException {
+        bindRow(insert, targetTypes, values, dialect, tracker, null);
+    }
+
+    /** As the 5-arg form, with one A-compatibility blob marker per bound value. */
+    static void bindRow(PreparedStatement insert, List<Integer> targetTypes, Object[] values,
+                        SqlDialect dialect, LobBinder.Tracker tracker,
+                        boolean[] blobFlags) throws SQLException {
         for (int i = 1; i <= targetTypes.size(); i++) {
             Object value = values[i - 1];
             int type = targetTypes.get(i - 1);
+            boolean blob = blobFlags != null && i - 1 < blobFlags.length && blobFlags[i - 1];
             if (value == null) {
-                insert.setNull(i, type);
+                JdbcRowMapper.bindNull(insert, i, type, dialect, blob);
             } else {
-                JdbcRowMapper.bindTargetValue(insert, i, value, type, dialect, tracker);
+                JdbcRowMapper.bindTargetValue(insert, i, value, type, dialect, tracker, blob);
             }
         }
+    }
+
+    /**
+     * Target columns declared as the A-compatibility {@code blob} type, upper-cased; empty
+     * when the target dialect does not split blob from bytea, when no written column is
+     * binary, or when the catalog cannot be read (the bytea bind then stays in place).
+     *
+     * <p>The task's target table may be written schema-qualified, so the configured name is
+     * split before the catalog lookup; unqualified names use the connection's schema.
+     */
+    private static Set<String> blobColumns(Connection target, SqlDialect dialect,
+                                           DatabaseConfig targetConfig, String configuredTable,
+                                           List<Integer> targetTypes) {
+        if (dialect == null || !dialect.bindsACompatibilityBlobColumns()
+                || !targetTypes.stream().anyMatch(EtlRunner::isBinaryType)) {
+            return Set.of();
+        }
+        if (configuredTable == null || configuredTable.isBlank()) {
+            return Set.of();
+        }
+        String schema = targetConfig.getSchemaName();
+        String table = configuredTable.trim();
+        int dot = table.lastIndexOf('.');
+        if (dot >= 0) {
+            schema = table.substring(0, dot).trim();
+            table = table.substring(dot + 1).trim();
+        }
+        try {
+            return TargetTableVerifier.aCompatibilityBlobColumns(target, schema, table,
+                    targetConfig.effectiveType(), false);
+        } catch (SQLException | RuntimeException e) {
+            log.debug("ETL could not read the target column types of {} ({}); binary values"
+                    + " keep the bytea bind", table, e.toString());
+            return Set.of();
+        }
+    }
+
+    private static boolean isBinaryType(Integer type) {
+        return type != null && (type == Types.BLOB || type == Types.BINARY
+                || type == Types.VARBINARY || type == Types.LONGVARBINARY);
+    }
+
+    /** One flag per written column; null when the table has no blob column to divert. */
+    private static boolean[] blobFlags(List<String> columns, Set<String> blobColumns) {
+        if (blobColumns.isEmpty()) {
+            return null;
+        }
+        boolean[] flags = new boolean[columns.size()];
+        for (int i = 0; i < flags.length; i++) {
+            String name = columns.get(i);
+            flags[i] = name != null && blobColumns.contains(name);
+        }
+        return flags;
+    }
+
+    /** The written-column flags aligned with a statement's own bind order. */
+    private static boolean[] pickFlags(boolean[] flags, List<Integer> indexes) {
+        if (flags == null) {
+            return null;
+        }
+        boolean[] picked = new boolean[indexes.size()];
+        for (int i = 0; i < picked.length; i++) {
+            int index = indexes.get(i);
+            picked[i] = index >= 0 && index < flags.length && flags[index];
+        }
+        return picked;
     }
 
     /**
@@ -756,13 +851,14 @@ public class EtlRunner {
     private static void queueUpsertRow(PreparedStatement update, List<Integer> updateTypes,
                                        List<Integer> updateIndexes, Object[] values,
                                        SqlDialect dialect, LobBinder.Tracker tracker,
-                                       List<Object[]> rows) throws SQLException {
+                                       List<Object[]> rows, boolean[] updateBlobFlags)
+            throws SQLException {
         if (update != null) {
             Object[] updateValues = new Object[updateIndexes.size()];
             for (int i = 0; i < updateValues.length; i++) {
                 updateValues[i] = values[updateIndexes.get(i)];
             }
-            bindRow(update, updateTypes, updateValues, dialect, tracker);
+            bindRow(update, updateTypes, updateValues, dialect, tracker, updateBlobFlags);
             update.addBatch();
         }
         rows.add(values);
@@ -787,7 +883,8 @@ public class EtlRunner {
                                         PreparedStatement probe, List<Integer> insertTypes,
                                         List<Integer> keyTypes, List<Integer> keyIndexes,
                                         List<Object[]> rows, SqlDialect dialect,
-                                        LobBinder.Tracker tracker) throws SQLException {
+                                        LobBinder.Tracker tracker, boolean[] insertBlobFlags,
+                                        boolean[] keyBlobFlags) throws SQLException {
         int[] counts = null;
         if (update != null && !rows.isEmpty()) {
             counts = update.executeBatch();
@@ -804,10 +901,10 @@ public class EtlRunner {
                 continue;
             }
             Object[] values = rows.get(i);
-            if (exists(probe, keyTypes, values, keyIndexes, dialect, tracker)) {
+            if (exists(probe, keyTypes, values, keyIndexes, dialect, tracker, keyBlobFlags)) {
                 continue;
             }
-            bindRow(insert, insertTypes, values, dialect, tracker);
+            bindRow(insert, insertTypes, values, dialect, tracker, insertBlobFlags);
             try {
                 insert.executeUpdate();
             } catch (SQLException e) {
@@ -815,7 +912,8 @@ public class EtlRunner {
                 // the INSERT. Only a collision on a key the target now holds is absorbed;
                 // any other integrity violation must surface instead of dropping the row.
                 if (!UniqueViolations.isUniqueViolation(e)
-                        || !exists(probe, keyTypes, values, keyIndexes, dialect, tracker)) {
+                        || !exists(probe, keyTypes, values, keyIndexes, dialect, tracker,
+                                keyBlobFlags)) {
                     throw e;
                 }
             }
@@ -825,12 +923,13 @@ public class EtlRunner {
 
     private static boolean exists(PreparedStatement probe, List<Integer> keyTypes,
                                   Object[] values, List<Integer> keyIndexes, SqlDialect dialect,
-                                  LobBinder.Tracker tracker) throws SQLException {
+                                  LobBinder.Tracker tracker, boolean[] keyBlobFlags)
+            throws SQLException {
         Object[] keyValues = new Object[keyIndexes.size()];
         for (int i = 0; i < keyValues.length; i++) {
             keyValues[i] = values[keyIndexes.get(i)];
         }
-        bindRow(probe, keyTypes, keyValues, dialect, tracker);
+        bindRow(probe, keyTypes, keyValues, dialect, tracker, keyBlobFlags);
         try (ResultSet rs = probe.executeQuery()) {
             return rs.next();
         }

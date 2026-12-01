@@ -40,6 +40,16 @@ public class OpenGaussDialect extends PostgresDialect {
         return true;
     }
 
+    /**
+     * A-compatibility {@code blob} columns (what an external migration tool creates for an
+     * Oracle/DM source) are a distinct type from {@code bytea}; binding bytes as bytea makes
+     * the driver declare the wrong type. Read the target catalog and use the blob path.
+     */
+    @Override
+    public boolean bindsACompatibilityBlobColumns() {
+        return true;
+    }
+
     @Override
     public boolean emulatesKeyOnlyUpsert() {
         return true;

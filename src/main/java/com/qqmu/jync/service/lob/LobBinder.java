@@ -72,11 +72,25 @@ public final class LobBinder {
     public static boolean bind(PreparedStatement ps, int index, Object value,
                                @Nullable Integer targetType, @Nullable SqlDialect dialect,
                                @Nullable Tracker tracker) throws SQLException {
+        return bind(ps, index, value, targetType, dialect, tracker, false);
+    }
+
+    /**
+     * As the 6-arg form, with {@code blobTarget} saying the target column is the
+     * A-compatibility {@code blob} type rather than {@code bytea}. Binary values then leave
+     * through the driver's blob path ({@code setBlob}): the server decodes a {@code bytea}
+     * payload as blob and rejects it with "incorrect binary data format in bind parameter N".
+     * Text values are unaffected.
+     */
+    public static boolean bind(PreparedStatement ps, int index, Object value,
+                               @Nullable Integer targetType, @Nullable SqlDialect dialect,
+                               @Nullable Tracker tracker, boolean blobTarget) throws SQLException {
         if (dialect == null || value == null) {
             return false;
         }
         if (value instanceof LobValue) {
-            return bindLobValue(ps, index, (LobValue) value, targetType, dialect, tracker);
+            return bindLobValue(ps, index, (LobValue) value, targetType, dialect, tracker,
+                    blobTarget);
         }
         if (targetType == null) {
             return false;
@@ -108,6 +122,11 @@ public final class LobBinder {
         }
         if (value instanceof byte[] && isBinaryLob(targetType)) {
             byte[] bytes = (byte[]) value;
+            if (blobTarget) {
+                // The caller binds it with setBlob — the column's own type — regardless of
+                // size; there is no server-side temporary LOB to create here.
+                return false;
+            }
             if (bytes.length <= dialect.maxInlineBinaryBindBytes()) {
                 return false;
             }
@@ -137,14 +156,16 @@ public final class LobBinder {
      */
     private static boolean bindLobValue(PreparedStatement ps, int index, LobValue lob,
                                         @Nullable Integer targetType, SqlDialect dialect,
-                                        @Nullable Tracker tracker)
+                                        @Nullable Tracker tracker, boolean blobTarget)
             throws SQLException {
-        // openGauss / GaussDB bytea: those drivers reject the generic binary stream with
-        // "incorrect binary data format in bind parameter N". A byte[] is the portable
-        // representation for bytea. Large values still go through; the warning only makes
-        // the heap cost visible.
-        if (lob.kind() == LobValue.Kind.BINARY && dialect.bindsBinaryLobAsBytes()
-                && targetType != null && isBinaryTarget(targetType)) {
+        // openGauss / GaussDB binary targets: those drivers reject the generic binary stream
+        // with "incorrect binary data format in bind parameter N". A byte[] is the portable
+        // representation — as bytea (setBytes) normally, as the A-compatibility blob type
+        // (setBlob) when the target catalog says the column is a blob. Large values still go
+        // through; the warning only makes the heap cost visible.
+        if (lob.kind() == LobValue.Kind.BINARY && targetType != null
+                && isBinaryTarget(targetType)
+                && (blobTarget || dialect.bindsBinaryLobAsBytes())) {
             long declaredLength = lob.length();
             // Warn before the allocation when the source told us the size; a one-shot
             // stream reports -1 and can only be described after it has been read.
@@ -161,7 +182,11 @@ public final class LobBinder {
             if (declaredLength <= 0L && bytes.length > BINARY_LOB_WARN_BYTES) {
                 warnLargeMaterialization(bytes.length);
             }
-            ps.setBytes(index, bytes);
+            if (blobTarget) {
+                ps.setBlob(index, new java.io.ByteArrayInputStream(bytes), bytes.length);
+            } else {
+                ps.setBytes(index, bytes);
+            }
             return true;
         }
         try {

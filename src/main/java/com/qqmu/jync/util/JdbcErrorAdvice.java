@@ -25,13 +25,13 @@ public final class JdbcErrorAdvice {
 
     private static final String GAUSSDB_HINT =
             " (Huawei GaussDB's JDBC driver types each batch column from the first bound row;"
-            + " add batchMode=off to this connection's extra parameters — and blobMode=off"
-            + " when the target column is bytea — then retry)";
+            + " add batchMode=off to this connection's extra parameters or custom URL — and"
+            + " blobMode=off when the target column is bytea — then retry)";
 
     // Short on purpose: the CDC card shows only the first 160 characters of the detail.
     private static final String GAUSSDB_CONDITIONAL_HINT =
             " (if the target is Huawei GaussDB, try batchMode=off — and blobMode=off for"
-            + " bytea — in the connection's extra parameters)";
+            + " bytea — in the connection's extra parameters or custom URL)";
 
     private JdbcErrorAdvice() {
     }
