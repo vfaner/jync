@@ -1157,6 +1157,12 @@ public abstract class AbstractSqlDialect implements SqlDialect {
     @Override
     public String getUpdateByPkSql(String schema, String table, List<String> columns,
                                    List<String> pkColumns, boolean guardUnchanged) {
+        // Without a key there is no row to address: "UPDATE t SET c = ? WHERE " is not a
+        // statement. The caller falls back to a plain INSERT, which is what a keyless
+        // update-then-insert emulation means anyway.
+        if (pkColumns.isEmpty()) {
+            return null;
+        }
         List<String> updatable = nonKeyColumns(columns, pkColumns);
         if (updatable.isEmpty()) {
             return null;

@@ -145,6 +145,17 @@ class SqlDialectTest {
         assertThat(sql).startsWith("INSERT INTO").doesNotContain("ON DUPLICATE");
     }
 
+    @Test
+    void updateByKeyWithoutAKeyIsNotAStatement() {
+        List<String> columns = List.of("a", "b");
+        // "UPDATE t SET a = ?, b = ? WHERE " is invalid; a keyless emulation inserts only.
+        assertThat(postgres.getUpdateByPkSql("s", "log", columns, List.of(), false)).isNull();
+        assertThat(new GenericSqlDialect().getUpdateByPkSql("s", "log", columns, List.of(), false))
+                .isNull();
+        assertThat(postgres.getUpdateByPkSql("s", "log", columns, List.of("a"), false))
+                .startsWith("UPDATE").contains("WHERE");
+    }
+
     // --- Type mapping -----------------------------------------------------------------
 
     @Test

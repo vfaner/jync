@@ -168,6 +168,11 @@ public class GenericSqlDialect extends AbstractSqlDialect {
      */
     public String getUpdateByPkSql(String schema, String table, List<String> columns,
                                    List<String> pkColumns, boolean guardUnchanged) {
+        // A keyless table has no WHERE to build; the emulation writes INSERT only (the
+        // applier skips the UPDATE statement when this returns null).
+        if (pkColumns.isEmpty()) {
+            return null;
+        }
         List<String> updatable = nonKeyColumns(columns, pkColumns);
         if (updatable.isEmpty()) {
             return null;
