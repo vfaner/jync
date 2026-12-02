@@ -41,10 +41,11 @@ class JavaKeyLiteralsExistInBothBundlesTest {
 
     /**
      * Keys stored in the metadata database rather than resolved through the message source.
-     * {@code ai.enabled} shares its first segment with the {@code ai.*} UI namespace by
-     * coincidence, so the scan would otherwise demand a sentence for a row key.
+     * {@code ai.enabled} and {@code cluster.enabled} share their first segment with the
+     * {@code ai.*} / {@code cluster.*} UI namespaces by coincidence, so the scan would
+     * otherwise demand a sentence for a row key.
      */
-    private static final Set<String> STORAGE_KEYS = Set.of("ai.enabled");
+    private static final Set<String> STORAGE_KEYS = Set.of("ai.enabled", "cluster.enabled");
 
     /**
      * Spring configuration property names, not message keys: the shared boolean-switch parse

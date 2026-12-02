@@ -1,6 +1,9 @@
 package com.qqmu.jync.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
@@ -27,11 +30,15 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import com.qqmu.jync.model.AppUser;
 import com.qqmu.jync.model.ClusterNode;
 import com.qqmu.jync.model.UserRole;
+import com.qqmu.jync.service.AdminAuditService;
 import com.qqmu.jync.service.auth.SyncUserDetails;
+import com.qqmu.jync.service.settings.ClusterEnabledResolver;
 import com.qqmu.jync.service.cluster.ClusterLeaseService;
 import com.qqmu.jync.service.cluster.ClusterNodeService;
 import com.qqmu.jync.service.cluster.NodeIdentity;
 import com.qqmu.jync.service.cluster.NodeState;
+import com.qqmu.jync.service.settings.SystemSettingKey;
+import com.qqmu.jync.service.settings.SystemSettingService;
 
 @WebMvcTest(ClusterController.class)
 @Import(GlobalModelAdvice.class)
@@ -50,6 +57,15 @@ class ClusterViewTest {
     @MockitoBean
     private NodeState nodeState;
 
+    @MockitoBean
+    private ClusterEnabledResolver enabledResolver;
+
+    @MockitoBean
+    private SystemSettingService settings;
+
+    @MockitoBean
+    private AdminAuditService audit;
+
     @Test
     void thePageShowsNodesAndLeases() throws Exception {
         ClusterNode node = new ClusterNode();
@@ -63,6 +79,8 @@ class ClusterViewTest {
         when(nodes.nodes()).thenReturn(List.of(node));
         when(nodes.online(node)).thenReturn(true);
         when(nodes.enabled()).thenReturn(true);
+        when(enabledResolver.effective()).thenReturn(new ClusterEnabledResolver.Effective(
+                true, ClusterEnabledResolver.Source.DATABASE));
         when(nodes.heartbeatIntervalMs()).thenReturn(10_000L);
         when(nodes.identity()).thenReturn(new NodeIdentity(8443, "2.6.0"));
         when(nodeState.state()).thenReturn(NodeState.State.ACTIVE);
@@ -90,9 +108,11 @@ class ClusterViewTest {
     }
 
     @Test
-    void withoutTheRegistryThePageStillRenders() throws Exception {
+    void withoutTheRegistryThePageStillRendersAndOffersTheSwitch() throws Exception {
         when(nodes.nodes()).thenReturn(List.of());
         when(nodes.enabled()).thenReturn(false);
+        when(enabledResolver.effective()).thenReturn(new ClusterEnabledResolver.Effective(
+                false, ClusterEnabledResolver.Source.DEFAULT));
         when(nodes.heartbeatIntervalMs()).thenReturn(10_000L);
         when(nodes.identity()).thenReturn(new NodeIdentity(8080, "2.6.0"));
         when(nodeState.state()).thenReturn(NodeState.State.ACTIVE);
@@ -102,7 +122,64 @@ class ClusterViewTest {
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
 
-        assertThat(page).contains("sync.cluster.enabled=false");
+        assertThat(page).contains("The cluster registry is off")
+                .contains("/system/cluster/enabled")
+                .contains("Enable cluster registry");
+    }
+
+    @Test
+    void aConfigPinnedSwitchIsShownAsReadOnly() throws Exception {
+        when(nodes.nodes()).thenReturn(List.of());
+        when(nodes.enabled()).thenReturn(true);
+        when(enabledResolver.effective()).thenReturn(new ClusterEnabledResolver.Effective(
+                true, ClusterEnabledResolver.Source.CONFIG));
+        when(enabledResolver.isConfigControlled()).thenReturn(true);
+        when(nodes.heartbeatIntervalMs()).thenReturn(10_000L);
+        when(nodes.identity()).thenReturn(new NodeIdentity(8080, "2.6.0"));
+        when(nodeState.state()).thenReturn(NodeState.State.ACTIVE);
+        when(leases.activeLeases()).thenReturn(List.of());
+
+        String page = mvc.perform(get("/system/cluster").with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("pinned by the configuration file");
+    }
+
+    @Test
+    void enablingWritesTheSharedSettingAndReconcilesThisNode() throws Exception {
+        mvc.perform(post("/system/cluster/enabled").param("enabled", "true")
+                        .with(asAdmin()).with(csrf()))
+                .andExpect(redirectedUrl("/system/cluster"))
+                .andExpect(flash().attribute("message", "msg.cluster.enabled"));
+
+        verify(settings).putBoolean(SystemSettingKey.CLUSTER_ENABLED, true);
+        verify(nodes).reconcile();
+        verify(audit).record(any(), any());
+    }
+
+    @Test
+    void disablingWritesFalse() throws Exception {
+        mvc.perform(post("/system/cluster/enabled").param("enabled", "false")
+                        .with(asAdmin()).with(csrf()))
+                .andExpect(redirectedUrl("/system/cluster"))
+                .andExpect(flash().attribute("message", "msg.cluster.disabled"));
+
+        verify(settings).putBoolean(SystemSettingKey.CLUSTER_ENABLED, false);
+        verify(nodes).reconcile();
+    }
+
+    @Test
+    void aConfigPinnedSwitchCannotBeChangedFromThePage() throws Exception {
+        when(enabledResolver.isConfigControlled()).thenReturn(true);
+
+        mvc.perform(post("/system/cluster/enabled").param("enabled", "true")
+                        .with(asAdmin()).with(csrf()))
+                .andExpect(redirectedUrl("/system/cluster"))
+                .andExpect(flash().attribute("error", "error.cluster.enabled.pinned"));
+
+        verify(settings, never()).putBoolean(any(), anyBoolean());
+        verify(nodes, never()).reconcile();
     }
 
     private static RequestPostProcessor asAdmin() {

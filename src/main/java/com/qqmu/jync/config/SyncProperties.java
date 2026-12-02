@@ -362,20 +362,18 @@ public class SyncProperties {
         private boolean enabled = true;
     }
 
-    /** Large-field handling (v1.7.8). Bound from {@code sync.lob.*}. */
+    /** Multi-instance visibility and lifecycle. Bound from {@code sync.cluster.*}. */
     private final Cluster cluster = new Cluster();
 
     /**
-     * Multi-instance visibility and lifecycle. Disabled by default: a single instance needs no
-     * node registry, and enabled mode writes one row per process into the metadata store. See
-     * docs/superpowers/specs/2026-12-02-jync-multi-instance-ha-design.md.
+     * Multi-instance visibility and lifecycle. Registration is opt-in: the switch lives in the
+     * shared metadata store and can be turned on from 集群管理, or pinned by
+     * {@code sync.cluster.enabled}. Execution is always arbitrated by the database leases,
+     * independent of this switch. See docs/deploy-cluster.md.
      */
     @Getter
     @Setter
     public static class Cluster {
-        /** Writes this node's registry row and heartbeat; also enables the cluster page. */
-        private boolean enabled = false;
-
         /** Heartbeat interval; a node silent for three intervals is shown as offline. */
         private long heartbeatMs = 10_000L;
 

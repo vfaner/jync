@@ -13,6 +13,13 @@ public enum SystemSettingKey {
     AI_ENABLED("ai.enabled"),
 
     /**
+     * Whether this node registers itself in the cluster registry and writes heartbeats; see
+     * {@code ClusterEnabledResolver}. Stored in the shared metadata store, so one save on
+     * 集群管理 reaches every node sharing that store.
+     */
+    CLUSTER_ENABLED("cluster.enabled"),
+
+    /**
      * Local one-time marker: the {@code ops} account has already been seeded or deliberately
      * skipped. Excluded from configuration packages — it is machine state, not configuration.
      * Every {@code seed.*} key shares that rule.

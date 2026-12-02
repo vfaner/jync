@@ -26,11 +26,59 @@
         </div>
     </div>
 
+    <div class="card" style="margin-bottom:16px">
+        <div class="card-head">
+            <h2><svg class="ico"><use href="#hdd-network"/></svg>
+                <span th:text="#{cluster.registry}">Cluster registry</span></h2>
+        </div>
+        <div class="card-body">
+            <dl class="dl pairs">
+                <div class="kv">
+                    <dt th:text="#{cluster.registryCurrent}">Current state</dt>
+                    <dd>
+                        <span class="chip chip-ok" th:if="${clusterEnabled}"
+                              th:text="#{cluster.registryOn}">On</span>
+                        <span class="chip" th:unless="${clusterEnabled}"
+                              th:text="#{cluster.registryOff}">Off</span>
+                    </dd>
+                </div>
+                <div class="kv">
+                    <dt th:text="#{cluster.registrySource}">Source</dt>
+                    <dd>
+                        <span class="chip" th:if="${clusterSource == 'CONFIG'}"
+                              th:text="#{cluster.registrySourceConfig}">Configuration file</span>
+                        <span class="chip" th:if="${clusterSource == 'DATABASE'}"
+                              th:text="#{cluster.registrySourceDatabase}">Set on this page</span>
+                        <span class="chip" th:if="${clusterSource == 'DEFAULT'}"
+                              th:text="#{cluster.registrySourceDefault}">Default</span>
+                    </dd>
+                </div>
+            </dl>
+            <p class="help" th:text="#{cluster.registryHelp}">
+                When on, this node writes a heartbeat every few seconds and appears in the list
+                below. Lease arbitration is always on and is not affected by this switch.
+            </p>
+            <p class="help" th:if="${clusterConfigControlled}"
+               th:text="#{cluster.registryPinned}">
+                This switch is pinned by the configuration file and cannot be changed here.
+            </p>
+            <div class="btn-row" style="margin-top:16px">
+                <form method="post" th:action="@{/system/cluster/enabled}">
+                    <input type="hidden" name="enabled" th:value="${!clusterEnabled}"/>
+                    <button class="btn btn-sm" type="submit"
+                            th:classappend="${clusterEnabled} ? 'btn-ghost' : 'btn-primary'"
+                            th:disabled="${clusterConfigControlled}"
+                            th:text="${clusterEnabled} ? #{cluster.registryDisable} : #{cluster.registryEnable}">Enable</button>
+                </form>
+            </div>
+        </div>
+    </div>
+
     <div class="alert" th:unless="${clusterEnabled}">
         <svg class="ico"><use href="#info-circle"/></svg>
         <div class="alert-body" th:text="#{cluster.disabled}">
-            The cluster registry is off (sync.cluster.enabled=false). This node and its leases
-            are still shown below.
+            The cluster registry is off; this node writes no heartbeat and does not appear in
+            the instance list. Existing leases are still shown below.
         </div>
     </div>
 

@@ -19,20 +19,31 @@ import com.qqmu.jync.model.ClusterNode;
 import com.qqmu.jync.repository.ClusterNodeRepository;
 import com.qqmu.jync.service.cdc.CdcConsumerManager;
 import com.qqmu.jync.service.etl.EtlScheduler;
+import com.qqmu.jync.service.settings.ClusterEnabledResolver;
+import com.qqmu.jync.service.settings.SystemSettingKey;
+import com.qqmu.jync.service.settings.SystemSettingService;
 
 class ClusterNodeServiceTest {
 
     private final ClusterNodeRepository repository = mock(ClusterNodeRepository.class);
     private final CdcConsumerManager cdcConsumers = mock(CdcConsumerManager.class);
     private final EtlScheduler etlScheduler = mock(EtlScheduler.class);
+    private final SystemSettingService settings = mock(SystemSettingService.class);
     private final SyncProperties properties = new SyncProperties();
     private final NodeState state = new NodeState();
     private final NodeIdentity identity =
             new NodeIdentity("db-node-1", 8443, "abcdef123456", "2.6.0");
 
     private ClusterNodeService service() {
-        return new ClusterNodeService(repository, identity, state, properties,
+        // The production constructor; the reconcile test bumps the revision to bypass the cache.
+        return new ClusterNodeService(repository, identity, state,
+                new ClusterEnabledResolver(settings, ""), properties,
                 cdcConsumers, etlScheduler);
+    }
+
+    private void enableRegistry() {
+        when(settings.findBoolean(SystemSettingKey.CLUSTER_ENABLED))
+                .thenReturn(Optional.of(true));
     }
 
     @Test
@@ -44,7 +55,7 @@ class ClusterNodeServiceTest {
 
     @Test
     void withTheRegistryOnAHeartbeatWritesThisNode() {
-        properties.getCluster().setEnabled(true);
+        enableRegistry();
         when(repository.findById(identity.id())).thenReturn(Optional.empty());
 
         service().heartbeatOnce();
@@ -63,7 +74,7 @@ class ClusterNodeServiceTest {
 
     @Test
     void aLaterHeartbeatKeepsTheOriginalStartTimeAndCurrentState() {
-        properties.getCluster().setEnabled(true);
+        enableRegistry();
         Instant started = Instant.now().minusSeconds(3600);
         ClusterNode existing = new ClusterNode();
         existing.setNodeId(identity.id());
@@ -81,7 +92,7 @@ class ClusterNodeServiceTest {
 
     @Test
     void drainStopsNewWorkAndMarksTheNodeDraining() {
-        properties.getCluster().setEnabled(true);
+        enableRegistry();
         when(repository.findById(identity.id())).thenReturn(Optional.empty());
 
         service().drain();
@@ -117,6 +128,22 @@ class ClusterNodeServiceTest {
         when(repository.findAllByOrderByStartedAtAsc()).thenReturn(List.of(older, newer));
 
         assertThat(service().nodes()).containsExactly(older, newer);
+    }
+
+    @Test
+    void reconcileStartsAndStopsTheHeartbeatWithTheSharedSwitch() {
+        when(repository.findById(identity.id())).thenReturn(Optional.empty());
+        enableRegistry();
+        ClusterNodeService service = service();
+
+        service.reconcile();
+        verify(repository).save(any());
+
+        when(settings.findBoolean(SystemSettingKey.CLUSTER_ENABLED))
+                .thenReturn(Optional.of(false));
+        when(settings.revision()).thenReturn(1L);
+        service.reconcile();
+        verify(repository).deleteById(identity.id());
     }
 
     private static ClusterNode node(String id, Instant heartbeat, String status) {

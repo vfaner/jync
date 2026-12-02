@@ -10,6 +10,7 @@ import jakarta.annotation.PreDestroy;
 
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import com.qqmu.jync.config.SyncProperties;
@@ -17,6 +18,7 @@ import com.qqmu.jync.model.ClusterNode;
 import com.qqmu.jync.repository.ClusterNodeRepository;
 import com.qqmu.jync.service.cdc.CdcConsumerManager;
 import com.qqmu.jync.service.etl.EtlScheduler;
+import com.qqmu.jync.service.settings.ClusterEnabledResolver;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -24,9 +26,11 @@ import lombok.extern.slf4j.Slf4j;
  * The cluster registry and this node's lifecycle.
  *
  * <p>Visibility, not authority: execution is still arbitrated by the existing database leases.
- * When {@code sync.cluster.enabled} is on, each process writes one row (node id, version,
- * heartbeat) so an administrator can see which instances are alive; when it is off the registry
- * stays empty and the rest of the application behaves exactly as before.
+ * When the registry is on (turned on from 集群管理, or pinned by {@code sync.cluster.enabled}),
+ * each process writes one row (node id, version, heartbeat) so an administrator can see which
+ * instances are alive; when it is off the registry stays empty and the rest of the application
+ * behaves exactly as before. The switch can change at runtime, so the heartbeat executor is
+ * started and stopped by {@link #reconcile()} rather than at construction.
  *
  * <p>{@link #drain()} is the graceful-exit path: the node stops accepting new work (the lease
  * guards consult {@link NodeState}), stops its CDC consumers and ETL triggers, then stays up
@@ -40,21 +44,30 @@ public class ClusterNodeService {
     /** Rows older than this are noise; the page shows real outages well before it. */
     private static final long PRUNE_AFTER_MS = 7L * 24 * 3600 * 1000;
 
+    /** How often a node re-reads the shared switch; a save on another node lands within this. */
+    private static final long RECONCILE_INTERVAL_MS = 10_000L;
+
     private final ClusterNodeRepository repository;
     private final NodeIdentity identity;
     private final NodeState state;
+    private final ClusterEnabledResolver enabledResolver;
     private final SyncProperties properties;
     private final CdcConsumerManager cdcConsumers;
     private final EtlScheduler etlScheduler;
 
     private ScheduledExecutorService heartbeat;
 
+    /** Set once the context is closing; a late reconcile tick must not restart the heartbeat. */
+    private volatile boolean closed;
+
     public ClusterNodeService(ClusterNodeRepository repository, NodeIdentity identity,
-                              NodeState state, SyncProperties properties,
+                              NodeState state, ClusterEnabledResolver enabledResolver,
+                              SyncProperties properties,
                               CdcConsumerManager cdcConsumers, EtlScheduler etlScheduler) {
         this.repository = repository;
         this.identity = identity;
         this.state = state;
+        this.enabledResolver = enabledResolver;
         this.properties = properties;
         this.cdcConsumers = cdcConsumers;
         this.etlScheduler = etlScheduler;
@@ -62,30 +75,73 @@ public class ClusterNodeService {
 
     @EventListener(ApplicationReadyEvent.class)
     public void onReady() {
-        if (!enabled()) {
+        reconcile();
+    }
+
+    /**
+     * Applies the shared switch to this node's heartbeat: starts the executor and writes the
+     * first row when enabled, stops the executor and removes the row when not. The scheduled
+     * tick makes every node converge within one interval of a save made on another node.
+     */
+    @Scheduled(fixedDelay = RECONCILE_INTERVAL_MS)
+    public void reconcileTick() {
+        reconcile();
+    }
+
+    public synchronized void reconcile() {
+        if (closed) {
             return;
         }
+        boolean wanted = enabled();
+        if (wanted) {
+            if (heartbeat == null) {
+                startHeartbeat();
+            }
+        } else if (heartbeat != null) {
+            stopHeartbeat();
+        }
+    }
+
+    private void startHeartbeat() {
         try {
             heartbeatOnce();
-            repository.deleteByHeartbeatAtBefore(
-                    Instant.now().minusMillis(PRUNE_AFTER_MS));
+            repository.deleteByHeartbeatAtBefore(Instant.now().minusMillis(PRUNE_AFTER_MS));
         } catch (RuntimeException e) {
             // A registry write must never keep Jync from starting; the next heartbeat retries.
             log.warn("Cluster registry unavailable at startup: {}", e.toString());
         }
         long interval = heartbeatIntervalMs();
-        heartbeat = Executors.newSingleThreadScheduledExecutor(runnable -> {
+        ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "jync-cluster-heartbeat");
             thread.setDaemon(true);
             return thread;
         });
-        heartbeat.scheduleWithFixedDelay(() -> {
+        executor.scheduleWithFixedDelay(() -> {
             try {
                 heartbeatOnce();
             } catch (RuntimeException e) {
                 log.warn("Cluster heartbeat failed: {}", e.toString());
             }
         }, interval, interval, TimeUnit.MILLISECONDS);
+        heartbeat = executor;
+        log.info("Cluster registry enabled on {}: heartbeat every {} ms",
+                identity.id(), interval);
+    }
+
+    private void stopHeartbeat() {
+        ScheduledExecutorService executor = heartbeat;
+        heartbeat = null;
+        if (executor != null) {
+            executor.shutdownNow();
+        }
+        try {
+            // The row described a registration that no longer exists; leaving it behind would
+            // show this node as offline for a week until the pruning window passed.
+            repository.deleteById(identity.id());
+        } catch (RuntimeException e) {
+            log.warn("Could not remove the cluster row for {}: {}", identity.id(), e.toString());
+        }
+        log.info("Cluster registry disabled on {}: heartbeat stopped", identity.id());
     }
 
     /** One heartbeat write; public for tests and the drain path. */
@@ -136,9 +192,11 @@ public class ClusterNodeService {
     }
 
     @PreDestroy
-    public void onShutdown() {
+    public synchronized void onShutdown() {
+        closed = true;
         if (heartbeat != null) {
             heartbeat.shutdownNow();
+            heartbeat = null;
         }
         state.stop();
         if (enabled()) {
@@ -156,7 +214,7 @@ public class ClusterNodeService {
     }
 
     public boolean enabled() {
-        return properties.getCluster().isEnabled();
+        return enabledResolver.isEnabled();
     }
 
     public long heartbeatIntervalMs() {
