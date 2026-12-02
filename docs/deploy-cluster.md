@@ -108,3 +108,5 @@ docker compose -f deploy/cluster/docker-compose.cluster.yml up -d
 | 健康检查 503 | 节点是否已撤离（状态 DRAINING）、元数据库连接是否正常、`/login` 是否 200 |
 | 项目不上线 | 另一节点是否持有租约（集群页的租约列表）、源库/目标库连通性 |
 | 撤离后仍被请求 | 负载均衡是否已把就绪检查指向 `/api/health/cluster` 且失败阈值合理 |
+
+跨网络隔离区、通过 DMZ 暂存库衔接的持续同步拓扑见 [relay-staging.md](relay-staging.md)。
