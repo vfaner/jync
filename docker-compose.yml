@@ -5,7 +5,7 @@
 services:
   jync:
     build: .
-    image: jync:2.4.9
+    image: jync:2.5.0
     container_name: jync
     ports:
       - "8080:8080"

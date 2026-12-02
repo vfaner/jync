@@ -33,7 +33,7 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
-    image: jync:2.4.9
+    image: jync:2.5.0
     container_name: jync-oracle
     restart: unless-stopped
     depends_on:
