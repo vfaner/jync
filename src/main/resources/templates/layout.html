@@ -166,8 +166,8 @@
                 </button>
                 <div class="nav-menu">
                     <a class="menu-item" th:if="${isAdmin}" th:href="@{/users}" th:classappend="${activeNav == 'users'} ? 'is-active' : ''">
-                        <svg class="ico"><use href="#key"/></svg>
-                        <span th:text="#{nav.users}">Users</span>
+                        <svg class="ico"><use href="#person"/></svg>
+                        <span th:text="#{nav.users}">User management</span>
                     </a>
                     <a class="menu-item" th:if="${isAdmin}" th:href="@{/system-config}" th:classappend="${activeNav == 'systemConfig'} ? 'is-active' : ''">
                         <svg class="ico"><use href="#sliders"/></svg>

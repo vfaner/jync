@@ -7,59 +7,19 @@
 
     <div class="page-head">
         <div>
-            <h1 th:text="#{users.title}">Users</h1>
+            <h1 th:text="#{users.title}">User management</h1>
             <p class="sub" th:text="#{users.hint}">
                 Local accounts. External (SSO) users are managed by the portal.
             </p>
         </div>
-    </div>
-
-    <!--/* 新建账号：管理员设置初始密码；之后可在下方逐行改角色 / 重置密码。 */-->
-    <div class="card">
-        <div class="card-head">
-            <h2><svg class="ico"><use href="#plus-lg"/></svg>
-                <span th:text="#{users.create}">New account</span></h2>
-        </div>
-        <div class="card-body">
-            <form method="post" th:action="@{/users/create}"
-                  style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">
-                <div class="field" style="margin:0;min-width:180px">
-                    <label for="new-username">
-                        <span th:text="#{users.username}">Login name</span><span class="req">*</span>
-                    </label>
-                    <input class="input" id="new-username" name="username" required
-                           maxlength="64" autocomplete="off">
-                </div>
-                <div class="field" style="margin:0;min-width:180px">
-                    <label for="new-password">
-                        <span th:text="#{users.password}">Initial password</span><span class="req">*</span>
-                    </label>
-                    <input class="input" id="new-password" name="password" type="password"
-                           required minlength="6" maxlength="128" autocomplete="new-password">
-                </div>
-                <div class="field" style="margin:0;min-width:140px">
-                    <label for="new-role" th:text="#{users.role}">Role</label>
-                    <select class="select" id="new-role" name="role">
-                        <option value="VIEWER" th:text="#{role.viewer}">Viewer</option>
-                        <option value="OPS" th:text="#{role.ops}">Ops</option>
-                        <option value="ADMIN" th:text="#{role.admin}">Admin</option>
-                    </select>
-                </div>
-                <button class="btn btn-primary btn-sm" type="submit">
-                    <svg class="ico"><use href="#plus-lg"/></svg>
-                    <span th:text="#{users.createSubmit}">Create</span>
-                </button>
-            </form>
-            <p class="help small muted" th:text="#{users.createHint}">
-                The initial password can be the default one; signing in then forces a change.
-            </p>
+        <div class="page-actions">
+            <button type="button" class="btn btn-primary btn-sm"
+                    data-open-modal="user-create-modal">
+                <svg class="ico"><use href="#plus-lg"/></svg>
+                <span th:text="#{users.create}">New user</span>
+            </button>
         </div>
     </div>
-
-    <!--/* 本地账号作为输入建议；输入框允许填写列表之外的名字（统一认证用户） */-->
-    <datalist id="user-logins">
-        <option th:each="other : ${users}" th:value="${other.user.username}"></option>
-    </datalist>
 
     <div class="card">
         <div class="card-body tight">
@@ -71,9 +31,7 @@
                         <th th:text="#{users.role}">Role</th>
                         <th th:text="#{users.resources}">Resources</th>
                         <th th:text="#{users.createdAt}">Created</th>
-                        <th th:text="#{users.ownership}">Ownership</th>
-                        <th th:text="#{users.resetPassword}">Reset password</th>
-                        <th th:text="#{common.delete}">Delete</th>
+                        <th class="num" th:text="#{common.actions}">Actions</th>
                     </tr>
                     </thead>
                     <tbody>
@@ -103,79 +61,224 @@
                         <td class="mono small" th:text="${s.ownedResources}">0</td>
                         <td class="mono small"
                             th:text="${u.createdAt != null ? #temporals.format(u.createdAt, 'yyyy-MM-dd HH:mm') : '—'}">—</td>
-                        <td>
-                            <div style="display:flex;flex-direction:column;gap:6px">
-                                <!--/* 改名会同步迁移该账号名下资源的归属 */-->
-                                <form method="post" th:action="@{/users/rename}"
-                                      style="display:flex;gap:6px;align-items:center">
-                                    <input type="hidden" name="id" th:value="${u.id}">
-                                    <input class="input" name="newUsername" required maxlength="64"
-                                           th:placeholder="${u.username}" autocomplete="off"
-                                           style="max-width:160px">
-                                    <button class="btn-icon" type="submit" th:title="#{users.renameSave}">
-                                        <svg class="ico"><use href="#pencil"/></svg>
-                                    </button>
-                                </form>
-                                <!--/* 有资源才需要转移；目标是自由输入：可以是本地账号，也可以是
-                                       统一认证用户的登录名（没有 app_user 行）。 */-->
-                                <form method="post" th:action="@{/users/transfer}"
-                                      th:if="${s.ownedResources > 0}"
-                                      style="display:flex;gap:6px;align-items:center">
-                                    <input type="hidden" name="id" th:value="${u.id}">
-                                    <input class="input" name="toUsername" required maxlength="64"
-                                           list="user-logins" autocomplete="off"
-                                           th:placeholder="#{users.transferChoose}"
-                                           style="max-width:160px">
-                                    <button class="btn-icon" type="submit" th:title="#{users.transfer}">
-                                        <svg class="ico"><use href="#arrow-left-right"/></svg>
-                                    </button>
-                                </form>
-                            </div>
-                        </td>
-                        <td>
-                            <form method="post" th:action="@{/users/password}"
-                                  style="display:flex;gap:6px;align-items:center">
-                                <input type="hidden" name="id" th:value="${u.id}">
-                                <input class="input" type="password" name="newPassword" required
-                                       minlength="6" maxlength="128" autocomplete="new-password"
-                                       th:placeholder="#{users.newPassword}" style="max-width:160px">
-                                <button class="btn-icon" type="submit" th:title="#{users.resetPassword}">
+                        <td class="num">
+                            <div style="display:flex;gap:6px;justify-content:flex-end">
+                                <button type="button" class="btn-icon" th:title="#{users.renameTitle}"
+                                        th:attr="data-open-modal=${'user-rename-' + u.id},
+                                                 aria-label=#{users.renameTitle}">
+                                    <svg class="ico"><use href="#pencil"/></svg>
+                                </button>
+                                <button type="button" class="btn-icon" th:title="#{users.passwordTitle}"
+                                        th:attr="data-open-modal=${'user-password-' + u.id},
+                                                 aria-label=#{users.passwordTitle}">
                                     <svg class="ico"><use href="#key"/></svg>
                                 </button>
-                            </form>
-                        </td>
-                        <td>
-                            <form method="post" th:action="@{/users/delete}"
-                                  th:if="${u.id != currentUserId and s.ownedResources == 0}"
-                                  th:attr="data-confirm=#{users.deleteConfirm(${u.username})}">
-                                <input type="hidden" name="id" th:value="${u.id}">
-                                <button class="btn-icon is-danger" type="submit" th:title="#{common.delete}">
+                                <button type="button" class="btn-icon" th:title="#{users.transferTitle}"
+                                        th:if="${s.ownedResources > 0}"
+                                        th:attr="data-open-modal=${'user-transfer-' + u.id},
+                                                 aria-label=#{users.transferTitle}">
+                                    <svg class="ico"><use href="#arrow-left-right"/></svg>
+                                </button>
+                                <button type="button" class="btn-icon is-danger"
+                                        th:title="#{users.deleteTitle}"
+                                        th:if="${u.id != currentUserId}"
+                                        th:attr="data-open-modal=${'user-delete-' + u.id},
+                                                 aria-label=#{users.deleteTitle}">
                                     <svg class="ico"><use href="#trash"/></svg>
                                 </button>
-                            </form>
-                            <span class="help small muted"
-                                  th:if="${u.id != currentUserId and s.ownedResources > 0}"
-                                  th:text="#{users.transferFirst}">Transfer first</span>
+                            </div>
                         </td>
                     </tr>
                     </tbody>
                 </table>
             </div>
-            <p class="help small muted" th:text="#{users.renameHint}">
-                Renaming migrates every resource this account owns; the user must sign in again.
-            </p>
-            <p class="help small muted" th:text="#{users.transferHint}">
-                A transfer target may be a local account or an SSO login name; a non-local name
-                must match exactly, or the resources become administrator-only.
-            </p>
-            <p class="help small muted" th:text="#{users.deleteHint}">
-                Transfer an account's resources before deleting it; deleting never removes resources.
-            </p>
             <p class="help small muted" th:text="#{users.selfHint}">
                 Changing your own role or password, or renaming yourself, signs you out.
             </p>
         </div>
     </div>
+
+    <!--/* 本地账号作为输入建议；转移目标也允许填写列表之外的名字（统一认证用户） */-->
+    <datalist id="user-logins">
+        <option th:each="other : ${users}" th:value="${other.user.username}"></option>
+    </datalist>
+
+    <!--/* 新增用户 */-->
+    <div class="modal" id="user-create-modal" aria-hidden="true" role="dialog" aria-modal="true">
+        <div class="modal-mask" data-close-modal="user-create-modal"></div>
+        <form method="post" th:action="@{/users/create}" class="modal-dialog"
+              style="max-width:460px;text-align:left">
+            <button type="button" class="modal-close" data-close-modal="user-create-modal"
+                    th:aria-label="#{common.cancel}">×</button>
+            <div class="modal-head">
+                <h3 th:text="#{users.createTitle}">New user</h3>
+            </div>
+            <div class="field">
+                <label for="create-username">
+                    <span th:text="#{users.username}">Login name</span><span class="req">*</span>
+                </label>
+                <input class="input" id="create-username" name="username" required
+                       maxlength="64" autocomplete="off">
+            </div>
+            <div class="field">
+                <label for="create-password">
+                    <span th:text="#{users.password}">Initial password</span><span class="req">*</span>
+                </label>
+                <input class="input" id="create-password" name="password" type="password"
+                       required minlength="6" maxlength="128" autocomplete="new-password">
+                <div class="help" th:text="#{users.createHint}">
+                    The initial password can be the default one; signing in then forces a change.
+                </div>
+            </div>
+            <div class="field">
+                <label for="create-role" th:text="#{users.role}">Role</label>
+                <select class="select" id="create-role" name="role">
+                    <option value="VIEWER" th:text="#{role.viewer}">Viewer</option>
+                    <option value="OPS" th:text="#{role.ops}">Ops</option>
+                    <option value="ADMIN" th:text="#{role.admin}">Admin</option>
+                </select>
+            </div>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-ghost btn-sm"
+                        data-close-modal="user-create-modal" th:text="#{common.cancel}">Cancel</button>
+                <button type="submit" class="btn btn-primary btn-sm"
+                        th:text="#{users.createSubmit}">Create</button>
+            </div>
+        </form>
+    </div>
+
+    <!--/* 每个账号一组操作弹窗：修改用户名 / 重置密码 / 转移归属 / 删除 */-->
+    <th:block th:each="s : ${users}" th:with="u=${s.user}">
+        <div class="modal" th:id="${'user-rename-' + u.id}"
+             aria-hidden="true" role="dialog" aria-modal="true">
+            <div class="modal-mask" th:attr="data-close-modal=${'user-rename-' + u.id}"></div>
+            <form method="post" th:action="@{/users/rename}" class="modal-dialog"
+                  style="max-width:460px;text-align:left">
+                <button type="button" class="modal-close"
+                        th:attr="data-close-modal=${'user-rename-' + u.id}"
+                        th:aria-label="#{common.cancel}">×</button>
+                <div class="modal-head">
+                    <h3 th:text="#{users.renameTitle}">Rename login</h3>
+                </div>
+                <input type="hidden" name="id" th:value="${u.id}">
+                <div class="field">
+                    <label th:attr="for=${'rename-input-' + u.id}"
+                           th:text="#{users.username}">Login name</label>
+                    <input class="input" th:id="${'rename-input-' + u.id}" name="newUsername"
+                           required maxlength="64" th:value="${u.username}" autocomplete="off">
+                </div>
+                <p class="help small muted" th:text="#{users.renameHint}">
+                    Renaming migrates every resource this account owns; the user must sign in again.
+                </p>
+                <div class="modal-actions">
+                    <button type="button" class="btn btn-ghost btn-sm"
+                            th:attr="data-close-modal=${'user-rename-' + u.id}"
+                            th:text="#{common.cancel}">Cancel</button>
+                    <button type="submit" class="btn btn-primary btn-sm"
+                            th:text="#{users.renameSubmit}">Save</button>
+                </div>
+            </form>
+        </div>
+
+        <div class="modal" th:id="${'user-password-' + u.id}"
+             aria-hidden="true" role="dialog" aria-modal="true">
+            <div class="modal-mask" th:attr="data-close-modal=${'user-password-' + u.id}"></div>
+            <form method="post" th:action="@{/users/password}" class="modal-dialog"
+                  style="max-width:460px;text-align:left">
+                <button type="button" class="modal-close"
+                        th:attr="data-close-modal=${'user-password-' + u.id}"
+                        th:aria-label="#{common.cancel}">×</button>
+                <div class="modal-head">
+                    <h3 th:text="#{users.passwordTitle}">Reset password</h3>
+                </div>
+                <input type="hidden" name="id" th:value="${u.id}">
+                <div class="field">
+                    <label th:attr="for=${'password-input-' + u.id}"
+                           th:text="#{users.newPassword}">New password</label>
+                    <input class="input" th:id="${'password-input-' + u.id}" type="password"
+                           name="newPassword" required minlength="6" maxlength="128"
+                           autocomplete="new-password">
+                </div>
+                <p class="help small muted" th:text="#{users.passwordHint}">
+                    The account must sign in again; existing sessions are not evicted.
+                </p>
+                <div class="modal-actions">
+                    <button type="button" class="btn btn-ghost btn-sm"
+                            th:attr="data-close-modal=${'user-password-' + u.id}"
+                            th:text="#{common.cancel}">Cancel</button>
+                    <button type="submit" class="btn btn-primary btn-sm"
+                            th:text="#{users.passwordSubmit}">Reset</button>
+                </div>
+            </form>
+        </div>
+
+        <div class="modal" th:id="${'user-transfer-' + u.id}"
+             aria-hidden="true" role="dialog" aria-modal="true">
+            <div class="modal-mask" th:attr="data-close-modal=${'user-transfer-' + u.id}"></div>
+            <form method="post" th:action="@{/users/transfer}" class="modal-dialog"
+                  style="max-width:460px;text-align:left">
+                <button type="button" class="modal-close"
+                        th:attr="data-close-modal=${'user-transfer-' + u.id}"
+                        th:aria-label="#{common.cancel}">×</button>
+                <div class="modal-head">
+                    <h3 th:text="#{users.transferTitle}">Transfer ownership</h3>
+                </div>
+                <input type="hidden" name="id" th:value="${u.id}">
+                <div class="field">
+                    <label th:attr="for=${'transfer-input-' + u.id}"
+                           th:text="#{users.transfer}">Transfer</label>
+                    <input class="input" th:id="${'transfer-input-' + u.id}" name="toUsername"
+                           required maxlength="64" list="user-logins" autocomplete="off"
+                           th:placeholder="#{users.transferChoose}">
+                </div>
+                <p class="help small muted" th:text="#{users.ownedNow(${s.ownedResources})}">
+                    This account owns 0 resources.
+                </p>
+                <p class="help small muted" th:text="#{users.transferHint}">
+                    A target may be a local account or an SSO login name; a non-local name must
+                    match exactly, or the resources become administrator-only.
+                </p>
+                <div class="modal-actions">
+                    <button type="button" class="btn btn-ghost btn-sm"
+                            th:attr="data-close-modal=${'user-transfer-' + u.id}"
+                            th:text="#{common.cancel}">Cancel</button>
+                    <button type="submit" class="btn btn-primary btn-sm"
+                            th:text="#{users.transferSubmit}">Transfer</button>
+                </div>
+            </form>
+        </div>
+
+        <div class="modal" th:id="${'user-delete-' + u.id}" th:if="${u.id != currentUserId}"
+             aria-hidden="true" role="dialog" aria-modal="true">
+            <div class="modal-mask" th:attr="data-close-modal=${'user-delete-' + u.id}"></div>
+            <form method="post" th:action="@{/users/delete}" class="modal-dialog"
+                  style="max-width:460px;text-align:left">
+                <button type="button" class="modal-close"
+                        th:attr="data-close-modal=${'user-delete-' + u.id}"
+                        th:aria-label="#{common.cancel}">×</button>
+                <div class="modal-head">
+                    <h3 th:text="#{users.deleteTitle}">Delete account</h3>
+                </div>
+                <input type="hidden" name="id" th:value="${u.id}">
+                <p class="help small muted" th:if="${s.ownedResources > 0}"
+                   th:text="#{users.deleteBlocked(${s.ownedResources})}">
+                    This account still owns resources; transfer them first.
+                </p>
+                <p class="help small muted" th:if="${s.ownedResources == 0}"
+                   th:text="#{users.deleteConfirm(${u.username})}">
+                    Delete this account?
+                </p>
+                <div class="modal-actions">
+                    <button type="button" class="btn btn-ghost btn-sm"
+                            th:attr="data-close-modal=${'user-delete-' + u.id}"
+                            th:text="#{common.cancel}">Cancel</button>
+                    <button type="submit" class="btn btn-warn btn-sm"
+                            th:if="${s.ownedResources == 0}"
+                            th:text="#{users.deleteSubmit}">Delete</button>
+                </div>
+            </form>
+        </div>
+    </th:block>
 </div>
 </th:block>
 <th:block th:fragment="scripts" th:remove="tag"></th:block>
