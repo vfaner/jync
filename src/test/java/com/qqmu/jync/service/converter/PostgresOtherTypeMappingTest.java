@@ -57,6 +57,34 @@ class PostgresOtherTypeMappingTest {
     }
 
     @Test
+    void uuidStaysNativeOnAPostgresqlTarget() {
+        // The PostgreSQL preset's URL carries stringtype=unspecified, so the text Jync reads
+        // a uuid as binds to a native uuid column. Keeping the source type also keeps keys,
+        // joins and indexes in the source's own domain.
+        assertThat(new PostgresqlDialect().mapType(other("uuid"), DatabaseType.POSTGRESQL))
+                .isEqualTo("UUID");
+    }
+
+    @Test
+    void uuidKeepsThePortableTextLandingOnTheOtherPostgresFamilyProducts() {
+        // KingbaseES/HighGo/openGauss/GaussDB/Vastbase share the family dialect and their
+        // URLs do not get stringtype=unspecified; a native uuid there would reject the text
+        // binds, so they keep varchar(36).
+        assertThat(new PostgresDialect().mapType(other("uuid"), DatabaseType.POSTGRESQL))
+                .isEqualTo("VARCHAR(36)");
+        assertThat(new OpenGaussDialect().mapType(other("uuid"), DatabaseType.POSTGRESQL))
+                .isEqualTo("VARCHAR(36)");
+        assertThat(new GaussDbDialect().mapType(other("uuid"), DatabaseType.POSTGRESQL))
+                .isEqualTo("VARCHAR(36)");
+    }
+
+    @Test
+    void thePostgresqlDialectOnlyClaimsThePostgresqlPreset() {
+        assertThat(new PostgresqlDialect().explicitType()).isEqualTo(DatabaseType.POSTGRESQL);
+        assertThat(new PostgresDialect().explicitType()).isNull();
+    }
+
+    @Test
     void jsonbMapsToClobOnAGenericTarget() {
         assertThat(new GenericSqlDialect().mapType(other("jsonb"),
                 DatabaseType.POSTGRESQL)).isEqualTo("CLOB");
