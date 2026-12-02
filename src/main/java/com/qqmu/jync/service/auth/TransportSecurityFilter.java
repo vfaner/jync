@@ -46,6 +46,14 @@ import lombok.extern.slf4j.Slf4j;
  *       the process; the password arrives in the POST, which is never exempt. A request
  *       that <em>does</em> carry a Cookie (a signed-in browser) is refused like every
  *       other page, because that request would otherwise put the session ID on the wire.</li>
+ *   <li><strong>Machine probes.</strong> {@code GET /api/health/cluster} is the cluster
+ *       readiness probe and its body carries no node identity or session. A loopback
+ *       {@code POST /api/cluster/drain} is the Kubernetes preStop hook, which cannot follow
+ *       a redirect and is already restricted to the host and authenticated by its token.
+ *       Redirecting either one would make the probe succeed unconditionally and leave the
+ *       drain silently unrun: {@code curl -f} treats 3xx as success, and Kubernetes treats
+ *       200–399 as healthy. A remote drain call is <em>not</em> exempt — it is refused here
+ *       or by the controller, whichever runs first.</li>
  * </ul>
  *
  * <p>The switch is read per request through a {@link BooleanSupplier}: it is page-editable
@@ -141,7 +149,8 @@ public class TransportSecurityFilter extends OncePerRequestFilter {
         response.setHeader("Referrer-Policy", "same-origin");
         response.setHeader("Permissions-Policy", "geolocation=(), microphone=(), camera=()");
 
-        if (secure || isUncredentialedLoginProbe(request)) {
+        if (secure || isUncredentialedLoginProbe(request)
+                || isClusterHealthProbe(request) || isLoopbackDrainCall(request)) {
             filterChain.doFilter(request, response);
             return;
         }
@@ -320,5 +329,31 @@ public class TransportSecurityFilter extends OncePerRequestFilter {
             return false;
         }
         return request.getHeader("Cookie") == null;
+    }
+
+    /**
+     * The cluster readiness probe. Public and unauthenticated by design; it answers only
+     * UP/DOWN, the node state and database reachability, never the node identity.
+     */
+    private static boolean isClusterHealthProbe(HttpServletRequest request) {
+        String method = request.getMethod();
+        if (!"GET".equals(method) && !"HEAD".equals(method)) {
+            return false;
+        }
+        return request.getRequestURI()
+                .equals(request.getContextPath() + "/api/health/cluster");
+    }
+
+    /**
+     * The drain hook a container runtime calls on the node itself. The controller already
+     * accepts the call only from loopback with the configured secret; exempting it from the
+     * redirect is what lets that hook work at all, because a hook has no browser to follow a
+     * 307. A remote caller is not exempt.
+     */
+    private static boolean isLoopbackDrainCall(HttpServletRequest request) {
+        return "POST".equals(request.getMethod())
+                && isLoopback(request)
+                && request.getRequestURI()
+                        .equals(request.getContextPath() + "/api/cluster/drain");
     }
 }

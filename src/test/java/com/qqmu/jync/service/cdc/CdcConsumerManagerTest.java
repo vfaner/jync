@@ -205,6 +205,34 @@ class CdcConsumerManagerTest {
     }
 
     @Test
+    void aStartInFlightDuringDrainDoesNotRegisterAfterTheSweep() throws Exception {
+        // 建上下文在监视器外。撤离正好落在这个窗口时,项目还不在 registry 里,stopAll()
+        // 遍历不到它、也就不会递增它的 stopGeneration;drained 标志必须在注册前把门关上,
+        // 否则撤离后的节点上会跑起一个新消费者。
+        CountDownLatch building = new CountDownLatch(1);
+        CountDownLatch letBuildFinish = new CountDownLatch(1);
+        when(lockService.tryAcquireForDaemon(9L, 30_000L)).thenReturn(lock);
+        when(contextFactory.build(any(), anyString(), any())).thenAnswer(invocation -> {
+            building.countDown();
+            letBuildFinish.await(5, TimeUnit.SECONDS);
+            return SyncContext.builder().config(new SyncConfig()).build();
+        });
+
+        Thread start = new Thread(() -> manager.ensureStarted(cdcProject(9L, true)),
+                "in-flight-start");
+        start.start();
+        assertThat(building.await(5, TimeUnit.SECONDS)).isTrue();
+
+        manager.stopAll();
+        letBuildFinish.countDown();
+        start.join(5000);
+
+        assertThat(start.isAlive()).isFalse();
+        assertThat(starter.last).as("撤离后不得注册消费者").isNull();
+        verify(lock).close();
+    }
+
+    @Test
     void aSlowContextBuildDoesNotBlockAStop() throws Exception {
         // build() 连源库和目标库解析默认 schema，最长要等满连接超时。它过去在
         // synchronized 监视器里执行，于是页面上停用任何一个项目（ensureStopped 同样

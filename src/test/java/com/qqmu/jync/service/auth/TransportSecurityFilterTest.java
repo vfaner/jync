@@ -28,10 +28,11 @@ import com.qqmu.jync.util.ClientIpResolver;
  * <p>The switch is off by default because most deployments sit behind a reverse proxy that
  * already terminates TLS. When it is on, plaintext requests are redirected as soon as the
  * app's own HTTPS connector is serving — the mainstream rule, with no exception for the
- * source address. Two exemptions remain: an unauthenticated {@code GET /login} (the
- * container health probe's target, carrying no session cookie), and loopback while no HTTPS
- * endpoint exists at all — the rescue path that keeps a broken certificate from locking the
- * operator out of the page that fixes it.
+ * source address. Exemptions remain for machine endpoints — an unauthenticated
+ * {@code GET /login}, {@code GET /api/health/cluster} (the cluster readiness probe) and a
+ * loopback {@code POST /api/cluster/drain} (the preStop hook, which cannot follow a 307) —
+ * and for loopback while no HTTPS endpoint exists at all: the rescue path that keeps a
+ * broken certificate from locking the operator out of the page that fixes it.
  *
  * <p>An {@code X-Forwarded-Proto} is believed only from a peer named as a trusted proxy,
  * for the same reason {@link ClientIpResolver} does not trust forwarding headers from an
@@ -329,6 +330,40 @@ class TransportSecurityFilterTest {
         assertThat(runWithTls(state(8443, true), false, "", request).getStatus())
                 .isEqualTo(200);
         assertThat(chain.getRequest()).isNotNull();
+    }
+
+    @Test
+    void theClusterHealthProbeIsNeverRedirectedOrRefused() throws Exception {
+        // A readiness probe that gets a 307 looks healthy to Kubernetes (200–399) and to
+        // curl -f, so it would keep passing while the metadata store is down.
+        MockHttpServletRequest request = request("GET", "/api/health/cluster", "10.0.0.5");
+        request.setServerName("example.com");
+
+        assertThat(runWithTls(state(8443, true), true, "", request).getStatus())
+                .isEqualTo(200);
+        assertThat(chain.getRequest()).isNotNull();
+    }
+
+    @Test
+    void theLoopbackDrainCallIsNeverRedirectedOrRefused() throws Exception {
+        // The preStop hook has no browser to follow a 307 and no session; redirecting it
+        // would silently skip the drain. The controller enforces loopback plus the token.
+        MockHttpServletRequest request = request("POST", "/api/cluster/drain", "127.0.0.1");
+        request.setServerName("example.com");
+
+        assertThat(runWithTls(state(8443, true), true, "", request).getStatus())
+                .isEqualTo(200);
+        assertThat(chain.getRequest()).isNotNull();
+    }
+
+    @Test
+    void aRemoteDrainCallIsNotExempt() throws Exception {
+        MockHttpServletRequest request = request("POST", "/api/cluster/drain", "203.0.113.9");
+        request.setServerName("example.com");
+
+        assertThat(runWithTls(state(8443, true), false, "", request).getStatus())
+                .isEqualTo(307);
+        assertThat(chain.getRequest()).isNull();
     }
 
     @Test

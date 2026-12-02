@@ -165,6 +165,15 @@ public class CdcConsumerManager {
      */
     private volatile boolean shuttingDown;
 
+    /**
+     * Set by {@link #stopAll()} when the node drains. Drain is terminal for the process, so a
+     * start that slips in afterwards must not run here. The per-project stop generation is
+     * not enough on its own: a start that is already inside its out-of-monitor context build
+     * is not yet in {@code registry}, so {@link #stopAll()} iterating the registry would
+     * never bump its generation — it would register after the drain had swept the node.
+     */
+    private volatile boolean drained;
+
     @Autowired
     public CdcConsumerManager(ProjectRepository projectRepository,
                               SyncTaskRepository taskRepository,
@@ -293,8 +302,8 @@ public class CdcConsumerManager {
         long stopGeneration;
         SyncLockService.LockHandle lock;
         synchronized (this) {
-            if (shuttingDown) {
-                log.debug("CDC project {} start refused: the context is shutting down",
+            if (shuttingDown || drained) {
+                log.debug("CDC project {} start refused: the node is not accepting CDC work",
                         projectId);
                 return;
             }
@@ -346,14 +355,14 @@ public class CdcConsumerManager {
                             + " prepared; not starting it", projectId);
                     return;
                 }
-                if (shuttingDown) {
-                    // onShutdown() may have run while we were connecting: it saw an empty
-                    // registry (this start was not in it yet), returned, and the bar is now
-                    // up. Registering here would start a consumer after the context closed,
-                    // holding a lease until the JVM dies.
+                if (shuttingDown || drained) {
+                    // onShutdown()/drain() may have run while we were connecting: it saw an
+                    // empty registry (this start was not in it yet), returned, and the bar is
+                    // now up. Registering here would start a consumer after the context
+                    // closed or after the node drained, holding a lease until the JVM dies.
                     lock.close();
-                    log.info("CDC project {} start refused: the context shut down while its"
-                            + " consumer was being prepared", projectId);
+                    log.info("CDC project {} start refused: the node stopped accepting CDC"
+                            + " work while its consumer was being prepared", projectId);
                     return;
                 }
                 Thread thread = starter.start(consumer, "jync-cdc-" + projectId);
@@ -475,11 +484,15 @@ public class CdcConsumerManager {
      * make death within the grace window the expected case; the signature is unchanged.
      */
     /**
-     * Stops every consumer this node runs. A draining node must stop being a CDC executor:
-     * the projects' leases are released as each consumer exits, so another node can take them
-     * over instead of waiting for the TTL.
+     * Stops every consumer this node runs and refuses new ones for the rest of the process.
+     * A draining node must stop being a CDC executor: the projects' leases are released as
+     * each consumer exits, so another node can take them over instead of waiting for the TTL.
      */
     public void stopAll() {
+        // Set before the sweep: a start already inside its context build is not in the
+        // registry yet, so the per-project generation below would miss it. It re-reads this
+        // flag under the monitor before registering.
+        drained = true;
         for (Long projectId : new ArrayList<>(registry.keySet())) {
             ensureStopped(projectId);
         }
@@ -578,7 +591,7 @@ public class CdcConsumerManager {
      */
     @Scheduled(fixedDelayString = "${sync.cdc.supervise-interval-ms:10000}")
     public void supervise() {
-        if (!ready || shuttingDown) {
+        if (!ready || shuttingDown || drained) {
             return;
         }
         registry.entrySet().removeIf(entry -> {
