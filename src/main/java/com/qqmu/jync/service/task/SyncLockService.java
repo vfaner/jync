@@ -51,6 +51,9 @@ public class SyncLockService {
     /** Identifies this process, so an owner can renew or reclaim only its own locks. */
     private final String ownerId;
 
+    /** A draining node refuses new cycles; those already running finish and release. */
+    private final com.qqmu.jync.service.cluster.NodeState state;
+
     private final SyncLockStore store;
     private final SyncProperties properties;
 
@@ -81,11 +84,23 @@ public class SyncLockService {
         return executor;
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
     public SyncLockService(SyncLockStore store, SyncProperties properties,
-                           @org.springframework.beans.factory.annotation.Value("${server.port:8080}") int serverPort) {
+                           com.qqmu.jync.service.cluster.NodeIdentity identity,
+                           com.qqmu.jync.service.cluster.NodeState state) {
+        this.store = store;
+        this.properties = properties;
+        this.ownerId = identity.id();
+        this.state = state;
+        log.info("Sync lock owner id for this instance: {}", ownerId);
+    }
+
+    /** Test/legacy form: its own owner id and an always-active node state. */
+    public SyncLockService(SyncLockStore store, SyncProperties properties, int serverPort) {
         this.store = store;
         this.properties = properties;
         this.ownerId = buildOwnerId(serverPort);
+        this.state = com.qqmu.jync.service.cluster.NodeState.active();
         log.info("Sync lock owner id for this instance: {}", ownerId);
     }
 
@@ -147,6 +162,12 @@ public class SyncLockService {
     }
 
     private LockHandle tryAcquire(Long projectId, long ttlMs, int maxRenewals, boolean daemon) {
+        if (state.draining()) {
+            // The node is leaving the cluster: no new cycle may start here. A running cycle
+            // keeps its handle and finishes; it is never interrupted mid-batch.
+            log.debug("Node is draining; refusing a new lease for project {}", projectId);
+            return null;
+        }
         Semaphore jvmLock = jvmLocks.computeIfAbsent(projectId, id -> new Semaphore(1));
         if (!jvmLock.tryAcquire()) {
             log.debug("Project {} is already syncing in this JVM; skipping this fire", projectId);

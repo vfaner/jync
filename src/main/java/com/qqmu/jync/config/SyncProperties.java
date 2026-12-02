@@ -363,6 +363,23 @@ public class SyncProperties {
     }
 
     /** Large-field handling (v1.7.8). Bound from {@code sync.lob.*}. */
+    private final Cluster cluster = new Cluster();
+
+    /**
+     * Multi-instance visibility and lifecycle. Disabled by default: a single instance needs no
+     * node registry, and enabled mode writes one row per process into the metadata store. See
+     * docs/superpowers/specs/2026-12-02-jync-multi-instance-ha-design.md.
+     */
+    @Getter
+    @Setter
+    public static class Cluster {
+        /** Writes this node's registry row and heartbeat; also enables the cluster page. */
+        private boolean enabled = false;
+
+        /** Heartbeat interval; a node silent for three intervals is shown as offline. */
+        private long heartbeatMs = 10_000L;
+    }
+
     private final Lob lob = new Lob();
 
     /**

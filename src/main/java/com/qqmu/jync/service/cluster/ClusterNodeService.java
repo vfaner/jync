@@ -1,0 +1,182 @@
+package com.qqmu.jync.service.cluster;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
+import jakarta.annotation.PreDestroy;
+
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.stereotype.Service;
+
+import com.qqmu.jync.config.SyncProperties;
+import com.qqmu.jync.model.ClusterNode;
+import com.qqmu.jync.repository.ClusterNodeRepository;
+import com.qqmu.jync.service.cdc.CdcConsumerManager;
+import com.qqmu.jync.service.etl.EtlScheduler;
+
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * The cluster registry and this node's lifecycle.
+ *
+ * <p>Visibility, not authority: execution is still arbitrated by the existing database leases.
+ * When {@code sync.cluster.enabled} is on, each process writes one row (node id, version,
+ * heartbeat) so an administrator can see which instances are alive; when it is off the registry
+ * stays empty and the rest of the application behaves exactly as before.
+ *
+ * <p>{@link #drain()} is the graceful-exit path: the node stops accepting new work (the lease
+ * guards consult {@link NodeState}), stops its CDC consumers and ETL triggers, then stays up
+ * for inspection or is terminated by the platform. Cycles already running finish at their own
+ * batch boundaries and release their leases.
+ */
+@Service
+@Slf4j
+public class ClusterNodeService {
+
+    /** Rows older than this are noise; the page shows real outages well before it. */
+    private static final long PRUNE_AFTER_MS = 7L * 24 * 3600 * 1000;
+
+    private final ClusterNodeRepository repository;
+    private final NodeIdentity identity;
+    private final NodeState state;
+    private final SyncProperties properties;
+    private final CdcConsumerManager cdcConsumers;
+    private final EtlScheduler etlScheduler;
+
+    private ScheduledExecutorService heartbeat;
+
+    public ClusterNodeService(ClusterNodeRepository repository, NodeIdentity identity,
+                              NodeState state, SyncProperties properties,
+                              CdcConsumerManager cdcConsumers, EtlScheduler etlScheduler) {
+        this.repository = repository;
+        this.identity = identity;
+        this.state = state;
+        this.properties = properties;
+        this.cdcConsumers = cdcConsumers;
+        this.etlScheduler = etlScheduler;
+    }
+
+    @EventListener(ApplicationReadyEvent.class)
+    public void onReady() {
+        if (!enabled()) {
+            return;
+        }
+        try {
+            heartbeatOnce();
+            repository.deleteByHeartbeatAtBefore(
+                    Instant.now().minusMillis(PRUNE_AFTER_MS));
+        } catch (RuntimeException e) {
+            // A registry write must never keep Jync from starting; the next heartbeat retries.
+            log.warn("Cluster registry unavailable at startup: {}", e.toString());
+        }
+        long interval = heartbeatIntervalMs();
+        heartbeat = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "jync-cluster-heartbeat");
+            thread.setDaemon(true);
+            return thread;
+        });
+        heartbeat.scheduleWithFixedDelay(() -> {
+            try {
+                heartbeatOnce();
+            } catch (RuntimeException e) {
+                log.warn("Cluster heartbeat failed: {}", e.toString());
+            }
+        }, interval, interval, TimeUnit.MILLISECONDS);
+    }
+
+    /** One heartbeat write; public for tests and the drain path. */
+    public void heartbeatOnce() {
+        if (!enabled()) {
+            return;
+        }
+        Instant now = Instant.now();
+        ClusterNode node = repository.findById(identity.id()).orElseGet(ClusterNode::new);
+        node.setNodeId(identity.id());
+        node.setHost(identity.host());
+        node.setPort(identity.port());
+        node.setVersion(identity.version());
+        if (node.getStartedAt() == null) {
+            node.setStartedAt(identity.startedAt());
+        }
+        node.setHeartbeatAt(now);
+        node.setState(state.state().name());
+        repository.save(node);
+    }
+
+    /**
+     * Takes this node out of service: refuse new leases, stop the daemons and triggers, keep the
+     * registry row alive as DRAINING until the process actually stops. Running cycles are not
+     * interrupted; they finish and release their own leases.
+     */
+    public void drain() {
+        state.drain();
+        if (enabled()) {
+            try {
+                heartbeatOnce();
+            } catch (RuntimeException e) {
+                log.warn("Cluster heartbeat failed while draining: {}", e.toString());
+            }
+        }
+        try {
+            cdcConsumers.stopAll();
+        } catch (RuntimeException e) {
+            log.warn("Stopping CDC consumers during drain failed: {}", e.toString());
+        }
+        try {
+            etlScheduler.shutdown();
+        } catch (RuntimeException e) {
+            log.warn("Stopping the ETL scheduler during drain failed: {}", e.toString());
+        }
+        log.warn("Node {} is draining: no new sync/CDC/ETL work starts here; running work"
+                + " finishes and releases its leases", identity.id());
+    }
+
+    @PreDestroy
+    public void onShutdown() {
+        if (heartbeat != null) {
+            heartbeat.shutdownNow();
+        }
+        state.stop();
+        if (enabled()) {
+            try {
+                heartbeatOnce();
+            } catch (RuntimeException e) {
+                log.debug("Could not mark node {} stopped: {}", identity.id(), e.toString());
+            }
+        }
+    }
+
+    /** Registry rows, oldest first. The page computes online/offline from the heartbeat. */
+    public List<ClusterNode> nodes() {
+        return repository.findAllByOrderByStartedAtAsc();
+    }
+
+    public boolean enabled() {
+        return properties.getCluster().isEnabled();
+    }
+
+    public long heartbeatIntervalMs() {
+        return Math.max(1_000L, properties.getCluster().getHeartbeatMs());
+    }
+
+    /** A row is online while its heartbeat is inside three intervals and it is not stopped. */
+    public boolean online(ClusterNode node) {
+        if (node.getHeartbeatAt() == null) {
+            return false;
+        }
+        if (NodeState.State.STOPPED.name().equals(node.getState())
+                || NodeState.State.DRAINING.name().equals(node.getState())) {
+            return false;
+        }
+        return node.getHeartbeatAt().isAfter(
+                Instant.now().minusMillis(heartbeatIntervalMs() * 3));
+    }
+
+    public NodeIdentity identity() {
+        return identity;
+    }
+}

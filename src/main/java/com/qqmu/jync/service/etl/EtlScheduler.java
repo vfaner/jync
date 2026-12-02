@@ -64,7 +64,7 @@ public class EtlScheduler {
     }
 
     @PreDestroy
-    void shutdown() {
+    public void shutdown() {
         scheduler.shutdown();
     }
 

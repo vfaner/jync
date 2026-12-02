@@ -75,7 +75,10 @@ public class SecurityConfig {
             // A Prometheus server cannot hold a session. The controller itself demands the
             // bearer token and closes the path when the token is unset, so "public" here
             // means "outside form login", not "unauthenticated".
-            "/api/metrics/prometheus"
+            "/api/metrics/prometheus",
+            // Load balancer / Kubernetes readiness probe. The body carries no node identity
+            // (no host name) — only UP/DOWN, the state and the metadata-store answer.
+            "/api/health/cluster"
     };
 
     /**
@@ -86,6 +89,8 @@ public class SecurityConfig {
      * {@link #ADMIN_ONLY_POST} so the blanket writer rule below cannot reach them.
      */
     static final String[] ADMIN_ONLY_GET = {
+            // The cluster page shows every instance, its host name and the leases it holds.
+            "/system/cluster",
             "/ai/new", "/ai/*/edit",
             // The external-authentication page holds the endpoints credentials are sent to and
             // the shared secret's configuration; only an administrator configures SSO. The
@@ -189,6 +194,7 @@ public class SecurityConfig {
      */
     static final String[] ADMIN_ONLY_POST = {
             "/system-config/**", "/external-auth/**", "/alert-settings/**", "/users/**",
+            "/system/cluster/**",
             "/ai/**", "/api/ai/**",
             "/api/upgrade/**", "/api/diagnostics/**",
             "/change-logs/purge", "/audits/purge", "/system-logs/purge",

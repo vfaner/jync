@@ -1,7 +1,5 @@
 package com.qqmu.jync.service.etl;
 
-import java.net.InetAddress;
-import java.security.SecureRandom;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -67,19 +65,29 @@ public class EtlExecutionGuard {
     /** Null for a guard that only needs to keep one JVM from double-running (tests). */
     private final EtlLeaseStore leaseStore;
     private final String ownerId;
+    /** A draining node refuses new runs; ones already running finish and release. */
+    private final com.qqmu.jync.service.cluster.NodeState nodeState;
 
     public EtlExecutionGuard() {
-        this(null, "local");
+        this(null, "local", com.qqmu.jync.service.cluster.NodeState.active());
     }
 
     @Autowired
-    public EtlExecutionGuard(EtlLeaseStore leaseStore) {
-        this(leaseStore, buildOwnerId());
+    public EtlExecutionGuard(EtlLeaseStore leaseStore,
+                             com.qqmu.jync.service.cluster.NodeIdentity identity,
+                             com.qqmu.jync.service.cluster.NodeState nodeState) {
+        this(leaseStore, identity.id(), nodeState);
     }
 
     EtlExecutionGuard(EtlLeaseStore leaseStore, String ownerId) {
+        this(leaseStore, ownerId, com.qqmu.jync.service.cluster.NodeState.active());
+    }
+
+    EtlExecutionGuard(EtlLeaseStore leaseStore, String ownerId,
+                      com.qqmu.jync.service.cluster.NodeState nodeState) {
         this.leaseStore = leaseStore;
         this.ownerId = ownerId;
+        this.nodeState = nodeState;
         log.info("ETL execution guard owner id: {}", ownerId);
     }
 
@@ -89,6 +97,11 @@ public class EtlExecutionGuard {
     }
 
     public boolean tryAcquire(String key) {
+        if (nodeState.draining()) {
+            // The node is leaving the cluster: a run started now would compete for the lease
+            // with the node taking over, or worse, be interrupted by the shutdown.
+            return false;
+        }
         if (!running.add(key)) {
             return false;
         }
@@ -315,23 +328,4 @@ public class EtlExecutionGuard {
      * answer {@code getLocalHost()} with the same name, and two genuine instances sharing an
      * owner id would each read the other's lease as their own.
      */
-    private static String buildOwnerId() {
-        String host;
-        try {
-            host = InetAddress.getLocalHost().getHostName();
-        } catch (Exception e) {
-            host = "unknown-host";
-        }
-        if (host.length() > 120) {
-            host = host.substring(0, 120);
-        }
-        byte[] suffix = new byte[6];
-        new SecureRandom().nextBytes(suffix);
-        StringBuilder hex = new StringBuilder(12);
-        for (byte b : suffix) {
-            hex.append(Character.forDigit((b >> 4) & 0xF, 16))
-                    .append(Character.forDigit(b & 0xF, 16));
-        }
-        return host + ":" + hex;
-    }
 }

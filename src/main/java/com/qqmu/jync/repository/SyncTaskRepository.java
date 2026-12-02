@@ -22,6 +22,9 @@ public interface SyncTaskRepository extends JpaRepository<SyncTask, Long> {
 
     List<SyncTask> findByStatus(TaskStatus status);
 
+    /** Rows currently carrying a project lease — the cluster page's sync-lease view. */
+    List<SyncTask> findByLockOwnerIsNotNull();
+
     /** Row count by status; the dashboard needs the number, not the rows (and their LOBs). */
     long countByStatus(TaskStatus status);
 

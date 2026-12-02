@@ -147,7 +147,7 @@
                    用户可见。更新提示放两处：折叠状态下挂在「系统管理」触发器角上，展开后
                    「系统信息」项角上仍有一枚，位置与 id 都与旧版一致。 */-->
             <div class="nav-group nav-links-group nav-system"
-                 th:classappend="${activeNav == 'settings' or activeNav == 'systemConfig' or activeNav == 'users'} ? 'is-active' : ''">
+                 th:classappend="${activeNav == 'settings' or activeNav == 'systemConfig' or activeNav == 'users' or activeNav == 'cluster'} ? 'is-active' : ''">
                 <button type="button" class="nav-trigger nav-link-trigger"
                         aria-haspopup="true" aria-expanded="false">
                     <svg class="ico"><use href="#gear"/></svg>
@@ -168,6 +168,10 @@
                     <a class="menu-item" th:if="${isAdmin}" th:href="@{/users}" th:classappend="${activeNav == 'users'} ? 'is-active' : ''">
                         <svg class="ico"><use href="#person"/></svg>
                         <span th:text="#{nav.users}">User management</span>
+                    </a>
+                    <a class="menu-item" th:if="${isAdmin}" th:href="@{/system/cluster}" th:classappend="${activeNav == 'cluster'} ? 'is-active' : ''">
+                        <svg class="ico"><use href="#hdd-network"/></svg>
+                        <span th:text="#{nav.cluster}">Cluster</span>
                     </a>
                     <a class="menu-item" th:if="${isAdmin}" th:href="@{/system-config}" th:classappend="${activeNav == 'systemConfig'} ? 'is-active' : ''">
                         <svg class="ico"><use href="#sliders"/></svg>

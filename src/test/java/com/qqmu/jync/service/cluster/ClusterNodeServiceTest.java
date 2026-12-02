@@ -1,0 +1,129 @@
+package com.qqmu.jync.service.cluster;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import com.qqmu.jync.config.SyncProperties;
+import com.qqmu.jync.model.ClusterNode;
+import com.qqmu.jync.repository.ClusterNodeRepository;
+import com.qqmu.jync.service.cdc.CdcConsumerManager;
+import com.qqmu.jync.service.etl.EtlScheduler;
+
+class ClusterNodeServiceTest {
+
+    private final ClusterNodeRepository repository = mock(ClusterNodeRepository.class);
+    private final CdcConsumerManager cdcConsumers = mock(CdcConsumerManager.class);
+    private final EtlScheduler etlScheduler = mock(EtlScheduler.class);
+    private final SyncProperties properties = new SyncProperties();
+    private final NodeState state = new NodeState();
+    private final NodeIdentity identity =
+            new NodeIdentity("db-node-1", 8443, "abcdef123456", "2.6.0");
+
+    private ClusterNodeService service() {
+        return new ClusterNodeService(repository, identity, state, properties,
+                cdcConsumers, etlScheduler);
+    }
+
+    @Test
+    void withTheRegistryOffNoRowIsWritten() {
+        service().heartbeatOnce();
+
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void withTheRegistryOnAHeartbeatWritesThisNode() {
+        properties.getCluster().setEnabled(true);
+        when(repository.findById(identity.id())).thenReturn(Optional.empty());
+
+        service().heartbeatOnce();
+
+        ArgumentCaptor<ClusterNode> saved = ArgumentCaptor.forClass(ClusterNode.class);
+        verify(repository).save(saved.capture());
+        ClusterNode node = saved.getValue();
+        assertThat(node.getNodeId()).isEqualTo(identity.id());
+        assertThat(node.getHost()).isEqualTo("db-node-1");
+        assertThat(node.getPort()).isEqualTo(8443);
+        assertThat(node.getVersion()).isEqualTo("2.6.0");
+        assertThat(node.getState()).isEqualTo("ACTIVE");
+        assertThat(node.getHeartbeatAt()).isNotNull();
+        assertThat(node.getStartedAt()).isNotNull();
+    }
+
+    @Test
+    void aLaterHeartbeatKeepsTheOriginalStartTimeAndCurrentState() {
+        properties.getCluster().setEnabled(true);
+        Instant started = Instant.now().minusSeconds(3600);
+        ClusterNode existing = new ClusterNode();
+        existing.setNodeId(identity.id());
+        existing.setStartedAt(started);
+        when(repository.findById(identity.id())).thenReturn(Optional.of(existing));
+        state.drain();
+
+        service().heartbeatOnce();
+
+        ArgumentCaptor<ClusterNode> saved = ArgumentCaptor.forClass(ClusterNode.class);
+        verify(repository).save(saved.capture());
+        assertThat(saved.getValue().getStartedAt()).isEqualTo(started);
+        assertThat(saved.getValue().getState()).isEqualTo("DRAINING");
+    }
+
+    @Test
+    void drainStopsNewWorkAndMarksTheNodeDraining() {
+        properties.getCluster().setEnabled(true);
+        when(repository.findById(identity.id())).thenReturn(Optional.empty());
+
+        service().drain();
+
+        assertThat(state.state()).isEqualTo(NodeState.State.DRAINING);
+        verify(cdcConsumers).stopAll();
+        verify(etlScheduler).shutdown();
+        ArgumentCaptor<ClusterNode> saved = ArgumentCaptor.forClass(ClusterNode.class);
+        verify(repository).save(saved.capture());
+        assertThat(saved.getValue().getState()).isEqualTo("DRAINING");
+    }
+
+    @Test
+    void onlineRequiresAHeartbeatInsideThreeIntervals() {
+        properties.getCluster().setHeartbeatMs(10_000);
+        ClusterNode fresh = node("fresh", Instant.now(), "ACTIVE");
+        ClusterNode stale = node("stale", Instant.now().minusSeconds(31), "ACTIVE");
+        ClusterNode stopped = node("stopped", Instant.now(), "STOPPED");
+        ClusterNode draining = node("draining", Instant.now(), "DRAINING");
+
+        ClusterNodeService service = service();
+        assertThat(service.online(fresh)).isTrue();
+        assertThat(service.online(stale)).isFalse();
+        assertThat(service.online(stopped)).isFalse();
+        assertThat(service.online(draining)).isFalse();
+        assertThat(service.online(node("never", null, "ACTIVE"))).isFalse();
+    }
+
+    @Test
+    void nodesAreListedOldestFirst() {
+        ClusterNode older = node("a", Instant.now(), "ACTIVE");
+        ClusterNode newer = node("b", Instant.now(), "ACTIVE");
+        when(repository.findAllByOrderByStartedAtAsc()).thenReturn(List.of(older, newer));
+
+        assertThat(service().nodes()).containsExactly(older, newer);
+    }
+
+    private static ClusterNode node(String id, Instant heartbeat, String status) {
+        ClusterNode node = new ClusterNode();
+        node.setNodeId(id);
+        node.setHeartbeatAt(heartbeat);
+        node.setState(status);
+        return node;
+    }
+}

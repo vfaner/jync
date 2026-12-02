@@ -58,4 +58,21 @@ class SyncLockServiceTest {
             handle.close();
         }
     }
+
+    @Test
+    void aDrainingNodeStartsNoNewCycle() {
+        SyncLockStore store = mock(SyncLockStore.class);
+        com.qqmu.jync.service.cluster.NodeState state =
+                new com.qqmu.jync.service.cluster.NodeState();
+        SyncLockService service = new SyncLockService(store, new SyncProperties(),
+                new com.qqmu.jync.service.cluster.NodeIdentity(8080, "test"), state);
+
+        state.drain();
+
+        assertThat(service.tryAcquire(1L)).isNull();
+        assertThat(service.tryAcquireForDaemon(1L, 30_000L)).isNull();
+        // The gate fires before any metadata write: draining must not touch the store.
+        verify(store, org.mockito.Mockito.never())
+                .acquire(eq(1L), anyString(), anyLong());
+    }
 }

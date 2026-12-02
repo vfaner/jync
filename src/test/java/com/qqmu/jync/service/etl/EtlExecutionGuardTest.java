@@ -265,4 +265,16 @@ class EtlExecutionGuardTest {
             }
         }
     }
+
+    @Test
+    void aDrainingNodeStartsNoNewRun() {
+        com.qqmu.jync.service.cluster.NodeState state =
+                new com.qqmu.jync.service.cluster.NodeState();
+        EtlExecutionGuard draining = new EtlExecutionGuard(null, "node-a", state);
+        state.drain();
+
+        assertThat(draining.tryAcquire(1L)).isFalse();
+        assertThat(draining.tryAcquire("batch:1")).isFalse();
+        assertThat(draining.isRunning(1L)).isFalse();
+    }
 }

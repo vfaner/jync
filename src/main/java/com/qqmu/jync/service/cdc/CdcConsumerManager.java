@@ -474,6 +474,17 @@ public class CdcConsumerManager {
      * load's chunk-boundary interrupt check and the consumer's quiet stop-requested exit
      * make death within the grace window the expected case; the signature is unchanged.
      */
+    /**
+     * Stops every consumer this node runs. A draining node must stop being a CDC executor:
+     * the projects' leases are released as each consumer exits, so another node can take them
+     * over instead of waiting for the TTL.
+     */
+    public void stopAll() {
+        for (Long projectId : new ArrayList<>(registry.keySet())) {
+            ensureStopped(projectId);
+        }
+    }
+
     public void ensureStopped(Long projectId) {
         Registration registration;
         synchronized (this) {

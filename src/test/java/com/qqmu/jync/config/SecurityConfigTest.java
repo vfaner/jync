@@ -790,4 +790,23 @@ class SecurityConfigTest {
                 .andExpect(redirectedUrl("/?denied"));
         assertThat(statusOf(post(AN_API_WRITE).with(asAdmin()))).isEqualTo(403);
     }
+
+    // ── 集群页与健康检查 ────────────────────────────────────────────────
+
+    /** The cluster page shows host names and lease owners, so an operator never sees it. */
+    @Test
+    void theClusterPageIsAdministratorOnly() throws Exception {
+        mvc.perform(get("/system/cluster").with(asOps()))
+                .andExpect(redirectedUrl("/?denied"));
+        assertThat(statusOf(get("/system/cluster").with(asAdmin()))).isEqualTo(200);
+    }
+
+    /**
+     * A load balancer cannot hold a session, and a draining node must still answer — the probe
+     * is public on purpose. Its body carries no host name (see ClusterHealthController).
+     */
+    @Test
+    void theClusterHealthProbeNeedsNoSession() throws Exception {
+        assertThat(statusOf(get("/api/health/cluster"))).isEqualTo(200);
+    }
 }

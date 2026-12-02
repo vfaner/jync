@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: page(~{::content}, ~{::scripts}, 'cluster', 'cluster.title')}">
+<body>
+<th:block th:fragment="content" th:remove="tag">
+<div th:remove="tag">
+
+    <div class="page-head">
+        <div>
+            <h1 th:text="#{cluster.title}">Cluster</h1>
+            <p class="sub" th:text="#{cluster.subtitle}">
+                Instances sharing this metadata store, and the execution leases they hold.
+            </p>
+        </div>
+        <div class="page-actions">
+            <form method="post" th:action="@{/system/cluster/drain}"
+                  th:if="${thisNodeState == 'ACTIVE'}"
+                  th:attr="data-confirm=#{cluster.drainConfirm}" style="display:inline">
+                <button type="submit" class="btn btn-warn btn-sm">
+                    <svg class="ico"><use href="#pause-fill"/></svg>
+                    <span th:text="#{cluster.drain}">Drain this node</span>
+                </button>
+            </form>
+            <span class="badge badge-warn" th:if="${thisNodeState != 'ACTIVE'}"
+                  th:text="#{${'cluster.state.' + thisNodeState}}">Draining</span>
+        </div>
+    </div>
+
+    <div class="alert" th:unless="${clusterEnabled}">
+        <svg class="ico"><use href="#info-circle"/></svg>
+        <div class="alert-body" th:text="#{cluster.disabled}">
+            The cluster registry is off (sync.cluster.enabled=false). This node and its leases
+            are still shown below.
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-head">
+            <h2><svg class="ico"><use href="#hdd-network"/></svg>
+                <span th:text="#{cluster.nodes}">Instances</span>
+                <span class="badge badge-mute" th:text="${#lists.size(nodes)}">0</span></h2>
+            <span class="help small muted"
+                  th:text="#{cluster.heartbeatHint(${heartbeatMs})}">Heartbeat every 10s.</span>
+        </div>
+        <div class="card-body tight">
+            <div th:if="${#lists.isEmpty(nodes)}" class="empty">
+                <p th:text="#{cluster.emptyNodes}">No instance is registered.</p>
+            </div>
+            <div th:unless="${#lists.isEmpty(nodes)}" class="tbl-wrap">
+                <table class="tbl">
+                    <thead>
+                    <tr>
+                        <th th:text="#{cluster.node}">Node</th>
+                        <th th:text="#{cluster.version}">Version</th>
+                        <th th:text="#{cluster.state}">State</th>
+                        <th th:text="#{cluster.heartbeat}">Heartbeat</th>
+                        <th th:text="#{cluster.started}">Started</th>
+                        <th th:text="#{cluster.reachability}">Reachability</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    <tr th:each="node : ${nodes}">
+                        <td>
+                            <span class="mono small" th:text="${node.nodeId}">host</span>
+                            <span class="badge badge-brand" th:if="${node.nodeId == thisNodeId}"
+                                  th:text="#{cluster.thisNode}">This</span>
+                        </td>
+                        <td class="mono small" th:text="${node.version}">2.6.0</td>
+                        <td>
+                            <span class="chip" th:if="${node.state != null}"
+                                  th:text="#{${'cluster.state.' + node.state}}">Active</span>
+                        </td>
+                        <td class="mono small"
+                            th:text="${node.heartbeatAt != null}
+                                     ? ${#temporals.format(node.heartbeatAt, 'yyyy-MM-dd HH:mm:ss')}
+                                     : '—'">—</td>
+                        <td class="mono small"
+                            th:text="${node.startedAt != null}
+                                     ? ${#temporals.format(node.startedAt, 'yyyy-MM-dd HH:mm:ss')}
+                                     : '—'">—</td>
+                        <td>
+                            <span class="badge badge-ok" th:if="${online[node.nodeId]}"
+                                  th:text="#{cluster.online}">Online</span>
+                            <span class="badge badge-danger" th:unless="${online[node.nodeId]}"
+                                  th:text="#{cluster.offline}">Offline</span>
+                        </td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+        <div class="card-head">
+            <h2><svg class="ico"><use href="#lock-fill"/></svg>
+                <span th:text="#{cluster.leases}">Execution leases</span>
+                <span class="badge badge-mute" th:text="${#lists.size(leases)}">0</span></h2>
+        </div>
+        <div class="card-body tight">
+            <p class="help small muted" th:text="#{cluster.leasesHint}">
+                A lease is what prevents two instances from running the same project. Draining
+                this node releases nothing forcibly: running work finishes and releases its own.
+            </p>
+            <div th:if="${#lists.isEmpty(leases)}" class="empty">
+                <p th:text="#{cluster.emptyLeases}">No execution lease is held right now.</p>
+            </div>
+            <div th:unless="${#lists.isEmpty(leases)}" class="tbl-wrap">
+                <table class="tbl">
+                    <thead>
+                    <tr>
+                        <th th:text="#{cluster.kind}">Kind</th>
+                        <th th:text="#{cluster.object}">Object</th>
+                        <th th:text="#{cluster.owner}">Owner node</th>
+                        <th th:text="#{cluster.expires}">Expires</th>
+                        <th th:text="#{cluster.live}">State</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    <tr th:each="lease : ${leases}">
+                        <td><span class="chip" th:text="#{${'cluster.kind.' + lease.kind}}">Sync</span></td>
+                        <td class="small" th:text="${lease.label}">project</td>
+                        <td class="mono small" th:text="${lease.owner}">host</td>
+                        <td class="mono small"
+                            th:text="${lease.expiresAt != null}
+                                     ? ${#temporals.format(lease.expiresAt, 'yyyy-MM-dd HH:mm:ss')}
+                                     : '—'">—</td>
+                        <td>
+                            <span class="badge badge-ok" th:if="${lease.live}"
+                                  th:text="#{cluster.liveYes}">Live</span>
+                            <span class="badge badge-mute" th:unless="${lease.live}"
+                                  th:text="#{cluster.liveNo}">Expired</span>
+                        </td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+</div>
+</th:block>
+<th:block th:fragment="scripts" th:remove="tag"></th:block>
+</body>
+</html>
