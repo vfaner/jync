@@ -323,9 +323,18 @@
     <!--/* Flash 消息里存的是 i18n key；msgOrNull 让未收录的原始文案也能原样显示。
            横幅不渲染关闭按钮：app.js 会把 flash 统一转成居中弹窗并移除原节点，
            [data-dismiss] 早已没有任何绑定，留一个点了没反应的 X 是死按钮。 */-->
-    <div th:if="${message}" class="alert alert-ok" data-auto-dismiss>
+    <!--/* 成功消息与错误同一种「i18n key:附加上下文」可能（如按覆盖加入的无主键表名）：
+           冒号前取 key 翻译，冒号后作为上下文拼回。 */-->
+    <div th:if="${message}" class="alert alert-ok" data-auto-dismiss
+         th:with="ok=${message.toString()},
+                  okColon=${#strings.indexOf(ok, ':')},
+                  okHeadKey=${okColon >= 0 ? ok.substring(0, okColon) : ok},
+                  okHead=${#messages.msgOrNull(okHeadKey)},
+                  okSuffix=${okColon >= 0 ? ok.substring(okColon + 1) : ''}">
         <svg class="ico"><use href="#check-circle-fill"/></svg>
-        <div class="alert-body" th:text="${#messages.msgOrNull(message) ?: message}">Saved</div>    </div>
+        <div class="alert-body"
+             th:text="${okHead != null} ? ${okHead + (#strings.isEmpty(okSuffix) ? '' : ' ' + okSuffix)}
+                                        : ${#messages.msgOrNull(ok) ?: ok}">Saved</div>    </div>
     <!--/* 服务端抛出的错误可能是「i18n key:附加上下文」（如被占用的项目名列表），
            msgOrNull 对整串取不到时，退而解析冒号前的 key 前缀，再把上下文拼回。
            注意：Thymeleaf 的 #strings.substringBefore 在「找不到分隔符」时返回 null

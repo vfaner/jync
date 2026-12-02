@@ -49,6 +49,8 @@ public class EtlBatchController {
         model.addAttribute("batch", batch);
         model.addAttribute("selectedTables", List.of());
         model.addAttribute("existingTables", List.of());
+        model.addAttribute("writeMode", EtlWriteMode.OVERWRITE.name());
+        model.addAttribute("upsertKeys", "");
         addFormOptions(model, batch);
         return "etl-batch-form";
     }
@@ -56,10 +58,13 @@ public class EtlBatchController {
     @PostMapping("/create")
     public String create(@ModelAttribute("batch") EtlBatch batch,
                          @RequestParam(name = "tables", required = false) List<String> tables,
+                         @RequestParam(required = false) EtlWriteMode writeMode,
+                         @RequestParam(required = false) String upsertKeys,
                          Model model, RedirectAttributes flash) {
         List<String> chosen = tables == null ? List.of() : tables;
         try {
-            etlBatchService.createWithTables(batch, chosen, AccessGuard.current());
+            etlBatchService.createWithTables(batch, chosen, writeMode, upsertKeys,
+                    AccessGuard.current());
             flash.addFlashAttribute("message", "msg.etl.batch.created");
             return "redirect:/etl";
         } catch (EtlBatchTableException e) {
@@ -67,17 +72,22 @@ public class EtlBatchController {
             // which tick boxes to drop instead of guessing from a generic message.
             model.addAttribute("error", e.getMessage());
             model.addAttribute("errorDetail", String.join(", ", e.names()));
-            model.addAttribute("selectedTables", chosen);
-            model.addAttribute("existingTables", List.of());
-            addFormOptions(model, batch);
-            return "etl-batch-form";
+            return redisplayCreateForm(batch, chosen, writeMode, upsertKeys, model);
         } catch (IllegalArgumentException | IllegalStateException e) {
             model.addAttribute("error", e.getMessage());
-            model.addAttribute("selectedTables", chosen);
-            model.addAttribute("existingTables", List.of());
-            addFormOptions(model, batch);
-            return "etl-batch-form";
+            return redisplayCreateForm(batch, chosen, writeMode, upsertKeys, model);
         }
+    }
+
+    private String redisplayCreateForm(EtlBatch batch, List<String> chosen,
+                                       EtlWriteMode writeMode, String upsertKeys, Model model) {
+        model.addAttribute("selectedTables", chosen);
+        model.addAttribute("existingTables", List.of());
+        model.addAttribute("writeMode",
+                writeMode == null ? EtlWriteMode.OVERWRITE.name() : writeMode.name());
+        model.addAttribute("upsertKeys", upsertKeys == null ? "" : upsertKeys);
+        addFormOptions(model, batch);
+        return "etl-batch-form";
     }
 
     @GetMapping("/{id}/edit")
@@ -126,12 +136,20 @@ public class EtlBatchController {
                             @RequestParam(name = "tables", required = false) List<String> tables,
                             RedirectAttributes flash) {
         try {
-            etlBatchService.addTables(id, tables == null ? List.of() : tables, AccessGuard.current());
-            flash.addFlashAttribute("message", "msg.etl.batch.tables.added");
+            EtlBatchService.AddedTables added = etlBatchService.addTables(id,
+                    tables == null ? List.of() : tables, AccessGuard.current());
+            if (added.overwriteTables().isEmpty()) {
+                flash.addFlashAttribute("message", "msg.etl.batch.tables.added");
+            } else {
+                // 无主键的表无法继承「主键更新」，按覆盖加入；提示按 key:附加上下文 约定
+                // （见 layout.html）点名，成员列表里也能看到各自的模式。
+                flash.addFlashAttribute("message", "msg.etl.batch.tables.addedOverwrite:"
+                        + String.join(", ", added.overwriteTables()));
+            }
         } catch (EtlBatchTableException e) {
             // Flash 的 key:附加上下文 约定（见 layout.html）把被拒绝的表名带回去。
             flash.addFlashAttribute("error",
-                    e.getMessage() + ": " + String.join(", ", e.names()));
+                    e.getMessage() + ":" + String.join(", ", e.names()));
         } catch (IllegalArgumentException | IllegalStateException e) {
             flash.addFlashAttribute("error", e.getMessage());
         }

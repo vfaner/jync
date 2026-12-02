@@ -104,11 +104,38 @@ public class EtlBatchService {
      */
     @Transactional
     public int createWithTables(EtlBatch form, List<String> tables, AccessGuard actor) {
+        return createWithTables(form, tables, EtlWriteMode.OVERWRITE, null, actor);
+    }
+
+    /**
+     * Creates a batch whose generated members all start with the chosen write mode.
+     *
+     * <p>The create page offers the mode because "one schedule for fifty tables" usually comes
+     * with one intended landing strategy; picking it here saves opening every generated member
+     * afterwards. UPSERT keys follow the same rule as the edit page's bulk switch: a shared
+     * column list, or each table's source primary key when none is named.
+     */
+    @Transactional
+    public int createWithTables(EtlBatch form, List<String> tables, EtlWriteMode mode,
+                                String upsertKeyColumns, AccessGuard actor) {
         validateSettings(form);
+        EtlWriteMode writeMode = mode == null ? EtlWriteMode.OVERWRITE : mode;
+        if (writeMode == EtlWriteMode.RANGE_OVERWRITE) {
+            throw new IllegalArgumentException("error.etl.batch.rangeMode");
+        }
         List<String> chosen = requireSelection(tables);
         DatabaseConfig source = EtlTaskValidation.validateConnections(databaseConfigService,
                 form.getSourceDbId(), form.getTargetDbId());
         DatabaseConfig target = targetConfig(form.getTargetDbId());
+        if (writeMode == EtlWriteMode.UPSERT
+                && target.effectiveType() == DatabaseType.TDENGINE) {
+            throw new IllegalArgumentException("error.etl.tdengine.upsert");
+        }
+        // Only the upsert mode reads the keys. The form hides the field for the other modes
+        // but still submits it, so a stale value must not block an overwrite/append create.
+        List<String> sharedKeys = writeMode == EtlWriteMode.UPSERT
+                ? EtlUpsertSql.parse(upsertKeyColumns) : List.of();
+        requireValidUpsertKeys(sharedKeys);
         // addTables and the settings save leave the connections alone: they were checked once,
         // here, when the batch was created. A new batch belongs to its creator, so only the
         // creator's own connections are a legal reference.
@@ -116,6 +143,9 @@ public class EtlBatchService {
         Ownership.requireReferenceable(target.getOwnerUsername(), target.getName(), actor);
         ConnectionCatalogService.Tables catalog = catalogService.listTables(form.getSourceDbId());
         List<String> ordered = validateTables(chosen, catalog, Set.of(), target);
+        Map<String, List<String>> derivedKeys = writeMode == EtlWriteMode.UPSERT
+                ? requireDerivedUpsertKeys(form.getSourceDbId(), ordered, sharedKeys)
+                : Map.of();
 
         EtlBatch batch = new EtlBatch();
         batch.setName(form.getName().trim());
@@ -128,15 +158,24 @@ public class EtlBatchService {
         batch.setOwnerUsername(actor.username());
         batch = batchRepository.save(batch);
 
-        List<EtlTask> created = buildMembers(batch, ordered, catalog.schema(), source);
+        List<EtlTask> created = buildMembers(batch, ordered, catalog.schema(), source,
+                writeMode, sharedKeys, derivedKeys);
         taskRepository.saveAll(created);
         events.publishEvent(new EtlBatchChangedEvent(batch.getId(), false));
         return created.size();
     }
 
+    /**
+     * What an add-tables call created. {@code overwriteTables} holds the tables that could not
+     * inherit the batch's upsert mode because they have no primary key; they were added as
+     * overwrite instead, and the caller reports that to the operator.
+     */
+    public record AddedTables(int count, List<String> overwriteTables) {
+    }
+
     /** Adds more tables to an existing batch, skipping nothing: a duplicate target is refused. */
     @Transactional
-    public int addTables(Long batchId, List<String> tables, AccessGuard actor) {
+    public AddedTables addTables(Long batchId, List<String> tables, AccessGuard actor) {
         EtlBatch batch = batchRepository.findById(batchId)
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
         actor.requireEditable(batch.getOwnerUsername());
@@ -146,18 +185,101 @@ public class EtlBatchService {
         DatabaseConfig target = targetConfig(batch.getTargetDbId());
         ConnectionCatalogService.Tables catalog = catalogService.listTables(batch.getSourceDbId());
 
+        List<EtlTask> existing = taskRepository.findByBatchIdOrderByIdAsc(batchId);
         Set<String> taken = new LinkedHashSet<>();
-        for (EtlTask member : taskRepository.findByBatchIdOrderByIdAsc(batchId)) {
+        for (EtlTask member : existing) {
             if (member.getTargetTable() != null) {
                 taken.add(EtlSqlSupport.targetKey(target, member.getTargetTable()));
             }
         }
         List<String> ordered = validateTables(chosen, catalog, taken, target);
 
-        List<EtlTask> created = buildMembers(batch, ordered, catalog.schema(), source);
+        // A new member follows the batch's intent when every existing member agrees on one
+        // mode; overwriting is the only mode that never needs per-table input, so mixed
+        // batches and range-overwrite batches keep it.
+        EtlWriteMode mode = inheritedWriteMode(existing);
+        List<String> sharedKeys = mode == EtlWriteMode.UPSERT ? sharedUpsertKeys(existing) : List.of();
+        Map<String, List<String>> derivedKeys = Map.of();
+        List<String> overwriteTables = List.of();
+        if (mode == EtlWriteMode.UPSERT && sharedKeys.isEmpty()) {
+            derivedKeys = deriveUpsertKeys(batch.getSourceDbId(), ordered, Map.of());
+            List<String> keyless = missingKeys(derivedKeys, ordered);
+            if (!keyless.isEmpty()) {
+                // Do not block the whole selection over one table without a primary key: the
+                // rest inherit upsert, the keyless ones join as overwrite (the historical
+                // default) and the flash names them.
+                overwriteTables = keyless;
+                if (keyless.size() == ordered.size()) {
+                    mode = EtlWriteMode.OVERWRITE;
+                    derivedKeys = Map.of();
+                }
+            }
+        }
+
+        List<EtlTask> created = buildMembers(batch, ordered, catalog.schema(), source,
+                mode, sharedKeys, derivedKeys);
+        for (EtlTask task : created) {
+            if (overwriteTables.contains(task.getTargetTable())) {
+                task.setWriteMode(EtlWriteMode.OVERWRITE);
+                task.setUpsertKeyColumns(null);
+            }
+        }
         taskRepository.saveAll(created);
         events.publishEvent(new EtlBatchChangedEvent(batchId, false));
-        return created.size();
+        return new AddedTables(created.size(), overwriteTables);
+    }
+
+    /**
+     * The write mode all existing members agree on. Mixed batches have no single intent, and
+     * RANGE_OVERWRITE needs a condition only the member itself can define, so both fall back
+     * to overwrite — the historical default for a newly added table.
+     */
+    private static EtlWriteMode inheritedWriteMode(List<EtlTask> members) {
+        EtlWriteMode common = null;
+        for (EtlTask member : members) {
+            EtlWriteMode mode = member.getWriteMode() == null
+                    ? EtlWriteMode.OVERWRITE : member.getWriteMode();
+            if (common == null) {
+                common = mode;
+            } else if (common != mode) {
+                return EtlWriteMode.OVERWRITE;
+            }
+        }
+        return common == null || common == EtlWriteMode.RANGE_OVERWRITE
+                ? EtlWriteMode.OVERWRITE : common;
+    }
+
+    /**
+     * The key list every existing member shares. Empty when they differ (members whose keys
+     * were derived per table): the new member then derives its own source primary key.
+     */
+    private static List<String> sharedUpsertKeys(List<EtlTask> members) {
+        List<String> common = null;
+        for (EtlTask member : members) {
+            List<String> keys = EtlUpsertSql.parse(member.getUpsertKeyColumns());
+            if (common == null) {
+                common = keys;
+            } else if (!sameKeys(common, keys)) {
+                return List.of();
+            }
+        }
+        return common == null ? List.of() : common;
+    }
+
+    /**
+     * Same columns in the same order, ignoring case: key resolution at run time matches the
+     * result labels case-insensitively, so "ID" and "id" are the same key list.
+     */
+    private static boolean sameKeys(List<String> left, List<String> right) {
+        if (left.size() != right.size()) {
+            return false;
+        }
+        for (int i = 0; i < left.size(); i++) {
+            if (!left.get(i).equalsIgnoreCase(right.get(i))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -193,29 +315,25 @@ public class EtlBatchService {
         if (members.isEmpty()) {
             throw new IllegalStateException("error.etl.batch.empty");
         }
-        List<String> sharedKeys = EtlUpsertSql.parse(upsertKeyColumns);
-        for (String key : sharedKeys) {
-            if (!EtlSqlSupport.RESUME_KEY.matcher(key).matches()) {
-                throw new IllegalArgumentException("error.etl.upsertKey.invalid");
-            }
-        }
+        // Same rule as the single-task form: keys are only read in upsert mode, so a stale
+        // value left behind after switching to overwrite/append must not block the change.
+        List<String> sharedKeys = mode == EtlWriteMode.UPSERT
+                ? EtlUpsertSql.parse(upsertKeyColumns) : List.of();
+        requireValidUpsertKeys(sharedKeys);
         Map<String, List<String>> derivedKeys = Map.of();
-        if (mode == EtlWriteMode.UPSERT && sharedKeys.isEmpty()) {
+        if (mode == EtlWriteMode.UPSERT) {
             List<String> tables = new ArrayList<>(members.size());
+            Map<String, String> fallbackNames = new LinkedHashMap<>();
             for (EtlTask member : members) {
-                tables.add(sourceTableOf(member));
-            }
-            derivedKeys = catalogService.primaryKeys(batch.getSourceDbId(), tables);
-            List<String> missing = new ArrayList<>();
-            for (String table : tables) {
-                if (derivedKeys.getOrDefault(table, List.of()).isEmpty()) {
-                    missing.add(table);
+                String table = sourceTableOf(member);
+                tables.add(table);
+                String label = trimToNull(member.getName());
+                if (label != null && !label.equals(table)) {
+                    fallbackNames.put(table, label);
                 }
             }
-            if (!missing.isEmpty()) {
-                throw new IllegalArgumentException("error.etl.batch.upsertKeys.missing: "
-                        + String.join(", ", missing));
-            }
+            derivedKeys = requireDerivedUpsertKeys(batch.getSourceDbId(), tables,
+                    fallbackNames, sharedKeys);
         }
 
         int changed = 0;
@@ -236,14 +354,14 @@ public class EtlBatchService {
                 }
                 for (EtlTask member : members) {
                     String keys = mode == EtlWriteMode.UPSERT
-                            ? String.join(",", sharedKeys.isEmpty()
-                                    ? derivedKeys.getOrDefault(sourceTableOf(member), List.of())
-                                    : sharedKeys)
+                            ? upsertKeysFor(sourceTableOf(member), sharedKeys, derivedKeys)
                             : member.getUpsertKeyColumns();
                     boolean modeChanged = member.getWriteMode() != mode;
+                    // Case/space-only differences are the same key list at run time, so they
+                    // must not cost the table its checkpoint and run counter.
                     boolean keysChanged = mode == EtlWriteMode.UPSERT
-                            && !java.util.Objects.equals(trimToNull(member.getUpsertKeyColumns()),
-                                    trimToNull(keys));
+                            && !sameKeys(EtlUpsertSql.parse(member.getUpsertKeyColumns()),
+                                    EtlUpsertSql.parse(keys));
                     if (!modeChanged && !keysChanged) {
                         continue;
                     }
@@ -275,6 +393,99 @@ public class EtlBatchService {
     private static String sourceTableOf(EtlTask member) {
         String table = trimToNull(member.getTargetTable());
         return table != null ? table : member.getName();
+    }
+
+    private static void requireValidUpsertKeys(List<String> keys) {
+        for (String key : keys) {
+            if (!EtlSqlSupport.RESUME_KEY.matcher(key).matches()) {
+                throw new IllegalArgumentException("error.etl.upsertKey.invalid");
+            }
+        }
+    }
+
+    /**
+     * Each table's source primary key when the operator named no shared key. A table without a
+     * primary key is named in the refusal: it cannot be upserted by key, and silently leaving it
+     * on another mode would hide that.
+     */
+    private Map<String, List<String>> requireDerivedUpsertKeys(Long sourceDbId,
+                                                               List<String> tables,
+                                                               List<String> sharedKeys) {
+        return requireDerivedUpsertKeys(sourceDbId, tables, Map.of(), sharedKeys);
+    }
+
+    /**
+     * Same derivation, with one retry for members whose target table was renamed.
+     *
+     * <p>The table looked up is the member's target table — for a batch-created member that is
+     * also its source. A member edited to write into another name keeps its original table as
+     * the task label, so a lookup that finds no primary key for a target name is retried once
+     * under that label before the whole change is refused. Both renamed (label and target)
+     * still needs explicit key columns, which the form offers.
+     */
+    private Map<String, List<String>> requireDerivedUpsertKeys(Long sourceDbId,
+                                                               List<String> tables,
+                                                               Map<String, String> fallbackNames,
+                                                               List<String> sharedKeys) {
+        if (!sharedKeys.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, List<String>> derived = deriveUpsertKeys(sourceDbId, tables, fallbackNames);
+        List<String> missing = missingKeys(derived, tables);
+        if (!missing.isEmpty()) {
+            // Suffix after ':' with no extra space: the layout translates the key prefix and
+            // inserts the separator itself (same convention as error.ownership.reference:...).
+            throw new IllegalArgumentException("error.etl.batch.upsertKeys.missing:"
+                    + String.join(", ", missing));
+        }
+        return derived;
+    }
+
+    /** The primary key of every table that has one; keyless tables map to an empty list. */
+    private Map<String, List<String>> deriveUpsertKeys(Long sourceDbId, List<String> tables,
+                                                       Map<String, String> fallbackNames) {
+        Map<String, List<String>> derived = new LinkedHashMap<>(
+                catalogService.primaryKeys(sourceDbId, tables));
+        List<String> missing = missingKeys(derived, tables);
+        if (missing.isEmpty()) {
+            return derived;
+        }
+        Map<String, String> retry = new LinkedHashMap<>();
+        for (String table : missing) {
+            String fallback = fallbackNames.get(table);
+            if (fallback != null && !fallback.isBlank() && !fallback.equals(table)) {
+                retry.put(table, fallback);
+            }
+        }
+        if (retry.isEmpty()) {
+            return derived;
+        }
+        Map<String, List<String>> second = catalogService.primaryKeys(sourceDbId,
+                new ArrayList<>(new LinkedHashSet<>(retry.values())));
+        for (Map.Entry<String, String> entry : retry.entrySet()) {
+            List<String> keys = second.getOrDefault(entry.getValue(), List.of());
+            if (!keys.isEmpty()) {
+                derived.put(entry.getKey(), keys);
+            }
+        }
+        return derived;
+    }
+
+    private static List<String> missingKeys(Map<String, List<String>> derived,
+                                            List<String> tables) {
+        List<String> missing = new ArrayList<>();
+        for (String table : tables) {
+            if (derived.getOrDefault(table, List.of()).isEmpty()) {
+                missing.add(table);
+            }
+        }
+        return missing;
+    }
+
+    private static String upsertKeysFor(String table, List<String> sharedKeys,
+                                        Map<String, List<String>> derivedKeys) {
+        return String.join(",", sharedKeys.isEmpty()
+                ? derivedKeys.getOrDefault(table, List.of()) : sharedKeys);
     }
 
     /**
@@ -725,6 +936,13 @@ public class EtlBatchService {
 
     List<EtlTask> buildMembers(EtlBatch batch, List<String> tables, String schema,
                                DatabaseConfig source) {
+        return buildMembers(batch, tables, schema, source, EtlWriteMode.OVERWRITE,
+                List.of(), Map.of());
+    }
+
+    List<EtlTask> buildMembers(EtlBatch batch, List<String> tables, String schema,
+                               DatabaseConfig source, EtlWriteMode mode,
+                               List<String> sharedKeys, Map<String, List<String>> derivedKeys) {
         SqlDialect dialect = dialectFactory.forType(source.effectiveType(), null, source.resolvedFamily());
         List<EtlTask> created = new ArrayList<>(tables.size());
         for (String table : tables) {
@@ -735,7 +953,10 @@ public class EtlBatchService {
             task.setTargetDbId(batch.getTargetDbId());
             task.setSourceSql(EtlBatchTableSql.selectAll(dialect, schema, table));
             task.setTargetTable(table);
-            task.setWriteMode(EtlWriteMode.OVERWRITE);
+            task.setWriteMode(mode);
+            if (mode == EtlWriteMode.UPSERT) {
+                task.setUpsertKeyColumns(upsertKeysFor(table, sharedKeys, derivedKeys));
+            }
             task.setEnabled(false);
             task.setTimeoutSeconds(batch.getTimeoutSeconds());
             // A member is edited through its batch, so it belongs to whoever owns the batch.

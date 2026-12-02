@@ -2,6 +2,7 @@ package com.qqmu.jync.service.etl;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -56,6 +57,9 @@ class EtlBatchServiceTest {
         service = new EtlBatchService(batchRepository, taskRepository, databaseConfigService,
                 taskService, checkpointStore, dataSourceManager, guard, catalogService,
                 dialectFactory, Runnable::run, events);
+        // The creation path builds each member's default SELECT through the source dialect.
+        when(dialectFactory.forType(any(), any(), any()))
+                .thenReturn(new com.qqmu.jync.service.converter.GenericSqlDialect());
     }
 
     @Test
@@ -384,6 +388,25 @@ class EtlBatchServiceTest {
         verify(taskRepository, never()).save(any());
     }
 
+    @Test
+    void bulkModeDoesNotResetASeriesForACaseOnlyKeyDifference() {
+        EtlBatch batch = batch(5L);
+        EtlTask member = member(7L, 5L);
+        member.setWriteMode(EtlWriteMode.UPSERT);
+        member.setUpsertKeyColumns("ID");
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(member));
+        stubConnections();
+
+        int changed = service.setMembersWriteMode(5L, EtlWriteMode.UPSERT, "id",
+                AccessGuard.system());
+
+        assertThat(changed).isZero();
+        assertThat(member.getUpsertKeyColumns()).isEqualTo("ID");
+        verify(taskRepository, never()).save(any());
+        verify(checkpointStore, never()).clear(any());
+    }
+
     // ── 克隆批次 ────────────────────────────────────────────────────────────────
 
     @Test
@@ -468,6 +491,350 @@ class EtlBatchServiceTest {
         assertThatThrownBy(() -> service.clone(5L, " ", null, null, AccessGuard.system()))
                 .hasMessage("error.etl.batch.name.required");
         verify(batchRepository, never()).save(any());
+    }
+
+    // ── 新建批次时指定导入模式 ──────────────────────────────────────────────────
+
+    @Test
+    void createAppliesTheChosenModeToEveryGeneratedMember() {
+        stubConnections();
+        stubCatalog("t1", "t2");
+        stubSaveReturnsTheBatch();
+
+        service.createWithTables(form(), List.of("t1", "t2"),
+                EtlWriteMode.APPEND, null, AccessGuard.system());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<EtlTask>> saved = ArgumentCaptor.forClass(List.class);
+        verify(taskRepository).saveAll(saved.capture());
+        assertThat(saved.getValue()).hasSize(2)
+                .allSatisfy(task -> assertThat(task.getWriteMode()).isEqualTo(EtlWriteMode.APPEND))
+                .allSatisfy(task -> assertThat(task.getUpsertKeyColumns()).isNull());
+    }
+
+    @Test
+    void createWithUpsertAndNoKeysUsesEachTablesPrimaryKey() {
+        stubConnections();
+        stubCatalog("t1", "t2");
+        stubSaveReturnsTheBatch();
+        when(catalogService.primaryKeys(1L, List.of("t1", "t2")))
+                .thenReturn(Map.of("t1", List.of("id"), "t2", List.of("code")));
+
+        service.createWithTables(form(), List.of("t1", "t2"),
+                EtlWriteMode.UPSERT, null, AccessGuard.system());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<EtlTask>> saved = ArgumentCaptor.forClass(List.class);
+        verify(taskRepository).saveAll(saved.capture());
+        assertThat(saved.getValue()).extracting(EtlTask::getUpsertKeyColumns)
+                .containsExactly("id", "code");
+        assertThat(saved.getValue()).allSatisfy(
+                task -> assertThat(task.getWriteMode()).isEqualTo(EtlWriteMode.UPSERT));
+    }
+
+    @Test
+    void createWithSharedUpsertKeysUsesThemForEveryTable() {
+        stubConnections();
+        stubCatalog("t1", "t2");
+        stubSaveReturnsTheBatch();
+
+        service.createWithTables(form(), List.of("t1", "t2"),
+                EtlWriteMode.UPSERT, " tenant, id ", AccessGuard.system());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<EtlTask>> saved = ArgumentCaptor.forClass(List.class);
+        verify(taskRepository).saveAll(saved.capture());
+        assertThat(saved.getValue()).extracting(EtlTask::getUpsertKeyColumns)
+                .containsOnly("tenant,id");
+        verify(catalogService, never()).primaryKeys(any(), any());
+    }
+
+    @Test
+    void createWithUpsertNamesTablesWithoutAPrimaryKey() {
+        stubConnections();
+        stubCatalog("t1", "t2");
+        when(catalogService.primaryKeys(1L, List.of("t1", "t2")))
+                .thenReturn(Map.of("t1", List.of("id"), "t2", List.of()));
+
+        assertThatThrownBy(() -> service.createWithTables(form(), List.of("t1", "t2"),
+                EtlWriteMode.UPSERT, null, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("error.etl.batch.upsertKeys.missing")
+                .hasMessageContaining("t2");
+        verify(batchRepository, never()).save(any());
+        verify(taskRepository, never()).saveAll(any());
+    }
+
+    @Test
+    void createRefusesRangeOverwriteWhichNeedsAPerTableRange() {
+        assertThatThrownBy(() -> service.createWithTables(form(), List.of("t1"),
+                EtlWriteMode.RANGE_OVERWRITE, null, AccessGuard.system()))
+                .hasMessage("error.etl.batch.rangeMode");
+    }
+
+    /**
+     * The key field is hidden but not disabled outside upsert mode, so a value typed before
+     * switching away is still submitted. It must not block the create, mirroring the
+     * single-task form's rule.
+     */
+    @Test
+    void createIgnoresStaleKeysWhenTheModeIsNotUpsert() {
+        stubConnections();
+        stubCatalog("t1");
+        stubSaveReturnsTheBatch();
+
+        service.createWithTables(form(), List.of("t1"), EtlWriteMode.OVERWRITE,
+                "not a valid key!", AccessGuard.system());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<EtlTask>> saved = ArgumentCaptor.forClass(List.class);
+        verify(taskRepository).saveAll(saved.capture());
+        assertThat(saved.getValue().get(0).getWriteMode()).isEqualTo(EtlWriteMode.OVERWRITE);
+        assertThat(saved.getValue().get(0).getUpsertKeyColumns()).isNull();
+    }
+
+    @Test
+    void bulkModeIgnoresStaleKeysWhenTheModeIsNotUpsert() {
+        EtlBatch batch = batch(5L);
+        EtlTask member = member(7L, 5L);
+        member.setTargetTable("t1");
+        member.setWriteMode(EtlWriteMode.APPEND);
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(member));
+        stubConnections();
+
+        int changed = service.setMembersWriteMode(5L, EtlWriteMode.OVERWRITE,
+                "not a valid key!", AccessGuard.system());
+
+        assertThat(changed).isEqualTo(1);
+        assertThat(member.getWriteMode()).isEqualTo(EtlWriteMode.OVERWRITE);
+    }
+
+    // ── 加表继承批次写入模式 ────────────────────────────────────────────────────
+
+    @Test
+    void addingTablesFollowsAnUpsertBatchsModeAndSharedKeys() {
+        EtlBatch batch = batch(5L);
+        EtlTask existing = member(7L, 5L);
+        existing.setTargetTable("t1");
+        existing.setWriteMode(EtlWriteMode.UPSERT);
+        existing.setUpsertKeyColumns("id");
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(existing));
+        stubConnections();
+        stubCatalog("t1", "t2");
+
+        service.addTables(5L, List.of("t2"), AccessGuard.system());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<EtlTask>> saved = ArgumentCaptor.forClass(List.class);
+        verify(taskRepository).saveAll(saved.capture());
+        assertThat(saved.getValue()).singleElement().satisfies(task -> {
+            assertThat(task.getWriteMode()).isEqualTo(EtlWriteMode.UPSERT);
+            assertThat(task.getUpsertKeyColumns()).isEqualTo("id");
+        });
+        verify(catalogService, never()).primaryKeys(any(), any());
+    }
+
+    @Test
+    void addingTablesToAnUpsertBatchDerivesEachNewTablesKeyWhenMembersDiffer() {
+        EtlBatch batch = batch(5L);
+        EtlTask first = member(7L, 5L);
+        first.setTargetTable("t1");
+        first.setWriteMode(EtlWriteMode.UPSERT);
+        first.setUpsertKeyColumns("id");
+        EtlTask second = member(8L, 5L);
+        second.setTargetTable("t2");
+        second.setWriteMode(EtlWriteMode.UPSERT);
+        second.setUpsertKeyColumns("code");
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(first, second));
+        stubConnections();
+        stubCatalog("t1", "t2", "t3");
+        when(catalogService.primaryKeys(1L, List.of("t3")))
+                .thenReturn(Map.of("t3", List.of("uuid")));
+
+        service.addTables(5L, List.of("t3"), AccessGuard.system());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<EtlTask>> saved = ArgumentCaptor.forClass(List.class);
+        verify(taskRepository).saveAll(saved.capture());
+        assertThat(saved.getValue()).singleElement().satisfies(task -> {
+            assertThat(task.getWriteMode()).isEqualTo(EtlWriteMode.UPSERT);
+            assertThat(task.getUpsertKeyColumns()).isEqualTo("uuid");
+        });
+    }
+
+    @Test
+    void addingTablesTreatsKeysThatDifferOnlyByCaseAsShared() {
+        EtlBatch batch = batch(5L);
+        EtlTask first = member(7L, 5L);
+        first.setTargetTable("t1");
+        first.setWriteMode(EtlWriteMode.UPSERT);
+        first.setUpsertKeyColumns("ID");
+        EtlTask second = member(8L, 5L);
+        second.setTargetTable("t2");
+        second.setWriteMode(EtlWriteMode.UPSERT);
+        second.setUpsertKeyColumns("id");
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(first, second));
+        stubConnections();
+        stubCatalog("t1", "t2", "t3");
+
+        service.addTables(5L, List.of("t3"), AccessGuard.system());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<EtlTask>> saved = ArgumentCaptor.forClass(List.class);
+        verify(taskRepository).saveAll(saved.capture());
+        assertThat(saved.getValue()).singleElement().satisfies(task -> {
+            assertThat(task.getWriteMode()).isEqualTo(EtlWriteMode.UPSERT);
+            assertThat(task.getUpsertKeyColumns()).isEqualTo("ID");
+        });
+        verify(catalogService, never()).primaryKeys(any(), any());
+    }
+
+    @Test
+    void addingKeylessTablesFallsBackToOverwriteInsteadOfRefusingTheSelection() {
+        EtlBatch batch = batch(5L);
+        EtlTask first = member(7L, 5L);
+        first.setTargetTable("t1");
+        first.setWriteMode(EtlWriteMode.UPSERT);
+        first.setUpsertKeyColumns("id");
+        EtlTask second = member(8L, 5L);
+        second.setTargetTable("t2");
+        second.setWriteMode(EtlWriteMode.UPSERT);
+        second.setUpsertKeyColumns("code");
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(first, second));
+        stubConnections();
+        stubCatalog("t1", "t2", "t3", "audit");
+        when(catalogService.primaryKeys(1L, List.of("t3", "audit")))
+                .thenReturn(Map.of("t3", List.of("id"), "audit", List.of()));
+
+        EtlBatchService.AddedTables added = service.addTables(5L,
+                List.of("t3", "audit"), AccessGuard.system());
+
+        assertThat(added.count()).isEqualTo(2);
+        // Only the keyless table falls back; the other still inherits upsert.
+        assertThat(added.overwriteTables()).containsExactly("audit");
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<EtlTask>> saved = ArgumentCaptor.forClass(List.class);
+        verify(taskRepository).saveAll(saved.capture());
+        assertThat(saved.getValue()).extracting(EtlTask::getTargetTable, EtlTask::getWriteMode)
+                .containsExactly(tuple("t3", EtlWriteMode.UPSERT),
+                        tuple("audit", EtlWriteMode.OVERWRITE));
+        assertThat(saved.getValue().get(0).getUpsertKeyColumns()).isEqualTo("id");
+        assertThat(saved.getValue().get(1).getUpsertKeyColumns()).isNull();
+    }
+
+    @Test
+    void addingOnlyKeylessTablesFallsBackToOverwriteEntirely() {
+        EtlBatch batch = batch(5L);
+        EtlTask first = member(7L, 5L);
+        first.setTargetTable("t1");
+        first.setWriteMode(EtlWriteMode.UPSERT);
+        first.setUpsertKeyColumns("id");
+        EtlTask second = member(8L, 5L);
+        second.setTargetTable("t2");
+        second.setWriteMode(EtlWriteMode.UPSERT);
+        second.setUpsertKeyColumns("code");
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(first, second));
+        stubConnections();
+        stubCatalog("t1", "t2", "audit");
+        when(catalogService.primaryKeys(1L, List.of("audit")))
+                .thenReturn(Map.of("audit", List.of()));
+
+        EtlBatchService.AddedTables added = service.addTables(5L,
+                List.of("audit"), AccessGuard.system());
+
+        assertThat(added.overwriteTables()).containsExactly("audit");
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<EtlTask>> saved = ArgumentCaptor.forClass(List.class);
+        verify(taskRepository).saveAll(saved.capture());
+        assertThat(saved.getValue()).singleElement().satisfies(task -> {
+            assertThat(task.getWriteMode()).isEqualTo(EtlWriteMode.OVERWRITE);
+            assertThat(task.getUpsertKeyColumns()).isNull();
+        });
+    }
+
+    @Test
+    void addingTablesKeepsOverwriteWhenTheBatchHasMixedModes() {
+        EtlBatch batch = batch(5L);
+        EtlTask first = member(7L, 5L);
+        first.setTargetTable("t1");
+        first.setWriteMode(EtlWriteMode.UPSERT);
+        first.setUpsertKeyColumns("id");
+        EtlTask second = member(8L, 5L);
+        second.setTargetTable("t2");
+        second.setWriteMode(EtlWriteMode.APPEND);
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(first, second));
+        stubConnections();
+        stubCatalog("t1", "t2", "t3");
+
+        service.addTables(5L, List.of("t3"), AccessGuard.system());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<EtlTask>> saved = ArgumentCaptor.forClass(List.class);
+        verify(taskRepository).saveAll(saved.capture());
+        assertThat(saved.getValue()).singleElement().satisfies(task -> {
+            assertThat(task.getWriteMode()).isEqualTo(EtlWriteMode.OVERWRITE);
+            assertThat(task.getUpsertKeyColumns()).isNull();
+        });
+    }
+
+    @Test
+    void addingTablesToARangeOverwriteBatchKeepsOverwrite() {
+        EtlBatch batch = batch(5L);
+        EtlTask existing = member(7L, 5L);
+        existing.setTargetTable("t1");
+        existing.setWriteMode(EtlWriteMode.RANGE_OVERWRITE);
+        existing.setRangeCondition("dt >= '2026-01-01'");
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(existing));
+        stubConnections();
+        stubCatalog("t1", "t2");
+
+        service.addTables(5L, List.of("t2"), AccessGuard.system());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<EtlTask>> saved = ArgumentCaptor.forClass(List.class);
+        verify(taskRepository).saveAll(saved.capture());
+        assertThat(saved.getValue()).singleElement().satisfies(task -> {
+            assertThat(task.getWriteMode()).isEqualTo(EtlWriteMode.OVERWRITE);
+            assertThat(task.getRangeCondition()).isNull();
+        });
+    }
+
+    @Test
+    void bulkUpsertFallsBackToTheMembersNameWhenTheTargetWasRenamed() {
+        EtlBatch batch = batch(5L);
+        EtlTask member = member(7L, 5L);
+        member.setName("orders");
+        member.setTargetTable("orders_archive");
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(member));
+        when(catalogService.primaryKeys(1L, List.of("orders_archive")))
+                .thenReturn(Map.of("orders_archive", List.of()));
+        when(catalogService.primaryKeys(1L, List.of("orders")))
+                .thenReturn(Map.of("orders", List.of("id")));
+        stubConnections();
+
+        service.setMembersWriteMode(5L, EtlWriteMode.UPSERT, null, AccessGuard.system());
+
+        assertThat(member.getWriteMode()).isEqualTo(EtlWriteMode.UPSERT);
+        assertThat(member.getUpsertKeyColumns()).isEqualTo("id");
+    }
+
+    private void stubCatalog(String... tables) {
+        when(catalogService.listTables(1L))
+                .thenReturn(new com.qqmu.jync.service.metadata.ConnectionCatalogService.Tables(
+                        "public", List.of(tables)));
+    }
+
+    private void stubSaveReturnsTheBatch() {
+        when(batchRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
     }
 
     private void stubConnections() {

@@ -11,11 +11,13 @@ import static org.mockito.Mockito.when;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.repository.DatabaseConfigRepository;
@@ -105,6 +107,72 @@ class ConnectionCatalogServiceTest {
         assertThatThrownBy(() -> service.listTables(9L))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("error.target.tables.read.failed");
+    }
+
+    // —— 批量「主键更新」的主键推导 ——
+
+    @Test
+    void readsEachTablesPrimaryKeyInTheConfiguredSchema() throws Exception {
+        DatabaseConfig config = config(DatabaseType.MYSQL, "appdb");
+        Connection connection = mock(Connection.class);
+        when(repository.findById(9L)).thenReturn(Optional.of(config));
+        when(dataSourceManager.getConnection(config)).thenReturn(connection);
+        TableMeta keyed = table(List.of("id"));
+        when(reader.readTable(connection, "appdb", "orders")).thenReturn(keyed);
+        when(reader.readTable(connection, "appdb", "audit")).thenReturn(table(List.of()));
+
+        Map<String, List<String>> keys = service.primaryKeys(9L, List.of("orders", "audit"));
+
+        assertThat(keys).containsEntry("orders", List.of("id"))
+                .containsEntry("audit", List.of());
+        // Same borrow-once rule as the listing.
+        verify(connection).close();
+    }
+
+    /** A qualified target table must be read from its own schema, not the default one. */
+    @Test
+    void aSchemaQualifiedTableIsReadFromItsOwnSchema() throws Exception {
+        DatabaseConfig config = config(DatabaseType.POSTGRESQL, "public");
+        Connection connection = mock(Connection.class);
+        when(repository.findById(9L)).thenReturn(Optional.of(config));
+        when(dataSourceManager.getConnection(config)).thenReturn(connection);
+        when(reader.readTable(connection, "archive", "orders"))
+                .thenReturn(table(List.of("id", "tenant")));
+
+        Map<String, List<String>> keys = service.primaryKeys(9L, List.of("archive.orders"));
+
+        assertThat(keys).containsEntry("archive.orders", List.of("id", "tenant"));
+    }
+
+    @Test
+    void anUnreadableTableMapsToAnEmptyKeyList() throws Exception {
+        DatabaseConfig config = config(DatabaseType.MYSQL, "appdb");
+        Connection connection = mock(Connection.class);
+        when(repository.findById(9L)).thenReturn(Optional.of(config));
+        when(dataSourceManager.getConnection(config)).thenReturn(connection);
+        when(reader.readTable(connection, "appdb", "gone")).thenReturn(null);
+
+        Map<String, List<String>> keys = service.primaryKeys(9L, List.of("gone"));
+
+        assertThat(keys).containsEntry("gone", List.of());
+    }
+
+    @Test
+    void aDeadDatabaseBecomesAPresentableKeyForTheKeyLookup() throws Exception {
+        DatabaseConfig config = config(DatabaseType.MYSQL, "appdb");
+        when(repository.findById(9L)).thenReturn(Optional.of(config));
+        when(dataSourceManager.getConnection(config))
+                .thenThrow(new SQLException("connection refused"));
+
+        assertThatThrownBy(() -> service.primaryKeys(9L, List.of("orders")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("error.etl.upsertKeys.read.failed");
+    }
+
+    private static TableMeta table(List<String> primaryKeys) {
+        TableMeta meta = new TableMeta();
+        meta.setPrimaryKeys(primaryKeys);
+        return meta;
     }
 
     private static DatabaseConfig config(DatabaseType type, String schema) {

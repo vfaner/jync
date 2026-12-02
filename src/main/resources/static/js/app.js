@@ -6033,6 +6033,19 @@
     apply();
   }
 
+  /* 批次表单的写入方式（新建批次 / 编辑页批量设置）只影响「主键列」：选主键更新
+     才显示，与单任务表单一致；隐藏的是属性而不是禁用，来回切换不会丢已填的主键。 */
+  function bindBatchWriteMode() {
+    var select = document.querySelector('[data-role="batch-write-mode"]');
+    var group = document.querySelector('[data-role="batch-upsert-group"]');
+    if (!select || !group) { return; }
+
+    function apply() { group.hidden = select.value !== 'UPSERT'; }
+
+    select.addEventListener('change', apply);
+    apply();
+  }
+
   /* 批次的表选择器：源连接选好后读一次它的表清单，渲染成 name="tables" 的复选框。
      新建页跟着源下拉走；编辑页的源已锁定，由 data-source-id 提供。批次内已有的
      目标表禁用并标注，避免两个 OVERWRITE 成员互相覆盖（服务端还会再拒绝一次）。
@@ -6420,6 +6433,7 @@
     bindSourceSqlFile();
     bindEtlSourceKind();
     bindEtlWriteMode();
+    bindBatchWriteMode();
     document.querySelectorAll('[data-role="target-table"]').forEach(bindTargetTablePicker);
     document.querySelectorAll('[data-batch-tables]').forEach(bindBatchTablePicker);
     bindInstantTips();

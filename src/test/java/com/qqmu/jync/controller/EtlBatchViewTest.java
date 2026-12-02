@@ -34,6 +34,7 @@ import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.model.UserRole;
 import com.qqmu.jync.service.auth.SyncUserDetails;
 import com.qqmu.jync.service.etl.EtlBatchService;
@@ -68,7 +69,10 @@ class EtlBatchViewTest {
                 .andReturn().getResponse().getContentAsString();
 
         assertThat(page).contains("name=\"name\"").contains("name=\"sourceDbId\"")
-                .contains("name=\"targetDbId\"").contains("data-batch-tables");
+                .contains("name=\"targetDbId\"").contains("data-batch-tables")
+                .contains("name=\"writeMode\"").contains("name=\"upsertKeys\"");
+        // 默认覆盖模式不需要主键列：首屏由服务端隐藏，切换下拉由 app.js 跟进。
+        assertThat(openingTag(page, "data-role=\"batch-upsert-group\"")).contains("hidden");
     }
 
     /** Same six-field rule as the single-task form: the hint must be a valid expression. */
@@ -85,26 +89,28 @@ class EtlBatchViewTest {
     }
 
     @Test
-    void createPostsTheChosenTablesAndFlashesTheMessage() throws Exception {
+    void createPostsTheChosenTablesModeAndFlashesTheMessage() throws Exception {
         mvc.perform(post("/etl/batches/create").with(asAdmin()).with(csrf())
                         .param("name", "nightly")
                         .param("sourceDbId", "1")
                         .param("targetDbId", "2")
                         .param("tables", "orders")
-                        .param("tables", "users"))
+                        .param("tables", "users")
+                        .param("writeMode", "UPSERT")
+                        .param("upsertKeys", "id"))
                 .andExpect(redirectedUrl("/etl"))
                 .andExpect(flash().attribute("message", "msg.etl.batch.created"));
 
         verify(etlBatchService).createWithTables(
                 org.mockito.ArgumentMatchers.argThat(batch -> "nightly".equals(batch.getName())
                         && Long.valueOf(1L).equals(batch.getSourceDbId())),
-                eq(List.of("orders", "users")), any());
+                eq(List.of("orders", "users")), eq(EtlWriteMode.UPSERT), eq("id"), any());
     }
 
     @Test
     void aRefusedSelectionComesBackOnTheFormWithTheNames() throws Exception {
         when(etlTaskService.connections()).thenReturn(List.of(source(1L), target(2L)));
-        when(etlBatchService.createWithTables(any(), any(), any()))
+        when(etlBatchService.createWithTables(any(), any(), any(), any(), any()))
                 .thenThrow(new EtlBatchTableException(
                         "error.etl.batch.tables.unknown", List.of("gone")));
 
@@ -119,6 +125,31 @@ class EtlBatchViewTest {
                 .andExpect(model().attribute("error", "error.etl.batch.tables.unknown"))
                 .andExpect(model().attribute("errorDetail", "gone"))
                 .andExpect(model().attribute("selectedTables", List.of("orders", "gone")));
+    }
+
+    @Test
+    void aRefusedCreateKeepsTheSubmittedModeOnTheForm() throws Exception {
+        when(etlTaskService.connections()).thenReturn(List.of(source(1L), target(2L)));
+        when(etlBatchService.createWithTables(any(), any(), any(), any(), any()))
+                .thenThrow(new IllegalArgumentException("error.etl.batch.upsertKeys.missing:t2"));
+
+        String page = mvc.perform(post("/etl/batches/create").with(asAdmin()).with(csrf())
+                        .param("name", "nightly")
+                        .param("sourceDbId", "1")
+                        .param("targetDbId", "2")
+                        .param("tables", "orders")
+                        .param("writeMode", "UPSERT")
+                        .param("upsertKeys", "id"))
+                .andExpect(status().isOk())
+                .andExpect(model().attribute("error", "error.etl.batch.upsertKeys.missing:t2"))
+                .andExpect(model().attribute("writeMode", "UPSERT"))
+                .andExpect(model().attribute("upsertKeys", "id"))
+                .andReturn().getResponse().getContentAsString();
+
+        // 提交的模式是主键更新：表单重渲染时主键列必须可见，别让用户改模式还得再点一次。
+        assertThat(openingTag(page, "data-role=\"batch-upsert-group\"")).doesNotContain("hidden");
+        // 「key:附加上下文」要翻译 key 前缀并带上表名，不能把原始 key 直接印在页面上。
+        assertThat(page).contains("t2").doesNotContain("error.etl.batch.upsertKeys.missing");
     }
 
     @Test
@@ -143,6 +174,8 @@ class EtlBatchViewTest {
                 .contains("/etl/batches/5/write-mode")
                 .contains("batch-clone-modal")
                 .contains("orders");
+        // 批量设置默认是覆盖：主键列先隐藏，选中主键更新后再由 app.js 显示。
+        assertThat(openingTag(page, "data-role=\"batch-upsert-group\"")).contains("hidden");
     }
 
     @Test
@@ -191,12 +224,27 @@ class EtlBatchViewTest {
 
     @Test
     void addingTablesRedirectsBackToTheEditPage() throws Exception {
+        when(etlBatchService.addTables(eq(5L), eq(List.of("people")), any()))
+                .thenReturn(new EtlBatchService.AddedTables(1, List.of()));
+
         mvc.perform(post("/etl/batches/5/add-tables").with(asAdmin()).with(csrf())
                         .param("tables", "people"))
                 .andExpect(redirectedUrl("/etl/batches/5/edit"))
                 .andExpect(flash().attribute("message", "msg.etl.batch.tables.added"));
 
         verify(etlBatchService).addTables(eq(5L), eq(List.of("people")), any());
+    }
+
+    @Test
+    void addingAKeylessTableReportsTheOverwriteFallback() throws Exception {
+        when(etlBatchService.addTables(eq(5L), eq(List.of("audit")), any()))
+                .thenReturn(new EtlBatchService.AddedTables(1, List.of("audit")));
+
+        mvc.perform(post("/etl/batches/5/add-tables").with(asAdmin()).with(csrf())
+                        .param("tables", "audit"))
+                .andExpect(redirectedUrl("/etl/batches/5/edit"))
+                .andExpect(flash().attribute("message",
+                        "msg.etl.batch.tables.addedOverwrite:audit"));
     }
 
     @Test
@@ -274,6 +322,15 @@ class EtlBatchViewTest {
 
     private static DatabaseConfig target(Long id) {
         return config(id, ConnectionRole.TARGET);
+    }
+
+    /** The full opening tag carrying {@code marker}, so attribute checks do not guess order. */
+    private static String openingTag(String page, String marker) {
+        int at = page.indexOf(marker);
+        assertThat(at).as("marker %s", marker).isGreaterThanOrEqualTo(0);
+        int start = page.lastIndexOf('<', at);
+        int end = page.indexOf('>', at);
+        return page.substring(start, end + 1);
     }
 
     private static DatabaseConfig config(Long id, ConnectionRole role) {

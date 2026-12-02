@@ -96,7 +96,12 @@ public class ConnectionCatalogService {
                     ? configured
                     : reader.resolveDefaultSchema(conn);
             for (String table : tables) {
-                TableMeta meta = reader.readTable(conn, schema, table);
+                // A member's target table may be schema-qualified ("schema.table"); the
+                // primary key then lives in that schema, not in the connection's default one.
+                int dot = table.lastIndexOf('.');
+                String tableSchema = dot > 0 ? table.substring(0, dot).trim() : schema;
+                String tableName = dot > 0 ? table.substring(dot + 1).trim() : table;
+                TableMeta meta = reader.readTable(conn, tableSchema, tableName);
                 keys.put(table, meta == null || meta.getPrimaryKeys() == null
                         ? List.of() : List.copyOf(meta.getPrimaryKeys()));
             }
@@ -104,7 +109,9 @@ public class ConnectionCatalogService {
         } catch (SQLException e) {
             log.debug("Cannot read primary keys for connection '{}': {}",
                     config.getName(), e.toString());
-            throw new IllegalStateException("error.target.tables.read.failed", e);
+            // Dedicated key: this reads the batch's SOURCE connection, so the table-list
+            // message ("target connection") would point the operator at the wrong side.
+            throw new IllegalStateException("error.etl.upsertKeys.read.failed", e);
         }
     }
 }

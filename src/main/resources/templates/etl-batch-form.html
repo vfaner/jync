@@ -23,10 +23,18 @@
     </div>
 
     <div style="max-width:1080px">
-        <div class="alert alert-danger" th:if="${error != null}">
+        <!--/* 服务端错误可能是「i18n key:附加上下文」（如无主键的表名），整串取不到译文时
+               按冒号拆出 key 前缀再翻译，与 layout 的横幅规则一致。 */-->
+        <div class="alert alert-danger" th:if="${error != null}"
+             th:with="err=${error.toString()},
+                      colon=${#strings.indexOf(err, ':')},
+                      headKey=${colon >= 0 ? err.substring(0, colon) : err},
+                      head=${#messages.msgOrNull(headKey)},
+                      suffix=${colon >= 0 ? err.substring(colon + 1) : ''}">
             <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
             <div class="alert-body">
-                <span th:text="${#messages.msgOrNull(error) ?: error}">Error</span>
+                <span th:text="${head != null} ? ${head + (#strings.isEmpty(suffix) ? '' : ' ' + suffix)}
+                                               : ${#messages.msgOrNull(err) ?: err}">Error</span>
                 <span th:if="${errorDetail != null and !#strings.isEmpty(errorDetail)}"
                       th:text="|: ${errorDetail}|"></span>
             </div>
@@ -94,6 +102,35 @@
                                 <input type="number" class="input" id="timeoutSeconds" name="timeoutSeconds"
                                        min="0" th:value="${batch.timeoutSeconds}">
                                 <div class="help" th:text="#{etl.batch.timeout.hint}">Applied to new members; each table can be adjusted later.</div>
+                            </div>
+                        </div>
+
+                        <div class="grid-2">
+                            <div class="field">
+                                <label for="writeMode" th:text="#{etl.batch.memberMode}">Write mode for new members</label>
+                                <select class="select" id="writeMode" name="writeMode"
+                                        style="max-width:320px" data-role="batch-write-mode">
+                                    <option value="OVERWRITE"
+                                            th:selected="${writeMode == null or writeMode == 'OVERWRITE'}"
+                                            th:text="#{etl.mode.OVERWRITE}">Overwrite</option>
+                                    <option value="APPEND"
+                                            th:selected="${writeMode == 'APPEND'}"
+                                            th:text="#{etl.mode.APPEND}">Append</option>
+                                    <option value="UPSERT"
+                                            th:selected="${writeMode == 'UPSERT'}"
+                                            th:text="#{etl.mode.UPSERT}">Upsert by key</option>
+                                </select>
+                                <div class="help" th:text="#{etl.batch.memberModeHint}">The selected tables start with this mode; each table can be adjusted later.</div>
+                            </div>
+                            <!--/* 主键列只属于「主键更新」：首屏由服务端按提交的模式渲染，
+                                   切换下拉由 app.js 跟进（隐藏属性，不丢已填值）。 */-->
+                            <div class="field" data-role="batch-upsert-group"
+                                 th:hidden="${writeMode != 'UPSERT'}">
+                                <label for="upsertKeys" th:text="#{etl.batch.bulkModeKeys}">Key columns</label>
+                                <input class="input" id="upsertKeys" name="upsertKeys"
+                                       maxlength="512" placeholder="id" autocomplete="off"
+                                       th:value="${upsertKeys}">
+                                <div class="help" th:text="#{etl.batch.bulkModeKeysHint}">An empty value uses each table's primary key.</div>
                             </div>
                         </div>
 
@@ -259,14 +296,15 @@
                         <div class="grid-2">
                             <div class="field">
                                 <label for="bulk-mode" th:text="#{etl.writeMode}">Write mode</label>
-                                <select class="select" id="bulk-mode" name="mode">
+                                <select class="select" id="bulk-mode" name="mode"
+                                        style="max-width:320px" data-role="batch-write-mode">
                                     <option value="OVERWRITE" th:text="#{etl.mode.OVERWRITE}">Overwrite</option>
                                     <option value="APPEND" th:text="#{etl.mode.APPEND}">Append</option>
                                     <option value="UPSERT" th:text="#{etl.mode.UPSERT}">Upsert by key</option>
                                 </select>
                             </div>
-                            <div class="field">
-                                <label for="bulk-keys" th:text="#{etl.batch.bulkModeKeys}">Key columns (optional)</label>
+                            <div class="field" data-role="batch-upsert-group" hidden>
+                                <label for="bulk-keys" th:text="#{etl.batch.bulkModeKeys}">Key columns</label>
                                 <input class="input" id="bulk-keys" name="upsertKeys"
                                        maxlength="512" placeholder="id" autocomplete="off">
                                 <div class="help" th:text="#{etl.batch.bulkModeKeysHint}">
