@@ -388,6 +388,18 @@ executes once when a worker becomes free.
   should set enable_slot_log=on.
 - Every table's REPLICA IDENTITY must not be NOTHING.
 - The position is the LSN; a replication slot retaining more than 4GiB of WAL raises a panel alert.
+- A large column (TOASTed, typically text/bytea/json over 2 KB) that an UPDATE did not change is
+  emitted by test_decoding as an `unchanged-toast-datum` placeholder — the logical stream has no real
+  value. With the default `sync.cdc.pg.partial-lob-update=true`, a direct JDBC target gets a partial
+  update: only the columns the stream carries are written, and the unchanged large column keeps its
+  current value. When the target row is missing (the UPDATE matches 0 rows), the row cannot be
+  filled, so it is tallied per table under "missing LOB changes" and "tables with unrecoverable LOB
+  changes (skipped count)" on the CDC panel (also included in "unsupported events skipped" — do not
+  add the two counters). INSERTs reusing an existing TOAST value, key-moving UPDATEs, and
+  fan-out/Redis targets still skip the whole change and count it; switching the flag off restores
+  that behaviour everywhere. The tally accumulates from this CDC consumer start; catch up with a
+  single-table reload or a full load. If it recurs often, move the large column to a side table or
+  switch that table to polling / a scheduled full load.
 
 ## SQL Server CDC prerequisites
 
@@ -1126,7 +1138,7 @@ Users can paste a complete error into the AI assistant; there is no need to trim
 - `UPDATE with where condition is not yet supported within INSERT ON CONFLICT`: Vastbase rejects the unchanged-row guard. 2.4.5 writes the native statement without it and emulates guarded incremental windows with UPDATE + INSERT.
 - `unsupported literal: TIME'...'`: a Dameng LogMiner ANSI TIME literal. 2.4.5 supports it; upgrade and restart CDC.
 - `Skipping INSERT/UPDATE/DELETE row on schema.table: <reason>`: CDC deliberately skipped the row, so the target may miss that change. Act on the reason; do not retry blindly.
-- `OUT_CLOB` / `OUT_BLOB` or "missing LOB" on the panel: Dameng redo has no out-of-row LOB content. Set `LOGMNR_PARSE_LOB=1` and `LOB_MAX_INROW_LEN=8000` for values up to 8 KB; larger values need polling or a periodic full load.
+- `OUT_CLOB` / `OUT_BLOB` (Dameng) or "missing LOB" on the panel: Dameng redo has no out-of-row LOB content — set `LOGMNR_PARSE_LOB=1` and `LOB_MAX_INROW_LEN=8000` for values up to 8 KB. On PostgreSQL, test_decoding can only print `unchanged-toast-datum` for a TOASTed value the UPDATE did not change; the default applies a partial update (only the carried columns, the large column keeps its target value), while a missing target row, INSERTs, key-moving UPDATEs and fan-out/Redis targets still skip and count — catch up with a single-table reload or a full load.
 - "No-PK tables, baseline seeding only": the source really has no primary key, or metadata read the table under a different case and missed it. Check the key definition and the schema/table spelling; a genuinely keyless table is only seeded once.
 - Source `DATETIME` becoming `DATETIME(6)`: MySQL-to-MySQL type mapping. 2.4.5 preserves the source precision; existing target columns are not altered automatically.
 

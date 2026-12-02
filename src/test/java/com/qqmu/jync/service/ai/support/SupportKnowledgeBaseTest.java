@@ -23,6 +23,18 @@ class SupportKnowledgeBaseTest {
         assertThat(hits.get(0).title()).isEqualTo("ETL tasks and variables");
     }
 
+    /** PostgreSQL's own path to the same panel counter, not Dameng's out-of-row LOB. */
+    @Test
+    void aQuestionAboutSkippedMissingLobChangesFindsThePostgresSection() {
+        var hits = kb.search("zh",
+                "PostgreSQL 跳过缺失 LOB 变更 unchanged-toast-datum TOAST", 3);
+        assertThat(hits).isNotEmpty();
+        assertThat(hits).anySatisfy(hit -> {
+            assertThat(hit.title()).isEqualTo("PostgreSQL 逻辑解码前提");
+            assertThat(hit.body()).contains("unchanged-toast-datum");
+        });
+    }
+
     @Test
     void aChineseQuestionAboutCloningOrBulkChangingBatchesFindsTheBatchSection() {
         var hits = kb.search("zh", "ETL 批次能克隆吗 批量改写入方式 加表继承", 3);

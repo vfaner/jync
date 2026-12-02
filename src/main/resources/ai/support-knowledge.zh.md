@@ -321,6 +321,7 @@ Cron：同步任务用 Quartz 语法，6 段或 7 段（含年份）；ETL 与�
 - wal_level=logical；账号需 REPLICATION（openGauss 不要求）；openGauss 建议 enable_slot_log=on。
 - 每张表 REPLICA IDENTITY 不能是 NOTHING。
 - 位点是 LSN；复制槽滞留 WAL 超过 4GiB 会在面板告警。
+- 大字段（TOAST，通常 >2KB 的 text/bytea/json）在 UPDATE 未变化时，test_decoding 只输出 `unchanged-toast-datum` 占位，逻辑流里没有真实值。Jync 默认（`sync.cdc.pg.partial-lob-update=true`）对直连 JDBC 目标执行「部分列更新」：只写流里有值的列，未变化的大字段保留目标原值；目标没有这一行（UPDATE 影响 0 行）时无法补值，按表计入面板「跳过缺失 LOB 变更」和「含无法还原 LOB 变更的表（跳过数）」，也计入「跳过不支持事件」总数（两个数字不要相加）。INSERT 复用已有 TOAST 值、主键发生变更、fan-out / Redis 目标仍整行跳过并计数；关闭该开关可回到整行跳过。计数从本次 CDC 消费启动开始累计；缺口用单表重载或全量补齐，经常出现可把大字段拆到附表，或该表改用轮询 / 定时全量。
 
 ## SQL Server CDC 前提
 
@@ -872,7 +873,7 @@ sync.audit-retention-days，每小时自动清理，设 0 关闭）；系统日�
 - `INSERT ... ON CONFLICT ... DO UPDATE ... WHERE ... was aborted: UPDATE with where condition is not yet supported`：海量不接受“值未变化”守卫。2.4.5 起原生写入去掉该守卫，带安全余量的增量窗口改用 UPDATE + INSERT 模拟。
 - `unsupported literal: TIME'...'`：达梦 LogMiner 的 ANSI TIME 字面量；2.4.5 已支持 `TIME` / `TIMESTAMP WITH TIME ZONE` 等形态，升级并重启 CDC 即可。
 - `Skipping INSERT/UPDATE/DELETE row on schema.table: <原因>`：CDC 主动跳过该行，目标可能缺少这条变更；按冒号后的原因处理，不要把它当成网络抖动反复重试。
-- `OUT_CLOB` / `OUT_BLOB` 或状态页「跳过缺失 LOB 变更」：达梦 redo 没有行外 LOB 正文。设置 `LOGMNR_PARSE_LOB=1` 和 `LOB_MAX_INROW_LEN=8000` 后 8KB 以内可挖掘；更大或行外 LOB 需要轮询 / 定期全量。
+- `OUT_CLOB` / `OUT_BLOB`（达梦）或状态页「跳过缺失 LOB 变更」：达梦是行外 LOB 正文不在 redo，设置 `LOGMNR_PARSE_LOB=1` 和 `LOB_MAX_INROW_LEN=8000` 后 8KB 以内可挖掘；PostgreSQL 是 test_decoding 对大字段（TOAST）未变化时只能给 `unchanged-toast-datum` 占位、没有真实值。默认会做部分列更新（只写流里有值的列，大字段保留目标原值）；目标缺行、INSERT、主键变更或 fan-out/Redis 目标仍整行跳过并计数，用单表重载或全量补齐。
 - 「无主键表,仅基线播种」：要么源表确实没有主键，要么元数据表名大小写与实际不一致导致没读到主键。先核对源表主键定义，再看报错里的 schema 与表名大小写；真正无主键的表 CDC 只能做一次基线播种，后续变更不会跟踪。
 - 源 `DATETIME`、目标变成 `DATETIME(6)`：MySQL → MySQL 的同族类型映射。2.4.5 起保留源精度；已存在的目标列不会自动缩精度，重建目标表或结构变更时才会按新规则生成。
 
