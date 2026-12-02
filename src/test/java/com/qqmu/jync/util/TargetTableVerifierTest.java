@@ -108,6 +108,35 @@ class TargetTableVerifierTest {
         assertThat(reason).contains("incompatible");
     }
 
+    /**
+     * A native uuid target column reports JDBC OTHER, which the guard's whitelist used to
+     * reject; the table then logged a fake update on every replayed row. uuid has equality.
+     */
+    @Test
+    void aNativeUuidTargetColumnKeepsTheChangeGuard() throws SQLException {
+        Connection conn = mockTargetColumns("t", "ref", Types.OTHER, 0, "uuid");
+
+        assertThat(TargetTableVerifier.uncomparableColumns(conn, null, "t",
+                DatabaseType.POSTGRESQL, List.of("ref"))).isEmpty();
+    }
+
+    @Test
+    void aJsonbTargetColumnKeepsTheChangeGuardToo() throws SQLException {
+        Connection conn = mockTargetColumns("t", "doc", Types.OTHER, 0, "jsonb");
+
+        assertThat(TargetTableVerifier.uncomparableColumns(conn, null, "t",
+                DatabaseType.POSTGRESQL, List.of("doc"))).isEmpty();
+    }
+
+    /** PostgreSQL's json has no equality operator, so the guard must stay off for it. */
+    @Test
+    void aPgJsonTargetColumnStaysUnguardable() throws SQLException {
+        Connection conn = mockTargetColumns("t", "doc", Types.OTHER, 0, "json");
+
+        assertThat(TargetTableVerifier.uncomparableColumns(conn, null, "t",
+                DatabaseType.POSTGRESQL, List.of("doc"))).containsExactly("doc");
+    }
+
     /** A catalog lookup for one table with one column of a chosen JDBC shape. */
     private static Connection mockTargetColumns(String table, String column,
                                                 int jdbcType, int size, String typeName)

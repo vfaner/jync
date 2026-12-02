@@ -339,9 +339,26 @@ public final class TargetTableVerifier {
             case java.sql.Types.BOOLEAN:
             case java.sql.Types.BIT:
                 return true;
+            case java.sql.Types.OTHER:
+                // PostgreSQL-family drivers report uuid/jsonb (and every other PG-only type)
+                // as OTHER, so the JDBC code alone cannot say whether "=" exists. uuid and
+                // jsonb do define equality, and a table containing them must keep the
+                // "really changed" guard — Jync now creates native uuid targets, and an
+                // unguarded table would log a fake update on every replayed margin row.
+                // json is deliberately absent: PostgreSQL has no equality operator for it.
+                return isEqualityComparableOther(column.typeName());
             default:
                 return false;
         }
+    }
+
+    /** PG-family {@code OTHER} types that define {@code =} and {@code <>}. */
+    private static boolean isEqualityComparableOther(String typeName) {
+        if (typeName == null) {
+            return false;
+        }
+        String name = typeName.trim().toLowerCase(Locale.ROOT);
+        return "uuid".equals(name) || "jsonb".equals(name);
     }
 
     private static boolean isOracleFamily(DatabaseType targetType) {
