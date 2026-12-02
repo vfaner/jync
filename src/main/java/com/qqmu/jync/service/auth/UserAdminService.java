@@ -148,21 +148,28 @@ public class UserAdminService {
      * resources alive and their audit trail intact.
      */
     @Transactional
-    public TransferOutcome transferOwnership(long fromUserId, Long toUserId, String actor) {
-        if (toUserId == null) {
+    public TransferOutcome transferOwnership(long fromUserId, String rawUsername, String actor) {
+        if (rawUsername == null || rawUsername.isBlank()) {
             throw new IllegalArgumentException("error.user.transfer.targetRequired");
         }
+        String typed = checkedUsername(rawUsername);
         AppUser from = users.findById(fromUserId)
                 .orElseThrow(() -> new IllegalArgumentException("error.user.notFound"));
-        if (from.getId().equals(toUserId)) {
+        if (typed.equalsIgnoreCase(from.getUsername())) {
             throw new IllegalArgumentException("error.user.transfer.sameUser");
         }
-        AppUser to = users.findById(toUserId)
-                .orElseThrow(() -> new IllegalArgumentException("error.user.notFound"));
-        int moved = moveOwners(from.getUsername(), to.getUsername());
+        // A typed name may name a local account or an external (SSO) principal. Normalize to
+        // the local account's exact spelling when there is one — ownership is compared
+        // case-sensitively at request time, so "Alice" must land on the stored "alice" — and
+        // otherwise take the name verbatim: an external user has no row here and owns
+        // resources by the exact name the portal returns.
+        String target = users.findByUsernameIgnoreCase(typed)
+                .map(AppUser::getUsername)
+                .orElse(typed);
+        int moved = moveOwners(from.getUsername(), target);
         audit.record(AuditAction.USER_TRANSFER, AuditDetail.of("audit.detail.userTransfer",
-                from.getUsername(), to.getUsername(), String.valueOf(moved)), actor);
-        return new TransferOutcome(from.getUsername(), to.getUsername(), moved);
+                from.getUsername(), target, String.valueOf(moved)), actor);
+        return new TransferOutcome(from.getUsername(), target, moved);
     }
 
     /**

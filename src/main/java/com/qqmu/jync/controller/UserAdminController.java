@@ -93,14 +93,21 @@ public class UserAdminController {
         return "redirect:/users";
     }
 
-    /** Hands every resource the account owns to another account. */
+    /**
+     * Hands every resource the account owns to another login name.
+     *
+     * <p>The target is typed rather than picked from a list: an external (SSO) user has no
+     * {@code app_user} row, and a departing operator's work is often handed to such a person.
+     * A name that matches a local account (ignoring case) is normalized to that account's
+     * exact spelling by the service.
+     */
     @PostMapping("/transfer")
     public String transfer(@AuthenticationPrincipal SyncUserDetails principal,
                            @RequestParam long id,
-                           @RequestParam(required = false) Long toId,
+                           @RequestParam(required = false) String toUsername,
                            RedirectAttributes flash) {
         try {
-            service.transferOwnership(id, toId, actor(principal));
+            service.transferOwnership(id, toUsername, actor(principal));
             flash.addFlashAttribute("message", "msg.user.transferred");
         } catch (IllegalArgumentException e) {
             flash.addFlashAttribute("error", e.getMessage());

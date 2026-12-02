@@ -253,7 +253,7 @@ class UserAdminServiceTest {
         MigrationConnection connection = migrationConnections.save(connection("c1", "ops"));
 
         UserAdminService.TransferOutcome outcome =
-                service.transferOwnership(ops.getId(), alice.getId(), "admin");
+                service.transferOwnership(ops.getId(), "alice", "admin");
 
         assertThat(outcome.fromUsername()).isEqualTo("ops");
         assertThat(outcome.toUsername()).isEqualTo("alice");
@@ -284,10 +284,42 @@ class UserAdminServiceTest {
 
         assertThatThrownBy(() -> service.transferOwnership(ops.getId(), null, "admin"))
                 .hasMessage("error.user.transfer.targetRequired");
-        assertThatThrownBy(() -> service.transferOwnership(ops.getId(), ops.getId(), "admin"))
+        assertThatThrownBy(() -> service.transferOwnership(ops.getId(), "  ", "admin"))
+                .hasMessage("error.user.transfer.targetRequired");
+        // Compared ignoring case: typing the account's own name in another case is still a no-op.
+        assertThatThrownBy(() -> service.transferOwnership(ops.getId(), "OPS", "admin"))
                 .hasMessage("error.user.transfer.sameUser");
-        assertThatThrownBy(() -> service.transferOwnership(ops.getId(), 9999L, "admin"))
-                .hasMessage("error.user.notFound");
+    }
+
+    @Test
+    void transferToANonLocalLoginNameKeepsTheTypedSpelling() {
+        AppUser ops = users.save(user("ops", UserRole.OPS));
+        Project project = projects.save(project("p1", "ops"));
+
+        UserAdminService.TransferOutcome outcome =
+                service.transferOwnership(ops.getId(), " zhangsan ", "admin");
+
+        assertThat(outcome.toUsername()).isEqualTo("zhangsan");
+        flushAndClear();
+        assertThat(projects.findById(project.getId()).orElseThrow().getOwnerUsername())
+                .isEqualTo("zhangsan");
+        assertThat(lastAuditAction()).isEqualTo(AuditAction.USER_TRANSFER);
+    }
+
+    @Test
+    void transferToALocalAccountNormalizesToItsStoredSpelling() {
+        AppUser ops = users.save(user("ops", UserRole.OPS));
+        users.save(user("Alice", UserRole.VIEWER));
+        Project project = projects.save(project("p1", "ops"));
+
+        UserAdminService.TransferOutcome outcome =
+                service.transferOwnership(ops.getId(), "alice", "admin");
+
+        // Ownership is compared case-sensitively at request time; "alice" must land on "Alice".
+        assertThat(outcome.toUsername()).isEqualTo("Alice");
+        flushAndClear();
+        assertThat(projects.findById(project.getId()).orElseThrow().getOwnerUsername())
+                .isEqualTo("Alice");
     }
 
     @Test
@@ -299,7 +331,7 @@ class UserAdminServiceTest {
         assertThatThrownBy(() -> service.deleteUser(ops.getId(), admin.getId(), "admin"))
                 .hasMessage("error.user.ownsResources");
 
-        service.transferOwnership(ops.getId(), admin.getId(), "admin");
+        service.transferOwnership(ops.getId(), "admin", "admin");
         service.deleteUser(ops.getId(), admin.getId(), "admin");
 
         flushAndClear();

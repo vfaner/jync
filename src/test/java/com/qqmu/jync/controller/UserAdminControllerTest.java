@@ -194,11 +194,11 @@ class UserAdminControllerTest {
     void transferringOwnershipReportsSuccess() throws Exception {
         mvc.perform(post("/users/transfer").with(asAdmin()).with(csrf())
                         .param("id", "2")
-                        .param("toId", "3"))
+                        .param("toUsername", "alice"))
                 .andExpect(redirectedUrl("/users"))
                 .andExpect(flash().attribute("message", "msg.user.transferred"));
 
-        verify(service).transferOwnership(eq(2L), eq(3L), eq("admin"));
+        verify(service).transferOwnership(eq(2L), eq("alice"), eq("admin"));
     }
 
     @Test

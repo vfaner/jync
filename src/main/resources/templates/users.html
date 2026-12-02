@@ -56,6 +56,11 @@
         </div>
     </div>
 
+    <!--/* 本地账号作为输入建议；输入框允许填写列表之外的名字（统一认证用户） */-->
+    <datalist id="user-logins">
+        <option th:each="other : ${users}" th:value="${other.user.username}"></option>
+    </datalist>
+
     <div class="card">
         <div class="card-body tight">
             <div class="tbl-wrap">
@@ -111,17 +116,16 @@
                                         <svg class="ico"><use href="#pencil"/></svg>
                                     </button>
                                 </form>
-                                <!--/* 有资源才需要转移；删除前置检查要求名下为空 */-->
+                                <!--/* 有资源才需要转移；目标是自由输入：可以是本地账号，也可以是
+                                       统一认证用户的登录名（没有 app_user 行）。 */-->
                                 <form method="post" th:action="@{/users/transfer}"
-                                      th:if="${s.ownedResources > 0 and #lists.size(users) > 1}"
+                                      th:if="${s.ownedResources > 0}"
                                       style="display:flex;gap:6px;align-items:center">
                                     <input type="hidden" name="id" th:value="${u.id}">
-                                    <select class="select" name="toId" required style="max-width:160px">
-                                        <option value="" th:text="#{users.transferChoose}">Choose account</option>
-                                        <option th:each="other : ${users}" th:if="${other.user.id != u.id}"
-                                                th:value="${other.user.id}"
-                                                th:text="${other.user.username}">alice</option>
-                                    </select>
+                                    <input class="input" name="toUsername" required maxlength="64"
+                                           list="user-logins" autocomplete="off"
+                                           th:placeholder="#{users.transferChoose}"
+                                           style="max-width:160px">
                                     <button class="btn-icon" type="submit" th:title="#{users.transfer}">
                                         <svg class="ico"><use href="#arrow-left-right"/></svg>
                                     </button>
@@ -159,6 +163,10 @@
             </div>
             <p class="help small muted" th:text="#{users.renameHint}">
                 Renaming migrates every resource this account owns; the user must sign in again.
+            </p>
+            <p class="help small muted" th:text="#{users.transferHint}">
+                A transfer target may be a local account or an SSO login name; a non-local name
+                must match exactly, or the resources become administrator-only.
             </p>
             <p class="help small muted" th:text="#{users.deleteHint}">
                 Transfer an account's resources before deleting it; deleting never removes resources.
