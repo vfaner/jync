@@ -18,6 +18,7 @@ import com.qqmu.jync.service.auth.AccessGuard;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.service.etl.EtlBatchService;
 import com.qqmu.jync.service.etl.EtlBatchTableException;
 import com.qqmu.jync.service.etl.EtlTaskService;
@@ -148,6 +149,44 @@ public class EtlBatchController {
             flash.addFlashAttribute("error", e.getMessage());
         }
         return "redirect:/etl/batches/" + id + "/edit";
+    }
+
+    /** Applies one write mode to every table task in the batch. */
+    @PostMapping("/{id}/write-mode")
+    public String writeMode(@PathVariable Long id,
+                            @RequestParam(required = false) EtlWriteMode mode,
+                            @RequestParam(required = false) String upsertKeys,
+                            RedirectAttributes flash) {
+        try {
+            int changed = etlBatchService.setMembersWriteMode(id, mode, upsertKeys,
+                    AccessGuard.current());
+            flash.addFlashAttribute("message",
+                    changed == 0 ? "msg.etl.batch.modeUnchanged" : "msg.etl.batch.modeChanged");
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            flash.addFlashAttribute("error", e.getMessage());
+        }
+        return "redirect:/etl/batches/" + id + "/edit";
+    }
+
+    /**
+     * Copies the batch and its tables into a new disabled batch, optionally against another
+     * source/target connection. Ends on the copy's own edit page so the operator can review it.
+     */
+    @PostMapping("/{id}/clone")
+    public String clone(@PathVariable Long id,
+                        @RequestParam(required = false) String name,
+                        @RequestParam(required = false) Long sourceDbId,
+                        @RequestParam(required = false) Long targetDbId,
+                        RedirectAttributes flash) {
+        try {
+            Long copyId = etlBatchService.clone(id, name, sourceDbId, targetDbId,
+                    AccessGuard.current());
+            flash.addFlashAttribute("message", "msg.etl.batch.cloned");
+            return "redirect:/etl/batches/" + copyId + "/edit";
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            flash.addFlashAttribute("error", e.getMessage());
+            return "redirect:/etl/batches/" + id + "/edit";
+        }
     }
 
     @PostMapping("/{id}/run")

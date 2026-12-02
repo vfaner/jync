@@ -22,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.qqmu.jync.service.auth.AccessGuard;
 import com.qqmu.jync.service.auth.Ownership;
 import com.qqmu.jync.model.DatabaseConfig;
+import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlWriteMode;
@@ -157,6 +158,194 @@ public class EtlBatchService {
         taskRepository.saveAll(created);
         events.publishEvent(new EtlBatchChangedEvent(batchId, false));
         return created.size();
+    }
+
+    /**
+     * Changes every member's write mode in one transaction.
+     *
+     * <p>UPSERT needs a key per table. The operator may name one shared column list (the usual
+     * "every table is keyed by id"); otherwise each member's source primary key is used, read
+     * from the batch's source connection. A table without a primary key cannot be upserted by
+     * key and is named in the refusal. RANGE_OVERWRITE is refused here: its range condition
+     * belongs to each table and is edited on the member itself.
+     *
+     * @return how many members actually changed
+     * @throws IllegalArgumentException with a message-bundle key for validation failures
+     * @throws IllegalStateException    when the batch or one of its members is running
+     */
+    @Transactional
+    public int setMembersWriteMode(Long batchId, EtlWriteMode mode, String upsertKeyColumns,
+                                   AccessGuard actor) {
+        EtlBatch batch = batchRepository.findById(batchId)
+                .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
+        actor.requireEditable(batch.getOwnerUsername());
+        if (mode == null) {
+            throw new IllegalArgumentException("error.etl.mode.required");
+        }
+        if (mode == EtlWriteMode.RANGE_OVERWRITE) {
+            throw new IllegalArgumentException("error.etl.batch.rangeMode");
+        }
+        DatabaseConfig target = targetConfig(batch.getTargetDbId());
+        if (mode == EtlWriteMode.UPSERT && target.effectiveType() == DatabaseType.TDENGINE) {
+            throw new IllegalArgumentException("error.etl.tdengine.upsert");
+        }
+        List<EtlTask> members = taskRepository.findByBatchIdOrderByIdAsc(batchId);
+        if (members.isEmpty()) {
+            throw new IllegalStateException("error.etl.batch.empty");
+        }
+        List<String> sharedKeys = EtlUpsertSql.parse(upsertKeyColumns);
+        for (String key : sharedKeys) {
+            if (!EtlSqlSupport.RESUME_KEY.matcher(key).matches()) {
+                throw new IllegalArgumentException("error.etl.upsertKey.invalid");
+            }
+        }
+        Map<String, List<String>> derivedKeys = Map.of();
+        if (mode == EtlWriteMode.UPSERT && sharedKeys.isEmpty()) {
+            List<String> tables = new ArrayList<>(members.size());
+            for (EtlTask member : members) {
+                tables.add(sourceTableOf(member));
+            }
+            derivedKeys = catalogService.primaryKeys(batch.getSourceDbId(), tables);
+            List<String> missing = new ArrayList<>();
+            for (String table : tables) {
+                if (derivedKeys.getOrDefault(table, List.of()).isEmpty()) {
+                    missing.add(table);
+                }
+            }
+            if (!missing.isEmpty()) {
+                throw new IllegalArgumentException("error.etl.batch.upsertKeys.missing: "
+                        + String.join(", ", missing));
+            }
+        }
+
+        int changed = 0;
+        try (EtlExecutionGuard.MutationLease batchLease = guard.lockForMutation(batchKey(batchId))) {
+            if (!batchLease.acquired()) {
+                throw new IllegalStateException("error.etl.batch.running");
+            }
+            // Every member key is held until commit, exactly like delete: a member starting
+            // between the check and the update would run the old mode and then checkpoint it.
+            List<EtlExecutionGuard.MutationLease> memberLeases = new ArrayList<>();
+            try {
+                for (EtlTask member : members) {
+                    EtlExecutionGuard.MutationLease lease = guard.lockForMutation(member.getId());
+                    if (!lease.acquired()) {
+                        throw new IllegalStateException("error.etl.batch.memberRunning");
+                    }
+                    memberLeases.add(lease);
+                }
+                for (EtlTask member : members) {
+                    String keys = mode == EtlWriteMode.UPSERT
+                            ? String.join(",", sharedKeys.isEmpty()
+                                    ? derivedKeys.getOrDefault(sourceTableOf(member), List.of())
+                                    : sharedKeys)
+                            : member.getUpsertKeyColumns();
+                    boolean modeChanged = member.getWriteMode() != mode;
+                    boolean keysChanged = mode == EtlWriteMode.UPSERT
+                            && !java.util.Objects.equals(trimToNull(member.getUpsertKeyColumns()),
+                                    trimToNull(keys));
+                    if (!modeChanged && !keysChanged) {
+                        continue;
+                    }
+                    member.setWriteMode(mode);
+                    if (mode == EtlWriteMode.UPSERT) {
+                        member.setUpsertKeyColumns(keys);
+                    }
+                    // Mirrors EtlTaskService.save: a write-mode change is a new extraction
+                    // series, so its resume position and run counter start over.
+                    member.setRunIndex(0);
+                    taskRepository.save(member);
+                    checkpointStore.clear(member.getId());
+                    changed++;
+                    events.publishEvent(new EtlTaskChangedEvent(member.getId(), false));
+                }
+            } finally {
+                for (EtlExecutionGuard.MutationLease lease : memberLeases) {
+                    lease.close();
+                }
+            }
+        }
+        return changed;
+    }
+
+    /**
+     * The source table a member reads. Batch-created members name it after the table; a rename
+     * only changes the label, so the target table remains the stable table identity.
+     */
+    private static String sourceTableOf(EtlTask member) {
+        String table = trimToNull(member.getTargetTable());
+        return table != null ? table : member.getName();
+    }
+
+    /**
+     * Copies a batch and every member into a new, disabled batch.
+     *
+     * <p>The copy may point at a different source (and target) connection: cloning a load into
+     * another environment is the common case. Member SQL and per-table settings are copied
+     * verbatim; checkpoints are not — the copy has never run. A copy never starts enabled: a
+     * clone is something the operator inspects before scheduling it.
+     */
+    @Transactional
+    public Long clone(Long batchId, String newName, Long sourceDbId, Long targetDbId,
+                      AccessGuard actor) {
+        EtlBatch original = batchRepository.findById(batchId)
+                .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
+        actor.requireEditable(original.getOwnerUsername());
+        String name = trimToNull(newName);
+        if (name == null) {
+            throw new IllegalArgumentException("error.etl.batch.name.required");
+        }
+        if (name.length() > 128) {
+            throw new IllegalArgumentException("error.etl.batch.name.tooLong");
+        }
+        Long sourceId = sourceDbId != null ? sourceDbId : original.getSourceDbId();
+        Long targetId = targetDbId != null ? targetDbId : original.getTargetDbId();
+        DatabaseConfig source = EtlTaskValidation.validateConnections(databaseConfigService,
+                sourceId, targetId);
+        DatabaseConfig target = targetConfig(targetId);
+        // A clone is a standing instruction exactly like the original; the new pair must be
+        // referenceable by whoever is making the copy.
+        Ownership.requireReferenceable(source.getOwnerUsername(), source.getName(), actor);
+        Ownership.requireReferenceable(target.getOwnerUsername(), target.getName(), actor);
+
+        EtlBatch copy = new EtlBatch();
+        copy.setName(name);
+        copy.setDescription(original.getDescription());
+        copy.setCronExpression(original.getCronExpression());
+        copy.setTimeoutSeconds(original.getTimeoutSeconds());
+        copy.setEnabled(false);
+        copy.setSourceDbId(sourceId);
+        copy.setTargetDbId(targetId);
+        copy.setOwnerUsername(actor.username());
+        copy = batchRepository.save(copy);
+
+        List<EtlTask> copies = new ArrayList<>();
+        for (EtlTask member : taskRepository.findByBatchIdOrderByIdAsc(batchId)) {
+            EtlTask task = new EtlTask();
+            task.setName(member.getName());
+            task.setDescription(member.getDescription());
+            task.setBatchId(copy.getId());
+            task.setSourceDbId(sourceId);
+            task.setTargetDbId(targetId);
+            task.setSourceSql(member.getSourceSql());
+            task.setSourceCollection(member.getSourceCollection());
+            task.setSourceFilter(member.getSourceFilter());
+            task.setVariables(member.getVariables());
+            task.setPreSql(member.getPreSql());
+            task.setPostSql(member.getPostSql());
+            task.setTargetTable(member.getTargetTable());
+            task.setWriteMode(member.getWriteMode());
+            task.setRangeCondition(member.getRangeCondition());
+            task.setResumeKeyColumn(member.getResumeKeyColumn());
+            task.setUpsertKeyColumns(member.getUpsertKeyColumns());
+            task.setTimeoutSeconds(member.getTimeoutSeconds());
+            task.setEnabled(false);
+            task.setOwnerUsername(actor.username());
+            copies.add(task);
+        }
+        taskRepository.saveAll(copies);
+        events.publishEvent(new EtlBatchChangedEvent(copy.getId(), false));
+        return copy.getId();
     }
 
     @Transactional

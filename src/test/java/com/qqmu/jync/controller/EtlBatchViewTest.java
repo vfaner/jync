@@ -140,7 +140,53 @@ class EtlBatchViewTest {
                 .doesNotContain("id=\"sourceDbId\"")
                 .contains("/etl/batches/5/add-tables")
                 .contains("/etl/batches/5/members/7/remove")
+                .contains("/etl/batches/5/write-mode")
+                .contains("batch-clone-modal")
                 .contains("orders");
+    }
+
+    @Test
+    void bulkWriteModePostsTheModeAndSharedKeys() throws Exception {
+        when(etlBatchService.setMembersWriteMode(eq(5L), any(), eq("id"), any()))
+                .thenReturn(2);
+
+        mvc.perform(post("/etl/batches/5/write-mode").with(asAdmin()).with(csrf())
+                        .param("mode", "UPSERT")
+                        .param("upsertKeys", "id"))
+                .andExpect(redirectedUrl("/etl/batches/5/edit"))
+                .andExpect(flash().attribute("message", "msg.etl.batch.modeChanged"));
+    }
+
+    @Test
+    void bulkWriteModeReportsAChangeThatDidNotHappen() throws Exception {
+        when(etlBatchService.setMembersWriteMode(eq(5L), any(), any(), any())).thenReturn(0);
+
+        mvc.perform(post("/etl/batches/5/write-mode").with(asAdmin()).with(csrf())
+                        .param("mode", "APPEND"))
+                .andExpect(flash().attribute("message", "msg.etl.batch.modeUnchanged"));
+    }
+
+    @Test
+    void cloningRedirectsToTheCopyEditPage() throws Exception {
+        when(etlBatchService.clone(eq(5L), eq("copy"), eq(3L), eq(2L), any())).thenReturn(9L);
+
+        mvc.perform(post("/etl/batches/5/clone").with(asAdmin()).with(csrf())
+                        .param("name", "copy")
+                        .param("sourceDbId", "3")
+                        .param("targetDbId", "2"))
+                .andExpect(redirectedUrl("/etl/batches/9/edit"))
+                .andExpect(flash().attribute("message", "msg.etl.batch.cloned"));
+    }
+
+    @Test
+    void aRefusedCloneComesBackOnTheOriginalEditPage() throws Exception {
+        when(etlBatchService.clone(any(), any(), any(), any(), any()))
+                .thenThrow(new IllegalArgumentException("error.etl.connection.required"));
+
+        mvc.perform(post("/etl/batches/5/clone").with(asAdmin()).with(csrf())
+                        .param("name", "copy"))
+                .andExpect(redirectedUrl("/etl/batches/5/edit"))
+                .andExpect(flash().attribute("error", "error.etl.connection.required"));
     }
 
     @Test

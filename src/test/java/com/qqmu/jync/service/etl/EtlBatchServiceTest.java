@@ -5,14 +5,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.context.ApplicationEventPublisher;
 
 import com.qqmu.jync.service.auth.AccessGuard;
@@ -20,6 +23,7 @@ import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.repository.EtlBatchRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.service.DatabaseConfigService;
@@ -256,6 +260,214 @@ class EtlBatchServiceTest {
         assertThatThrownBy(() -> service.delete(5L, AccessGuard.system()))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("error.etl.batch.running");
+    }
+
+    // ── 批量修改导入模式 ────────────────────────────────────────────────────────
+
+    @Test
+    void bulkWriteModeAppliesSharedKeysAndClearsEachCheckpoint() {
+        EtlBatch batch = batch(5L);
+        EtlTask first = member(7L, 5L);
+        first.setTargetTable("t1");
+        EtlTask second = member(8L, 5L);
+        second.setTargetTable("t2");
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(first, second));
+        stubConnections();
+
+        int changed = service.setMembersWriteMode(5L, EtlWriteMode.UPSERT, "id",
+                AccessGuard.system());
+
+        assertThat(changed).isEqualTo(2);
+        assertThat(first.getWriteMode()).isEqualTo(EtlWriteMode.UPSERT);
+        assertThat(first.getUpsertKeyColumns()).isEqualTo("id");
+        assertThat(second.getUpsertKeyColumns()).isEqualTo("id");
+        verify(checkpointStore).clear(7L);
+        verify(checkpointStore).clear(8L);
+        verify(taskRepository).save(first);
+        verify(taskRepository).save(second);
+        verify(events, times(2)).publishEvent(any(EtlTaskChangedEvent.class));
+    }
+
+    @Test
+    void bulkUpsertUsesEachTablesPrimaryKeyWhenNoKeysAreGiven() {
+        EtlBatch batch = batch(5L);
+        EtlTask first = member(7L, 5L);
+        first.setTargetTable("t1");
+        EtlTask second = member(8L, 5L);
+        second.setTargetTable("t2");
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(first, second));
+        when(catalogService.primaryKeys(1L, List.of("t1", "t2")))
+                .thenReturn(Map.of("t1", List.of("id"), "t2", List.of("code")));
+        stubConnections();
+
+        service.setMembersWriteMode(5L, EtlWriteMode.UPSERT, null, AccessGuard.system());
+
+        assertThat(first.getUpsertKeyColumns()).isEqualTo("id");
+        assertThat(second.getUpsertKeyColumns()).isEqualTo("code");
+    }
+
+    @Test
+    void bulkUpsertNamesTablesWithoutAPrimaryKey() {
+        EtlBatch batch = batch(5L);
+        EtlTask first = member(7L, 5L);
+        first.setTargetTable("t1");
+        EtlTask second = member(8L, 5L);
+        second.setTargetTable("t2");
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(first, second));
+        when(catalogService.primaryKeys(1L, List.of("t1", "t2")))
+                .thenReturn(Map.of("t1", List.of("id"), "t2", List.of()));
+        stubConnections();
+
+        assertThatThrownBy(() -> service.setMembersWriteMode(5L, EtlWriteMode.UPSERT, null,
+                AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("error.etl.batch.upsertKeys.missing")
+                .hasMessageContaining("t2");
+        verify(taskRepository, never()).save(any());
+    }
+
+    @Test
+    void bulkModeRefusesRangeOverwriteWhichNeedsAPerTableRange() {
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch(5L)));
+
+        assertThatThrownBy(() -> service.setMembersWriteMode(5L,
+                EtlWriteMode.RANGE_OVERWRITE, null, AccessGuard.system()))
+                .hasMessage("error.etl.batch.rangeMode");
+    }
+
+    @Test
+    void bulkModeIsRefusedWhileTheBatchRuns() {
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch(5L)));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L))
+                .thenReturn(List.of(member(7L, 5L)));
+        stubConnections();
+        guard.tryAcquire("batch:5");
+
+        assertThatThrownBy(() -> service.setMembersWriteMode(5L, EtlWriteMode.UPSERT, "id",
+                AccessGuard.system()))
+                .hasMessage("error.etl.batch.running");
+    }
+
+    @Test
+    void bulkModeIsRefusedWhileAMemberRuns() {
+        EtlBatch batch = batch(5L);
+        EtlTask running = member(7L, 5L);
+        running.setTargetTable("t1");
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(running));
+        stubConnections();
+        guard.tryAcquire(7L);
+
+        assertThatThrownBy(() -> service.setMembersWriteMode(5L, EtlWriteMode.UPSERT, "id",
+                AccessGuard.system()))
+                .hasMessage("error.etl.batch.memberRunning");
+        verify(taskRepository, never()).save(any());
+    }
+
+    @Test
+    void bulkModeWritesNothingWhenTheModeAndKeysAlreadyMatch() {
+        EtlBatch batch = batch(5L);
+        EtlTask member = member(7L, 5L);
+        member.setWriteMode(EtlWriteMode.UPSERT);
+        member.setUpsertKeyColumns("id");
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(member));
+        stubConnections();
+
+        int changed = service.setMembersWriteMode(5L, EtlWriteMode.UPSERT, "id",
+                AccessGuard.system());
+
+        assertThat(changed).isZero();
+        verify(taskRepository, never()).save(any());
+    }
+
+    // ── 克隆批次 ────────────────────────────────────────────────────────────────
+
+    @Test
+    void cloningCopiesSettingsAndMembersIntoADisabledBatch() {
+        EtlBatch original = batch(5L);
+        original.setDescription("prod load");
+        EtlTask first = member(7L, 5L);
+        first.setName("t1");
+        first.setTargetTable("t1");
+        first.setSourceSql("select * from t1");
+        first.setWriteMode(EtlWriteMode.UPSERT);
+        first.setUpsertKeyColumns("id");
+        EtlTask second = member(8L, 5L);
+        second.setName("t2");
+        second.setTargetTable("t2");
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(original));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(first, second));
+        when(batchRepository.save(any())).thenAnswer(invocation -> {
+            EtlBatch saved = invocation.getArgument(0);
+            saved.setId(9L);
+            return saved;
+        });
+        stubConnections();
+
+        Long copyId = service.clone(5L, "nightly copy", null, null, AccessGuard.system());
+
+        assertThat(copyId).isEqualTo(9L);
+        ArgumentCaptor<EtlBatch> savedBatch = ArgumentCaptor.forClass(EtlBatch.class);
+        verify(batchRepository).save(savedBatch.capture());
+        assertThat(savedBatch.getValue().getName()).isEqualTo("nightly copy");
+        assertThat(savedBatch.getValue().getDescription()).isEqualTo("prod load");
+        assertThat(savedBatch.getValue().getEnabled()).isFalse();
+        assertThat(savedBatch.getValue().getSourceDbId()).isEqualTo(1L);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<EtlTask>> savedTasks = ArgumentCaptor.forClass(List.class);
+        verify(taskRepository).saveAll(savedTasks.capture());
+        List<EtlTask> copies = savedTasks.getValue();
+        assertThat(copies).hasSize(2);
+        assertThat(copies).allSatisfy(task -> {
+            assertThat(task.getBatchId()).isEqualTo(9L);
+            assertThat(task.getEnabled()).isFalse();
+            assertThat(task.getSourceDbId()).isEqualTo(1L);
+            assertThat(task.getTargetDbId()).isEqualTo(2L);
+        });
+        assertThat(copies.get(0).getWriteMode()).isEqualTo(EtlWriteMode.UPSERT);
+        assertThat(copies.get(0).getUpsertKeyColumns()).isEqualTo("id");
+        verify(events).publishEvent(any(EtlBatchChangedEvent.class));
+    }
+
+    @Test
+    void cloningCanPointTheCopyAtAnotherSource() {
+        EtlBatch original = batch(5L);
+        EtlTask member = member(7L, 5L);
+        member.setTargetTable("t1");
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(original));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(member));
+        when(batchRepository.save(any())).thenAnswer(invocation -> {
+            EtlBatch saved = invocation.getArgument(0);
+            saved.setId(9L);
+            return saved;
+        });
+        when(databaseConfigService.findById(1L))
+                .thenReturn(Optional.of(config(1L, DatabaseType.MYSQL)));
+        when(databaseConfigService.findById(2L))
+                .thenReturn(Optional.of(config(2L, DatabaseType.MYSQL)));
+        when(databaseConfigService.findById(3L))
+                .thenReturn(Optional.of(config(3L, DatabaseType.MYSQL)));
+
+        service.clone(5L, "nightly copy", 3L, null, AccessGuard.system());
+
+        ArgumentCaptor<EtlBatch> savedBatch = ArgumentCaptor.forClass(EtlBatch.class);
+        verify(batchRepository).save(savedBatch.capture());
+        assertThat(savedBatch.getValue().getSourceDbId()).isEqualTo(3L);
+        assertThat(savedBatch.getValue().getTargetDbId()).isEqualTo(2L);
+    }
+
+    @Test
+    void cloningRequiresAName() {
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch(5L)));
+
+        assertThatThrownBy(() -> service.clone(5L, " ", null, null, AccessGuard.system()))
+                .hasMessage("error.etl.batch.name.required");
+        verify(batchRepository, never()).save(any());
     }
 
     private void stubConnections() {

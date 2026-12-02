@@ -2,12 +2,15 @@ package com.qqmu.jync.service.metadata;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.service.connection.DataSourceManager;
@@ -67,5 +70,41 @@ public class ConnectionCatalogService {
 
     /** One connection's schema and table names. */
     public record Tables(String schema, List<String> tables) {
+    }
+
+    /**
+     * Primary-key columns per table, read from the connection's effective schema.
+     *
+     * <p>Used by the ETL batch's bulk "primary-key update" switch: the key differs per table,
+     * so each member's key comes from its own source table. A table without a primary key maps
+     * to an empty list and the caller names it in the refusal.
+     *
+     * @throws IllegalArgumentException when the id is unknown or the connection has no JDBC
+     * @throws IllegalStateException    when the database cannot be read
+     */
+    public Map<String, List<String>> primaryKeys(Long connectionId, List<String> tables) {
+        DatabaseConfig config = repository.findById(connectionId)
+                .orElseThrow(() -> new IllegalArgumentException("error.connection.missing"));
+        if (!config.effectiveType().hasJdbcDriver()) {
+            throw new IllegalArgumentException("error.mongodb.native.jdbcUnsupported");
+        }
+        MetadataReader reader = readerFactory.forType(config.getType(), config.resolvedFamily());
+        Map<String, List<String>> keys = new LinkedHashMap<>();
+        try (Connection conn = dataSourceManager.getConnection(config)) {
+            String configured = config.getSchemaName();
+            String schema = configured != null && !configured.isBlank()
+                    ? configured
+                    : reader.resolveDefaultSchema(conn);
+            for (String table : tables) {
+                TableMeta meta = reader.readTable(conn, schema, table);
+                keys.put(table, meta == null || meta.getPrimaryKeys() == null
+                        ? List.of() : List.copyOf(meta.getPrimaryKeys()));
+            }
+            return keys;
+        } catch (SQLException e) {
+            log.debug("Cannot read primary keys for connection '{}': {}",
+                    config.getName(), e.toString());
+            throw new IllegalStateException("error.target.tables.read.failed", e);
+        }
     }
 }
