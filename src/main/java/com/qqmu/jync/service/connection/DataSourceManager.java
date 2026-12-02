@@ -361,7 +361,7 @@ public class DataSourceManager {
         }
         url = disableTinyIntBooleanCollapse(appendExtraParams(url, config));
         url = disableGaussDbBlobMode(url);
-        url = forcePostgresUnspecifiedStrings(url);
+        url = forceUnspecifiedStrings(url);
         url = disableStreamingResultTimeout(url);
         url = appendSocketTimeout(url);
         // The extraParams blacklist alone is not enough: a custom URL or an interpolated
@@ -408,25 +408,29 @@ public class DataSourceManager {
     }
 
     /**
-     * Forces {@code stringtype=unspecified} on PostgreSQL URLs unless the operator set it.
+     * Forces {@code stringtype=unspecified} on PostgreSQL and openGauss URLs unless the
+     * operator set it.
      *
-     * <p>pgjdbc binds a {@code String} as {@code varchar} by default, and PostgreSQL has no
-     * implicit varchar→uuid (or varchar→jsonb) conversion: a uuid cursor column answers
-     * {@code operator does not exist: uuid <= character varying}, and an insert into a uuid
-     * column answers "column ... is of type uuid but expression is of type character
-     * varying". Jync reads those PostgreSQL-only types as text, so sending the value as
-     * unknown lets the server infer the column's own type at Parse.
+     * <p>pgjdbc and its openGauss fork bind a {@code String} as {@code varchar} by default,
+     * and neither server converts varchar to uuid (or jsonb) implicitly: a uuid cursor
+     * column answers {@code operator does not exist: uuid <= character varying}, and an
+     * insert into a uuid column answers "column ... is of type uuid but expression is of
+     * type character varying". Jync reads those server-only types as text, so sending the
+     * value as unknown lets the server infer the column's own type at Parse. Verified on
+     * openGauss 5.0.0 with the bundled 6.0.0-og driver for uuid insert/compare/upsert and
+     * for ordinary text, varchar2, clob, numeric and date binds.
      *
-     * <p>Scoped to {@code jdbc:postgresql:} on purpose: openGauss, GaussDB and the other
-     * PostgreSQL-derived products have their own drivers and properties, and their URL-level
-     * quirks are handled separately. An explicit {@code stringtype} (extra parameter or
-     * custom URL) is respected.
+     * <p>Not applied to GaussDB, KingbaseES, HighGo or Vastbase yet: they have their own
+     * drivers and none of them was verified locally, so their URLs stay untouched and their
+     * uuid columns keep the portable varchar(36) landing. An explicit {@code stringtype}
+     * (extra parameter or custom URL) is respected everywhere.
      */
-    private String forcePostgresUnspecifiedStrings(String url) {
+    private String forceUnspecifiedStrings(String url) {
         if (url == null) {
             return null;
         }
-        if (!url.toLowerCase(java.util.Locale.ROOT).startsWith("jdbc:postgresql:")) {
+        String lower = url.toLowerCase(java.util.Locale.ROOT);
+        if (!lower.startsWith("jdbc:postgresql:") && !lower.startsWith("jdbc:opengauss:")) {
             return url;
         }
         if (STRINGTYPE_PARAM.matcher(url).find()) {

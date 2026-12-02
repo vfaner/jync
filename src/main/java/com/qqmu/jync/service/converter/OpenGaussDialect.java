@@ -5,6 +5,7 @@ import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Component;
 
+import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.model.DatabaseType;
 
 /**
@@ -48,6 +49,22 @@ public class OpenGaussDialect extends PostgresDialect {
     @Override
     public boolean bindsACompatibilityBlobColumns() {
         return true;
+    }
+
+    /**
+     * A native {@code uuid} column is safe here: the connection URL is forced to
+     * {@code stringtype=unspecified} (see {@code DataSourceManager}), so the text Jync reads a
+     * uuid as binds to it. Verified on openGauss 5.0.0 with the bundled 6.0.0-og driver:
+     * insert, uuid-vs-text comparison and {@code ON DUPLICATE KEY UPDATE} all succeed, and
+     * text/varchar2/clob/numeric/date binds are unchanged by the property.
+     */
+    @Override
+    protected String postgresOtherType(ColumnMeta column) {
+        String name = column.getTypeName();
+        if (name != null && "uuid".equalsIgnoreCase(name.trim())) {
+            return "UUID";
+        }
+        return super.postgresOtherType(column);
     }
 
     @Override

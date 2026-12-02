@@ -66,16 +66,24 @@ class PostgresOtherTypeMappingTest {
     }
 
     @Test
-    void uuidKeepsThePortableTextLandingOnTheOtherPostgresFamilyProducts() {
-        // KingbaseES/HighGo/openGauss/GaussDB/Vastbase share the family dialect and their
-        // URLs do not get stringtype=unspecified; a native uuid there would reject the text
-        // binds, so they keep varchar(36).
+    void uuidKeepsThePortableTextLandingOnTheUnverifiedPostgresFamilyProducts() {
+        // KingbaseES/HighGo/GaussDB/Vastbase share the family dialect and their URLs do not
+        // get stringtype=unspecified (not verified against a real server); a native uuid
+        // there would reject the text binds, so they keep varchar(36). openGauss is verified
+        // and maps uuid natively — see the next test.
         assertThat(new PostgresDialect().mapType(other("uuid"), DatabaseType.POSTGRESQL))
-                .isEqualTo("VARCHAR(36)");
-        assertThat(new OpenGaussDialect().mapType(other("uuid"), DatabaseType.POSTGRESQL))
                 .isEqualTo("VARCHAR(36)");
         assertThat(new GaussDbDialect().mapType(other("uuid"), DatabaseType.POSTGRESQL))
                 .isEqualTo("VARCHAR(36)");
+    }
+
+    @Test
+    void uuidStaysNativeOnOpenGaussToo() {
+        // Verified on openGauss 5.0.0 with the bundled 6.0.0-og driver: with
+        // stringtype=unspecified the insert, the uuid-vs-text comparison and ON DUPLICATE KEY
+        // UPDATE all succeed.
+        assertThat(new OpenGaussDialect().mapType(other("uuid"), DatabaseType.POSTGRESQL))
+                .isEqualTo("UUID");
     }
 
     @Test

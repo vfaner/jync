@@ -22,17 +22,20 @@ import com.qqmu.jync.model.DatabaseType;
 class OpenGaussDialectTest {
 
     private final PostgresDialect postgres = new PostgresDialect();
+    private final PostgresqlDialect postgresql = new PostgresqlDialect();
     private final OpenGaussDialect openGauss = new OpenGaussDialect();
     private final SqlDialectFactory factory = new SqlDialectFactory(
-            List.of(new MySqlDialect(), postgres, openGauss, new OracleDialect(),
+            List.of(new MySqlDialect(), postgres, postgresql, openGauss, new OracleDialect(),
                     new SqlServerDialect(), new Db2Dialect()),
             new GenericSqlDialect());
 
     @Test
     void factoryPicksTheOpenGaussDialectNotPlainPostgres() {
         assertThat(factory.forType(DatabaseType.OPENGAUSS)).isSameAs(openGauss);
-        // The other POSTGRES-family products keep the standard ON CONFLICT form.
-        assertThat(factory.forType(DatabaseType.POSTGRESQL)).isSameAs(postgres);
+        // PostgreSQL has its own product dialect (native uuid); the remaining family
+        // products keep the standard ON CONFLICT form through the family dialect.
+        assertThat(factory.forType(DatabaseType.POSTGRESQL)).isSameAs(postgresql);
+        assertThat(factory.forType(DatabaseType.KINGBASE)).isSameAs(postgres);
     }
 
     @Test

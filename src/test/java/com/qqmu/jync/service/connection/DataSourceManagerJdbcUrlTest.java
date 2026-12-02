@@ -167,13 +167,18 @@ class DataSourceManagerJdbcUrlTest {
 
     @Test
     void otherPresetsKeepTheirBinaryBindingMode() {
-        // PostgreSQL gets no blobMode; the stringtype property is a separate fix with its own
-        // test. OpenGauss carries neither.
+        // PostgreSQL and openGauss get no blobMode (that is GaussDB's), but both get the
+        // stringtype fix that lets a text-bound uuid reach a native uuid column.
         assertThat(manager.buildJdbcUrl(config(DatabaseType.POSTGRESQL, "h", 5432)))
                 .isEqualTo("jdbc:postgresql://h:5432/db?stringtype=unspecified")
                 .doesNotContain("blobMode");
         assertThat(manager.buildJdbcUrl(config(DatabaseType.OPENGAUSS, "h", 5432)))
-                .isEqualTo("jdbc:opengauss://h:5432/db");
+                .isEqualTo("jdbc:opengauss://h:5432/db?stringtype=unspecified")
+                .doesNotContain("blobMode");
+        // GaussDB and the other PostgreSQL-derived products were not verified locally; their
+        // URLs stay untouched.
+        assertThat(manager.buildJdbcUrl(config(DatabaseType.GAUSSDB, "h", 8000)))
+                .doesNotContain("stringtype");
     }
 
     @Test
