@@ -70,7 +70,10 @@ class SecurityConfigTest {
      * {@code /login/oa} is how a session is started, not a mutation of application state, and is
      * {@code permitAll} exactly like {@code POST /login}.
      */
-    private static final Set<String> VIEWER_MAY_POST = Set.of("/account/password", "/login/oa");
+    private static final Set<String> VIEWER_MAY_POST = Set.of("/account/password", "/login/oa",
+            // No session exists at drain time: a pod hook calls it on loopback with a shared
+            // secret (X-Jync-Drain-Token). Blank secret = endpoint disabled (404).
+            "/api/cluster/drain");
 
     @Autowired
     private MockMvc mvc;
@@ -808,5 +811,15 @@ class SecurityConfigTest {
     @Test
     void theClusterHealthProbeNeedsNoSession() throws Exception {
         assertThat(statusOf(get("/api/health/cluster"))).isEqualTo(200);
+    }
+
+    /**
+     * The drain endpoint exists for a pod hook, which has neither a session nor a CSRF token:
+     * the filter chain must let the POST through, and the controller's own secret check is
+     * what protects it (404 here because no secret is configured in the test).
+     */
+    @Test
+    void theLoopbackDrainEndpointIsReachableWithoutAFormToken() throws Exception {
+        assertThat(statusOf(post("/api/cluster/drain"))).isEqualTo(404);
     }
 }

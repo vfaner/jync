@@ -142,8 +142,11 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.pg.max-rows-per-cycle` | `100000` | 一个 drain 周期最多消费的变更行数，余额在下一周期继续；`0` 回退为 `batch-size` |
 | `sync.cdc.pg.idle-poll-ms` | `500` | PostgreSQL 逻辑解码真空闲休眠 |
 | `sync.cdc.pg.wal-retention-warn-bytes` | `4294967296` | 复制槽滞留 WAL 的面板告警阈值（4 GiB） |
-| `sync.cluster.enabled` | `false` | 写入本节点的集群登记行并启用心跳与「集群」页面；多实例共享外部元数据库时开启 |
+| `sync.cluster.enabled` | `false` | 写入本节点的集群登记行并启用心跳（「系统管理 → 集群管理」）；默认关闭，可在页面开启且各节点共享；显式设置时固定页面开关。租约仲裁始终开启，与此项无关 |
 | `sync.cluster.heartbeat-ms` | `10000` | 节点心跳间隔；超过三个间隔未更新在「集群」页显示为离线 |
+| `sync.cluster.shared-sessions` | `false` | 会话写入元数据库（Spring Session JDBC），多实例无需粘性会话；首次开启自动建表 |
+| `sync.cluster.drain-token` | 空 | 回环撤离接口 `POST /api/cluster/drain` 的共享密钥；空值关闭该接口 |
+
 | `sync.cdc.pg.partial-lob-update` | `true` | UPDATE 因未变化的 TOAST 列缺值时：`true` 只更新流里有值的列（仅直连 JDBC 目标），大字段保留目标原值；`false` 整行跳过并按表计数（fan-out / Redis 目标始终整行跳过） |
 | `sync.cdc.mssql.max-rows-per-cycle` | `100000` | SQL Server CDC 单周期折叠行数上限，在事务边界停下；`0` 不限 |
 | `sync.cdc.mssql.idle-poll-ms` | `1000` | SQL Server CDC 真空闲休眠 |

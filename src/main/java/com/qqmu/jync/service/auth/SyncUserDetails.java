@@ -1,5 +1,6 @@
 package com.qqmu.jync.service.auth;
 
+import java.io.Serializable;
 import java.util.List;
 
 import org.springframework.security.core.GrantedAuthority;
@@ -23,7 +24,15 @@ import lombok.Getter;
  * for a fact that cannot change mid-session — changing the password ends the session.
  */
 @Getter
-public class SyncUserDetails implements UserDetails {
+public class SyncUserDetails implements UserDetails, Serializable {
+
+    /**
+     * Sessions are stored in the metadata database when sync.cluster.shared-sessions=true,
+     * so the principal must survive Java serialization. Bump the id only if a field change
+     * would make an old session unsafe to read; an incompatible session is treated as
+     * missing and the user signs in again.
+     */
+    private static final long serialVersionUID = 1L;
 
     private final Long id;
     private final String username;

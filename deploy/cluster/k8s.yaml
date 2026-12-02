@@ -1,0 +1,110 @@
+# Jync 多实例高可用示例（Kubernetes）
+#
+# 前提：所有副本连接同一个外部元数据库（MySQL / PostgreSQL / Oracle）。
+# 会话当前保存在节点内存，Service 使用 ClientIP 亲和；节点故障后用户需要重新登录，
+# 数据链路由租约接管。详细说明见 docs/deploy-cluster.md。
+apiVersion: v1
+kind: Secret
+metadata:
+  name: jync-cluster
+type: Opaque
+stringData:
+  datasource-url: jdbc:mysql://mysql.example.com:3306/jync?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&useSSL=false&allowPublicKeyRetrieval=true
+  datasource-username: jync
+  datasource-password: change-me
+  drain-token: change-drain-token
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jync
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: jync
+  template:
+    metadata:
+      labels:
+        app: jync
+    spec:
+      # 给 preStop 的 drain + 在途批次收尾留时间
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: jync
+          image: vfaner/jync:2.5.0
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: TZ
+              value: Asia/Shanghai
+            - name: SPRING_DATASOURCE_URL
+              valueFrom:
+                secretKeyRef: { name: jync-cluster, key: datasource-url }
+            - name: SPRING_DATASOURCE_USERNAME
+              valueFrom:
+                secretKeyRef: { name: jync-cluster, key: datasource-username }
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: jync-cluster, key: datasource-password }
+            # 集群登记与心跳；也可改在「系统管理 → 集群管理」页面开启（共享设置，一次即可）。
+            # 这里显式设置会把页面开关固定为开。
+            - name: SYNC_CLUSTER_ENABLED
+              value: "true"
+            # 本示例由 Service 直接暴露 HTTP，生产建议在 Ingress 终止 TLS。应用自带 HTTPS
+            # 开启后浏览器访问会被 307 到 HTTPS（集群探针与 preStop 撤离接口有豁免），
+            # 节点内保持纯 HTTP 更直观，也避免证书卷在每个副本间维护。
+            - name: JYN_TLS_ENABLED
+              value: "false"
+            - name: SYNC_CLUSTER_DRAIN_TOKEN
+              valueFrom:
+                secretKeyRef: { name: jync-cluster, key: drain-token }
+            # 共享会话（可选）：设为 "true" 时会话写入元数据库，Service 的 ClientIP 亲和可去掉
+            # - name: SYNC_CLUSTER_SHARED_SESSIONS
+            #   value: "true"
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+            - name: logs
+              mountPath: /app/logs
+          readinessProbe:
+            httpGet: { path: /api/health/cluster, port: http }
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /login, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                # 先标记 DRAINING（就绪探针转为 503、停止新任务），再留时间给 LoadBalancer 摘流
+                command:
+                  - /bin/sh
+                  - -c
+                  - >
+                    curl -fsS -X POST -H "X-Jync-Drain-Token: $SYNC_CLUSTER_DRAIN_TOKEN"
+                    http://127.0.0.1:8080/api/cluster/drain || true;
+                    sleep 15
+      volumes:
+        # 每副本本地数据：TLS 证书、fan-out 本地 spool。需要跨副本共享时改为共享 PVC，
+        # 或使用 Redis Stream 作为 fan-out 传输。
+        - name: data
+          emptyDir: {}
+        - name: logs
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jync
+spec:
+  selector:
+    app: jync
+  ports:
+    - port: 80
+      targetPort: http
+  # 无共享会话时的粘性策略；浏览器 IP 经反代后可能变化，必要时改用 Ingress 会话亲和
+  sessionAffinity: ClientIP

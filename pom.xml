@@ -63,6 +63,14 @@
                 </exclusion>
             </exclusions>
         </dependency>
+        <!-- Optional shared HTTP sessions for multi-instance deployments, selected with
+             sync.cluster.shared-sessions=true. The dependency is always on the classpath;
+             Boot's SessionAutoConfiguration is excluded in application.yml, so the default
+             stays in-memory sessions until an operator opts in. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-session-jdbc</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-thymeleaf</artifactId>

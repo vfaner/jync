@@ -174,6 +174,9 @@ Jync 的同步正确性不依赖单实例，依赖的是**共享元数据库**�
 2. **调度对账**：Quartz 用的是每节点内存调度（RAMJobStore）。在任意节点上启动/停用项目后，其余节点的 `ScheduleReconciler` 会在 `sync.reconcile-interval-ms`（默认 30 秒）内把本地调度对齐到数据库里的 `enabled` 标志；调度触发时 `SyncJob` 还会再查一次开关，停用项目不会在任何节点偷跑。
 3. **执行互斥**：同一项目同一时刻只会在一个节点执行——每轮同步前抢数据库里的分布式锁（`sync_task` 表的 `lock_owner` / `lock_expires_at` 字段，带 TTL，节点崩溃后锁自动过期，也可在界面上强制解锁），抢不到的节点跳过本轮。
 4. 把 `deployment.yaml` 的 `replicas` 调大即可（此时 PVC 除日志外只剩应用内 TLS 证书目录，可换 emptyDir 并使用 Ingress 终止 TLS）。
+5. **集群页与就绪检查**：在「系统管理 → 集群管理」启用集群登记（存于共享元数据库，一次即可；或显式设置 `SYNC_CLUSTER_ENABLED=true` 固定为开）后，各副本会在元数据库登记节点并写入心跳；页面显示节点与执行租约，`GET /api/health/cluster` 可作为负载均衡/K8s 就绪检查。撤离按钮或回环接口 `POST /api/cluster/drain`（需 `X-Jync-Drain-Token`）会让节点停止接受新任务并返回 503，详见 [deploy-cluster.md](deploy-cluster.md) 与 [`deploy/cluster/`](../deploy/cluster/) 示例。
+6. **会话**：当前会话保存在节点内存，负载均衡需要粘性会话（示例 Nginx 用 `ip_hash`，K8s Service 用 `ClientIP`）；共享会话（Spring Session JDBC）在后续版本提供。节点故障后用户需要重新登录，数据链路由租约接管。
+
 
 注意：对账只保证项目调度的**存在性**一致；轮询间隔/cron 的变更在保存它的那个节点立即生效，其他节点在该项目下次于本节点被调度时对齐。对同步语义无影响（锁互斥保证不会双跑）。
 

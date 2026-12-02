@@ -378,6 +378,21 @@ public class SyncProperties {
 
         /** Heartbeat interval; a node silent for three intervals is shown as offline. */
         private long heartbeatMs = 10_000L;
+
+        /**
+         * Shared secret for the loopback drain endpoint a Kubernetes preStop hook calls.
+         * Blank disables the endpoint (the authenticated page button still works). The token
+         * doubles as the CSRF defence: a browser on the node cannot read the pod's secret.
+         */
+        private String drainToken = "";
+
+        /**
+         * Store HTTP sessions in the metadata database (Spring Session JDBC) so a user can
+         * move between instances without re-logging in. Off by default: a single instance
+         * needs no table, and the schema lives in the shared metadata store. Table creation
+         * is serialized by the app itself; see SharedSessionConfig.
+         */
+        private boolean sharedSessions = false;
     }
 
     private final Lob lob = new Lob();

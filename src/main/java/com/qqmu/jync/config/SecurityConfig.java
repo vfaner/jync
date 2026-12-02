@@ -78,7 +78,10 @@ public class SecurityConfig {
             "/api/metrics/prometheus",
             // Load balancer / Kubernetes readiness probe. The body carries no node identity
             // (no host name) — only UP/DOWN, the state and the metadata-store answer.
-            "/api/health/cluster"
+            "/api/health/cluster",
+            // Loopback-only, token-authenticated drain for a preStop hook. The controller
+            // refuses anything that is not a loopback request with the configured secret.
+            "/api/cluster/drain"
     };
 
     /**
@@ -327,6 +330,11 @@ public class SecurityConfig {
                 // is what covers every request after it.
                 .addFilterAfter(forcePasswordChangeFilter,
                         UsernamePasswordAuthenticationFilter.class)
+
+                // The drain endpoint is called by a pod hook, which cannot carry a CSRF token.
+                // Its shared secret (X-Jync-Drain-Token) is the replacement: a web page on the
+                // node cannot read the container's environment.
+                .csrf(csrf -> csrf.ignoringRequestMatchers("/api/cluster/drain"))
 
                 .authorizeHttpRequests(reg -> reg
                         .requestMatchers(PUBLIC).permitAll()

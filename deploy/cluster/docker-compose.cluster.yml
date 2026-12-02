@@ -1,0 +1,81 @@
+# Jync 多实例高可用示例：外部 MySQL 元数据库 + 2 个 Jync 实例 + Nginx 负载均衡
+#
+#   docker compose -f deploy/cluster/docker-compose.cluster.yml up -d
+#   浏览器打开 http://localhost:8080
+#
+# 会话说明：当前版本会话保存在节点内存，Nginx 使用 ip_hash 做粘性会话；
+# 节点故障后用户需要重新登录（数据链路由租约接管，不受影响）。
+# 详细说明见 docs/deploy-cluster.md。
+services:
+  meta:
+    image: mysql:8.0
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_DATABASE: jync
+      MYSQL_USER: jync
+      MYSQL_PASSWORD: change-me
+      MYSQL_ROOT_PASSWORD: change-root
+    volumes:
+      - jync-meta:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-pchange-root"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  jync1:
+    image: vfaner/jync:2.5.0
+    environment: &jync-env
+      TZ: Asia/Shanghai
+      # 所有节点必须指向同一个外部元数据库；H2 文件库无法跨主机共享。
+      SPRING_DATASOURCE_URL: jdbc:mysql://meta:3306/jync?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&useSSL=false&allowPublicKeyRetrieval=true
+      SPRING_DATASOURCE_USERNAME: jync
+      SPRING_DATASOURCE_PASSWORD: change-me
+      # 集群登记与心跳；也可在「系统管理 → 集群管理」页面开启（共享设置，一次即可）。
+      # 这里显式设置会把页面开关固定为开。
+      SYNC_CLUSTER_ENABLED: "true"
+      # 仅供 preStop / 运维脚本调用的回环撤离接口；留空则接口关闭
+      SYNC_CLUSTER_DRAIN_TOKEN: change-drain-token
+      # 共享会话（可选）：设为 "true" 时会话写入元数据库，可以去掉下面的 nginx ip_hash
+      # SYNC_CLUSTER_SHARED_SESSIONS: "true"
+    volumes:
+      - ./data1:/app/data
+      - ./logs1:/app/logs
+    depends_on:
+      meta:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/health/cluster"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 5
+
+  jync2:
+    image: vfaner/jync:2.5.0
+    environment: *jync-env
+    volumes:
+      - ./data2:/app/data
+      - ./logs2:/app/logs
+    depends_on:
+      meta:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/health/cluster"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 5
+
+  lb:
+    image: nginx:1.27-alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - jync1
+      - jync2
+
+volumes:
+  jync-meta:

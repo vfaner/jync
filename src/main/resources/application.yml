@@ -1,6 +1,16 @@
 spring:
   application:
     name: jync
+  autoconfigure:
+    # Shared HTTP sessions are opt-in (sync.cluster.shared-sessions=true). The Spring Session
+    # JDBC starter is on the classpath for every build, so Boot's auto-configuration would
+    # otherwise switch every deployment — including single-node ones — to database sessions on
+    # upgrade. Both layers must go: the generic session auto-configuration and the JDBC store
+    # one, whose customizer needs beans the former provides. SharedSessionConfig enables the
+    # repository and the filter explicitly; this exclusion keeps the default.
+    exclude:
+      - org.springframework.boot.session.autoconfigure.SessionAutoConfiguration
+      - org.springframework.boot.session.jdbc.autoconfigure.JdbcSessionAutoConfiguration
   datasource:
     # AUTO_SERVER lets an external tool inspect the store while the app runs.
     # H2 2.x rejects combining it with DB_CLOSE_ON_EXIT, so that flag is omitted.
