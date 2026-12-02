@@ -34,4 +34,26 @@ public class PostgresqlDialect extends PostgresDialect {
         }
         return super.postgresOtherType(column);
     }
+
+    /**
+     * Same-family PostgreSQL targets keep the source's JSON flavour. {@code json} preserves
+     * the source text byte-for-byte; {@code jsonb} is the normalized form. Mapping both to
+     * {@code TEXT} (the family dialect's portable landing) lost the type and, with it, JSON
+     * operators and indexes on the target. The preset's URL carries
+     * {@code stringtype=unspecified}, so the text Jync reads binds to either column.
+     */
+    @Override
+    protected String jsonType(String sourceTypeName) {
+        return "jsonb".equalsIgnoreCase(sourceTypeName == null ? "" : sourceTypeName.trim())
+                ? "JSONB" : "JSON";
+    }
+
+    /** A date can be 'infinity'/'-infinity', which travels as text; cast it back. */
+    @Override
+    protected String placeholderFor(Integer jdbcType) {
+        if (jdbcType != null && jdbcType == java.sql.Types.DATE) {
+            return "?::date";
+        }
+        return super.placeholderFor(jdbcType);
+    }
 }

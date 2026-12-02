@@ -179,7 +179,7 @@ public abstract class AbstractSqlDialect implements SqlDialect {
         // JSON keeps its native type on targets that have one (MySQL, PostgreSQL) and
         // degrades to text elsewhere.
         if (VendorTypeMap.isJsonTypeName(c.getTypeName())) {
-            return jsonType();
+            return jsonType(c.getTypeName());
         }
 
         // MySQL's unsigned integers arrive with their signed JDBC width (TINYINT UNSIGNED
@@ -307,6 +307,15 @@ public abstract class AbstractSqlDialect implements SqlDialect {
         return clobType();
     }
 
+    /**
+     * As {@link #jsonType()}, with the source spelling. PostgreSQL distinguishes
+     * {@code json} (text-preserving) from {@code jsonb} (normalized); a target that knows
+     * both keeps the source's choice instead of flattening it.
+     */
+    protected String jsonType(String sourceTypeName) {
+        return jsonType();
+    }
+
     /** Maps a PostgreSQL Types.OTHER column onto types the target can create. */
     protected String postgresOtherType(ColumnMeta column) {
         String name = column.getTypeName();
@@ -318,7 +327,7 @@ public abstract class AbstractSqlDialect implements SqlDialect {
                 return varcharType(36);
             case "json":
             case "jsonb":
-                return jsonType();
+                return jsonType(name);
             default:
                 // xml, enums and PG arrays (type names like "_int4") move as text.
                 return clobType();

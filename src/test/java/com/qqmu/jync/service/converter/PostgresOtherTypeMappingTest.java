@@ -66,6 +66,69 @@ class PostgresOtherTypeMappingTest {
     }
 
     @Test
+    void jsonKeepsItsFlavorOnAPostgresqlTarget() {
+        // Same-family PG→PG used to land both as TEXT, losing JSON operators/indexes and
+        // the json vs jsonb distinction. The preset's URL carries stringtype=unspecified,
+        // so the text Jync reads binds to either native column.
+        assertThat(new PostgresqlDialect().mapType(other("json"), DatabaseType.POSTGRESQL))
+                .isEqualTo("JSON");
+        assertThat(new PostgresqlDialect().mapType(other("jsonb"), DatabaseType.POSTGRESQL))
+                .isEqualTo("JSONB");
+    }
+
+    @Test
+    void openGaussAlsoKeepsItsNativeJsonBecauseItsUrlIsVerified() {
+        // openGauss has json/jsonb and its URL is forced to stringtype=unspecified (the
+        // property verified for native uuid), so the text binds to either column.
+        assertThat(new OpenGaussDialect().mapType(other("json"), DatabaseType.POSTGRESQL))
+                .isEqualTo("JSON");
+        assertThat(new OpenGaussDialect().mapType(other("jsonb"), DatabaseType.POSTGRESQL))
+                .isEqualTo("JSONB");
+    }
+
+    @Test
+    void kingbaseAlsoKeepsItsNativeJsonBecauseItsUrlIsVerified() {
+        // Verified on KingbaseES V009R001 with the kingbase8 9.0.1 driver: json/jsonb
+        // columns accept the text Jync reads with stringtype=unspecified.
+        assertThat(new KingbaseDialect().mapType(other("json"), DatabaseType.POSTGRESQL))
+                .isEqualTo("JSON");
+        assertThat(new KingbaseDialect().mapType(other("jsonb"), DatabaseType.POSTGRESQL))
+                .isEqualTo("JSONB");
+    }
+
+    @Test
+    void gaussDbKeepsItsNativeJsonBecauseItsUrlIsVerified() {
+        // Verified with the Huawei gaussdbjdbc 506.0.0.b058-jdk7 driver against a local
+        // GaussDB: json/jsonb DDL and text binds work with stringtype=unspecified.
+        assertThat(new GaussDbDialect().mapType(other("json"), DatabaseType.POSTGRESQL))
+                .isEqualTo("JSON");
+        assertThat(new GaussDbDialect().mapType(other("jsonb"), DatabaseType.POSTGRESQL))
+                .isEqualTo("JSONB");
+    }
+
+    @Test
+    void highGoKeepsItsNativeJsonBecauseItsUrlIsVerified() {
+        // Verified on HighGo Database 6.0.1 with the com.highgo:HgdbJdbc 6.2.4 driver:
+        // jsonb DDL and text binds work with stringtype=unspecified.
+        assertThat(new HighGoDialect().mapType(other("json"), DatabaseType.POSTGRESQL))
+                .isEqualTo("JSON");
+        assertThat(new HighGoDialect().mapType(other("jsonb"), DatabaseType.POSTGRESQL))
+                .isEqualTo("JSONB");
+    }
+
+    @Test
+    void theSharedFamilyAndNonPostgresTargetsKeepThePortableJsonLanding() {
+        // Vastbase supports JSON in the product, but its driver does not get
+        // stringtype=unspecified yet (unverified), so a native column would reject the text
+        // Jync reads. It keeps the family's TEXT landing, exactly like uuid. A MySQL target
+        // has native JSON.
+        assertThat(new PostgresDialect().mapType(other("json"), DatabaseType.POSTGRESQL))
+                .isEqualTo("TEXT");
+        assertThat(new MySqlDialect().mapType(other("jsonb"), DatabaseType.POSTGRESQL))
+                .isEqualTo("JSON");
+    }
+
+    @Test
     void uuidKeepsThePortableTextLandingOnTheUnverifiedPostgresFamilyProducts() {
         // KingbaseES/HighGo/GaussDB/Vastbase share the family dialect and their URLs do not
         // get stringtype=unspecified (not verified against a real server); a native uuid

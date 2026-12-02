@@ -76,7 +76,7 @@ class DataSourceManagerJdbcUrlTest {
 
         String url = manager.buildJdbcUrl(c);
 
-        assertThat(url).isEqualTo("jdbc:gaussdb://192.168.1.10:5160/db?blobMode=off");
+        assertThat(url).isEqualTo("jdbc:gaussdb://192.168.1.10:5160/db?blobMode=off&stringtype=unspecified");
     }
 
     /**
@@ -115,7 +115,7 @@ class DataSourceManagerJdbcUrlTest {
         c.setCustomUrl("jdbc:gaussdb://192.168.1.10:5160/db?batchMode=on");
 
         assertThat(manager.buildJdbcUrl(c))
-                .isEqualTo("jdbc:gaussdb://192.168.1.10:5160/db?batchMode=on&blobMode=off");
+                .isEqualTo("jdbc:gaussdb://192.168.1.10:5160/db?batchMode=on&blobMode=off&stringtype=unspecified");
     }
 
     @Test
@@ -124,7 +124,7 @@ class DataSourceManagerJdbcUrlTest {
         c.setCustomUrl("jdbc:gaussdb://h:8000/db?note=xblobMode=on");
 
         assertThat(manager.buildJdbcUrl(c))
-                .isEqualTo("jdbc:gaussdb://h:8000/db?note=xblobMode=on&blobMode=off");
+                .isEqualTo("jdbc:gaussdb://h:8000/db?note=xblobMode=on&blobMode=off&stringtype=unspecified");
     }
 
     @Test
@@ -133,7 +133,7 @@ class DataSourceManagerJdbcUrlTest {
         c.setCustomUrl("jdbc:gaussdb://h:8000/db?options=a;blobMode=on");
 
         assertThat(manager.buildJdbcUrl(c))
-                .isEqualTo("jdbc:gaussdb://h:8000/db?options=a;blobMode=on&blobMode=off");
+                .isEqualTo("jdbc:gaussdb://h:8000/db?options=a;blobMode=on&blobMode=off&stringtype=unspecified");
     }
 
     @Test
@@ -142,7 +142,7 @@ class DataSourceManagerJdbcUrlTest {
         c.setCustomUrl("jdbc:gaussdb://h:8000/db?currentSchema=public;");
 
         assertThat(manager.buildJdbcUrl(c))
-                .isEqualTo("jdbc:gaussdb://h:8000/db?currentSchema=public;&blobMode=off");
+                .isEqualTo("jdbc:gaussdb://h:8000/db?currentSchema=public;&blobMode=off&stringtype=unspecified");
     }
 
     @Test
@@ -167,17 +167,25 @@ class DataSourceManagerJdbcUrlTest {
 
     @Test
     void otherPresetsKeepTheirBinaryBindingMode() {
-        // PostgreSQL and openGauss get no blobMode (that is GaussDB's), but both get the
-        // stringtype fix that lets a text-bound uuid reach a native uuid column.
+        // PostgreSQL, openGauss, KingbaseES and GaussDB all get the stringtype fix that lets
+        // a text-bound json/uuid reach the native column. KingbaseES was verified with the
+        // kingbase8 9.0.1 driver and GaussDB with the Huawei gaussdbjdbc driver.
         assertThat(manager.buildJdbcUrl(config(DatabaseType.POSTGRESQL, "h", 5432)))
                 .isEqualTo("jdbc:postgresql://h:5432/db?stringtype=unspecified")
                 .doesNotContain("blobMode");
         assertThat(manager.buildJdbcUrl(config(DatabaseType.OPENGAUSS, "h", 5432)))
                 .isEqualTo("jdbc:opengauss://h:5432/db?stringtype=unspecified")
                 .doesNotContain("blobMode");
-        // GaussDB and the other PostgreSQL-derived products were not verified locally; their
-        // URLs stay untouched.
+        assertThat(manager.buildJdbcUrl(config(DatabaseType.KINGBASE, "h", 54321)))
+                .isEqualTo("jdbc:kingbase8://h:54321/db?stringtype=unspecified")
+                .doesNotContain("blobMode");
+        // GaussDB also carries blobMode=off; the stringtype pair follows it.
         assertThat(manager.buildJdbcUrl(config(DatabaseType.GAUSSDB, "h", 8000)))
+                .isEqualTo("jdbc:gaussdb://h:8000/db?blobMode=off&stringtype=unspecified");
+        assertThat(manager.buildJdbcUrl(config(DatabaseType.HIGHGO, "h", 5866)))
+                .isEqualTo("jdbc:highgo://h:5866/db?stringtype=unspecified");
+        // Vastbase was not verified locally; its URL stays untouched.
+        assertThat(manager.buildJdbcUrl(config(DatabaseType.VASTBASE, "h", 5432)))
                 .doesNotContain("stringtype");
     }
 

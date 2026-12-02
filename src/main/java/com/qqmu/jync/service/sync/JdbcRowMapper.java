@@ -263,6 +263,15 @@ public final class JdbcRowMapper {
                 value = readTemporal(rs, idx, type, typeName, sourceType);
                 break;
             case Types.DATE:
+                if (isPostgresFamily(sourceType)) {
+                    // A PostgreSQL date can be 'infinity'/'-infinity' too; readTemporal's
+                    // sentinel-year note applies, and the target placeholder casts ?::date.
+                    String literal = rs.getString(idx);
+                    if (isPostgresInfinity(literal)) {
+                        value = literal.trim();
+                        break;
+                    }
+                }
                 if (isMysqlYear(typeName)) {
                     // YEAR reports DATE but carries an integer year; getDate produced a
                     // "2026-01-01" literal the integer target could not parse. getInt is
@@ -354,6 +363,17 @@ public final class JdbcRowMapper {
     public static Object readTemporal(ResultSet rs, int idx, int jdbcType, String typeName,
                                       com.qqmu.jync.model.DatabaseType sourceType)
             throws SQLException {
+        if (isPostgresFamily(sourceType)
+                && (jdbcType == Types.TIMESTAMP || jdbcType == Types.TIMESTAMP_WITH_TIMEZONE)) {
+            // PgJDBC does not throw on infinity: it maps it to a sentinel year (292269055
+            // for -infinity) that the same column rejects on write as out of range. The
+            // text literal is the only faithful carrier; the PostgreSQL placeholder cast
+            // (?::timestamp / ?::timestamptz) turns it back into infinity on the target.
+            String literal = rs.getString(idx);
+            if (isPostgresInfinity(literal)) {
+                return literal.trim();
+            }
+        }
         if (jdbcType == Types.TIMESTAMP_WITH_TIMEZONE) {
             return rs.getTimestamp(idx);
         }
@@ -425,6 +445,15 @@ public final class JdbcRowMapper {
     private static boolean isPostgresFamily(com.qqmu.jync.model.DatabaseType sourceType) {
         return sourceType != null
                 && sourceType.getFamily() == com.qqmu.jync.model.DatabaseType.DialectFamily.POSTGRES;
+    }
+
+    /** PostgreSQL's special date/timestamp literals; the driver's sentinel years are not. */
+    private static boolean isPostgresInfinity(String literal) {
+        if (literal == null) {
+            return false;
+        }
+        String text = literal.trim();
+        return "infinity".equalsIgnoreCase(text) || "-infinity".equalsIgnoreCase(text);
     }
 
     /** MySQL-protocol targets, where {@code BOOLEAN} is really {@code TINYINT(1)}. */

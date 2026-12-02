@@ -47,6 +47,17 @@ class PostgresDialectTest {
     }
 
     @Test
+    void aPostgresqlDateParameterIsCastSoTextInfinityBinds() {
+        // A date 'infinity' travels as text; without the cast PostgreSQL refuses a text
+        // parameter for a date column. The cast is scoped to the verified PostgreSQL preset,
+        // not the shared family dialect (OSCAR and the others keep the plain placeholder).
+        assertThat(new PostgresqlDialect().comparisonPlaceholder(java.sql.Types.DATE))
+                .isEqualTo("?::date");
+        assertThat(new PostgresDialect().comparisonPlaceholder(java.sql.Types.DATE))
+                .isEqualTo("?");
+    }
+
+    @Test
     void otherFamiliesLeaveTheSourceConnectionAlone() {
         assertThat(new MySqlDialect().requiresTransactionalSourceForStreaming()).isFalse();
         assertThat(new OracleDialect().requiresTransactionalSourceForStreaming()).isFalse();

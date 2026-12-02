@@ -67,6 +67,51 @@ class JdbcRowMapperReadSpecialTypesTest {
     }
 
     @Test
+    void pgNegativeInfinityTimestampIsReadAsItsLiteral() throws Exception {
+        // PgJDBC maps -infinity to a sentinel year instead of throwing; writing that year
+        // back fails as "timestamp out of range". The literal is the faithful carrier and
+        // the PostgreSQL placeholder casts it back to infinity.
+        ResultSet rs = mockRow(Types.TIMESTAMP, "timestamp");
+        when(rs.getString(1)).thenReturn("-infinity");
+        when(rs.wasNull()).thenReturn(false);
+
+        Map<String, Object> row = JdbcRowMapper.readRow(rs, List.of("c"),
+                List.of(Types.TIMESTAMP), List.of("timestamp"),
+                com.qqmu.jync.model.DatabaseType.POSTGRESQL);
+
+        assertThat(row.get("c")).isEqualTo("-infinity");
+    }
+
+    @Test
+    void pgDateInfinityIsReadAsItsLiteral() throws Exception {
+        ResultSet rs = mockRow(Types.DATE, "date");
+        when(rs.getString(1)).thenReturn("infinity");
+        when(rs.wasNull()).thenReturn(false);
+
+        Map<String, Object> row = JdbcRowMapper.readRow(rs, List.of("c"),
+                List.of(Types.DATE), List.of("date"),
+                com.qqmu.jync.model.DatabaseType.POSTGRESQL);
+
+        assertThat(row.get("c")).isEqualTo("infinity");
+    }
+
+    @Test
+    void aNormalPostgresTimestampStillTakesTheWallClockPath() throws Exception {
+        java.time.LocalDateTime wall =
+                java.time.LocalDateTime.of(2026, 10, 13, 12, 34, 56, 789_012_000);
+        ResultSet rs = mockRow(Types.TIMESTAMP, "timestamp");
+        when(rs.getString(1)).thenReturn("2026-10-13 12:34:56.789012");
+        when(rs.getObject(1, java.time.LocalDateTime.class)).thenReturn(wall);
+        when(rs.wasNull()).thenReturn(false);
+
+        Map<String, Object> row = JdbcRowMapper.readRow(rs, List.of("c"),
+                List.of(Types.TIMESTAMP), List.of("timestamp"),
+                com.qqmu.jync.model.DatabaseType.POSTGRESQL);
+
+        assertThat(row.get("c")).isEqualTo(wall);
+    }
+
+    @Test
     void nullYearStaysNull() throws Exception {
         ResultSet rs = mockRow(Types.DATE, "YEAR");
         when(rs.getInt(1)).thenReturn(0);

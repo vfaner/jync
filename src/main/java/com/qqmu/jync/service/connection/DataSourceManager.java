@@ -420,17 +420,22 @@ public class DataSourceManager {
      * openGauss 5.0.0 with the bundled 6.0.0-og driver for uuid insert/compare/upsert and
      * for ordinary text, varchar2, clob, numeric and date binds.
      *
-     * <p>Not applied to GaussDB, KingbaseES, HighGo or Vastbase yet: they have their own
-     * drivers and none of them was verified locally, so their URLs stay untouched and their
-     * uuid columns keep the portable varchar(36) landing. An explicit {@code stringtype}
-     * (extra parameter or custom URL) is respected everywhere.
+     * <p>KingbaseES, GaussDB and HighGo are included because all three were verified
+     * locally: KingbaseES V009R001 with the kingbase8 9.0.1 driver (JSON binds plus ordinary
+     * varchar/text comparisons), GaussDB with the Huawei {@code gaussdbjdbc 506.0.0.b058-jdk7}
+     * driver, and HighGo 6.0.1 with the {@code HgdbJdbc 6.2.4} driver (json/jsonb DDL and
+     * text binds). Not applied to Vastbase yet: its driver was not verified, so its URL stays
+     * untouched and its JSON columns keep the portable TEXT landing. An explicit
+     * {@code stringtype} (extra parameter or custom URL) is respected everywhere.
      */
     private String forceUnspecifiedStrings(String url) {
         if (url == null) {
             return null;
         }
         String lower = url.toLowerCase(java.util.Locale.ROOT);
-        if (!lower.startsWith("jdbc:postgresql:") && !lower.startsWith("jdbc:opengauss:")) {
+        if (!lower.startsWith("jdbc:postgresql:") && !lower.startsWith("jdbc:opengauss:")
+                && !lower.startsWith("jdbc:kingbase8:") && !lower.startsWith("jdbc:gaussdb:")
+                && !lower.startsWith("jdbc:highgo:")) {
             return url;
         }
         if (STRINGTYPE_PARAM.matcher(url).find()) {

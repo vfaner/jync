@@ -32,6 +32,19 @@ public class GaussDbDialect extends PostgresDialect {
     }
 
     /**
+     * GaussDB has native {@code json}/{@code jsonb}, and its URL is forced to
+     * {@code stringtype=unspecified}. Verified on the ApeCloud GaussDB image with the Huawei
+     * {@code gaussdbjdbc 506.0.0.b058-jdk7} driver: DDL, text binds to both types, and the
+     * unfixed path failing with "column ... is of type json but expression is of type
+     * character varying".
+     */
+    @Override
+    protected String jsonType(String sourceTypeName) {
+        return "jsonb".equalsIgnoreCase(sourceTypeName == null ? "" : sourceTypeName.trim())
+                ? "JSONB" : "JSON";
+    }
+
+    /**
      * GaussDB's driver rejects the generic binary stream for {@code bytea}; a real
      * {@code byte[]} is the portable representation. This is a Huawei-driver quirk, so it
      * lives here (and on openGauss) instead of on the shared {@link PostgresDialect},

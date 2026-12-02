@@ -67,6 +67,19 @@ public class OpenGaussDialect extends PostgresDialect {
         return super.postgresOtherType(column);
     }
 
+    /**
+     * openGauss has native {@code json}/{@code jsonb}, and its URL is forced to
+     * {@code stringtype=unspecified} (the same property that makes native {@code uuid}
+     * bindable), so the text Jync reads binds to either column. The other PG-family
+     * products keep the family's portable TEXT landing until their drivers are verified
+     * with that property too.
+     */
+    @Override
+    protected String jsonType(String sourceTypeName) {
+        return "jsonb".equalsIgnoreCase(sourceTypeName == null ? "" : sourceTypeName.trim())
+                ? "JSONB" : "JSON";
+    }
+
     @Override
     public boolean emulatesKeyOnlyUpsert() {
         return true;
