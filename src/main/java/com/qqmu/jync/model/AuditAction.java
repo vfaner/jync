@@ -86,7 +86,9 @@ public enum AuditAction {
     USER_ROLE,
     /** An administrator set a new password for another local account. */
     USER_PASSWORD_RESET,
-    /** A local account was deleted; the resources it owned stay and become admin-only. */
+    /** A local account's resources were handed over to another account. */
+    USER_TRANSFER,
+    /** A local account was deleted (only once it owned nothing). */
     USER_DELETE,
     /**
      * Legacy: the 系统配置 metadata-database connection tester wrote this before it was

@@ -1,5 +1,6 @@
 package com.qqmu.jync.service.auth;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import org.springframework.data.domain.Sort;
@@ -71,6 +72,30 @@ public class UserAdminService {
         return users.findAll(Sort.by(Sort.Direction.ASC, "id"));
     }
 
+    /** One row of the user page: the account and how many resources it owns. */
+    public record UserSummary(AppUser user, long ownedResources) {
+    }
+
+    /** Local accounts in creation order, each with its owned-resource count. */
+    public List<UserSummary> listSummaries() {
+        List<UserSummary> out = new ArrayList<>();
+        for (AppUser user : listUsers()) {
+            out.add(new UserSummary(user, ownedResourceCount(user.getUsername())));
+        }
+        return out;
+    }
+
+    /** How many resources the account owns across the seven owning tables. */
+    public long ownedResourceCount(String username) {
+        return projects.countByOwnerUsername(username)
+                + databases.countByOwnerUsername(username)
+                + redisTargets.countByOwnerUsername(username)
+                + etlTasks.countByOwnerUsername(username)
+                + etlBatches.countByOwnerUsername(username)
+                + migrationTasks.countByOwnerUsername(username)
+                + migrationConnections.countByOwnerUsername(username);
+    }
+
     /**
      * Renames a local account and moves every resource it owns to the new name.
      *
@@ -95,15 +120,15 @@ public class UserAdminService {
         // Flush before the bulk updates: a concurrent collision has to surface as a constraint
         // error here, not halfway through the ownership migration.
         users.saveAndFlush(user);
-        int migrated = renameOwners(old, target);
+        int migrated = moveOwners(old, target);
         audit.record(AuditAction.USER_RENAME,
                 AuditDetail.of("audit.detail.userRename", old, target,
                         String.valueOf(migrated)), actor);
         return new RenameOutcome(old, target, migrated);
     }
 
-    /** How many resources moved; one statement per owning table, all inside the rename tx. */
-    private int renameOwners(String oldName, String newName) {
+    /** How many resources moved; one statement per owning table, inside the caller's tx. */
+    private int moveOwners(String oldName, String newName) {
         return projects.renameOwner(oldName, newName)
                 + databases.renameOwner(oldName, newName)
                 + redisTargets.renameOwner(oldName, newName)
@@ -111,6 +136,33 @@ public class UserAdminService {
                 + etlBatches.renameOwner(oldName, newName)
                 + migrationTasks.renameOwner(oldName, newName)
                 + migrationConnections.renameOwner(oldName, newName);
+    }
+
+    /**
+     * Hands every resource one account owns to another account.
+     *
+     * <p>This is the safe alternative to deleting with the resources attached: projects,
+     * connections and tasks carry schedules, CDC positions and change logs, and connections
+     * may be referenced by other people's projects — deleting them out from under a departing
+     * account would break work that has nothing to do with that account. Hand-over keeps the
+     * resources alive and their audit trail intact.
+     */
+    @Transactional
+    public TransferOutcome transferOwnership(long fromUserId, Long toUserId, String actor) {
+        if (toUserId == null) {
+            throw new IllegalArgumentException("error.user.transfer.targetRequired");
+        }
+        AppUser from = users.findById(fromUserId)
+                .orElseThrow(() -> new IllegalArgumentException("error.user.notFound"));
+        if (from.getId().equals(toUserId)) {
+            throw new IllegalArgumentException("error.user.transfer.sameUser");
+        }
+        AppUser to = users.findById(toUserId)
+                .orElseThrow(() -> new IllegalArgumentException("error.user.notFound"));
+        int moved = moveOwners(from.getUsername(), to.getUsername());
+        audit.record(AuditAction.USER_TRANSFER, AuditDetail.of("audit.detail.userTransfer",
+                from.getUsername(), to.getUsername(), String.valueOf(moved)), actor);
+        return new TransferOutcome(from.getUsername(), to.getUsername(), moved);
     }
 
     /**
@@ -176,11 +228,12 @@ public class UserAdminService {
     }
 
     /**
-     * Deletes a local account.
+     * Deletes a local account, but only once it owns nothing.
      *
-     * <p>The resources it owned stay: ownership is a name, and the rows keep it. They become
-     * administrator-only until someone reassigns them — deleting data the account did not ask
-     * to delete would be the worse surprise.
+     * <p>Owned resources are handed over with {@link #transferOwnership} first: a project
+     * carries schedules, CDC positions and change logs, and a connection may be referenced by
+     * other people's projects, so deleting them with the account would break work unrelated to
+     * that account. The audit trail keeps the account's old name on the rows it recorded.
      */
     @Transactional
     public void deleteUser(long userId, Long actingUserId, String actor) {
@@ -188,6 +241,11 @@ public class UserAdminService {
                 .orElseThrow(() -> new IllegalArgumentException("error.user.notFound"));
         if (actingUserId != null && actingUserId.equals(user.getId())) {
             throw new IllegalArgumentException("error.user.delete.self");
+        }
+        if (ownedResourceCount(user.getUsername()) > 0) {
+            // Resources are handed over first; deleting them with the account would break the
+            // accounts that still use those connections and erase running projects' state.
+            throw new IllegalArgumentException("error.user.ownsResources");
         }
         if (user.getRole() == UserRole.ADMIN && users.lockByRole(UserRole.ADMIN).size() <= 1) {
             throw new IllegalArgumentException("error.user.lastAdmin");
@@ -212,6 +270,10 @@ public class UserAdminService {
 
     /** Result of a role change, so the caller can end a session that lost its admin rights. */
     public record RoleOutcome(String username, UserRole oldRole, UserRole newRole) {
+    }
+
+    /** What a hand-over moved, for the confirmation message and the audit detail. */
+    public record TransferOutcome(String fromUsername, String toUsername, int movedResources) {
     }
 
     /** Trimmed, non-blank, within the column, and free of control characters. */

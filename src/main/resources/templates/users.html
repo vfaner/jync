@@ -64,14 +64,15 @@
                     <tr>
                         <th th:text="#{users.username}">Login name</th>
                         <th th:text="#{users.role}">Role</th>
+                        <th th:text="#{users.resources}">Resources</th>
                         <th th:text="#{users.createdAt}">Created</th>
-                        <th th:text="#{users.rename}">Rename</th>
+                        <th th:text="#{users.ownership}">Ownership</th>
                         <th th:text="#{users.resetPassword}">Reset password</th>
                         <th th:text="#{common.delete}">Delete</th>
                     </tr>
                     </thead>
                     <tbody>
-                    <tr th:each="u : ${users}">
+                    <tr th:each="s : ${users}" th:with="u=${s.user}">
                         <td>
                             <span style="font-weight:600" th:text="${u.username}">admin</span>
                             <span class="badge badge-brand" th:if="${u.id == currentUserId}"
@@ -94,19 +95,38 @@
                                 </button>
                             </form>
                         </td>
+                        <td class="mono small" th:text="${s.ownedResources}">0</td>
                         <td class="mono small"
                             th:text="${u.createdAt != null ? #temporals.format(u.createdAt, 'yyyy-MM-dd HH:mm') : '—'}">—</td>
                         <td>
-                            <form method="post" th:action="@{/users/rename}"
-                                  style="display:flex;gap:6px;align-items:center">
-                                <input type="hidden" name="id" th:value="${u.id}">
-                                <input class="input" name="newUsername" required maxlength="64"
-                                       th:placeholder="${u.username}" autocomplete="off"
-                                       style="max-width:160px">
-                                <button class="btn-icon" type="submit" th:title="#{users.renameSave}">
-                                    <svg class="ico"><use href="#pencil"/></svg>
-                                </button>
-                            </form>
+                            <div style="display:flex;flex-direction:column;gap:6px">
+                                <!--/* 改名会同步迁移该账号名下资源的归属 */-->
+                                <form method="post" th:action="@{/users/rename}"
+                                      style="display:flex;gap:6px;align-items:center">
+                                    <input type="hidden" name="id" th:value="${u.id}">
+                                    <input class="input" name="newUsername" required maxlength="64"
+                                           th:placeholder="${u.username}" autocomplete="off"
+                                           style="max-width:160px">
+                                    <button class="btn-icon" type="submit" th:title="#{users.renameSave}">
+                                        <svg class="ico"><use href="#pencil"/></svg>
+                                    </button>
+                                </form>
+                                <!--/* 有资源才需要转移；删除前置检查要求名下为空 */-->
+                                <form method="post" th:action="@{/users/transfer}"
+                                      th:if="${s.ownedResources > 0 and #lists.size(users) > 1}"
+                                      style="display:flex;gap:6px;align-items:center">
+                                    <input type="hidden" name="id" th:value="${u.id}">
+                                    <select class="select" name="toId" required style="max-width:160px">
+                                        <option value="" th:text="#{users.transferChoose}">Choose account</option>
+                                        <option th:each="other : ${users}" th:if="${other.user.id != u.id}"
+                                                th:value="${other.user.id}"
+                                                th:text="${other.user.username}">alice</option>
+                                    </select>
+                                    <button class="btn-icon" type="submit" th:title="#{users.transfer}">
+                                        <svg class="ico"><use href="#arrow-left-right"/></svg>
+                                    </button>
+                                </form>
+                            </div>
                         </td>
                         <td>
                             <form method="post" th:action="@{/users/password}"
@@ -122,13 +142,16 @@
                         </td>
                         <td>
                             <form method="post" th:action="@{/users/delete}"
-                                  th:if="${u.id != currentUserId}"
+                                  th:if="${u.id != currentUserId and s.ownedResources == 0}"
                                   th:attr="data-confirm=#{users.deleteConfirm(${u.username})}">
                                 <input type="hidden" name="id" th:value="${u.id}">
                                 <button class="btn-icon is-danger" type="submit" th:title="#{common.delete}">
                                     <svg class="ico"><use href="#trash"/></svg>
                                 </button>
                             </form>
+                            <span class="help small muted"
+                                  th:if="${u.id != currentUserId and s.ownedResources > 0}"
+                                  th:text="#{users.transferFirst}">Transfer first</span>
                         </td>
                     </tr>
                     </tbody>
@@ -138,7 +161,7 @@
                 Renaming migrates every resource this account owns; the user must sign in again.
             </p>
             <p class="help small muted" th:text="#{users.deleteHint}">
-                Deleting an account keeps its resources; only administrators can edit them afterwards.
+                Transfer an account's resources before deleting it; deleting never removes resources.
             </p>
             <p class="help small muted" th:text="#{users.selfHint}">
                 Changing your own role or password, or renaming yourself, signs you out.

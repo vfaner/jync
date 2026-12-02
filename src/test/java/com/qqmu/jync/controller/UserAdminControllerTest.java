@@ -68,10 +68,10 @@ class UserAdminControllerTest {
 
     @Test
     void thePageListsAccountsWithLocalizedRolesAndMarksTheCurrentUser() throws Exception {
-        when(service.listUsers()).thenReturn(List.of(
-                user(1L, "admin", UserRole.ADMIN),
-                user(2L, "ops", UserRole.OPS),
-                user(3L, "view", UserRole.VIEWER)));
+        when(service.listSummaries()).thenReturn(List.of(
+                new UserAdminService.UserSummary(user(1L, "admin", UserRole.ADMIN), 3),
+                new UserAdminService.UserSummary(user(2L, "ops", UserRole.OPS), 1),
+                new UserAdminService.UserSummary(user(3L, "view", UserRole.VIEWER), 0)));
 
         String page = mvc.perform(get("/users").header("Accept-Language", "zh-CN")
                         .with(asAdmin()))
@@ -191,6 +191,39 @@ class UserAdminControllerTest {
     }
 
     @Test
+    void transferringOwnershipReportsSuccess() throws Exception {
+        mvc.perform(post("/users/transfer").with(asAdmin()).with(csrf())
+                        .param("id", "2")
+                        .param("toId", "3"))
+                .andExpect(redirectedUrl("/users"))
+                .andExpect(flash().attribute("message", "msg.user.transferred"));
+
+        verify(service).transferOwnership(eq(2L), eq(3L), eq("admin"));
+    }
+
+    @Test
+    void aTransferWithoutATargetIsReported() throws Exception {
+        when(service.transferOwnership(anyLong(), any(), anyString()))
+                .thenThrow(new IllegalArgumentException("error.user.transfer.targetRequired"));
+
+        mvc.perform(post("/users/transfer").with(asAdmin()).with(csrf())
+                        .param("id", "2"))
+                .andExpect(redirectedUrl("/users"))
+                .andExpect(flash().attribute("error", "error.user.transfer.targetRequired"));
+    }
+
+    @Test
+    void deletingAnAccountThatStillOwnsResourcesIsReported() throws Exception {
+        org.mockito.Mockito.doThrow(new IllegalArgumentException("error.user.ownsResources"))
+                .when(service).deleteUser(anyLong(), any(), anyString());
+
+        mvc.perform(post("/users/delete").with(asAdmin()).with(csrf())
+                        .param("id", "2"))
+                .andExpect(redirectedUrl("/users"))
+                .andExpect(flash().attribute("error", "error.user.ownsResources"));
+    }
+
+    @Test
     void deletingAnotherAccountReportsSuccess() throws Exception {
         mvc.perform(post("/users/delete").with(asAdmin()).with(csrf())
                         .param("id", "2"))
@@ -213,7 +246,7 @@ class UserAdminControllerTest {
 
     @Test
     void theListNeverCallsTheRenameService() throws Exception {
-        when(service.listUsers()).thenReturn(List.of());
+        when(service.listSummaries()).thenReturn(List.of());
 
         mvc.perform(get("/users").with(asAdmin())).andExpect(status().isOk());
 

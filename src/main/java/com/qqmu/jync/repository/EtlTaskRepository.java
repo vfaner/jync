@@ -24,4 +24,7 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
             + " where t.ownerUsername = :oldName")
     int renameOwner(@org.springframework.data.repository.query.Param("oldName") String oldName,
                     @org.springframework.data.repository.query.Param("newName") String newName);
+
+    /** Resources this account owns; the user page shows it and the delete guard needs it. */
+    long countByOwnerUsername(String ownerUsername);
 }

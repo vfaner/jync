@@ -37,7 +37,7 @@ public class UserAdminController {
 
     @GetMapping
     public String list(@AuthenticationPrincipal SyncUserDetails principal, Model model) {
-        model.addAttribute("users", service.listUsers());
+        model.addAttribute("users", service.listSummaries());
         model.addAttribute("currentUserId", principal == null ? null : principal.getId());
         return "users";
     }
@@ -89,6 +89,21 @@ public class UserAdminController {
             flash.addFlashAttribute("error", e.getMessage());
         } catch (DataIntegrityViolationException e) {
             flash.addFlashAttribute("error", "error.user.username.exists");
+        }
+        return "redirect:/users";
+    }
+
+    /** Hands every resource the account owns to another account. */
+    @PostMapping("/transfer")
+    public String transfer(@AuthenticationPrincipal SyncUserDetails principal,
+                           @RequestParam long id,
+                           @RequestParam(required = false) Long toId,
+                           RedirectAttributes flash) {
+        try {
+            service.transferOwnership(id, toId, actor(principal));
+            flash.addFlashAttribute("message", "msg.user.transferred");
+        } catch (IllegalArgumentException e) {
+            flash.addFlashAttribute("error", e.getMessage());
         }
         return "redirect:/users";
     }

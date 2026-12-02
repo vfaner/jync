@@ -240,6 +240,74 @@ class UserAdminServiceTest {
         assertThat(lastAuditAction()).isEqualTo(AuditAction.USER_DELETE);
     }
 
+    @Test
+    void transferMovesEveryOwnedResourceAndAudits() {
+        AppUser ops = users.save(user("ops", UserRole.OPS));
+        AppUser alice = users.save(user("alice", UserRole.VIEWER));
+        Project project = projects.save(project("p1", "ops"));
+        DatabaseConfig database = databases.save(database("db1", "ops"));
+        RedisTarget redis = redisTargets.save(redisTarget("r1", "ops"));
+        EtlTask etl = etlTasks.save(etlTask("e1", "ops"));
+        EtlBatch batch = etlBatches.save(etlBatch("b1", "ops"));
+        MigrationTask migration = migrationTasks.save(migrationTask("m1", "ops"));
+        MigrationConnection connection = migrationConnections.save(connection("c1", "ops"));
+
+        UserAdminService.TransferOutcome outcome =
+                service.transferOwnership(ops.getId(), alice.getId(), "admin");
+
+        assertThat(outcome.fromUsername()).isEqualTo("ops");
+        assertThat(outcome.toUsername()).isEqualTo("alice");
+        assertThat(outcome.movedResources()).isEqualTo(7);
+        flushAndClear();
+        assertThat(projects.findById(project.getId()).orElseThrow().getOwnerUsername())
+                .isEqualTo("alice");
+        assertThat(databases.findById(database.getId()).orElseThrow().getOwnerUsername())
+                .isEqualTo("alice");
+        assertThat(redisTargets.findById(redis.getId()).orElseThrow().getOwnerUsername())
+                .isEqualTo("alice");
+        assertThat(etlTasks.findById(etl.getId()).orElseThrow().getOwnerUsername())
+                .isEqualTo("alice");
+        assertThat(etlBatches.findById(batch.getId()).orElseThrow().getOwnerUsername())
+                .isEqualTo("alice");
+        assertThat(migrationTasks.findById(migration.getId()).orElseThrow().getOwnerUsername())
+                .isEqualTo("alice");
+        assertThat(migrationConnections.findById(connection.getId()).orElseThrow()
+                .getOwnerUsername()).isEqualTo("alice");
+        assertThat(service.ownedResourceCount("alice")).isEqualTo(7);
+        assertThat(service.ownedResourceCount("ops")).isZero();
+        assertThat(lastAuditAction()).isEqualTo(AuditAction.USER_TRANSFER);
+    }
+
+    @Test
+    void transferRejectsAMissingTargetOrTheAccountItself() {
+        AppUser ops = users.save(user("ops", UserRole.OPS));
+
+        assertThatThrownBy(() -> service.transferOwnership(ops.getId(), null, "admin"))
+                .hasMessage("error.user.transfer.targetRequired");
+        assertThatThrownBy(() -> service.transferOwnership(ops.getId(), ops.getId(), "admin"))
+                .hasMessage("error.user.transfer.sameUser");
+        assertThatThrownBy(() -> service.transferOwnership(ops.getId(), 9999L, "admin"))
+                .hasMessage("error.user.notFound");
+    }
+
+    @Test
+    void deleteRefusesAnAccountThatStillOwnsResourcesUntilTheyAreTransferred() {
+        AppUser admin = users.save(user("admin", UserRole.ADMIN));
+        AppUser ops = users.save(user("ops", UserRole.OPS));
+        Project project = projects.save(project("p1", "ops"));
+
+        assertThatThrownBy(() -> service.deleteUser(ops.getId(), admin.getId(), "admin"))
+                .hasMessage("error.user.ownsResources");
+
+        service.transferOwnership(ops.getId(), admin.getId(), "admin");
+        service.deleteUser(ops.getId(), admin.getId(), "admin");
+
+        flushAndClear();
+        assertThat(users.findById(ops.getId())).isEmpty();
+        assertThat(projects.findById(project.getId()).orElseThrow().getOwnerUsername())
+                .isEqualTo("admin");
+    }
+
     private AuditAction lastAuditAction() {
         var content = auditEvents.findAll(PageRequest.of(0, 10)).getContent();
         return content.get(content.size() - 1).getAction();
