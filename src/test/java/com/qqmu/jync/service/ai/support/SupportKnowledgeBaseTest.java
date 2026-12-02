@@ -24,6 +24,29 @@ class SupportKnowledgeBaseTest {
     }
 
     @Test
+    void aChineseQuestionAboutCloningOrBulkChangingBatchesFindsTheBatchSection() {
+        var hits = kb.search("zh", "ETL 批次能克隆吗 批量改写入方式 加表继承", 3);
+        assertThat(hits).isNotEmpty();
+        assertThat(hits).anySatisfy(hit -> {
+            assertThat(hit.title()).isEqualTo("ETL 批次");
+            assertThat(hit.body())
+                    .contains("克隆批次")
+                    .contains("批量设置写入方式");
+        });
+    }
+
+    @Test
+    void anEnglishQuestionAboutCloningOrBulkChangingBatchesFindsTheBatchSection() {
+        var hits = kb.search("en",
+                "clone an ETL batch bulk change write mode upsert add tables", 5);
+        assertThat(hits).isNotEmpty();
+        assertThat(hits).anySatisfy(hit -> {
+            assertThat(hit.title()).isEqualTo("ETL batches");
+            assertThat(hit.body()).contains("Cloning a batch").contains("Bulk write-mode change");
+        });
+    }
+
+    @Test
     void aChineseAuthorQuestionFindsTheBrandSection() {
         var hits = kb.search("zh", "Jync 的作者是谁，怎么联系", 3);
         assertThat(hits).isNotEmpty();

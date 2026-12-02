@@ -489,7 +489,10 @@ type — the three kinds fail for different reasons.
 - ETL: confirm the task is enabled, its cron is valid and it is not running, then read the latest
   result line and the consecutive-failure count. Repeated successful runs that write 0 rows mean the
   run is healthy and the extraction window or resume watermark has no new data (the source really
-  has none, or the range condition conflicts with the checkpoint) — not a sync fault.
+  has none, or the range condition conflicts with the checkpoint) — not a sync fault. For a batch
+  member, also check the batch itself: enabled, valid cron, at least one table. The batch records
+  its own last result and each member has one too; one failed or skipped member means the batch run
+  was not a clean success.
 - Dedicated migration: check whether the newest run is still RUNNING and whether the current index
   and written-document count are growing; INTERRUPTED means the process restarted mid-run; when
   failed indices are above zero, quote the summary in the run message.
@@ -504,8 +507,9 @@ type — the three kinds fail for different reasons.
 
 ## ETL tasks and variables
 
-ETL runs the customer's own SELECT and copies the rows. Built-in variables include `${date}`,
-`${datetime}`, `${yesterday}`, `${month}`, `${year}`, `${taskName}`, `${targetTable}` and
+ETL runs the customer's own SELECT and copies the rows; write modes are overwrite, append, range
+overwrite and upsert by key. Built-in variables include `${date}`, `${datetime}`, `${yesterday}`,
+`${month}`, `${year}`, `${taskName}`, `${targetTable}` and
 `${runIndex}`; custom `name=value` variables can be added per task. Unknown variables are rejected
 on save, precheck and run.
 
@@ -515,14 +519,52 @@ variables change. It suits a window that advances by run, e.g. `WHERE slot = ${r
 
 ## ETL run modes and resume
 
-- Write modes: overwrite (clear and rewrite), append, and range overwrite (delete by a range
-  condition, then write).
+- Write modes: overwrite (clear and rewrite), append, range overwrite (delete by a range
+  condition, then write), and upsert by key (update rows matching upsert_key_columns, insert the
+  rest).
 - A checkpoint is written after the load; a rerun resumes from it. Editing the SQL, variables or
   target table clears the checkpoint.
 - A running task cannot be edited; precheck validates the SQL shape, target table and columns, and
   variable references.
-- Tables with the same source and target can form a batch that shares connections and scheduling.
 - An execution lease prevents the same ETL task from running twice concurrently.
+
+## ETL batches
+
+Tables with the same source and target can form a batch: one schedule and one source/target pair
+per batch, members run one after another, and members have no schedule of their own. The edit page
+shows each table's write mode and last result.
+
+- Creating a batch: pick the tables and the write mode for all generated tasks (overwrite by
+  default); each table gets a `select *` task that can be edited per member. With upsert, the key
+  columns may be left empty to use each table's source primary key (composite keys supported);
+  tables without a primary key are refused as a whole and listed. Range overwrite is not offered
+  here or in a bulk change — its condition is per table.
+- A member can be edited per table (extraction SQL, write mode, range condition, key columns,
+  pre/post SQL); its source/target stay the batch's pair and cannot be changed on the member.
+- Editing a batch: name, description, cron and query timeout can change; the timeout applies only
+  to members created afterwards (existing members keep their own), and the source/target pair is
+  fixed once the batch exists.
+- Bulk write-mode change: applies one mode (overwrite / append / upsert) to every member. With
+  upsert, the key columns may again be left empty to use each table's primary key; tables without a
+  primary key are refused and listed (unlike adding a table). Changing the mode or key columns
+  clears that table's checkpoint and resets its run counter, exactly like editing the task's
+  extraction.
+- Adding tables: two members cannot write the same target table. A new member inherits the mode
+  every existing member agrees on (mixed batches and all-range-overwrite batches keep overwrite);
+  with upsert, a shared key list carries over, otherwise each new table's primary key is used.
+  A new table without a primary key joins as overwrite and is named in the message instead of
+  refusing the whole selection.
+- Cloning a batch copies the settings and every table task, optionally onto another source/target
+  (typically another environment); the copy starts disabled, has no checkpoints or last-run state,
+  and is meant to be reviewed before enabling.
+- Enabling a batch needs a cron expression and at least one table; removing the last table disables
+  the schedule automatically. While the batch or one of its members is running, the mode cannot be
+  changed in bulk and members cannot be removed; tables added meanwhile join the next run.
+- Run the whole batch from the list's run-now, or one member from the member list; the same table
+  never runs twice concurrently. Deleting a batch deletes its members and checkpoints, and is
+  refused while running.
+- Choosing a write mode when creating, bulk changes, cloning and adding tables are page actions;
+  the assistant has no tool for them and only explains where to click.
 
 ## ETL caveats
 
