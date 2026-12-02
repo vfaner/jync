@@ -5,6 +5,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -168,6 +169,126 @@ public final class CdcEventApplier {
         if (countTableMetrics) {
             // Per-table accumulation also feeds the global rows-applied total.
             stats.addTableUpserts(binding.getTable(), rows.size());
+        }
+    }
+
+    /**
+     * Applies rows whose unchanged TOASTed columns the source stream could not reproduce:
+     * an UPDATE touching only the columns the row carries, so the target keeps its current
+     * value for every omitted column. A row the target does not have cannot be inserted
+     * without those values, so it is counted as missed and the caller reports it as a
+     * missing-LOB skip (the table needs a reload).
+     *
+     * @return rows that matched no target row
+     */
+    public int applyPartialUpdates(Connection targetConn, CdcTableBinding binding,
+                                   List<Map<String, Object>> rows) throws SQLException {
+        if (rows.isEmpty()) {
+            return 0;
+        }
+        cleanse(binding, rows);
+        List<String> pkColumns = List.copyOf(binding.pkNames());
+        if (pkColumns.isEmpty()) {
+            return rows.size();   // unreachable in CDC: a keyless table has no update target
+        }
+        List<String> targetColumns = projectColumns(targetConn, binding);
+        // Reused for bind types and A-compatibility blob columns; the UPDATE statements are
+        // built per distinct column set below (there are at most a handful per transaction).
+        CdcWritePlanCache.UpsertPlan base = plans.upsertPlan(binding, targetColumns, targetConn);
+        Map<List<String>, List<Map<String, Object>>> groups = new LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            List<String> present = new ArrayList<>(targetColumns.size());
+            for (String column : targetColumns) {
+                if (row.containsKey(column)) {
+                    present.add(column);
+                }
+            }
+            groups.computeIfAbsent(present, k -> new ArrayList<>()).add(row);
+        }
+        int missed = 0;
+        long started = System.nanoTime();
+        String existsSql = ctx.getTargetDialect().getSelectByPkSql(ctx.getTargetSchema(),
+                binding.getTargetTable(), pkColumns);
+        try (PreparedStatement exists = existsSql == null ? null
+                : targetConn.prepareStatement(existsSql)) {
+            if (exists != null) {
+                JdbcUtil.applyQueryTimeout(exists, queryTimeoutSeconds);
+            }
+            for (Map.Entry<List<String>, List<Map<String, Object>>> group : groups.entrySet()) {
+                List<String> present = group.getKey();
+                String sql = ctx.getTargetDialect().getUpdateByPkSql(ctx.getTargetSchema(),
+                        binding.getTargetTable(), present, pkColumns, false);
+                if (sql == null) {
+                    continue;   // only key columns survived: the UPDATE changed nothing usable
+                }
+                List<String> bindOrder = new ArrayList<>(present.size());
+                for (String column : present) {
+                    if (!CollectionUtil.containsIgnoreCase(pkColumns, column)) {
+                        bindOrder.add(column);
+                    }
+                }
+                bindOrder.addAll(pkColumns);
+                try (PreparedStatement ps = targetConn.prepareStatement(sql)) {
+                    JdbcUtil.applyQueryTimeout(ps, queryTimeoutSeconds);
+                    for (Map<String, Object> row : group.getValue()) {
+                        // One tracker per row: a failed row must release what it bound before
+                        // the next row reuses the statement.
+                        LobBinder.Tracker lobTracker = LobBinder.newTracker();
+                        try {
+                            JdbcRowMapper.bind(ps, row, bindOrder, base.types,
+                                    ctx.getTargetDialect(), lobTracker, base.blobColumns);
+                            if (ps.executeUpdate() == 0 && !rowExists(exists, row, pkColumns,
+                                    base)) {
+                                // 0 alone is ambiguous: MySQL reports CHANGED rows, so an
+                                // already-correct row also answers 0. Only a missing key is a
+                                // row the partial update could not reach.
+                                missed++;
+                            }
+                        } finally {
+                            lobTracker.releaseAll();
+                        }
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            if (isMissingTable(e)) {
+                throw targetTableMissing(binding, e);
+            }
+            if (!isMissingColumn(e)) {
+                throw e;
+            }
+            stats.forceProjection();
+            stats.invalidateTargetColumns();
+            stats.addSchemaMismatch();
+            log.warn("Target {} is missing a column the source has; the transaction is replayed"
+                    + " with that column projected away: {}",
+                    binding.getTargetTable(), e.getMessage());
+            throw new SQLException("cdc schema mismatch: " + e.getMessage(), e);
+        } finally {
+            stats.recordApplyBatch(System.nanoTime() - started, rows.size());
+        }
+        if (countTableMetrics) {
+            stats.addTableUpserts(binding.getTable(), rows.size() - missed);
+        }
+        return missed;
+    }
+
+    /** Whether the target still holds this row; only consulted when an UPDATE matched none. */
+    private boolean rowExists(PreparedStatement exists, Map<String, Object> row,
+                              List<String> pkColumns, CdcWritePlanCache.UpsertPlan plan)
+            throws SQLException {
+        if (exists == null) {
+            return false;
+        }
+        LobBinder.Tracker tracker = LobBinder.newTracker();
+        try {
+            JdbcRowMapper.bind(exists, row, pkColumns, plan.types, ctx.getTargetDialect(),
+                    tracker, plan.blobColumns);
+            try (ResultSet rs = exists.executeQuery()) {
+                return rs.next();
+            }
+        } finally {
+            tracker.releaseAll();
         }
     }
 

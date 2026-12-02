@@ -191,4 +191,74 @@ class CdcTransactionBufferTest {
 
         assertThat(tx.upserts().get(orders).get(0)).containsEntry("name", "before");
     }
+
+    // —— 部分行(未变化的 TOAST 列不在流里) ——
+
+    private static Map<String, Object> partialRow(long id, String name) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("id", id);
+        row.put("name", name);
+        return row;
+    }
+
+    @Test
+    void aPartialRowStaysUpdateOnlyUntilAFullImageArrives() {
+        CdcTableBinding orders = binding("orders");
+        CdcTransactionBuffer tx = new CdcTransactionBuffer();
+        tx.partialUpsert(orders, partialRow(1L, "first"));
+
+        assertThat(tx.partialUpserts().get(orders)).hasSize(1);
+        assertThat(tx.fullUpserts()).doesNotContainKey(orders);
+
+        // Two partials of one key merge; the last value wins.
+        tx.partialUpsert(orders, partialRow(1L, "second"));
+        assertThat(tx.partialUpserts().get(orders)).hasSize(1);
+        assertThat(tx.partialUpserts().get(orders).get(0)).containsEntry("name", "second");
+
+        // A full image supplies the missing columns: the entry becomes a normal upsert.
+        tx.upsert(orders, row(1L, "full"));
+        assertThat(tx.partialUpserts()).doesNotContainKey(orders);
+        assertThat(tx.fullUpserts().get(orders)).hasSize(1);
+        assertThat(tx.fullUpserts().get(orders).get(0)).containsEntry("name", "full");
+    }
+
+    @Test
+    void aPartialAfterAFullImageMergesItsColumnsIntoTheFullRow() {
+        CdcTableBinding orders = binding("orders");
+        CdcTransactionBuffer tx = new CdcTransactionBuffer();
+        tx.upsert(orders, row(1L, "full"));
+        tx.partialUpsert(orders, partialRow(1L, "refined"));
+
+        assertThat(tx.partialUpserts()).doesNotContainKey(orders);
+        assertThat(tx.fullUpserts().get(orders)).hasSize(1);
+        assertThat(tx.fullUpserts().get(orders).get(0)).containsEntry("name", "refined");
+    }
+
+    @Test
+    void aDeleteAfterAPartialRowRemovesIt() {
+        CdcTableBinding orders = binding("orders");
+        CdcTransactionBuffer tx = new CdcTransactionBuffer();
+        tx.partialUpsert(orders, partialRow(1L, "x"));
+        tx.delete(orders, row(1L, "gone"));
+
+        assertThat(tx.upserts()).doesNotContainKey(orders);
+        assertThat(tx.partialUpserts()).doesNotContainKey(orders);
+        assertThat(tx.deletes().get(orders)).extracting(r -> r.get("id"))
+                .containsExactly(1L);
+    }
+
+    @Test
+    void aSnapshotRestoresPartialMarksToo() {
+        CdcTableBinding orders = binding("orders");
+        CdcTransactionBuffer tx = new CdcTransactionBuffer();
+        tx.partialUpsert(orders, partialRow(1L, "partial"));
+        CdcTransactionBuffer snapshot = tx.copy();
+
+        tx.upsert(orders, row(1L, "full"));
+        assertThat(tx.partialUpserts()).doesNotContainKey(orders);
+
+        tx.restoreFrom(snapshot);
+        assertThat(tx.partialUpserts().get(orders)).hasSize(1);
+        assertThat(tx.partialUpserts().get(orders).get(0)).containsEntry("name", "partial");
+    }
 }

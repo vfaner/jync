@@ -73,6 +73,12 @@ public final class JdbcCdcTargetTransaction implements CdcTargetTransaction {
     }
 
     @Override
+    public int applyPartialUpdates(CdcTableBinding binding, List<Map<String, Object>> rows)
+            throws SQLException {
+        return applier.applyPartialUpdates(connection, binding, rows);
+    }
+
+    @Override
     public void commit() throws SQLException {
         connection.commit();
         committed = true;

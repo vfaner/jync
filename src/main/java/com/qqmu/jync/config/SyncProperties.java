@@ -567,6 +567,16 @@ public class SyncProperties {
              * measured value is still displayed.
              */
             private long walRetentionWarnBytes = 4L * 1024 * 1024 * 1024;
+            /**
+             * Apply an UPDATE whose stream omitted unchanged TOASTed columns as an
+             * update-only statement, leaving those columns at their current target values,
+             * instead of skipping the whole change (and counting it as a missing LOB).
+             * PostgreSQL's test_decoding cannot reproduce such values; a direct JDBC target
+             * can apply the rest of the row. Fan-out and Redis targets always keep the
+             * skip (they forward complete row events). {@code false} restores the old
+             * skip-and-count behaviour everywhere.
+             */
+            private boolean partialLobUpdate = true;
         }
 
         @Getter

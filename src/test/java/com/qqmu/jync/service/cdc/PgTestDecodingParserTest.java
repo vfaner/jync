@@ -318,38 +318,39 @@ class PgTestDecodingParserTest {
     // 真实值不在流里。把它当普通字符串写进目标 = 静默损坏。
 
     @Test
-    void unchangedToastDatumOnUpdateSkipsTheRowInsteadOfWritingTheSentinel() {
+    void unchangedToastDatumOnUpdateBecomesAPartialRow() {
+        // 未修改的 TOASTed 列不需要写:它在目标上的值本来就是对的。解析器把它从行里
+        // 移除并记下列名,消费端据此生成 UPDATE-only 语句,而不是跳过整行。
         PgTestDecodingParser.SlotLine line = parser.parse(
                 "table public.t: UPDATE: id[bigint]:1 body[text]:unchanged-toast-datum");
-        assertThat(line.change.isSkipped()).isTrue();
-        assertThat(line.change.unsupportedReason).contains("unchanged-toast-datum");
+        assertThat(line.change.isSkipped()).isFalse();
+        assertThat(line.change.op).isEqualTo(PgTestDecodingParser.Op.UPDATE);
+        assertThat(line.change.row).containsOnlyKeys("id");
+        assertThat(line.change.unchangedColumns).containsExactly("body");
     }
 
     @Test
-    void unchangedToastDatumIsClassifiedAsAValueWeCannotReproduce() {
-        // 跳过原因要能被消费端区分:它不是"这行解不出来"(真正的解析缺陷),而是
-        // "值确实不在流里"。消费端据此按表计数并限流告警(与 LogMiner 行外 LOB
-        // 同口径),所以还要带上表名 —— 否则运维无从知道是哪张表在丢数据。
+    void unchangedToastDatumIsClassifiedAsAValueWeCannotReproduceOnInsert() {
+        // INSERT 无法"只写其余列":新行没有值可填。保留可识别的跳过原因,消费端按表
+        // 计数并限流告警(与 LogMiner 行外 LOB 同口径),所以还要带上表名。
         PgTestDecodingParser.SlotLine line = parser.parse(
-                "table public.t: UPDATE: id[bigint]:1 body[text]:unchanged-toast-datum");
+                "table public.t: INSERT: id[bigint]:1 body[text]:unchanged-toast-datum");
         assertThat(line.change.skip).isEqualTo(PgTestDecodingParser.Skip.VALUE_UNAVAILABLE);
         assertThat(line.change.qualifiedTable).isEqualTo("public.t");
     }
 
     @Test
-    void unchangedToastDatumInTheOldImageIsAValueWeCannotReproduce() {
+    void unchangedToastDatumInTheOldImageIsDroppedFromThePartialRow() {
         // REPLICA IDENTITY FULL 下旧镜像带整行,未修改的 TOASTed 列同样只输出占位符。
-        // 旧实现见到旧镜像里的占位符就整行判 DECODE_FAILURE —— 消费端把它当"解析缺陷"
-        // 累计,连续 6 行就把一个完全健康的项目 PARSE_STRIKE_OUT 永久 park;而这与
-        // 新镜像的占位符是同一件已知事实(test_decoding 不会把值放进流里),应归
-        // VALUE_UNAVAILABLE 并按表计数、限流告警。
+        // 旧镜像只用于主键比对/删除旧键,占位绝不能当作可绑定的值留下。
         PgTestDecodingParser.SlotLine line = parser.parse(
                 "table public.t: UPDATE: old-key: id[bigint]:1"
                         + " body[text]:unchanged-toast-datum"
                         + " new-tuple: id[bigint]:1 body[text]:unchanged-toast-datum");
 
-        assertThat(line.change.skip).isEqualTo(PgTestDecodingParser.Skip.VALUE_UNAVAILABLE);
-        assertThat(line.change.qualifiedTable).isEqualTo("public.t");
+        assertThat(line.change.isSkipped()).isFalse();
+        assertThat(line.change.unchangedColumns).containsExactly("body");
+        assertThat(line.change.oldImage).containsOnlyKeys("id");
     }
 
     @Test

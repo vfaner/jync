@@ -178,6 +178,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * cannot flap one another's single throttle slot (same shape as SqlServerCdcConsumer).
      */
     private final Map<String, String> absentColumnWarnings = new ConcurrentHashMap<>();
+    /**
+     * Whether an UPDATE whose stream omitted unchanged TOASTed columns is applied as an
+     * update-only statement (direct JDBC target and the switch on) instead of being skipped.
+     * A fan-out or cache target receives complete row events, so it keeps the skip.
+     */
+    private final boolean partialLobUpdates;
 
     public PgLogicalCdcConsumer(Project project, SyncLockService.LockHandle lock,
                                 SyncContext ctx, CdcPositionStore positionStore,
@@ -220,6 +226,13 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         this.targetRepair = targetRepair;
         this.windowLogger = new CdcChangeWindowLogger(project.getId(), stats, stateWriter,
                 taskStore, properties.getCdc().getChangeWindowMs());
+        boolean directJdbcTarget = project.getTargetKindOrDefault()
+                == com.qqmu.jync.model.SyncTargetKind.JDBC;
+        List<Long> fanoutTargets = ctx.getConfig() == null
+                ? null : ctx.getConfig().getFanoutTargetDbIds();
+        this.partialLobUpdates = properties.getCdc().getPg().isPartialLobUpdate()
+                && directJdbcTarget
+                && (fanoutTargets == null || fanoutTargets.isEmpty());
     }
 
     @Override
@@ -615,22 +628,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                             && !matchesProjectTable(change.qualifiedTable)) {
                                         continue;
                                     }
-                                    String tableKey = change.qualifiedTable == null
-                                            ? "(unknown table)" : change.qualifiedTable;
-                                    CdcRuntimeStats.MissingLobHit hit = stats.recordMissingLob(
-                                            tableKey,
-                                            properties.getLob().getMetricsLogIntervalMs());
-                                    if (hit.warnDue()) {
-                                        log.warn("{} change(s) on {} skipped so far: {} — the"
-                                                + " value is not in the logical stream, so the"
-                                                + " target keeps its previous version; run a"
-                                                + " full sync of the table to catch up.",
-                                                hit.count(), tableKey, reason);
-                                    } else {
-                                        log.debug("Skipping PG slot row on {}: {}",
-                                                tableKey, reason);
-                                    }
-                                    stats.addSkippedUnsupported(1);
+                                    recordMissingLobSkip(change.qualifiedTable, reason);
                                     // Deliberately NOT a parse failure: nothing failed to
                                     // decode. Counting it here parked healthy projects — the
                                     // tally only clears on a successful flush, so six such
@@ -701,6 +699,31 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                 // carry a binding column.
                                 stats.addSkippedUnsupported(1);
                                 warnAbsentColumns(change.qualifiedTable, absent);
+                                continue;
+                            }
+                            if (change.op == PgTestDecodingParser.Op.UPDATE
+                                    && !change.unchangedColumns.isEmpty()) {
+                                // The target keeps its value for these columns; apply the
+                                // rest of the row with an update-only statement. A moved key
+                                // cannot be applied that way (the new key has no target row),
+                                // and fan-out/cache targets need complete rows — both keep
+                                // the old skip-and-count behaviour.
+                                boolean keyMoved = change.oldImage != null
+                                        && CdcPrimaryKey.changed(change.oldImage, change.row,
+                                                binding);
+                                if (!partialLobUpdates || keyMoved) {
+                                    recordMissingLobSkip(change.qualifiedTable,
+                                            keyMoved
+                                                    ? "unchanged-toast-datum: the UPDATE moved"
+                                                            + " the primary key, so the change"
+                                                            + " cannot be applied partially"
+                                                    : "unchanged-toast-datum: partial updates are"
+                                                            + " disabled or the target cannot"
+                                                            + " apply them");
+                                    continue;
+                                }
+                                tx.partialUpsert(binding, spiller().spill(binding, change.row));
+                                budget.add(change.row);
                                 continue;
                             }
                             if (change.op == PgTestDecodingParser.Op.DELETE) {
@@ -871,8 +894,15 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             throws Exception {
         try (CdcTargetTransaction target = targetTransactions.open(project, ctx)) {
             for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
-                    : tx.upserts().entrySet()) {
+                    : tx.fullUpserts().entrySet()) {
                 target.applyUpserts(e.getKey(), e.getValue());
+            }
+            for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
+                    : tx.partialUpserts().entrySet()) {
+                int missed = target.applyPartialUpdates(e.getKey(), e.getValue());
+                if (missed > 0) {
+                    recordMissedPartialUpdates(e.getKey(), missed);
+                }
             }
             for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
                     : tx.deletes().entrySet()) {
@@ -1221,6 +1251,54 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 table, description);
     }
 
+    /**
+     * Counts one change the stream could not deliver completely (an unchanged TOASTed value
+     * that no update-only statement could recover) and warns with the table name, throttled
+     * per table: a hot table would otherwise flood the log.
+     */
+    private void recordMissingLobSkip(String qualifiedTable, String reason) {
+        String tableKey = qualifiedTable == null ? "(unknown table)" : qualifiedTable;
+        CdcRuntimeStats.MissingLobHit hit = stats.recordMissingLob(tableKey,
+                properties.getLob().getMetricsLogIntervalMs());
+        if (hit.warnDue()) {
+            log.warn("{} change(s) on {} skipped so far: {} — the value is not in the logical"
+                    + " stream, so the target keeps its previous version; run a full sync of"
+                    + " the table to catch up.", hit.count(), tableKey, reason);
+        } else {
+            log.debug("Skipping PG slot row on {}: {}", tableKey, reason);
+        }
+        stats.addSkippedUnsupported(1);
+    }
+
+    /**
+     * A partial UPDATE whose key matched no target row: the row cannot be inserted without
+     * the unchanged values, so it stays a missing-LOB skip until the table is reloaded.
+     */
+    private void recordMissedPartialUpdates(CdcTableBinding binding, int missed) {
+        String tableKey = binding.getDatabase() == null || binding.getDatabase().isBlank()
+                ? binding.getTable() : binding.getDatabase() + "." + binding.getTable();
+        CdcRuntimeStats.MissingLobHit hit = null;
+        for (int i = 0; i < missed; i++) {
+            hit = stats.recordMissingLob(tableKey,
+                    properties.getLob().getMetricsLogIntervalMs());
+            stats.addSkippedUnsupported(1);
+        }
+        if (hit != null && hit.warnDue()) {
+            log.warn("{} partial UPDATE(s) on {} matched no target row and were skipped;"
+                    + " run a full sync of the table to catch up.", missed, tableKey);
+        }
+    }
+
+    private static boolean containsIgnoreCase(java.util.Collection<String> values,
+                                              String value) {
+        for (String candidate : values) {
+            if (candidate.equalsIgnoreCase(value)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private boolean parseStrikeOut() {
         return parseFailures.get() > MAX_PARSE_FAILURES;
     }
@@ -1397,9 +1475,18 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             if (binding == null) {
                 return true;
             }
-            return change.op == PgTestDecodingParser.Op.DELETE
-                    ? columns.containsAll(change.row.keySet())
-                    : columns.equals(change.row.keySet());
+            if (change.op == PgTestDecodingParser.Op.DELETE) {
+                return columns.containsAll(change.row.keySet());
+            }
+            if (change.op == PgTestDecodingParser.Op.UPDATE
+                    && !change.unchangedColumns.isEmpty()) {
+                // The stream cannot print unchanged TOASTed values, so they are absent from
+                // the row by design. Their names still have to match the binding.
+                java.util.Set<String> seen = new java.util.HashSet<>(change.row.keySet());
+                seen.addAll(change.unchangedColumns);
+                return columns.equals(seen);
+            }
+            return columns.equals(change.row.keySet());
         }
 
         /**
@@ -1418,12 +1505,21 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     ? binding.pkNames() : binding.columnNames();
             List<String> absent = null;
             for (String column : required) {
-                if (!change.row.containsKey(column)) {
-                    if (absent == null) {
-                        absent = new ArrayList<>();
-                    }
-                    absent.add(column);
+                if (change.row.containsKey(column)) {
+                    continue;
                 }
+                // An UPDATE may omit a TOASTed column this statement did not modify: the
+                // target keeps its current value. A key column is never excused — without
+                // the key the update cannot locate the row.
+                if (change.op == PgTestDecodingParser.Op.UPDATE
+                        && !containsIgnoreCase(binding.pkNames(), column)
+                        && containsIgnoreCase(change.unchangedColumns, column)) {
+                    continue;
+                }
+                if (absent == null) {
+                    absent = new ArrayList<>();
+                }
+                absent.add(column);
             }
             return absent == null ? List.of() : absent;
         }

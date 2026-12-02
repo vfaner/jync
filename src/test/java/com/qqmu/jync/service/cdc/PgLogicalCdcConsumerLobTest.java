@@ -60,11 +60,15 @@ class PgLogicalCdcConsumerLobTest {
     private PreparedStatement advancePs;
     private final Deque<ResultSet> script = new ArrayDeque<>();
     private SyncProperties properties;
+    private CdcRuntimeStats stats;
 
     @BeforeEach
     void setUp() throws SQLException {
         try (Connection c = h2conn(); Statement st = c.createStatement()) {
             st.execute("CREATE TABLE docs (id BIGINT PRIMARY KEY, body CLOB)");
+            // A column beside the TOASTed one, so a partial UPDATE has something to change.
+            st.execute("CREATE TABLE docs2 (id BIGINT PRIMARY KEY, status VARCHAR(20),"
+                    + " body CLOB)");
         }
         source = mock(Connection.class);
         when(source.getAutoCommit()).thenReturn(true);
@@ -80,6 +84,7 @@ class PgLogicalCdcConsumerLobTest {
         properties = new SyncProperties();
         properties.getLob().setCdcSpillThresholdBytes(16);
         properties.getLob().setSpillDir(spillDir.toString());
+        stats = new CdcRuntimeStats();
     }
 
     @AfterEach
@@ -142,6 +147,73 @@ class PgLogicalCdcConsumerLobTest {
         assertThat(targetRowCount()).isZero();
     }
 
+    @Test
+    void anUnchangedToastColumnKeepsItsTargetValueWhileTheRestOfTheRowApplies() throws Exception {
+        scriptCall(
+                new String[]{"0/1000", "BEGIN 1"},
+                new String[]{"0/1001", "table public.docs2: INSERT: id[bigint]:1"
+                        + " status[text]:'new' body[text]:'keep'"},
+                new String[]{"0/1002", "COMMIT 1"},
+                new String[]{"0/1010", "BEGIN 2"},
+                new String[]{"0/1011", "table public.docs2: UPDATE: id[bigint]:1"
+                        + " status[text]:'done' body[text]:unchanged-toast-datum"},
+                new String[]{"0/1012", "COMMIT 2"});
+
+        docs2Consumer().drain(source, "jync_1");
+
+        try (Connection c = h2conn(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT status, body FROM docs2 WHERE id = 1")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1)).isEqualTo("done");
+            assertThat(rs.getString(2)).as("未变化的 TOAST 列保持目标原值").isEqualTo("keep");
+        }
+        assertThat(stats.getSkippedMissingLob()).isZero();
+    }
+
+    @Test
+    void aPartialUpdateForARowTheTargetLacksIsCountedAsAMissingLob() throws Exception {
+        // 目标没有这一行:缺值的新行不能插入,只能计数等重载,与旧的整行跳过同口径。
+        scriptCall(
+                new String[]{"0/1000", "BEGIN 1"},
+                new String[]{"0/1001", "table public.docs2: UPDATE: id[bigint]:7"
+                        + " status[text]:'done' body[text]:unchanged-toast-datum"},
+                new String[]{"0/1002", "COMMIT 1"});
+
+        docs2Consumer().drain(source, "jync_1");
+
+        assertThat(stats.getSkippedMissingLob()).isEqualTo(1);
+        assertThat(stats.missingLobByTable()).containsEntry("public.docs2", 1L);
+        try (Connection c = h2conn(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM docs2")) {
+            rs.next();
+            assertThat(rs.getLong(1)).isZero();
+        }
+    }
+
+    @Test
+    void switchingPartialUpdatesOffKeepsTheWholeRowSkipped() throws Exception {
+        properties.getCdc().getPg().setPartialLobUpdate(false);
+        scriptCall(
+                new String[]{"0/1000", "BEGIN 1"},
+                new String[]{"0/1001", "table public.docs2: INSERT: id[bigint]:1"
+                        + " status[text]:'new' body[text]:'keep'"},
+                new String[]{"0/1002", "COMMIT 1"},
+                new String[]{"0/1010", "BEGIN 2"},
+                new String[]{"0/1011", "table public.docs2: UPDATE: id[bigint]:1"
+                        + " status[text]:'done' body[text]:unchanged-toast-datum"},
+                new String[]{"0/1012", "COMMIT 2"});
+
+        docs2Consumer().drain(source, "jync_1");
+
+        try (Connection c = h2conn(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT status, body FROM docs2 WHERE id = 1")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1)).isEqualTo("new");
+            assertThat(rs.getString(2)).isEqualTo("keep");
+        }
+        assertThat(stats.getSkippedMissingLob()).isEqualTo(1);
+    }
+
     // --- fixtures -------------------------------------------------------------------
 
     private PgLogicalCdcConsumer pgConsumer() throws SQLException {
@@ -150,6 +222,21 @@ class PgLogicalCdcConsumerLobTest {
         meta.getColumns().add(column("id", Types.BIGINT, true));
         meta.getColumns().add(column("body", Types.LONGVARCHAR, false));
         meta.getPrimaryKeys().add("id");
+        return consumerFor(meta);
+    }
+
+    /** The same pipeline for the second table: a large column beside a small one. */
+    private PgLogicalCdcConsumer docs2Consumer() throws SQLException {
+        TableMeta meta = new TableMeta();
+        meta.setName("docs2");
+        meta.getColumns().add(column("id", Types.BIGINT, true));
+        meta.getColumns().add(column("status", Types.VARCHAR, false));
+        meta.getColumns().add(column("body", Types.LONGVARCHAR, false));
+        meta.getPrimaryKeys().add("id");
+        return consumerFor(meta);
+    }
+
+    private PgLogicalCdcConsumer consumerFor(TableMeta meta) throws SQLException {
         MetadataReader reader = mock(MetadataReader.class);
         when(reader.readTable(any(), anyString(), anyString())).thenReturn(meta);
 
@@ -174,7 +261,7 @@ class PgLogicalCdcConsumerLobTest {
         return new PgLogicalCdcConsumer(project, mock(SyncLockService.LockHandle.class), ctx,
                 mock(CdcPositionStore.class), mock(CdcBaselineService.class),
                 mock(SyncTaskStore.class), mock(SyncStateWriter.class), dataSourceManager,
-                new CdcRuntimeStats(), properties);
+                stats, properties);
     }
 
     private void scriptCall(String[]... rows) throws SQLException {

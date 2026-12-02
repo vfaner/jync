@@ -24,6 +24,25 @@ public interface CdcTargetTransaction extends AutoCloseable {
     void applyDeletes(CdcTableBinding binding, List<Map<String, Object>> rows) throws SQLException;
 
     /**
+     * Rows an UPDATE changed except for large columns the source stream could not reproduce
+     * (PostgreSQL's unchanged TOAST values). Only a direct JDBC target can apply these —
+     * a row event forwarded to a fan-out/Redis target must be complete.
+     *
+     * <p>The consumer normally never sends such rows to those handles (it checks the target
+     * before buffering). If one arrives anyway — a fan-out runtime registered after the
+     * consumer started, say — reporting every row as unmatched makes the consumer count
+     * them as missing-LOB skips, the behaviour those targets had before this path existed;
+     * throwing instead would park the whole project over a row it cannot apply.
+     *
+     * @return how many rows matched no target row (they need a reload; the caller counts
+     *         them as missing-LOB skips)
+     */
+    default int applyPartialUpdates(CdcTableBinding binding,
+                                    List<Map<String, Object>> rows) throws SQLException {
+        return rows.size();
+    }
+
+    /**
      * Tells the handle which source position this transaction commits at. The direct JDBC
      * target ignores it (the engine persists the position itself); a fan-out publishing
      * transaction forwards it to every target worker so per-target resume points stay real.

@@ -3,8 +3,10 @@ package com.qqmu.jync.service.cdc;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Parser for the {@code test_decoding} text output emitted by
@@ -123,29 +125,43 @@ public final class PgTestDecodingParser {
         public final String unsupportedReason;
         /** Why this line was skipped, or null for a decoded change. */
         public final Skip skip;
+        /**
+         * TOASTed columns of an UPDATE this statement did not modify, so test_decoding
+         * printed {@code unchanged-toast-datum} instead of the value. They are absent from
+         * {@link #row}; the consumer applies the change with an update-only statement so
+         * the target keeps their current values. Empty for every other change.
+         */
+        public final Set<String> unchangedColumns;
 
         private ParsedChange(Op op, String qualifiedTable, Map<String, Object> row,
                              Map<String, Object> oldImage, String unsupportedReason,
-                             Skip skip) {
+                             Skip skip, Set<String> unchangedColumns) {
             this.op = op;
             this.qualifiedTable = qualifiedTable;
             this.row = row;
             this.oldImage = oldImage;
             this.unsupportedReason = unsupportedReason;
             this.skip = skip;
+            this.unchangedColumns = unchangedColumns;
         }
 
         static ParsedChange ok(Op op, String qt, Map<String, Object> row,
                                Map<String, Object> oldImage) {
-            return new ParsedChange(op, qt, row, oldImage, null, null);
+            return new ParsedChange(op, qt, row, oldImage, null, null, Set.of());
+        }
+
+        static ParsedChange ok(Op op, String qt, Map<String, Object> row,
+                               Map<String, Object> oldImage, Set<String> unchangedColumns) {
+            return new ParsedChange(op, qt, row, oldImage, null, null,
+                    unchangedColumns == null ? Set.of() : Set.copyOf(unchangedColumns));
         }
 
         static ParsedChange ignorable(String reason) {
-            return new ParsedChange(null, null, null, null, reason, Skip.IGNORABLE);
+            return new ParsedChange(null, null, null, null, reason, Skip.IGNORABLE, Set.of());
         }
 
         static ParsedChange unsupportedEvent(String reason) {
-            return new ParsedChange(null, null, null, null, reason, Skip.UNSUPPORTED_EVENT);
+            return new ParsedChange(null, null, null, null, reason, Skip.UNSUPPORTED_EVENT, Set.of());
         }
 
         /**
@@ -157,11 +173,11 @@ public final class PgTestDecodingParser {
          */
         static ParsedChange valueUnavailable(String qualifiedTable, String reason) {
             return new ParsedChange(null, qualifiedTable, null, null, reason,
-                    Skip.VALUE_UNAVAILABLE);
+                    Skip.VALUE_UNAVAILABLE, Set.of());
         }
 
         static ParsedChange decodeFailure(String reason) {
-            return new ParsedChange(null, null, null, null, reason, Skip.DECODE_FAILURE);
+            return new ParsedChange(null, null, null, null, reason, Skip.DECODE_FAILURE, Set.of());
         }
 
         public boolean isSkipped() { return unsupportedReason != null; }
@@ -273,17 +289,35 @@ public final class PgTestDecodingParser {
         // marker in the new one too — this check catches both. Classifying it as a decode
         // defect instead would let a perfectly healthy project with REPLICA IDENTITY FULL
         // strike out and park over a value the stream simply does not carry.
+        Set<String> unchangedColumns = Set.of();
         if (row.containsValue(UNCHANGED_TOAST_MARKER)) {
             if (op == Op.DELETE) {
                 // Under REPLICA IDENTITY FULL a DELETE carries the whole old row, but the
                 // applier binds only the key columns — drop what cannot be reproduced.
                 row.values().removeIf(value -> value == UNCHANGED_TOAST_MARKER);
+            } else if (op == Op.UPDATE) {
+                // An unmodified TOASTed column: its value was not changed, so the target's
+                // current value is already correct. Drop the placeholder and remember the
+                // column; the consumer applies an update-only statement for the rest of the
+                // row instead of skipping the whole change.
+                Set<String> unchanged = new LinkedHashSet<>();
+                row.entrySet().removeIf(entry -> {
+                    if (entry.getValue() == UNCHANGED_TOAST_MARKER) {
+                        unchanged.add(entry.getKey());
+                        return true;
+                    }
+                    return false;
+                });
+                if (oldImage != null) {
+                    oldImage.values().removeIf(value -> value == UNCHANGED_TOAST_MARKER);
+                }
+                unchangedColumns = unchanged;
             } else {
-                // The real value is not in the stream. Writing the literal would silently
-                // corrupt the target, so the row is skipped — never guessed. The kind keeps
-                // it apart from a decode defect: this is test_decoding's known ceiling on
-                // unmodified TOASTed columns, so the consumer counts it per table and
-                // throttles the warning the same way LogMiner reports out-of-line LOBs.
+                // INSERT: a new row cannot be written without the value. Writing the literal
+                // would silently corrupt the target, so the row is skipped — never guessed.
+                // The kind keeps it apart from a decode defect: this is test_decoding's known
+                // ceiling on unmodified TOASTed columns, so the consumer counts it per table
+                // and throttles the warning the same way LogMiner reports out-of-line LOBs.
                 return SlotLine.row(ParsedChange.valueUnavailable(unquoteQualified(qualified),
                         "unchanged-toast-datum: test_decoding cannot reproduce a TOASTed value"
                                 + " on " + op + " for " + qualified));
@@ -312,7 +346,8 @@ public final class PgTestDecodingParser {
                                 + qualified));
             }
         }
-        return SlotLine.row(ParsedChange.ok(op, unquoteQualified(qualified), row, oldImage));
+        return SlotLine.row(ParsedChange.ok(op, unquoteQualified(qualified), row, oldImage,
+                unchangedColumns));
     }
 
     /**

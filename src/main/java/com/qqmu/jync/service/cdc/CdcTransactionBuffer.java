@@ -2,8 +2,10 @@ package com.qqmu.jync.service.cdc;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * One source transaction's buffered changes, shared by the Oracle and PostgreSQL engines.
@@ -24,10 +26,18 @@ final class CdcTransactionBuffer {
             new LinkedHashMap<>();
     private final Map<CdcTableBinding, Map<List<Object>, Map<String, Object>>> deletes =
             new LinkedHashMap<>();
+    /**
+     * Keys of {@link #upserts} that are still incomplete — an UPDATE whose unchanged TOASTed
+     * columns the stream could not carry. A later full image replaces the entry and clears
+     * the mark; the applier runs a marked row as update-only.
+     */
+    private final Map<CdcTableBinding, Set<List<Object>>> partialUpsertKeys =
+            new LinkedHashMap<>();
 
     void upsert(CdcTableBinding binding, Map<String, Object> row) {
         List<Object> key = CdcPrimaryKey.of(row, binding);
         drop(deletes, binding, key);
+        dropPartial(binding, key);
         // remove-then-put: the last image wins and moves to the end (source order), and the
         // superseded copy is not kept.
         Map<List<Object>, Map<String, Object>> buffered =
@@ -36,13 +46,64 @@ final class CdcTransactionBuffer {
         buffered.put(key, row);
     }
 
+    /**
+     * An UPDATE whose row omits unchanged TOASTed columns (the stream carries no value for
+     * them). Folding keeps at most one entry per key:
+     * <ul>
+     *   <li>no entry yet → the row is buffered and marked partial (update-only);</li>
+     *   <li>a partial entry → its columns merge with this one, still partial;</li>
+     *   <li>a full image → the partial columns merge into it, and the full image stays
+     *       authoritative for the columns it carries.</li>
+     * </ul>
+     * A delete settles the key first (last operation wins), as with full upserts.
+     */
+    void partialUpsert(CdcTableBinding binding, Map<String, Object> row) {
+        List<Object> key = CdcPrimaryKey.of(row, binding);
+        drop(deletes, binding, key);
+        Map<List<Object>, Map<String, Object>> buffered =
+                upserts.computeIfAbsent(binding, k -> new LinkedHashMap<>());
+        Map<String, Object> existing = buffered.remove(key);
+        Map<String, Object> merged = new LinkedHashMap<>();
+        if (existing != null) {
+            merged.putAll(existing);
+        }
+        merged.putAll(row);
+        buffered.put(key, merged);
+        // A key with no earlier entry has nothing to fill the omitted columns, so it stays
+        // marked (update-only). An entry that was already full stays unmarked; a partial one
+        // stays marked through the merge.
+        if (existing == null) {
+            partialKeys(binding).add(key);
+        }
+    }
+
     void delete(CdcTableBinding binding, Map<String, Object> row) {
         List<Object> key = CdcPrimaryKey.of(row, binding);
         drop(upserts, binding, key);
+        dropPartial(binding, key);
         Map<List<Object>, Map<String, Object>> buffered =
                 deletes.computeIfAbsent(binding, k -> new LinkedHashMap<>());
         buffered.remove(key);
         buffered.put(key, row);
+    }
+
+    private Set<List<Object>> partialKeys(CdcTableBinding binding) {
+        return partialUpsertKeys.computeIfAbsent(binding, k -> new LinkedHashSet<>());
+    }
+
+    private boolean isPartial(CdcTableBinding binding, List<Object> key) {
+        Set<List<Object>> keys = partialUpsertKeys.get(binding);
+        return keys != null && keys.contains(key);
+    }
+
+    private void dropPartial(CdcTableBinding binding, List<Object> key) {
+        Set<List<Object>> keys = partialUpsertKeys.get(binding);
+        if (keys != null) {
+            keys.remove(key);
+            if (keys.isEmpty()) {
+                partialUpsertKeys.remove(binding);
+            }
+        }
     }
 
     /**
@@ -120,6 +181,57 @@ final class CdcTransactionBuffer {
     void clear() {
         upserts.clear();
         deletes.clear();
+        partialUpsertKeys.clear();
+    }
+
+    /**
+     * Net upserts that still lack unchanged TOASTed columns, per binding. The applier runs
+     * these as update-only statements so the target keeps those columns' current values.
+     */
+    Map<CdcTableBinding, List<Map<String, Object>>> partialUpserts() {
+        if (partialUpsertKeys.isEmpty()) {
+            return Map.of();
+        }
+        Map<CdcTableBinding, List<Map<String, Object>>> copy = new LinkedHashMap<>();
+        partialUpsertKeys.forEach((binding, keys) -> {
+            Map<List<Object>, Map<String, Object>> buffered = upserts.get(binding);
+            if (buffered == null) {
+                return;
+            }
+            List<Map<String, Object>> rows = new ArrayList<>(keys.size());
+            for (List<Object> key : keys) {
+                Map<String, Object> row = buffered.get(key);
+                if (row != null) {
+                    rows.add(row);
+                }
+            }
+            if (!rows.isEmpty()) {
+                copy.put(binding, rows);
+            }
+        });
+        return copy;
+    }
+
+    /** Net upserts that carry every binding column (the ordinary full upsert path). */
+    Map<CdcTableBinding, List<Map<String, Object>>> fullUpserts() {
+        if (partialUpsertKeys.isEmpty()) {
+            // The common path: no partial row was seen, so every upsert is a full image. The
+            // key rebuild below would run 100k times per large transaction for nothing.
+            return upserts();
+        }
+        Map<CdcTableBinding, List<Map<String, Object>>> full = new LinkedHashMap<>();
+        upserts.forEach((binding, buffered) -> {
+            List<Map<String, Object>> rows = new ArrayList<>(buffered.size());
+            for (Map<String, Object> row : buffered.values()) {
+                if (!isPartial(binding, CdcPrimaryKey.of(row, binding))) {
+                    rows.add(row);
+                }
+            }
+            if (!rows.isEmpty()) {
+                full.put(binding, rows);
+            }
+        });
+        return full;
     }
 
     /**
@@ -135,6 +247,8 @@ final class CdcTransactionBuffer {
         CdcTransactionBuffer copy = new CdcTransactionBuffer();
         copyInto(upserts, copy.upserts);
         copyInto(deletes, copy.deletes);
+        partialUpsertKeys.forEach((binding, keys) ->
+                copy.partialUpsertKeys.put(binding, new LinkedHashSet<>(keys)));
         return copy;
     }
 
@@ -143,6 +257,8 @@ final class CdcTransactionBuffer {
         clear();
         copyInto(snapshot.upserts, upserts);
         copyInto(snapshot.deletes, deletes);
+        snapshot.partialUpsertKeys.forEach((binding, keys) ->
+                partialUpsertKeys.put(binding, new LinkedHashSet<>(keys)));
     }
 
     private static void copyInto(

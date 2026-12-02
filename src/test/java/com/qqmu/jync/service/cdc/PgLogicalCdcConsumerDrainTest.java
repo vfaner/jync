@@ -650,16 +650,14 @@ class PgLogicalCdcConsumerDrainTest {
     }
 
     @Test
-    void unchangedToastRowsAreCountedPerTableLikeLogMinersMissingLobs() throws Exception {
-        // 值确实不在流里(test_decoding 无法还原未修改的 TOAST 列),跳过是唯一诚实的
-        // 选择 —— 策略不变,仍计入 strike-out。但它们必须和 LogMiner 的行外 LOB 一样
-        // 进入按表的 missing-Lob 计数(CDC 状态面板可见),而不是只落进泛化的
-        // "unsupported skipped";否则运维看不出是哪张表、为什么丢。
+    void unchangedToastRowsThatCannotBeAppliedAreCountedPerTable() throws Exception {
+        // 默认开启部分列更新,但这三行在主键 1/2/3 上目标都没有对应的行:缺值的行不能
+        // 插入,只能像旧语义一样按表计入 missing-Lob(CDC 状态面板可见),等重载补齐。
         scriptCall(
                 new String[]{"0/2000", BEGIN},
                 new String[]{"0/2001", toastUpdate(1, "a")},
-                new String[]{"0/2002", toastUpdate(1, "b")},
-                new String[]{"0/2003", toastUpdate(1, "c")},
+                new String[]{"0/2002", toastUpdate(2, "b")},
+                new String[]{"0/2003", toastUpdate(3, "c")},
                 new String[]{"0/2004", COMMIT});
 
         consumer.drain(source, "jync_1");

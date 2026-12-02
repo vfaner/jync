@@ -421,6 +421,9 @@ class PgLogicalCdcConsumerFailureEscalationTest {
         // 的 6 条连续更新,或一次没有其它可落行的事务,就足以把一个完全健康的项目
         // park 成 PARSE_STRIKE_OUT,之后整个项目不再同步 —— 与日志消息行那次事故
         // 同一条失效路径。
+        // 关闭部分列更新:本用例验证的是"整段没有可应用的行"时的计数/停车路径,
+        // 开启后这些 UPDATE 会作为 update-only 提交,场景不再成立。
+        properties.getCdc().getPg().setPartialLobUpdate(false);
         PreparedStatement ps = mock(PreparedStatement.class);
         when(ps.executeQuery()).thenAnswer(inv -> toastOnlyResultSet(6));
         when(source.prepareStatement(anyString())).thenReturn(ps);
