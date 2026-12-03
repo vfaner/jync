@@ -1026,6 +1026,9 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     /** Drops the buffered transaction together with the files it spilled. */
     private void clearBuffer() {
         buffered.clear();
+        // The eviction marker only matters until this transaction ends; a later
+        // transaction re-announces every table id in its TABLE_MAP events.
+        evictedTableIds.clear();
         budget.reset();
         releaseSpill();
     }

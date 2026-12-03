@@ -217,6 +217,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                         + " recorded SCN anchor; refusing to mine from an unknown position");
             }
             long lastScn = position.getScn();
+            Long resumeFloorScn = position.getResumeFloorScn();
             backoff = new CdcReconnectBackoff(
                     properties.getCdc().getReconnectBackoffMs(),
                     properties.getCdc().getReconnectBackoffMaxMs());
@@ -261,13 +262,40 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     Connection miningConn = resolveMiningConnection(conn, projectId);
                     int batchSize = (int) Math.min(Integer.MAX_VALUE,
                             properties.getCdc().getLogminer().getBatchSize());
-                    LogMinerSession session = sessionFactory.open(miningConn, lastScn, batchSize);
+                    LogMinerSession session = sessionFactory.open(miningConn, conn, lastScn,
+                            batchSize, resumeFloorScn);
                     currentSession = session;
                     advanceCeilingScn = session.safeResumeScn();
+                    Long activeFloor = session.activeTransactionFloorScn();
+                    if (activeFloor != null && activeFloor > 0 && activeFloor < lastScn) {
+                        // Persist the file floor before applying: if this process dies, the
+                        // next session must still include the open transaction's DML files.
+                        resumeFloorScn = resumeFloorScn == null
+                                ? activeFloor : Math.min(resumeFloorScn, activeFloor);
+                        // Persist the throttled SCN first, so the floor save cannot be
+                        // overwritten by a pending position write carrying the old row.
+                        positionStore.flush(projectId);
+                        positionStore.recordResumeFloorScn(projectId, resumeFloorScn);
+                    }
                     stats.setConnected(true);
                     stats.setLastError(null);
                     connectedAtNs.set(System.nanoTime());
                     drained = drain(session);
+                    if (!session.isIdle()
+                            && session.activeTransactionFloorScn() == null
+                            && resumeFloorScn != null
+                            && running && !Thread.currentThread().isInterrupted()) {
+                        // A fully drained session saw no open transaction: the floor did its
+                        // job and can be dropped. A stop/failure keeps it for the retry.
+                        try {
+                            positionStore.flush(projectId);
+                            positionStore.clearResumeFloorScn(projectId);
+                            resumeFloorScn = null;
+                        } catch (RuntimeException e) {
+                            log.warn("Could not clear the LogMiner resume floor for project {}:"
+                                    + " {}", projectId, e.toString());
+                        }
+                    }
                     // Advance the local anchor only to the safe resume SCN: normally this
                     // session's high-water, but capped at the start SCN of any transaction
                     // that was already open when the session began. positionStore.advanceScn

@@ -152,6 +152,7 @@ public class CdcPositionStore {
         position.setServerId(serverId);
         position.setLsn(lsn);
         position.setScn(scn);
+        position.setResumeFloorScn(null);
         // An external dump has no Jync-side layout history; the first streamed transaction
         // records fresh signatures.
         position.setSchemaSignatures(null);
@@ -673,6 +674,7 @@ public class CdcPositionStore {
             position.setGtidSet(null);
             position.setServerId(null);
             position.setScn(null);
+            position.setResumeFloorScn(null);
             position.setLsn(null);
             position.setSchemaSignatures(null);
             position.setBaselineDone(false);
@@ -696,6 +698,7 @@ public class CdcPositionStore {
             return created;
         });
         position.setScn(scn);
+        position.setResumeFloorScn(null);
         // Same rule as the binlog variant: the signature describes the keys still in Redis
         // and is only replaced by a completed cache baseline.
         position.setBaselineDone(false);
@@ -738,6 +741,38 @@ public class CdcPositionStore {
             pending.dirty = true;
             maybePersist(projectId, pending);
         }
+    }
+
+    /**
+     * Records a file-discovery floor below the applied SCN. Called while a transaction is
+     * still open so a later session still includes the files holding its DML. The value is
+     * only lowered, never raised, until the consumer explicitly clears it.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void recordResumeFloorScn(Long projectId, long floorScn) {
+        CdcPosition position = repository.findByProjectId(projectId).orElse(null);
+        if (position == null) {
+            return;
+        }
+        Long current = position.getResumeFloorScn();
+        if (current != null && floorScn >= current) {
+            return;
+        }
+        position.setResumeFloorScn(floorScn);
+        position.setUpdatedAt(Instant.now());
+        repository.save(position);
+    }
+
+    /** Clears the floor once a drained session saw no open transaction that needed it. */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void clearResumeFloorScn(Long projectId) {
+        CdcPosition position = repository.findByProjectId(projectId).orElse(null);
+        if (position == null || position.getResumeFloorScn() == null) {
+            return;
+        }
+        position.setResumeFloorScn(null);
+        position.setUpdatedAt(Instant.now());
+        repository.save(position);
     }
 
     /**
@@ -962,6 +997,7 @@ public class CdcPositionStore {
             copy.setExternalBaselineVerifiedAt(stored.getExternalBaselineVerifiedAt());
             copy.setExternalBaselineVerifyIssues(stored.getExternalBaselineVerifyIssues());
             copy.setExternalBaselineVerifyDetails(stored.getExternalBaselineVerifyDetails());
+            copy.setResumeFloorScn(stored.getResumeFloorScn());
             copy.setUpdatedAt(stored.getUpdatedAt());
             copy.setOptVersion(stored.getOptVersion());
             copy.setBinlogFile(file != null ? file : stored.getBinlogFile());

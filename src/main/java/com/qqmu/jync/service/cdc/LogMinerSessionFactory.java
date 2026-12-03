@@ -20,4 +20,20 @@ public interface LogMinerSessionFactory {
      * END_LOGMNR quietly; the connection itself is returned to the pool by the consumer).
      */
     LogMinerSession open(Connection source, long startScn, int batchSize) throws SQLException;
+
+    /**
+     * Production form: query open transactions on the project's source (PDB) connection,
+     * not on the CDB$ROOT mining connection. Test factories may keep the 3-argument form.
+     */
+    default LogMinerSession open(Connection source, Connection activeTransactionSource,
+                                 long startScn, int batchSize) throws SQLException {
+        return open(source, startScn, batchSize);
+    }
+
+    /** Adds the persisted file-discovery floor used while an open transaction spans polls. */
+    default LogMinerSession open(Connection source, Connection activeTransactionSource,
+                                 long startScn, int batchSize, Long resumeFloorScn)
+            throws SQLException {
+        return open(source, activeTransactionSource, startScn, batchSize);
+    }
 }

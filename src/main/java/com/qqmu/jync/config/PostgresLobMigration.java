@@ -147,8 +147,32 @@ public class PostgresLobMigration implements EnvironmentPostProcessor {
             System.out.println("[Jync] PostgreSQL metadata: converting " + columns.size()
                     + " large-object text column(s) to text; this may take a while. Stop every "
                     + "other Jync instance first: this is not a rolling upgrade.");
-            for (Column column : columns) {
-                convert(connection, column);
+            // Collect every old OID across ALL columns before unlinking. Unlinking per
+            // column is unsafe when two LOB columns reference the same large object (for
+            // example a value copied with INSERT ... SELECT): the first column's unlink
+            // would make the later column's lo_get fail or turn its value into NULL.
+            execute(connection, "drop table if exists pg_temp.jync_oid_cleanup");
+            execute(connection, "create temp table jync_oid_cleanup (oid oid)");
+            try {
+                for (Column column : columns) {
+                    convert(connection, column);
+                }
+                try {
+                    execute(connection, "select lo_unlink(oid) from"
+                            + " (select distinct oid from pg_temp.jync_oid_cleanup) s");
+                } catch (SQLException e) {
+                    // The values are already text; a failed unlink only leaves the old
+                    // large objects on disk and must not fail the upgrade.
+                    System.err.println("[Jync] Converted the metadata LOB columns but could not"
+                            + " unlink the old large objects: " + e.getMessage());
+                }
+            } finally {
+                try {
+                    execute(connection, "drop table if exists pg_temp.jync_oid_cleanup");
+                } catch (SQLException e) {
+                    System.err.println("[Jync] Could not drop the LOB cleanup table: "
+                            + e.getMessage());
+                }
             }
             System.out.println("[Jync] PostgreSQL metadata: large-object conversion finished");
         } finally {
@@ -189,19 +213,10 @@ public class PostgresLobMigration implements EnvironmentPostProcessor {
         String alter = "alter table " + table + " alter column " + name + " type text using "
                 + "convert_from(lo_get(" + name + "), current_setting('client_encoding'))";
         try {
-            execute(connection, "drop table if exists pg_temp.jync_oid_cleanup");
-            execute(connection, "create temp table jync_oid_cleanup as select distinct " + name
-                    + " as oid from " + table + " where " + name + " is not null");
+            execute(connection, "insert into pg_temp.jync_oid_cleanup (oid)"
+                    + " select distinct " + name + " from " + table
+                    + " where " + name + " is not null");
             execute(connection, alter);
-            try {
-                execute(connection, "select lo_unlink(oid) from pg_temp.jync_oid_cleanup");
-            } catch (SQLException e) {
-                // The values are already text; a failed unlink only leaves the old large
-                // objects on disk and must not fail the upgrade.
-                System.err.println("[Jync] Converted " + column.table() + "." + column.column()
-                        + " but could not unlink the old large objects: " + e.getMessage());
-            }
-            execute(connection, "drop table pg_temp.jync_oid_cleanup");
             System.out.println("[Jync] Converted " + column.table() + "." + column.column()
                     + " from oid to text");
         } catch (SQLException e) {

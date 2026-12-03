@@ -20,4 +20,19 @@ public class LogMinerSessionFactoryBean implements LogMinerSessionFactory {
             throws SQLException {
         return LogMinerSession.open(source, startScn, batchSize, MiningDialects.detect(source));
     }
+
+    @Override
+    public LogMinerSession open(Connection source, Connection activeTransactionSource,
+                                long startScn, int batchSize) throws SQLException {
+        return LogMinerSession.open(source, activeTransactionSource, startScn, batchSize,
+                MiningDialects.detect(source));
+    }
+
+    @Override
+    public LogMinerSession open(Connection source, Connection activeTransactionSource,
+                                long startScn, int batchSize, Long resumeFloorScn)
+            throws SQLException {
+        return LogMinerSession.open(source, activeTransactionSource, startScn, batchSize,
+                MiningDialects.detect(source), resumeFloorScn);
+    }
 }

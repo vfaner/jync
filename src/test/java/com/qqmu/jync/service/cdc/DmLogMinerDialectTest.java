@@ -3,6 +3,7 @@ package com.qqmu.jync.service.cdc;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -264,4 +265,25 @@ class DmLogMinerDialectTest {
     private interface SqlRunnable {
         void run() throws SQLException;
     }
+
+    @Test
+    void anOpenWriteTransactionReportsItsStartLsnAsTheScnFloor() throws SQLException {
+        Connection conn = mock(Connection.class);
+        Statement st = mock(Statement.class);
+        ResultSet rs = mock(ResultSet.class);
+        when(conn.createStatement()).thenReturn(st);
+        when(st.executeQuery(contains("MIN(START_LSN) FROM V$TRX"))).thenReturn(rs);
+        when(rs.next()).thenReturn(true);
+        when(rs.getLong(1)).thenReturn(44_123L);
+
+        assertThat(DmLogMinerDialect.INSTANCE.oldestActiveTransactionScn(conn))
+                .as("DM's V$TRX.START_LSN is the LogMiner start SCN")
+                .isEqualTo(44_123L);
+
+        when(rs.wasNull()).thenReturn(true);
+        assertThat(DmLogMinerDialect.INSTANCE.oldestActiveTransactionScn(conn))
+                .as("MIN(START_LSN) is NULL when no write transaction is active")
+                .isNull();
+    }
+
 }

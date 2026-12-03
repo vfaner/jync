@@ -103,11 +103,17 @@ class SqlServerCdcLsnRecoveryTest {
         ResultSet clampedRs = emptyChangesRs();
         when(clampedChangesPs.executeQuery()).thenReturn(clampedRs);
 
+        PreparedStatement ddlPs = mock(PreparedStatement.class);
+        ResultSet ddlRs = mock(ResultSet.class);
+        when(ddlRs.next()).thenReturn(false);
+        when(ddlPs.executeQuery()).thenReturn(ddlRs);
+
         when(conn.prepareStatement(anyString())).thenAnswer(inv -> {
             String sql = inv.getArgument(0);
             if (sql.contains("fn_cdc_get_max_lsn")) return maxPs;
             if (sql.contains("cdc.change_tables")) return discoveryPs;
             if (sql.contains("fn_cdc_get_min_lsn")) return minLsnPs;
+            if (sql.contains("cdc.ddl_history")) return ddlPs;
             if (sql.contains("fn_cdc_get_all_changes_")) {
                 // normal path wraps @from_lsn in fn_cdc_increment_lsn; the #2 clamp
                 // path binds min_lsn raw (inclusive) — distinguishable by that token.

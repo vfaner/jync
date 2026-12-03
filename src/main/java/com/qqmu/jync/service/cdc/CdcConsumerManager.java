@@ -510,7 +510,8 @@ public class CdcConsumerManager {
         }
         // One shared budget, like onShutdown. Otherwise N projects could each wait the
         // full shutdown-wait plus the interrupt grace and overrun a preStop window.
-        long deadline = System.currentTimeMillis() + Math.max(0L, properties.getShutdownWaitMs());
+        long deadline = System.currentTimeMillis() + Math.max(0L, properties.getShutdownWaitMs())
+                + STOP_INTERRUPT_GRACE_MS;
         for (Long projectId : projects) {
             ensureStopped(projectId, deadline);
         }
@@ -518,7 +519,8 @@ public class CdcConsumerManager {
 
     public void ensureStopped(Long projectId) {
         ensureStopped(projectId,
-                System.currentTimeMillis() + Math.max(0L, properties.getShutdownWaitMs()));
+                System.currentTimeMillis() + Math.max(0L, properties.getShutdownWaitMs())
+                        + STOP_INTERRUPT_GRACE_MS);
     }
 
     private void ensureStopped(Long projectId, long deadline) {

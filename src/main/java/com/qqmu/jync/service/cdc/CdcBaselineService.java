@@ -185,6 +185,16 @@ public class CdcBaselineService {
                         + " every minute) and retry; also confirm RLOG_APPEND_LOGIC=2 so the"
                         + " redo carries full old images.");
             }
+            Long activeFloor = dialect.oldestActiveTransactionScn(conn);
+            if (activeFloor != null && activeFloor > 0 && activeFloor < scn) {
+                // The full-load snapshot does not contain an uncommitted transaction, but
+                // its redo may start before the current SCN. Anchor below its start so the
+                // stream can replay it after COMMIT; replaying the overlap with the
+                // snapshot is idempotent.
+                log.info("CDC baseline anchor lowered from SCN {} to open transaction start {}"
+                        + " so its DML can be replayed after commit", scn, activeFloor);
+                scn = activeFloor;
+            }
             return scn;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to read the source start SCN: "

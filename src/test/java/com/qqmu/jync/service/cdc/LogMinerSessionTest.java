@@ -3,6 +3,7 @@ package com.qqmu.jync.service.cdc;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -79,6 +80,9 @@ class LogMinerSessionTest {
             when(st.executeQuery(LogMinerSession.Q_CURRENT_SCN)).thenReturn(scnRs);
             when(scnRs.next()).thenReturn(true);
             when(scnRs.getLong(1)).thenReturn(currentScn);
+            ResultSet activeRs = mock(ResultSet.class);
+            when(activeRs.next()).thenReturn(false);
+            when(st.executeQuery(contains("V$TRANSACTION"))).thenReturn(activeRs);
 
             // Archived logs query — since v1.7.1 it is a PreparedStatement with the SCN
             // bound (instead of a string-substituted Statement.executeQuery). The result
@@ -588,15 +592,67 @@ class LogMinerSessionTest {
         assertThat(LogMinerSession.Q_ARCHIVED_LOGS_SINCE).contains("STANDBY_DEST");
     }
 
+
     @Test
-    void theSafeResumeScnIsCappedAtAnOpenTransactionsStartScn() {
+    void anOpenTransactionWidensOnlyTheFileFloorNotTheAppliedResume() throws Exception {
+        Fixture fx = new Fixture(2_000L,
+                new Archived[] {new Archived("/arch/1.log", 1, 1)},
+                new Redo[] {new Redo(1, "/redo/current.log", 1, 2)});
+        ResultSet active = mock(ResultSet.class);
+        when(active.next()).thenReturn(true);
+        when(active.getLong(1)).thenReturn(500L);
+        when(fx.st.executeQuery(contains("V$TRANSACTION"))).thenReturn(active);
+
+        LogMinerSession session = LogMinerSession.open(fx.conn, 1_000L, 1000,
+                OracleLogMinerDialect.INSTANCE);
+
+        assertThat(session.miningStartScn()).isEqualTo(500L);
+        assertThat(session.startScn()).isEqualTo(1_000L);
+        assertThat(session.safeResumeScn())
+                .as("the applied position must still advance; only FILE discovery is widened")
+                .isEqualTo(2_000L);
+        session.close();
+    }
+
+    @Test
+    void anOpenDmTransactionUsesItsStartLsnAsTheFileFloorAndStillAdvancesResume()
+            throws Exception {
+        Connection conn = mock(Connection.class);
+        MiningDialect dialect = mock(MiningDialect.class);
+        PreparedStatement cursor = mock(PreparedStatement.class);
+        ResultSet rows = mock(ResultSet.class);
+        when(dialect.waitsForArchives()).thenReturn(true);
+        when(dialect.highWaterScn(conn)).thenReturn(2_000L);
+        when(dialect.oldestActiveTransactionScn(conn)).thenReturn(400L);
+        when(dialect.logfilesCovering(conn, 400L)).thenReturn(List.of("/arch/1.log"));
+        when(dialect.contentsQuery(conn)).thenReturn("select 1 from v$logmnr_contents");
+        when(conn.prepareStatement("select 1 from v$logmnr_contents")).thenReturn(cursor);
+        when(cursor.executeQuery()).thenReturn(rows);
+
+        LogMinerSession session = LogMinerSession.open(conn, 1_000L, 1000, dialect);
+
+        assertThat(session.miningStartScn())
+                .as("DM V$TRX.START_LSN is the transaction's LogMiner start SCN")
+                .isEqualTo(400L);
+        assertThat(session.startScn()).isEqualTo(1_000L);
+        assertThat(session.safeResumeScn())
+                .as("the applied position advances; the cursor still filters from startScn")
+                .isEqualTo(2_000L);
+        session.close();
+    }
+
+    @Test
+    void theSafeResumeScnAdvancesDespiteAnOpenTransaction() {
+        // The open transaction only widens FILE discovery; the applied position must
+        // advance to high-water so the same window is not re-applied every poll.
         assertThat(new LogMinerSession(null, 1_000L, 1_002L, null, null,
                 OracleLogMinerDialect.INSTANCE, 1_001L, true).safeResumeScn())
-                .isEqualTo(1_001L);
+                .isEqualTo(1_002L);
         assertThat(new LogMinerSession(null, 1_000L, 1_002L, null, null,
                 OracleLogMinerDialect.INSTANCE, null, true).safeResumeScn())
                 .isEqualTo(1_002L);
-        // DM's V$TRX has no SCN: an open write transaction holds the current anchor.
+        // Defensive sentinel: no real dialect emits 0 now, but a hand-built one that
+        // cannot name an SCN must hold rather than advance blindly.
         assertThat(new LogMinerSession(null, 1_000L, 1_002L, null, null,
                 DmLogMinerDialect.INSTANCE, 0L, true).safeResumeScn())
                 .isEqualTo(1_000L);

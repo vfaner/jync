@@ -60,6 +60,8 @@ class SqlServerCdcConsumerMissingColumnsTest {
 
     /** Which columns the (mocked) capture instance's change table actually carries. */
     private List<String> capturedColumns;
+    /** Whether the mocked source table still has the amount column. */
+    private boolean sourceHasAmount = true;
 
     @BeforeEach
     void setUp() throws SQLException {
@@ -86,6 +88,12 @@ class SqlServerCdcConsumerMissingColumnsTest {
         });
         when(sourceConn.prepareStatement(contains("cdc.change_tables"))).thenReturn(discoveryPs);
 
+        PreparedStatement ddlPs = mock(PreparedStatement.class);
+        ResultSet ddlRs = mock(ResultSet.class);
+        when(ddlRs.next()).thenReturn(false);
+        when(ddlPs.executeQuery()).thenReturn(ddlRs);
+        when(sourceConn.prepareStatement(contains("cdc.ddl_history"))).thenReturn(ddlPs);
+
         PreparedStatement changesPs = mock(PreparedStatement.class);
         when(changesPs.executeQuery()).thenAnswer(inv -> {
             ResultSet rs = mock(ResultSet.class);
@@ -109,16 +117,10 @@ class SqlServerCdcConsumerMissingColumnsTest {
 
         // —— 元数据:dbo.t1 = id(PK) + name + amount ——
         reader = mock(MetadataReader.class);
-        TableMeta meta = new TableMeta();
-        meta.setName("t1");
-        meta.setSchema("dbo");
-        ColumnMeta id = column("id", java.sql.Types.INTEGER);
-        id.setPrimaryKey(true);
-        meta.setColumns(new ArrayList<>(List.of(id,
-                column("name", java.sql.Types.VARCHAR),
-                column("amount", java.sql.Types.DECIMAL))));
-        meta.setPrimaryKeys(new ArrayList<>(List.of("id")));
-        when(reader.readTable(any(), anyString(), anyString())).thenReturn(meta);
+        TableMeta meta = metaWithAmount();
+        TableMeta withoutAmount = metaWithoutAmount();
+        when(reader.readTable(any(), anyString(), anyString()))
+                .thenAnswer(inv -> sourceHasAmount ? meta : withoutAmount);
         DataSourceManager dsm = mock(DataSourceManager.class);
         when(dsm.getConnection(any())).thenReturn(mock(Connection.class));
 
@@ -157,6 +159,30 @@ class SqlServerCdcConsumerMissingColumnsTest {
                 dsm, stats, new SyncProperties());
     }
 
+    private static TableMeta metaWithAmount() {
+        return tableMeta(true);
+    }
+
+    private static TableMeta metaWithoutAmount() {
+        return tableMeta(false);
+    }
+
+    private static TableMeta tableMeta(boolean withAmount) {
+        TableMeta meta = new TableMeta();
+        meta.setName("t1");
+        meta.setSchema("dbo");
+        ColumnMeta id = column("id", java.sql.Types.INTEGER);
+        id.setPrimaryKey(true);
+        List<ColumnMeta> cols = new ArrayList<>(List.of(id,
+                column("name", java.sql.Types.VARCHAR)));
+        if (withAmount) {
+            cols.add(column("amount", java.sql.Types.DECIMAL));
+        }
+        meta.setColumns(cols);
+        meta.setPrimaryKeys(new ArrayList<>(List.of("id")));
+        return meta;
+    }
+
     private static ColumnMeta column(String name, int jdbcType) {
         ColumnMeta c = new ColumnMeta();
         c.setName(name);
@@ -175,6 +201,22 @@ class SqlServerCdcConsumerMissingColumnsTest {
         // 不应用任何行:绑定 amount 只会把目标端该列覆盖成 NULL。
         verify(targetConn, never()).prepareStatement(anyString());
         verify(targetConn, never()).commit();
+    }
+
+    @Test
+    void aDroppedSourceColumnRefreshesTheStaleBindingInsteadOfParking() throws Exception {
+        // Prime the binding cache with amount, then simulate a source DROP COLUMN plus a
+        // capture table that no longer carries it. The stale binding must be refreshed
+        // once and the window applied; only a genuine capture-instance subset parks.
+        capturedColumns.add("amount");
+        consumer.drain(sourceConn, FROM_LSN);
+        verify(targetConn, times(1)).commit();
+
+        sourceHasAmount = false;
+        capturedColumns.remove("amount");
+        consumer.drain(sourceConn, "0x00000000000000000001");
+
+        verify(targetConn, times(2)).commit();
     }
 
     @Test

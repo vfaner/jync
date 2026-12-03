@@ -25,7 +25,9 @@ import java.util.Set;
  *   <li>{@code ADD_LOGFILE} is positional and its option {@code 1} means add — Oracle's
  *       {@code DBMS_LOGMNR.NEW}/{@code ADDFILE} constants do not exist and the block form
  *       raises {@code [-2007] Syntax error};</li>
- *   <li>there are no NLS session parameters to pin.</li>
+ *   <li>there are no NLS session parameters to pin;</li>
+ *   <li>{@code V$TRX.START_LSN} is the transaction-start SCN/LSN used by LogMiner, so an
+ *       open transaction has a precise file floor.</li>
  * </ul>
  */
 public final class DmLogMinerDialect implements MiningDialect {
@@ -192,32 +194,38 @@ public final class DmLogMinerDialect implements MiningDialect {
                     + " AND NVL(STATUS, 'A') = 'A'";
 
     /**
+     * DM's {@code V$TRX} has no {@code START_SCN}, but {@code START_LSN} is the
+     * transaction-start value used as the SCN in DM's LogMiner views: DM documents
+     * {@code V$LOGMNR_CONTENTS.START_SCN} as the transaction's starting LSN, and the
+     * measured archive boundaries are on the same counter. It is therefore the precise
+     * file-discovery floor for an open transaction — not the oldest retained archive.
+     *
+     * <p>Null means no open write transaction; read-only transactions carry no DML and do
+     * not hold the watermark. DM's LogMiner cursor uses {@code CSCN >= ?} (inclusive), so
+     * the caller keeps filtering from the last applied SCN while files are discovered from
+     * this start value.
+     */
+    @Override
+    public Long oldestActiveTransactionScn(Connection source) throws SQLException {
+        try (Statement st = source.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT MIN(START_LSN) FROM V$TRX"
+                             + " WHERE INS_CNT + DEL_CNT + UPD_CNT > 0")) {
+            if (!rs.next()) {
+                return null;
+            }
+            long startLsn = rs.getLong(1);
+            return rs.wasNull() ? null : startLsn;
+        }
+    }
+
+    /**
      * The lowest SCN that the DM log miner can still mine from — the minimum FIRST_CHANGE#
      * of all archived logs. Logs older than this are no longer available and would cause
      * ORA-01284 (file not found) if we tried to mine them.
      *
      * @return the oldest mineable SCN, or null if there are no archived logs yet
      */
-    /**
-     * DM has V$TRX but no SCN in it (START_SCN is absent; START_LSN is a redo address,
-     * not a SCN). Returning {@code 0} means "a write transaction is open, but its SCN is
-     * not directly available": the session then holds its resume SCN instead of advancing
-     * past DML that COMMITTED_DATA_ONLY cannot deliver yet. Null means no open write
-     * transaction. Read-only transactions carry no DML and do not hold the watermark.
-     */
-    @Override
-    public Long oldestActiveTransactionScn(Connection source) throws SQLException {
-        try (Statement st = source.createStatement();
-             ResultSet rs = st.executeQuery(
-                     "SELECT COUNT(*) FROM V$TRX"
-                             + " WHERE INS_CNT + DEL_CNT + UPD_CNT > 0")) {
-            if (!rs.next() || rs.getLong(1) == 0L) {
-                return null;
-            }
-            return 0L;
-        }
-    }
-
     @Override
     public Long oldestMineableScn(Connection source) throws SQLException {
         try (Statement st = source.createStatement();

@@ -76,6 +76,16 @@ public class CdcPosition {
     private Long scn;
 
     /**
+     * LogMiner file-discovery floor: the start SCN of a transaction that was still open when
+     * the position was last advanced. It is kept separate from {@link #scn} (the last applied
+     * commit) so the next session can include the files holding that transaction's DML
+     * without re-applying every commit between the floor and the applied position. Null when
+     * no transaction needed a floor.
+     */
+    @Column(name = "resume_floor_scn")
+    private Long resumeFloorScn;
+
+    /**
      * Generic LSN resume watermark. Populated only for {@code PG_LOGICAL_CDC} and
      * {@code SQLSERVER_CDC} projects; null otherwise. Stored as a canonical string:
      * <ul>

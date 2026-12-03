@@ -412,6 +412,7 @@ class CdcBaselineServiceTest {
         when(st.executeQuery("SELECT CURRENT_SCN FROM V$DATABASE")).thenReturn(scnRs);
         when(scnRs.next()).thenReturn(true);
         when(scnRs.getLong(1)).thenReturn(77777L);
+        stubNoActiveLogMinerTransactions(st);
         when(dataSourceManager.getConnection(any())).thenReturn(oracle);
         when(engine.runCycle(any(SyncContext.class))).thenReturn(new SyncResult());
 
@@ -434,6 +435,7 @@ class CdcBaselineServiceTest {
         when(st.executeQuery("SELECT CURRENT_SCN FROM V$DATABASE")).thenReturn(scnRs);
         when(scnRs.next()).thenReturn(true);
         when(scnRs.getLong(1)).thenReturn(currentScn);
+        stubNoActiveLogMinerTransactions(st);
         ResultSet floorRs = mock(ResultSet.class);
         when(st.executeQuery(contains("MIN(FIRST_CHANGE#)"))).thenReturn(floorRs);
         when(floorRs.next()).thenReturn(true);
@@ -488,6 +490,7 @@ class CdcBaselineServiceTest {
         when(st.executeQuery("SELECT CURRENT_SCN FROM V$DATABASE")).thenReturn(scnRs);
         when(scnRs.next()).thenReturn(true);
         when(scnRs.getLong(1)).thenReturn(77_777L);
+        stubNoActiveLogMinerTransactions(st);
         when(st.executeQuery(contains("MIN(FIRST_CHANGE#)")))
                 .thenThrow(new SQLException("ORA-00942: table or view does not exist"));
         when(dataSourceManager.getConnection(any())).thenReturn(oracle);
@@ -652,6 +655,20 @@ class CdcBaselineServiceTest {
         assertThat(service.readCurrentScn(source())).isEqualTo(44_740L);
     }
 
+    @Test
+    void readCurrentScnOnDmLowersTheAnchorToAnOpenTransactionsStartLsn() throws SQLException {
+        Statement st = dmConnection(44_740L, false);
+        ResultSet active = mock(ResultSet.class);
+        when(active.next()).thenReturn(true);
+        when(active.getLong(1)).thenReturn(44_500L);
+        when(st.executeQuery(contains("MIN(START_LSN) FROM V$TRX"))).thenReturn(active);
+
+        assertThat(service.readCurrentScn(source()))
+                .as("the open transaction's DML starts at START_LSN; anchor there so it"
+                        + " is replayed after commit, without lowering to the oldest archive")
+                .isEqualTo(44_500L);
+    }
+
     /**
      * Nothing archived = nothing mineable, and the anchor would be meaningless: DM only
      * mines archived files, so the project cannot start until a file has been switched.
@@ -671,7 +688,14 @@ class CdcBaselineServiceTest {
      * Wire the service's data source manager to a connection that answers the DM probe and
      * the archive ceiling, and rejects Oracle's.
      */
-    private void dmConnection(long nextChange, boolean nullCeiling) throws SQLException {
+    private static void stubNoActiveLogMinerTransactions(Statement st) throws SQLException {
+        ResultSet none = mock(ResultSet.class);
+        when(none.next()).thenReturn(false);
+        when(st.executeQuery(contains("V$TRANSACTION"))).thenReturn(none);
+        when(st.executeQuery(contains("FROM V$TRX"))).thenReturn(none);
+    }
+
+    private Statement dmConnection(long nextChange, boolean nullCeiling) throws SQLException {
         Connection dm = mock(Connection.class);
         Statement st = mock(Statement.class);
         when(dm.createStatement()).thenReturn(st);
@@ -682,12 +706,14 @@ class CdcBaselineServiceTest {
         when(probe.next()).thenReturn(true);
         when(st.executeQuery("SELECT COUNT(*) FROM V$RLOGFILE")).thenReturn(probe);
 
+        stubNoActiveLogMinerTransactions(st);
         ResultSet ceiling = mock(ResultSet.class);
         when(ceiling.next()).thenReturn(true);
         when(ceiling.getLong(1)).thenReturn(nextChange);
         when(ceiling.wasNull()).thenReturn(nullCeiling);
         when(st.executeQuery(DmLogMinerDialect.Q_HIGH_WATER)).thenReturn(ceiling);
         when(dataSourceManager.getConnection(any())).thenReturn(dm);
+        return st;
     }
 
     @Test

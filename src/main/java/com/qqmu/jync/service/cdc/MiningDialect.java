@@ -57,9 +57,12 @@ public interface MiningDialect {
     /**
      * Start SCN of the oldest still-open transaction, or null when there is none. A
      * transaction that started before the resume SCN but has not committed is absent from
-     * COMMITTED_DATA_ONLY; advancing the watermark past its start would make the next
-     * session exclude the log files holding its DML. Dialects that cannot answer return
-     * null (the caller then refuses to move the high-water mark).
+     * COMMITTED_DATA_ONLY; the session widens its FILE discovery floor to the transaction
+     * start while keeping the applied row filter unchanged. Oracle reads
+     * {@code V$TRANSACTION.START_SCN}; DM reads {@code V$TRX.START_LSN}, the transaction
+     * start value DM uses as SCN in its LogMiner views. A dialect that does not override
+     * returns null and gets no protection (null also means "no open transaction" for the
+     * real implementations).
      */
     default Long oldestActiveTransactionScn(Connection source) throws SQLException {
         return null;

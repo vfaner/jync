@@ -99,12 +99,11 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
     static final long DISCOVERY_REFRESH_MS = 60_000L;
 
     /**
-     * Column bindings are re-read at this cadence. A source ADD COLUMN without recreating
-     * the capture instance is invisible in the CT column set, so without a periodic
-     * metadata refresh the cached binding would keep the stream green while the new
-     * target column is never populated. Five minutes keeps the catalog cost bounded.
+     * Fallback only: if {@code cdc.ddl_history} cannot be read, keep the old bounded
+     * metadata refresh so an invisible source ADD COLUMN is still detected. The normal
+     * path never runs this: one DDL high-water query replaces per-table metadata reads.
      */
-    static final long BINDING_REFRESH_MS = 5L * 60_000L;
+    static final long FALLBACK_BINDING_REFRESH_MS = 5L * 60_000L;
 
     private final Project project;
     private final SyncLockService.LockHandle lock;
@@ -127,7 +126,15 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
 
     /** P1-6: discovery throttle + the CI names this consumer has already logged. */
     private long lastDiscoveryAtMs;
-    private long lastBindingRefreshAtMs;
+    /**
+     * Cheap DDL probe. SQL Server records source DDL in {@code cdc.ddl_history}; comparing
+     * its high-water mark invalidates bindings only when the schema actually changed, so a
+     * healthy project no longer re-reads every table's metadata every five minutes.
+     */
+    private long lastDdlCheckAtMs;
+    private String lastDdlHighWater;
+    private boolean ddlHighWaterKnown;
+    private long lastFallbackBindingRefreshAtMs;
     private List<CaptureInstance> cachedCaptureInstances = List.of();
     private final Set<String> knownCaptureInstances = new HashSet<>();
     /** Capture instance → start_lsn; a change means the instance was re-created. */
@@ -647,11 +654,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         // covers start_lsn ABOVE the watermark). The catalog query is cheap compared
         // with the change scan and runs only while a window is actually being consumed.
         List<CaptureInstance> instances = captureInstances(conn, true);
-        long now = System.currentTimeMillis();
-        if (now - lastBindingRefreshAtMs >= BINDING_REFRESH_MS) {
-            lastBindingRefreshAtMs = now;
-            supplier.invalidateAll();
-        }
+        refreshBindingsAfterSourceDdl(conn);
         if (instances.isEmpty()) {
             // Nothing will ever show up past fromLsn without DBA action: do NOT advance the
             // watermark — that would hide the gap. Advance to maxLsn only when at least one
@@ -919,6 +922,15 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                         }
                         List<String> missingCols =
                                 missingBindingColumns(binding, availableCols);
+                        if (!missingCols.isEmpty()) {
+                            // A cached binding can outlive a source DROP COLUMN when the
+                            // DDL-history probe was throttled or unavailable. Re-read the
+                            // source metadata once; if the column is really gone, the
+                            // refreshed binding no longer demands it. Only a genuine
+                            // capture-instance subset still parks below.
+                            binding = supplier.refresh(ci);
+                            missingCols = missingBindingColumns(binding, availableCols);
+                        }
                         if (!missingCols.isEmpty()) {
                             // @captured_column_list captured only a subset of the table (or
                             // the column was added after the instance was created). The
@@ -1352,6 +1364,48 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
     /** Test seam: make the next drain re-read cdc.change_tables. */
     void expireDiscoveryForTests() {
         lastDiscoveryAtMs = 0L;
+    }
+
+    /**
+     * Invalidates every cached column binding when the source DDL history moved. This
+     * replaces the old unconditional five-minute metadata refresh: one tiny
+     * {@code cdc.ddl_history} aggregate per discovery interval, with no per-table metadata
+     * reads while the schema is stable. A failure to read the history view is non-fatal
+     * (the per-window CT column checks still catch added/dropped columns); it must not
+     * stop an otherwise healthy stream.
+     */
+    private void refreshBindingsAfterSourceDdl(Connection conn) {
+        long now = System.currentTimeMillis();
+        if (now - lastDdlCheckAtMs < DISCOVERY_REFRESH_MS) {
+            return;
+        }
+        lastDdlCheckAtMs = now;
+        String current;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT MAX(ddl_lsn) FROM cdc.ddl_history");
+             ResultSet rs = ps.executeQuery()) {
+            current = rs.next() ? rs.getString(1) : null;
+        } catch (SQLException | RuntimeException e) {
+            log.debug("SQLServer CDC for project {} could not read cdc.ddl_history: {}",
+                    project.getId(), e.toString());
+            // The DDL probe is the cheap path; if the account cannot read the history
+            // view, fall back to the old five-minute per-table refresh rather than going
+            // silently blind to a source ADD COLUMN that the capture table never carries.
+            if (now - lastFallbackBindingRefreshAtMs >= FALLBACK_BINDING_REFRESH_MS) {
+                lastFallbackBindingRefreshAtMs = now;
+                supplier.invalidateAll();
+            }
+            return;
+        }
+        if (!ddlHighWaterKnown) {
+            lastDdlHighWater = current;
+            ddlHighWaterKnown = true;
+            return;
+        }
+        if (current != null && !current.equals(lastDdlHighWater)) {
+            supplier.invalidateAll();
+        }
+        lastDdlHighWater = current;
     }
 
     private List<CaptureInstance> captureInstances(Connection conn) throws SQLException {

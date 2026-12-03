@@ -234,6 +234,7 @@ public final class CdcFailureClassifier {
                     // wrappers, but message matching covers the ones that drop it:
                     || message.contains("login failed for user")
                     || message.contains("permission was denied")
+                    || message.contains("logminer cannot read open transactions")
                     // PG slot exhaustion: retrying can never succeed; a human must
                     // drop unused slots (P1-9's quota check catches this earlier).
                     || message.contains("maximum number of logical replication slots")

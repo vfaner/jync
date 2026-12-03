@@ -139,7 +139,7 @@ CDC 回放依赖主键定位目标行。没有主键的表无法安全地应用 
 
 ### 4.4 大字段可能缺失
 
-- **LogMiner 水位保护（Oracle / 达梦）**：Jync 在开启挖掘会话前读取 Oracle `V$TRANSACTION.START_SCN` / 达梦 `V$TRX`。Oracle 用最早未提交事务的 START_SCN 封顶；达梦的 `V$TRX` 不暴露 SCN，发现未提交写事务时保持当前水位不再推进。这样 `COMMITTED_DATA_ONLY` 看不到的 DML 不会被后续归档边界跳过。挖掘账号需要读取这两个视图的权限；Oracle 通常由 `SELECT_CATALOG_ROLE` 覆盖，缺权限会在启动时停车而不是静默推进。跨多个归档文件的长事务、prepared transaction 以及 CDB 中 Jync 看不到的 PDB 事务仍可能需要重建基线才能补齐。
+- **LogMiner 水位保护（Oracle / 达梦）**：Jync 在开启挖掘会话前读取 Oracle `V$TRANSACTION.START_SCN` / 达梦 `V$TRX`。Oracle 把最早未提交事务的 START_SCN 记成**文件发现下界**：已应用位点继续前进，但下一次挖掘仍会包含该事务 DML 所在的日志文件；`resume_floor_scn` 会跨重启保留，事务提交后再清除。达梦 `V$TRX` 没有 `START_SCN`，但 `START_LSN` 就是达梦 LogMiner 视图中作为 SCN 使用的事务起始值（`V$LOGMNR_CONTENTS.START_SCN` 同样记录该 LSN），因此发现未提交写事务时用它的 `START_LSN` 作为**文件发现下界**（跨重启保留 `resume_floor_scn`，已应用位点继续前进、不重复回放）。这比退到最老归档精确得多：每个周期只从该事务起点扫描，重建基线也能安全地把锚点降到这个起点，不会再漏掉事务早于锚点的 DML。若一个事务长时间不提交，仍会从它的起点开始扫描；事务越长、跨归档越多，源端开销越大。挖掘账号需要读取这两个视图的权限；Oracle 通常由 `SELECT_CATALOG_ROLE` 覆盖，缺权限会按授权失败停车。若未提交事务的起点早于归档保留范围，DML 已不可恢复，只能重建基线；CDB 中源连接看不到的 PDB 事务仍是边界。
 - **MySQL binlog 大事务的 table-id 上限**：单个事务如果在 4096 个表实例以上（极端的外键/触发器展开），绑定缓存淘汰后遇到该 table-id 会明确停车，不再静默跳过行；需要拆分事务或调整采集范围。
 - **drain 停止预算**：撤离时 `stopAll` 为所有消费者共享 `shutdown-wait-ms` 预算，超过预算的消费者会被中断并交由重放吸收；项目很多时不会按项目数成倍超过 pod grace period。
 - **Oracle LogMiner**：行外（out-of-line）LOB 在 `SQL_REDO` 中没有取值。`sync.cdc.logminer.missing-lob-policy` 默认 `skip`：跳过该变更、计数并在状态面板与限流告警中可见；设为 `fail` 会在第一条此类变更处停住且不推进位点。
@@ -213,7 +213,7 @@ CDC 回放依赖主键定位目标行。没有主键的表无法安全地应用 
 - 主键、游标列与列清洗涉及的列**必须物化**，上限是 `force-inline-max-bytes`（默认 1MB）。超过即报错并指出表、列与配置键——这是有意的硬边界，避免为了"能跑"而悄悄写坏数据。
 - PostgreSQL 源库在读取期间保持只读事务（`enable-source-streaming`），代价是读取期间源库的 vacuum 被推迟；大表全量应安排在低峰。
 - Oracle CLOB 目标把空串绑定为空 CLOB、VARCHAR2/CHAR 目标仍绑定 NULL；依赖"空串等于 NULL"语义的应用需要自行确认。
-- **SQL Server CDC 的窗口与内存**：每个轮询周期读取一个 LSN 窗口（`sync.cdc.change-window-ms`，默认 10 秒）；窗口内的行由驱动流式返回、按源事务折叠，JVM 堆的峰值取决于**单笔源事务**，并由 `sync.cdc.max-transaction-rows` / `sync.cdc.max-transaction-bytes` 硬性限制——超限直接停车并提示调小批次或改轮询，不会被当成瞬态错误无限重连。`fn_cdc_get_all_changes` 一次返回整个区间，因此没有「每次抓取行数」的配置项（旧设置页展示的 `sync.cdc.mssql.batch-size` 从未生效，已删除）；窗口太大时压力主要在源库的读取与传输，想减小单次读取量请调小 `change-window-ms`。
+- **SQL Server CDC 的窗口与内存**：每个轮询周期读取一个 LSN 窗口（`sync.cdc.change-window-ms`，默认 10 秒）；窗口内的行由驱动流式返回、按源事务折叠，JVM 堆的峰值取决于**单笔源事务**，并由 `sync.cdc.max-transaction-rows` / `sync.cdc.max-transaction-bytes` 硬性限制——超限直接停车并提示调小批次或改轮询，不会被当成瞬态错误无限重连。`fn_cdc_get_all_changes` 一次返回整个区间，因此没有「每次抓取行数」的配置项（旧设置页展示的 `sync.cdc.mssql.batch-size` 从未生效，已删除）；窗口太大时压力主要在源库的读取与传输，想减小单次读取量请调小 `change-window-ms`。列绑定不再每 5 分钟全量重读：改为检查 `cdc.ddl_history` 的高水位，只有源端真的发生 DDL 时才失效缓存；窗口内仍会比较捕获表的实际列，新增列会触发单表刷新，缓存过期导致的缺列会先刷新一次，只有捕获实例本身确实缺列时才按 schema drift 停车。若同步账号读不到 `cdc.ddl_history`，会退回原来的每 5 分钟元数据刷新，避免新增列静默漏采。
 
 ---
 

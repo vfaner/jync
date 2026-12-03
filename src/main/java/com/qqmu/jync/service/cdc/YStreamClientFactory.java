@@ -68,7 +68,7 @@ public class YStreamClientFactory {
             } catch (RuntimeException ignored) {
                 log.debug("Closing a failed YStream client attempt threw; ignoring", ignored);
             }
-            if (isRecoverPositionRejected(e)) {
+            if (recoverFrom != null && isRecoverPositionRejected(e)) {
                 // The service is still the same one, so its RESTART_POSITION check cannot
                 // see this: the compacted log no longer contains the stored commit SCN.
                 // Reconnecting replays the same rejection forever.
@@ -150,10 +150,17 @@ public class YStreamClientFactory {
                     || m.contains("expired") || m.contains("too old")
                     || m.contains("retention") || m.contains("does not exist")
                     || m.contains("not exist") || m.contains("not found")
+                    || m.contains("not in")
                     || m.contains("outside") || m.contains("too far")
                     || m.contains("not available") || m.contains("超出")
                     || m.contains("失效");
-            if (position && rejected) {
+            // A position word plus "invalid" can also appear in a network/host error. Only
+            // a server error packet (or the library's link exception that carries one) is
+            // evidence that the SERVICE rejected the position.
+            boolean serverReported = m.contains("server error")
+                    || c.getClass().getName().toLowerCase(java.util.Locale.ROOT)
+                            .contains("ystreamlinkexception");
+            if (position && rejected && serverReported) {
                 return true;
             }
         }

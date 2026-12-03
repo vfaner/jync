@@ -93,6 +93,28 @@ class PostgresLobMigrationIT {
     }
 
     @Test
+    void aLargeObjectSharedByTwoColumnsIsConvertedBeforeAnyUnlink() throws Exception {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("create table database_config (id bigint primary key,"
+                    + " password_enc oid)");
+            statement.execute("create table project (id bigint primary key, sync_config oid)");
+            statement.execute("insert into database_config values (1, lo_from_bytea(0,"
+                    + " convert_to('shared-value', 'UTF8')))");
+            // A copied oid: both columns point at the same large object. Per-column unlink
+            // would make the second conversion read a vanished large object.
+            statement.execute("insert into project select id, password_enc from database_config");
+        }
+
+        PostgresLobMigration.migrate(connection, environment);
+
+        assertThat(dataType("database_config", "password_enc")).isEqualTo("text");
+        assertThat(value("database_config", "password_enc")).isEqualTo("shared-value");
+        assertThat(dataType("project", "sync_config")).isEqualTo("text");
+        assertThat(value("project", "sync_config")).isEqualTo("shared-value");
+        assertThat(largeObjectCount()).isZero();
+    }
+
+    @Test
     void refusesToConvertWhileAnotherNodeIsStillAlive() throws Exception {
         oidTable("database_config", "password_enc", "secret");
         try (Statement statement = connection.createStatement()) {
