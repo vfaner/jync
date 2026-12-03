@@ -23,6 +23,13 @@ class EtlTrendChartTest {
     }
 
     @Test
+    void theAreaClosesThePolylineAlongTheBaseline() {
+        assertThat(EtlTrendChart.area(List.of(10L, 20L)))
+                .isEqualTo("0,60 600,0 600,120 0,120");
+        assertThat(EtlTrendChart.area(List.of())).isEmpty();
+    }
+
+    @Test
     void emptyOrAllZeroInputHasNoLine() {
         assertThat(EtlTrendChart.points(List.of())).isEmpty();
         assertThat(EtlTrendChart.points(List.of(0L, 0L))).isEmpty();

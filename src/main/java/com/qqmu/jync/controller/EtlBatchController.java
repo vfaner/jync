@@ -141,6 +141,7 @@ public class EtlBatchController {
         model.addAttribute("totalRows", etlBatchService.totalRowsWritten(id));
         model.addAttribute("runs", runs);
         model.addAttribute("range", range);
+        addLastRun(model, runs);
         addTrend(model, runs);
         model.addAttribute("connectionNames", connectionNames());
         return "etl-batch-detail";
@@ -314,7 +315,9 @@ public class EtlBatchController {
             if (etlBatchService.cancel(id)) {
                 flash.addFlashAttribute("message", "msg.etl.cancelRequested");
             } else {
-                flash.addFlashAttribute("error", "error.etl.notRunning");
+                // The run finished between rendering the page and this click. That is not a
+                // failure the operator must act on, so it is a notice, not an error.
+                flash.addFlashAttribute("message", "msg.etl.alreadyFinished");
             }
         } catch (IllegalArgumentException | IllegalStateException e) {
             flash.addFlashAttribute("error", e.getMessage());
@@ -354,6 +357,25 @@ public class EtlBatchController {
         return "redirect:/etl";
     }
 
+    /** Last-run card data plus the bounded history table; skipped triggers are not "last run". */
+    private static void addLastRun(Model model, List<EtlBatchRun> newestFirst) {
+        EtlBatchRun last = null;
+        for (EtlBatchRun run : newestFirst) {
+            if (!Boolean.TRUE.equals(run.getSkipped())) {
+                last = run;
+                break;
+            }
+        }
+        model.addAttribute("lastRun", last);
+        model.addAttribute("lastRunRowsPerSecond", last == null ? null : rowsPerSecond(last));
+        model.addAttribute("historyRuns", newestFirst.stream().limit(5).toList());
+        model.addAttribute("historyTotal", newestFirst.size());
+        model.addAttribute("trendFrom", newestFirst.isEmpty() ? null
+                : newestFirst.get(newestFirst.size() - 1).getStartedAt());
+        model.addAttribute("trendTo", newestFirst.isEmpty() ? null
+                : newestFirst.get(0).getStartedAt());
+    }
+
     private static void addTrend(Model model, List<EtlBatchRun> newestFirst) {
         List<EtlBatchRun> chronological = new ArrayList<>(newestFirst);
         Collections.reverse(chronological);
@@ -367,6 +389,8 @@ public class EtlBatchController {
         model.addAttribute("trendRowsPoints", EtlTrendChart.points(rowsPerSecond));
         model.addAttribute("trendDurationMax", EtlTrendChart.max(durations));
         model.addAttribute("trendRowsMax", EtlTrendChart.max(rowsPerSecond));
+        model.addAttribute("trendDurationArea", EtlTrendChart.area(durations));
+        model.addAttribute("trendRowsArea", EtlTrendChart.area(rowsPerSecond));
     }
 
     private static Long rowsPerSecond(EtlBatchRun run) {

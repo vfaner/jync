@@ -22,6 +22,12 @@ public interface EtlBatchRunRepository extends JpaRepository<EtlBatchRun, String
     Page<EtlBatchRun> search(@Param("batchId") Long batchId,
                              @Param("success") Boolean success, Pageable pageable);
 
+    /** Same predicate as {@link #search}; the pager needs the count before the page query. */
+    @Query("select count(r) from EtlBatchRun r "
+            + "where (:batchId is null or r.batchId = :batchId) "
+            + "and (:success is null or r.success = :success)")
+    long countSearch(@Param("batchId") Long batchId, @Param("success") Boolean success);
+
 
     List<EtlBatchRun> findTop20ByBatchIdOrderByStartedAtDesc(Long batchId);
 
@@ -37,6 +43,15 @@ public interface EtlBatchRunRepository extends JpaRepository<EtlBatchRun, String
     @Query("select coalesce(sum(r.rowsWritten), 0) from EtlBatchRun r "
             + "where r.batchId = :batchId and r.success = true")
     long sumSuccessfulRowsWritten(@Param("batchId") Long batchId);
+
+    /** Operator purge from the change-log page, narrowed by the table's own filters. */
+    @Modifying
+    @Transactional
+    @Query("delete from EtlBatchRun r where r.startedAt < :cutoff "
+            + "and (:batchId is null or r.batchId = :batchId) "
+            + "and (:success is null or r.success = :success)")
+    int purgeBefore(@Param("cutoff") java.time.Instant cutoff, @Param("batchId") Long batchId,
+                    @Param("success") Boolean success);
 
     /** One DELETE instead of the derived variant's row-by-row load-then-delete. */
     @Modifying

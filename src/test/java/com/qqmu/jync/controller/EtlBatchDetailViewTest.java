@@ -106,11 +106,14 @@ class EtlBatchDetailViewTest {
 
         assertThat(page).contains("nightly")
                 .contains("部分成功 · 成员 2 · 成功 1 · 失败 1 · 跳过 0 · 读取 5 · 写入 5")
+                .contains("id=\"etl-live\"")
                 .contains("批次运行历史")
                 .contains("实时进度")
                 .contains("orders")
                 .contains("定时")
                 .contains("href=\"/etl/7\"")
+                .contains("查看全部历史")
+                .contains("etlBatchId=5")
                 .doesNotContain("PARTIAL members=2");
     }
 

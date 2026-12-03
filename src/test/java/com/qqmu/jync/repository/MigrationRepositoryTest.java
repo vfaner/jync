@@ -13,6 +13,7 @@ import com.qqmu.jync.model.MigrationConnection;
 import com.qqmu.jync.model.MigrationConnectionAuthType;
 import com.qqmu.jync.model.MigrationConnectionKind;
 import com.qqmu.jync.model.MigrationRun;
+import com.qqmu.jync.model.MigrationRunIndex;
 import com.qqmu.jync.model.MigrationRunStatus;
 import com.qqmu.jync.model.MigrationRunTrigger;
 import com.qqmu.jync.model.MigrationTask;
@@ -29,6 +30,9 @@ class MigrationRepositoryTest {
 
     @Autowired
     private MigrationRunRepository runRepository;
+
+    @Autowired
+    private MigrationRunIndexRepository runIndexRepository;
 
     private MigrationConnection connection(String name, MigrationConnectionKind kind) {
         MigrationConnection connection = new MigrationConnection();
@@ -144,5 +148,39 @@ class MigrationRepositoryTest {
             assertThat(option.getName()).isEqualTo(created.getName());
             assertThat(option.getType()).isEqualTo(MigrationType.MONGODB_TO_MONGODB);
         });
+    }
+
+    @Test
+    void aDatePurgeRemovesIndexEvidenceAndKeepsARunningRow() {
+        MigrationRun finished = run(1L, MigrationRunStatus.SUCCESS,
+                Instant.parse("2026-01-01T00:00:00Z"));
+        MigrationRun running = run(2L, MigrationRunStatus.RUNNING,
+                Instant.parse("2026-01-01T00:00:00Z"));
+        MigrationRun recent = run(3L, MigrationRunStatus.SUCCESS,
+                Instant.parse("2026-01-10T00:00:00Z"));
+        index(finished);
+        index(running);
+        index(recent);
+
+        Instant cutoff = Instant.parse("2026-01-05T00:00:00Z");
+        runIndexRepository.purgeBefore(cutoff, null, MigrationRunStatus.RUNNING);
+        int removed = runRepository.purgeBefore(cutoff, null, MigrationRunStatus.RUNNING);
+
+        assertThat(removed).isEqualTo(1);
+        assertThat(runRepository.findAll()).extracting(MigrationRun::getId)
+                .containsExactlyInAnyOrder(running.getId(), recent.getId());
+        assertThat(runIndexRepository.findByRunIdOrderByIdAsc(finished.getId())).isEmpty();
+        assertThat(runIndexRepository.findByRunIdOrderByIdAsc(running.getId())).hasSize(1);
+        assertThat(runIndexRepository.findByRunIdOrderByIdAsc(recent.getId())).hasSize(1);
+    }
+
+    private void index(MigrationRun run) {
+        MigrationRunIndex row = new MigrationRunIndex();
+        row.setRunId(run.getId());
+        row.setSourceIndex("idx");
+        row.setStatus("SUCCESS");
+        row.setDocumentsRead(1);
+        row.setDocumentsWritten(1);
+        runIndexRepository.save(row);
     }
 }

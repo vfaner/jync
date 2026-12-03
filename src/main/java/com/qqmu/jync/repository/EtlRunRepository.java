@@ -60,6 +60,12 @@ public interface EtlRunRepository extends JpaRepository<EtlRun, Long> {
     Page<EtlRun> search(@Param("taskId") Long taskId, @Param("success") Boolean success,
                         Pageable pageable);
 
+    /** Same predicate as {@link #search}; the pager needs the count before the page query. */
+    @Query("select count(r) from EtlRun r "
+            + "where (:taskId is null or r.etlTaskId = :taskId) "
+            + "and (:success is null or r.success = :success)")
+    long countSearch(@Param("taskId") Long taskId, @Param("success") Boolean success);
+
 
     @Query("select coalesce(sum(r.affectedRows), 0) from EtlRun r "
             + "where r.occurredAt >= :from and r.occurredAt <= :to")
@@ -69,6 +75,18 @@ public interface EtlRunRepository extends JpaRepository<EtlRun, Long> {
     @Query("select coalesce(sum(r.affectedRows), 0) from EtlRun r "
             + "where r.etlTaskId = :taskId and r.success = true")
     long sumSuccessfulAffectedRows(@Param("taskId") Long taskId);
+
+    /**
+     * Operator purge from the change-log page: everything that started on or before the
+     * cutoff, narrowed by the same task/status filters the table is showing.
+     */
+    @Modifying
+    @Transactional
+    @Query("delete from EtlRun r where coalesce(r.startedAt, r.occurredAt) < :cutoff "
+            + "and (:taskId is null or r.etlTaskId = :taskId) "
+            + "and (:success is null or r.success = :success)")
+    int purgeBefore(@Param("cutoff") Instant cutoff, @Param("taskId") Long taskId,
+                    @Param("success") Boolean success);
 
     /**
      * Retention prune as one DELETE. The derived {@code deleteBy} loads every expired entity

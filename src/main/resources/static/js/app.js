@@ -6463,17 +6463,21 @@
     // 提交前确认（删除等不可逆操作）。JyncDialog 是异步回调：submit 一律先
     // preventDefault，确认后走 form.submit() 程序化提交 —— 它不会再触发本
     // 监听器（无循环），且浏览器约束校验在 submit 事件发出前已经完成。
-    document.querySelectorAll('form[data-confirm]').forEach(function (form) {
-      form.addEventListener('submit', function (e) {
-        // A second click after confirmation must not submit twice (an accidental double-click
-        // on a delete button) — stop the duplicate POST.
-        if (form.dataset.submitted === '1') { e.preventDefault(); return; }
-        e.preventDefault();
-        JyncDialog.confirm(form.dataset.confirm, function () {
-          if (form.dataset.submitted === '1') { return; }
-          form.dataset.submitted = '1';
-          form.submit();
-        });
+    // Delegated instead of bound per form: the ETL list/detail pages replace their live
+    // region in place (background refresh), and a substitute form would otherwise lose its
+    // confirmation step after the first refresh. submit bubbles; form.submit() below does not
+    // fire this listener again.
+    document.addEventListener('submit', function (e) {
+      var form = e.target;
+      if (!form || !form.matches || !form.matches('form[data-confirm]')) { return; }
+      // A second click after confirmation must not submit twice (an accidental double-click
+      // on a delete button) — stop the duplicate POST.
+      if (form.dataset.submitted === '1') { e.preventDefault(); return; }
+      e.preventDefault();
+      JyncDialog.confirm(form.dataset.confirm, function () {
+        if (form.dataset.submitted === '1') { return; }
+        form.dataset.submitted = '1';
+        form.submit();
       });
     });
 

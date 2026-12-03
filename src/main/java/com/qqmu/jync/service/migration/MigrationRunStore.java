@@ -56,6 +56,19 @@ public class MigrationRunStore {
         return runRepository.save(run);
     }
 
+    /**
+     * Deletes finished run history on or before the cutoff; a RUNNING row is kept so its
+     * owner can still write the terminal state. The per-index evidence goes first, in the
+     * same transaction, so a crash between the two statements cannot leave orphan rows.
+     *
+     * @return the number of run rows removed (what the page reports), not index rows
+     */
+    @Transactional
+    public int purgeBefore(Instant cutoff, MigrationRunStatus status) {
+        runIndexRepository.purgeBefore(cutoff, status, MigrationRunStatus.RUNNING);
+        return runRepository.purgeBefore(cutoff, status, MigrationRunStatus.RUNNING);
+    }
+
     /** Best-effort progress; the run's own row is the only thing this may touch. */
     @Transactional
     public void progress(Long runId, String currentIndex, long documentsRead,

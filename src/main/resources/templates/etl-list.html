@@ -25,6 +25,7 @@
         </div>
     </div>
 
+    <div id="etl-live" th:attr="data-running=${anyRunning}">
     <!-- 批次：同源同目标的表共享一对连接和一条调度，组内按顺序执行。 -->
     <div data-role="etl-batches">
         <div th:if="${#lists.isEmpty(batches)}" class="card" style="margin-bottom:16px">
@@ -146,6 +147,11 @@
                                   th:classappend="${member.lastRunSuccess} ? 'badge-ok' : 'badge-danger'"
                                   th:title="${@etlResultText.display(member.lastRunResult)}"
                                   th:text="${#strings.abbreviate(@etlResultText.display(member.lastRunResult), 60)}">result</span>
+                            <svg class="ico" style="width:13px;height:13px;color:var(--ink-mute);vertical-align:-2px"
+                                 th:if="${member.lastRunResult != null
+                                          and !#lists.isEmpty(@etlResultText.skippedColumns(member.lastRunResult))}"
+                                 th:attr="data-tip=#{etl.result.skippedColumns.help}">
+                                <use href="#info-circle"/></svg>
                         </td>
                         <td>
                             <div class="btn-row" style="justify-content:flex-end">
@@ -260,6 +266,11 @@
                                       th:classappend="${task.lastRunSuccess} ? 'badge-ok' : 'badge-danger'"
                                       th:title="${@etlResultText.display(task.lastRunResult)}"
                                       th:text="${#strings.abbreviate(@etlResultText.display(task.lastRunResult), 60)}">result</span>
+                                <svg class="ico" style="width:13px;height:13px;color:var(--ink-mute);vertical-align:-2px"
+                                     th:if="${task.lastRunResult != null
+                                              and !#lists.isEmpty(@etlResultText.skippedColumns(task.lastRunResult))}"
+                                     th:attr="data-tip=#{etl.result.skippedColumns.help}">
+                                    <use href="#info-circle"/></svg>
                             </td>
                             <td>
                                 <div class="btn-row" style="justify-content:flex-end">
@@ -317,10 +328,49 @@
             </div>
         </div>
     </div>
+    </div>
 
 </div>
 </th:block>
 
-<th:block th:fragment="scripts" th:remove="tag"></th:block>
+<th:block th:fragment="scripts" th:remove="tag">
+<script th:inline="javascript">
+/* 只替换 #etl-live 的内容：运行状态、最近一次运行和按钮可用性会自己更新，
+   不会整页刷新，也不会打断正在进行的操作。 */
+(function () {
+    var live = document.getElementById('etl-live');
+    if (!live) { return; }
+    var timer = null;
+    function schedule(ms) {
+        clearTimeout(timer);
+        timer = setTimeout(refresh, ms);
+    }
+    function refresh() {
+        if (document.hidden) { schedule(5000); return; }
+        fetch(window.location.href, { cache: 'no-store' })
+            .then(function (response) {
+                if (!response.ok) { throw new Error('HTTP ' + response.status); }
+                return response.text();
+            })
+            .then(function (html) {
+                var fresh = new DOMParser().parseFromString(html, 'text/html');
+                var next = fresh.getElementById('etl-live');
+                if (!next) { window.location.reload(); return; }
+                var active = document.activeElement;
+                var editing = active && live.contains(active)
+                        && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName);
+                // 弹窗/确认框打开期间不替换：否则用户点“确认”时表单已经被摘掉。
+                var dialogOpen = document.querySelector('.modal.open, .jd-overlay:not(.jd-overlay-msg)');
+                if (!editing && !dialogOpen && next.innerHTML !== live.innerHTML) {
+                    live.innerHTML = next.innerHTML;
+                }
+                schedule(next.getAttribute('data-running') === 'true' ? 2500 : 8000);
+            })
+            .catch(function () { schedule(8000); });
+    }
+    schedule(3000);
+})();
+</script>
+</th:block>
 </body>
 </html>

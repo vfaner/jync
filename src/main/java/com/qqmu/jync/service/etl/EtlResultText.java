@@ -1,6 +1,7 @@
 package com.qqmu.jync.service.etl;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -47,6 +48,41 @@ public class EtlResultText {
 
     public EtlResultText(MessageSource messageSource) {
         this.messageSource = messageSource;
+    }
+
+    /**
+     * The column labels a task run had to skip, for badge rendering. Empty when the stored
+     * summary carries none; a batch summary reports a member count in the same slot, so it is
+     * deliberately not parsed as column names.
+     */
+    public List<String> skippedColumns(String raw) {
+        if (raw == null) {
+            return List.of();
+        }
+        int space = raw.indexOf(' ');
+        if (space <= 0) {
+            return List.of();
+        }
+        String kind = raw.substring(0, space);
+        if (!"SUCCESS".equals(kind) && !"FAILED".equals(kind)
+                && !"PARTIAL".equals(kind) && !"CANCELED".equals(kind)) {
+            return List.of();
+        }
+        if (raw.contains(" members=")) {
+            return List.of();
+        }
+        int at = raw.indexOf(" skipped=");
+        if (at < 0) {
+            return List.of();
+        }
+        int start = at + " skipped=".length();
+        int end = raw.indexOf(' ', start);
+        String value = (end < 0 ? raw.substring(start) : raw.substring(start, end)).trim();
+        if (value.isEmpty() || "0".equals(value)) {
+            return List.of();
+        }
+        return Arrays.stream(value.split(","))
+                .map(String::trim).filter(column -> !column.isEmpty()).toList();
     }
 
     /** Display form for the request's language; {@code null} stays {@code null}. */

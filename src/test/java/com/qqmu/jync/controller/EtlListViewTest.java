@@ -79,6 +79,9 @@ class EtlListViewTest {
                 .contains("href=\"/etl/7\"");
         assertThat(standalone).contains("lone-task").doesNotContain("orders-member")
                 .contains("href=\"/etl/9\"");
+        // The status/last-run region refreshes itself in place; a full-page reload would
+        // lose the operator's scroll position and the running state could look stuck.
+        assertThat(page).contains("id=\"etl-live\"").contains("fetch(window.location.href");
     }
 
     /**
@@ -194,11 +197,16 @@ class EtlListViewTest {
                 .andReturn().getResponse().getContentAsString();
 
         assertThat(page).contains("lone-task")
-                .contains("成功 · 读取 0 · 写入 0 · 跳过列 item_id")
+                .contains("跳过列 item_id")
+                .contains("目标表中不存在的列")
+                .contains("id=\"etl-live\"")
+                .contains("fetch(window.location.href")
                 .contains("任务运行历史")
                 .contains("实时进度")
                 .contains("复制中")
                 .contains("手动")
+                .contains("查看全部历史")
+                .contains("etlTaskId=9")
                 .doesNotContain("SUCCESS read=0");
     }
 

@@ -160,4 +160,38 @@ class EtlRunWindowDataTest {
             assertThat(option.getName()).isEqualTo("nightly");
         });
     }
+
+    @Test
+    void aDatePurgeStopsAtTheCutoffAndHonorsTheVisibleFilters() {
+        EtlRun oldOk = run(Instant.parse("2026-01-01T10:00:00Z"), 1, true);
+        EtlRun oldFailed = run(Instant.parse("2026-01-02T10:00:00Z"), 0, false);
+        EtlRun oldOtherTask = run(Instant.parse("2026-01-03T10:00:00Z"), 1, true);
+        oldOtherTask.setEtlTaskId(2L);
+        repository.save(oldOtherTask);
+        run(Instant.parse("2026-01-10T10:00:00Z"), 1, true);
+        EtlBatchRun oldBatch = new EtlBatchRun();
+        oldBatch.setRunId("old-batch");
+        oldBatch.setBatchId(5L);
+        oldBatch.setStartedAt(Instant.parse("2026-01-01T10:00:00Z"));
+        oldBatch.setFinishedAt(Instant.parse("2026-01-01T10:01:00Z"));
+        oldBatch.setDurationMs(60_000L);
+        oldBatch.setTriggerType("MANUAL");
+        oldBatch.setSuccess(true);
+        oldBatch.setMembers(1);
+        oldBatch.setOkCount(1);
+        oldBatch.setFailedCount(0);
+        oldBatch.setSkippedCount(0);
+        oldBatch.setRowsRead(1L);
+        oldBatch.setRowsWritten(1L);
+        batchRunRepository.save(oldBatch);
+        Instant cutoff = Instant.parse("2026-01-05T00:00:00Z");
+
+        // Task tab with taskId=1 and success=true: only oldOk qualifies.
+        assertThat(repository.purgeBefore(cutoff, 1L, true)).isEqualTo(1);
+        // The failed and the other task's rows keep the tab honest after a filtered purge.
+        assertThat(repository.findAll()).extracting(EtlRun::getEtlTaskId)
+                .contains(1L, 2L);
+        assertThat(batchRunRepository.purgeBefore(cutoff, 5L, true)).isEqualTo(1);
+        assertThat(batchRunRepository.findAll()).isEmpty();
+    }
 }

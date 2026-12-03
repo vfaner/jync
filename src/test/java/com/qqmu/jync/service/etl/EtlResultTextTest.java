@@ -104,4 +104,19 @@ class EtlResultTextTest {
     private String message(String key) {
         return messages().getMessage(key, null, ZH);
     }
+
+    @Test
+    void skippedColumnLabelsAreExposedForBadges() {
+        assertThat(text.skippedColumns("SUCCESS read=10 written=9 skipped=item_id"))
+                .containsExactly("item_id");
+        assertThat(text.skippedColumns("SUCCESS read=10 written=9 skipped=a,b"))
+                .containsExactly("a", "b");
+        assertThat(text.skippedColumns("FAILED side=TARGET skipped=item_id error=boom"))
+                .containsExactly("item_id");
+        // A batch summary's "skipped" is a member count, not a column list.
+        assertThat(text.skippedColumns("PARTIAL members=2 ok=1 failed=1 skipped=1 read=5 written=5"))
+                .isEmpty();
+        assertThat(text.skippedColumns("SUCCESS read=1 written=1")).isEmpty();
+        assertThat(text.skippedColumns(null)).isEmpty();
+    }
 }

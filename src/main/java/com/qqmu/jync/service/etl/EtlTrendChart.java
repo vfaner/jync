@@ -56,6 +56,12 @@ public final class EtlTrendChart {
         return points.toString();
     }
 
+    /** The filled polygon under {@link #points}; empty when there is no line to fill. */
+    public static String area(List<Long> values) {
+        String points = points(values);
+        return points.isEmpty() ? "" : points + " " + WIDTH + "," + HEIGHT + " 0," + HEIGHT;
+    }
+
     public static long max(List<Long> values) {
         if (values == null) {
             return 0L;

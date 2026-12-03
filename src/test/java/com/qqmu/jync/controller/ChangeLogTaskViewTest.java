@@ -2,6 +2,7 @@ package com.qqmu.jync.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -12,10 +13,12 @@ import java.util.List;
 import java.util.Locale;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.test.context.TestPropertySource;
@@ -89,10 +92,12 @@ class ChangeLogTaskViewTest {
         EtlBatchRepository.NameOption nightlyOption = batchOption(5L, "nightly");
         when(etlTaskRepository.findNameOptions()).thenReturn(List.of(orderOption));
         when(etlBatchRepository.findNameOptions()).thenReturn(List.of(nightlyOption));
+        when(etlRunRepository.countSearch(any(), any())).thenReturn(1L);
+        when(etlBatchRunRepository.countSearch(any(), any())).thenReturn(1L);
         when(etlRunRepository.search(any(), any(), any()))
-                .thenReturn(new PageImpl<>(List.of(run), PageRequest.of(0, 50), 1));
+                .thenReturn(new PageImpl<>(List.of(run), PageRequest.of(0, 20), 1));
         when(etlBatchRunRepository.search(any(), any(), any()))
-                .thenReturn(new PageImpl<>(List.of(batchRun), PageRequest.of(0, 50), 1));
+                .thenReturn(new PageImpl<>(List.of(batchRun), PageRequest.of(0, 20), 1));
 
         String tasksPage = mvc.perform(get("/change-logs?type=ETL&etlView=TASKS")
                         .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
@@ -108,11 +113,22 @@ class ChangeLogTaskViewTest {
                 .contains("orders")
                 .contains("href=\"/etl/7\"")
                 .contains("id=\"etlTaskId\"")
-                .doesNotContain("id=\"etlBatchId\"");
+                .doesNotContain("id=\"etlBatchId\"")
+                // Same pager as the realtime-sync tab: 20 rows by default, page links carry
+                // only the active sub-tab's filters.
+                .contains("data-role=\"pager\"")
+                .contains("20 条/页")
+                .contains("etlView=TASKS");
         assertThat(batchesPage).contains("nightly")
                 .contains("href=\"/etl/batches/5\"")
                 .contains("id=\"etlBatchId\"")
-                .doesNotContain("id=\"etlTaskId\"");
+                .doesNotContain("id=\"etlTaskId\"")
+                .contains("data-role=\"pager\"")
+                .contains("etlView=BATCHES");
+
+        ArgumentCaptor<Pageable> pageable = ArgumentCaptor.forClass(Pageable.class);
+        verify(etlRunRepository).search(any(), any(), pageable.capture());
+        assertThat(pageable.getValue().getPageSize()).isEqualTo(20);
     }
 
     @Test

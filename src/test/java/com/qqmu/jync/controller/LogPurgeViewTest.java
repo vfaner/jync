@@ -5,6 +5,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
@@ -33,7 +36,10 @@ import com.qqmu.jync.model.UserRole;
 import com.qqmu.jync.service.AdminAuditService;
 import com.qqmu.jync.service.ChangeLogService;
 import com.qqmu.jync.service.ProjectService;
+import com.qqmu.jync.repository.EtlBatchRunRepository;
+import com.qqmu.jync.repository.EtlRunRepository;
 import com.qqmu.jync.service.audit.AuditDetailRenderer;
+import com.qqmu.jync.service.migration.MigrationRunStore;
 import com.qqmu.jync.service.auth.SyncUserDetails;
 import com.qqmu.jync.util.LogPurgeDates;
 
@@ -53,6 +59,9 @@ class LogPurgeViewTest {
     @MockitoBean private AdminAuditService auditService;
     @MockitoBean private AuditDetailRenderer detailRenderer;
     @MockitoBean private com.qqmu.jync.service.log.SystemLogService logService;
+    @MockitoBean private EtlRunRepository etlRunRepository;
+    @MockitoBean private EtlBatchRunRepository etlBatchRunRepository;
+    @MockitoBean private MigrationRunStore migrationRunStore;
 
     private final LocalDate yesterday = LocalDate.now(ZoneId.systemDefault()).minusDays(1);
 
@@ -77,6 +86,8 @@ class LogPurgeViewTest {
         when(logService.query(any(), any(), any())).thenReturn(
                 new com.qqmu.jync.service.log.SystemLogService.LogQueryResult(
                         List.of(), 0, false, null));
+        when(etlRunRepository.search(any(), any(), any())).thenReturn(Page.empty());
+        when(etlBatchRunRepository.search(any(), any(), any())).thenReturn(Page.empty());
     }
 
     @Test
@@ -179,4 +190,75 @@ class LogPurgeViewTest {
                 .andExpect(jsonPath("$.message").value("Deleted 4 record(s)"));
     }
 
+
+    @Test
+    void theEtlAndMigrationTabsOfferTheirOwnScopedPurge() throws Exception {
+        stubLists();
+        String tasks = mvc.perform(get("/change-logs?type=ETL&etlView=TASKS&etlTaskId=7")
+                        .with(asRole(UserRole.ADMIN)))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(tasks).contains("data-open-modal=\"log-purge-modal\"")
+                .contains("data-purge-url=\"/change-logs/purge\"")
+                .contains("name=\"etlTaskId\" value=\"7\"")
+                .contains("max=\"" + yesterday + "\"");
+
+        String migrations = mvc.perform(get("/change-logs?type=MIGRATION&migrationStatus=SUCCESS")
+                        .with(asRole(UserRole.ADMIN)))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(migrations).contains("data-open-modal=\"log-purge-modal\"")
+                .contains("name=\"migrationStatus\" value=\"SUCCESS\"");
+    }
+
+    @Test
+    void theEtlTaskPurgeStaysInsideTheVisibleFilters() throws Exception {
+        when(etlRunRepository.purgeBefore(any(), eq(7L), eq(false))).thenReturn(5);
+
+        mvc.perform(post("/change-logs/purge").with(asRole(UserRole.ADMIN)).with(csrf())
+                        .param("date", yesterday.toString())
+                        .param("type", "ETL")
+                        .param("etlView", "TASKS")
+                        .param("etlTaskId", "7")
+                        .param("etlSuccess", "false"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.message").value("Deleted 5 record(s)"));
+
+        verify(etlRunRepository).purgeBefore(any(), eq(7L), eq(false));
+        verify(etlBatchRunRepository, never()).purgeBefore(any(), any(), any());
+    }
+
+    @Test
+    void theEtlBatchPurgeUsesTheBatchTabAndFilters() throws Exception {
+        when(etlBatchRunRepository.purgeBefore(any(), eq(5L), isNull())).thenReturn(2);
+
+        mvc.perform(post("/change-logs/purge").with(asRole(UserRole.ADMIN)).with(csrf())
+                        .param("date", yesterday.toString())
+                        .param("type", "ETL")
+                        .param("etlView", "BATCHES")
+                        .param("etlBatchId", "5"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.message").value("Deleted 2 record(s)"));
+
+        verify(etlRunRepository, never()).purgeBefore(any(), any(), any());
+    }
+
+    @Test
+    void theMigrationPurgeCanBeNarrowedByStatus() throws Exception {
+        when(migrationRunStore.purgeBefore(any(), eq(com.qqmu.jync.model.MigrationRunStatus.SUCCESS)))
+                .thenReturn(3);
+
+        mvc.perform(post("/change-logs/purge").with(asRole(UserRole.ADMIN)).with(csrf())
+                        .param("date", yesterday.toString())
+                        .param("type", "MIGRATION")
+                        .param("migrationStatus", "SUCCESS"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.message").value("Deleted 3 record(s)"));
+
+        verify(migrationRunStore).purgeBefore(any(),
+                eq(com.qqmu.jync.model.MigrationRunStatus.SUCCESS));
+    }
 }

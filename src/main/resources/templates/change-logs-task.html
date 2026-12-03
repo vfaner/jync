@@ -11,6 +11,11 @@
             <p class="sub" th:text="#{log.hint}">Execution history across realtime sync, ETL and dedicated migration.</p>
         </div>
         <div class="page-actions">
+            <button type="button" class="btn btn-ghost btn-warn" th:if="${isAdmin}"
+                    data-open-modal="log-purge-modal">
+                <svg class="ico"><use href="#trash"/></svg>
+                <span th:text="#{log.purge}">Delete by date</span>
+            </button>
             <a class="btn btn-ghost btn-sm" th:href="@{/change-logs(type='SYNC')}">
                 <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{log.tab.sync}">Realtime sync</span>
             </a>
@@ -65,7 +70,8 @@
         </form>
 
         <th:block th:if="${etlView == 'TASKS'}">
-        <div class="card" style="margin-bottom:16px">
+        <div class="card" style="margin-bottom:16px"
+             th:with="pagerBase=@{/change-logs(type='ETL',etlView='TASKS',etlTaskId=${etlTaskId},etlSuccess=${etlSuccess})}">
             <div class="card-head">
                 <h2><svg class="ico"><use href="#list-check"/></svg>
                     <span th:text="#{log.etlTaskRuns}">ETL task runs</span></h2>
@@ -122,23 +128,15 @@
                         </tbody>
                     </table>
                 </div>
-                <div class="btn-row" style="justify-content:flex-end;margin-top:10px"
-                     th:if="${taskRuns.totalPages > 1}">
-                    <a class="btn btn-ghost btn-sm" th:if="${taskRuns.hasPrevious()}"
-                       th:href="@{/change-logs(type='ETL',etlView=${etlView},etlTaskId=${etlTaskId},etlBatchId=${etlBatchId},etlSuccess=${etlSuccess},etlPage=${taskRuns.number - 1},etlBatchPage=${batchRuns.number})}"
-                       th:text="#{etl.monitor.previous}">Previous</a>
-                    <span class="small muted" th:text="|${taskRuns.number + 1} / ${taskRuns.totalPages}|">1 / 1</span>
-                    <a class="btn btn-ghost btn-sm" th:if="${taskRuns.hasNext()}"
-                       th:href="@{/change-logs(type='ETL',etlView=${etlView},etlTaskId=${etlTaskId},etlBatchId=${etlBatchId},etlSuccess=${etlSuccess},etlPage=${taskRuns.number + 1},etlBatchPage=${batchRuns.number})}"
-                       th:text="#{etl.monitor.next}">Next</a>
-                </div>
             </div>
+            <div th:replace="~{fragments/pager :: pager(${pager}, ${pagerBase})}"></div>
         </div>
 
         </th:block>
 
         <th:block th:if="${etlView == 'BATCHES'}">
-        <div class="card">
+        <div class="card"
+             th:with="pagerBase=@{/change-logs(type='ETL',etlView='BATCHES',etlBatchId=${etlBatchId},etlSuccess=${etlSuccess})}">
             <div class="card-head">
                 <h2><svg class="ico"><use href="#diagram-3"/></svg>
                     <span th:text="#{log.etlBatchRuns}">ETL batch runs</span></h2>
@@ -187,17 +185,8 @@
                         </tbody>
                     </table>
                 </div>
-                <div class="btn-row" style="justify-content:flex-end;margin-top:10px"
-                     th:if="${batchRuns.totalPages > 1}">
-                    <a class="btn btn-ghost btn-sm" th:if="${batchRuns.hasPrevious()}"
-                       th:href="@{/change-logs(type='ETL',etlView=${etlView},etlTaskId=${etlTaskId},etlBatchId=${etlBatchId},etlSuccess=${etlSuccess},etlPage=${taskRuns.number},etlBatchPage=${batchRuns.number - 1})}"
-                       th:text="#{etl.monitor.previous}">Previous</a>
-                    <span class="small muted" th:text="|${batchRuns.number + 1} / ${batchRuns.totalPages}|">1 / 1</span>
-                    <a class="btn btn-ghost btn-sm" th:if="${batchRuns.hasNext()}"
-                       th:href="@{/change-logs(type='ETL',etlView=${etlView},etlTaskId=${etlTaskId},etlBatchId=${etlBatchId},etlSuccess=${etlSuccess},etlPage=${taskRuns.number},etlBatchPage=${batchRuns.number + 1})}"
-                       th:text="#{etl.monitor.next}">Next</a>
-                </div>
             </div>
+            <div th:replace="~{fragments/pager :: pager(${pager}, ${pagerBase})}"></div>
         </div>
     </th:block>
 
@@ -225,7 +214,8 @@
             </div>
         </form>
 
-        <div class="card">
+        <div class="card"
+             th:with="pagerBase=@{/change-logs(type='MIGRATION',migrationStatus=${migrationStatus})}">
             <div class="card-head">
                 <h2><svg class="ico"><use href="#arrow-left-right"/></svg>
                     <span th:text="#{log.migrationRuns}">Migration runs</span></h2>
@@ -282,19 +272,63 @@
                         </tbody>
                     </table>
                 </div>
-                <div class="btn-row" style="justify-content:flex-end;margin-top:10px"
-                     th:if="${migrationRuns.totalPages > 1}">
-                    <a class="btn btn-ghost btn-sm" th:if="${migrationRuns.hasPrevious()}"
-                       th:href="@{/change-logs(type='MIGRATION',migrationStatus=${migrationStatus},migrationPage=${migrationRuns.number - 1})}"
-                       th:text="#{etl.monitor.previous}">Previous</a>
-                    <span class="small muted" th:text="|${migrationRuns.number + 1} / ${migrationRuns.totalPages}|">1 / 1</span>
-                    <a class="btn btn-ghost btn-sm" th:if="${migrationRuns.hasNext()}"
-                       th:href="@{/change-logs(type='MIGRATION',migrationStatus=${migrationStatus},migrationPage=${migrationRuns.number + 1})}"
-                       th:text="#{etl.monitor.next}">Next</a>
-                </div>
             </div>
+            <div th:replace="~{fragments/pager :: pager(${pager}, ${pagerBase})}"></div>
         </div>
     </th:block>
+
+
+    <!--/* 按日期删除运行历史：范围跟随当前 tab 与筛选，提交逻辑复用 app.js 的
+           bindLogPurge；今天永远删不到，运行中的执行也不会被删。 */-->
+    <div class="modal" id="log-purge-modal" aria-hidden="true" role="dialog" aria-modal="true"
+         th:if="${isAdmin}" th:attr="data-purge-url=@{/change-logs/purge}">
+        <div class="modal-mask" data-close-modal="log-purge-modal"></div>
+        <div class="modal-dialog" style="max-width:460px">
+            <button type="button" class="modal-close" data-close-modal="log-purge-modal"
+                    th:aria-label="#{common.cancel}">×</button>
+            <div class="modal-head">
+                <h3 th:text="#{log.purge.title}">Delete logs</h3>
+            </div>
+            <div class="preview-body" style="text-align:left;border:none;">
+                <p class="help small muted" th:text="#{log.purge.hint}">Deletes records on or
+                    before the selected date; today is always kept.</p>
+                <p class="help small muted" th:text="#{log.purge.runHint}">Only run history on or
+                    before the selected date is deleted; an execution still in progress is kept.</p>
+                <div class="field">
+                    <label for="purge-date" th:text="#{log.purge.date}">Cutoff date</label>
+                    <div class="date-field" data-role="date-field">
+                        <input type="text" id="purge-date" class="input date-input"
+                               data-role="purge-date" readonly autocomplete="off"
+                               th:max="${purgeMaxDate}"
+                               th:placeholder="#{log.purge.date.placeholder}">
+                        <svg class="ico date-ico" aria-hidden="true"><use href="#calendar"/></svg>
+                        <div class="date-pop" data-role="date-pop" hidden></div>
+                    </div>
+                </div>
+                <div class="purge-quick">
+                    <button type="button" class="chip-btn" data-purge-days="7"
+                            th:text="#{log.purge.quick(7)}">7 days ago</button>
+                    <button type="button" class="chip-btn" data-purge-days="30"
+                            th:text="#{log.purge.quick(30)}">30 days ago</button>
+                    <button type="button" class="chip-btn" data-purge-days="90"
+                            th:text="#{log.purge.quick(90)}">90 days ago</button>
+                </div>
+                <input type="hidden" name="type" th:value="${logType}" data-purge-scope>
+                <input type="hidden" name="etlView" th:value="${etlView}" data-purge-scope>
+                <input type="hidden" name="etlTaskId" th:value="${etlTaskId}" data-purge-scope>
+                <input type="hidden" name="etlBatchId" th:value="${etlBatchId}" data-purge-scope>
+                <input type="hidden" name="etlSuccess" th:value="${etlSuccess}" data-purge-scope>
+                <input type="hidden" name="migrationStatus" th:value="${migrationStatus}"
+                       data-purge-scope>
+            </div>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-ghost btn-sm"
+                        data-close-modal="log-purge-modal" th:text="#{common.cancel}">Cancel</button>
+                <button type="button" class="btn btn-warn btn-sm" data-role="purge-confirm"
+                        th:text="#{log.purge.confirm}">Delete</button>
+            </div>
+        </div>
+    </div>
 
 </div>
 </th:block>

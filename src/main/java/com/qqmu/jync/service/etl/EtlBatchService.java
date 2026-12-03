@@ -671,28 +671,39 @@ public class EtlBatchService {
             recordSkipped(batchId, trigger, "already running");
             return false;
         }
+        EtlRunControl.Handle control = null;
         try {
             if (taskRepository.findByBatchIdOrderByIdAsc(batchId).isEmpty()) {
                 throw new IllegalStateException("error.etl.batch.empty");
             }
+            // Registered before queueing, so "running" and "cancelable" become true together.
+            control = runControl.registerBatch(batchId);
+            EtlRunControl.Handle queued = control;
             executor.execute(() -> {
                 try {
-                    execute(batchId, trigger);
+                    execute(batchId, trigger, queued);
                 } catch (RuntimeException e) {
                     log.warn("ETL batch {} crashed outside the member loop: {}", batchId, e.getMessage());
                     // Otherwise the page keeps showing the previous run as if nothing ran.
                     recordCrash(batchId, "crashed outside the member loop: " + e);
                 } finally {
+                    runControl.release(queued);
                     guard.release(batchKey(batchId));
                 }
             });
             return true;
         } catch (RejectedExecutionException e) {
             // Releasing matters more than the message: a held key would read as running forever.
+            if (control != null) {
+                runControl.release(control);
+            }
             recordSkipped(batchId, trigger, "queue full");
             guard.release(batchKey(batchId));
             throw new IllegalStateException("error.etl.queue.full");
         } catch (RuntimeException e) {
+            if (control != null) {
+                runControl.release(control);
+            }
             guard.release(batchKey(batchId));
             throw e;
         }
@@ -738,60 +749,75 @@ public class EtlBatchService {
     }
 
     public void execute(Long batchId, EtlRunTrigger trigger) {
+        execute(batchId, trigger, null);
+    }
+
+    /** {@code provided} is the handle submit registered before queueing; null registers one. */
+    void execute(Long batchId, EtlRunTrigger trigger, EtlRunControl.Handle provided) {
         EtlBatch batch = batchRepository.findById(batchId)
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
         List<EtlTask> members = taskRepository.findByBatchIdOrderByIdAsc(batchId);
         Instant startedAt = Instant.now();
         String batchRunId = UUID.randomUUID().toString();
-        EtlRunControl.Handle control = runControl.registerBatch(batchId);
-        progressStore.startBatch(batchId, trigger, members.size(), startedAt,
-                control.runToken());
+        EtlRunControl.Handle control = provided != null
+                ? provided : runControl.registerBatch(batchId);
 
         int ok = 0;
         int failed = 0;
         int skipped = 0;
         long rowsRead = 0;
         long rowsWritten = 0;
-        try (EtlConnections connections = new EtlConnections(dataSourceManager)) {
-            for (EtlTask member : members) {
-                if (control.isCancelled()) {
-                    break;
-                }
-                Long memberId = member.getId();
-                progressStore.updateBatch(batchId, memberId, ok + failed + skipped,
-                        rowsRead, rowsWritten);
-                if (!guard.tryAcquire(memberId)) {
-                    skipped++;
-                    log.info("ETL batch {} skipped task {}: it is already running", batchId, memberId);
-                    continue;
-                }
-                try {
-                    EtlRunResult result = taskService.executeWithin(
-                            memberId, connections, trigger, batchRunId);
-                    rowsRead += result.rowsRead();
-                    rowsWritten += result.rowsWritten();
-                    if (result.success()) {
-                        ok++;
-                    } else {
-                        failed++;
+        try {
+            // Canceled while queued: do not open the pools just to break out of the loop.
+            if (!control.isCancelled()) {
+                progressStore.startBatch(batchId, trigger, members.size(), startedAt,
+                        control.runToken());
+                try (EtlConnections connections = new EtlConnections(dataSourceManager)) {
+                    for (EtlTask member : members) {
+                        if (control.isCancelled()) {
+                            break;
+                        }
+                        Long memberId = member.getId();
+                        progressStore.updateBatch(batchId, memberId, ok + failed + skipped,
+                                rowsRead, rowsWritten);
+                        if (!guard.tryAcquire(memberId)) {
+                            skipped++;
+                            log.info("ETL batch {} skipped task {}: it is already running",
+                                    batchId, memberId);
+                            continue;
+                        }
+                        try {
+                            EtlRunResult result = taskService.executeWithin(
+                                    memberId, connections, trigger, batchRunId);
+                            rowsRead += result.rowsRead();
+                            rowsWritten += result.rowsWritten();
+                            if (result.success()) {
+                                ok++;
+                            } else {
+                                failed++;
+                            }
+                        } catch (RuntimeException e) {
+                            failed++;
+                            taskService.recordFailure(memberId, e.getMessage(), trigger,
+                                    batchRunId);
+                            log.warn("ETL task {} failed inside batch {}: {}",
+                                    memberId, batchId, e.getMessage());
+                        } finally {
+                            guard.release(memberId);
+                        }
                     }
-                } catch (RuntimeException e) {
-                    failed++;
-                    taskService.recordFailure(memberId, e.getMessage(), trigger, batchRunId);
-                    log.warn("ETL task {} failed inside batch {}: {}", memberId, batchId, e.getMessage());
                 } finally {
-                    guard.release(memberId);
+                    progressStore.finishBatch(batchId);
                 }
             }
+
+            boolean canceled = control.isCancelled();
+            recordRun(batch, batchRunId, startedAt, trigger, canceled,
+                    canceled ? control.cancelReason() : null, members.size(), ok, failed,
+                    skipped, rowsRead, rowsWritten);
         } finally {
-            progressStore.finishBatch(batchId);
             runControl.release(control);
         }
-
-        boolean canceled = control.isCancelled();
-        recordRun(batch, batchRunId, startedAt, trigger, canceled,
-                canceled ? control.cancelReason() : null, members.size(), ok, failed,
-                skipped, rowsRead, rowsWritten);
     }
 
     @Transactional

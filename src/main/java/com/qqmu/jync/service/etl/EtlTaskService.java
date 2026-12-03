@@ -322,16 +322,24 @@ public class EtlTaskService {
             recordSkipped(id, trigger, "already running");
             return false;
         }
+        EtlRunControl.Handle control = null;
         try {
+            // Register before queueing, not inside the worker: the list reads "running" from
+            // the guard the moment submit succeeds, so a queued run must already have a handle
+            // for the cancel button to reach. (The worker may wait behind two long runs.)
+            control = runControl.registerTask(id, batchIdOf(id));
+            EtlRunControl.Handle queued = control;
             executor.execute(() -> {
                 try {
-                    execute(id, trigger);
+                    execute(id, trigger, queued);
                 } catch (RuntimeException e) {
                     log.warn("ETL task {} crashed outside the copy loop: {}", id, e.getMessage());
                     // Logging alone would leave the previous successful run on display, as if
                     // this trigger had never happened.
                     recordFailure(id, "crashed outside the copy loop: " + e, trigger, null);
                 } finally {
+                    // executeWithin already releases; this also covers a failure before it ran.
+                    runControl.release(queued);
                     guard.release(id);
                 }
             });
@@ -339,13 +347,24 @@ public class EtlTaskService {
         } catch (RejectedExecutionException e) {
             // The queue is full. Releasing the guard matters more than the message: otherwise
             // the task would read as running until restart.
+            if (control != null) {
+                runControl.release(control);
+            }
             recordSkipped(id, trigger, "queue full");
             guard.release(id);
             throw new IllegalStateException("error.etl.queue.full");
         } catch (RuntimeException e) {
+            if (control != null) {
+                runControl.release(control);
+            }
             guard.release(id);
             throw e;
         }
+    }
+
+    /** The batch a queued member belongs to, or null for a standalone task. */
+    private Long batchIdOf(Long taskId) {
+        return taskRepository.findById(taskId).map(EtlTask::getBatchId).orElse(null);
     }
 
     /** A trigger that could not start is still visible in history, without replacing lastRun. */
@@ -379,8 +398,12 @@ public class EtlTaskService {
     }
 
     public EtlRunResult execute(Long id, EtlRunTrigger trigger) {
+        return execute(id, trigger, null);
+    }
+
+    private EtlRunResult execute(Long id, EtlRunTrigger trigger, EtlRunControl.Handle control) {
         try (EtlConnections connections = new EtlConnections(dataSourceManager)) {
-            return executeWithin(id, connections, trigger, null);
+            return executeWithin(id, connections, trigger, null, control);
         }
     }
 
@@ -395,25 +418,49 @@ public class EtlTaskService {
 
     public EtlRunResult executeWithin(Long id, EtlConnectionProvider connections,
                                       EtlRunTrigger trigger, String batchRunId) {
+        return executeWithin(id, connections, trigger, batchRunId, null);
+    }
+
+    /**
+     * @param provided a handle registered by {@link #submit} before the run was queued, so a
+     *                 cancel that arrives while it waits is visible to this execution; null
+     *                 makes this call register its own
+     */
+    EtlRunResult executeWithin(Long id, EtlConnectionProvider connections,
+                               EtlRunTrigger trigger, String batchRunId,
+                               EtlRunControl.Handle provided) {
         EtlTask task = taskRepository.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.not.found"));
         Instant startedAt = Instant.now();
-        EtlRunControl.Handle control = runControl.registerTask(id, task.getBatchId());
-        progressStore.startTask(id, task.getBatchId(), trigger, batchRunId, startedAt,
-                control.runToken());
+        EtlRunControl.Handle control = provided != null
+                ? provided : runControl.registerTask(id, task.getBatchId());
         EtlRunResult result;
         try {
-            DatabaseConfig source = databaseConfigService.findById(task.getSourceDbId())
-                    .orElseThrow(() -> new IllegalArgumentException("error.etl.source.missing"));
-            DatabaseConfig target = databaseConfigService.findById(task.getTargetDbId())
-                    .orElseThrow(() -> new IllegalArgumentException("error.etl.target.missing"));
-            result = runner.run(task, source, target, connections,
-                    (rowsRead, rowsWritten) -> progressStore.updateTask(id, rowsRead, rowsWritten),
-                    control);
-        } catch (IllegalArgumentException e) {
-            result = EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM, e.getMessage());
+            if (control.isCancelled()) {
+                // Canceled while queued: opening the pools and running pre-SQL would only do
+                // work the operator already stopped.
+                result = EtlRunResult.canceled(0, 0, control.cancelReason());
+            } else {
+                progressStore.startTask(id, task.getBatchId(), trigger, batchRunId, startedAt,
+                        control.runToken());
+                try {
+                    DatabaseConfig source = databaseConfigService.findById(task.getSourceDbId())
+                            .orElseThrow(() ->
+                                    new IllegalArgumentException("error.etl.source.missing"));
+                    DatabaseConfig target = databaseConfigService.findById(task.getTargetDbId())
+                            .orElseThrow(() ->
+                                    new IllegalArgumentException("error.etl.target.missing"));
+                    result = runner.run(task, source, target, connections,
+                            (rowsRead, rowsWritten) ->
+                                    progressStore.updateTask(id, rowsRead, rowsWritten),
+                            control);
+                } catch (IllegalArgumentException e) {
+                    result = EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM, e.getMessage());
+                } finally {
+                    progressStore.finishTask(id);
+                }
+            }
         } finally {
-            progressStore.finishTask(id);
             runControl.release(control);
         }
 

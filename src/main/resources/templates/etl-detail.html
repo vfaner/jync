@@ -4,6 +4,7 @@
 <body>
 <th:block th:fragment="content" th:remove="tag">
 <div th:remove="tag">
+<div id="etl-live" th:attr="data-running=${running}">
 
     <div class="page-head">
         <div>
@@ -133,19 +134,88 @@
             <div class="card-head">
                 <h2><svg class="ico"><use href="#clock-history"/></svg>
                     <span th:text="#{etl.lastRun}">Last run</span></h2>
-            </div>
-            <div class="card-body">
-                <div class="small muted"
-                     th:text="${task.lastRunTime != null}
-                              ? ${#temporals.format(task.lastRunTime, 'yyyy-MM-dd HH:mm:ss')}
-                              : #{common.never}">Never</div>
-                <div class="small" style="white-space:pre-wrap;margin-top:8px"
-                     th:if="${task.lastRunResult != null}"
-                     th:text="${@etlResultText.display(task.lastRunResult)}">result</div>
-                <div class="small muted" th:if="${task.lastRunResult == null}"
-                     th:text="#{etl.detail.noRun}">No runs yet.</div>
                 <span class="badge badge-ok" th:if="${running}"
                       th:text="#{etl.running}">Running</span>
+                <span class="badge" th:if="${!running and lastRun != null}"
+                      th:classappend="${lastRun.canceled} ? 'badge-mute'
+                                      : (${lastRun.success} ? 'badge-ok' : 'badge-danger')"
+                      th:text="${lastRun.canceled} ? #{etl.result.status.CANCELED}
+                               : (${lastRun.success} ? #{etl.result.status.SUCCESS}
+                               : #{etl.result.status.FAILED})">Success</span>
+            </div>
+            <div class="card-body">
+                <div class="small muted" th:if="${lastRun == null and !running}"
+                     th:text="#{etl.detail.noRun}">No runs yet.</div>
+                <th:block th:if="${lastRun != null}">
+                    <!--/* 起止时间放在最上面；触发方式和跳过列用徽章表达，成功时不再重复
+                           一行“成功 · 读取 … · 跳过列 …”的文字摘要。 */-->
+                    <div class="small muted" style="margin-bottom:10px">
+                        <svg class="ico" style="width:13px;height:13px;vertical-align:-2px">
+                            <use href="#clock-history"/></svg>
+                        <span th:text="${lastRun.startedAt != null
+                                         ? #temporals.format(lastRun.startedAt, 'yyyy-MM-dd HH:mm:ss')
+                                         : (lastRun.occurredAt != null
+                                            ? #temporals.format(lastRun.occurredAt, 'yyyy-MM-dd HH:mm:ss')
+                                            : '—')}">start</span>
+                        <span>→</span>
+                        <span th:text="${lastRun.occurredAt != null
+                                         ? #temporals.format(lastRun.occurredAt, 'yyyy-MM-dd HH:mm:ss')
+                                         : '—'}">end</span>
+                    </div>
+                    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+                        <span class="badge badge-mute">
+                            <svg class="ico" style="width:12px;height:12px">
+                                <use href="#play-fill"/></svg>
+                            <span th:text="${#messages.msg('etl.run.trigger.' + (lastRun.triggerType != null
+                                              ? lastRun.triggerType : 'MANUAL'))}">Manual</span>
+                        </span>
+                        <span class="badge badge-warn" th:each="column : ${@etlResultText.skippedColumns(task.lastRunResult)}"
+                              th:attr="data-tip=#{etl.result.skippedColumns.help}"
+                              th:text="#{etl.result.label.skippedColumns(${column})}">skipped</span>
+                    </div>
+                    <!--/* “跳过列”是成功运行里最容易让人以为丢数据的状态：目标表没有该列，
+                           值被忽略。徽章悬停有提示，这里再给一行直白说明。 */-->
+                    <div class="small muted" style="display:flex;gap:6px;align-items:flex-start;margin-bottom:12px"
+                         th:if="${!#lists.isEmpty(@etlResultText.skippedColumns(task.lastRunResult))}">
+                        <svg class="ico" style="width:13px;height:13px;flex:none;margin-top:2px">
+                            <use href="#info-circle"/></svg>
+                        <span th:text="#{etl.result.skippedColumns.help}">skipped columns</span>
+                    </div>
+                    <div class="stat-grid" style="margin-bottom:14px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
+                        <div class="stat is-info">
+                            <span class="stat-ico"><svg class="ico"><use href="#clock-history"/></svg></span>
+                            <div class="stat-body">
+                                <div class="stat-n"
+                                     th:text="${lastRun.durationMs != null
+                                              ? #numbers.formatDecimal(lastRun.durationMs / 1000.0, 0, 1) + ' s'
+                                              : '—'}">0.0 s</div>
+                                <div class="stat-l" th:text="#{etl.monitor.duration}">Duration</div>
+                            </div>
+                        </div>
+                        <div class="stat is-ok">
+                            <span class="stat-ico"><svg class="ico"><use href="#table"/></svg></span>
+                            <div class="stat-body">
+                                <div class="stat-n"
+                                     th:text="|${lastRun.rowsRead != null ? lastRun.rowsRead : 0} / ${lastRun.affectedRows != null ? lastRun.affectedRows : 0}|">0 / 0</div>
+                                <div class="stat-l" th:text="#{etl.monitor.rowsReadWritten}">Read / written</div>
+                            </div>
+                        </div>
+                        <div class="stat is-warn">
+                            <span class="stat-ico"><svg class="ico"><use href="#speedometer2"/></svg></span>
+                            <div class="stat-body">
+                                <div class="stat-n"
+                                     th:text="${lastRunRowsPerSecond != null
+                                              ? #numbers.formatDecimal(lastRunRowsPerSecond, 1, 1) : '—'}">—</div>
+                                <div class="stat-l" th:text="#{etl.monitor.throughput}">Rows/s</div>
+                            </div>
+                        </div>
+                    </div>
+                    <!--/* 成功/取消的摘要已由徽章和指标卡表达；失败时保留原始错误，操作员
+                           需要数据库自己的报错来定位。 */-->
+                    <div class="small" style="white-space:pre-wrap;margin-top:8px;color:var(--danger)"
+                         th:if="${!lastRun.success and task.lastRunResult != null}"
+                         th:text="${@etlResultText.display(task.lastRunResult)}">result</div>
+                </th:block>
             </div>
         </div>
     </div>
@@ -186,27 +256,51 @@
             <div class="grid-2">
                 <div>
                     <div class="small muted" th:text="#{etl.trend.duration}">Duration</div>
-                    <svg class="trend-svg" viewBox="0 0 600 120" preserveAspectRatio="none"
-                         th:if="${!#strings.isEmpty(trendDurationPoints)}">
-                        <polyline th:attr="points=${trendDurationPoints}" fill="none"
-                                  stroke="var(--brand)" stroke-width="2"
-                                  vector-effect="non-scaling-stroke"></polyline>
-                    </svg>
-                    <div class="small muted" th:if="${trendDurationMax > 0}"
-                         th:text="${#messages.msg('etl.trend.max') + ' '
-                              + #numbers.formatDecimal(trendDurationMax / 1000.0, 1, 1) + ' s'}">—</div>
+                    <div class="trend" th:if="${trendDurationMax > 0 and !#strings.isEmpty(trendDurationPoints)}">
+                        <div class="trend-axis-y">
+                            <span th:text="${#numbers.formatDecimal(trendDurationMax / 1000.0, 0, 1) + 's'}">0s</span>
+                            <span th:text="${#numbers.formatDecimal(trendDurationMax / 2000.0, 0, 1) + 's'}">0s</span>
+                            <span>0</span>
+                        </div>
+                        <div class="trend-plot">
+                            <svg class="trend-svg" viewBox="0 0 600 120" preserveAspectRatio="none">
+                                <line class="trend-grid" x1="0" y1="60" x2="600" y2="60"></line>
+                                <line class="trend-grid" x1="0" y1="120" x2="600" y2="120"></line>
+                                <polygon class="trend-area" th:attr="points=${trendDurationArea}"></polygon>
+                                <polyline th:attr="points=${trendDurationPoints}" fill="none"
+                                          stroke="var(--brand)" stroke-width="2"
+                                          vector-effect="non-scaling-stroke"></polyline>
+                            </svg>
+                            <div class="trend-axis-x" th:if="${trendFrom != null}">
+                                <span th:text="${#temporals.format(trendFrom, 'MM-dd HH:mm')}">—</span>
+                                <span th:text="${#temporals.format(trendTo, 'MM-dd HH:mm')}">—</span>
+                            </div>
+                        </div>
+                    </div>
                 </div>
                 <div>
                     <div class="small muted" th:text="#{etl.trend.rows}">Throughput</div>
-                    <svg class="trend-svg" viewBox="0 0 600 120" preserveAspectRatio="none"
-                         th:if="${!#strings.isEmpty(trendRowsPoints)}">
-                        <polyline th:attr="points=${trendRowsPoints}" fill="none"
-                                  stroke="var(--ok)" stroke-width="2"
-                                  vector-effect="non-scaling-stroke"></polyline>
-                    </svg>
-                    <div class="small muted" th:if="${trendRowsMax > 0}"
-                         th:text="${#messages.msg('etl.trend.max') + ' '
-                              + #numbers.formatDecimal(trendRowsMax, 1, 1) + ' /s'}">—</div>
+                    <div class="trend" th:if="${trendRowsMax > 0 and !#strings.isEmpty(trendRowsPoints)}">
+                        <div class="trend-axis-y">
+                            <span th:text="${#numbers.formatDecimal(trendRowsMax, 0, 0) + '/s'}">0/s</span>
+                            <span th:text="${#numbers.formatDecimal(trendRowsMax / 2.0, 0, 0) + '/s'}">0/s</span>
+                            <span>0</span>
+                        </div>
+                        <div class="trend-plot">
+                            <svg class="trend-svg" viewBox="0 0 600 120" preserveAspectRatio="none">
+                                <line class="trend-grid" x1="0" y1="60" x2="600" y2="60"></line>
+                                <line class="trend-grid" x1="0" y1="120" x2="600" y2="120"></line>
+                                <polygon class="trend-area is-ok" th:attr="points=${trendRowsArea}"></polygon>
+                                <polyline th:attr="points=${trendRowsPoints}" fill="none"
+                                          stroke="var(--ok)" stroke-width="2"
+                                          vector-effect="non-scaling-stroke"></polyline>
+                            </svg>
+                            <div class="trend-axis-x" th:if="${trendFrom != null}">
+                                <span th:text="${#temporals.format(trendFrom, 'MM-dd HH:mm')}">—</span>
+                                <span th:text="${#temporals.format(trendTo, 'MM-dd HH:mm')}">—</span>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -235,7 +329,7 @@
                     </tr>
                     </thead>
                     <tbody>
-                    <tr th:each="run : ${runs}">
+                    <tr th:each="run : ${historyRuns}">
                         <td class="small muted nowrap"
                             th:text="${run.startedAt != null}
                                      ? ${#temporals.format(run.startedAt, 'yyyy-MM-dd HH:mm:ss')}
@@ -268,17 +362,59 @@
                 </table>
             </div>
         </div>
+        <div class="card-foot" style="display:flex;align-items:center;justify-content:space-between;gap:12px"
+             th:if="${historyTotal > 0}">
+            <span class="small muted"
+                  th:text="#{etl.history.showing(${#lists.size(historyRuns)}, ${historyTotal})}">Showing 5 of 5</span>
+            <a class="btn btn-ghost btn-sm"
+               th:href="@{/change-logs(type='ETL',etlView='TASKS',etlTaskId=${task.id})}">
+                <svg class="ico"><use href="#list-check"/></svg>
+                <span th:text="#{etl.history.viewAll}">View full history</span>
+            </a>
+        </div>
     </div>
 
+</div>
 </div>
 </th:block>
 
 <th:block th:fragment="scripts" th:remove="tag">
-<script th:inline="javascript" th:if="${progress != null}">
+<script th:inline="javascript">
+/* 运行中每 2.5 秒、空闲时每 8 秒取一次当前页，只替换 #etl-live 的内容：
+   滚动位置、范围选择和正在输入的内容都不受影响。工具提示是事件委托的，
+   刷新后仍然可用。 */
 (function () {
-    setInterval(function () {
-        if (!document.hidden) window.location.reload();
-    }, 3000);
+    var live = document.getElementById('etl-live');
+    if (!live) { return; }
+    var timer = null;
+    function schedule(ms) {
+        clearTimeout(timer);
+        timer = setTimeout(refresh, ms);
+    }
+    function refresh() {
+        if (document.hidden) { schedule(5000); return; }
+        fetch(window.location.href, { cache: 'no-store' })
+            .then(function (response) {
+                if (!response.ok) { throw new Error('HTTP ' + response.status); }
+                return response.text();
+            })
+            .then(function (html) {
+                var fresh = new DOMParser().parseFromString(html, 'text/html');
+                var next = fresh.getElementById('etl-live');
+                if (!next) { window.location.reload(); return; }
+                var active = document.activeElement;
+                var editing = active && live.contains(active)
+                        && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName);
+                // 弹窗/确认框打开期间不替换：否则用户点“确认”时表单已经被摘掉。
+                var dialogOpen = document.querySelector('.modal.open, .jd-overlay:not(.jd-overlay-msg)');
+                if (!editing && !dialogOpen && next.innerHTML !== live.innerHTML) {
+                    live.innerHTML = next.innerHTML;
+                }
+                schedule(next.getAttribute('data-running') === 'true' ? 2500 : 8000);
+            })
+            .catch(function () { schedule(8000); });
+    }
+    schedule(3000);
 })();
 </script>
 </th:block>

@@ -58,10 +58,12 @@ class EtlBatchRunTest {
     private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
 
     private EtlBatchService service;
+    private EtlRunControl runControl;
 
     @BeforeEach
     void setUp() {
-        service = new EtlBatchService(batchRepository, batchRunRepository, mock(EtlProgressStore.class), new EtlRunControl(0), taskRepository, databaseConfigService,
+        runControl = new EtlRunControl(0);
+        service = new EtlBatchService(batchRepository, batchRunRepository, mock(EtlProgressStore.class), runControl, taskRepository, databaseConfigService,
                 taskService, checkpointStore, dataSourceManager, guard, catalogService,
                 dialectFactory, executor, events);
     }
@@ -256,6 +258,26 @@ class EtlBatchRunTest {
      * leave a failed summary. Logging only left the batch page showing the previous run's result
      * as if this trigger never happened.
      */
+    /**
+     * A batch queued behind two busy workers must be cancelable before the worker starts. The
+     * run is recorded as canceled and no member is touched.
+     */
+    @Test
+    void aBatchCanceledWhileQueuedLeavesACanceledSummaryAndRunsNoMember() {
+        stubBatchAndMembers(List.of(member(1L), member(2L)));
+        EtlRunControl.Handle queued = runControl.registerBatch(5L);
+        assertThat(service.cancel(5L)).isTrue();
+
+        service.execute(5L, EtlRunTrigger.MANUAL, queued);
+
+        verifyNoInteractions(taskService);
+        ArgumentCaptor<EtlBatchRun> saved = ArgumentCaptor.forClass(EtlBatchRun.class);
+        verify(batchRunRepository).save(saved.capture());
+        assertThat(saved.getValue().getCanceled()).isTrue();
+        assertThat(saved.getValue().getOkCount()).isZero();
+        assertThat(saved.getValue().getFailedCount()).isZero();
+    }
+
     @Test
     void aCrashOutsideTheMemberLoopLeavesAFailedSummary() {
         doAnswer(invocation -> {

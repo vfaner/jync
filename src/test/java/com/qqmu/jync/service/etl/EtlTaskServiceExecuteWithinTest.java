@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.util.Optional;
@@ -20,6 +21,7 @@ import org.springframework.context.ApplicationEventPublisher;
 
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.model.EtlRunTrigger;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.repository.EtlRunRepository;
@@ -44,10 +46,15 @@ class EtlTaskServiceExecuteWithinTest {
     @Mock private ApplicationEventPublisher events;
 
     private EtlTaskService service;
+    private EtlRunControl runControl;
+    private EtlProgressStore progressStore;
 
     @BeforeEach
     void setUp() {
-        service = new EtlTaskService(taskRepository, runRepository, mock(EtlProgressStore.class), new EtlRunControl(0), databaseConfigService, runner,
+        runControl = new EtlRunControl(0);
+        progressStore = mock(EtlProgressStore.class);
+        service = new EtlTaskService(taskRepository, runRepository, progressStore,
+                runControl, databaseConfigService, runner,
                 checkpointStore, dataSourceManager, new EtlExecutionGuard(), Runnable::run, events);
     }
 
@@ -196,6 +203,29 @@ class EtlTaskServiceExecuteWithinTest {
         assertThat(task.getLastRunSuccess()).isFalse();
         assertThat(task.getLastRunResult()).contains("FAILED").contains("boom");
         verify(runRepository).save(any());
+    }
+
+    /**
+     * A run queued behind two busy workers must be cancelable. The handle is registered at
+     * submit time, so a cancel that arrives before the worker starts is visible here and the
+     * run must not open pools, run pre-SQL or write a progress row just to stop.
+     */
+    @Test
+    void aRunCanceledWhileQueuedDoesNotStartTheCopy() {
+        EtlTask task = task(7L);
+        when(taskRepository.findById(7L)).thenReturn(Optional.of(task));
+        when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        EtlRunControl.Handle queued = runControl.registerTask(7L, null);
+        EtlConnectionProvider connections = mock(EtlConnectionProvider.class);
+        assertThat(runControl.cancelTask(7L)).isTrue();
+
+        EtlRunResult result = service.executeWithin(
+                7L, connections, EtlRunTrigger.MANUAL, null, queued);
+
+        assertThat(result.canceled()).isTrue();
+        verifyNoInteractions(runner);
+        verifyNoInteractions(progressStore);
+        assertThat(task.getLastRunResult()).contains("CANCELED");
     }
 
     private void stubConnections() {

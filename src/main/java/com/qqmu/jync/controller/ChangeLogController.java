@@ -22,20 +22,25 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
 
 import com.qqmu.jync.dto.Pager;
+import com.qqmu.jync.model.AuditAction;
 import com.qqmu.jync.model.ChangeLog;
+import com.qqmu.jync.model.MigrationRunStatus;
 import com.qqmu.jync.repository.MigrationTaskRepository;
 import com.qqmu.jync.repository.MigrationRunRepository;
 import com.qqmu.jync.repository.EtlBatchRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.repository.EtlBatchRunRepository;
 import com.qqmu.jync.repository.EtlRunRepository;
-import com.qqmu.jync.model.MigrationRunStatus;
 import com.qqmu.jync.model.MigrationRun;
 import com.qqmu.jync.model.EtlBatchRun;
 import com.qqmu.jync.model.EtlRun;
 import com.qqmu.jync.model.Project;
+import com.qqmu.jync.service.AdminAuditService;
 import com.qqmu.jync.service.ChangeLogService;
 import com.qqmu.jync.service.ProjectService;
+import com.qqmu.jync.service.audit.AuditDetail;
+import com.qqmu.jync.service.migration.MigrationRunStore;
+import com.qqmu.jync.util.LogPurgeDates;
 import com.qqmu.jync.service.auth.AccessGuard;
 import com.qqmu.jync.service.cdc.CdcDdlTaskService;
 
@@ -74,6 +79,12 @@ public class ChangeLogController {
     private MigrationRunRepository migrationRunRepository;
     @Autowired(required = false)
     private MigrationTaskRepository migrationTaskRepository;
+    /** Per-index evidence lives beside the run rows; the purge removes both atomically. */
+    @Autowired(required = false)
+    private MigrationRunStore migrationRunStore;
+    /** Optional for the sync-only slices; the running application always provides it. */
+    @Autowired(required = false)
+    private AdminAuditService auditService;
 
     public ChangeLogController(ChangeLogService changeLogService,
                                ProjectService projectService) {
@@ -89,10 +100,7 @@ public class ChangeLogController {
                        @RequestParam(required = false) Long etlTaskId,
                        @RequestParam(required = false) Long etlBatchId,
                        @RequestParam(required = false) Boolean etlSuccess,
-                       @RequestParam(required = false) Integer etlPage,
-                       @RequestParam(required = false) Integer etlBatchPage,
                        @RequestParam(required = false) String migrationStatus,
-                       @RequestParam(required = false) Integer migrationPage,
                        @RequestParam(defaultValue = "1") Integer page,
                        @RequestParam(required = false) Integer size,
                        @RequestParam(required = false) Integer spanL,
@@ -100,10 +108,10 @@ public class ChangeLogController {
                        Model model) {
         String logType = type == null ? "SYNC" : type.trim().toUpperCase(Locale.ROOT);
         if ("ETL".equals(logType)) {
-            return listEtl(etlView, etlTaskId, etlBatchId, etlSuccess, etlPage, etlBatchPage, model);
+            return listEtl(etlView, etlTaskId, etlBatchId, etlSuccess, page, size, spanL, spanR, model);
         }
         if ("MIGRATION".equals(logType)) {
-            return listMigration(migrationStatus, migrationPage, model);
+            return listMigration(migrationStatus, page, size, spanL, spanR, model);
         }
         model.addAttribute("logType", "SYNC");
         boolean errorsOnly = Boolean.TRUE.equals(failedOnly);
@@ -139,21 +147,35 @@ public class ChangeLogController {
     }
 
     private String listEtl(String view, Long etlTaskId, Long etlBatchId, Boolean success,
-                           Integer etlPage, Integer etlBatchPage, Model model) {
+                           Integer page, Integer size, Integer spanL, Integer spanR,
+                           Model model) {
         String etlView = "BATCHES".equalsIgnoreCase(view) ? "BATCHES" : "TASKS";
         boolean tasksView = "TASKS".equals(etlView);
-        int taskPage = Math.max(0, etlPage == null ? 0 : etlPage);
-        int batchPage = Math.max(0, etlBatchPage == null ? 0 : etlBatchPage);
-        PageRequest taskRequest = PageRequest.of(taskPage, 50);
-        PageRequest batchRequest = PageRequest.of(batchPage, 50);
         // Only the visible sub-tab's history and labels are read: the hidden block is not
         // rendered, so querying it would cost a second count+page on every visit.
-        Page<EtlRun> taskRuns = !tasksView || etlRunRepository == null
-                ? Page.empty(taskRequest)
-                : etlRunRepository.search(etlTaskId, success, taskRequest);
-        Page<EtlBatchRun> batchRuns = tasksView || etlBatchRunRepository == null
-                ? Page.empty(batchRequest)
-                : etlBatchRunRepository.search(etlBatchId, success, batchRequest);
+        long total;
+        Pager pager;
+        Page<EtlRun> taskRuns;
+        Page<EtlBatchRun> batchRuns;
+        if (tasksView) {
+            total = etlRunRepository == null ? 0L : etlRunRepository.countSearch(etlTaskId, success);
+            pager = Pager.of(page, size, total, spanL, spanR);
+            PageRequest request = PageRequest.of(pager.getPage() - 1, pager.getSize());
+            taskRuns = etlRunRepository == null
+                    ? Page.empty(request) : etlRunRepository.search(etlTaskId, success, request);
+            batchRuns = Page.empty(PageRequest.of(0, pager.getSize()));
+            model.addAttribute("pager", pager);
+        } else {
+            total = etlBatchRunRepository == null
+                    ? 0L : etlBatchRunRepository.countSearch(etlBatchId, success);
+            pager = Pager.of(page, size, total, spanL, spanR);
+            PageRequest request = PageRequest.of(pager.getPage() - 1, pager.getSize());
+            batchRuns = etlBatchRunRepository == null
+                    ? Page.empty(request)
+                    : etlBatchRunRepository.search(etlBatchId, success, request);
+            taskRuns = Page.empty(PageRequest.of(0, pager.getSize()));
+            model.addAttribute("pager", pager);
+        }
         Map<Long, String> taskNames = new HashMap<>();
         Map<Long, String> batchNames = new HashMap<>();
         List<EtlTaskRepository.NameOption> etlTasks =
@@ -177,12 +199,12 @@ public class ChangeLogController {
         model.addAttribute("etlTaskId", etlTaskId);
         model.addAttribute("etlBatchId", etlBatchId);
         model.addAttribute("etlSuccess", success);
+        model.addAttribute("purgeMaxDate", LogPurgeDates.maxSelectable().toString());
         return "change-logs-task";
     }
 
-    private String listMigration(String status, Integer migrationPage, Model model) {
-        int page = Math.max(0, migrationPage == null ? 0 : migrationPage);
-        PageRequest request = PageRequest.of(page, 50);
+    private String listMigration(String status, Integer page, Integer size, Integer spanL,
+                                 Integer spanR, Model model) {
         MigrationRunStatus parsed = null;
         if (status != null && !status.isBlank()) {
             try {
@@ -191,6 +213,16 @@ public class ChangeLogController {
                 parsed = null;
             }
         }
+        long total;
+        if (migrationRunRepository == null) {
+            total = 0L;
+        } else if (parsed == null) {
+            total = migrationRunRepository.count();
+        } else {
+            total = migrationRunRepository.countByStatus(parsed);
+        }
+        Pager pager = Pager.of(page, size, total, spanL, spanR);
+        PageRequest request = PageRequest.of(pager.getPage() - 1, pager.getSize());
         Page<MigrationRun> runs = migrationRunRepository == null
                 ? Page.empty(request)
                 : parsed == null
@@ -205,10 +237,12 @@ public class ChangeLogController {
             }
         }
         model.addAttribute("logType", "MIGRATION");
+        model.addAttribute("pager", pager);
         model.addAttribute("migrationRuns", runs);
         model.addAttribute("migrationNames", names);
         model.addAttribute("migrationTypes", types);
         model.addAttribute("migrationStatus", status);
+        model.addAttribute("purgeMaxDate", LogPurgeDates.maxSelectable().toString());
         return "change-logs-task";
     }
 
@@ -223,14 +257,49 @@ public class ChangeLogController {
     public Map<String, Object> purge(@RequestParam("date") String date,
                                      @RequestParam(required = false) Long projectId,
                                      @RequestParam(required = false, defaultValue = "false")
-                                     Boolean failedOnly) {
+                                     Boolean failedOnly,
+                                     @RequestParam(required = false, defaultValue = "SYNC")
+                                     String type,
+                                     @RequestParam(required = false) String etlView,
+                                     @RequestParam(required = false) Long etlTaskId,
+                                     @RequestParam(required = false) Long etlBatchId,
+                                     @RequestParam(required = false) Boolean etlSuccess,
+                                     @RequestParam(required = false) String migrationStatus) {
         java.time.LocalDate day;
         try {
             day = java.time.LocalDate.parse(date);
         } catch (java.time.format.DateTimeParseException e) {
             return Map.of("success", false, "message", text("log.purge.date.invalid"));
         }
+        String logType = type == null ? "SYNC" : type.trim().toUpperCase(Locale.ROOT);
         try {
+            if ("ETL".equals(logType)) {
+                java.time.Instant cutoff = LogPurgeDates.cutoffFor(day);
+                boolean batches = "BATCHES".equalsIgnoreCase(etlView);
+                int removed;
+                if (batches) {
+                    if (etlBatchRunRepository == null) {
+                        throw new IllegalStateException("error.unexpected");
+                    }
+                    removed = etlBatchRunRepository.purgeBefore(cutoff, etlBatchId, etlSuccess);
+                } else {
+                    if (etlRunRepository == null) {
+                        throw new IllegalStateException("error.unexpected");
+                    }
+                    removed = etlRunRepository.purgeBefore(cutoff, etlTaskId, etlSuccess);
+                }
+                recordPurge(removed, day, batches ? "@scope:etl-batches" : "@scope:etl-tasks");
+                return Map.of("success", true, "message", text("log.purge.success", removed));
+            }
+            if ("MIGRATION".equals(logType)) {
+                java.time.Instant cutoff = LogPurgeDates.cutoffFor(day);
+                if (migrationRunStore == null) {
+                    throw new IllegalStateException("error.unexpected");
+                }
+                int removed = migrationRunStore.purgeBefore(cutoff, parseMigrationStatus(migrationStatus));
+                recordPurge(removed, day, "@scope:migration");
+                return Map.of("success", true, "message", text("log.purge.success", removed));
+            }
             int removed = changeLogService.purgeBefore(day, projectId,
                     Boolean.TRUE.equals(failedOnly));
             return Map.of("success", true, "message", text("log.purge.success", removed));
@@ -239,6 +308,32 @@ public class ChangeLogController {
         } catch (RuntimeException e) {
             log.warn("Change-log purge failed: {}", e.toString());
             return Map.of("success", false, "message", text("error.unexpected"));
+        }
+    }
+
+    /** Reuses the change-log purge audit action; the scope labels which tab was cleared. */
+    private void recordPurge(int removed, java.time.LocalDate day, String scope) {
+        if (auditService == null) {
+            return;
+        }
+        try {
+            auditService.record(AuditAction.CHANGELOG_PURGE, AuditDetail.of(
+                    "audit.detail.changelogPurge", String.valueOf(removed), day.toString(),
+                    "@failedOnly:false", scope));
+        } catch (RuntimeException e) {
+            // The rows are already gone; an audit write must not turn that into a failure.
+            log.warn("Could not audit the purge of {} rows: {}", removed, e.toString());
+        }
+    }
+
+    private static MigrationRunStatus parseMigrationStatus(String status) {
+        if (status == null || status.isBlank()) {
+            return null;
+        }
+        try {
+            return MigrationRunStatus.valueOf(status.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            return null;
         }
     }
 

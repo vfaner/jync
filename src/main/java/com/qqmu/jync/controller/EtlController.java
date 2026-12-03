@@ -106,6 +106,8 @@ public class EtlController {
                 }
             }
         }
+        model.addAttribute("anyRunning", running.containsValue(Boolean.TRUE)
+                || batchRunning.containsValue(Boolean.TRUE));
         model.addAttribute("standaloneTasks", standaloneTasks);
         model.addAttribute("batches", batches);
         model.addAttribute("batchMembers", batchMembers);
@@ -153,6 +155,7 @@ public class EtlController {
         model.addAttribute("totalRows", etlTaskService.totalRowsWritten(id));
         model.addAttribute("runs", runs);
         model.addAttribute("range", range);
+        addLastRun(model, runs);
         addTrend(model, runs);
         model.addAttribute("connectionNames", connectionNames());
         return "etl-detail";
@@ -245,7 +248,9 @@ public class EtlController {
             if (etlTaskService.cancel(id)) {
                 flash.addFlashAttribute("message", "msg.etl.cancelRequested");
             } else {
-                flash.addFlashAttribute("error", "error.etl.notRunning");
+                // The run finished between rendering the page and this click. That is not a
+                // failure the operator must act on, so it is a notice, not an error.
+                flash.addFlashAttribute("message", "msg.etl.alreadyFinished");
             }
         } catch (IllegalArgumentException | IllegalStateException e) {
             flash.addFlashAttribute("error", e.getMessage());
@@ -334,6 +339,29 @@ public class EtlController {
                 && source.effectiveType() == DatabaseType.MONGODB_NATIVE);
     }
 
+    /**
+     * The last-run card and the bounded history table. A skipped trigger never updates the
+     * task's last-run fields, so the card looks past those rows; the history table still shows
+     * them (they are real trigger attempts).
+     */
+    private static void addLastRun(Model model, List<EtlRun> newestFirst) {
+        EtlRun last = null;
+        for (EtlRun run : newestFirst) {
+            if (!Boolean.TRUE.equals(run.getSkipped())) {
+                last = run;
+                break;
+            }
+        }
+        model.addAttribute("lastRun", last);
+        model.addAttribute("lastRunRowsPerSecond", last == null ? null : rowsPerSecond(last));
+        model.addAttribute("historyRuns", newestFirst.stream().limit(5).toList());
+        model.addAttribute("historyTotal", newestFirst.size());
+        model.addAttribute("trendFrom", newestFirst.isEmpty() ? null
+                : newestFirst.get(newestFirst.size() - 1).getOccurredAt());
+        model.addAttribute("trendTo", newestFirst.isEmpty() ? null
+                : newestFirst.get(0).getOccurredAt());
+    }
+
     private static void addTrend(Model model, List<EtlRun> newestFirst) {
         List<EtlRun> chronological = new ArrayList<>(newestFirst);
         Collections.reverse(chronological);
@@ -347,6 +375,8 @@ public class EtlController {
         model.addAttribute("trendRowsPoints", EtlTrendChart.points(rowsPerSecond));
         model.addAttribute("trendDurationMax", EtlTrendChart.max(durations));
         model.addAttribute("trendRowsMax", EtlTrendChart.max(rowsPerSecond));
+        model.addAttribute("trendDurationArea", EtlTrendChart.area(durations));
+        model.addAttribute("trendRowsArea", EtlTrendChart.area(rowsPerSecond));
     }
 
     private static Long rowsPerSecond(EtlRun run) {

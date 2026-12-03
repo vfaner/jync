@@ -122,6 +122,15 @@ public class AuditDetailRenderer {
         if ("@scope:all".equals(arg)) {
             return label("audit.changelog.scopeAll", locale, arg);
         }
+        if ("@scope:etl-tasks".equals(arg)) {
+            return label("audit.changelog.scopeEtlTasks", locale, arg);
+        }
+        if ("@scope:etl-batches".equals(arg)) {
+            return label("audit.changelog.scopeEtlBatches", locale, arg);
+        }
+        if ("@scope:migration".equals(arg)) {
+            return label("audit.changelog.scopeMigration", locale, arg);
+        }
         if (arg.startsWith("@rebaseline:")) {
             return label("audit.rebaseline." + arg.substring("@rebaseline:".length()), locale, arg);
         }
