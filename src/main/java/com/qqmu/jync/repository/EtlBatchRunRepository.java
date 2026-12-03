@@ -3,6 +3,8 @@ package com.qqmu.jync.repository;
 import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Page;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
@@ -12,7 +14,13 @@ import com.qqmu.jync.model.EtlBatchRun;
 @Transactional(readOnly = true)
 public interface EtlBatchRunRepository extends JpaRepository<EtlBatchRun, String> {
 
-    List<EtlBatchRun> findTop100ByOrderByStartedAtDesc();
+    @Query("select r from EtlBatchRun r "
+            + "where (:batchId is null or r.batchId = :batchId) "
+            + "and (:success is null or r.success = :success) "
+            + "order by r.startedAt desc")
+    Page<EtlBatchRun> search(@Param("batchId") Long batchId,
+                             @Param("success") Boolean success, Pageable pageable);
+
 
     List<EtlBatchRun> findTop20ByBatchIdOrderByStartedAtDesc(Long batchId);
 

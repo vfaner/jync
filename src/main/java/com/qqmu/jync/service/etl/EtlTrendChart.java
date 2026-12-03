@@ -1,0 +1,51 @@
+package com.qqmu.jync.service.etl;
+
+import java.util.List;
+
+/**
+ * Tiny dependency-free SVG polyline builder for the ETL detail pages. Values are rendered in
+ * chronological order; the caller supplies runs oldest-first. A missing value is skipped rather
+ * than drawn as zero, so a failed run with no duration does not look like a real zero point.
+ */
+public final class EtlTrendChart {
+
+    private static final int WIDTH = 600;
+    private static final int HEIGHT = 120;
+
+    private EtlTrendChart() {
+    }
+
+    public static String points(List<Long> values) {
+        if (values == null || values.isEmpty()) {
+            return "";
+        }
+        long max = values.stream().filter(v -> v != null && v > 0)
+                .mapToLong(Long::longValue).max().orElse(0L);
+        if (max == 0L) {
+            return "";
+        }
+        StringBuilder points = new StringBuilder();
+        int n = values.size();
+        for (int i = 0; i < n; i++) {
+            Long value = values.get(i);
+            if (value == null) {
+                continue;
+            }
+            double x = n == 1 ? WIDTH / 2.0 : i * (WIDTH / (double) (n - 1));
+            double y = HEIGHT - Math.max(0L, value) * HEIGHT / (double) max;
+            if (points.length() > 0) {
+                points.append(' ');
+            }
+            points.append(Math.round(x)).append(',').append(Math.round(y));
+        }
+        return points.toString();
+    }
+
+    public static long max(List<Long> values) {
+        if (values == null) {
+            return 0L;
+        }
+        return values.stream().filter(v -> v != null && v > 0)
+                .mapToLong(Long::longValue).max().orElse(0L);
+    }
+}

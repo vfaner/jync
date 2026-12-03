@@ -6,10 +6,13 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.EtlBatch;
@@ -52,7 +55,12 @@ public class EtlMonitorController {
     }
 
     @GetMapping("/monitor")
-    public String monitor(Model model) {
+    public String monitor(@RequestParam(required = false) Long taskId,
+                          @RequestParam(required = false) Long batchId,
+                          @RequestParam(required = false) Boolean success,
+                          @RequestParam(defaultValue = "0") int page,
+                          @RequestParam(defaultValue = "0") int batchPage,
+                          Model model) {
         Instant now = Instant.now();
         Instant since = now.minus(WINDOW);
 
@@ -102,8 +110,19 @@ public class EtlMonitorController {
         long batchSuccess = batchRuns24.stream()
                 .filter(run -> Boolean.TRUE.equals(run.getSuccess())).count();
 
-        model.addAttribute("runs", runRepository.findTop100ByOrderByOccurredAtDesc());
-        model.addAttribute("batchRuns", batchRunRepository.findTop100ByOrderByStartedAtDesc());
+        Page<EtlRun> runPage = runRepository.search(taskId, success,
+                PageRequest.of(Math.max(0, page), 20));
+        Page<EtlBatchRun> batchRunPage = batchRunRepository.search(batchId, success,
+                PageRequest.of(Math.max(0, batchPage), 20));
+        model.addAttribute("runs", runPage.getContent());
+        model.addAttribute("batchRuns", batchRunPage.getContent());
+        model.addAttribute("runPage", runPage);
+        model.addAttribute("batchRunPage", batchRunPage);
+        model.addAttribute("taskId", taskId);
+        model.addAttribute("batchId", batchId);
+        model.addAttribute("success", success);
+        model.addAttribute("tasks", tasks);
+        model.addAttribute("batches", batches);
         model.addAttribute("runningTasks", runningTasks);
         model.addAttribute("runningBatches", runningBatches);
         model.addAttribute("taskProgress", taskProgress);

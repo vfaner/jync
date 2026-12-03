@@ -1,5 +1,7 @@
 package com.qqmu.jync.controller;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -17,11 +19,13 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 import com.qqmu.jync.service.auth.AccessGuard;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.EtlBatch;
+import com.qqmu.jync.model.EtlBatchRun;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.service.etl.EtlBatchService;
 import com.qqmu.jync.service.etl.EtlBatchTableException;
 import com.qqmu.jync.service.etl.EtlTaskService;
+import com.qqmu.jync.service.etl.EtlTrendChart;
 
 /**
  * Server-rendered ETL batch (task group) management.
@@ -113,9 +117,11 @@ public class EtlBatchController {
         model.addAttribute("memberRunning", memberRunning);
         model.addAttribute("memberNames", memberNames);
         model.addAttribute("running", etlBatchService.isRunning(id));
+        List<EtlBatchRun> runs = etlBatchService.recentRuns(id);
         model.addAttribute("progress", etlBatchService.progress(id).orElse(null));
         model.addAttribute("totalRows", etlBatchService.totalRowsWritten(id));
-        model.addAttribute("runs", etlBatchService.recentRuns(id));
+        model.addAttribute("runs", runs);
+        addTrend(model, runs);
         model.addAttribute("connectionNames", connectionNames());
         return "etl-batch-detail";
     }
@@ -283,6 +289,28 @@ public class EtlBatchController {
             flash.addFlashAttribute("error", e.getMessage());
         }
         return "redirect:/etl";
+    }
+
+    private static void addTrend(Model model, List<EtlBatchRun> newestFirst) {
+        List<EtlBatchRun> chronological = new ArrayList<>(newestFirst);
+        Collections.reverse(chronological);
+        List<Long> durations = new ArrayList<>(chronological.size());
+        List<Long> rowsPerSecond = new ArrayList<>(chronological.size());
+        for (EtlBatchRun run : chronological) {
+            durations.add(run.getDurationMs());
+            rowsPerSecond.add(rowsPerSecond(run));
+        }
+        model.addAttribute("trendDurationPoints", EtlTrendChart.points(durations));
+        model.addAttribute("trendRowsPoints", EtlTrendChart.points(rowsPerSecond));
+        model.addAttribute("trendDurationMax", EtlTrendChart.max(durations));
+        model.addAttribute("trendRowsMax", EtlTrendChart.max(rowsPerSecond));
+    }
+
+    private static Long rowsPerSecond(EtlBatchRun run) {
+        if (run.getDurationMs() == null || run.getDurationMs() <= 0) {
+            return null;
+        }
+        return Math.round(run.getRowsWritten() * 1000.0 / run.getDurationMs());
     }
 
     private Map<Long, String> connectionNames() {

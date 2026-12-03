@@ -66,6 +66,13 @@ public class EtlProgress {
     @Column(name = "completed_members")
     private Integer completedMembers;
 
+    /** Batch aggregate rows from members already finished, before the current member. */
+    @Column(name = "base_rows_read")
+    private Long baseRowsRead = 0L;
+
+    @Column(name = "base_rows_written")
+    private Long baseRowsWritten = 0L;
+
     /** Elapsed wall clock for the live card; not persisted. */
     public long getElapsedMillis() {
         return Math.max(0L, Duration.between(startedAt, Instant.now()).toMillis());

@@ -17,6 +17,42 @@
         </div>
     </div>
 
+    <form method="get" th:action="@{/etl/monitor}"
+          class="card" style="margin-bottom:16px">
+        <div class="card-body" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">
+            <div class="field" style="margin:0">
+                <label for="taskId" th:text="#{etl.monitor.taskFilter}">Task</label>
+                <select class="select" id="taskId" name="taskId">
+                    <option value="" th:text="#{etl.monitor.allTasks}">All tasks</option>
+                    <option th:each="task : ${tasks}" th:value="${task.id}"
+                            th:selected="${taskId != null and task.id == taskId}"
+                            th:text="${task.name}">task</option>
+                </select>
+            </div>
+            <div class="field" style="margin:0">
+                <label for="batchId" th:text="#{etl.monitor.batchFilter}">Batch</label>
+                <select class="select" id="batchId" name="batchId">
+                    <option value="" th:text="#{etl.monitor.allBatches}">All batches</option>
+                    <option th:each="batch : ${batches}" th:value="${batch.id}"
+                            th:selected="${batchId != null and batch.id == batchId}"
+                            th:text="${batch.name}">batch</option>
+                </select>
+            </div>
+            <div class="field" style="margin:0">
+                <label for="success" th:text="#{etl.monitor.statusFilter}">Status</label>
+                <select class="select" id="success" name="success">
+                    <option value="" th:text="#{etl.monitor.allStatuses}">All statuses</option>
+                    <option value="true" th:selected="${success != null and success}"
+                            th:text="#{etl.result.status.SUCCESS}">Success</option>
+                    <option value="false" th:selected="${success != null and !success}"
+                            th:text="#{etl.result.status.FAILED}">Failed</option>
+                </select>
+            </div>
+            <button type="submit" class="btn btn-ghost btn-sm"
+                    th:text="#{etl.monitor.apply}">Apply</button>
+        </div>
+    </form>
+
     <div class="stat-grid" style="margin-bottom:16px">
         <div class="stat is-info">
             <div class="stat-body">
@@ -192,6 +228,17 @@
                     </tbody>
                 </table>
             </div>
+            <div class="btn-row" style="justify-content:flex-end;margin-top:10px"
+                 th:if="${runPage.totalPages > 1}">
+                <a class="btn btn-ghost btn-sm" th:if="${runPage.hasPrevious()}"
+                   th:href="@{/etl/monitor(page=${runPage.number - 1},taskId=${taskId},batchId=${batchId},success=${success},batchPage=${batchRunPage.number})}"
+                   th:text="#{etl.monitor.previous}">Previous</a>
+                <span class="small muted"
+                      th:text="|${runPage.number + 1} / ${runPage.totalPages}|">1 / 1</span>
+                <a class="btn btn-ghost btn-sm" th:if="${runPage.hasNext()}"
+                   th:href="@{/etl/monitor(page=${runPage.number + 1},taskId=${taskId},batchId=${batchId},success=${success},batchPage=${batchRunPage.number})}"
+                   th:text="#{etl.monitor.next}">Next</a>
+            </div>
         </div>
     </div>
 
@@ -243,6 +290,17 @@
                     </tr>
                     </tbody>
                 </table>
+            </div>
+            <div class="btn-row" style="justify-content:flex-end;margin-top:10px"
+                 th:if="${batchRunPage.totalPages > 1}">
+                <a class="btn btn-ghost btn-sm" th:if="${batchRunPage.hasPrevious()}"
+                   th:href="@{/etl/monitor(batchPage=${batchRunPage.number - 1},taskId=${taskId},batchId=${batchId},success=${success},page=${runPage.number})}"
+                   th:text="#{etl.monitor.previous}">Previous</a>
+                <span class="small muted"
+                      th:text="|${batchRunPage.number + 1} / ${batchRunPage.totalPages}|">1 / 1</span>
+                <a class="btn btn-ghost btn-sm" th:if="${batchRunPage.hasNext()}"
+                   th:href="@{/etl/monitor(batchPage=${batchRunPage.number + 1},taskId=${taskId},batchId=${batchId},success=${success},page=${runPage.number})}"
+                   th:text="#{etl.monitor.next}">Next</a>
             </div>
         </div>
     </div>

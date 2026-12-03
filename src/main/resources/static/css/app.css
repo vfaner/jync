@@ -1430,6 +1430,7 @@ fieldset.bare { border: 0; padding: 0; margin: 0; min-width: 0; }
 }
 .truncate { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .name-link { color: inherit; }
+.trend-svg { width: 100%; height: 120px; display: block; margin-top: 4px; }
 .name-link:hover { color: var(--brand); }
 /* 列表单行约束（B9 反馈）：时间戳不换行、操作按钮不折行、名称省略号截断。
    表格自动布局下 nowrap 的列会拿到所需宽度，.tbl-wrap 窄屏横向滚动兜底。 */

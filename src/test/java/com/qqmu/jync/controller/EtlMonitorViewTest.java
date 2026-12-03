@@ -17,6 +17,8 @@ import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
@@ -100,10 +102,12 @@ class EtlMonitorViewTest {
         when(etlBatchService.isRunning(5L)).thenReturn(false);
         when(runRepository.findByOccurredAtBetweenOrderByOccurredAtAsc(any(), any()))
                 .thenReturn(List.of(run));
-        when(runRepository.findTop100ByOrderByOccurredAtDesc()).thenReturn(List.of(run));
+        when(runRepository.search(any(), any(), any()))
+                .thenReturn(new PageImpl<>(List.of(run), PageRequest.of(0, 20), 1));
         when(batchRunRepository.findByFinishedAtBetweenOrderByFinishedAtAsc(any(), any()))
                 .thenReturn(List.of(batchRun));
-        when(batchRunRepository.findTop100ByOrderByStartedAtDesc()).thenReturn(List.of(batchRun));
+        when(batchRunRepository.search(any(), any(), any()))
+                .thenReturn(new PageImpl<>(List.of(batchRun), PageRequest.of(0, 20), 1));
         EtlProgress progress = new EtlProgress();
         progress.setProgressKey("task:7");
         progress.setTaskId(7L);

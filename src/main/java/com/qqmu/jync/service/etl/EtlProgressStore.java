@@ -6,6 +6,7 @@ import java.util.Optional;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.model.EtlProgress;
@@ -58,6 +59,19 @@ public class EtlProgressStore {
                 progress.setRowsWritten(rowsWritten);
                 progress.setHeartbeatAt(Instant.now());
                 save(progress);
+                if (progress.getBatchId() != null) {
+                    // Keep the batch aggregate live while its current member is copying:
+                    // completed members are the base, this member's rows are the increment.
+                    repository.findById("batch:" + progress.getBatchId()).ifPresent(batch -> {
+                        batch.setCurrentTaskId(taskId);
+                        batch.setRowsRead((batch.getBaseRowsRead() == null ? 0L
+                                : batch.getBaseRowsRead()) + rowsRead);
+                        batch.setRowsWritten((batch.getBaseRowsWritten() == null ? 0L
+                                : batch.getBaseRowsWritten()) + rowsWritten);
+                        batch.setHeartbeatAt(Instant.now());
+                        save(batch);
+                    });
+                }
             });
         } catch (RuntimeException e) {
             warn("update task " + taskId, e);
@@ -98,6 +112,8 @@ public class EtlProgressStore {
             repository.findById("batch:" + batchId).ifPresent(progress -> {
                 progress.setCurrentTaskId(currentTaskId);
                 progress.setCompletedMembers(completedMembers);
+                progress.setBaseRowsRead(rowsRead);
+                progress.setBaseRowsWritten(rowsWritten);
                 progress.setRowsRead(rowsRead);
                 progress.setRowsWritten(rowsWritten);
                 progress.setHeartbeatAt(Instant.now());
@@ -134,6 +150,12 @@ public class EtlProgressStore {
             warn("read batch " + batchId, e);
             return Optional.empty();
         }
+    }
+
+    /** Cluster-wide housekeeping; startTask/startBatch also clean opportunistically. */
+    @Scheduled(initialDelay = 5 * 60_000L, fixedDelay = 10 * 60_000L)
+    public void pruneStale() {
+        cleanupStale();
     }
 
     public List<EtlProgress> activeSince(Instant since) {

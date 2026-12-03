@@ -4,6 +4,8 @@ import java.time.Instant;
 import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Page;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
@@ -37,8 +39,14 @@ public interface EtlRunRepository extends JpaRepository<EtlRun, Long> {
      */
     List<EtlRun> findTop20ByEtlTaskIdOrderByOccurredAtDesc(Long etlTaskId);
 
-    /** The monitor page's cross-task history, bounded so an old installation stays cheap. */
-    List<EtlRun> findTop100ByOrderByOccurredAtDesc();
+    /** The monitor page's cross-task history with optional task/status filters. */
+    @Query("select r from EtlRun r "
+            + "where (:taskId is null or r.etlTaskId = :taskId) "
+            + "and (:success is null or r.success = :success) "
+            + "order by r.occurredAt desc")
+    Page<EtlRun> search(@Param("taskId") Long taskId, @Param("success") Boolean success,
+                        Pageable pageable);
+
 
     @Query("select coalesce(sum(r.affectedRows), 0) from EtlRun r "
             + "where r.occurredAt >= :from and r.occurredAt <= :to")

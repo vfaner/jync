@@ -7,8 +7,10 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 
+import com.qqmu.jync.model.EtlBatchRun;
 import com.qqmu.jync.model.EtlRun;
 
 /**
@@ -22,6 +24,9 @@ class EtlRunWindowDataTest {
     @Autowired
     private EtlRunRepository repository;
 
+    @Autowired
+    private EtlBatchRunRepository batchRunRepository;
+
     private EtlRun run(Instant occurredAt, Integer affectedRows, boolean success) {
         EtlRun run = new EtlRun();
         run.setEtlTaskId(1L);
@@ -29,6 +34,44 @@ class EtlRunWindowDataTest {
         run.setSuccess(success);
         run.setOccurredAt(occurredAt);
         return repository.save(run);
+    }
+
+    @Test
+    void taskHistorySearchSupportsNullAndSpecificFilters() {
+        run(Instant.parse("2026-01-01T10:30:00Z"), 5, true);
+
+        assertThat(repository.search(null, null, PageRequest.of(0, 20)).getTotalElements())
+                .isEqualTo(1);
+        assertThat(repository.search(1L, true, PageRequest.of(0, 20)).getTotalElements())
+                .isEqualTo(1);
+        assertThat(repository.search(1L, false, PageRequest.of(0, 20)).getTotalElements())
+                .isZero();
+    }
+
+    @Test
+    void batchHistorySearchSupportsNullAndSpecificFilters() {
+        EtlBatchRun run = new EtlBatchRun();
+        run.setRunId("run-1");
+        run.setBatchId(5L);
+        run.setStartedAt(Instant.parse("2026-01-01T10:00:00Z"));
+        run.setFinishedAt(Instant.parse("2026-01-01T10:01:00Z"));
+        run.setDurationMs(60_000L);
+        run.setTriggerType("MANUAL");
+        run.setSuccess(true);
+        run.setMembers(1);
+        run.setOkCount(1);
+        run.setFailedCount(0);
+        run.setSkippedCount(0);
+        run.setRowsRead(1L);
+        run.setRowsWritten(1L);
+        batchRunRepository.save(run);
+
+        assertThat(batchRunRepository.search(null, null, PageRequest.of(0, 20)).getTotalElements())
+                .isEqualTo(1);
+        assertThat(batchRunRepository.search(5L, true, PageRequest.of(0, 20)).getTotalElements())
+                .isEqualTo(1);
+        assertThat(batchRunRepository.search(5L, false, PageRequest.of(0, 20)).getTotalElements())
+                .isZero();
     }
 
     @Test

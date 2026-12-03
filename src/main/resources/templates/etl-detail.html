@@ -149,6 +149,41 @@
         </div>
     </div>
 
+    <div class="card" style="margin-top:16px" th:if="${runs != null and !#lists.isEmpty(runs)}">
+        <div class="card-head">
+            <h2><svg class="ico"><use href="#graph-up"/></svg>
+                <span th:text="#{etl.trend.title}">Run trend</span></h2>
+        </div>
+        <div class="card-body">
+            <div class="grid-2">
+                <div>
+                    <div class="small muted" th:text="#{etl.trend.duration}">Duration</div>
+                    <svg class="trend-svg" viewBox="0 0 600 120" preserveAspectRatio="none"
+                         th:if="${!#strings.isEmpty(trendDurationPoints)}">
+                        <polyline th:attr="points=${trendDurationPoints}" fill="none"
+                                  stroke="var(--brand)" stroke-width="2"
+                                  vector-effect="non-scaling-stroke"></polyline>
+                    </svg>
+                    <div class="small muted" th:if="${trendDurationMax > 0}"
+                         th:text="${#messages.msg('etl.trend.max') + ' '
+                              + #numbers.formatDecimal(trendDurationMax / 1000.0, 1, 1) + ' s'}">—</div>
+                </div>
+                <div>
+                    <div class="small muted" th:text="#{etl.trend.rows}">Throughput</div>
+                    <svg class="trend-svg" viewBox="0 0 600 120" preserveAspectRatio="none"
+                         th:if="${!#strings.isEmpty(trendRowsPoints)}">
+                        <polyline th:attr="points=${trendRowsPoints}" fill="none"
+                                  stroke="var(--ok)" stroke-width="2"
+                                  vector-effect="non-scaling-stroke"></polyline>
+                    </svg>
+                    <div class="small muted" th:if="${trendRowsMax > 0}"
+                         th:text="${#messages.msg('etl.trend.max') + ' '
+                              + #numbers.formatDecimal(trendRowsMax, 1, 1) + ' /s'}">—</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <div class="card" style="margin-top:16px" data-role="run-history">
         <div class="card-head">
             <h2><svg class="ico"><use href="#clock-history"/></svg>
