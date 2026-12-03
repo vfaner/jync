@@ -438,17 +438,36 @@ public class DataSourceManager {
                 && !lower.startsWith("jdbc:highgo:")) {
             return url;
         }
-        if (STRINGTYPE_PARAM.matcher(url).find()) {
+        boolean queryUrl = url.indexOf('?') >= 0;
+        // GaussDB also accepts a ';'-separated property list with no '?'. A '?' appended to
+        // that form becomes part of the last value, not a new property.
+        boolean semicolonUrl = !queryUrl && lower.startsWith("jdbc:gaussdb:")
+                && url.indexOf(';') >= 0;
+        java.util.regex.Pattern explicit =
+                queryUrl ? STRINGTYPE_QUERY_PARAM : STRINGTYPE_PARAM;
+        if (explicit.matcher(url).find()) {
             return url;
         }
-        if (url.endsWith("?") || url.endsWith("&")) {
+        if (url.endsWith("?") || url.endsWith("&") || (semicolonUrl && url.endsWith(";"))) {
             return url + "stringtype=unspecified";
         }
-        return url + (url.indexOf('?') >= 0 ? "&" : "?") + "stringtype=unspecified";
+        String separator;
+        if (queryUrl) {
+            separator = "&";
+        } else if (semicolonUrl) {
+            separator = ";";
+        } else {
+            separator = "?";
+        }
+        return url + separator + "stringtype=unspecified";
     }
 
     /** Matches a real {@code stringtype} parameter pair, not the same text inside a value. */
     private static final java.util.regex.Pattern STRINGTYPE_PARAM =
+            java.util.regex.Pattern.compile("(?i)[?&;]\\s*stringtype=");
+
+    /** Inside a {@code ?} query a ';' is data, so only '?'/'&' can introduce the pair. */
+    private static final java.util.regex.Pattern STRINGTYPE_QUERY_PARAM =
             java.util.regex.Pattern.compile("(?i)[?&]\\s*stringtype=");
 
     /** Appends one GaussDB property, picking the separator from the URL's own style. */

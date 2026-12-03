@@ -12,9 +12,11 @@ package com.qqmu.jync.service.converter;
  * replacement with the target dialect's own quoting ({@code "s"}, {@code `s`} or {@code [s]}).
  *
  * <p>PostgreSQL dollar-quoted routine bodies ({@code $tag$ ... $tag$}) are code, not data,
- * and are rewritten as well; a same-named column alias or a string literal is never touched.
- * A reference to a schema other than the source schema is left alone — Jync only copies the
- * project's own schema.
+ * and are rewritten as well; string literals and comments are never touched. A table alias
+ * or CTE that happens to be named exactly like the source schema is not distinguishable from
+ * a schema qualifier by this lexer and will be rewritten — an inherent limitation of a
+ * text-level rewriter that does not parse the statement. A reference to a schema other than
+ * the source schema is left alone — Jync only copies the project's own schema.
  */
 public final class SqlSchemaRewriter {
 
@@ -51,7 +53,8 @@ public final class SqlSchemaRewriter {
                 i = copySingleQuoted(sql, i, out, backslashEscapes);
                 continue;
             }
-            if (c == '-' && i + 1 < n && sql.charAt(i + 1) == '-') {
+            if (c == '-' && i + 1 < n && sql.charAt(i + 1) == '-'
+                    && dashCommentStarts(sql, i + 2, backslashEscapes)) {
                 int end = sql.indexOf('\n', i);
                 end = end < 0 ? n : end;
                 out.append(sql, i, end);
@@ -75,7 +78,7 @@ public final class SqlSchemaRewriter {
                 continue;
             }
             if (c == '"' || c == '`' || c == '[') {
-                int end = quotedEnd(sql, i, c);
+                int end = quotedEnd(sql, i, c, backslashEscapes && c == '"');
                 String token = sql.substring(i + 1, end - 1);
                 if (isSchemaToken(token, sourceSchema) && !precededByDot(sql, i)
                         && followedByDot(sql, end)) {
@@ -84,6 +87,29 @@ public final class SqlSchemaRewriter {
                     out.append(sql, i, end);
                 }
                 i = end;
+                continue;
+            }
+            // Dialect-prefixed string literals: PostgreSQL E'...' / U&'...' treat the
+            // backslash as an escape, and Oracle q'[...]' / nq'...' use an alternate
+            // delimiter. The plain single-quote scanner would end these early and rewrite
+            // text inside the literal.
+            if (c == 'q' || c == 'Q' || c == 'n' || c == 'N') {
+                int qEnd = oracleQQuoteEnd(sql, i);
+                if (qEnd > i) {
+                    out.append(sql, i, qEnd);
+                    i = qEnd;
+                    continue;
+                }
+            }
+            if ((c == 'E' || c == 'e') && i + 1 < n && sql.charAt(i + 1) == '\'') {
+                out.append(c);
+                i = copySingleQuoted(sql, i + 1, out, true);
+                continue;
+            }
+            if ((c == 'U' || c == 'u') && i + 2 < n
+                    && sql.charAt(i + 1) == '&' && sql.charAt(i + 2) == '\'') {
+                out.append(sql, i, i + 2);
+                i = copySingleQuoted(sql, i + 2, out, true);
                 continue;
             }
             if (c == '$') {
@@ -145,8 +171,25 @@ public final class SqlSchemaRewriter {
         return i >= 0 && sql.charAt(i) == '.';
     }
 
+    /**
+     * MySQL starts a {@code --} comment only when the dashes are followed by whitespace or
+     * a control character; elsewhere {@code a--1} is arithmetic. Other products always
+     * start a comment.
+     */
+    private static boolean dashCommentStarts(String sql, int afterDashes,
+                                             boolean mysqlCommentRules) {
+        if (!mysqlCommentRules) {
+            return true;
+        }
+        return afterDashes >= sql.length()
+                || Character.isWhitespace(sql.charAt(afterDashes))
+                || Character.isISOControl(sql.charAt(afterDashes));
+    }
+
     private static boolean isIdentifierChar(char c) {
-        return Character.isLetterOrDigit(c) || c == '_' || c == '$' || c == '@' || c == '#';
+        // '#' is deliberately absent: MySQL starts a comment with it, and keeping it here
+        // let "abc# comment" swallow the rest of the line as one identifier token.
+        return Character.isLetterOrDigit(c) || c == '_' || c == '$' || c == '@';
     }
 
     /** Copies one single-quoted literal, including {@code ''} escapes; returns the next index. */
@@ -176,13 +219,64 @@ public final class SqlSchemaRewriter {
         return i;
     }
 
-    /** The index just past a quoted identifier, handling the doubled-quote escape. */
-    private static int quotedEnd(String sql, int start, char open) {
+    /**
+     * The index just past an Oracle {@code q'[...]'} / {@code nq'...'} literal, or -1 when
+     * this position is not one. The delimiter is the character right after the opening
+     * quote; brackets/parentheses/braces/angles pair with their closing form.
+     */
+    private static int oracleQQuoteEnd(String sql, int start) {
+        int n = sql.length();
+        int quote;
+        char c = sql.charAt(start);
+        if (c == 'q' || c == 'Q') {
+            quote = start + 1;
+        } else if ((c == 'n' || c == 'N') && start + 2 < n
+                && (sql.charAt(start + 1) == 'q' || sql.charAt(start + 1) == 'Q')) {
+            quote = start + 2;
+        } else {
+            return -1;
+        }
+        if (quote >= n || sql.charAt(quote) != '\'') {
+            return -1;
+        }
+        int delimiter = quote + 1;
+        if (delimiter >= n) {
+            return n;
+        }
+        char open = sql.charAt(delimiter);
+        char close = switch (open) {
+            case '[' -> ']';
+            case '{' -> '}';
+            case '(' -> ')';
+            case '<' -> '>';
+            default -> open;
+        };
+        int found = sql.indexOf(close, delimiter + 1);
+        if (found < 0) {
+            return n;
+        }
+        int end = found + 1;
+        if (end < n && sql.charAt(end) == '\'') {
+            end++;
+        }
+        return end;
+    }
+
+    /**
+     * The index just past a quoted identifier or (on MySQL) a double-quoted string,
+     * handling the doubled-quote escape and, for MySQL, backslash escapes.
+     */
+    private static int quotedEnd(String sql, int start, char open,
+                                 boolean backslashEscapes) {
         char close = open == '[' ? ']' : open;
         int i = start + 1;
         int n = sql.length();
         while (i < n) {
             char c = sql.charAt(i);
+            if (backslashEscapes && c == '\\' && i + 1 < n) {
+                i += 2;
+                continue;
+            }
             if (c == close) {
                 if (i + 1 < n && sql.charAt(i + 1) == close) {
                     i += 2;

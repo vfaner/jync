@@ -57,6 +57,11 @@ public class ClusterNodeService {
 
     private ScheduledExecutorService heartbeat;
 
+    /** Serializes a heartbeat save against the delete that stops the registry. */
+    private final Object heartbeatLock = new Object();
+    /** True after stopHeartbeat; an in-flight heartbeat must not recreate the deleted row. */
+    private boolean registrationStopped;
+
     /** Set once the context is closing; a late reconcile tick must not restart the heartbeat. */
     private volatile boolean closed;
 
@@ -103,12 +108,15 @@ public class ClusterNodeService {
     }
 
     private void startHeartbeat() {
+        synchronized (heartbeatLock) {
+            registrationStopped = false;
+        }
         try {
             // Rows written before the registry key became stable carry this host:port plus a
             // per-process suffix. Remove them once, so a restart does not leave a STOPPED
             // duplicate per previous process.
-            repository.deleteStaleRows(identity.host(), identity.registryPort(),
-                    identity.registryId());
+            repository.deleteStaleRows(identity.host(), identity.port(),
+                    identity.registryPort(), identity.registryId());
             heartbeatOnce();
             repository.deleteByHeartbeatAtBefore(Instant.now().minusMillis(PRUNE_AFTER_MS));
         } catch (RuntimeException e) {
@@ -134,40 +142,48 @@ public class ClusterNodeService {
     }
 
     private void stopHeartbeat() {
-        ScheduledExecutorService executor = heartbeat;
-        heartbeat = null;
+        ScheduledExecutorService executor;
+        synchronized (heartbeatLock) {
+            // A heartbeat task that already passed the enabled() check could otherwise
+            // save() after deleteById(), recreating a row that nothing will ever prune.
+            registrationStopped = true;
+            executor = heartbeat;
+            heartbeat = null;
+            try {
+                // The row described a registration that no longer exists; leaving it behind
+                // would show this node as offline for a week until the pruning window passed.
+                repository.deleteById(identity.registryId());
+            } catch (RuntimeException e) {
+                log.warn("Could not remove the cluster row for {}: {}",
+                        identity.registryId(), e.toString());
+            }
+        }
         if (executor != null) {
             executor.shutdownNow();
-        }
-        try {
-            // The row described a registration that no longer exists; leaving it behind would
-            // show this node as offline for a week until the pruning window passed.
-            repository.deleteById(identity.registryId());
-        } catch (RuntimeException e) {
-            log.warn("Could not remove the cluster row for {}: {}",
-                    identity.registryId(), e.toString());
         }
         log.info("Cluster registry disabled on {}: heartbeat stopped", identity.registryId());
     }
 
     /** One heartbeat write; public for tests and the drain path. */
     public void heartbeatOnce() {
-        if (!enabled()) {
-            return;
+        synchronized (heartbeatLock) {
+            if (registrationStopped || !enabled()) {
+                return;
+            }
+            Instant now = Instant.now();
+            ClusterNode node = repository.findById(identity.registryId())
+                    .orElseGet(ClusterNode::new);
+            node.setNodeId(identity.registryId());
+            node.setHost(identity.host());
+            node.setPort(identity.port());
+            node.setVersion(identity.version());
+            // The row represents the logical node, so a restart moves its start time to the
+            // new process instead of preserving the first-ever boot.
+            node.setStartedAt(identity.startedAt());
+            node.setHeartbeatAt(now);
+            node.setState(state.state().name());
+            repository.save(node);
         }
-        Instant now = Instant.now();
-        ClusterNode node = repository.findById(identity.registryId())
-                .orElseGet(ClusterNode::new);
-        node.setNodeId(identity.registryId());
-        node.setHost(identity.host());
-        node.setPort(identity.port());
-        node.setVersion(identity.version());
-        // The row represents the logical node, so a restart moves its start time to the new
-        // process instead of preserving the first-ever boot.
-        node.setStartedAt(identity.startedAt());
-        node.setHeartbeatAt(now);
-        node.setState(state.state().name());
-        repository.save(node);
     }
 
     /**

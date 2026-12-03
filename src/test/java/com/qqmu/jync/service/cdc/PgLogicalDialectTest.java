@@ -68,6 +68,26 @@ class PgLogicalDialectTest {
 
 
     @Test
+    void onlyVanillaPostgresCanFlushAnIdleSlot() {
+        assertThat(PgLogicalDialect.POSTGRES.canIdleFlush()).isTrue();
+        assertThat(PgLogicalDialect.OPENGAUSS.canIdleFlush()).isFalse();
+    }
+
+    @Test
+    void currentFlushLsnUsesTheDurableFlushFunction() throws SQLException {
+        Connection conn = mock(Connection.class);
+        Statement st = mock(Statement.class);
+        ResultSet rs = mock(ResultSet.class);
+        when(conn.createStatement()).thenReturn(st);
+        when(st.executeQuery(contains("pg_current_wal_flush_lsn"))).thenReturn(rs);
+        when(rs.next()).thenReturn(true);
+        when(rs.getString(1)).thenReturn("0/16BC000");
+
+        assertThat(PgLogicalDialect.POSTGRES.currentFlushLsn(conn)).isEqualTo("0/16BC000");
+        assertThat(PgLogicalDialect.OPENGAUSS.currentFlushLsn(conn)).isNull();
+    }
+
+    @Test
     void detectsOpenGaussFromVersionBanner() {
         assertThat(PgLogicalDialect.detect("(openGauss 5.0.0 build) compiled at 2023-04-18"))
                 .isEqualTo(PgLogicalDialect.OPENGAUSS);

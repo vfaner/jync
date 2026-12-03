@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -97,6 +98,14 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
      */
     static final long DISCOVERY_REFRESH_MS = 60_000L;
 
+    /**
+     * Column bindings are re-read at this cadence. A source ADD COLUMN without recreating
+     * the capture instance is invisible in the CT column set, so without a periodic
+     * metadata refresh the cached binding would keep the stream green while the new
+     * target column is never populated. Five minutes keeps the catalog cost bounded.
+     */
+    static final long BINDING_REFRESH_MS = 5L * 60_000L;
+
     private final Project project;
     private final SyncLockService.LockHandle lock;
     private final SyncContext ctx;
@@ -118,8 +127,11 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
 
     /** P1-6: discovery throttle + the CI names this consumer has already logged. */
     private long lastDiscoveryAtMs;
+    private long lastBindingRefreshAtMs;
     private List<CaptureInstance> cachedCaptureInstances = List.of();
     private final Set<String> knownCaptureInstances = new HashSet<>();
+    /** Capture instance → start_lsn; a change means the instance was re-created. */
+    private final Map<String, String> knownCaptureInstanceStarts = new HashMap<>();
     /**
      * Capture instance → the missing-column description last warned about. A CI whose
      * change table lacks a binding column is skipped every cycle; without this the same
@@ -346,12 +358,28 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                                 + " same LSN", projectId, repair.detail());
                         continue;
                     }
+                    if (!lock.renew()) {
+                        log.warn("SQLServer CDC consumer for project {} stopping: lease lost"
+                                + " (a takeover owns the position); not parking the shared task",
+                                projectId);
+                        stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
+                                ChangeType.INFO, "SQLServer CDC stopped: lease lost", true, 0L);
+                        break;
+                    }
                     fatalStop(projectId, new SQLException("targeted repair "
                             + repair.status() + ": " + repair.detail()),
                             CdcFailureClassifier.Kind.TARGET_TABLE_MISSING);
                     break;
                 }
                 if (kind != CdcFailureClassifier.Kind.TRANSIENT || applyStrikeOut()) {
+                    if (!lock.renew()) {
+                        log.warn("SQLServer CDC consumer for project {} stopping: lease lost"
+                                + " (a takeover owns the position); not parking the shared task",
+                                projectId);
+                        stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
+                                ChangeType.INFO, "SQLServer CDC stopped: lease lost", true, 0L);
+                        break;
+                    }
                     fatalStop(projectId, failure, kind);
                     break;
                 }
@@ -612,7 +640,18 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             captureInstances(conn);
             return out; // nothing new
         }
-        List<CaptureInstance> instances = captureInstances(conn);
+        // A non-empty window must see the CURRENT capture-instance set before the
+        // watermark advances. With the 60s cache a DBA-enabled CI whose capture began
+        // inside this window could be missed; the watermark would then move past its
+        // start_lsn and its first changes would never be read (the later clamp only
+        // covers start_lsn ABOVE the watermark). The catalog query is cheap compared
+        // with the change scan and runs only while a window is actually being consumed.
+        List<CaptureInstance> instances = captureInstances(conn, true);
+        long now = System.currentTimeMillis();
+        if (now - lastBindingRefreshAtMs >= BINDING_REFRESH_MS) {
+            lastBindingRefreshAtMs = now;
+            supplier.invalidateAll();
+        }
         if (instances.isEmpty()) {
             // Nothing will ever show up past fromLsn without DBA action: do NOT advance the
             // watermark — that would hide the gap. Advance to maxLsn only when at least one
@@ -870,6 +909,14 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                         // cycles still lands on a fresh binding).
                         binding = supplier.binding(ci);
                         availableCols = availableColumns(rs);
+                        if (hasUnboundCapturedColumn(binding, availableCols)) {
+                            // The capture instance now carries a column the cached binding
+                            // does not know (typically the table was re-enabled after a
+                            // source ADD COLUMN). Re-read metadata; otherwise the new
+                            // column is silently never applied and the drift check above
+                            // cannot see it.
+                            binding = supplier.refresh(ci);
+                        }
                         List<String> missingCols =
                                 missingBindingColumns(binding, availableCols);
                         if (!missingCols.isEmpty()) {
@@ -1253,24 +1300,42 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
      */
     private void noteCaptureInstanceChanges(List<CaptureInstance> instances) {
         Set<String> found = new HashSet<>();
+        boolean topologyChanged = false;
         for (CaptureInstance ci : instances) {
             found.add(ci.captureInstance);
+            String previousStart =
+                    knownCaptureInstanceStarts.put(ci.captureInstance, ci.startLsn);
             if (knownCaptureInstances.add(ci.captureInstance)) {
+                topologyChanged = true;
                 log.info("SQLServer CDC for project {} picked up capture instance {}"
                         + " ({}.{}); its changes will be synced",
                         project.getId(), ci.captureInstance, ci.schema, ci.table);
+            } else if (previousStart != null && ci.startLsn != null
+                    && !previousStart.equalsIgnoreCase(ci.startLsn)) {
+                topologyChanged = true;
+                log.info("SQLServer CDC for project {}: capture instance {} was re-created"
+                        + " (start_lsn {} -> {}); refreshing column bindings",
+                        project.getId(), ci.captureInstance, previousStart, ci.startLsn);
             }
         }
         for (java.util.Iterator<String> it = knownCaptureInstances.iterator(); it.hasNext(); ) {
             String name = it.next();
             if (!found.contains(name)) {
                 it.remove();
+                knownCaptureInstanceStarts.remove(name);
+                topologyChanged = true;
                 log.warn("SQLServer CDC for project {} no longer sees capture instance {} in"
                         + " cdc.change_tables — CDC was disabled for that table, or the table"
                         + " was dropped, mid-stream. Changes made to it from now on are NOT"
                         + " captured: re-enable CDC on the table and re-baseline it",
                         project.getId(), name);
             }
+        }
+        if (topologyChanged) {
+            // A re-created instance can capture a different column list. The old binding
+            // would omit the new columns (and a cached no-PK sentinel would persist
+            // forever); re-read metadata on the next scan.
+            supplier.invalidateAll();
         }
     }
 
@@ -1290,8 +1355,13 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
     }
 
     private List<CaptureInstance> captureInstances(Connection conn) throws SQLException {
+        return captureInstances(conn, false);
+    }
+
+    private List<CaptureInstance> captureInstances(Connection conn, boolean force)
+            throws SQLException {
         long now = System.currentTimeMillis();
-        if (now - lastDiscoveryAtMs < DISCOVERY_REFRESH_MS) {
+        if (!force && now - lastDiscoveryAtMs < DISCOVERY_REFRESH_MS) {
             return cachedCaptureInstances;
         }
         lastDiscoveryAtMs = now;
@@ -1331,7 +1401,9 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         int n = rs.getMetaData().getColumnCount();
         for (int i = 1; i <= n; i++) {
             String name = rs.getMetaData().getColumnName(i);
-            if (name != null) out.add(name.toLowerCase(Locale.ROOT));
+            if (name != null && !name.isBlank()) {
+                out.add(name.toLowerCase(Locale.ROOT));
+            }
         }
         return out;
     }
@@ -1352,6 +1424,28 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             }
         }
         return missing;
+    }
+
+    /**
+     * True when the capture instance carries a captured (non {@code __$} CDC system)
+     * column the cached binding does not contain. The CT column set is the evidence that
+     * the source schema / capture instance changed; re-reading the binding then makes
+     * {@link #missingBindingColumns} and the row reader see the new column.
+     */
+    static boolean hasUnboundCapturedColumn(CdcTableBinding binding, Set<String> availableCols) {
+        if (binding == null || !binding.isApplicable()) {
+            return false;
+        }
+        Set<String> bound = new HashSet<>();
+        for (String col : binding.columnNames()) {
+            bound.add(col.toLowerCase(Locale.ROOT));
+        }
+        for (String col : availableCols) {
+            if (!col.isBlank() && !col.startsWith("__$") && !bound.contains(col)) {
+                return true;
+            }
+        }
+        return false;
     }
 
 
@@ -1573,12 +1667,23 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
 
         private final Map<String, Object> cache =
                 Collections.synchronizedMap(new LinkedHashMap<>());
+        /** When a negative sentinel was cached; a later PK addition must be noticed. */
+        private final Map<String, Long> negativeCachedAt = new HashMap<>();
 
         CdcTableBinding binding(CaptureInstance ci) {
             String key = keyOf(ci.schema, ci.table);
             Object cached = cache.get(key);
+            if (cached == notMappableSentinel) {
+                Long at = negativeCachedAt.get(key);
+                if (at != null && System.currentTimeMillis() - at < DISCOVERY_REFRESH_MS) {
+                    return null;
+                }
+                cache.remove(key);
+                negativeCachedAt.remove(key);
+                cached = null;
+            }
             if (cached != null) {
-                return cached == notMappableSentinel ? null : (CdcTableBinding) cached;
+                return (CdcTableBinding) cached;
             }
             try (Connection conn = dataSourceManager.getConnection(ctx.getSourceConfig())) {
                 MetadataReader reader = ctx.getSourceReader();
@@ -1587,17 +1692,31 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                     log.warn("SQLServer cannot map source table {}.{} (missing or no PK);"
                             + " skipping its row events", ci.schema, ci.table);
                     cache.put(key, notMappableSentinel);
+                    negativeCachedAt.put(key, System.currentTimeMillis());
                     return null;
                 }
                 CdcTableBinding b = CdcTableBinding.of(ci.schema, ci.table, meta,
                         ctx.getConfig().targetTableName(meta.getName()),
                         Collections.emptyMap());
                 cache.put(key, b);
+                negativeCachedAt.remove(key);
                 return b;
             } catch (SQLException e) {
                 throw new IllegalStateException(
                         "SQLServer metadata read failed for " + key, e);
             }
+        }
+
+        /** Re-read one table's metadata on the next call. */
+        CdcTableBinding refresh(CaptureInstance ci) {
+            invalidate(keyOf(ci.schema, ci.table));
+            return binding(ci);
+        }
+
+        /** A capture instance was re-created; every cached column set may be stale. */
+        void invalidateAll() {
+            cache.clear();
+            negativeCachedAt.clear();
         }
 
         /**
@@ -1608,7 +1727,12 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
          * identically every retry until strike-out.
          */
         void invalidate(CdcTableBinding binding) {
-            cache.remove(keyOf(binding.getDatabase(), binding.getTable()));
+            invalidate(keyOf(binding.getDatabase(), binding.getTable()));
+        }
+
+        private void invalidate(String key) {
+            cache.remove(key);
+            negativeCachedAt.remove(key);
         }
 
         /** Cache keys are lowercase "schema.table"; BindingSupplier stores ci.schema as the binding's database. */

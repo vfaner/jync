@@ -326,12 +326,28 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                                 + " same position", projectId, repair.detail());
                         continue;
                     }
+                    if (!lock.renew()) {
+                        log.warn("YStream consumer for project {} stopping: lease lost (a"
+                                + " takeover owns the position); not parking the shared task",
+                                projectId);
+                        stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
+                                ChangeType.INFO, "YStream consumer stopped: lease lost", true, 0L);
+                        break;
+                    }
                     fatalStop(projectId, new SQLException("targeted repair "
                             + repair.status() + ": " + repair.detail()),
                             CdcFailureClassifier.Kind.TARGET_TABLE_MISSING);
                     break;
                 }
                 if (kind != CdcFailureClassifier.Kind.TRANSIENT || applyStrikeOut()) {
+                    if (!lock.renew()) {
+                        log.warn("YStream consumer for project {} stopping: lease lost (a"
+                                + " takeover owns the position); not parking the shared task",
+                                projectId);
+                        stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
+                                ChangeType.INFO, "YStream consumer stopped: lease lost", true, 0L);
+                        break;
+                    }
                     fatalStop(projectId, failure, kind);
                     break;
                 }

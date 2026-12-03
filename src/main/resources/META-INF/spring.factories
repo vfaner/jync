@@ -3,6 +3,7 @@
 org.springframework.boot.EnvironmentPostProcessor=\
 com.qqmu.jync.config.LegacyStoreMigration,\
 com.qqmu.jync.config.CryptoKeyBootstrap,\
+com.qqmu.jync.config.MetadataStoreBootstrap,\
 com.qqmu.jync.config.PostgresLobMigration
 
 # Runs after logging is configured but before any bean (datasource included) is created, so a

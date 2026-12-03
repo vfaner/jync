@@ -260,7 +260,17 @@ public class MySqlDialect extends AbstractSqlDialect {
         // ENUM/SET accept their label text.
         String declaration = column.getTypeDeclaration();
         if (declaration != null && !declaration.isBlank()) {
-            return declaration.trim();
+            String trimmed = declaration.trim();
+            String lower = trimmed.toLowerCase(Locale.ROOT);
+            if (lower.startsWith("timestamp")) {
+                // The reader hands a MySQL TIMESTAMP over as the session wall clock string.
+                // Landing it in another TIMESTAMP makes the target server reinterpret that
+                // wall clock in its own session zone, shifting the stored instant when the
+                // two servers disagree. Keep the source precision but land as DATETIME.
+                String precision = lower.substring("timestamp".length());
+                return precision.startsWith("(") ? "DATETIME" + precision : "DATETIME";
+            }
+            return trimmed;
         }
         switch (type) {
             case "TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT", "JSON",

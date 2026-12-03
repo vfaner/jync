@@ -12,5 +12,6 @@ public interface EtlCheckpointRepository extends JpaRepository<EtlCheckpoint, Lo
 
     Optional<EtlCheckpoint> findByTaskId(Long taskId);
 
+    @Transactional
     void deleteByTaskId(Long taskId);
 }

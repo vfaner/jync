@@ -691,6 +691,12 @@ public final class CdcRuntimeStats {
         return retainedWalBytes;
     }
 
+    /** Clear a stale gauge after the slot was invalidated or disappeared. */
+    public void clearRetainedWal() {
+        retainedWalBytes = null;
+        retainedWalHigh = false;
+    }
+
     public boolean isRetainedWalHigh() {
         return retainedWalHigh;
     }

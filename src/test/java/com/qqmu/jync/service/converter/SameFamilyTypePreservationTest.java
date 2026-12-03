@@ -188,6 +188,15 @@ class SameFamilyTypePreservationTest {
         ColumnMeta datetime = col("DATETIME", TIMESTAMP, 23, null);
         datetime.setTypeDeclaration("datetime(3)");
         assertThat(mysql.mapType(datetime, DatabaseType.MYSQL)).isEqualTo("datetime(3)");
+        // TIMESTAMP is UTC-backed. The reader returns its session wall clock as text, so a
+        // same-family TIMESTAMP target would reinterpret that wall clock in the target
+        // session zone. Keep the precision but land as DATETIME, as the fallback always did.
+        ColumnMeta timestamp = col("TIMESTAMP", TIMESTAMP, 19, null);
+        timestamp.setTypeDeclaration("timestamp(3)");
+        assertThat(mysql.mapType(timestamp, DatabaseType.MYSQL)).isEqualTo("DATETIME(3)");
+        ColumnMeta timestampNoFsp = col("TIMESTAMP", TIMESTAMP, 19, null);
+        timestampNoFsp.setTypeDeclaration("timestamp");
+        assertThat(mysql.mapType(timestampNoFsp, DatabaseType.MYSQL)).isEqualTo("DATETIME");
         // Without the declaration the JDBC-only fallback still cannot render ENUM/SET; BIT
         // lands numerically and geometry in a LONGBLOB.
         assertThat(mysql.mapType(col("ENUM", CHAR, 10, null), DatabaseType.MYSQL))

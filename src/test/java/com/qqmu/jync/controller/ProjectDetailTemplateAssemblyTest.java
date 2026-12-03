@@ -104,6 +104,8 @@ class ProjectDetailTemplateAssemblyTest {
                 .doesNotContain("data-cdc-visibility=\"polling-cdc\"");
         assertThat(read(DETAIL.resolve("cdc-status.html")))
                 .contains("id=\"cdc-card\"")
+                .contains("cdcSlotName")
+                .contains("#{cdc.status.slot}")
                 .doesNotContain("id=\"cronExpression\"");
         assertThat(read(DETAIL.resolve("cdc-idle-poll.html")))
                 .contains("data-cdc-visibility=\"polling-cdc\"")

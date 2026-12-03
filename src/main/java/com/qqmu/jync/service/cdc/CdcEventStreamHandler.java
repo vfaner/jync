@@ -4,10 +4,12 @@ import java.io.IOException;
 import java.io.Serializable;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -182,9 +184,18 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     private final Map<Long, CdcTableBinding> bindings = new LinkedHashMap<>(16, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<Long, CdcTableBinding> eldest) {
-            return size() > MAX_TRACKED_TABLE_IDS;
+            if (size() > MAX_TRACKED_TABLE_IDS) {
+                evictedTableIds.add(eldest.getKey());
+                return true;
+            }
+            return false;
         }
     };
+    /**
+     * Table ids whose binding was evicted by the LRU cap. Seeing a row for one of these
+     * would otherwise look like an ordinary filtered table and be dropped silently.
+     */
+    private final Set<Long> evictedTableIds = new HashSet<>();
     /** "database.table" -> current transaction's buffered changes. */
     private final Map<String, TableChange> buffered = new LinkedHashMap<>();
     private String currentFile;
@@ -500,14 +511,17 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         // open the same table twice (FK cascade + trigger both touching a child) under two ids.
         // Evicting by name would drop the first id's binding and silently skip its row events.
         tableMaps.put(tableId, data);
+        evictedTableIds.remove(tableId);
         String database = data.getDatabase();
         String table = data.getTable();
         if (database == null || !database.equalsIgnoreCase(sourceSchema)) {
             bindings.remove(tableId);
+            evictedTableIds.remove(tableId);
             return;
         }
         if (!config.includesTable(table)) {
             bindings.remove(tableId);
+            evictedTableIds.remove(tableId);
             return;
         }
         CdcTableBinding binding = supplier.binding(database, table);
@@ -516,6 +530,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             // The stats set de-dupes, so repeat TABLE_MAPs report it only once.
             stats.addUnsupportedTable(database + "." + table);
             bindings.remove(tableId);
+            evictedTableIds.remove(tableId);
             return;
         }
         verifyImageMatchesBinding(data, binding);
@@ -565,6 +580,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     private void onWrite(WriteRowsEventData data) {
         CdcTableBinding binding = bindings.get(data.getTableId());
         if (binding == null) {
+            rejectEvictedBinding(data.getTableId());
             logIgnoredRows(data.getTableId(), data.getRows().size());
             return;
         }
@@ -584,6 +600,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     private void onUpdate(UpdateRowsEventData data) {
         CdcTableBinding binding = bindings.get(data.getTableId());
         if (binding == null) {
+            rejectEvictedBinding(data.getTableId());
             logIgnoredRows(data.getTableId(), data.getRows().size());
             return;
         }
@@ -615,6 +632,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     private void onDelete(DeleteRowsEventData data) {
         CdcTableBinding binding = bindings.get(data.getTableId());
         if (binding == null) {
+            rejectEvictedBinding(data.getTableId());
             logIgnoredRows(data.getTableId(), data.getRows().size());
             return;
         }
@@ -736,10 +754,12 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                 try {
                     long createdPosition = header.getNextPosition() > 0
                             ? header.getNextPosition() : lastNextPosition;
-                    newTableSink.created(data.getDatabase(), singleTable, normalized,
+                    // The statement's own schema wins: CREATE TABLE src.t executed from a
+                    // session whose default database is other must probe src, not other.
+                    newTableSink.created(owningSchema, singleTable, normalized,
                             currentFile, createdPosition);
                 } catch (RuntimeException e) {
-                    log.warn("New-table sink failed for {}.{}: {}", data.getDatabase(),
+                    log.warn("New-table sink failed for {}.{}: {}", owningSchema,
                             singleTable, e.toString());
                 }
             }
@@ -1082,6 +1102,19 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         unmappableLoggedAt.put(key, now);
         log.error("Skipping {} row on {}.{}: unmappable column '{}' (type {})",
                 operation, binding.getDatabase(), binding.getTable(), e.getColumn(), e.getTypeName(), e);
+    }
+
+    /**
+     * A row for a table id whose binding was evicted cannot be decoded. Failing is safer
+     * than the old silent skip + watermark advance: the transaction is re-read from the
+     * same position and the operator gets a named limit instead of permanently missing rows.
+     */
+    private void rejectEvictedBinding(long tableId) {
+        if (evictedTableIds.contains(tableId)) {
+            throw new IllegalStateException("CDC table-id binding cache evicted table id "
+                    + tableId + " while its rows were still in the transaction; the "
+                    + "transaction has too many table instances to apply safely");
+        }
     }
 
     private void logIgnoredRows(long tableId, int rowCount) {

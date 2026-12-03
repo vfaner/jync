@@ -140,13 +140,36 @@ class ClusterNodeServiceTest {
         service.reconcile();
         verify(repository).save(any());
         // Rows from the old per-process key are removed on every registry start.
-        verify(repository).deleteStaleRows("db-node-1", 8443, "db-node-1:8443");
+        verify(repository).deleteStaleRows("db-node-1", 8443, 8443, "db-node-1:8443");
 
         when(settings.findBoolean(SystemSettingKey.CLUSTER_ENABLED))
                 .thenReturn(Optional.of(false));
         when(settings.revision()).thenReturn(1L);
         service.reconcile();
         verify(repository).deleteById(identity.registryId());
+    }
+
+    /**
+     * The registry row stores the serving port (HTTPS 8443 here), while the stable registry
+     * key uses the HTTP port (8080). Stale per-process rows from the same logical node carry
+     * the serving port, so cleanup must match both or they survive for the pruning week.
+     */
+    @Test
+    void staleRowCleanupMatchesBothTheServingAndRegistryPorts() {
+        NodeIdentity tlsIdentity = new NodeIdentity("db-node-1", 8443, 8080,
+                "abcdef123456", "2.6.0");
+        when(repository.findById(tlsIdentity.registryId())).thenReturn(Optional.empty());
+        enableRegistry();
+        ClusterNodeService service = new ClusterNodeService(repository, tlsIdentity, state,
+                new ClusterEnabledResolver(settings, ""), properties, cdcConsumers, etlScheduler);
+
+        service.reconcile();
+
+        verify(repository).deleteStaleRows("db-node-1", 8443, 8080, "db-node-1:8080");
+        ArgumentCaptor<ClusterNode> saved = ArgumentCaptor.forClass(ClusterNode.class);
+        verify(repository).save(saved.capture());
+        assertThat(saved.getValue().getPort()).isEqualTo(8443);
+        assertThat(saved.getValue().getNodeId()).isEqualTo("db-node-1:8080");
     }
 
     private static ClusterNode node(String id, Instant heartbeat, String status) {

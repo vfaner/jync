@@ -117,6 +117,10 @@
                          th:text="#{cdc.status.position.age(${cdcPositionAgeSeconds})}">age</div>
                 </dd>
             </div>
+            <div class="kv wide" th:if="${cdcSlotName != null}">
+                <dt th:text="#{cdc.status.slot}">Replication slot</dt>
+                <dd><span class="chip mono" th:text="${cdcSlotName}">jync_17</span></dd>
+            </div>
             <th:block th:if="${stats != null}">
                 <!--/* 「上次事件」而不是「落后 N 秒」:源库空闲时后者会一直涨,读起来像永远
                        追不上;这里给的是处理时刻,没有事件就是 —。 */-->

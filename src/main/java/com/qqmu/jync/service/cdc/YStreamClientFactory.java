@@ -68,6 +68,15 @@ public class YStreamClientFactory {
             } catch (RuntimeException ignored) {
                 log.debug("Closing a failed YStream client attempt threw; ignoring", ignored);
             }
+            if (isRecoverPositionRejected(e)) {
+                // The service is still the same one, so its RESTART_POSITION check cannot
+                // see this: the compacted log no longer contains the stored commit SCN.
+                // Reconnecting replays the same rejection forever.
+                throw YStreamFatalException.blocked(
+                        "YStream rejected the stored RECOVER position ("
+                                + recoverFrom.text() + ") as outside the retained log: "
+                                + e.getMessage() + "; rebuild the baseline", e);
+            }
             throw e;
         }
         log.info("Opened YStream stream '{}' at {}", serviceName, recoverFrom.text());
@@ -124,5 +133,30 @@ public class YStreamClientFactory {
         return new YStreamPosition(position.getCommitScn().getScn(),
                 log.getInstanceId() & 0xFF, log.getGroupLsn(),
                 log.getGroupOffset(), log.getBatchRowId());
+    }
+
+    /**
+     * The YStream server reports an unusable RECOVER position inside a generic server
+     * error packet; the library does not type it. Only the wording distinguishes it from a
+     * transient link failure, so keep the match narrow: a position/recover word plus a
+     * rejection word, in the exception or any cause.
+     */
+    static boolean isRecoverPositionRejected(Throwable failure) {
+        for (Throwable c = failure; c != null; c = c.getCause() == c ? null : c.getCause()) {
+            String m = c.getMessage() == null ? "" : c.getMessage().toLowerCase(java.util.Locale.ROOT);
+            boolean position = m.contains("position") || m.contains("recover")
+                    || m.contains("位点") || m.contains("恢复位置");
+            boolean rejected = m.contains("out of range") || m.contains("invalid")
+                    || m.contains("expired") || m.contains("too old")
+                    || m.contains("retention") || m.contains("does not exist")
+                    || m.contains("not exist") || m.contains("not found")
+                    || m.contains("outside") || m.contains("too far")
+                    || m.contains("not available") || m.contains("超出")
+                    || m.contains("失效");
+            if (position && rejected) {
+                return true;
+            }
+        }
+        return false;
     }
 }

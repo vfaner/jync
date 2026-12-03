@@ -36,9 +36,10 @@ public class SsoHeaderAuthenticationFilter extends OncePerRequestFilter {
 
     private static final List<String> SKIPPED_PATHS = List.of(
             "/login", "/login/local", "/login/oa", "/favicon.ico", "/error",
-            // SecurityConfig leaves this endpoint public; the controller checks its own
-            // bearer token. Header-SSO must not turn a Prometheus scrape into a 403/302.
-            "/api/metrics/prometheus");
+            // SecurityConfig leaves these endpoints public; each controller checks its own
+            // credential. Header-SSO must not turn a Prometheus scrape, a readiness probe or
+            // the loopback preStop drain into a 403/302.
+            "/api/metrics/prometheus", "/api/health/cluster", "/api/cluster/drain");
     private static final List<String> SKIPPED_PREFIXES = List.of(
             "/sso/", "/css/", "/js/", "/img/", "/vendor/", "/assets/");
 

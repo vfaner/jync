@@ -86,7 +86,7 @@ class DmLogMinerDialectTest {
         fx.highWater(43992L);
 
         assertThat(DmLogMinerDialect.INSTANCE.highWaterScn(fx.conn)).isEqualTo(43992L);
-        verify(fx.st).executeQuery("SELECT MAX(NEXT_CHANGE#) FROM V$ARCHIVED_LOG");
+        verify(fx.st).executeQuery(DmLogMinerDialect.Q_HIGH_WATER);
     }
 
     @Test

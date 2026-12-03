@@ -222,6 +222,21 @@ public class ChangeDetector {
         };
     }
 
+    /**
+     * MySQL's {@code COLUMN_TYPE} carries ENUM/SET labels and spatial subtypes that the JDBC
+     * signature does not. It is ignored when the stored snapshot predates the field (null),
+     * so upgrading does not reissue every ENUM column; once a snapshot has it, a label
+     * change is a real structural change.
+     */
+    private static boolean typeDeclarationChanged(ColumnMeta current, ColumnMeta previous) {
+        String before = previous.getTypeDeclaration();
+        if (before == null || before.isBlank()) {
+            return false;
+        }
+        String now = current.getTypeDeclaration();
+        return now != null && !now.equals(before);
+    }
+
     private void diffColumns(TableMeta current, TableMeta previous, List<ChangeEvent> events) {
         Map<String, ColumnMeta> currentCols = current.columnsByUpperName();
         Map<String, ColumnMeta> previousCols = previous.columnsByUpperName();
@@ -235,7 +250,8 @@ public class ChangeDetector {
                 event.setDetailName(col.getName());
                 event.setSourceTable(current);
                 events.add(event);
-            } else if (!col.signature().equals(old.signature())) {
+            } else if (!col.signature().equals(old.signature())
+                    || typeDeclarationChanged(col, old)) {
                 ChangeEvent event = ChangeEvent.of(ObjectType.COLUMN, ChangeType.ALTER,
                         current.getName(),
                         "Column " + col.getName() + " changed: " + old + " -> " + col, col);

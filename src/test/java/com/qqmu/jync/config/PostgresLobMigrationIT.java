@@ -97,9 +97,9 @@ class PostgresLobMigrationIT {
         oidTable("database_config", "password_enc", "secret");
         try (Statement statement = connection.createStatement()) {
             statement.execute("create table jync_cluster_node (node_id varchar(160) primary key, "
-                    + "heartbeat_at timestamp with time zone)");
+                    + "state varchar(16), heartbeat_at timestamp with time zone)");
             statement.execute("insert into jync_cluster_node values ("
-                    + "'another-host:8080', now())");
+                    + "'another-host:8080', 'ACTIVE', now())");
         }
 
         assertThatThrownBy(() -> PostgresLobMigration.migrate(connection, environment))
@@ -115,9 +115,9 @@ class PostgresLobMigrationIT {
         String host = java.net.InetAddress.getLocalHost().getHostName();
         try (Statement statement = connection.createStatement()) {
             statement.execute("create table jync_cluster_node (node_id varchar(160) primary key, "
-                    + "heartbeat_at timestamp with time zone)");
+                    + "state varchar(16), heartbeat_at timestamp with time zone)");
             statement.execute("insert into jync_cluster_node values ('"
-                    + host + ":8080:abcdef123456', now())");
+                    + host + ":8080:abcdef123456', 'ACTIVE', now())");
         }
 
         PostgresLobMigration.migrate(connection, environment);

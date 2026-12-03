@@ -152,6 +152,11 @@ public class SyncLockService {
         return tryAcquire(projectId, properties.getLockTtlMs(), MAX_WATCHDOG_TTLS, false);
     }
 
+    /** True from the first moment the node starts draining (before consumer stopAll). */
+    public boolean isDraining() {
+        return state.draining();
+    }
+
     /**
      * Long-lived lease for daemon consumers (CDC). Renewals are unbounded: the lease
      * dies only when the process dies or the store becomes unreachable, which is

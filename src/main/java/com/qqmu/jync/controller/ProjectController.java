@@ -56,6 +56,7 @@ import com.qqmu.jync.service.cdc.CdcPositionStore;
 import com.qqmu.jync.service.cdc.CdcProbeResult;
 import com.qqmu.jync.service.cdc.CdcReconnectBackoff;
 import com.qqmu.jync.service.cdc.CdcRuntimeStats;
+import com.qqmu.jync.service.cdc.PgLogicalCdcConsumer;
 import com.qqmu.jync.service.projection.redis.RedisTargetService;
 import com.qqmu.jync.service.projection.redis.RedisValueFormat;
 import com.qqmu.jync.service.task.FullLoadCapacity;
@@ -780,6 +781,7 @@ public class ProjectController {
         }
         model.addAttribute("cdcPosition", cdcPosition);
         model.addAttribute("cdcStats", cdcStats);
+        model.addAttribute("cdcSlotName", cdcSlotName(project, current));
         model.addAttribute("cdcPositionAgeSeconds", positionAgeSeconds(cdcPosition));
         model.addAttribute("cdcBaselinePending", cdcActive
                 && (cdcPosition == null || !Boolean.TRUE.equals(cdcPosition.isBaselineDone())));
@@ -1087,6 +1089,25 @@ public class ProjectController {
                 && cdcOperationsService.hasLegacyExternalBaselineEvidence(project.getId());
     }
 
+    /**
+     * The PostgreSQL logical replication slot name for this project, shown in the CDC card
+     * so an operator can inspect or drop it on the source without guessing. A project that
+     * is not a PG logical CDC task has no slot; an invalid configured prefix also leaves the
+     * field empty rather than breaking the page.
+     */
+    private String cdcSlotName(Project project, CaptureStrategy strategy) {
+        if (project == null || strategy != CaptureStrategy.PG_LOGICAL_CDC) {
+            return null;
+        }
+        try {
+            return PgLogicalCdcConsumer.slotName(project.getId(), properties);
+        } catch (RuntimeException e) {
+            log.debug("Could not compute the PG replication slot name for project {}: {}",
+                    project.getId(), e.toString());
+            return null;
+        }
+    }
+
     /** Age of the persisted position, including when the consumer lives on another node. */
     private static Long positionAgeSeconds(CdcPosition position) {
         if (position == null || position.getUpdatedAt() == null) {
@@ -1107,13 +1128,15 @@ public class ProjectController {
             // The card's data-refresh-url is built from the project id; keep the fragment
             // self-contained so the browser can keep polling after adopting fresh markup.
             model.addAttribute("project", project);
-            cdcActive = projectService.loadConfig(project)
-                    .getCaptureStrategyOrDefault().isLogCdc();
+            CaptureStrategy strategy = projectService.loadConfig(project)
+                    .getCaptureStrategyOrDefault();
+            cdcActive = strategy.isLogCdc();
             if (cdcActive) {
                 cdcPosition = cdcPositionStore.find(id).orElse(null);
                 CdcRuntimeStats stats = cdcConsumerManager.statsFor(id);
                 cdcStats = stats == null ? null : stats.snapshot();
             }
+            model.addAttribute("cdcSlotName", cdcSlotName(project, strategy));
         }
         model.addAttribute("cdcActive", cdcActive);
         model.addAttribute("cdcPosition", cdcPosition);

@@ -146,6 +146,24 @@ class DataSourceManagerJdbcUrlTest {
     }
 
     @Test
+    void aSemicolonStyleGaussDbUrlGetsASemicolonSeparatedStringtype() {
+        DatabaseConfig c = config(DatabaseType.GAUSSDB, "h", 8000);
+        c.setCustomUrl("jdbc:gaussdb://h:8000/db;batchMode=on");
+
+        assertThat(manager.buildJdbcUrl(c)).isEqualTo(
+                "jdbc:gaussdb://h:8000/db;batchMode=on;blobMode=off;stringtype=unspecified");
+    }
+
+    @Test
+    void anExplicitStringtypeInASemicolonStyleGaussDbUrlIsRespected() {
+        DatabaseConfig c = config(DatabaseType.GAUSSDB, "h", 8000);
+        c.setCustomUrl("jdbc:gaussdb://h:8000/db;stringtype=varchar");
+
+        assertThat(manager.buildJdbcUrl(c)).isEqualTo(
+                "jdbc:gaussdb://h:8000/db;stringtype=varchar;blobMode=off");
+    }
+
+    @Test
     void anExplicitBlobModeSettingIsNotOverridden() {
         DatabaseConfig c = config(DatabaseType.GAUSSDB, "h", 8000);
         c.setExtraParams("blobMode=on");

@@ -569,6 +569,22 @@ class CdcOperationsServiceTest {
         verifyNoInteractions(stateWriter, taskStore, auditService, changeLogRepository);
     }
 
+    /** A drained process no-ops every ensureStarted; refuse before deleting the anchor. */
+    @Test
+    void rebaselineRefusedOnADrainingNodeBeforeAnyMutation() {
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(cdcProject("proj")));
+        when(cdcManager.isDraining()).thenReturn(true);
+
+        assertThatThrownBy(() -> service.rebaseline(1L))
+                .isInstanceOf(CdcNotHolderException.class)
+                .hasMessage("error.cdc.rebaseline.draining");
+
+        verify(cdcManager, never()).ensureStopped(anyLong());
+        verify(cdcManager, never()).ensureStarted(any());
+        verify(positionStore, never()).delete(anyLong());
+        verifyNoInteractions(stateWriter, taskStore, auditService, changeLogRepository);
+    }
+
     /**
      * FIX 1 用例 ②:本节点就是持有者(注册表有消费者)→ 门放行,五连照常执行;
      * statsFor 非空即短路,租约查询根本不该发生(本地注册优先于租约行的任何说法)。

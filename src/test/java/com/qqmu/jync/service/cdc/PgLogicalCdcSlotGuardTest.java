@@ -40,11 +40,16 @@ class PgLogicalCdcSlotGuardTest {
     private Statement create;
 
     private void sourceWithSlot(boolean present) throws SQLException {
+        sourceWithSlot(present, present ? "0/16B6C50" : null);
+    }
+
+    private void sourceWithSlot(boolean present, String restartLsn) throws SQLException {
         conn = mock(Connection.class);
         check = mock(Statement.class);
         create = mock(Statement.class);
         ResultSet rs = mock(ResultSet.class);
         when(rs.next()).thenReturn(present);
+        when(rs.getString(1)).thenReturn(restartLsn);
         when(check.executeQuery(anyString())).thenReturn(rs);
         // The existence check is always the first statement; a create is a second one.
         when(conn.createStatement()).thenReturn(check, create);
@@ -76,6 +81,66 @@ class PgLogicalCdcSlotGuardTest {
         PgLogicalCdcConsumer.ensureSlot(conn, "jync_1", "  ");
 
         verify(create).execute(contains("pg_create_logical_replication_slot"));
+    }
+
+    @Test
+    void anInvalidSlotAfterACommitIsReportedAsAPurgeWithoutRecreatingIt() throws Exception {
+        sourceWithSlot(true, null);
+
+        assertThatThrownBy(() -> PgLogicalCdcConsumer.ensureSlot(conn, "jync_1", "0/16B6C50"))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("PG cdc purge")
+                .hasMessageContaining("restart_lsn is NULL")
+                .hasMessageContaining("jync_1");
+        verify(check, never()).execute(contains("pg_create_logical_replication_slot"));
+        verify(create, never()).execute(anyString());
+    }
+
+    /**
+     * The rebaseline path deletes the committed position first, so ensureSlot sees no
+     * position. The invalid slot has no usable WAL and is safe to drop; recreating it is
+     * what makes the one-click rebuild actually recover instead of re-hitting the same row.
+     */
+    @Test
+    void anInvalidSlotWithoutACommittedPositionIsDroppedAndRecreated() throws Exception {
+        sourceWithSlot(true, null);
+
+        PgLogicalCdcConsumer.ensureSlot(conn, "jync_1", null);
+
+        verify(check).execute(contains("pg_drop_replication_slot"));
+        verify(create).execute(contains("pg_create_logical_replication_slot"));
+    }
+
+    /**
+     * A baseline that stopped halfway keeps its anchor and chunk checkpoints. Its position
+     * row is not-done, so the caller cannot pass an LSN as "committed", but recreating the
+     * lost slot at "now" would still skip every change between the anchor and now while the
+     * baseline resumes only the unfinished tables. That is silent data loss, so a pending
+     * baseline must park even when the anchor LSN is unavailable.
+     */
+    @Test
+    void anInvalidSlotWithAPendingBaselineIsAPurgeEvenWithoutAnLsn() throws Exception {
+        sourceWithSlot(true, null);
+
+        assertThatThrownBy(() -> PgLogicalCdcConsumer.ensureSlot(conn, "jync_1", null, false))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("PG cdc purge")
+                .hasMessageContaining("restart_lsn is NULL")
+                .hasMessageContaining("recorded baseline anchor");
+        verify(check, never()).execute(contains("pg_drop_replication_slot"));
+        verify(create, never()).execute(anyString());
+    }
+
+    /** The same guard for a slot an operator already removed from the source. */
+    @Test
+    void aMissingSlotWithAPendingBaselineIsAPurgeEvenWithoutAnLsn() throws Exception {
+        sourceWithSlot(false);
+
+        assertThatThrownBy(() -> PgLogicalCdcConsumer.ensureSlot(conn, "jync_1", null, false))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("PG cdc purge")
+                .hasMessageContaining("recorded baseline anchor");
+        verify(create, never()).execute(anyString());
     }
 
     @Test
@@ -120,9 +185,13 @@ class PgLogicalCdcSlotGuardTest {
         assertThat(PgLogicalCdcConsumer.readRetainedWalBytes(conn, "jync_1")).isNull();
     }
 
-    /** A SQL NULL (no restart_lsn yet) must not read as "0 bytes held". */
+    /**
+     * A SQL NULL means restart_lsn is NULL (PostgreSQL invalidated the slot). It must not
+     * read as "0 bytes held"; the -1 sentinel lets the panel clear the stale value instead
+     * of keeping the last pre-invalidation reading.
+     */
     @Test
-    void retainedWalIsUnknownWhenTheColumnIsNull() throws Exception {
+    void retainedWalReportsAnInvalidatedSlotDistinctlyFromUnknown() throws Exception {
         Connection conn = mock(Connection.class);
         Statement st = mock(Statement.class);
         ResultSet rs = mock(ResultSet.class);
@@ -132,7 +201,7 @@ class PgLogicalCdcSlotGuardTest {
         when(rs.getLong(1)).thenReturn(0L);
         when(rs.wasNull()).thenReturn(true);
 
-        assertThat(PgLogicalCdcConsumer.readRetainedWalBytes(conn, "jync_1")).isNull();
+        assertThat(PgLogicalCdcConsumer.readRetainedWalBytes(conn, "jync_1")).isEqualTo(-1L);
     }
 
     /**

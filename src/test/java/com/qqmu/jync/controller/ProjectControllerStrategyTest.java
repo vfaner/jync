@@ -632,7 +632,8 @@ class ProjectControllerStrategyTest {
         assertThat(disabledPage).contains(
                 "data-confirm=\"Rebuilding the baseline clears the current progress and the"
                         + " error state and does not start sync; the next start runs a fresh"
-                        + " full load. Continue?\"");
+                        + " full load. Unless the project option Empty target table before the first load is enabled,"
+                        + " the target table is NOT cleared. Continue?\"");
 
         stubCdcDetail(true);
         String enabledPage = mvc.perform(get("/projects/1").locale(Locale.ENGLISH))
@@ -640,8 +641,12 @@ class ProjectControllerStrategyTest {
                 .andReturn().getResponse().getContentAsString();
         assertThat(enabledPage).contains(
                 "data-confirm=\"Rebuilding the baseline stops the consumer, clears the"
-                        + " position and table progress, and reloads the target in full;"
-                        + " target data may briefly lag. Continue?\"");
+                        + " position and table progress, and reloads the target in full."
+                        + " Unless the project option Empty target table before the first load is"
+                        + " enabled, the target table is NOT cleared (rows are upserted), so rows"
+                        + " deleted at the source during the gap remain; enable Empty target"
+                        + " table before the first load or run a full comparison to reconcile. Target"
+                        + " data may briefly lag. Continue?\"");
     }
 
     /** The markup strictly inside the baseline group body (up to its own closing div). */

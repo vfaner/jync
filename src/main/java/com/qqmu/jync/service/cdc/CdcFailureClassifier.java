@@ -55,6 +55,19 @@ public final class CdcFailureClassifier {
     }
 
     public static Kind classify(Throwable t) {
+        // The target-missing sentinel wins over every cause: its underlying SQLException
+        // can itself be ORA-00942 ("table or view does not exist"), which is a missing
+        // TARGET table to repair, not a source grant problem.
+        if (hasTargetTableMissingCause(t)) {
+            return Kind.TARGET_TABLE_MISSING;
+        }
+        // Authentication/permission causes are checked before any outer wrapper. LogMiner's
+        // ADD_LOGFILE wrapper says "LogMiner cannot add archive file" for every failure; a
+        // missing EXECUTE grant (ORA-01031) would otherwise be parked as an archive purge and
+        // the operator told to rebuild a baseline that cannot fix the grant.
+        if (hasAuthenticationCause(t)) {
+            return Kind.AUTH_FAILURE;
+        }
         for (Throwable c = t; c != null; c = c.getCause() == c ? null : c.getCause()) {
             String message = c.getMessage() == null
                     ? "" : c.getMessage().toLowerCase(Locale.ROOT);
@@ -88,11 +101,30 @@ public final class CdcFailureClassifier {
                     // PG logical decoding — the mirrored sentinel PgLogicalCdcConsumer
                     // throws when the slot is gone but a committed position exists (see
                     // ensureSlot). The WAL in between is unreachable; re-baseline.
-                    || message.contains("pg cdc purge")) {
+                    || message.contains("pg cdc purge")
+                    // PG invalidated a slot it still lists (restart_lsn NULL) because
+                    // max_slot_wal_keep_size/disk pressure discarded its WAL, or a failover
+                    // restored the catalogue without the WAL. The peek error below is the
+                    // same dead end; retrying only hot-loops.
+                    || message.contains("can no longer get changes from replication slot")
+                    || message.contains("has never previously reserved wal, or has been invalidated")) {
                 return Kind.PURGED;
             }
             if (message.contains("without a recorded scn anchor")
-                    || message.contains("slot-prefix") || message.contains("slot prefix")) {
+                    || message.contains("slot-prefix") || message.contains("slot prefix")
+                    // MySQL compressed binlog payloads Jync cannot decode: the event sits
+                    // at the same position forever, so reconnecting replays the same wall.
+                    // The source must disable binlog_transaction_compression or Jync must
+                    // be upgraded; parking names that remedy instead of hot-looping.
+                    || message.contains("unsupported binlog transaction compression type")
+                    || message.contains("compressed binlog transaction payload")
+                    || message.contains("compressed binlog transaction has no end")
+                    || message.contains("nested compressed binlog transaction")
+                    // The source is configured with MINIMAL/NOBLOB row images; every
+                    // UPDATE/DELETE is unapplicable at the same position. Docs promise a
+                    // park, not an endless reconnect.
+                    || message.contains("binlog_row_image must be full")
+                    || message.contains("cdc table-id binding cache evicted")) {
                 // Configuration/state that a reconnect cannot repair; park for a human.
                 return Kind.SCHEMA_CONFLICT;
             }
@@ -115,7 +147,15 @@ public final class CdcFailureClassifier {
                     // when NO redo covers the requested SCN range — the logs were
                     // recycled. Retry re-asks the same empty range forever; the remedy
                     // is the PURGED one: re-baseline from a fresh snapshot.
-                    || message.contains("ora-01403")) {
+                    || message.contains("ora-01403")
+                    // LogMinerSession's own wrappers for the same condition, thrown before
+                    // START_LOGMNR (so no ORA code is attached): no archived/online redo
+                    // covers the resume SCN, or the archive chain no longer covers the
+                    // baseline anchor. Retrying repeats the same empty range forever.
+                    || message.contains("no archived or online redo logs cover scn")
+                    || message.contains("no archived log or current redo covers the")
+                    || message.contains("the archive stream was purged while the baseline ran")
+                    || message.contains("logminer purge")) {
                 return Kind.PURGED;
             }
             if (message.contains("ora-01031")        // insufficient privileges
@@ -203,6 +243,49 @@ public final class CdcFailureClassifier {
             }
         }
         return Kind.TRANSIENT;
+    }
+
+    private static boolean hasTargetTableMissingCause(Throwable t) {
+        String marker = CdcTargetTableMissingException.PREFIX.toLowerCase(Locale.ROOT);
+        for (Throwable c = t; c != null; c = c.getCause() == c ? null : c.getCause()) {
+            String message = c.getMessage() == null
+                    ? "" : c.getMessage().toLowerCase(Locale.ROOT);
+            if (message.contains(marker)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Definite credential/grant failures anywhere in the cause chain. */
+    private static boolean hasAuthenticationCause(Throwable t) {
+        for (Throwable c = t; c != null; c = c.getCause() == c ? null : c.getCause()) {
+            String message = c.getMessage() == null
+                    ? "" : c.getMessage().toLowerCase(Locale.ROOT);
+            if (message.contains("ora-01031")
+                    || message.contains("ora-01017")
+                    || message.contains("ora-28000")
+                    || message.contains("ora-28001")
+                    || message.contains("ora-65040")
+                    || message.contains("ora-00942")
+                    || message.contains("access denied")
+                    || message.contains("login failed for user")
+                    || message.contains("permission was denied")
+                    || c.getClass().getName().toLowerCase(Locale.ROOT)
+                            .contains("authenticationexception")) {
+                return true;
+            }
+            if (c instanceof java.sql.SQLException sql) {
+                String state = sql.getSQLState();
+                if (state != null) {
+                    String upper = state.toUpperCase(Locale.ROOT);
+                    if (upper.startsWith("28") || upper.equals("42501")) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     /**

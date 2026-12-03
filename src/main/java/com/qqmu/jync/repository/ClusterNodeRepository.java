@@ -28,15 +28,18 @@ public interface ClusterNodeRepository extends JpaRepository<ClusterNode, String
     int deleteByHeartbeatAtBefore(@Param("before") Instant before);
 
     /**
-     * Removes rows for this host and stable HTTP port written before the registry key became
-     * stable. Those rows carry a per-process random suffix ({@code host:port:instance}) and
-     * otherwise remain as STOPPED/offline entries for the pruning week. The stable row itself
-     * is excluded by node id.
+     * Removes rows for this logical node written before the registry key became stable.
+     * Those rows carry a per-process random suffix ({@code host:port:instance}) and
+     * otherwise remain as STOPPED/offline entries for the pruning week. The row stores the
+     * serving port (HTTPS when the app's connector is active), while the registry key uses
+     * the stable HTTP port, so both must be matched. The stable row itself is excluded by
+     * node id.
      */
     @Modifying
     @Transactional
-    @Query("delete from ClusterNode n where n.host = :host and n.port = :port"
-            + " and n.nodeId <> :nodeId")
-    int deleteStaleRows(@Param("host") String host, @Param("port") Integer port,
+    @Query("delete from ClusterNode n where n.host = :host"
+            + " and n.port in (:servingPort, :registryPort) and n.nodeId <> :nodeId")
+    int deleteStaleRows(@Param("host") String host, @Param("servingPort") Integer servingPort,
+                        @Param("registryPort") Integer registryPort,
                         @Param("nodeId") String nodeId);
 }

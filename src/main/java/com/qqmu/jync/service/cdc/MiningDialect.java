@@ -55,6 +55,17 @@ public interface MiningDialect {
     String contentsQuery(Connection source) throws SQLException;
 
     /**
+     * Start SCN of the oldest still-open transaction, or null when there is none. A
+     * transaction that started before the resume SCN but has not committed is absent from
+     * COMMITTED_DATA_ONLY; advancing the watermark past its start would make the next
+     * session exclude the log files holding its DML. Dialects that cannot answer return
+     * null (the caller then refuses to move the high-water mark).
+     */
+    default Long oldestActiveTransactionScn(Connection source) throws SQLException {
+        return null;
+    }
+
+    /**
      * The lowest SCN the source can still mine from, or null when this dialect cannot say.
      *
      * <p>Diagnostics only — nothing here decides whether to mine. Oracle answers with the

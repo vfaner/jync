@@ -97,6 +97,19 @@ class HeaderSsoAuthenticationFilterTest {
     }
 
     @Test
+    void thePublicClusterProbeAndDrainHookAreNotIntercepted() throws Exception {
+        for (String path : new String[] {"/api/health/cluster", "/api/cluster/drain"}) {
+            MockFilterChain chain = new MockFilterChain();
+
+            filter.doFilter(request(path, "127.0.0.1"),
+                    new MockHttpServletResponse(), chain);
+
+            assertThat(chain.getRequest()).as(path).isNotNull();
+        }
+        verify(configService, never()).load();
+    }
+
+    @Test
     void aTrustedPeerWithTheIdentityHeaderBecomesASession() throws Exception {
         configureSharedSecret();
         MockHttpServletRequest request = request("/", "127.0.0.1");

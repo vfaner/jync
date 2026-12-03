@@ -30,7 +30,18 @@ public class DriverShim implements Driver {
 
     @Override
     public Connection connect(String url, Properties info) throws SQLException {
-        return delegate.connect(url, info);
+        // A driver loaded from a jar resolves its own resources through the thread context
+        // class loader in several implementations. Hikari/JPA call connect() on the application
+        // thread, whose context loader cannot see the jar, so point it at the driver's loader
+        // for the duration of the call.
+        Thread thread = Thread.currentThread();
+        ClassLoader previous = thread.getContextClassLoader();
+        try {
+            thread.setContextClassLoader(delegate.getClass().getClassLoader());
+            return delegate.connect(url, info);
+        } finally {
+            thread.setContextClassLoader(previous);
+        }
     }
 
     @Override

@@ -66,6 +66,20 @@ class EtlExecutionGuardTest {
     }
 
     @Test
+    void aDrainingNodeRefusesRunsButStillAllowsDefinitionMutations() {
+        com.qqmu.jync.service.cluster.NodeState state =
+                new com.qqmu.jync.service.cluster.NodeState();
+        state.drain();
+        EtlExecutionGuard draining = new EtlExecutionGuard(null, "local", state);
+
+        assertThat(draining.tryAcquire(1L)).isFalse();
+        try (EtlExecutionGuard.MutationLease lease = draining.lockForMutation(2L)) {
+            assertThat(lease.acquired()).isTrue();
+        }
+        assertThat(draining.isLeased(2L)).isFalse();
+    }
+
+    @Test
     void aMutationLeaseOutsideATransactionReleasesOnClose() {
         try (EtlExecutionGuard.MutationLease lease = guard.lockForMutation(5L)) {
             assertThat(lease.acquired()).isTrue();

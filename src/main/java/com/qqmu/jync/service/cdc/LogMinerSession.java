@@ -55,7 +55,7 @@ public class LogMinerSession implements AutoCloseable {
             "SELECT NAME, THREAD#, SEQUENCE#, DEST_ID FROM V$ARCHIVED_LOG"
                     + " WHERE DELETED = 'NO' AND NAME IS NOT NULL"
                     + " AND NVL(STANDBY_DEST, 'NO') = 'NO' AND NVL(STATUS, 'A') = 'A'"
-                    + " AND NEXT_CHANGE# > ?"
+                    + " AND NEXT_CHANGE# >= ?"
                     + " ORDER BY FIRST_CHANGE#, DEST_ID";
 
     private static final String Q_CONTENTS_HEAD =
@@ -85,6 +85,10 @@ public class LogMinerSession implements AutoCloseable {
     private final PreparedStatement cursor;
     private final ResultSet rows;
     private final MiningDialect dialect;
+    /** Oldest transaction open at session start, or null when none. */
+    private final Long activeTransactionFloorScn;
+    /** False when V$TRANSACTION could not be read; then the resume SCN is held. */
+    private final boolean activeTransactionKnown;
     /** RS_ID fragments not yet terminated by ';' — RS_ID → accumulated SQL_REDO. */
     private final Map<String, StringBuilder> pending = new LinkedHashMap<>();
     private boolean closed;
@@ -98,12 +102,20 @@ public class LogMinerSession implements AutoCloseable {
 
     LogMinerSession(Connection source, long startScn, long currentScnAtOpen,
                     PreparedStatement cursor, ResultSet rows, MiningDialect dialect) {
+        this(source, startScn, currentScnAtOpen, cursor, rows, dialect, null, true);
+    }
+
+    LogMinerSession(Connection source, long startScn, long currentScnAtOpen,
+                    PreparedStatement cursor, ResultSet rows, MiningDialect dialect,
+                    Long activeTransactionFloorScn, boolean activeTransactionKnown) {
         this.source = source;
         this.startScn = startScn;
         this.currentScnAtOpen = currentScnAtOpen;
         this.cursor = cursor;
         this.rows = rows;
         this.dialect = dialect;
+        this.activeTransactionFloorScn = activeTransactionFloorScn;
+        this.activeTransactionKnown = activeTransactionKnown;
     }
 
     /**
@@ -124,6 +136,28 @@ public class LogMinerSession implements AutoCloseable {
     /** Upper SCN bound at open (V$DATABASE.CURRENT_SCN at session start). */
     public long highWaterScn() {
         return currentScnAtOpen;
+    }
+
+    /**
+     * Safe resume SCN after this session. Normally the high-water SCN; if a transaction
+     * was already open at session start, its start SCN is the ceiling so the next session
+     * still includes the log files holding that transaction's DML. If V$TRANSACTION
+     * could not be read, the current anchor is held instead of advancing blindly.
+     */
+    public long safeResumeScn() {
+        if (!activeTransactionKnown) {
+            return startScn;
+        }
+        if (activeTransactionFloorScn != null && activeTransactionFloorScn == 0L) {
+            // Active write transaction with no SCN exposed (DM): hold the anchor.
+            return startScn;
+        }
+        long high = highWaterScn();
+        if (activeTransactionFloorScn != null && activeTransactionFloorScn > 0
+                && activeTransactionFloorScn < high) {
+            return activeTransactionFloorScn;
+        }
+        return high;
     }
 
     /**
@@ -341,6 +375,29 @@ public class LogMinerSession implements AutoCloseable {
                                 MiningDialect dialect) throws SQLException {
         dialect.prepareSession(source);
         long highWaterScn = dialect.highWaterScn(source);
+        Long activeFloor = null;
+        boolean activeKnown = true;
+        try {
+            activeFloor = dialect.oldestActiveTransactionScn(source);
+        } catch (SQLException e) {
+            // Without this view we cannot prove that a transaction started before the
+            // resume SCN has committed. Advancing could silently skip its DML; the mining
+            // account needs SELECT on V$TRANSACTION (normally SELECT_CATALOG_ROLE).
+            throw new SQLException("LogMiner purge: cannot read V$TRANSACTION to check for"
+                    + " open transactions before advancing from SCN " + startScn
+                    + " to " + highWaterScn + ": " + e.getMessage(), e);
+        } catch (RuntimeException e) {
+            // A hand-built/mock dialect may not implement the query; do not advance blindly.
+            activeKnown = false;
+            log.warn("LogMiner cannot read V$TRANSACTION ({}); holding the resume SCN {}"
+                    + " instead of advancing to {}", e.getMessage(), startScn, highWaterScn);
+        }
+        if (activeKnown && activeFloor != null && activeFloor > 0 && activeFloor < startScn) {
+            throw new SQLException("LogMiner purge: an open transaction started at SCN "
+                    + activeFloor + " before the resume SCN " + startScn
+                    + "; its DML is outside the files a resume from " + startScn
+                    + " would mine. Rebuild the baseline from a fresh snapshot.");
+        }
         List<String> logfiles = dialect.logfilesCovering(source, startScn);
         if (logfiles.isEmpty()) {
             if (dialect.waitsForArchives()) {
@@ -383,7 +440,8 @@ public class LogMinerSession implements AutoCloseable {
                 cursor.setFetchSize(batchSize);
             }
             ResultSet rows = cursor.executeQuery();
-            return new LogMinerSession(source, startScn, highWaterScn, cursor, rows, dialect);
+            return new LogMinerSession(source, startScn, highWaterScn, cursor, rows, dialect,
+                    activeFloor, activeKnown);
         } catch (SQLException | RuntimeException e) {
             if (cursor != null) {
                 try {

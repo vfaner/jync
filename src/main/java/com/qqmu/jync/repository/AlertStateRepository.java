@@ -35,6 +35,7 @@ public interface AlertStateRepository extends JpaRepository<AlertState, Long> {
      * Removes every alert state owned by a project. Connection-wide rows store {@code 0}, so
      * a positive project id never touches them.
      */
+    @Transactional
     void deleteByProjectId(Long projectId);
 
     /**

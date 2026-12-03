@@ -280,6 +280,60 @@ class ChangeDetectorTest {
     }
 
     @Test
+    void anEnumLabelChangeIsDetectedWhenTheJdbcSignatureIsUnchanged() {
+        ColumnMeta storedColumn = column("STATUS", null);
+        storedColumn.setTypeName("ENUM");
+        storedColumn.setTypeDeclaration("enum('a','b')");
+        TableMeta stored = new TableMeta();
+        stored.setName("T");
+        stored.getColumns().add(storedColumn);
+        when(snapshotService.loadAll(1L, ObjectType.TABLE, TableMeta.class))
+                .thenReturn(Map.of("T", stored));
+
+        ColumnMeta liveColumn = column("STATUS", null);
+        liveColumn.setTypeName("ENUM");
+        liveColumn.setTypeDeclaration("enum('a','b','c')");
+        TableMeta live = new TableMeta();
+        live.setName("T");
+        live.getColumns().add(liveColumn);
+        DatabaseMeta current = new DatabaseMeta();
+        current.getTables().add(live);
+
+        SyncConfig config = config();
+        config.setSyncStructure(true);
+
+        assertThat(detector.detect(1L, current, config))
+                .filteredOn(e -> e.getObjectType() == ObjectType.COLUMN)
+                .singleElement()
+                .satisfies(e -> assertThat(e.getChangeType()).isEqualTo(ChangeType.ALTER));
+    }
+
+    @Test
+    void aSnapshotWithoutTheNewDeclarationDoesNotRewriteEveryEnumColumnOnUpgrade() {
+        ColumnMeta storedColumn = column("STATUS", null);
+        storedColumn.setTypeName("ENUM");
+        TableMeta stored = new TableMeta();
+        stored.setName("T");
+        stored.getColumns().add(storedColumn);
+        when(snapshotService.loadAll(1L, ObjectType.TABLE, TableMeta.class))
+                .thenReturn(Map.of("T", stored));
+
+        ColumnMeta liveColumn = column("STATUS", null);
+        liveColumn.setTypeName("ENUM");
+        liveColumn.setTypeDeclaration("enum('a','b')");
+        TableMeta live = new TableMeta();
+        live.setName("T");
+        live.getColumns().add(liveColumn);
+        DatabaseMeta current = new DatabaseMeta();
+        current.getTables().add(live);
+
+        SyncConfig config = config();
+        config.setSyncStructure(true);
+
+        assertThat(detector.detect(1L, current, config)).isEmpty();
+    }
+
+    @Test
     void aColumnEventCarriesItsTableSoTheTargetCanAdaptTheColumnType() {
         TableMeta stored = new TableMeta();
         stored.setName("WIDE");

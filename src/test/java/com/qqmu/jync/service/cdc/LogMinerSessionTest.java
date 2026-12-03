@@ -587,4 +587,23 @@ class LogMinerSessionTest {
         // Standby copies are not locally readable; only local destinations may be mined.
         assertThat(LogMinerSession.Q_ARCHIVED_LOGS_SINCE).contains("STANDBY_DEST");
     }
+
+    @Test
+    void theSafeResumeScnIsCappedAtAnOpenTransactionsStartScn() {
+        assertThat(new LogMinerSession(null, 1_000L, 1_002L, null, null,
+                OracleLogMinerDialect.INSTANCE, 1_001L, true).safeResumeScn())
+                .isEqualTo(1_001L);
+        assertThat(new LogMinerSession(null, 1_000L, 1_002L, null, null,
+                OracleLogMinerDialect.INSTANCE, null, true).safeResumeScn())
+                .isEqualTo(1_002L);
+        // DM's V$TRX has no SCN: an open write transaction holds the current anchor.
+        assertThat(new LogMinerSession(null, 1_000L, 1_002L, null, null,
+                DmLogMinerDialect.INSTANCE, 0L, true).safeResumeScn())
+                .isEqualTo(1_000L);
+        // The view could not be read: hold the anchor rather than advance blindly.
+        assertThat(new LogMinerSession(null, 1_000L, 1_002L, null, null,
+                OracleLogMinerDialect.INSTANCE, null, false).safeResumeScn())
+                .isEqualTo(1_000L);
+    }
+
 }

@@ -97,7 +97,15 @@ public class EtlExecutionGuard {
     }
 
     public boolean tryAcquire(String key) {
-        if (nodeState.draining()) {
+        return tryAcquire(key, false);
+    }
+
+    /**
+     * @param allowDraining true for a short definition-mutation lease: draining stops new
+     *                      runs, not deleting or editing an ETL task that is not running
+     */
+    private boolean tryAcquire(String key, boolean allowDraining) {
+        if (!allowDraining && nodeState.draining()) {
             // The node is leaving the cluster: a run started now would compete for the lease
             // with the node taking over, or worse, be interrupted by the shutdown.
             return false;
@@ -167,7 +175,7 @@ public class EtlExecutionGuard {
     }
 
     public MutationLease lockForMutation(String key) {
-        if (!tryAcquire(key)) {
+        if (!tryAcquire(key, true)) {
             return new MutationLease(this, key, false, false);
         }
         if (TransactionSynchronizationManager.isSynchronizationActive()) {

@@ -35,15 +35,17 @@ import org.springframework.core.env.ConfigurableEnvironment;
  * silently replacing every value with its OID. This runner therefore has to run before the
  * EntityManagerFactory is created, which is why it is an {@link EnvironmentPostProcessor} rather
  * than an ApplicationRunner. The {@code USING convert_from(lo_get(...), ...)} expression reads
- * the large-object bytes and decodes them with the server encoding, so the text survives. It
+ * the large-object bytes and decodes them with the connection's client encoding (the encoding
+ * pgjdbc used to write them), so the text survives. It
  * also unlinks the old large objects afterwards to avoid leaking storage.
  *
  * <p>This is not a rolling-upgrade operation: an older node still maps the columns as CLOB and
  * cannot read {@code text}. The runner takes a PostgreSQL advisory lock and refuses to convert
- * while another recent cluster row belongs to a different node; the operator must stop every
- * instance before upgrading a PostgreSQL metadata store. A migration failure aborts startup
- * with the exact {@code ALTER TABLE} statement, because continuing would let Hibernate corrupt
- * the values.
+ * while another recent ACTIVE/DRAINING cluster row belongs to a different node. That registry
+ * only exists from 2.6 on, so a still-running 2.5 node is invisible to the guard: the operator
+ * must stop every instance before upgrading a PostgreSQL metadata store. A migration failure
+ * aborts startup with the exact {@code ALTER TABLE} statement, because continuing would let
+ * Hibernate corrupt the values.
  */
 public class PostgresLobMigration implements EnvironmentPostProcessor {
 
@@ -181,8 +183,11 @@ public class PostgresLobMigration implements EnvironmentPostProcessor {
     private static void convert(Connection connection, Column column) throws SQLException {
         String table = quote(column.table());
         String name = quote(column.column());
+        // pgjdbc writes large-object bytes with the CONNECTION's encoding
+        // (client_encoding, UTF8 by default), not the server encoding. Decoding with
+        // server_encoding corrupts every non-ASCII value on a non-UTF8 server.
         String alter = "alter table " + table + " alter column " + name + " type text using "
-                + "convert_from(lo_get(" + name + "), current_setting('server_encoding'))";
+                + "convert_from(lo_get(" + name + "), current_setting('client_encoding'))";
         try {
             execute(connection, "drop table if exists pg_temp.jync_oid_cleanup");
             execute(connection, "create temp table jync_oid_cleanup as select distinct " + name
@@ -234,13 +239,17 @@ public class PostgresLobMigration implements EnvironmentPostProcessor {
         long heartbeat = parseLong(environment.getProperty("sync.cluster.heartbeat-ms"), 10_000L);
         long window = Math.max(60_000L, heartbeat * 3);
         try (PreparedStatement statement = connection.prepareStatement(
-                "select node_id from jync_cluster_node where heartbeat_at is not null "
+                "select node_id, state from jync_cluster_node where heartbeat_at is not null "
                         + "and heartbeat_at > now() - (? * interval '1 millisecond')")) {
             statement.setLong(1, window);
             try (ResultSet result = statement.executeQuery()) {
                 while (result.next()) {
                     String node = result.getString(1);
                     if (node == null || node.equals(self) || node.startsWith(self + ":")) {
+                        continue;
+                    }
+                    // A cleanly stopped node keeps a recent heartbeat row; it is not live.
+                    if ("STOPPED".equalsIgnoreCase(result.getString(2))) {
                         continue;
                     }
                     throw new IllegalStateException("Another Jync node (" + node + ") is still "

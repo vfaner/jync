@@ -66,4 +66,19 @@ public class PostgresqlDialect extends PostgresDialect {
         }
         return super.placeholderFor(jdbcType);
     }
+
+    /**
+     * A comparison bind must not use the DATE cast. The caller passes the SOURCE cursor's
+     * JDBC type: MySQL reports {@code YEAR} as DATE, but Jync creates it on PostgreSQL as
+     * SMALLINT, so {@code smallint_col <= ?::date} cannot compile. A plain placeholder lets
+     * the target column infer the type; actual DATE comparisons bind a java.sql.Date and
+     * need no cast either.
+     */
+    @Override
+    public String comparisonPlaceholder(Integer jdbcType) {
+        if (jdbcType != null && jdbcType == java.sql.Types.DATE) {
+            return "?";
+        }
+        return super.comparisonPlaceholder(jdbcType);
+    }
 }

@@ -10,10 +10,12 @@ import org.mockito.InOrder;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -396,6 +398,150 @@ class PgLogicalCdcConsumerTest {
 
         assertThat(consumer.startBaselineWalSampler("jync_80", 10L,
                 PgLogicalDialect.OPENGAUSS)).isNull();
+    }
+
+    /**
+     * P1: an empty peek must still move the slot. Without this a low-write source retains
+     * WAL forever (no COMMIT ever advances it) until max_slot_wal_keep_size kills the slot.
+     * The assertion pins the safe shape: capture the flush LSN before the peek, then advance
+     * to that captured LSN and persist the same position locally.
+     */
+    @Test
+    void anIdleCycleAdvancesTheSlotToTheCapturedFlushLsn() throws Exception {
+        SyncProperties idle = new SyncProperties();
+        idle.getCdc().getPg().setIdleFlushMs(1L);
+
+        Connection conn = mock(Connection.class);
+        when(conn.getAutoCommit()).thenReturn(true);
+
+        PreparedStatement peek = mock(PreparedStatement.class);
+        ResultSet noChanges = mock(ResultSet.class);
+        when(noChanges.next()).thenReturn(false);
+        when(peek.executeQuery()).thenReturn(noChanges);
+        when(conn.prepareStatement(contains("pg_logical_slot_peek_changes")))
+                .thenReturn(peek);
+
+        Statement flushStmt = mock(Statement.class);
+        ResultSet flushRs = mock(ResultSet.class);
+        when(flushRs.next()).thenReturn(true);
+        when(flushRs.getString(1)).thenReturn("0/16BC000");
+        when(flushStmt.executeQuery(contains("pg_current_wal_flush_lsn")))
+                .thenReturn(flushRs);
+        ResultSet noPrepared = mock(ResultSet.class);
+        when(noPrepared.next()).thenReturn(false);
+        when(flushStmt.executeQuery(contains("pg_prepared_xacts"))).thenReturn(noPrepared);
+        when(conn.createStatement()).thenReturn(flushStmt);
+
+        PreparedStatement advance = mock(PreparedStatement.class);
+        ResultSet advanced = mock(ResultSet.class);
+        when(advanced.next()).thenReturn(true);
+        when(advance.executeQuery()).thenReturn(advanced);
+        when(conn.prepareStatement(contains("pg_replication_slot_advance")))
+                .thenReturn(advance);
+
+        CdcPositionStore positionStore = mock(CdcPositionStore.class);
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        PgLogicalCdcConsumer consumer = new PgLogicalCdcConsumer(
+                projectOf(90L), mock(SyncLockService.LockHandle.class),
+                mock(com.qqmu.jync.service.sync.SyncContext.class), positionStore,
+                mock(CdcBaselineService.class), mock(SyncTaskStore.class),
+                mock(SyncStateWriter.class), mock(DataSourceManager.class), stats, idle);
+
+        assertThat(consumer.drain(conn, "jync_90")).isZero();
+
+        verify(advance).setString(2, "0/16BC000");
+        verify(advance).executeQuery();
+        verify(positionStore).advanceLsn(90L, "0/16BC000");
+        assertThat(stats.getPositionLsn()).isEqualTo("0/16BC000");
+        verify(conn).commit();
+    }
+
+    /**
+     * A failed flush-LSN probe aborts the PostgreSQL transaction (25P02). Without a rollback
+     * the peek immediately after it would fail on every cycle and never recover.
+     */
+    @Test
+    void aFailedFlushLsnProbeRollsBackBeforeThePeek() throws Exception {
+        SyncProperties idle = new SyncProperties();
+        idle.getCdc().getPg().setIdleFlushMs(1L);
+
+        Connection conn = mock(Connection.class);
+        when(conn.getAutoCommit()).thenReturn(true);
+
+        Statement probe = mock(Statement.class);
+        when(probe.executeQuery(contains("pg_current_wal_flush_lsn")))
+                .thenThrow(new SQLException("function does not exist", "42883"));
+        ResultSet noPrepared = mock(ResultSet.class);
+        when(noPrepared.next()).thenReturn(false);
+        when(probe.executeQuery(contains("pg_prepared_xacts"))).thenReturn(noPrepared);
+        when(conn.createStatement()).thenReturn(probe);
+
+        PreparedStatement peek = mock(PreparedStatement.class);
+        ResultSet noChanges = mock(ResultSet.class);
+        when(noChanges.next()).thenReturn(false);
+        when(peek.executeQuery()).thenReturn(noChanges);
+        when(conn.prepareStatement(contains("pg_logical_slot_peek_changes")))
+                .thenReturn(peek);
+
+        CdcPositionStore positionStore = mock(CdcPositionStore.class);
+        PgLogicalCdcConsumer consumer = new PgLogicalCdcConsumer(
+                projectOf(92L), mock(SyncLockService.LockHandle.class),
+                mock(com.qqmu.jync.service.sync.SyncContext.class), positionStore,
+                mock(CdcBaselineService.class), mock(SyncTaskStore.class),
+                mock(SyncStateWriter.class), mock(DataSourceManager.class),
+                new CdcRuntimeStats(), idle);
+
+        assertThat(consumer.drain(conn, "jync_92")).isZero();
+
+        verify(conn).rollback();
+        verify(conn, never()).prepareStatement(contains("pg_replication_slot_advance"));
+        verify(conn).commit();
+    }
+
+    /**
+     * Prepared transactions are not in the normal logical stream until COMMIT PREPARED, so
+     * advancing an idle slot while any exists could skip them. The guard must suppress the
+     * advance for that cycle.
+     */
+    @Test
+    void anIdleCycleDoesNotAdvanceWhileAPreparedTransactionExists() throws Exception {
+        SyncProperties idle = new SyncProperties();
+        idle.getCdc().getPg().setIdleFlushMs(1L);
+
+        Connection conn = mock(Connection.class);
+        when(conn.getAutoCommit()).thenReturn(true);
+
+        PreparedStatement peek = mock(PreparedStatement.class);
+        ResultSet noChanges = mock(ResultSet.class);
+        when(noChanges.next()).thenReturn(false);
+        when(peek.executeQuery()).thenReturn(noChanges);
+        when(conn.prepareStatement(contains("pg_logical_slot_peek_changes")))
+                .thenReturn(peek);
+
+        Statement probe = mock(Statement.class);
+        ResultSet flushRs = mock(ResultSet.class);
+        when(flushRs.next()).thenReturn(true);
+        when(flushRs.getString(1)).thenReturn("0/16BC000");
+        when(probe.executeQuery(contains("pg_current_wal_flush_lsn"))).thenReturn(flushRs);
+        ResultSet prepared = mock(ResultSet.class);
+        when(prepared.next()).thenReturn(true);
+        when(probe.executeQuery(contains("pg_prepared_xacts"))).thenReturn(prepared);
+        when(conn.createStatement()).thenReturn(probe);
+
+        CdcPositionStore positionStore = mock(CdcPositionStore.class);
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        PgLogicalCdcConsumer consumer = new PgLogicalCdcConsumer(
+                projectOf(91L), mock(SyncLockService.LockHandle.class),
+                mock(com.qqmu.jync.service.sync.SyncContext.class), positionStore,
+                mock(CdcBaselineService.class), mock(SyncTaskStore.class),
+                mock(SyncStateWriter.class), mock(DataSourceManager.class), stats, idle);
+
+        assertThat(consumer.drain(conn, "jync_91")).isZero();
+
+        verify(conn, never()).prepareStatement(contains("pg_replication_slot_advance"));
+        verify(positionStore, never()).advanceLsn(91L, "0/16BC000");
+        assertThat(stats.getPositionLsn()).isNull();
+        verify(conn).commit();
     }
 
     private static Project projectOf(long id) {

@@ -140,6 +140,11 @@ public class MetadataEnumColumnMigration implements ApplicationRunner {
             "select table_name, constraint_name, search_condition_vc from user_constraints "
             + "where constraint_type = 'C' and search_condition_vc is not null";
 
+    /** DM exposes the same Oracle catalog with SEARCH_CONDITION instead of SEARCH_CONDITION_VC. */
+    private static final String DAMENG_CHECKS =
+            "select table_name, constraint_name, search_condition from user_constraints "
+            + "where constraint_type = 'C' and search_condition is not null";
+
     private final JdbcTemplate jdbcTemplate;
 
     public MetadataEnumColumnMigration(JdbcTemplate jdbcTemplate) {
@@ -169,6 +174,10 @@ public class MetadataEnumColumnMigration implements ApplicationRunner {
             } else if (isPostgres(product)) {
                 widenPostgres();
                 dropPostgresEnumChecks();
+            } else if (isDameng(product)) {
+                // DM before Oracle: some DM builds include "Oracle compatible" in the product
+                // name but do not expose Oracle 23's SEARCH_CONDITION_VC column.
+                dropDamengEnumChecks();
             } else if (isOracle(product)) {
                 dropOracleEnumChecks();
             }
@@ -256,6 +265,16 @@ public class MetadataEnumColumnMigration implements ApplicationRunner {
      */
     private void dropOracleEnumChecks() {
         dropStaleChecks(staleChecks(ORACLE_CHECKS),
+                MetadataEnumColumnMigration::oracleDropConstraintStatement);
+    }
+
+    /**
+     * DM folds unquoted identifiers to upper case and exposes Oracle's USER_CONSTRAINTS, but the
+     * check text lives in SEARCH_CONDITION rather than Oracle 23's SEARCH_CONDITION_VC. There is
+     * no native enum type to widen; only the frozen value CHECK has to go.
+     */
+    private void dropDamengEnumChecks() {
+        dropStaleChecks(staleChecks(DAMENG_CHECKS),
                 MetadataEnumColumnMigration::oracleDropConstraintStatement);
     }
 
@@ -409,11 +428,24 @@ public class MetadataEnumColumnMigration implements ApplicationRunner {
     }
 
     static boolean isPostgres(String productName) {
-        return productName != null && productName.toLowerCase(Locale.ROOT).contains("postgresql");
+        if (productName == null) {
+            return false;
+        }
+        String normalized = productName.toLowerCase(Locale.ROOT);
+        // openGauss reports "PostgreSQL"; commercial GaussDB reports its own product name.
+        return normalized.contains("postgresql") || normalized.contains("gauss");
     }
 
     static boolean isOracle(String productName) {
         return productName != null && productName.toLowerCase(Locale.ROOT).contains("oracle");
+    }
+
+    static boolean isDameng(String productName) {
+        if (productName == null) {
+            return false;
+        }
+        String normalized = productName.toLowerCase(Locale.ROOT);
+        return normalized.contains("dm dbms") || normalized.contains("dameng");
     }
 
     private record CheckConstraint(Column column, String table, String name) {

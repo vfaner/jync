@@ -281,7 +281,10 @@ abstract class AbstractConfigMigrationIT {
         oa.setMode(OaAuthConfig.Mode.PASSWORD);
         oaAuthConfig.save(oa);
 
-        AppUser ops = new AppUser();
+        // The application seeds the default ops account on ApplicationReady; reuse that row
+        // instead of inserting a second one (the username is unique). The test deletes it
+        // before importing the package, which is the migration it is exercising.
+        AppUser ops = users.findByUsername("ops").orElseGet(AppUser::new);
         ops.setUsername("ops");
         ops.setPasswordHash("hash-ops");
         ops.setRole(UserRole.ADMIN);

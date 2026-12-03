@@ -106,6 +106,7 @@ class PgLogicalCdcConsumerFailureEscalationTest {
         Statement slotStmt = mock(Statement.class);
         ResultSet slotRs = mock(ResultSet.class);
         when(slotRs.next()).thenReturn(true);
+        when(slotRs.getString(1)).thenReturn("0/1000");
         when(slotStmt.executeQuery(anyString())).thenReturn(slotRs);
         when(source.createStatement()).thenReturn(slotStmt);
 

@@ -65,6 +65,7 @@ enum PgLogicalDialect {
             "SELECT end_lsn::text FROM pg_replication_slot_advance("
                     + "?::name, ?::pg_lsn)",
             "SELECT pg_current_wal_lsn()::text",
+            "SELECT pg_current_wal_flush_lsn()::text",
             true /* has pg_lsn */),
 
     /**
@@ -86,11 +87,14 @@ enum PgLogicalDialect {
             "SELECT end_lsn::text FROM pg_replication_slot_advance(?::name, ?::text)",
             // openGauss forked PG 9.2: the WAL-position function keeps its pre-10 name.
             "SELECT pg_current_xlog_location()::text",
+            null /* no flush-LSN function; idle flush stays off */,
             false /* no pg_lsn type at all */);
 
     private final String peekChangesSql;
     private final String advanceSlotSql;
     private final String currentLsnSql;
+    /** {@code null} when the server has no durable-flush LSN function (openGauss). */
+    private final String idleFlushLsnSql;
 
     /**
      * Whether the server has the {@code pg_lsn} type — the single catalog fact that splits
@@ -99,10 +103,11 @@ enum PgLogicalDialect {
     private final boolean pgLsnType;
 
     PgLogicalDialect(String peekChangesSql, String advanceSlotSql, String currentLsnSql,
-                     boolean pgLsnType) {
+                     String idleFlushLsnSql, boolean pgLsnType) {
         this.peekChangesSql = peekChangesSql;
         this.advanceSlotSql = advanceSlotSql;
         this.currentLsnSql = currentLsnSql;
+        this.idleFlushLsnSql = idleFlushLsnSql;
         this.pgLsnType = pgLsnType;
     }
 
@@ -196,6 +201,26 @@ enum PgLogicalDialect {
     /** One-row, one-text-column query returning the current WAL position. */
     String currentLsnSql() {
         return currentLsnSql;
+    }
+
+    /** Whether an idle slot can be advanced to a durable flush LSN on this server. */
+    boolean canIdleFlush() {
+        return idleFlushLsnSql != null;
+    }
+
+    /**
+     * The last WAL position known to be flushed to disk. Captured <em>before</em> an empty
+     * peek and advanced to only when that peek returns no changes; this is what frees WAL
+     * on a low-write source without skipping changes that arrive after the capture.
+     */
+    String currentFlushLsn(Connection conn) throws SQLException {
+        if (idleFlushLsnSql == null) {
+            return null;
+        }
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(idleFlushLsnSql)) {
+            return rs.next() ? rs.getString(1) : null;
+        }
     }
 
     /**

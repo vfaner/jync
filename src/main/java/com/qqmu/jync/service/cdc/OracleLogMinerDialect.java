@@ -103,6 +103,23 @@ public final class OracleLogMinerDialect implements MiningDialect {
         }
     }
 
+    /**
+     * Oldest open transaction. Oracle's V$TRANSACTION carries START_SCN; the mining
+     * account normally reads it through SELECT_CATALOG_ROLE.
+     */
+    @Override
+    public Long oldestActiveTransactionScn(Connection source) throws SQLException {
+        try (Statement st = source.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT MIN(START_SCN) FROM V$TRANSACTION")) {
+            if (!rs.next()) {
+                return null;
+            }
+            long scn = rs.getLong(1);
+            return rs.wasNull() ? null : scn;
+        }
+    }
+
     @Override
     public Long oldestMineableScn(Connection source) throws SQLException {
         try (Statement st = source.createStatement();

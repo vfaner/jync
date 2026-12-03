@@ -7,7 +7,7 @@ Jync 可以多个实例共享同一个**外部元数据库**运行，前置负�
 
 ## 前提
 
-- **外部元数据库**：MySQL、PostgreSQL 或 Oracle，所有节点用同一个连接串。内置 H2 文件库
+- **外部元数据库**：MySQL、PostgreSQL、Oracle、达梦 DM8 或 GaussDB（含 openGauss），所有节点用同一个连接串。GaussDB 商业版需通过 `SYNC_METADATA_DRIVER_JAR` 指定驱动 jar。内置 H2 文件库
   无法跨主机共享，多实例必须换外部库（从 H2 迁移请导出/导入配置包，见 deploy-container.md）。
 - 各节点版本一致，时钟同步（租约 TTL 与心跳都依赖时钟）。
 - 负载均衡能访问每个节点的 8080；健康检查使用 `GET /api/health/cluster`。
@@ -53,6 +53,8 @@ docker compose -f deploy/cluster/docker-compose.cluster.yml up -d
    - 滚动升级时如果登录主体类发生不兼容变化，旧会话会被视为失效（需要重新登录），
      不影响数据链路；
    - 元数据库需要具备建表/读写权限。
+
+达梦 / GaussDB 元数据库没有 Spring Session JDBC 建表脚本，请保持默认内存会话（不要启用 `SYNC_CLUSTER_SHARED_SESSIONS`）。
 
 ## 集群页与健康检查
 

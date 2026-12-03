@@ -428,7 +428,9 @@ class CdcEventStreamHandlerTest {
                 });
         QueryEventData ddl = new QueryEventData();
         ddl.setSql("CREATE TABLE app.new_table (id BIGINT PRIMARY KEY)");
-        ddl.setDatabase("app");
+        // The session's default database differs from the table the statement names; the
+        // auto-sync probe must follow the statement, not the session default.
+        ddl.setDatabase("other");
 
         withSink.onEvent(event(EventType.QUERY, ddl, 330L));
 

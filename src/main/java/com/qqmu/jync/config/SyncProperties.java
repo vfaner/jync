@@ -588,6 +588,15 @@ public class SyncProperties {
             private long maxRowsPerCycle = 100_000L;
             /** Idle poll interval when the slot drained (nothing pending). */
             private long idlePollMs = 500L;
+            /**
+             * While the slot is idle, advance its confirmed_flush to a WAL position captured
+             * just before an empty peek. A low-write source generates WAL (other databases,
+             * autovacuum, checkpoints) that a logical slot otherwise retains forever because
+             * Jync only advances on a COMMIT; enough of it eventually exceeds
+             * max_slot_wal_keep_size and invalidates the slot. 0 disables the idle flush.
+             * PostgreSQL only: openGauss has no pg_current_wal_flush_lsn().
+             */
+            private long idleFlushMs = 30_000L;
             /** Prefix for the per-project replication slot name; final name is {@code jync_<projectId>}. */
             private String slotPrefix = "jync_";
             /**

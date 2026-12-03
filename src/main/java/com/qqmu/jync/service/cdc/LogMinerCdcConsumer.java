@@ -118,6 +118,11 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
     /** F-12: consecutive failed mine cycles (target flush rejection, connect failure...). */
     private final AtomicInteger applyFailures = new AtomicInteger();
     /**
+     * Highest SCN this session may persist. Normally MAX; while a transaction that was
+     * already open at session start is uncommitted, it is that transaction's start SCN.
+     */
+    private volatile long advanceCeilingScn = Long.MAX_VALUE;
+    /**
      * Whether THIS cycle failed while applying to the target. Set only around a target
      * flush (see {@link #drainSession}), so a source-side read failure mid-mining retries
      * with backoff instead of accumulating towards APPLY_STRIKE_OUT.
@@ -258,16 +263,16 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                             properties.getCdc().getLogminer().getBatchSize());
                     LogMinerSession session = sessionFactory.open(miningConn, lastScn, batchSize);
                     currentSession = session;
+                    advanceCeilingScn = session.safeResumeScn();
                     stats.setConnected(true);
                     stats.setLastError(null);
                     connectedAtNs.set(System.nanoTime());
                     drained = drain(session);
-                    // C2 fix: advance the watermark to THIS session's high-water so the
-                    // next open does not re-ADD_LOGFILE the entire archive stream from the
-                    // baseline SCN. positionStore.advanceScn already persisted each
-                    // committed CSCN during drain; here we only update the local anchor so
-                    // the next session opens at CURRENT_SCN, not at the baseline.
-                    lastScn = session.highWaterScn();
+                    // Advance the local anchor only to the safe resume SCN: normally this
+                    // session's high-water, but capped at the start SCN of any transaction
+                    // that was already open when the session began. positionStore.advanceScn
+                    // already persisted each committed CSCN during drain (also capped).
+                    lastScn = session.safeResumeScn();
                     session.close();
                 } catch (Exception e) {
                     // JDK Errors (OOM, StackOverflow) must kill this thread rather than
@@ -310,6 +315,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     closeQuietly(currentSource);
                     currentSession = null;
                     currentSource = null;
+                    advanceCeilingScn = Long.MAX_VALUE;
                     // Cycle boundary: the position throttle may still hold the newest
                     // committed SCN; write it before the mining session goes away.
                     flushPosition(projectId);
@@ -348,6 +354,14 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                                 + " same SCN", projectId, repair.detail());
                         continue;
                     }
+                    if (!lock.renew()) {
+                        log.warn("LogMiner consumer for project {} stopping: lease lost (a"
+                                + " takeover owns the position); not parking the shared task",
+                                projectId);
+                        stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
+                                ChangeType.INFO, "LogMiner consumer stopped: lease lost", true, 0L);
+                        break;
+                    }
                     fatalStop(projectId, new SQLException("targeted repair "
                             + repair.status() + ": " + repair.detail()),
                             CdcFailureClassifier.Kind.TARGET_TABLE_MISSING, lastScn);
@@ -355,6 +369,14 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                 }
                 if (kind != CdcFailureClassifier.Kind.TRANSIENT
                         || parseStrikeOut() || applyStrikeOut()) {
+                    if (!lock.renew()) {
+                        log.warn("LogMiner consumer for project {} stopping: lease lost (a"
+                                + " takeover owns the position); not parking the shared task",
+                                projectId);
+                        stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
+                                ChangeType.INFO, "LogMiner consumer stopped: lease lost", true, 0L);
+                        break;
+                    }
                     fatalStop(projectId, failure, kind, lastScn);
                     break;
                 }
@@ -721,9 +743,10 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
             // stay frozen at the last committed CSCN while the archive retention clock keeps
             // running. A restart then opens LogMiner at an SCN whose logs are already purged
             // (ORA-01291 → PURGED) and parks a project over data that was never lost. The
-            // whole cursor was consumed, so THIS session's high water is safe to persist —
-            // the same deliberate-skip semantics the binlog and SQL Server empty windows use.
-            positionStore.advanceScn(projectId, session.highWaterScn());
+            // whole cursor was consumed, so the safe resume SCN is persisted. It is normally
+            // the session high-water, but remains capped at an open transaction's start SCN
+            // so a later COMMIT can still be mined from the files holding its DML.
+            positionStore.advanceScn(projectId, session.safeResumeScn());
         }
         return applied;
     }
@@ -775,8 +798,9 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
             target.commit();
         }
         ctx.requireLease();
-        positionStore.advanceScn(projectId, csn);
-        stats.recordPositionScn(csn);
+        long advanceTo = Math.min(csn, advanceCeilingScn);
+        positionStore.advanceScn(projectId, advanceTo);
+        stats.recordPositionScn(advanceTo);
         if (targetRepair != null) {
             // A transaction landed: the repair incident is over, so a later drop gets the
             // full allowance instead of inheriting this one's spent attempts.

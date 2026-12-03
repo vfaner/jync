@@ -350,6 +350,13 @@ sync:
     # CDC 状态面板的 skippedMissingLob / missingLobByTable 中可见。
     logminer:
       missing-lob-policy: skip
+    # PostgreSQL 逻辑复制(v1.7.0)。低写入源库即使没有数据变更也会产生 WAL(其他库、
+    # autovacuum、checkpoint);Jync 只在 COMMIT 时推进槽,空闲时槽会一直保留 WAL,
+    # 最终撞到 max_slot_wal_keep_size 被 PostgreSQL 判为失效。空闲时定期把槽推进到
+    # peek 前捕获的 pg_current_wal_flush_lsn(),即可释放 WAL;0 关闭。仅 PostgreSQL,
+    # openGauss 没有 pg_current_wal_flush_lsn()。
+    pg:
+      idle-flush-ms: 30000
   # 大字段与流式(v1.7.8)。大文本/大二进制不再整块读入堆内存:不超过 inline-max-bytes
   # 的值内联,更大的值流式读写,CDC 事务缓冲中超出的值先落到 spill-dir 并按事务边界删除。
   # 关闭 streaming-enabled 即回到 1.7.7 的整块读取行为。

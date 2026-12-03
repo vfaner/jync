@@ -141,6 +141,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.pg.batch-size` | `1000` | `pg_logical_slot_get_changes` 单批行数 |
 | `sync.cdc.pg.max-rows-per-cycle` | `100000` | 一个 drain 周期最多消费的变更行数，余额在下一周期继续；`0` 回退为 `batch-size` |
 | `sync.cdc.pg.idle-poll-ms` | `500` | PostgreSQL 逻辑解码真空闲休眠 |
+| `sync.cdc.pg.idle-flush-ms` | `30000` | 空闲时把槽推进到 peek 前捕获的 flush LSN，释放低写入源库的 WAL；`0` 关闭；仅 PostgreSQL |
 | `sync.cdc.pg.wal-retention-warn-bytes` | `4294967296` | 复制槽滞留 WAL 的面板告警阈值（4 GiB） |
 | `sync.cluster.enabled` | `false` | 写入本节点的集群登记行并启用心跳（「系统管理 → 集群管理」）；默认关闭，可在页面开启且各节点共享；显式设置时固定页面开关。租约仲裁始终开启，与此项无关 |
 | `sync.cluster.heartbeat-ms` | `10000` | 节点心跳间隔；超过三个间隔未更新在「集群」页显示为离线 |
@@ -160,7 +161,9 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 
 ## 元数据库迁移
 
-Jync 的元数据（连接、同步任务、ETL、专属迁移、用户、系统设置）默认存在内置 H2 文件里。要换到 MySQL / PostgreSQL / Oracle，只改 `SPRING_DATASOURCE_*` 是不够的：新库是空的，而且新部署通常有自己的一套 `sync.crypto-*` 密钥——旧库里的 `enc:` 密文在新密钥下全部解不开。**导出配置包就是补上这一步。**
+Jync 的元数据（连接、同步任务、ETL、专属迁移、用户、系统设置）默认存在内置 H2 文件里。要换到 MySQL / PostgreSQL / Oracle / 达梦 DM8 / GaussDB（含 openGauss），只改 `SPRING_DATASOURCE_*` 是不够的：新库是空的，而且新部署通常有自己的一套 `sync.crypto-*` 密钥——旧库里的 `enc:` 密文在新密钥下全部解不开。**导出配置包就是补上这一步。**
+
+GaussDB 商业版没有内置驱动：把 `gaussdbjdbc.jar` 放到服务器，设置 `SYNC_METADATA_DRIVER_JAR=/path/gaussdbjdbc.jar`，必要时再设置 `SYNC_METADATA_DRIVER_CLASS`；达梦与 openGauss 使用随包驱动。达梦/GaussDB 元数据库暂不支持共享会话（保持默认内存会话）。
 
 流程：
 
@@ -398,7 +401,7 @@ app:
     -user sa -password "" -sql "DELETE FROM app_user"
   ```
 
-  `data/jync.mv.db` 相对于 Jync 的启动目录；使用外部元数据库（MySQL / PostgreSQL / Oracle）时连对应库执行同样的 SQL。
+  `data/jync.mv.db` 相对于 Jync 的启动目录；使用外部元数据库（MySQL / PostgreSQL / Oracle / 达梦 / GaussDB）时连对应库执行同样的 SQL。
 
 **统一认证**（管理员 → 配置管理 → 外部认证）支持三种方式，同一时刻只生效一种：
 

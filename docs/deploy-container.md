@@ -153,9 +153,11 @@ Spring 的 relaxed binding 让所有配置项都能用环境变量覆盖，无�
 | `JYN_TLS_KEYSTORE_PATH` / `JYN_TLS_KEYSTORE_PASSWORD` | `app.tls.keystore-path` / `app.tls.keystore-password` | 配置文件模式：挂载的密钥库路径与口令。指定后启动即读取、页面只读，容器重建不丢；与 PEM 二选一 |
 | `JYN_TLS_PEM_CERT_PATH` / `JYN_TLS_PEM_KEY_PATH` | `app.tls.pem-cert-path` / `app.tls.pem-key-path` | 配置文件模式：PEM 证书链与（可选的）私钥路径；启动时在内存封装成临时 PKCS#12，明文私钥不落盘 |
 | `JYN_TLS_HTTPS_PORT` / `JYN_TLS_REDIRECT_HTTP` | `app.tls.https-port` / `app.tls.redirect-http` | 配置文件模式下的 HTTPS 端口（默认 8443）与 HTTP→HTTPS 跳转（默认 `true`） |
-| `SPRING_DATASOURCE_URL` | `spring.datasource.url` | 换外部元数据库（多实例的前提；已验证 MySQL 8 / PostgreSQL 16 / Oracle 23）。换库后按[元数据库迁移](configuration.md#元数据库迁移)导入配置包，否则新库是空的 |
+| `SPRING_DATASOURCE_URL` | `spring.datasource.url` | 换外部元数据库（多实例的前提；已验证 MySQL 8 / PostgreSQL 16 / Oracle 23 / 达梦 DM8 / openGauss 5.0）。换库后按[元数据库迁移](configuration.md#元数据库迁移)导入配置包，否则新库是空的 |
 | `SPRING_DATASOURCE_USERNAME` / `SPRING_DATASOURCE_PASSWORD` | 同上 | 元数据库账号 |
 | `SPRING_DATASOURCE_DRIVER_CLASS_NAME` | `spring.datasource.driver-class-name` | 驱动类；能按 URL 推断时可省略 |
+| `SYNC_METADATA_DRIVER_JAR` | `sync.metadata.driver-jar` | 元数据库驱动 jar 或目录；商业 GaussDB 必填（`gaussdbjdbc.jar`），达梦 / openGauss 可省略。多个路径用 `:` 分隔 |
+| `SYNC_METADATA_DRIVER_CLASS` | `sync.metadata.driver-class` | jar 内有多个驱动或没有 `META-INF/services/java.sql.Driver` 时指定；GaussDB 常见 `com.huawei.gaussdb.jdbc.Driver` |
 | `JYN_RESET_LOGIN` | `app.login.reset-on-startup` | 应急开关：关闭本地登录后外部认证不可用时，设为 `true` 启动一次即恢复本地登录并保存；修好后去掉 |
 | `JYN_METRICS_TOKEN` | `metrics.prometheus-token` | Prometheus 抓取 `/api/metrics/prometheus` 的 Bearer token。不设则端点返回 404；设置后用 `Authorization: Bearer <token>` 访问。建议放 Secret |
 | `SYNC_CRYPTO_PASSWORD` / `SYNC_CRYPTO_SALT` | `sync.crypto-password` / `sync.crypto-salt` | 可选：连接密码的加密密钥。`SYNC_CRYPTO_SALT` 必须是偶数位十六进制字符串（如 `0123456789abcdef`）。不设则首次启动生成并写入数据卷里的 `<库名>.key`（备份数据卷即已包含）；从旧版本升级上来的部署**不要改** |
@@ -164,18 +166,20 @@ Spring 的 relaxed binding 让所有配置项都能用环境变量覆盖，无�
 | `APP_UPDATE_CHECK_ENABLED` | `app.update-check.enabled` | 纯内网访问不了 GitHub 时设 `false`（也可在「系统配置 → 更新检查」关闭；显式设置时页面开关只读） |
 | `APP_UPDATE_CHECK_MATCH_ARTIFACT` | `app.update-check.match-artifact` | 版本号相同时是否再比对安装包；镜像出口对 Gitee HEAD 请求限流、导致升级提示偶发时设 `false` |
 
+> 达梦 / GaussDB 元数据库暂不支持共享会话（Spring Session JDBC 无对应建表脚本），请保持默认内存会话。GaussDB 商业版驱动 jar 需放在持久路径，容器重建后仍可被 `SYNC_METADATA_DRIVER_JAR` 找到。
+
 > 密钥类变量（`SYNC_CRYPTO_*`、`SPRING_DATASOURCE_PASSWORD`）在 K8s 里放 Secret，用 `secretKeyRef` 引用，不要写进清单明文。**多实例（元数据库换成外部 MySQL 等）时尤其要显式设置 `SYNC_CRYPTO_*`**：自动生成的密钥依附于本地 H2 文件，外部元数据库场景下没有这个文件，不设就只能用发行包里的公开默认值。
 
 ## 7. 多实例部署
 
 Jync 的同步正确性不依赖单实例，依赖的是**共享元数据库**：
 
-1. **换外部元数据库**：H2 文件库的 `AUTO_SERVER=TRUE` 只支持同一台主机上的多进程共享；跨主机多副本必须把 `SPRING_DATASOURCE_URL` 指到外部数据库。已验证组合为 MySQL 8、PostgreSQL 16、Oracle 23（MySQL 建库用 `CREATE DATABASE jync DEFAULT CHARACTER SET utf8mb4;`），首启由 `ddl-auto: update` 自动建表。
+1. **换外部元数据库**：H2 文件库的 `AUTO_SERVER=TRUE` 只支持同一台主机上的多进程共享；跨主机多副本必须把 `SPRING_DATASOURCE_URL` 指到外部数据库。已验证组合为 MySQL 8、PostgreSQL 16、Oracle 23、达梦 DM8、openGauss 5.0（MySQL 建库用 `CREATE DATABASE jync DEFAULT CHARACTER SET utf8mb4;`），首启由 `ddl-auto: update` 自动建表。
 2. **调度对账**：Quartz 用的是每节点内存调度（RAMJobStore）。在任意节点上启动/停用项目后，其余节点的 `ScheduleReconciler` 会在 `sync.reconcile-interval-ms`（默认 30 秒）内把本地调度对齐到数据库里的 `enabled` 标志；调度触发时 `SyncJob` 还会再查一次开关，停用项目不会在任何节点偷跑。
 3. **执行互斥**：同一项目同一时刻只会在一个节点执行——每轮同步前抢数据库里的分布式锁（`sync_task` 表的 `lock_owner` / `lock_expires_at` 字段，带 TTL，节点崩溃后锁自动过期，也可在界面上强制解锁），抢不到的节点跳过本轮。
 4. 把 `deployment.yaml` 的 `replicas` 调大即可（此时 PVC 除日志外只剩应用内 TLS 证书目录，可换 emptyDir 并使用 Ingress 终止 TLS）。
 5. **集群页与就绪检查**：在「系统管理 → 集群管理」启用集群登记（存于共享元数据库，一次即可；或显式设置 `SYNC_CLUSTER_ENABLED=true` 固定为开）后，各副本会在元数据库登记节点并写入心跳；页面显示节点与执行租约，`GET /api/health/cluster` 可作为负载均衡/K8s 就绪检查。撤离按钮或回环接口 `POST /api/cluster/drain`（需 `X-Jync-Drain-Token`）会让节点停止接受新任务并返回 503，详见 [deploy-cluster.md](deploy-cluster.md) 与 [`deploy/cluster/`](../deploy/cluster/) 示例。
-6. **会话**：当前会话保存在节点内存，负载均衡需要粘性会话（示例 Nginx 用 `ip_hash`，K8s Service 用 `ClientIP`）；共享会话（Spring Session JDBC）在后续版本提供。节点故障后用户需要重新登录，数据链路由租约接管。
+6. **会话**：默认会话保存在节点内存，负载均衡需要粘性会话（示例 Nginx 用 `ip_hash`，K8s Service 用 `ClientIP`）；设置 `SYNC_CLUSTER_SHARED_SESSIONS=true` 可启用 Spring Session JDBC 共享会话（表由应用自动创建，MySQL / PostgreSQL / Oracle / SQL Server / DB2 / H2），之后不再需要粘性会话。节点故障后用户是否需要重新登录取决于会话模式，数据链路始终由租约接管，详见 [deploy-cluster.md](deploy-cluster.md)。
 
 
 注意：对账只保证项目调度的**存在性**一致；轮询间隔/cron 的变更在保存它的那个节点立即生效，其他节点在该项目下次于本节点被调度时对齐。对同步语义无影响（锁互斥保证不会双跑）。
@@ -186,7 +190,7 @@ Jync 的同步正确性不依赖单实例，依赖的是**共享元数据库**�
 
 ## 8. 升级与备份
 
-从 2.3.0 及更早版本升级时，首次启动会自动把元数据库的枚举列改为文本并删除旧的取值检查约束（H2 / MySQL / PostgreSQL / Oracle 均适用，日志逐条列出，无需手工 DDL），升级前仍建议按下面的备份步骤留一份。
+从 2.3.0 及更早版本升级时，首次启动会自动把元数据库的枚举列改为文本并删除旧的取值检查约束（H2 / MySQL / PostgreSQL / Oracle / 达梦 / GaussDB 均适用，日志逐条列出，无需手工 DDL），升级前仍建议按下面的备份步骤留一份。
 
 > **PostgreSQL 元数据库例外**：2.6 起首次启动会把 2.5 及更早版本的 `oid` 大对象文本列转换为 `text`。转换在 Hibernate 建表之前执行，检测到其他节点仍有心跳会拒绝启动；升级前必须停掉所有 Jync 实例（不能逐节点滚动）。H2 / MySQL / Oracle 元数据库没有这一步。
 >

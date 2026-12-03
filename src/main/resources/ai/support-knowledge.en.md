@@ -388,6 +388,8 @@ executes once when a worker becomes free.
   should set enable_slot_log=on.
 - Every table's REPLICA IDENTITY must not be NOTHING.
 - The position is the LSN; a replication slot retaining more than 4GiB of WAL raises a panel alert.
+- PostgreSQL can invalidate a slot (`wal_status=lost`, `restart_lsn` NULL) when the consumer is down too long, `max_slot_wal_keep_size` or disk pressure discards its WAL, or a standby promotion/restore loses it. `can no longer get changes from replication slot ... has been invalidated` means the WAL is unrecoverable and the slot cannot resume: drop it and rebuild the baseline. New builds drop the invalid slot during the rebuild; older builds need `pg_drop_replication_slot('<name>')` first.
+- By default every `sync.cdc.pg.idle-flush-ms` (30 s, 0 disables) an empty peek advances the slot to the flush LSN captured just before it, so a low-write source does not retain WAL forever; an invalidated slot still needs a fresh baseline.
 - A large column (TOASTed, typically text/bytea/json over 2 KB) that an UPDATE did not change is
   emitted by test_decoding as an `unchanged-toast-datum` placeholder — the logical stream has no real
   value. With the default `sync.cdc.pg.partial-lob-update=true`, a direct JDBC target gets a partial
@@ -839,6 +841,21 @@ After editing Compose environment variables, run `docker compose up -d` to recre
   newTag in the kustomization.
 - Changes made on the source while Jync is down are caught up from the cursor or CDC position.
 - Do not replace the bundled H2 version (fixed at 2.1.214) or an old database file may fail to open.
+
+## Metadata store support (Dameng / GaussDB)
+
+- External metadata stores: H2 (default), MySQL 8, PostgreSQL 16, Oracle 23, Dameng DM8,
+  GaussDB (including openGauss).
+- The Dameng and openGauss drivers are bundled. Commercial GaussDB needs `gaussdbjdbc.jar`
+  on the server and `SYNC_METADATA_DRIVER_JAR` (plus `SYNC_METADATA_DRIVER_CLASS` when the
+  jar advertises several drivers); Jync loads it before the DataSource, so the launch
+  classpath does not have to be edited.
+- Dameng/GaussDB metadata use the built-in `JyncDmDialect` / `JyncGaussDialect`; the schema is
+  created on first start and evolves through `ddl-auto: update`. Enum CHECK constraints are
+  removed at startup.
+- Shared sessions (`SYNC_CLUSTER_SHARED_SESSIONS`) are not available on Dameng/GaussDB yet;
+  keep the default in-memory sessions.
+- Moving existing metadata to these stores still uses the configuration package export/import.
 
 ## Upgrading a PostgreSQL metadata store (2.6)
 

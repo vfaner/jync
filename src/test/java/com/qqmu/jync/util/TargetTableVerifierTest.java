@@ -68,6 +68,34 @@ class TargetTableVerifierTest {
     }
 
     /**
+     * A PG array whose element type Jync cannot preserve (uuid[], jsonb[], …) lands as TEXT.
+     * The source family is the raw 100+JDBC-type bucket, so the guard must accept a target
+     * text column or it blocks the column Jync itself created.
+     */
+    @Test
+    void aPgArrayFallingBackToTextPassesTheShapeCheck() throws SQLException {
+        Connection conn = mockTargetColumns("t", "tags",
+                Types.VARCHAR, 0, "TEXT");
+
+        String reason = TargetTableVerifier.verify(conn, null, "t",
+                source(col("TAGS", "_uuid", Types.ARRAY)));
+
+        assertThat(reason).isNull();
+    }
+
+    /** macaddr8 is native on PostgreSQL but falls back to TEXT on openGauss/GaussDB. */
+    @Test
+    void aPgOnlyOtherTypeFallingBackToTextPassesTheShapeCheck() throws SQLException {
+        Connection conn = mockTargetColumns("t", "mac",
+                Types.VARCHAR, 0, "TEXT");
+
+        String reason = TargetTableVerifier.verify(conn, null, "t",
+                source(col("MAC", "macaddr8", Types.OTHER)));
+
+        assertThat(reason).isNull();
+    }
+
+    /**
      * MySQL-protocol drivers disagree about tinyint(1): one reports TINYINT (-6), another
      * reports BIT (-7). The column is the same 1-byte integer, so the shape check must not
      * call it "incompatible" — that was the OceanBase report.

@@ -75,7 +75,7 @@ public final class TargetTableVerifier {
                         + " source). Turn structure sync on so Jync adds the missing column,"
                         + " or add it yourself.";
             }
-            if (!compatibleFamilies(sourceFamily(sourceColumn),
+            if (!compatibleFamilies(sourceColumn, sourceFamily(sourceColumn),
                     targetFamily(found, targetType))
                     && !isMysqlTinyIntBooleanPair(sourceColumn, found, targetType)) {
                 return "target table " + lookupTable + " column " + sourceColumn.getName()
@@ -644,8 +644,26 @@ public final class TargetTableVerifier {
      * mismatch: a numeric source may hold values other than 0/1 and a boolean target would
      * reject or truncate them.
      */
-    private static boolean compatibleFamilies(int sourceFamily, int targetFamily) {
-        return sourceFamily == targetFamily || (sourceFamily == 5 && targetFamily == 2);
+    private static boolean compatibleFamilies(ColumnMeta sourceColumn, int sourceFamily,
+                                              int targetFamily) {
+        // A PG array whose element type Jync cannot preserve (uuid[], jsonb[], …) is
+        // created as TEXT. Its source family is the raw 100+ARRAY bucket, so without this
+        // rule the guard rejected the very column Jync had just created. A native array
+        // target still matches by the normal equality above.
+        boolean textBorneArray = sourceFamily == 100 + java.sql.Types.ARRAY
+                && targetFamily == 1;
+        // macaddr8 is native on PostgreSQL but deliberately falls back to TEXT on
+        // openGauss/GaussDB (neither has the type). Point/geometry stay exact-match: their
+        // reader form was not verified as text.
+        boolean macaddr8ToText = targetFamily == 1
+                && sourceColumn.getJdbcType() == java.sql.Types.OTHER
+                && "macaddr8".equalsIgnoreCase(
+                        sourceColumn.getTypeName() == null
+                                ? "" : sourceColumn.getTypeName().trim());
+        return sourceFamily == targetFamily
+                || (sourceFamily == 5 && targetFamily == 2)
+                || textBorneArray
+                || macaddr8ToText;
     }
 
     /**

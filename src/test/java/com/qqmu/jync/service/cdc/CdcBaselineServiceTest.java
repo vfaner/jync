@@ -686,7 +686,7 @@ class CdcBaselineServiceTest {
         when(ceiling.next()).thenReturn(true);
         when(ceiling.getLong(1)).thenReturn(nextChange);
         when(ceiling.wasNull()).thenReturn(nullCeiling);
-        when(st.executeQuery("SELECT MAX(NEXT_CHANGE#) FROM V$ARCHIVED_LOG")).thenReturn(ceiling);
+        when(st.executeQuery(DmLogMinerDialect.Q_HIGH_WATER)).thenReturn(ceiling);
         when(dataSourceManager.getConnection(any())).thenReturn(dm);
     }
 

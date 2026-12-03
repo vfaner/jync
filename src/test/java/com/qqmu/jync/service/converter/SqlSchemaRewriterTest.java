@@ -92,6 +92,52 @@ class SqlSchemaRewriterTest {
     }
 
     @Test
+    void mysqlDoubleQuotedStringsHonourBackslashEscapes() {
+        // In MySQL's default mode "..." is a string and \" does not close it. The plain
+        // quote scanner used to end the literal at the escape and rewrite its text.
+        String body = "SELECT \"{\\\"schema\\\": \\\"public.t\\\"}\", x"
+                + " FROM `public`.`t`";
+        assertThat(SqlSchemaRewriter.rewrite(body, "public", "fee", new MySqlDialect(), true))
+                .isEqualTo("SELECT \"{\\\"schema\\\": \\\"public.t\\\"}\", x"
+                        + " FROM `fee`.`t`");
+    }
+
+    @Test
+    void mysqlHashCommentImmediatelyAfterAnIdentifierIsStillAComment() {
+        String body = "SELECT abc# public.t\nFROM `public`.`t`";
+        assertThat(SqlSchemaRewriter.rewrite(body, "public", "fee", new MySqlDialect(), true))
+                .isEqualTo("SELECT abc# public.t\nFROM `fee`.`t`");
+    }
+
+    @Test
+    void mysqlDashDashWithoutWhitespaceIsArithmeticNotAComment() {
+        String body = "SELECT a--1 FROM `public`.`t`";
+        assertThat(SqlSchemaRewriter.rewrite(body, "public", "fee", new MySqlDialect(), true))
+                .isEqualTo("SELECT a--1 FROM `fee`.`t`");
+    }
+
+    @Test
+    void postgresEscapeStringsAreNotRewritten() {
+        String body = "SELECT E'it\\'s public.t', x FROM public.t";
+        assertThat(SqlSchemaRewriter.rewrite(body, "public", "fee", new PostgresDialect()))
+                .isEqualTo("SELECT E'it\\'s public.t', x FROM \"fee\".t");
+    }
+
+    @Test
+    void postgresUnicodeEscapeStringsAreNotRewritten() {
+        String body = "SELECT U&'d\\0061t public.t', x FROM public.t";
+        assertThat(SqlSchemaRewriter.rewrite(body, "public", "fee", new PostgresDialect()))
+                .isEqualTo("SELECT U&'d\\0061t public.t', x FROM \"fee\".t");
+    }
+
+    @Test
+    void oracleAlternateQuotedStringsAreNotRewritten() {
+        String body = "SELECT q'[public.t]', x FROM public.t";
+        assertThat(SqlSchemaRewriter.rewrite(body, "public", "fee", new OracleDialect()))
+                .isEqualTo("SELECT q'[public.t]', x FROM \"FEE\".t");
+    }
+
+    @Test
     void onlyTheQualifyingSegmentIsRewritten() {
         // In public.public.id the second public is a table name, not a schema; a later
         // segment is a table/column qualifier by grammar and must stay.

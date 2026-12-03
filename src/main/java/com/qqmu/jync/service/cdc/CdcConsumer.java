@@ -316,6 +316,13 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                                 + " position", projectId, repair.detail());
                         continue;
                     }
+                    if (!ctx.renewLease()) {
+                        log.warn("CDC consumer for project {} stopping: lease lost (a takeover"
+                                + " owns the position); not parking the shared task", projectId);
+                        stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
+                                ChangeType.INFO, "CDC consumer stopped: lease lost", true, 0L);
+                        break;
+                    }
                     fatalStop(projectId, new SQLException("targeted repair "
                             + repair.status() + ": " + repair.detail()),
                             CdcFailureClassifier.Kind.TARGET_TABLE_MISSING.name());
@@ -332,6 +339,13 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                                     : applyStrikeOut()
                                             ? "APPLY_STRIKE_OUT"
                                             : "DESERIALIZATION_STRIKE_OUT";
+                    if (!ctx.renewLease()) {
+                        log.warn("CDC consumer for project {} stopping: lease lost (a takeover"
+                                + " owns the position); not parking the shared task", projectId);
+                        stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
+                                ChangeType.INFO, "CDC consumer stopped: lease lost", true, 0L);
+                        break;
+                    }
                     fatalStop(projectId, failure, reason);       // ERROR + recordLog + break
                     break;
                 }
@@ -668,7 +682,17 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         // behind the binlog until the source purges it.
         handler.onEmptyTransaction(mark -> {
             if (!ctx.renewLease()) {
-                return;                                          // 接管节点拥有位点,不推进
+                // The takeover node owns the position. An idle stream would otherwise sit
+                // on the same server_id until the next transaction arrives, keeping the new
+                // owner from connecting. Drop the replication connection and let the run
+                // loop exit on its lease check.
+                try {
+                    client.disconnect();
+                } catch (IOException | RuntimeException e) {
+                    log.debug("Could not disconnect the idle stream after losing its lease:"
+                            + " {}", e.getMessage());
+                }
+                return;
             }
             String file = mark.getFile() != null ? mark.getFile() : lastFile;
             if (file == null) {

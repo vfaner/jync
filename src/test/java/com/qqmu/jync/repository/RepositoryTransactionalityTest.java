@@ -6,6 +6,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.AnnotatedBeanDefinition;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
 import org.springframework.core.type.filter.AssignableTypeFilter;
@@ -28,7 +29,9 @@ class RepositoryTransactionalityTest {
 
     @Test
     void everyRepositoryReadsInAReadOnlyTransaction() throws ClassNotFoundException {
-        for (Class<?> repository : repositories()) {
+        java.util.List<Class<?>> repositories = repositories();
+        assertThat(repositories).as("the repository scan must find interfaces").isNotEmpty();
+        for (Class<?> repository : repositories) {
             Transactional transactional = repository.getAnnotation(Transactional.class);
             assertThat(transactional)
                     .as("%s must carry @Transactional(readOnly = true)", repository.getName())
@@ -76,8 +79,17 @@ class RepositoryTransactionalityTest {
     }
 
     private static java.util.List<Class<?>> repositories() {
+        // The stock provider excludes interfaces (isConcrete()), which is exactly what
+        // every Spring Data repository is — without this override the scan is empty and
+        // both invariants below pass vacuously.
         ClassPathScanningCandidateComponentProvider scanner =
-                new ClassPathScanningCandidateComponentProvider(false);
+                new ClassPathScanningCandidateComponentProvider(false) {
+                    @Override
+                    protected boolean isCandidateComponent(
+                            AnnotatedBeanDefinition beanDefinition) {
+                        return beanDefinition.getMetadata().isIndependent();
+                    }
+                };
         scanner.addIncludeFilter(
                 new AssignableTypeFilter(Repository.class));
         java.util.List<Class<?>> found = new java.util.ArrayList<>();

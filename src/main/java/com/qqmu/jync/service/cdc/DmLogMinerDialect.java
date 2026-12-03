@@ -39,7 +39,9 @@ public final class DmLogMinerDialect implements MiningDialect {
     static final String Q_VERIFY = "SELECT COUNT(*) FROM V$RLOGFILE";
 
     /** First SCN that is not archived yet — an exclusive upper bound for one cycle. */
-    static final String Q_HIGH_WATER = "SELECT MAX(NEXT_CHANGE#) FROM V$ARCHIVED_LOG";
+    static final String Q_HIGH_WATER = "SELECT MAX(NEXT_CHANGE#) FROM V$ARCHIVED_LOG"
+            + " WHERE NAME IS NOT NULL AND NVL(DELETED, 'NO') = 'NO'"
+            + " AND NVL(STATUS, 'A') = 'A'";
 
     /**
      * Archived files carrying changes above {@code startScn}. Deliberately without Oracle's
@@ -52,7 +54,7 @@ public final class DmLogMinerDialect implements MiningDialect {
             // ORA-01291. DM leaves DEST_ID null, so the local copy is selected by these
             // predicates rather than by destination id.
             "SELECT NAME, THREAD#, SEQUENCE# FROM V$ARCHIVED_LOG"
-                    + " WHERE NEXT_CHANGE# > ? AND NAME IS NOT NULL"
+                    + " WHERE NEXT_CHANGE# >= ? AND NAME IS NOT NULL"
                     + " AND NVL(DELETED, 'NO') = 'NO' AND NVL(STATUS, 'A') = 'A'"
                     + " ORDER BY FIRST_CHANGE#";
 
@@ -196,6 +198,26 @@ public final class DmLogMinerDialect implements MiningDialect {
      *
      * @return the oldest mineable SCN, or null if there are no archived logs yet
      */
+    /**
+     * DM has V$TRX but no SCN in it (START_SCN is absent; START_LSN is a redo address,
+     * not a SCN). Returning {@code 0} means "a write transaction is open, but its SCN is
+     * not directly available": the session then holds its resume SCN instead of advancing
+     * past DML that COMMITTED_DATA_ONLY cannot deliver yet. Null means no open write
+     * transaction. Read-only transactions carry no DML and do not hold the watermark.
+     */
+    @Override
+    public Long oldestActiveTransactionScn(Connection source) throws SQLException {
+        try (Statement st = source.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT COUNT(*) FROM V$TRX"
+                             + " WHERE INS_CNT + DEL_CNT + UPD_CNT > 0")) {
+            if (!rs.next() || rs.getLong(1) == 0L) {
+                return null;
+            }
+            return 0L;
+        }
+    }
+
     @Override
     public Long oldestMineableScn(Connection source) throws SQLException {
         try (Statement st = source.createStatement();

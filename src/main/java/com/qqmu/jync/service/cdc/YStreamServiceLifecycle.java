@@ -132,14 +132,14 @@ public class YStreamServiceLifecycle {
     private static YStreamPosition anchorOf(Service created) {
         String restart = created.restartPosition();
         if (restart == null || restart.isBlank()) {
-            throw new IllegalStateException("YStream service " + created.name()
+            throw YStreamFatalException.blocked("YStream service " + created.name()
                     + " reports no RESTART_POSITION after START; refusing to baseline"
                     + " without a resume anchor");
         }
         try {
             return YStreamPositionCodec.parseText(restart.trim());
         } catch (IllegalArgumentException e) {
-            throw new IllegalStateException("YStream service " + created.name()
+            throw YStreamFatalException.blocked("YStream service " + created.name()
                     + " reported an unreadable RESTART_POSITION '" + restart + "'", e);
         }
     }

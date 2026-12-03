@@ -25,6 +25,33 @@ class CdcFailureClassifierTest {
     }
 
     @Test
+    void authenticationCausesWinOverTheLogMinerArchiveWrapper() {
+        java.sql.SQLException grant = new java.sql.SQLException(
+                "ORA-01031: insufficient privileges");
+        java.sql.SQLException wrapped = new java.sql.SQLException(
+                "LogMiner cannot add archive file '/arch/1.log' (missing, deleted or not"
+                        + " locally accessible on the source)", grant);
+
+        assertThat(CdcFailureClassifier.classify(wrapped))
+                .isEqualTo(CdcFailureClassifier.Kind.AUTH_FAILURE);
+        // A missing V$ view is reported as ORA-00942; that is a grant, not a transient
+        // reconnect, and not a baseline purge.
+        assertThat(CdcFailureClassifier.classify(new java.sql.SQLException(
+                "ORA-00942: table or view does not exist")))
+                .isEqualTo(CdcFailureClassifier.Kind.AUTH_FAILURE);
+    }
+
+    @Test
+    void aTargetMissingSentinelBeatsAnOra00942Cause() {
+        CdcTargetTableMissingException missing = new CdcTargetTableMissingException(
+                "orders", "orders", "public",
+                new java.sql.SQLException("ORA-00942: table or view does not exist"));
+
+        assertThat(CdcFailureClassifier.classify(missing))
+                .isEqualTo(CdcFailureClassifier.Kind.TARGET_TABLE_MISSING);
+    }
+
+    @Test
     void purgedBinlogClassified() {
         assertThat(CdcFailureClassifier.classify(new IOException(
                 "Could not find first log file name in binary log index file (errno: 1236)")))
@@ -32,6 +59,16 @@ class CdcFailureClassifierTest {
         assertThat(CdcFailureClassifier.classify(new IOException(
                 "The slave is connecting using CHANGE MASTER TO MASTER_AUTO_POSITION = 1, "
                         + "but the master has purged binary logs containing GTIDs that the slave requires")))
+                .isEqualTo(CdcFailureClassifier.Kind.PURGED);
+    }
+
+    @Test
+    void anInvalidatedPgSlotIsPurgedNotTransient() {
+        // The exact PostgreSQL wording from the panel: the slot exists but can never
+        // deliver its WAL again. Retrying hot-loops; the remedy is a fresh baseline.
+        assertThat(CdcFailureClassifier.classify(new java.sql.SQLException(
+                "ERROR: can no longer get changes from replication slot \"jync_17\" "
+                        + "详细: This slot has never previously reserved WAL, or has been invalidated.")))
                 .isEqualTo(CdcFailureClassifier.Kind.PURGED);
     }
 
@@ -157,6 +194,25 @@ class CdcFailureClassifierTest {
     }
 
     @Test
+    void logMinerSessionNoCoveringRedoWrappersClassifyAsPurged() {
+        // LogMinerSession throws these before START_LOGMNR, so no ORA code is attached.
+        // Retrying the same SCN range can never find redo that is gone.
+        assertThat(CdcFailureClassifier.classify(new java.sql.SQLException(
+                "No archived or online redo logs cover SCN 7095423; the source may not be"
+                        + " in ARCHIVELOG mode or logs were purged")))
+                .isEqualTo(CdcFailureClassifier.Kind.PURGED);
+        assertThat(CdcFailureClassifier.classify(new IllegalStateException(
+                "No archived log or CURRENT redo covers the baseline anchor SCN 7095423"
+                        + " — the archive chain has a gap")))
+                .isEqualTo(CdcFailureClassifier.Kind.PURGED);
+        assertThat(CdcFailureClassifier.classify(new IllegalStateException(
+                "The full load finished at SCN 7095423 but the oldest redo still on the"
+                        + " source now starts at SCN 7096000 — the archive stream was purged"
+                        + " while the baseline ran")))
+                .isEqualTo(CdcFailureClassifier.Kind.PURGED);
+    }
+
+    @Test
     void ora01284UnopenableArchivedLogClassifiesAsPurged() {
         // V$ARCHIVED_LOG 保留着已被 RMAN 删除(DELETED=YES)或磁盘上已不可访问的归档行。
         // 按 NEXT_CHANGE# 选中就说明它带着锚点之后、必须重放的变更;ADD_LOGFILE 抛
@@ -176,6 +232,24 @@ class CdcFailureClassifierTest {
         assertThat(CdcFailureClassifier.classify(
                 new java.sql.SQLException(
                         "ORA-01466: unable to read data - table definition has changed")))
+                .isEqualTo(CdcFailureClassifier.Kind.SCHEMA_CONFLICT);
+    }
+
+    @Test
+    void anUndecodableCompressedBinlogTransactionIsNotATransientReconnect() {
+        // The event keeps its position, so every reconnect hits the same unsupported
+        // payload. Retrying is pointless: disable compression / upgrade Jync.
+        assertThat(CdcFailureClassifier.classify(new IllegalStateException(
+                "unsupported binlog transaction compression type 1; disable"
+                        + " binlog_transaction_compression or upgrade Jync")))
+                .isEqualTo(CdcFailureClassifier.Kind.SCHEMA_CONFLICT);
+        assertThat(CdcFailureClassifier.classify(new IllegalStateException(
+                "compressed binlog transaction payload could not be decoded; the stream"
+                        + " cannot skip it without losing rows")))
+                .isEqualTo(CdcFailureClassifier.Kind.SCHEMA_CONFLICT);
+        assertThat(CdcFailureClassifier.classify(new IllegalStateException(
+                "binlog row image has 2 of 5 columns; binlog_row_image must be FULL"
+                        + " (MINIMAL/NOBLOB cannot be applied without losing changes)")))
                 .isEqualTo(CdcFailureClassifier.Kind.SCHEMA_CONFLICT);
     }
 

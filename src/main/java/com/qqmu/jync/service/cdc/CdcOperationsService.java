@@ -863,6 +863,12 @@ public class CdcOperationsService {
         if (!CaptureStrategyParser.parse(project.getSyncConfig()).isLogCdc()) {
             throw new IllegalArgumentException("error.project.cdc.not.cdc");
         }
+        // A drained process refuses every ensureStarted silently. Without this gate the
+        // reset below would commit, the restart would no-op, and the UI/API would report
+        // "baseline rebuilt" while no consumer exists and supervise is intentionally off.
+        if (lockService.isDraining() || cdcManager.isDraining()) {
+            throw new CdcNotHolderException("error.cdc.rebaseline.draining");
+        }
         // Holder gate (see javadoc). Read-only on purpose: acquire-then-release would race
         // the genuine holder (and briefly steal its lease). Liveness reuses the ONE TTL
         // notion supervise's takeover relies on — SyncLockService.isLeaseHeldByAnotherLiveOwner
@@ -878,6 +884,11 @@ public class CdcOperationsService {
         log.info("Rebuilding the CDC baseline of project {} ('{}') on request",
                 projectId, project.getName());
         cdcManager.ensureStopped(projectId);
+        // The consumer stop can take a while; a drain that started meanwhile makes the
+        // restart below a silent no-op. Refuse before deleting the anchor.
+        if (lockService.isDraining() || cdcManager.isDraining()) {
+            throw new CdcNotHolderException("error.cdc.rebaseline.draining");
+        }
         positionStore.delete(projectId);
         // A rebuild starts from a fresh anchor. Old chunk checkpoints describe ranges
         // copied under the previous anchor; leaving them would let a resume skip rows that
@@ -960,6 +971,11 @@ public class CdcOperationsService {
         if (!CaptureStrategyParser.parse(project.getSyncConfig()).isLogCdc()) {
             throw new IllegalArgumentException("error.project.cdc.not.cdc");
         }
+        // A drained process cannot start the resumed consumer; refuse before touching state
+        // instead of reporting "resumed" for a start that silently no-ops.
+        if (lockService.isDraining() || cdcManager.isDraining()) {
+            throw new CdcNotHolderException("error.cdc.rebaseline.draining");
+        }
         // Always consult the lease: a local registration can exist for a thread that has
         // already lost the lease (force-unlock / takeover) until supervise prunes it, and
         // deleting the position then would strand the real owner's stream.
@@ -973,6 +989,9 @@ public class CdcOperationsService {
         log.info("Resuming the unfinished CDC baseline of project {} ('{}')",
                 projectId, project.getName());
         cdcManager.ensureStopped(projectId);
+        if (lockService.isDraining() || cdcManager.isDraining()) {
+            throw new CdcNotHolderException("error.cdc.rebaseline.draining");
+        }
         Project fresh = projectRepository.findById(projectId)
                 .orElseThrow(() -> new IllegalArgumentException("error.project.not.found"));
         boolean restarted = Boolean.TRUE.equals(fresh.getEnabled());

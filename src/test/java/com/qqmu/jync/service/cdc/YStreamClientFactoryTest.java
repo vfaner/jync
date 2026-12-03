@@ -116,6 +116,20 @@ class YStreamClientFactoryTest {
     }
 
     @Test
+    void aRejectedRecoverPositionIsRecognisedAsFatal() {
+        assertThat(YStreamClientFactory.isRecoverPositionRejected(new RuntimeException(
+                "Server error: code = 1320, msg= recover position is out of range.")))
+                .isTrue();
+        assertThat(YStreamClientFactory.isRecoverPositionRejected(new RuntimeException(
+                "Server error: code = 1320, msg= recovery position does not exist in"
+                        + " retained log.")))
+                .isTrue();
+        assertThat(YStreamClientFactory.isRecoverPositionRejected(new RuntimeException(
+                "Connection reset by peer")))
+                .isFalse();
+    }
+
+    @Test
     void theClientPositionRoundTripsThroughOurOwnTuple() {
         YStreamPosition original = new YStreamPosition(42L, 9, 1000L, 2, 3);
 

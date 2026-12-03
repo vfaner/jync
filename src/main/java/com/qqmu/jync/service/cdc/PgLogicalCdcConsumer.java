@@ -136,6 +136,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * overlap by design, but a sampler that overruns its stop join must not corrupt a read.
      */
     private volatile long lastWalSampleNs;
+    /** Gate for the idle slot flush; one capture+advance per configured interval at most. */
+    private volatile long lastIdleFlushNs;
 
     /**
      * Last source-catalog scan for tables created after auto-sync was enabled. The slot
@@ -272,9 +274,15 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 try (Connection slotConn =
                              dataSourceManager.getConnection(ctx.getSourceConfig())) {
                     dialect = dialectOf(slotConn);
-                    // No baselineDone position can exist on this branch, so a missing slot
-                    // is expected and gets created; pass null rather than a stale LSN.
-                    ensureSlot(slotConn, slotName, null);
+                    // A null position is a truly fresh baseline (first run, or rebaseline
+                    // deleted the row): a missing or invalid slot can be recreated/dropped.
+                    // A not-done position keeps the original anchor and chunk checkpoints
+                    // for a resume; recreating a missing/invalid slot at "now" would skip
+                    // every change between that anchor and now, so forbid the silent
+                    // recreate and park with the purge verdict instead.
+                    ensureSlot(slotConn, slotName,
+                            position == null ? null : position.getLsn(),
+                            position == null);
                 }
                 // The drain loop samples the slot's retained WAL once per cycle, but the
                 // chunked full load below can run for hours without reaching that loop. A
@@ -530,11 +538,36 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         int consecutiveHalfPeeks = 0;
         CdcTransactionBuffer tx = new CdcTransactionBuffer();
         CdcTransactionBudget budget = CdcTransactionBudget.from(properties);
-        String lastCommitLsn = null;
+        String lastPositionLsn = null;
         boolean originalAutoCommit = conn.getAutoCommit();
         conn.setAutoCommit(false);
+        long idleFlushIntervalMs = properties.getCdc().getPg().getIdleFlushMs();
+        long idleFlushIntervalNanos = idleFlushIntervalMs * 1_000_000L;
         try {
             while (running && !Thread.currentThread().isInterrupted()) {
+                String idleFlushLsn = null;
+                long idleNow = System.nanoTime();
+                if (idleFlushIntervalNanos > 0 && dialect.canIdleFlush()
+                        && (lastIdleFlushNs == 0
+                                || idleNow - lastIdleFlushNs >= idleFlushIntervalNanos)) {
+                    lastIdleFlushNs = idleNow;
+                    try {
+                        idleFlushLsn = dialect.currentFlushLsn(conn);
+                    } catch (SQLException e) {
+                        log.debug("Could not capture the PG flush LSN for idle slot '{}' of"
+                                + " project {}: {}", slotName, projectId, e.getMessage());
+                        // The probe runs inside the source transaction activated above. A
+                        // failed STATEMENT leaves PostgreSQL in aborted state (25P02), so
+                        // the peek right after it would fail forever. Roll back the empty
+                        // transaction and let the peek start a fresh one; no source state
+                        // is lost (the slot is the position authority). A RuntimeException
+                        // here is a local/programming error, not a server-aborted transaction.
+                        rollbackProbe(conn, projectId);
+                    } catch (RuntimeException e) {
+                        log.debug("Could not capture the PG flush LSN for idle slot '{}' of"
+                                + " project {}: {}", slotName, projectId, e.getMessage());
+                    }
+                }
                 int rowsThisCall = 0;
                 try (PreparedStatement ps = conn.prepareStatement(dialect.peekChangesSql())) {
                     ps.setString(1, slotName);
@@ -586,7 +619,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                 // reports a purge that never happened. Monotonic/equal is a
                                 // no-op for the flushTransaction path above.
                                 positionStore.advanceLsn(projectId, commitLsn);
-                                lastCommitLsn = commitLsn;
+                                lastPositionLsn = commitLsn;
                                 // 延迟只认 COMMIT 行里的提交时刻(include-timestamp /
                                 // openGauss 自带);没有时间戳的服务器至少刷新「上次事件」,
                                 // 且不覆盖行事件已经测到的延迟。
@@ -774,6 +807,32 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     continue;
                 }
                 consecutiveHalfPeeks = 0;
+                if (rowsThisCall == 0 && batchSize > 0 && idleFlushLsn != null) {
+                    // No committed change was in the slot. Advance to the flush LSN captured
+                    // before the peek; changes that arrive after it are decoded next cycle.
+                    // PostgreSQL keeps the restart position of in-progress transactions, so
+                    // advancing here does not discard a transaction that commits later.
+                    // Prepared transactions are the exception: their changes are not in the
+                    // normal logical stream until COMMIT PREPARED, and an advance could skip
+                    // them. Skip the idle flush while any exist.
+                    if (hasPreparedTransactions(conn, projectId)) {
+                        idleFlushLsn = null;
+                    }
+                }
+                if (rowsThisCall == 0 && batchSize > 0 && idleFlushLsn != null) {
+                    try {
+                        advanceSlot(conn, slotName, idleFlushLsn);
+                        positionStore.advanceLsn(projectId, idleFlushLsn);
+                        committedLsn = idleFlushLsn;
+                        lastPositionLsn = idleFlushLsn;
+                        stats.recordPositionLsn(idleFlushLsn);
+                        log.debug("Idle PG slot '{}' of project {} advanced to {} with no"
+                                + " changes", slotName, projectId, idleFlushLsn);
+                    } catch (SQLException e) {
+                        log.debug("Idle PG slot '{}' of project {} could not advance to {}: {}",
+                                slotName, projectId, idleFlushLsn, e.getMessage());
+                    }
+                }
                 if (total >= cycleBudget || rowsThisCall < batchSize) {
                     break; // cycle budget spent at a tx boundary, or slot empty
                 }
@@ -809,8 +868,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 // connection is being closed by the caller anyway
             }
         }
-        if (lastCommitLsn != null) {
-            stats.recordPositionLsn(lastCommitLsn);
+        if (lastPositionLsn != null) {
+            stats.recordPositionLsn(lastPositionLsn);
             return total;
         }
         // No transaction was committed, so nothing moved. Returning the peeked row count
@@ -832,6 +891,31 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     /** The LOB spill store, or {@code null} when streaming is switched off. */
     private LobSpillStore spillStore() {
         return lobSpillStore.get(properties);
+    }
+
+    /** Conservative guard for the idle flush: prepared transactions may be skipped. */
+    private static boolean hasPreparedTransactions(Connection conn, long projectId) {
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT 1 FROM pg_prepared_xacts LIMIT 1")) {
+            return rs.next();
+        } catch (SQLException e) {
+            // Cannot tell: do not advance an idle slot, which is the safe side. A failed
+            // statement also aborts the source transaction; clear it before the cycle ends.
+            rollbackProbe(conn, projectId);
+            return true;
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
+
+    /** Clears an aborted best-effort probe transaction without masking the original error. */
+    private static void rollbackProbe(Connection conn, long projectId) {
+        try {
+            conn.rollback();
+        } catch (SQLException | RuntimeException rollbackFailure) {
+            log.debug("Could not roll back the PG source transaction after a failed idle"
+                    + " probe for project {}: {}", projectId, rollbackFailure.getMessage());
+        }
     }
 
     /**
@@ -962,12 +1046,49 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      */
     static void ensureSlot(Connection conn, String slotName, String committedLsn)
             throws SQLException {
+        ensureSlot(conn, slotName, committedLsn,
+                committedLsn == null || committedLsn.isBlank());
+    }
+
+    /**
+     * @param committedLsn the recorded source position, or null/blank when none is known
+     * @param freshBaseline true only when no baseline row exists at all (first run, or a
+     *                      rebaseline just deleted it). When false, a missing or invalid
+     *                      slot must never be recreated: an unfinished baseline keeps its
+     *                      original anchor and chunk checkpoints, and a slot created now
+     *                      starts at "now" — every change between the anchor and now would
+     *                      be silently skipped while the baseline "resumes".
+     */
+    static void ensureSlot(Connection conn, String slotName, String committedLsn,
+                           boolean freshBaseline) throws SQLException {
+        String quotedSlot = slotName.replace("'", "''");
         try (Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery(
-                     "SELECT 1 FROM pg_replication_slots WHERE slot_name = '"
-                             + slotName.replace("'", "''") + "'")) {
+                     "SELECT restart_lsn FROM pg_replication_slots WHERE slot_name = '"
+                             + quotedSlot + "'")) {
             if (rs.next()) {
-                return;
+                String restartLsn = rs.getString(1);
+                if (restartLsn != null && !restartLsn.isBlank()) {
+                    return;
+                }
+                // The row survives but the slot has no restart_lsn: PostgreSQL marked it
+                // lost (max_slot_wal_keep_size, disk pressure, restore/failover) or it was
+                // created but never reserved WAL. It cannot deliver anything.
+                if (!freshBaseline) {
+                    throw invalidSlotPurge(slotName, committedLsn);
+                }
+                // A truly fresh baseline has applied nothing yet, so dropping the invalid
+                // slot is safe. Recreate it below so a re-baseline does not keep hitting
+                // the same invalid slot.
+                try {
+                    st.execute("SELECT pg_drop_replication_slot('" + quotedSlot + "')");
+                    log.info("Dropped invalid PG replication slot '{}' before recreating it",
+                            slotName);
+                } catch (SQLException e) {
+                    if (!"42704".equals(e.getSQLState())) {
+                        throw e;   // active slot (55006) or a real permission/config error
+                    }
+                }
             }
         }
         // A slot that vanished while a committed position exists means the WAL between that
@@ -978,13 +1099,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         // Triggers: operator cleanup, openGauss restart without enable_slot_log, a restored
         // standby, or a WAL reset. The remedy is the same as every other PURGED case —
         // rebuild the baseline from a fresh snapshot.
-        if (committedLsn != null && !committedLsn.isBlank()) {
-            throw new SQLException("PG cdc purge: replication slot '" + slotName
-                    + "' no longer exists on the source, but the project already committed"
-                    + " changes up to LSN " + committedLsn.trim()
-                    + ". Every change committed after that position is missing and cannot be"
-                    + " recovered from the log — rebuild the CDC baseline from a fresh"
-                    + " snapshot before capturing again.");
+        if (!freshBaseline) {
+            throw missingSlotPurge(slotName, committedLsn);
         }
         log.info("Creating PG logical replication slot '{}'", slotName);
         try (Statement st = conn.createStatement()) {
@@ -998,6 +1114,33 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             }
             throw e;
         }
+    }
+
+    private static SQLException invalidSlotPurge(String slotName, String committedLsn) {
+        String position = blankToNull(committedLsn);
+        return new SQLException("PG cdc purge: replication slot '" + slotName
+                + "' exists but is invalid (restart_lsn is NULL), and the project has "
+                + (position == null
+                        ? "a recorded baseline anchor (LSN unknown)"
+                        : "already committed changes up to LSN " + position)
+                + ". The WAL after that position is gone — rebuild the CDC baseline from a"
+                + " fresh snapshot.");
+    }
+
+    private static SQLException missingSlotPurge(String slotName, String committedLsn) {
+        String position = blankToNull(committedLsn);
+        return new SQLException("PG cdc purge: replication slot '" + slotName
+                + "' no longer exists on the source, but the project has "
+                + (position == null
+                        ? "a recorded baseline anchor (LSN unknown)"
+                        : "already committed changes up to LSN " + position)
+                + ". Every change committed after that position is missing and cannot be"
+                + " recovered from the log — rebuild the CDC baseline from a fresh snapshot"
+                + " before capturing again.");
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     /**
@@ -1105,6 +1248,13 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             // last value alone rather than flicker the row in and out of the panel.
             return;
         }
+        if (bytes < 0) {
+            // The row exists but restart_lsn is NULL: PostgreSQL invalidated the slot.
+            // Its previous "10 GB retained" sample is stale; drop it instead of warning
+            // about WAL a dead slot no longer pins.
+            stats.clearRetainedWal();
+            return;
+        }
         long warnBytes = properties.getCdc().getPg().getWalRetentionWarnBytes();
         boolean crossed = stats.recordRetainedWal(bytes, warnBytes);
         if (crossed) {
@@ -1144,7 +1294,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 return null;
             }
             long bytes = rs.getLong(1);
-            return rs.wasNull() ? null : bytes;
+            // The slot row exists but pg_wal_lsn_diff is NULL: restart_lsn is NULL, i.e.
+            // PostgreSQL invalidated the slot. -1 is distinct from "unknown" (null) so the
+            // panel can clear a stale retained-WAL value.
+            return rs.wasNull() ? -1L : bytes;
         } catch (SQLException e) {
             log.debug("Could not read the WAL retained by slot '{}' ({}); the panel will"
                     + " leave the row out", slotName, e.getMessage());
@@ -1170,7 +1323,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         return true;
     }
 
-    static String slotName(long projectId, SyncProperties properties) {
+    public static String slotName(long projectId, SyncProperties properties) {
         String prefix = properties.getCdc().getPg().getSlotPrefix();
         String name = (prefix == null ? "jync_" : prefix) + projectId;
         if (!isSafeSlotName(name)) {

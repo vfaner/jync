@@ -2,6 +2,7 @@ package com.qqmu.jync.service.cdc;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -375,9 +376,13 @@ public class CdcConsumerManager {
             // A stop that landed during the build already answered "should this run?";
             // it must not be overridden by an ERROR hat the failure would otherwise earn
             // (the next enable would find the project parked and silently keep it down).
-            if (stopGenerationChanged(projectId, stopGeneration)) {
-                log.info("CDC project {} was stopped while its consumer was being prepared;"
-                        + " not parking the start failure", projectId);
+            if (stopGenerationChanged(projectId, stopGeneration) || drained || shuttingDown) {
+                // An unregistered in-flight start has no stop generation to bump when
+                // stopAll() sweeps the registry; the drain/shutdown flag is the only sign
+                // that this start was abandoned. Parking here would stamp the shared ERROR
+                // hat while the node is leaving the cluster.
+                log.info("CDC project {} was stopped or the node drained while its consumer"
+                        + " was being prepared; not parking the start failure", projectId);
             } else if (CdcFailureClassifier.classify(e) != CdcFailureClassifier.Kind.TRANSIENT) {
                 // Only a failure a human must fix earns the ERROR hat. build() connects to
                 // both endpoints to resolve their default schemas, so the common case here is
@@ -488,17 +493,35 @@ public class CdcConsumerManager {
      * A draining node must stop being a CDC executor: the projects' leases are released as
      * each consumer exits, so another node can take them over instead of waiting for the TTL.
      */
+    /** True after {@link #stopAll()}: this process will not start another CDC consumer. */
+    public boolean isDraining() {
+        return drained;
+    }
+
     public void stopAll() {
-        // Set before the sweep: a start already inside its context build is not in the
-        // registry yet, so the per-project generation below would miss it. It re-reads this
-        // flag under the monitor before registering.
-        drained = true;
-        for (Long projectId : new ArrayList<>(registry.keySet())) {
-            ensureStopped(projectId);
+        // Set the flag and snapshot under the same monitor ensureStarted uses for its
+        // re-check and registry.put. Otherwise a start could pass the check, then this
+        // method could set the flag and snapshot an empty/short registry before that start
+        // registered, leaving a consumer running on the draining node.
+        List<Long> projects;
+        synchronized (this) {
+            drained = true;
+            projects = new ArrayList<>(registry.keySet());
+        }
+        // One shared budget, like onShutdown. Otherwise N projects could each wait the
+        // full shutdown-wait plus the interrupt grace and overrun a preStop window.
+        long deadline = System.currentTimeMillis() + Math.max(0L, properties.getShutdownWaitMs());
+        for (Long projectId : projects) {
+            ensureStopped(projectId, deadline);
         }
     }
 
     public void ensureStopped(Long projectId) {
+        ensureStopped(projectId,
+                System.currentTimeMillis() + Math.max(0L, properties.getShutdownWaitMs()));
+    }
+
+    private void ensureStopped(Long projectId, long deadline) {
         Registration registration;
         synchronized (this) {
             // Bump FIRST, even when nothing is registered here: a start that is inside its
@@ -514,21 +537,24 @@ public class CdcConsumerManager {
         // one stuck target write would otherwise block start/stop and supervise for every
         // other CDC project on this node.
         registration.consumer.requestStop();
+        long waitMs = Math.max(0L, deadline - System.currentTimeMillis());
         try {
-            registration.thread.join(properties.getShutdownWaitMs());
+            if (waitMs > 0) {
+                registration.thread.join(waitMs);
+            }
             if (registration.thread.isAlive()) {
-                log.error("CDC consumer for project {} did not stop within {} ms;"
-                                + " interrupting it (position may lag, replay will absorb)",
-                        projectId, properties.getShutdownWaitMs());
+                log.error("CDC consumer for project {} did not stop within the shared"
+                                + " shutdown budget; interrupting it (position may lag,"
+                                + " replay will absorb)", projectId);
                 registration.thread.interrupt();
-                confirmInterruptedStop(projectId, registration.thread);
+                confirmInterruptedStop(projectId, registration.thread, deadline);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             registration.thread.interrupt();
             log.warn("Interrupted while waiting for the CDC consumer of project {} to stop",
                     projectId);
-            confirmInterruptedStop(projectId, registration.thread);
+            confirmInterruptedStop(projectId, registration.thread, deadline);
         }
     }
 
@@ -541,8 +567,16 @@ public class CdcConsumerManager {
      * false "stopped" the callers of {@link #ensureStopped} must not believe.
      */
     private void confirmInterruptedStop(Long projectId, Thread thread) {
+        confirmInterruptedStop(projectId, thread, Long.MAX_VALUE);
+    }
+
+    private void confirmInterruptedStop(Long projectId, Thread thread, long deadline) {
+        long grace = Math.max(0L, Math.min(STOP_INTERRUPT_GRACE_MS,
+                deadline - System.currentTimeMillis()));
         try {
-            thread.join(STOP_INTERRUPT_GRACE_MS);
+            if (grace > 0) {
+                thread.join(grace);
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
