@@ -8,15 +8,17 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
-import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 
+import org.hibernate.annotations.JdbcType;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import lombok.Getter;
 import lombok.Setter;
+
+import com.qqmu.jync.model.type.LongTextJdbcType;
 
 /**
  * Last-known definition of a source object, serialized as JSON.
@@ -49,7 +51,7 @@ public class MetadataSnapshot {
     @Column(name = "object_name", nullable = false, length = 256)
     private String objectName;
 
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "snapshot_json", length = Integer.MAX_VALUE)
     private String snapshotJson;
 

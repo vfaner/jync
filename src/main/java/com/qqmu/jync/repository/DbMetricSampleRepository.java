@@ -11,6 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.DbMetricSample;
 
+@Transactional(readOnly = true)
 public interface DbMetricSampleRepository extends JpaRepository<DbMetricSample, Long> {
 
     List<DbMetricSample> findByConnectionIdAndSampledAtAfterOrderBySampledAtAsc(
@@ -25,6 +26,7 @@ public interface DbMetricSampleRepository extends JpaRepository<DbMetricSample, 
     List<DbMetricSample> findLatestPerConnection();
 
     /** Bulk, not a derived delete: a derived delete loads every row before removing it. */
+    @Transactional
     @Modifying
     @Query("delete from DbMetricSample s where s.connectionId = :id")
     int deleteByConnectionId(@Param("id") Long id);

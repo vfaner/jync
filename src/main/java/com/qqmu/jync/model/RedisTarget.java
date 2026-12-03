@@ -7,15 +7,18 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
-import jakarta.persistence.Lob;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 import jakarta.persistence.Version;
 
+import org.hibernate.annotations.JdbcType;
+
 import lombok.Getter;
 import lombok.Setter;
+
+import com.qqmu.jync.model.type.LongTextJdbcType;
 
 /**
  * A Redis endpoint used only as a {@link SyncTargetKind#REDIS} target.
@@ -56,7 +59,7 @@ public class RedisTarget {
     @Column(length = 255)
     private String username;
 
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "password_enc", length = Integer.MAX_VALUE)
     private String passwordEnc;
 

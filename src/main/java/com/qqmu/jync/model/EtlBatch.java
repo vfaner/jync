@@ -7,14 +7,17 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
-import jakarta.persistence.Lob;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 
+import org.hibernate.annotations.JdbcType;
+
 import lombok.Getter;
 import lombok.Setter;
+
+import com.qqmu.jync.model.type.LongTextJdbcType;
 
 /**
  * A group of ETL tasks that share one source connection, one target connection and one cron.
@@ -63,7 +66,7 @@ public class EtlBatch {
     @Column(name = "last_run_success")
     private Boolean lastRunSuccess;
 
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "last_run_result", length = Integer.MAX_VALUE)
     private String lastRunResult;
 

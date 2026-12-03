@@ -149,7 +149,7 @@ public class MetricsSampler {
     }
 
     private TaskMetricSample taskSample(Long projectId, Instant now) {
-        // Summed in SQL: loading every progress row pulled its @Lob cursor value once a
+        // Summed in SQL: loading every progress row pulled its large cursor value once a
         // minute per project just to add up rowsSyncedTotal.
         long progressRows = progressRepository.sumRowsSyncedByProject(projectId);
         // A CDC consumer's changes never reach SyncProgress: the polling engine writes the

@@ -10,15 +10,16 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
-import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
 
+import org.hibernate.annotations.JdbcType;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import lombok.Getter;
 import lombok.Setter;
 
+import com.qqmu.jync.model.type.LongTextJdbcType;
 import com.qqmu.jync.util.DurationFormat;
 
 /** An audit record of one change applied to the target database. */
@@ -57,17 +58,19 @@ public class ChangeLog {
     @Column(name = "affected_rows")
     private Integer affectedRows;
 
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
+    @Column(length = Integer.MAX_VALUE)
     private String details;
 
     /**
      * SHA-256 of {@link #details} on the rows that carry a skipped-DDL task; null elsewhere.
      *
-     * <p>The DDL-task queries must match a statement, but {@code details} is a LOB and cannot
-     * be compared portably: PostgreSQL maps an unbounded {@code @Lob String} to {@code oid},
-     * where {@code = ?} silently compares two freshly-created large objects and {@code like}
-     * raises {@code operator does not exist: oid ~~ text}. A hash is a plain {@code varchar},
-     * so the identity predicate is the same SQL on every metadata store. Maintained by
+     * <p>The DDL-task queries must match a statement, but {@code details} is a large text
+     * column and comparing it is expensive and not portable across stores. Releases before 2.6
+     * stored it as a PostgreSQL {@code oid} large object, where {@code = ?} compared object ids
+     * and {@code like} did not even compile; stores upgraded by 2.6 are converted to
+     * {@code text} by {@code PostgresLobMigration}. A hash is a plain {@code varchar}, so the
+     * identity predicate is the same SQL on every metadata store. Maintained by
      * {@code SyncStateWriter#recordSkippedDdl}; rows written before the column existed are
      * filled by {@code ChangeLogDdlHashBackfill} at startup.
      */
@@ -104,7 +107,7 @@ public class ChangeLog {
     private Boolean replayDone;
 
     /** Editable statement for the target; pre-filled with the source DDL. */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "target_ddl_sql", length = Integer.MAX_VALUE)
     private String targetDdlSql;
 
@@ -119,7 +122,7 @@ public class ChangeLog {
     private Long gapEndPos;
 
     /** Tables touched during the gap, used by the table-scoped replay. */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "affected_tables", length = Integer.MAX_VALUE)
     private String affectedTables;
 
@@ -127,7 +130,7 @@ public class ChangeLog {
     private String handledBy;
     @Column(name = "handled_at")
     private Instant handledAt;
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "error_detail", length = Integer.MAX_VALUE)
     private String errorDetail;
 

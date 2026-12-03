@@ -3,10 +3,12 @@ package com.qqmu.jync.repository;
 import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.MigrationRun;
 import com.qqmu.jync.model.MigrationRunStatus;
 
+@Transactional(readOnly = true)
 public interface MigrationRunRepository extends JpaRepository<MigrationRun, Long> {
 
     List<MigrationRun> findTop50ByMigrationTaskIdOrderByStartedAtDesc(Long taskId);

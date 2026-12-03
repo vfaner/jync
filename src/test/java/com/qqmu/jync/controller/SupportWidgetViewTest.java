@@ -101,6 +101,7 @@ class SupportWidgetViewTest {
                 .contains("data-tool-update_system_params=")
                 .contains("data-tool-recent_failures=")
                 .contains("data-tool-diagnose_project=")
+                .contains("data-tool-cluster_status=")
                 .contains("data-label-step-queued=\"Queued:\"")
                 .contains("data-label-step-running=\"Running:\"")
                 .contains("data-label-step-done=\"Done:\"")

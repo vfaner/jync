@@ -9,16 +9,18 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
-import jakarta.persistence.Lob;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 
+import org.hibernate.annotations.JdbcType;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import lombok.Getter;
 import lombok.Setter;
+
+import com.qqmu.jync.model.type.LongTextJdbcType;
 
 /** A source-to-target synchronization project. */
 @Entity
@@ -57,7 +59,7 @@ public class Project {
     private Long targetRedisId;
 
     /** Serialized {@link com.qqmu.jync.dto.SyncConfig}. */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "sync_config", length = Integer.MAX_VALUE)
     private String syncConfig;
 

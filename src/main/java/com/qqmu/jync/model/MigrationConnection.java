@@ -9,18 +9,20 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
-import jakarta.persistence.Lob;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 import jakarta.persistence.Version;
 
+import org.hibernate.annotations.JdbcType;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import lombok.Getter;
 import lombok.Setter;
+
+import com.qqmu.jync.model.type.LongTextJdbcType;
 
 /**
  * A search-engine endpoint owned by the dedicated-migration module.
@@ -69,12 +71,12 @@ public class MigrationConnection {
     @Column(length = 255)
     private String username;
 
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "password_enc", length = Integer.MAX_VALUE)
     private String passwordEnc;
 
     /** Either the Base64 API key or an {@code id:key} pair; Jync normalises it when sending. */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "api_key_enc", length = Integer.MAX_VALUE)
     private String apiKeyEnc;
 

@@ -9,17 +9,19 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
-import jakarta.persistence.Lob;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 
+import org.hibernate.annotations.JdbcType;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import lombok.Getter;
 import lombok.Setter;
+
+import com.qqmu.jync.model.type.LongTextJdbcType;
 
 /**
  * One dedicated-migration job: a source connection, a target connection and type-specific
@@ -53,7 +55,7 @@ public class MigrationTask {
     private Long targetConnectionId;
 
     /** The handler owns this shape; the generic module only stores and displays it. */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "options_json", nullable = false, length = Integer.MAX_VALUE)
     private String optionsJson;
 
@@ -74,7 +76,7 @@ public class MigrationTask {
     @Column(name = "last_run_success")
     private Boolean lastRunSuccess;
 
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "last_run_result", length = Integer.MAX_VALUE)
     private String lastRunResult;
 

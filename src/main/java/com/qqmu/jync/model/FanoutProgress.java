@@ -9,17 +9,19 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
-import jakarta.persistence.Lob;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 
+import org.hibernate.annotations.JdbcType;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import lombok.Getter;
 import lombok.Setter;
+
+import com.qqmu.jync.model.type.LongTextJdbcType;
 
 /**
  * Per-target progress in a fan-out project. The ordinary {@code sync_progress} row describes
@@ -53,7 +55,7 @@ public class FanoutProgress {
     @Column(name = "object_name", nullable = false, length = 256)
     private String objectName;
 
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "last_sync_value", length = Integer.MAX_VALUE)
     private String lastSyncValue;
 

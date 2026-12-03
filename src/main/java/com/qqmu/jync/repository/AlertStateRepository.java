@@ -21,6 +21,7 @@ import com.qqmu.jync.model.AlertState;
  * the same minute both read the row, and only the {@code UPDATE ... WHERE} that the database
  * serializes can tell them apart. Each returns 1 for the caller that won and 0 for the others.
  */
+@Transactional(readOnly = true)
 public interface AlertStateRepository extends JpaRepository<AlertState, Long> {
 
     Optional<AlertState> findByCategoryAndProjectIdAndObjectKey(AlertCategory category,

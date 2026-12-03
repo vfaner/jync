@@ -28,7 +28,11 @@ import lombok.Setter;
 @NoArgsConstructor
 public class ClusterNode {
 
-    /** {@code host:port:instance} — the same id the sync and ETL leases record as owner. */
+    /**
+     * {@code host:HTTP port} — the stable logical-node key, so a restart updates one row. It is
+     * deliberately not the lease owner id ({@code host:serving port:instance}), which stays
+     * per-process so two live nodes can never share lease ownership.
+     */
     @Id
     @Column(name = "node_id", nullable = false, length = 160)
     private String nodeId;

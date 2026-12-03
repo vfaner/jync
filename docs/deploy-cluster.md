@@ -98,6 +98,7 @@ docker compose -f deploy/cluster/docker-compose.cluster.yml up -d
   与回环 `POST /api/cluster/drain` 不受重定向影响，探针和 preStop 仍正常工作；生产环境仍
   建议由 Ingress / 负载均衡终止 TLS（示例 K8s 清单即如此）。
 - **日志**：各节点本地日志；用「集群」页定位当前执行者。
+- **PostgreSQL 元数据库升级不能滚动进行**：2.6 起会在应用启动、Hibernate 建表之前，把 2.5 及更早版本留下的 `oid` 大对象文本列转换成 `text`。转换期间旧节点无法正确读取；发现其他节点仍有心跳时新版本会拒绝启动。升级 PostgreSQL 元数据库前必须停掉所有 Jync 实例（不能逐节点滚动），H2 / MySQL / Oracle 元数据库不需要这一步。
 
 ## 排查
 

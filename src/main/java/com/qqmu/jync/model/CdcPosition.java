@@ -11,15 +11,18 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
-import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 import jakarta.persistence.Version;
+
+import org.hibernate.annotations.JdbcType;
 
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+
+import com.qqmu.jync.model.type.LongTextJdbcType;
 
 /**
  * The persisted binlog position of a CDC project (task book B3). One row per project.
@@ -55,7 +58,7 @@ public class CdcPosition {
     private Long binlogPos;
 
     /** Executed GTID set to resume from; null when the source runs without GTIDs. */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "gtid_set", length = Integer.MAX_VALUE)
     private String gtidSet;
 
@@ -96,7 +99,7 @@ public class CdcPosition {
      * columns. A mismatch parks the project and points at the re-baseline action. Null for
      * every other capture strategy and for a position written before this column existed.
      */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "schema_signatures", length = Integer.MAX_VALUE)
     private String schemaSignatures;
 
@@ -110,7 +113,7 @@ public class CdcPosition {
      * rebuild refuse that mismatch with an actionable message (rebuild with the prefix sweep)
      * instead of discovering it one failed key at a time.
      */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "projection_signature", length = Integer.MAX_VALUE)
     private String projectionSignature;
 
@@ -128,7 +131,7 @@ public class CdcPosition {
      * taken is not in the list and keeps the ordinary "not started / loading" state until
      * Jync actually loads it.
      */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "external_baseline_tables", length = Integer.MAX_VALUE)
     private String externalBaselineTables;
 
@@ -153,7 +156,7 @@ public class CdcPosition {
     private Integer externalBaselineVerifyIssues;
 
     /** Human-readable issue list, one table per line. */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "external_baseline_verify_details", length = Integer.MAX_VALUE)
     private String externalBaselineVerifyDetails;
 

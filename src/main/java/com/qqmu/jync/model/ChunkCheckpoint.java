@@ -8,14 +8,17 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
-import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 import jakarta.persistence.Version;
 
+import org.hibernate.annotations.JdbcType;
+
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+
+import com.qqmu.jync.model.type.LongTextJdbcType;
 
 /**
  * Intra-table resume point of a chunked initial full load.
@@ -88,7 +91,7 @@ public class ChunkCheckpoint {
      * serialized as a JSON array so composite keys survive intact. Null on
      * {@link #STATUS_RANGE_DONE} rows.
      */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "last_pk_json", length = Integer.MAX_VALUE)
     private String lastPkJson;
 
@@ -116,12 +119,12 @@ public class ChunkCheckpoint {
      * integral leading column). The value is the boundary key tuple as JSON, so it round-trips
      * whatever type the key has; null means the range is unbounded below.
      */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "range_lower_key", length = Integer.MAX_VALUE)
     private String rangeLowerKey;
 
     /** Upper bound of the same sampled range as JSON; null means unbounded above. */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "range_upper_key", length = Integer.MAX_VALUE)
     private String rangeUpperKey;
 

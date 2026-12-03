@@ -9,15 +9,17 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
-import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 
+import org.hibernate.annotations.JdbcType;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import lombok.Getter;
 import lombok.Setter;
+
+import com.qqmu.jync.model.type.LongTextJdbcType;
 
 /** The scheduled sync task backing a project. One row per project. */
 @Entity
@@ -53,7 +55,7 @@ public class SyncTask {
     @Column(name = "last_success_at")
     private Instant lastSuccessAt;
 
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "last_sync_result", length = Integer.MAX_VALUE)
     private String lastSyncResult;
 

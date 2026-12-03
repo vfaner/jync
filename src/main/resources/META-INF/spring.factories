@@ -2,7 +2,8 @@
 # registration mechanism Spring Boot uses for them.
 org.springframework.boot.EnvironmentPostProcessor=\
 com.qqmu.jync.config.LegacyStoreMigration,\
-com.qqmu.jync.config.CryptoKeyBootstrap
+com.qqmu.jync.config.CryptoKeyBootstrap,\
+com.qqmu.jync.config.PostgresLobMigration
 
 # Runs after logging is configured but before any bean (datasource included) is created, so a
 # second instance's lock file can be warned about through SLF4J.

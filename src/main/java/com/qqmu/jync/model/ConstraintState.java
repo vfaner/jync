@@ -5,11 +5,14 @@ import java.time.Instant;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
-import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
+
+import org.hibernate.annotations.JdbcType;
 
 import lombok.Getter;
 import lombok.Setter;
+
+import com.qqmu.jync.model.type.LongTextJdbcType;
 
 /**
  * Durable marker for a SQL Server target whose constraints this node disabled for a data
@@ -33,7 +36,7 @@ public class ConstraintState {
     private String schemaName;
 
     /** One target table name per line; restored in the same order they were disabled. */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "tables", nullable = false, length = Integer.MAX_VALUE)
     private String tables;
 

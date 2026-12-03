@@ -833,11 +833,29 @@ After editing Compose environment variables, run `docker compose up -d` to recre
 
 - Back up the whole data directory (default ./data, /app/data in containers) before upgrading; it
   holds the H2 metadata database and data/tls.
-- Metadata tables evolve automatically through ddl-auto: update; no manual migration is needed.
+- Metadata tables evolve automatically through ddl-auto: update; no manual migration is needed
+  (the PostgreSQL oid → text conversion is covered below).
 - With Docker, pull the new tag and recreate the container; the data volume stays. In K8s, change
   newTag in the kustomization.
 - Changes made on the source while Jync is down are caught up from the cursor or CDC position.
 - Do not replace the bundled H2 version (fixed at 2.1.214) or an old database file may fail to open.
+
+## Upgrading a PostgreSQL metadata store (2.6)
+
+- Releases up to 2.5 stored `@Lob String` values in a PostgreSQL metadata store as `oid` large
+  objects, and reading them required a transaction. 2.6 maps them as `text` and, before Hibernate
+  creates or updates the schema, converts the legacy `oid` columns to `text`, preserving the text
+  and unlinking the old large objects.
+- This is a **non-rolling upgrade**: stop every Jync instance first. If another node still has a
+  recent heartbeat, the new release refuses to start and asks you to stop all instances.
+- A failed conversion aborts startup with the table/column and the manual
+  `ALTER TABLE ... USING convert_from(lo_get(...), ...)` statement; Hibernate is never allowed to
+  run its plain `ALTER ... TYPE text`, which would replace the text with the numeric OID.
+- H2, MySQL and Oracle metadata stores need no such step; still back up the metadata database and
+  the data directory before upgrading.
+- If you added `spring.datasource.hikari.auto-commit: false` to work around the old error, remove it
+  after upgrading. It is not a real fix and makes startup `JdbcTemplate` writes non-transactional
+  (Hikari rolls them back when the connection is returned).
 
 ## Alerts
 
@@ -953,17 +971,29 @@ Conversion review lists a task's views, procedures and functions with a mechanic
 
 ## What the AI operations assistant can do
 
-- The floating assistant is for administrators and operators; it reads project state, progress rows,
-  the last failure, and 1-hour throughput and lag.
+- The floating assistant is for admins and operators; it reads project state, progress, the last
+  failure, and 1-hour throughput and lag.
 - Evidence and execution order: live state/history/metrics/todos → call the tool first; product
   rules → search_docs; errors → search_logs; if docs and logs are insufficient →
   search_instance_code; only then use general experience, labeled as inference. For a requested
   change, call the matching control_*/update_* tool to produce a confirmation card instead of
   only pointing at the page.
+- Suggested order for a sync problem: alerts and recent failures, task status, CDC runtime state,
+  the prerequisite self-check, then this knowledge base for prerequisites and limits. For a
+  mismatch, check syncDeletes, the comparison limits, and whether the target comes from another job.
+- Administrators can read the multi-instance cluster (cluster_status): whether the registry is on
+  and where that setting comes from (configuration / database / default), this node's alias and
+  ACTIVE/DRAINING state, the registered nodes (aliases, version, state, heartbeat age,
+  online/offline) and the sync/ETL execution leases currently held (object, owner alias, expiry,
+  live). It answers "which
+  instances are running", "which node executes this project", "is this node drained" and "where is
+  the rolling upgrade". It is read-only: enabling the registry, draining a node and releasing a
+  lease stay on System management → Cluster or the drain endpoint, and the assistant offers no
+  card for them.
 - It reads one task's details (project_status): both connection names and types, capture strategy,
   selected-table count, sync data/structure/delete switches and next scheduled run.
 - It reads per-table sync state inside a task (project_table_status), including tables that never
-  started; see "Task and table status questions" below.
+  started (see below).
 - Answers follow "conclusion → evidence → recommendations → executable items"; a runtime action
   becomes a confirmation card, one per option, effective only after Confirm. Actions it cannot
   perform (editing configuration, dropping a table, rerunning an external report job) are written
@@ -992,9 +1022,10 @@ Conversion review lists a task's views, procedures and functions with a mechanic
   retention, supplemental logging, replication or mining privileges, server-id collisions) and list
   every failing item. It opens the source database, runs at most twice per conversation, and needs
   edit rights on the project — the same right as the page's self-check button.
-- It lists the alert conditions active right now (sync failure, stuck polling, CDC stopped, CDC
-  lagging, drift, unhealthy connection, PG slot backlog, skipped DDL) and ETL task state: enabled,
-  last run time, success and result line.
+- It lists the alert conditions active right now (sync failure, stuck polling, CDC stopped or
+  lagging, drift, unhealthy connection, PG slot backlog, skipped DDL) plus ETL state.
+## Assistant diagnosis: suggested executable steps
+
 - It diagnoses one ETL task (diagnose_etl_task): enabled, cron validity, in-flight state, both
   connections, the latest result and the last 20 runs with row counts and timestamps — separating
   "running fine with no new data" from "failing all night". A non-null batchId marks a batch member
@@ -1005,9 +1036,9 @@ Conversion review lists a task's views, procedures and functions with a mechanic
 - It reads failure history over the last 1 to 168 hours (default 24, at most 20 rows), optionally
   for one project — including short failures from last night that had already recovered, which the
   alert board no longer shows.
-- Suggested order: alerts and recent failures, task status, CDC runtime state, the prerequisite
-  self-check, then this knowledge base for prerequisites and limits. For a mismatch, check
-  syncDeletes, the comparison limits, and whether the target comes from another job.
+
+## Assistant: connections, runtime and retention
+
 - It reads connection database metrics (1h / 24h), lists connections and projects, and compares the
   exact row count of one table on both sides.
 - It searches this knowledge base for how-to answers and drafts a new task from a description, which
@@ -1080,6 +1111,10 @@ Conversion review lists a task's views, procedures and functions with a mechanic
   cap the assistant says so and points to the page or a new conversation.
 - Every number must come from a tool result and is never made up; when a tool fails, explain why
   instead of retrying the same call.
+- The cluster tool returns only per-response aliases (`node-1`, …), versions, states, heartbeat
+  ages and lease ownership; host names, ports, registry keys and raw lease-owner ids never leave
+  the process. The node list and the lease list share the same aliases, so "which instance runs
+  this project" is answered by joining them.
 
 ## Task and table status questions
 
@@ -1120,13 +1155,47 @@ Conversion review lists a task's views, procedures and functions with a mechanic
 - Auto-created targets map String → TEXT, Decimal(p,s) → NUMERIC(p,s), DateTime64 → TIMESTAMP and
   Nullable → a nullable column.
 
-## Running multiple instances
+## Running multiple instances and cluster management
 
-- Cross-host replicas need an external metadata database; H2 files only share within one host.
-- Set the same SYNC_CRYPTO_PASSWORD / SYNC_CRYPTO_SALT on every node, or each generates its own key.
-- Quartz is in-memory and rebuilds schedules from the database; a database lease excludes
-  concurrent CDC and sync runs.
-- In-app TLS settings are node-local; prefer Ingress TLS for replicas, or configuration-file mode.
+- Cross-host replicas need an external metadata database (MySQL, PostgreSQL or Oracle) with the
+  same connection string on every node; H2 files only share within one host.
+- Keep versions and clocks aligned (lease TTL and heartbeats depend on the clock). Set the same
+  SYNC_CRYPTO_PASSWORD / SYNC_CRYPTO_SALT on every node, or each generates its own key and cannot
+  decrypt the others' values.
+- System management → Cluster is administrator-only: the registry switch, the node list (version, state,
+  heartbeat, reachability) and execution leases. The registry is off by default; enabling it from
+  the page stores the switch in the shared metadata database and other nodes converge within about
+  10 seconds. An explicit `sync.cluster.enabled` pins the switch from configuration and makes the
+  page read-only.
+- The registry is visibility only: an enabled node writes a heartbeat every 10 seconds, keyed by
+  `host:HTTP port`, so a restart updates one row instead of adding another. Execution is always
+  arbitrated by the lease tables (`sync_task.lock_owner`, `etl_run_lock`); turning the registry off
+  never disables leases.
+- Node identity and lease owner are `host:serving port:random suffix`. When the in-app HTTPS
+  connector is active the page and identity use the HTTPS port, otherwise `server.port`. The
+  `host:HTTP port` is only the registry key, so toggling HTTPS does not create a second node.
+- Node states: ACTIVE; DRAINING (no new sync/CDC/ETL work starts, running cycles finish at a batch
+  boundary and release their leases); STOPPED (written when the process exits). Rows with no
+  heartbeat for three intervals show offline; rows older than seven days are pruned when the
+  registry starts.
+- `GET /api/health/cluster` returns 200 when the metadata database is reachable and this node is
+  ACTIVE, and 503 when DRAINING, STOPPED or the database is unreachable, so a load balancer can
+  remove the node. `sync.cluster.heartbeat-ms` sets the interval (default 10 seconds).
+- Drain from the cluster page (administrator) or call `POST /api/cluster/drain` from a script or a
+  K8s preStop hook (loopback only, `X-Jync-Drain-Token` required; the endpoint is closed when the
+  token is empty). Draining does not kill running work.
+- Rolling upgrade per node: drain, wait for in-flight batches and load-balancer removal, replace
+  the jar/image, start, confirm ACTIVE and a 200 health check, then move to the next node. Leases
+  are taken over automatically; no manual cleanup is needed. A PostgreSQL metadata store is the
+  exception: stop every node and upgrade with full downtime; see the PostgreSQL upgrade section.
+- Sessions are in-memory per node by default (sticky sessions required). Set
+  `SYNC_CLUSTER_SHARED_SESSIONS=true` to opt into Spring Session JDBC in the shared metadata
+  database; the first start creates the `SPRING_SESSION*` tables, the cookie changes from
+  `JSESSIONID` to `SESSION`, and users sign in once more.
+- Quartz is in-memory and rebuilds schedules from the database; every node evaluates cron and the
+  lease deduplicates execution, so jobs do not run twice, but a little lock contention remains.
+- In-app TLS settings and fan-out local spools are node-local; prefer Ingress TLS for replicas, and
+  use the Redis Stream transport or a shared data directory for fan-out across nodes.
 - Two instances on one source compute the same MySQL server_id for the same project id; stop CDC
   on demo instances first, or change sync.cdc.server-id-offset.
 
@@ -1140,7 +1209,8 @@ Users can paste a complete error into the AI assistant; there is no need to trim
 - `Skipping INSERT/UPDATE/DELETE row on schema.table: <reason>`: CDC deliberately skipped the row, so the target may miss that change. Act on the reason; do not retry blindly.
 - `OUT_CLOB` / `OUT_BLOB` (Dameng) or "missing LOB" on the panel: Dameng redo has no out-of-row LOB content — set `LOGMNR_PARSE_LOB=1` and `LOB_MAX_INROW_LEN=8000` for values up to 8 KB. On PostgreSQL, test_decoding can only print `unchanged-toast-datum` for a TOASTed value the UPDATE did not change; the default applies a partial update (only the carried columns, the large column keeps its target value), while a missing target row, INSERTs, key-moving UPDATEs and fan-out/Redis targets still skip and count — catch up with a single-table reload or a full load.
 - "No-PK tables, baseline seeding only": the source really has no primary key, or metadata read the table under a different case and missed it. Check the key definition and the schema/table spelling; a genuinely keyless table is only seeded once.
-- Source `DATETIME` becoming `DATETIME(6)`: MySQL-to-MySQL type mapping. 2.4.5 preserves the source precision; existing target columns are not altered automatically.
+- `large objects cannot be used in auto-commit mode` / `Unable to access lob stream` on a PostgreSQL metadata store: releases up to 2.5 stored `@Lob String` values as `oid`, which cannot be read outside a transaction. 2.6 converts the legacy columns to `text` at startup. Stop all instances before upgrading; `spring.datasource.hikari.auto-commit: false` is a temporary workaround and should be removed afterwards. See the PostgreSQL metadata upgrade section.
+- Source `DATETIME(3)` becoming `DATETIME(6)`: MySQL-to-MySQL type mapping. 2.4.5 preserves the source precision, and 2.6.0 uses the full `information_schema.COLUMNS.COLUMN_TYPE` declaration (including `TIMESTAMP`, `TIME`, `ENUM`, `SET`, `BIT`, `GEOMETRY`); existing target columns are not altered automatically — rebuild the target table or wait for that column's next structural change.
 
 ## Dameng LogMiner skipped events and LOBs
 
@@ -1169,12 +1239,40 @@ Users can paste a complete error into the AI assistant; there is no need to trim
 - Fix by restoring missing archives, or after confirming they are unnecessary run `CROSSCHECK` + `DELETE EXPIRED` to clear stale control-file rows, then rebuild. Logs that are truly gone cannot be recovered incrementally; re-run a full baseline and keep enough retention afterwards.
 - `LogMiner cannot add archive file '<path>' (missing, deleted or not locally accessible on the source)` names the exact file Jync tried to add. Check that path's `DEST_ID`/`STANDBY_DEST` (standby/remote copies are unreadable), `DELETED`/`STATUS` and local existence; a continuous SCN list in `V$ARCHIVED_LOG` is not sufficient if the selected destination is remote.
 
+## Same-family sync keeps native types
+
+Within one family the target keeps the source column's native type instead of falling back to a portable type; across families the portable mapping still applies (for example JSON becomes TEXT/CLOB when the target has no equivalent).
+
+- MySQL → MySQL: the full `information_schema.COLUMNS.COLUMN_TYPE` declaration is used, keeping `UNSIGNED`/`ZEROFILL`, `ENUM`/`SET` members, `BIT(n)`, `GEOMETRY`, `DATETIME`/`TIME`/`TIMESTAMP` precision, `TEXT`/`BLOB` variants and `JSON`. BIT is written numerically and GEOMETRY as bytes.
+- PostgreSQL family: `JSON`/`JSONB` is preserved on PostgreSQL, openGauss, GaussDB, Kingbase, HighGo, Vastbase and OSCAR. `uuid`, `interval`, `inet`/`cidr`/`macaddr`/`macaddr8`, `xml` and common one-dimensional arrays are preserved on PostgreSQL, openGauss, GaussDB, Kingbase and HighGo, whose `stringtype=unspecified` behaviour has been verified; Vastbase and OSCAR keep only JSON natively and use the portable mapping for the rest. Arrays are preserved only for common scalar elements (int2/int4/int8, float4/float8, numeric, bool, text, varchar, bpchar, date, time, timetz, timestamp, timestamptz, bytea); multidimensional arrays, user-defined enums and extension types are not guaranteed. `macaddr8` is preserved only on PostgreSQL, Kingbase and HighGo.
+- Oracle → Oracle: `NUMBER(p,s)`/`NUMERIC`/`DECIMAL`, `DATE`, `NCHAR`/`NVARCHAR2`, `FLOAT`, `TIMESTAMP(p)` with or without `WITH [LOCAL] TIME ZONE`, and `XMLTYPE` (read and written as text).
+- Oracle → Dameng: `NUMBER(p,s)`, `NCHAR`/`NVARCHAR2`, `FLOAT`, `TIMESTAMP(p)` and `XMLTYPE` are kept; a source `DATE` becomes `TIMESTAMP` because Dameng `DATE` has no time of day. Dameng-to-Dameng keeps `DATE`.
+- SQL Server → SQL Server: `UNIQUEIDENTIFIER`, `MONEY`/`SMALLMONEY`, `DATETIME`/`SMALLDATETIME`, `DATETIME2(p)`/`DATETIMEOFFSET(p)`/`TIME(p)`, `VARCHAR`/`NVARCHAR`/`VARBINARY` with `(n)` or `MAX`, fixed `CHAR`/`NCHAR`/`BINARY`, and `TEXT`/`NTEXT`/`IMAGE`.
+- These rules apply to newly created targets only; existing columns are not altered automatically. After an upgrade, rebuild the target table and re-baseline if it still has the old type, rather than altering only part of it by hand.
+
 ## Target identifier case and type precision
 
 - On Vastbase and other PG-family targets with `lower_case_column_names`, quoted columns may be stored lower-case. 2.4.5 reads the target catalog's actual spelling before writing.
 - A lower-case Dameng table previously could be read with a forced upper-case name, appearing to have no columns or primary key. 2.4.5 reads the event's spelling first and falls back to upper case.
 - MySQL-to-MySQL keeps `DATETIME`/`TIME` precision and the original `TEXT`/`BLOB`/`JSON`/`BINARY` types; cross-family sources still widen to avoid truncation.
 - These rules apply to newly created targets only; existing columns are not altered automatically.
+
+## Cross-schema rewrite for views and routines
+
+When the source and target schemas differ (for example `public` → `app`), schema sync rewrites the source schema qualifier in view, function, procedure and package bodies after automatic conversion, so the object references the tables in the target schema.
+
+- Only the first qualifier segment is rewritten: `public.orders.id` → `app.orders.id`; a column or alias named `public` is never touched.
+- Bare identifiers, double quotes, MySQL backticks with backslash escapes, MySQL `#` comments, SQL Server brackets and PostgreSQL `$tag$` bodies (recursively rewritten inside) are recognised.
+- Contents of single-quoted strings and comments are left alone; no rewrite happens when the schemas are equal.
+- A saved DDL override runs verbatim and is not rewritten; its header schema must equal the project's target schema, or schema sync refuses to run it and explains why.
+- When automatic conversion of the view or routine is judged unsafe, Jync refuses it and lists the reasons; the rewrite does not bypass that safety check. Edit the source object or provide an override instead.
+
+## Upgrading to 2.6.0
+
+- Adds System management → Cluster for multi-instance management (registry switch, nodes and leases, health check, drain, optional shared sessions). With the registry off, behaviour is unchanged; leases always apply.
+- Same-family type preservation is broader (full MySQL column declarations, PG special types and arrays, Oracle XMLTYPE, SQL Server native types, the Oracle → Dameng subset). Only targets created after the upgrade are affected; existing tables are not altered automatically.
+- Schema sync now rewrites source schema qualifiers in views and routines, fixing `public.xxx` references when source and target schemas differ.
+- The metadata schema evolves on first start (`ddl-auto: update`); back up the metadata database and the data directory first. For a rolling upgrade, drain → replace → confirm ACTIVE → next node.
 
 ## Docker deployment and ARM64
 
@@ -1185,20 +1283,35 @@ Users can paste a complete error into the AI assistant; there is no need to trim
 - On Kylin or SELinux, use named volumes or add `:Z` to bind mounts so the container can write `/app/data` and `/app/logs`.
 - Default accounts are `admin / 123456` (plus `ops` and `view`); the first login forces a password change.
 
+## Two-hop relay across isolated zones
+
+When the source and target sit in two networks that cannot reach each other, two Jync instances can meet at a staging database in the DMZ:
+
+- Hop 1 (Jync A): source → staging, as an ordinary sync project using log-based capture on the source. Hop 2 (Jync B): staging → target, treating the staging database's own binlog/WAL as the source log. The staging database is a full copy of the data, not a queue and not Jync's metadata store.
+- Prerequisites: the staging database supports log-based capture; staging tables keep the source table names, column names and primary keys (so hop 2 can apply idempotent upserts); size the staging database for the full source; each Jync uses its own metadata database; source credentials stay in zone A and target credentials in zone B.
+- Start order: hop 1 baseline + CDC → verify staging → hop 2 baseline + CDC → verify the target → cut over. End-to-end lag is the sum of both hops.
+- Deletes and truncate must be enabled on both hops. Do column cleansing or masking on the last hop only; an irreversible mask on hop 1 turns the staging copy into a masked dataset.
+- DDL is two-phase: a hop-1 change-log todo → execute it on A into staging → staging's binlog carries the DDL → execute it on B into the target. Nullable `ADD COLUMN` can be auto-applied on both hops; do not run DDL manually from a client without a default schema, or the binlog event may carry no database name and hop 2 will skip it.
+- Monitor both hops separately; the staging binlog retention decides how long hop 2 can be down before it needs a re-baseline.
+- For multi-instance layouts, each zone can run its own cluster; the staging database becomes a shared cross-zone dependency and needs its own high availability. Each hop holds its own project lease.
+- Full steps, a troubleshooting table and the measured results are in `docs/relay-staging.md`.
+
 ## One source, many targets (fan-out)
 
 - **Supported sources**: log-based capture only (MySQL binlog, PostgreSQL logical decoding, Oracle / Dameng LogMiner, SQL Server CDC, YashanDB YStream). Polling and full-compare have no fan-out runner; a Redis cache target cannot be the primary target.
 - **How to configure**: on the project form, pick several targets in the single target box — the first chip is the primary, the rest are extras. Changing the list requires the project to be stopped; adding a target clears the shared anchor so the next start re-runs the baseline for every target.
-- **How many**: 20 by default (1 primary + 19 extras). The system parameter `sync.fanout.max-targets` (2–100) raises it; an administrator can also have the AI assistant change it. The change applies to later saves; running projects are not stopped.
+- **How many**: 20 by default (1 primary + 19 extras); `sync.fanout.max-targets` (2–100) raises it, and an administrator can change it through the AI assistant. Later saves only; running projects are not stopped.
 - **Baseline**: the source is read once and rows are fanned out; keyless tables are skipped; each target creates its own tables. The baseline waits up to 5 minutes for each target to acknowledge the snapshot; after the timeout capture starts anyway, only acknowledged targets get the "baseline done" progress mark, and the lagging target's spool retains the snapshot and later events until it catches up. A 2 GB spool or a corrupt record stops that target and requires a re-baseline on the next start.
 - **DDL**: not applied automatically by default (same as single-target; it opens a change-log task). A single-target project may enable "Auto-add nullable CDC columns"; fan-out still requires manual execution. When an administrator runs the statement from the change log, it is rewritten for each target (schema, quoting, table mapping) and executed on **every** target; a failing target is named on the task and the task stays retryable. "Replay missing rows" also replays into every target. Cross-engine syntax differences must be adjusted by hand.
 - **Auto-sync new tables**: with the switch on, tables created while running join per engine — MySQL binlog at start/reconnect; PG, LogMiner, SQL Server and YStream scan every minute. Oracle tables get ALL COLUMN LOGGING automatically (needs ALTER privilege); Dameng is covered by its system parameter; SQL Server creates a capture instance reusing the role of an existing one; YStream adds the table to the running service after enabling supplemental logging. An extra target creates and reloads the table on its first change.
-- **Target self-heal**: a missing **table** on an extra target is recreated from the source structure, reloaded and the buffered transaction replayed; a missing **column** is not repaired automatically — that worker stops, the backlog grows, and a replay happens after the column is aligned manually. Hitting the spool cap or an undecodable record is fatal for that target for the run and requires a re-baseline on the next start.
+- **Target self-heal**: a missing **table** on an extra target is recreated from the source structure, reloaded and the buffered transaction replayed; a missing **column** is not repaired automatically — that worker stops, the backlog grows, and a replay happens after the column is aligned manually. Hitting the spool cap or an undecodable record is fatal for the run and requires a re-baseline next start.
 - **Event transport**: task detail → sync options → event transport:
   - Local queue (default): `data/fanout/<project id>/<target id>.log`, 2 GB cap per target, no external dependency; a full spool or an undecodable record stops that target for the run, writes a `.failed` marker, and requires a re-baseline on the next start;
   - Redis Stream: pick a configured **single-node** Redis target (the same connection and encrypted password the cache projection uses). One stream `jync:fanout:<project id>:events` per project, one consumer group per target, transaction-level ACK, pending entries re-read after a worker restart; a failed XACK stops the worker and replays from the PEL instead of pretending success. A group created for a run that will publish a baseline starts at the stream tail (the baseline republishes what the target needs); a normal resume still creates groups at the head and replays the backlog. Cluster targets are not supported; the stream is not trimmed by default — monitor with `XINFO STREAM`. `sync.fanout.redis-max-len` (0 = off) enables an approximate MAXLEN; trimming only runs when every active target has acknowledged the last published event, so unread events are never trimmed away.
   - Deleting a project, switching back to the local queue, or changing the Redis target deletes the whole stream; removing some targets runs XGROUP DESTROY for their groups. Cleanup is best-effort. Trimming is group-ack aware, so it cannot drop unread events; still size the cap for the slowest target and monitor XINFO.
   - Multi-instance / cross-node deployments must use Redis (or a shared data directory); otherwise undelivered events in a node-local spool are invisible after a failover.
+## Fan-out delivery, positions and troubleshooting
+
 - **Performance**: one source log stream, one baseline read, one catalog scan a minute and one metadata read per table — independent of target count; target writes run in parallel. Costs sit on Jync and the targets: one worker, one pool seat and one queue/consumer group per target. For 20 targets check each target's `max_connections` and the spool disk cap (2 GB per target). Change-log and per-table change counts are claimed once per source transaction, so they do not multiply by target count.
 - **Positions**: the detail page shows each target's file:offset / LSN / SCN, applied transactions, the worker's last error and spool backlog. Positions are display/diagnostic state, written at most once a second per target; recovery uses the transport's acknowledged offset. A backlog that only grows with a worker error means that target cannot accept writes — read the table/column named in the error.
 - **Troubleshooting**: one target behind — backlog and worker error; all targets behind — source log/network and capture error; no data after adding a target — the project must have been stopped so the baseline re-ran; Redis transport won't start — the selected Redis target must be reachable and not a cluster.

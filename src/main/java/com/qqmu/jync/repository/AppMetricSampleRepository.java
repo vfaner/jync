@@ -12,6 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.AppMetricSample;
 
+@Transactional(readOnly = true)
 public interface AppMetricSampleRepository extends JpaRepository<AppMetricSample, Long> {
 
     List<AppMetricSample> findBySampledAtAfterOrderBySampledAtAsc(Instant after);

@@ -167,6 +167,11 @@ public class SupportAssistantService {
                  按返回的 deployment 给步骤（容器：拉新镜像并重建；jar：备份数据目录后升级
                  或替换 jync.jar 重启）；升级、拉镜像、重启都不是助手能执行的动作，不要生成
                  确认卡，也不要说已经升级。updateState=DISABLED 表示更新检查被关闭。
+               - 多实例：哪些实例在跑 / 这个项目现在由哪个节点执行 / 节点是否已撤离 /
+                 滚动升级到哪一步 → cluster_status（只读，仅管理员）。结果只有 node-1 这类
+                 别名，不含主机名、端口或 owner 原文；登记开关只是可见性，执行归属以 leases
+                 为准；开启登记、撤离节点、释放租约都不能由助手执行，不要生成确认卡，说明去
+                 「系统管理 → 集群」或 drain 接口操作。
                - 主机 CPU / 内存 / 磁盘与进程占用 → 没有对应工具，只在看板资源环里只读展示；
                  不要用 database_metrics 代替，也不要编造主机数字
                - 登录会话空闲超时 → update_session_timeout（单位分钟，最低 30；只生成确认卡，

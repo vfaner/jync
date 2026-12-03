@@ -2,6 +2,7 @@ package com.qqmu.jync.config;
 
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -31,7 +32,7 @@ public class ProjectTargetKindBackfill implements ApplicationRunner {
     @Override
     public void run(ApplicationArguments args) {
         try {
-            int updated = jdbcTemplate.update(
+            int updated = updateInOwnTransaction(
                     "UPDATE project SET target_kind = 'JDBC' WHERE target_kind IS NULL");
             if (updated > 0) {
                 log.info("Backfilled target_kind=JDBC on {} legacy project row(s)", updated);
@@ -40,5 +41,28 @@ public class ProjectTargetKindBackfill implements ApplicationRunner {
             log.warn("Could not backfill project.target_kind; legacy rows still read as JDBC: {}",
                     e.getMessage());
         }
+    }
+
+    /**
+     * Commits even when the pool runs with auto-commit disabled (a workaround some PostgreSQL
+     * deployments used for the oid LOB bug). Startup runners do not run inside a Spring
+     * transaction, so switching the mode for this one statement is safe; the original mode is
+     * restored before the connection returns to the pool.
+     */
+    private int updateInOwnTransaction(String sql) {
+        Integer updated = jdbcTemplate.execute((ConnectionCallback<Integer>) connection -> {
+            boolean autoCommit = connection.getAutoCommit();
+            if (!autoCommit) {
+                connection.setAutoCommit(true);
+            }
+            try (java.sql.Statement statement = connection.createStatement()) {
+                return statement.executeUpdate(sql);
+            } finally {
+                if (!autoCommit) {
+                    connection.setAutoCommit(false);
+                }
+            }
+        });
+        return updated == null ? 0 : updated;
     }
 }

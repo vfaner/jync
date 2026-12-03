@@ -7,10 +7,12 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.ConnectionRole;
 import com.qqmu.jync.model.DatabaseConfig;
 
+@Transactional(readOnly = true)
 public interface DatabaseConfigRepository extends JpaRepository<DatabaseConfig, Long> {
 
     /** The two columns the Prometheus label map needs; the entity carries the credentials. */
@@ -32,6 +34,7 @@ public interface DatabaseConfigRepository extends JpaRepository<DatabaseConfig, 
     List<DatabaseConfig> findByRoleOrderByNameAsc(ConnectionRole role);
 
     /** Moves every resource this account owns to its new sign-in name (see UserAdminService). */
+    @Transactional
     @org.springframework.data.jpa.repository.Modifying
     @org.springframework.data.jpa.repository.Query(
             "update DatabaseConfig c set c.ownerUsername = :newName"

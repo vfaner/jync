@@ -5,7 +5,7 @@ import java.time.Instant;
 /**
  * Lean projection of {@code sync_progress} for the table-status page.
  *
- * <p>Deliberately excludes {@code last_sync_value}: it is a LOB and the status endpoint is
+ * <p>Deliberately excludes {@code last_sync_value}: it is large text and the status endpoint is
  * polled every five seconds while a project runs. Loading the full entity for hundreds of
  * tables pulled every cursor value out of the metadata database to render no cursor text at
  * all.

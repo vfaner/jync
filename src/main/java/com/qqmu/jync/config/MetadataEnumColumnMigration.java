@@ -1,5 +1,7 @@
 package com.qqmu.jync.config;
 
+import java.sql.Connection;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -278,7 +280,7 @@ public class MetadataEnumColumnMigration implements ApplicationRunner {
         for (CheckConstraint check : stale) {
             String statement = statementFor.apply(check.table(), check.name());
             try {
-                jdbcTemplate.execute(statement);
+                executeInOwnTransaction(statement);
                 log.info("Dropped enum check constraint {} on metadata column {}.{}",
                         check.name(), check.column().table(), check.column().column());
             } catch (RuntimeException e) {
@@ -290,9 +292,32 @@ public class MetadataEnumColumnMigration implements ApplicationRunner {
         }
     }
 
+    /**
+     * DDL must commit even when the pool runs with auto-commit disabled (a workaround some
+     * PostgreSQL deployments used for the oid LOB bug). Setting it for this one statement is
+     * safe because startup runners do not run inside a Spring transaction; the original mode is
+     * restored before the connection returns to the pool.
+     */
+    private void executeInOwnTransaction(String sql) {
+        jdbcTemplate.execute((ConnectionCallback<Void>) connection -> {
+            boolean autoCommit = connection.getAutoCommit();
+            if (!autoCommit) {
+                connection.setAutoCommit(true);
+            }
+            try (Statement statement = connection.createStatement()) {
+                statement.execute(sql);
+            } finally {
+                if (!autoCommit) {
+                    connection.setAutoCommit(false);
+                }
+            }
+            return null;
+        });
+    }
+
     private void execute(Column column, String statement) {
         try {
-            jdbcTemplate.execute(statement);
+            executeInOwnTransaction(statement);
             log.info("Converted metadata column {}.{} to {}", column.table(), column.column(),
                     TEXT);
         } catch (RuntimeException e) {

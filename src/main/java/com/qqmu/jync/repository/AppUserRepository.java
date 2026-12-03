@@ -9,10 +9,12 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.AppUser;
 import com.qqmu.jync.model.UserRole;
 
+@Transactional(readOnly = true)
 public interface AppUserRepository extends JpaRepository<AppUser, Long> {
 
     Optional<AppUser> findByUsername(String username);
@@ -31,6 +33,7 @@ public interface AppUserRepository extends JpaRepository<AppUser, Long> {
      * administrator. A plain count cannot see the other transaction; a locking read serializes
      * them, and the second one then sees the first one's committed change.
      */
+    @Transactional
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select u from AppUser u where u.role = :role")
     List<AppUser> lockByRole(@Param("role") UserRole role);

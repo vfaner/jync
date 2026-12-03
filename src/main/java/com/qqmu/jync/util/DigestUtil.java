@@ -8,10 +8,11 @@ import java.util.HexFormat;
 /**
  * Content digests for values that must be compared without comparing the value itself.
  *
- * <p>Used by the change log: {@code details} is a {@code @Lob}, and a metadata store may not
- * be able to compare it at all — PostgreSQL stores an unbounded {@code @Lob String} as
- * {@code oid}, where {@code = ?} binds a fresh large object and {@code like} does not exist.
- * A SHA-256 over the text is a plain {@code varchar}, so the same predicate runs everywhere.
+ * <p>Used by the change log: {@code details} is a large text column, and a metadata store may
+ * not be able to compare it efficiently (stores created before 2.6 held it as a PostgreSQL
+ * {@code oid} large object, where {@code = ?} compared object ids and {@code like} did not
+ * exist). A SHA-256 over the text is a plain {@code varchar}, so the same predicate runs
+ * everywhere.
  */
 public final class DigestUtil {
 

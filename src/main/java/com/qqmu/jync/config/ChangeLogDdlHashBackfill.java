@@ -23,9 +23,9 @@ import lombok.extern.slf4j.Slf4j;
  * again — exactly the duplicate this column exists to prevent.
  *
  * <p>The statement is read and hashed in Java: an {@code =} or {@code like} predicate on the
- * {@code details} LOB is what broke on PostgreSQL, where an unbounded {@code @Lob String} is
- * an {@code oid}. The backfill is idempotent (a hashed row is no longer a candidate) and runs
- * on every start.
+ * large {@code details} text is expensive and was not even possible on the PostgreSQL
+ * {@code oid} large object used before 2.6. The backfill is idempotent (a hashed row is no
+ * longer a candidate) and runs on every start.
  *
  * <p>A failure is logged, not rethrown: the task list and the projection gate read
  * {@code resolution_status}, so a missing hash only risks one duplicate filing after a

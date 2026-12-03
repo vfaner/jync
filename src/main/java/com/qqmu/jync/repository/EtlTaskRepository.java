@@ -3,9 +3,11 @@ package com.qqmu.jync.repository;
 import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.EtlTask;
 
+@Transactional(readOnly = true)
 public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
 
     List<EtlTask> findAllByOrderByIdDesc();
@@ -18,6 +20,7 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
     long countByEnabledTrue();
 
     /** Moves every resource this account owns to its new sign-in name (see UserAdminService). */
+    @Transactional
     @org.springframework.data.jpa.repository.Modifying
     @org.springframework.data.jpa.repository.Query(
             "update EtlTask t set t.ownerUsername = :newName"

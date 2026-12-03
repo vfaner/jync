@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.EtlRunLock;
 
@@ -14,6 +15,7 @@ import com.qqmu.jync.model.EtlRunLock;
  * nodes racing on {@link #claim} cannot both match the row, so exactly one wins without any
  * application-level locking.
  */
+@Transactional(readOnly = true)
 public interface EtlRunLockRepository extends JpaRepository<EtlRunLock, String> {
 
     /**
@@ -27,6 +29,7 @@ public interface EtlRunLockRepository extends JpaRepository<EtlRunLock, String> 
      * Takes an existing row when it is free, already ours, or expired — the same freshness rule
      * as {@code SyncTaskRepository.acquireLock}, so "live owner" means one thing across the app.
      */
+    @Transactional
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("update EtlRunLock l set l.ownerId = :owner, l.expiresAt = :expiresAt "
             + "where l.lockKey = :key "
@@ -36,6 +39,7 @@ public interface EtlRunLockRepository extends JpaRepository<EtlRunLock, String> 
               @Param("expiresAt") Instant expiresAt,
               @Param("now") Instant now);
 
+    @Transactional
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("update EtlRunLock l set l.expiresAt = :expiresAt "
             + "where l.lockKey = :key and l.ownerId = :owner")
@@ -43,11 +47,13 @@ public interface EtlRunLockRepository extends JpaRepository<EtlRunLock, String> 
               @Param("owner") String owner,
               @Param("expiresAt") Instant expiresAt);
 
+    @Transactional
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("delete from EtlRunLock l where l.lockKey = :key and l.ownerId = :owner")
     int release(@Param("key") String key, @Param("owner") String owner);
 
     /** Drops the row whoever owns it; only for a task or batch that no longer exists. */
+    @Transactional
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("delete from EtlRunLock l where l.lockKey = :key")
     int discard(@Param("key") String key);

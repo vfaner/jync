@@ -7,14 +7,16 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
-import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
 
+import org.hibernate.annotations.JdbcType;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import lombok.Getter;
 import lombok.Setter;
+
+import com.qqmu.jync.model.type.LongTextJdbcType;
 
 /**
  * How Jync talks to an enterprise OA's own sign-in API.
@@ -79,12 +81,12 @@ public class OaAuthConfig {
     private String opsUsers;
 
     /** Where an unauthenticated visitor is sent when there is no local form to show. */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "login_entry_url", length = Integer.MAX_VALUE)
     private String loginEntryUrl;
 
     /** Where sign-out sends the browser; blank means the local login page. */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "logout_redirect_url", length = Integer.MAX_VALUE)
     private String logoutRedirectUrl;
 
@@ -105,11 +107,11 @@ public class OaAuthConfig {
     private String secretHeaderName;
 
     /** Ciphertext (see {@code CryptoUtil}); never rendered back into the form. */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "secret_header_value", length = Integer.MAX_VALUE)
     private String secretHeaderValue;
 
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "validate_url", length = Integer.MAX_VALUE)
     private String validateUrl;
 
@@ -121,7 +123,7 @@ public class OaAuthConfig {
     @Column(name = "ticket_param", length = 64)
     private String ticketParam = "ticket";
 
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "login_url", length = Integer.MAX_VALUE)
     private String loginUrl;
 

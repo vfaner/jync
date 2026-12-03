@@ -326,9 +326,9 @@ public class SyncStateWriter {
         // command can be run as-is. Dialects without IF EXISTS strip it at execution.
         String statement = com.qqmu.jync.util.DdlIfExists.add(sql == null ? "" : sql);
         String details = SKIPPED_DDL_PREFIX + statement;
-        // The statement is matched by hash: `details` is a LOB, and PostgreSQL stores an
-        // unbounded @Lob String as `oid`, where `=` compares large-object identities (a
-        // fresh one on every bind) and `like` does not exist at all.
+        // The statement is matched by hash: `details` is large text, and stores created
+        // before 2.6 held it as a PostgreSQL `oid`, where `=` compared large-object
+        // identities (a fresh one on every bind) and `like` did not exist at all.
         String detailsHash = DigestUtil.sha256Hex(details);
         // The binlog position plus the statement identify the *event*. The same statement
         // may legitimately occur again later — a column is dropped and added again at a new

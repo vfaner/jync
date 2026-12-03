@@ -10,14 +10,16 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
-import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
 
+import org.hibernate.annotations.JdbcType;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import lombok.Getter;
 import lombok.Setter;
+
+import com.qqmu.jync.model.type.LongTextJdbcType;
 
 /**
  * The alerting settings singleton: one row, {@code id = 1}.
@@ -44,7 +46,7 @@ public class AlertConfig {
     private boolean enabled;
 
     /** Ciphertext (see {@code CryptoUtil}); never rendered back into the form. */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "webhook_url", length = Integer.MAX_VALUE)
     private String webhookUrl;
 

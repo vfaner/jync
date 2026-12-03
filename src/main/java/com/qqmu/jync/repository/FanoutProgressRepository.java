@@ -9,6 +9,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.qqmu.jync.model.FanoutProgress;
 import com.qqmu.jync.model.ObjectType;
 
+@Transactional(readOnly = true)
 public interface FanoutProgressRepository extends JpaRepository<FanoutProgress, Long> {
 
     Optional<FanoutProgress> findByProjectIdAndTargetDbIdAndObjectTypeAndObjectName(

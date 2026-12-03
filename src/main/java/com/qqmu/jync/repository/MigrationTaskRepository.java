@@ -3,10 +3,12 @@ package com.qqmu.jync.repository;
 import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.MigrationTask;
 import com.qqmu.jync.model.MigrationType;
 
+@Transactional(readOnly = true)
 public interface MigrationTaskRepository extends JpaRepository<MigrationTask, Long> {
 
     List<MigrationTask> findByTypeOrderByIdDesc(MigrationType type);
@@ -21,6 +23,7 @@ public interface MigrationTaskRepository extends JpaRepository<MigrationTask, Lo
     long countBySourceConnectionIdOrTargetConnectionId(Long source, Long target);
 
     /** Moves every resource this account owns to its new sign-in name (see UserAdminService). */
+    @Transactional
     @org.springframework.data.jpa.repository.Modifying
     @org.springframework.data.jpa.repository.Query(
             "update MigrationTask m set m.ownerUsername = :newName"

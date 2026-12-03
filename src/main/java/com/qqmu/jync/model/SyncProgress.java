@@ -10,16 +10,18 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
-import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 import jakarta.persistence.Version;
 
+import org.hibernate.annotations.JdbcType;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import lombok.Getter;
 import lombok.Setter;
+
+import com.qqmu.jync.model.type.LongTextJdbcType;
 
 /**
  * Per-object incremental sync cursor — the durable state that makes restart-safe
@@ -64,7 +66,7 @@ public class SyncProgress {
      * {@code null} means nothing has been synchronized yet, i.e. the next run is a
      * full initial load.
      */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "last_sync_value", length = Integer.MAX_VALUE)
     private String lastSyncValue;
 

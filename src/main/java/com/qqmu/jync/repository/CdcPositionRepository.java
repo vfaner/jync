@@ -6,13 +6,16 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.CdcPosition;
 
+@Transactional(readOnly = true)
 public interface CdcPositionRepository extends JpaRepository<CdcPosition, Long> {
 
     Optional<CdcPosition> findByProjectId(Long projectId);
 
+    @Transactional
     @Modifying
     @Query("delete from CdcPosition p where p.projectId = :projectId")
     void deleteByProjectId(@Param("projectId") Long projectId);
@@ -26,6 +29,7 @@ public interface CdcPositionRepository extends JpaRepository<CdcPosition, Long> 
      * bulk update touches only these columns and cannot lose that advance to optimistic
      * locking.
      */
+    @Transactional
     @Modifying
     @Query("update CdcPosition p set p.externalBaselineVerifyStatus = :status,"
             + " p.externalBaselineVerifyIssues = :issues,"

@@ -14,7 +14,7 @@ import lombok.extern.slf4j.Slf4j;
 /**
  * Enforces the change-log retention window that {@code sync.changeLogRetentionDays} promises.
  *
- * <p>Without this the audit trail — with its {@code @Lob} details column — grows the
+ * <p>Without this the audit trail — with its large details column — grows the
  * file-based H2 store without bound. A retention of zero or less disables the cleanup.
  */
 @Component

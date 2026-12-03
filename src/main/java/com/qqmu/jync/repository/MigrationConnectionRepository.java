@@ -7,10 +7,12 @@ import java.util.Optional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.MigrationConnection;
 import com.qqmu.jync.model.MigrationConnectionKind;
 
+@Transactional(readOnly = true)
 public interface MigrationConnectionRepository extends JpaRepository<MigrationConnection, Long> {
 
     Optional<MigrationConnection> findByName(String name);
@@ -22,6 +24,7 @@ public interface MigrationConnectionRepository extends JpaRepository<MigrationCo
     List<MigrationConnection> findByKindInOrderByNameAsc(Collection<MigrationConnectionKind> kinds);
 
     /** Moves every resource this account owns to its new sign-in name (see UserAdminService). */
+    @Transactional
     @org.springframework.data.jpa.repository.Modifying
     @org.springframework.data.jpa.repository.Query(
             "update MigrationConnection n set n.ownerUsername = :newName"

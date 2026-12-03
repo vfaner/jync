@@ -15,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.qqmu.jync.model.ChangeLog;
 import com.qqmu.jync.model.ChangeType;
 
+@Transactional(readOnly = true)
 public interface ChangeLogRepository extends JpaRepository<ChangeLog, Long> {
 
     Page<ChangeLog> findByProjectIdOrderByOccurredAtDesc(Long projectId, Pageable pageable);
@@ -97,9 +98,9 @@ public interface ChangeLogRepository extends JpaRepository<ChangeLog, Long> {
 
     /**
      * Skipped-DDL task rows whose {@code details_hash} is still missing — rows written before
-     * the column existed. Has no LOB predicate on purpose: the statement is hashed in Java,
-     * because on PostgreSQL the {@code details} LOB is an {@code oid} that cannot be
-     * compared with text at all.
+     * the column existed. Has no large-text predicate on purpose: the statement is hashed in Java,
+     * because the column was a PostgreSQL {@code oid} before 2.6 and could not be compared
+     * with text at all.
      */
     List<ChangeLog> findByResolutionStatusIsNotNullAndDetailsHashIsNull();
 
@@ -136,9 +137,9 @@ public interface ChangeLogRepository extends JpaRepository<ChangeLog, Long> {
      * <p>Used to tell whether a column is already covered by an open task — a column that
      * an open task adds must not be replayed twice. Only a skipped DDL opens a task, so a
      * non-null {@code resolution_status} is the marker. The predicate deliberately does not
-     * look at {@code details}: that is a LOB, and on PostgreSQL ({@code oid}) a {@code like}
-     * on it raises {@code operator does not exist: oid ~~ text} — this query runs whenever a
-     * CDC consumer starts.
+     * look at {@code details}: it is a large text column, and older PostgreSQL stores held it
+     * as {@code oid}, where a {@code like} did not compile — this query runs whenever a CDC
+     * consumer starts.
      */
     @Query("select c from ChangeLog c where c.projectId = :projectId"
             + " and c.resolutionStatus is not null"
@@ -150,8 +151,8 @@ public interface ChangeLogRepository extends JpaRepository<ChangeLog, Long> {
      * How many DDL tasks are still open for the project.
      *
      * <p>An open task means the target may still be missing a column, so the column
-     * projection has to stay on across a restart. A count keeps the LOB details in the
-     * database; the open marker is {@code resolution_status}, never the LOB text.
+     * projection has to stay on across a restart. A count keeps the large detail text in the
+     * database; the open marker is {@code resolution_status}, never that text.
      */
     @Query("select count(c) from ChangeLog c where c.projectId = :projectId"
             + " and c.resolutionStatus is not null"
@@ -167,7 +168,7 @@ public interface ChangeLogRepository extends JpaRepository<ChangeLog, Long> {
      * because a rebuilt binlog reuses an offset for a different statement. The task's
      * status is deliberately not part of the check — the position only advances on commit,
      * so a dismissed or already-executed task is still the same event and must not be
-     * raised again. The statement is matched by its {@code details_hash}, not the LOB.
+     * raised again. The statement is matched by its {@code details_hash}, not the large text.
      */
     @Query("select count(c) from ChangeLog c where c.projectId = :projectId"
             + " and c.detailsHash = :detailsHash"
@@ -222,13 +223,15 @@ public interface ChangeLogRepository extends JpaRepository<ChangeLog, Long> {
             + "from ChangeLog c where c.projectId in :projectIds group by c.projectId")
     List<Object[]> sumAffectedRowsGroupedByProject(@Param("projectIds") List<Long> projectIds);
 
-    // Bulk, not a derived delete: a derived delete loads each entity (including the @Lob detail
-    // text) before removing it. Project deletion needs only the rows gone, not their contents.
+    // Bulk, not a derived delete: a derived delete loads each entity (including the large
+    // detail text) before removing it. Project deletion needs only the rows gone, not their contents.
+    @Transactional
     @Modifying
     @Query("delete from ChangeLog c where c.projectId = :projectId")
     int deleteByProjectId(@Param("projectId") Long projectId);
 
     /** Remove every entry in bulk; returns the number of rows deleted. */
+    @Transactional
     @Modifying
     @Query("delete from ChangeLog c")
     int deleteAllBulk();
@@ -240,29 +243,33 @@ public interface ChangeLogRepository extends JpaRepository<ChangeLog, Long> {
      * the projection gate and the replay entry point the administrator still needs. The
      * retention pruner already keeps these rows; every clear path does the same, with the
      * very predicate the pruner uses. Only a skipped DDL sets {@code resolution_status}, so
-     * that column alone separates a task from history; the {@code details} LOB is not read
-     * (PostgreSQL stores it as {@code oid}, where {@code like} raises a type error) and its
-     * null handling no longer needs a special case.
+     * that column alone separates a task from history; the {@code details} text is not read
+     * (older PostgreSQL stores held it as {@code oid}, where {@code like} raised a type
+     * error) and its null handling no longer needs a special case.
      */
     String CLEARABLE = " and (c.resolutionStatus is null or c.resolutionStatus = 'PROCESSED')";
 
     /** Remove only the failed entries of one project, in bulk. */
+    @Transactional
     @Modifying
     @Query("delete from ChangeLog c where c.projectId = :projectId and c.success = false"
             + CLEARABLE)
     int deleteByProjectIdAndSuccessFalse(@Param("projectId") Long projectId);
 
     /** Remove every failed entry, in bulk. */
+    @Transactional
     @Modifying
     @Query("delete from ChangeLog c where c.success = false" + CLEARABLE)
     int deleteAllSuccessFalse();
 
     /** Full clear of one project's log, keeping the DDL tasks that are still open. */
+    @Transactional
     @Modifying
     @Query("delete from ChangeLog c where c.projectId = :projectId" + CLEARABLE)
     int deleteByProjectIdKeepingOpenDdlTasks(@Param("projectId") Long projectId);
 
     /** Full clear of every project's log, keeping the DDL tasks that are still open. */
+    @Transactional
     @Modifying
     @Query("delete from ChangeLog c where 1 = 1" + CLEARABLE)
     int deleteAllBulkKeepingOpenDdlTasks();
@@ -280,6 +287,7 @@ public interface ChangeLogRepository extends JpaRepository<ChangeLog, Long> {
      * day), in bulk and keeping open DDL tasks. Returns the number of rows removed so the
      * service can audit the real count.
      */
+    @Transactional
     @Modifying
     @Query("delete from ChangeLog c where c.occurredAt < :cutoff" + PURGE_SCOPE)
     int purgeBefore(@Param("cutoff") Instant cutoff, @Param("projectId") Long projectId,

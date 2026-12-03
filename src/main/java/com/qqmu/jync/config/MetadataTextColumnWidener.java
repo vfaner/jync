@@ -22,20 +22,21 @@ import lombok.extern.slf4j.Slf4j;
 /**
  * Widens metadata columns that Hibernate created too small to hold their values on MySQL.
  *
- * <p>A {@code @Lob} string with {@code @Column} but no explicit length resolves through the
- * dialect's capacity-dependent DDL type. On MySQL that type's lowest capacity is
- * {@code TINYTEXT} (255 characters), so a fresh metadata database creates
- * {@code project.sync_config}, {@code etl_task.source_sql}, {@code metadata_snapshot.snapshot_json}
- * and the rest as {@code TINYTEXT}. The first real value then fails with error 1406,
- * "Data too long for column" — for a project that is the first configuration package import.
+ * <p>Older releases declared a {@code @Lob} string with {@code @Column} but no explicit length,
+ * so MySQL resolved it through the dialect's capacity-dependent DDL type. Its lowest capacity is
+ * {@code TINYTEXT} (255 characters), and a metadata database created that way held
+ * {@code project.sync_config}, {@code etl_task.source_sql},
+ * {@code metadata_snapshot.snapshot_json} and the rest as {@code TINYTEXT}. The first real
+ * value then failed with error 1406, "Data too long for column" — for a project that is the
+ * first configuration package import.
  *
- * <p>New schemas are correct because the mappings now declare {@code length = Integer.MAX_VALUE}.
- * This runner repairs schemas created by earlier releases: it inspects the application's own
- * tables and rewrites every {@code TINYTEXT} column as {@code LONGTEXT}. Only {@code TINYTEXT}
- * is touched — a capacity no mapping asks for, so it can only be the defective default; columns
- * declared with an explicit length are created as {@code TEXT} and keep it. It is idempotent —
- * after one run there is nothing left to widen — and only acts on MySQL and MariaDB;
- * PostgreSQL, Oracle and H2 map the same properties to unbounded text types and are left alone.
+ * <p>New schemas map large text through
+ * {@link com.qqmu.jync.model.type.LongTextJdbcType}, which MySQL renders as {@code LONGTEXT}. This runner repairs schemas created by earlier releases:
+ * it inspects the application's own tables and rewrites every {@code TINYTEXT} column as
+ * {@code LONGTEXT}. Only {@code TINYTEXT} is touched — a capacity no current mapping asks for,
+ * so it can only be the defective default. It is idempotent — after one run there is nothing
+ * left to widen — and only acts on MySQL and MariaDB; PostgreSQL, Oracle and H2 map the same
+ * properties to unbounded text types and are left alone.
  *
  * <p>A failure is logged, not rethrown: booting with a narrow column is still better than not
  * booting, and the operator can see which statement failed and run it by hand.

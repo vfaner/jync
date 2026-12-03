@@ -9,16 +9,18 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
-import jakarta.persistence.Lob;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 
+import org.hibernate.annotations.JdbcType;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import lombok.Getter;
 import lombok.Setter;
+
+import com.qqmu.jync.model.type.LongTextJdbcType;
 
 /** A JDBC connection definition for either a source or a target database. */
 @Entity
@@ -158,7 +160,7 @@ public class DatabaseConfig {
     private String username;
 
     /** Stored encrypted; see {@link com.qqmu.jync.util.CryptoUtil}. */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "password_enc", length = Integer.MAX_VALUE)
     private String password;
 
@@ -172,12 +174,12 @@ public class DatabaseConfig {
     private String minerUsername;
 
     /** Stored encrypted like {@link #password}; blank on update keeps the existing secret. */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "miner_password_enc", length = Integer.MAX_VALUE)
     private String minerPassword;
 
     /** Full JDBC URL; required for {@link DatabaseType#CUSTOM}, overrides the generated URL otherwise. */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "custom_url", length = Integer.MAX_VALUE)
     private String customUrl;
 
@@ -195,7 +197,7 @@ public class DatabaseConfig {
     private String customJarPath;
 
     /** Extra JDBC URL parameters, appended as {@code k=v&k=v}. */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "extra_params", length = Integer.MAX_VALUE)
     private String extraParams;
 

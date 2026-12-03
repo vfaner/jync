@@ -12,6 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.TaskMetricSample;
 
+@Transactional(readOnly = true)
 public interface TaskMetricSampleRepository extends JpaRepository<TaskMetricSample, Long> {
 
     List<TaskMetricSample> findByProjectIdAndSampledAtAfterOrderBySampledAtAsc(
@@ -29,6 +30,7 @@ public interface TaskMetricSampleRepository extends JpaRepository<TaskMetricSamp
     List<TaskMetricSample> findLatestPerProject();
 
     /** Bulk, not a derived delete: a derived delete loads every row before removing it. */
+    @Transactional
     @Modifying
     @Query("delete from TaskMetricSample s where s.projectId = :id")
     int deleteByProjectId(@Param("id") Long id);

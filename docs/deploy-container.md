@@ -188,6 +188,10 @@ Jync 的同步正确性不依赖单实例，依赖的是**共享元数据库**�
 
 从 2.3.0 及更早版本升级时，首次启动会自动把元数据库的枚举列改为文本并删除旧的取值检查约束（H2 / MySQL / PostgreSQL / Oracle 均适用，日志逐条列出，无需手工 DDL），升级前仍建议按下面的备份步骤留一份。
 
+> **PostgreSQL 元数据库例外**：2.6 起首次启动会把 2.5 及更早版本的 `oid` 大对象文本列转换为 `text`。转换在 Hibernate 建表之前执行，检测到其他节点仍有心跳会拒绝启动；升级前必须停掉所有 Jync 实例（不能逐节点滚动）。H2 / MySQL / Oracle 元数据库没有这一步。
+>
+> 如果曾为绕过 `大型对象无法被用在自动确认事务模式` 在 `application.yml` 加了 `spring.datasource.hikari.auto-commit: false`，升级后可以删除。
+
 ```bash
 # Docker（官方镜像）：换标签重建容器，数据卷不动
 docker pull vfaner/jync:2.5.0

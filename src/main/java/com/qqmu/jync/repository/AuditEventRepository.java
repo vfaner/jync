@@ -21,8 +21,10 @@ import com.qqmu.jync.model.AuditEvent;
  * keeps today's rows and whose own act is recorded as a new audit event — so a purge can trim
  * history but never erase the record of itself.
  */
+@Transactional(readOnly = true)
 public interface AuditEventRepository extends Repository<AuditEvent, Long> {
 
+    @Transactional
     AuditEvent save(AuditEvent event);
 
     /** Latest audit row for one project (the detail starts with the project id argument). */
@@ -35,7 +37,7 @@ public interface AuditEventRepository extends Repository<AuditEvent, Long> {
 
     /**
      * The admin date purge: everything strictly before the cutoff (the start of the day after
-     * the selected day). Bulk, not a derived delete — the detail column is a LOB and loading
+     * the selected day). Bulk, not a derived delete — the detail column is large text and loading
      * every row just to remove it would pay for contents nobody reads.
      *
      * <p>{@code @Transactional} here is load-bearing: the scheduled pruner calls this outside

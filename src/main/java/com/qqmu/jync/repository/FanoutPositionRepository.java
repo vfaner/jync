@@ -8,6 +8,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.FanoutPosition;
 
+@Transactional(readOnly = true)
 public interface FanoutPositionRepository extends JpaRepository<FanoutPosition, Long> {
 
     Optional<FanoutPosition> findByProjectIdAndTargetDbId(Long projectId, Long targetDbId);

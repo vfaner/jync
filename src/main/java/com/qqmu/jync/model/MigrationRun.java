@@ -10,14 +10,16 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
-import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
 
+import org.hibernate.annotations.JdbcType;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import lombok.Getter;
 import lombok.Setter;
+
+import com.qqmu.jync.model.type.LongTextJdbcType;
 
 /**
  * One dedicated-migration attempt.
@@ -84,6 +86,7 @@ public class MigrationRun {
     @Column(name = "current_index", length = 255)
     private String currentIndex;
 
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
+    @Column(length = Integer.MAX_VALUE)
     private String message;
 }

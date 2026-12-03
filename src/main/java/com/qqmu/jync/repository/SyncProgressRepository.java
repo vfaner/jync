@@ -7,11 +7,13 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.dto.ProgressStatusRow;
 import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.SyncProgress;
 
+@Transactional(readOnly = true)
 public interface SyncProgressRepository extends JpaRepository<SyncProgress, Long> {
 
     Optional<SyncProgress> findByProjectIdAndObjectTypeAndObjectName(
@@ -20,7 +22,7 @@ public interface SyncProgressRepository extends JpaRepository<SyncProgress, Long
     List<SyncProgress> findByProjectId(Long projectId);
 
     /**
-     * Columns needed by the detail page's per-table status; never loads the cursor LOB.
+     * Columns needed by the detail page's per-table status; never loads the cursor text.
      * The status endpoint is polled every five seconds, so a full-entity read for hundreds
      * of tables was pure metadata-store I/O.
      */
@@ -35,8 +37,7 @@ public interface SyncProgressRepository extends JpaRepository<SyncProgress, Long
 
     /**
      * Delivered rows for one project, summed in the database. Loading the rows instead pulled
-     * every object's {@code last_sync_value} LOB (it is a @Lob column) once a minute per
-     * project, only to add up one numeric column.
+     * every object's large {@code last_sync_value} text once a minute per project, only to add up one numeric column.
      */
     @Query("select coalesce(sum(p.rowsSyncedTotal), 0) from SyncProgress p "
             + "where p.projectId = :projectId")
@@ -55,6 +56,7 @@ public interface SyncProgressRepository extends JpaRepository<SyncProgress, Long
                                            @Param("names") java.util.Collection<String> names);
 
     // Bulk, not a derived delete: a derived delete loads each entity before removing it.
+    @Transactional
     @Modifying
     @Query("delete from SyncProgress p where p.projectId = :projectId")
     void deleteByProjectId(@Param("projectId") Long projectId);

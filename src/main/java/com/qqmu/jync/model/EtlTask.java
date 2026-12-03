@@ -9,17 +9,19 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
-import jakarta.persistence.Lob;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 
+import org.hibernate.annotations.JdbcType;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import lombok.Getter;
 import lombok.Setter;
+
+import com.qqmu.jync.model.type.LongTextJdbcType;
 
 /**
  * One scheduled or manual extraction-and-load job.
@@ -59,7 +61,7 @@ public class EtlTask {
     private Long batchId;
 
     /** Customer-authored query; its result columns become the target column list. */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "source_sql", nullable = false, length = Integer.MAX_VALUE)
     private String sourceSql;
 
@@ -72,7 +74,7 @@ public class EtlTask {
     private String sourceCollection;
 
     /** Optional Extended JSON filter for the native-driver source; blank means everything. */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "source_filter", length = 4000)
     private String sourceFilter;
 
@@ -80,17 +82,17 @@ public class EtlTask {
      * Optional {@code name=value} lines answering the {@code ${name}} references in this task's
      * SQL. Kept as text so the form round-trips exactly what the operator wrote.
      */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "variables", length = Integer.MAX_VALUE)
     private String variables;
 
     /** Optional SQL executed before extraction: cleanup, deletions, transformations. */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "pre_sql", length = 2000)
     private String preSql;
 
     /** Optional SQL executed after load: updates, calculations, post-processing. */
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "post_sql", length = 2000)
     private String postSql;
 
@@ -146,7 +148,7 @@ public class EtlTask {
     @Column(name = "last_run_success")
     private Boolean lastRunSuccess;
 
-    @Lob
+    @JdbcType(LongTextJdbcType.class)
     @Column(name = "last_run_result", length = Integer.MAX_VALUE)
     private String lastRunResult;
 

@@ -651,10 +651,18 @@ docker run -d --name jync -p 8080:8080 \
 ## 备份、升级与数据目录
 
 - 升级前备份整个数据目录（默认 ./data，容器内 /app/data），其中包含 H2 元数据库与 data/tls 证书。
-- 元数据表结构由 ddl-auto: update 自动演进，不需要手工迁移。
+- 元数据表结构由 ddl-auto: update 自动演进，不需要手工迁移（PostgreSQL 元数据库的 `oid` → `text` 转换见下节）。
 - Docker 换镜像标签重建容器即可，数据卷不动；K8s 改组 kustomization 的 newTag。
 - 停机期间源库的变更由游标或 CDC 位点在重启后自动补齐。
 - 不要更换内嵌 H2 的版本（固定 2.1.214），否则旧库文件可能无法打开。
+
+## PostgreSQL 元数据库升级（2.6）
+
+- 2.5 及更早版本在 PostgreSQL 元数据库里把 `@Lob String` 存成 `oid` 大对象，读取要求连接在事务中；2.6 改为 `text`，并在应用启动、Hibernate 建表之前自动把旧 `oid` 列转换为 `text`，保留内容并清理旧大对象。
+- 这是**非滚动升级**：升级前必须停止所有 Jync 实例。检测到其他节点仍有心跳时，新版本会拒绝启动并提示先停全部实例。
+- 转换失败会拒绝启动，并给出失败的表 / 列和手工 `ALTER TABLE ... USING convert_from(lo_get(...), ...)` 语句；不会让 Hibernate 用不带 `USING` 的 `ALTER ... TYPE text` 覆盖数据。
+- H2 / MySQL / Oracle 元数据库不需要这一步；升级前仍建议备份元数据库与 data 目录。
+- 之前用 `spring.datasource.hikari.auto-commit: false` 绕过该问题的部署，升级后可以删除；它不是正式修复，并且会让启动期非事务 `JdbcTemplate` 写入在连接归还时被回滚。
 
 ## 告警通知
 
@@ -803,6 +811,7 @@ sync.audit-retention-days，每小时自动清理，设 0 关闭）；系统日�
 - 可检索本知识库回答产品用法，并按描述生成新任务草稿，由用户确认后预填表单。
 - 可查三类日志与指标的实际保留期（log_retention），回答「日志保留多久」「旧记录为什么没了」；删除日志本身仍是页面上的手工操作，助手不能代删。
 - 可查当前运行版本、最新发布版本与更新状态、是否为容器部署（runtime_info），回答「是不是最新版」「怎么升级」「Docker 还是 jar」；升级、拉镜像与重启进程仍需人工执行。
+- 管理员可查多实例集群（cluster_status）：登记开关与来源（配置文件 / 数据库 / 默认）、本节点别名与 ACTIVE / DRAINING 状态、登记节点列表（node-1 这类别名、版本、状态、心跳距今、在线 / 离线）以及当前同步 / ETL 执行租约（对象、持有节点别名、过期时间、是否有效）。用于回答「哪些实例在跑」「这个项目现在由哪个节点执行」「这个节点撤离了吗」「滚动升级到哪一步」。查询是只读的：开启登记、撤离节点、释放租约仍需在「系统管理 → 集群」页面或 drain 接口人工完成，助手不会生成这类确认卡。
 
 ## AI 运维助手的操作与边界
 
@@ -848,6 +857,7 @@ sync.audit-retention-days，每小时自动清理，设 0 关闭）；系统日�
   重新查询。前提自检一次对话最多 2 次、行数核对最多 3 次，到达上限时助手会说明并建议到
   页面自行执行或另开对话。
 - 所有数字必须来自工具结果，不编造；工具失败时说明原因，不用相同参数反复重试。
+- 集群工具只返回 `node-1` 这类本次响应的别名、版本、状态、心跳距今与租约归属，不把主机名、端口、注册键或租约 owner 原文发给模型；节点列表与租约列表使用同一套别名，可用于回答「哪个实例在跑这个项目」。
 
 ## ClickHouse 作为数据源
 
@@ -856,14 +866,21 @@ sync.audit-retention-days，每小时自动清理，设 0 关闭）；系统日�
 - 游标列建议用 DateTime64 或数值列；时间水位按墙钟字面量比较，与服务器 / JVM 时区无关（2.4.4 起修复）。
 - 目标端自动建表的类型映射：String → TEXT、Decimal(p,s) → NUMERIC(p,s)、DateTime64 → TIMESTAMP、Nullable → 可空列。
 
-## 多实例部署注意
+## 多实例与集群管理
 
-- 跨主机多副本必须使用外部元数据库，H2 文件库只支持同一台主机上的多进程共享。
-- 多实例需显式设置相同的 SYNC_CRYPTO_PASSWORD / SYNC_CRYPTO_SALT，否则各自生成的密钥不同。
-- Quartz 使用内存存储，节点启动时按数据库里的启用标志重建调度；CDC 与同步执行由数据库租约互斥。
-- 应用内 TLS 配置是节点本地的，多副本建议由 Ingress 终止 TLS，或改用配置文件模式。
-- 两个实例连接同一源库时，相同项目 ID 会算出相同的 MySQL server_id；演示实例请先停 CDC，
-  或修改 sync.cdc.server-id-offset。
+- 跨主机多副本必须使用外部元数据库（MySQL / PostgreSQL / Oracle），所有节点使用同一个连接串；H2 文件库只支持同一台主机上的多进程共享。
+- 各节点版本一致、时钟同步（租约 TTL 与心跳都依赖时钟）。两个实例连接同一源库时，相同项目 ID 会算出相同的 MySQL server_id；演示实例请先停 CDC，或修改 sync.cdc.server-id-offset。
+- 多实例需显式设置相同的 SYNC_CRYPTO_PASSWORD / SYNC_CRYPTO_SALT，否则各自生成的密钥不同，节点之间解不开对方写入的密文。
+- 「系统管理 → 集群」是管理员页：登记开关、节点列表（版本、状态、心跳、连通性）与执行租约。登记默认关闭，可在页面打开（值存共享元数据库，其他节点约 10 秒内收敛）；显式设置 `sync.cluster.enabled` 时由配置文件钉死，页面变为只读。
+- 登记开关只是可见性：开启后节点每 10 秒写一次心跳，登记主键是 `host:HTTP 端口`，重启更新同一行而不是新增一行；执行互斥始终由租约表（`sync_task.lock_owner`、`etl_run_lock`）决定，登记关闭不影响租约。
+- 节点身份与租约 owner 是 `host:服务端口:随机后缀`。应用内 HTTPS 生效时，页面与身份里的服务端口使用 HTTPS 端口，否则使用 `server.port`；`host:HTTP 端口` 只作为登记主键，因此开启或关闭 HTTPS 不会多出一个节点。
+- 节点状态：ACTIVE 正常；DRAINING 不再接受新的同步 / CDC / ETL 工作，已在运行的周期在批次边界结束并释放租约；STOPPED 是进程退出时写的最终状态。超过 3 个心跳未更新的行显示为离线；登记启动时会清理心跳超过 7 天的旧行。
+- 健康检查 `GET /api/health/cluster`：元数据库可达且本节点 ACTIVE 返回 200；DRAINING、STOPPED 或元数据库不可达返回 503，供负载均衡摘流。节点心跳间隔由 `sync.cluster.heartbeat-ms` 配置（默认 10 秒）。
+- 撤离：页面右上角「撤离本节点」（管理员），或脚本 / K8s preStop 调用 `POST /api/cluster/drain`（仅回环地址，需要 `X-Jync-Drain-Token`，令牌为空时接口关闭）。撤离不会强杀正在运行的工作。
+- 滚动升级顺序：先撤离节点并等待在途批次结束、从负载均衡摘除；再替换 jar / 镜像并启动；确认节点恢复 ACTIVE、健康检查 200 后处理下一个节点。租约由其他节点自动接管，不需要手工清理。PostgreSQL 元数据库例外：必须全停后再升级，见「PostgreSQL 元数据库升级（2.6）」。
+- 会话默认是节点内存会话，负载均衡需要粘性会话；设置 `SYNC_CLUSTER_SHARED_SESSIONS=true` 可改用 Spring Session JDBC 共享会话（可选），首次开启会把 `SPRING_SESSION*` 表建在元数据库，Cookie 名从 `JSESSIONID` 变为 `SESSION`，用户需重新登录一次。
+- Quartz 使用内存存储，节点启动时按数据库里的启用标志重建调度；每个节点都会评估 Cron，执行由租约去重，不会重复跑，但会有少量锁竞争。
+- 应用内 TLS 配置与 fan-out 本地 spool 都是节点本地状态；多副本建议由 Ingress 终止 TLS，fan-out 跨节点必须用 Redis Stream 中转或共享 data 目录。
 
 ## 报错日志速查
 
@@ -875,7 +892,8 @@ sync.audit-retention-days，每小时自动清理，设 0 关闭）；系统日�
 - `Skipping INSERT/UPDATE/DELETE row on schema.table: <原因>`：CDC 主动跳过该行，目标可能缺少这条变更；按冒号后的原因处理，不要把它当成网络抖动反复重试。
 - `OUT_CLOB` / `OUT_BLOB`（达梦）或状态页「跳过缺失 LOB 变更」：达梦是行外 LOB 正文不在 redo，设置 `LOGMNR_PARSE_LOB=1` 和 `LOB_MAX_INROW_LEN=8000` 后 8KB 以内可挖掘；PostgreSQL 是 test_decoding 对大字段（TOAST）未变化时只能给 `unchanged-toast-datum` 占位、没有真实值。默认会做部分列更新（只写流里有值的列，大字段保留目标原值）；目标缺行、INSERT、主键变更或 fan-out/Redis 目标仍整行跳过并计数，用单表重载或全量补齐。
 - 「无主键表,仅基线播种」：要么源表确实没有主键，要么元数据表名大小写与实际不一致导致没读到主键。先核对源表主键定义，再看报错里的 schema 与表名大小写；真正无主键的表 CDC 只能做一次基线播种，后续变更不会跟踪。
-- 源 `DATETIME`、目标变成 `DATETIME(6)`：MySQL → MySQL 的同族类型映射。2.4.5 起保留源精度；已存在的目标列不会自动缩精度，重建目标表或结构变更时才会按新规则生成。
+- `大型对象无法被用在自动确认事务模式` / `Unable to access lob stream`（PostgreSQL 元数据库）：2.5 及更早版本把 `@Lob String` 存成 `oid`，事务外读取失败；2.6 启动时会把旧 `oid` 列转换成 `text`。升级前必须停掉所有实例；临时加 `spring.datasource.hikari.auto-commit: false` 可绕过，但升级后应删除。详见「PostgreSQL 元数据库升级（2.6）」。
+- 源 `DATETIME(3)`、目标变成 `DATETIME(6)`：MySQL → MySQL 的同族类型映射。2.4.5 起保留源精度，2.6.0 起直接采用 `information_schema.COLUMNS.COLUMN_TYPE` 的完整声明（含 `TIMESTAMP`、`TIME`、`ENUM`、`SET`、`BIT`、`GEOMETRY`）；已存在的目标列不会自动改，重建目标表或等对应列结构变更时才会按新规则生成。
 
 ## 达梦 LogMiner 跳过事件与 LOB
 
@@ -904,12 +922,40 @@ sync.audit-retention-days，每小时自动清理，设 0 关闭）；系统日�
 - 处理：从备份恢复缺失归档，或对确认不需要的已删除 stale 行执行 `CROSSCHECK` + `DELETE EXPIRED` 清理控制文件记录，再重建。日志确实丢失时无法增量恢复，只能重新全量并保证后续保留期。
 - 如果报错是 `LogMiner cannot add archive file '<路径>' (missing, deleted or not locally accessible on the source)`，那是 Jync 已经把要加的具体文件路径报出来了：按这个路径检查 `DEST_ID`/`STANDBY_DEST`（备库/远端不可读）、`DELETED`/`STATUS`、文件是否在本地；不要只看 `V$ARCHIVED_LOG` 的 SCN 是否连续。
 
+## 同族同步保留原生类型
+
+同族默认保留源列的原生类型，不再统一转成通用类型；跨族仍按可移植映射（例如目标没有对应类型时把 JSON 写成 TEXT / CLOB）。
+
+- MySQL → MySQL：直接采用源端 `information_schema.COLUMNS.COLUMN_TYPE` 的完整声明，保留 `UNSIGNED` / `ZEROFILL`、`ENUM` / `SET` 取值、`BIT(n)`、`GEOMETRY`、`DATETIME` / `TIME` / `TIMESTAMP` 精度、`TEXT` / `BLOB` 变体与 `JSON`。BIT 以数值写入，GEOMETRY 以字节写入。
+- PostgreSQL 族：`JSON` / `JSONB` 在 PostgreSQL、openGauss、GaussDB、Kingbase、HighGo、Vastbase、OSCAR 上都保留。`uuid`、`interval`、`inet` / `cidr` / `macaddr` / `macaddr8`、`xml` 与常见一维数组在已验证 `stringtype=unspecified` 的 PostgreSQL、openGauss、GaussDB、Kingbase、HighGo 上原样保留；Vastbase、OSCAR 除 JSON 外仍走可移植类型。数组只保留常见标量元素（int2/int4/int8、float4/float8、numeric、bool、text、varchar、bpchar、date、time、timetz、timestamp、timestamptz、bytea）；多维数组、自定义枚举或扩展类型不保证。`macaddr8` 仅在 PostgreSQL、Kingbase、HighGo 上保留。
+- Oracle → Oracle：保留 `NUMBER(p,s)` / `NUMERIC` / `DECIMAL`、`DATE`、`NCHAR` / `NVARCHAR2`、`FLOAT`、`TIMESTAMP(p)` 及 `WITH [LOCAL] TIME ZONE`、`XMLTYPE`（XMLTYPE 按文本读取后写入）。
+- Oracle → 达梦：保留 `NUMBER(p,s)`、`NCHAR` / `NVARCHAR2`、`FLOAT`、`TIMESTAMP(p)` 与 `XMLTYPE`；源 `DATE` 转成 `TIMESTAMP`，因为达梦 `DATE` 只有日期部分，直接保留会丢掉时分秒。达梦内部的 `DATE` 同步到达梦仍保留。
+- SQL Server → SQL Server：保留 `UNIQUEIDENTIFIER`、`MONEY` / `SMALLMONEY`、`DATETIME` / `SMALLDATETIME`、`DATETIME2(p)` / `DATETIMEOFFSET(p)` / `TIME(p)`、`VARCHAR` / `NVARCHAR` / `VARBINARY` 的 `(n)` 与 `MAX`、`CHAR` / `NCHAR` / `BINARY` 定长类型、`TEXT` / `NTEXT` / `IMAGE`。
+- 这些规则只影响新建的目标表；已有目标列不会自动 ALTER。升级后目标仍是旧类型时，重建目标表并重新基线，或等对应列发生结构变更，不要只手工改一半。
+
 ## 目标端列名大小写与类型精度
 
 - 海量等 PG 系目标开启 `lower_case_column_names` 后，带引号建出的列可能存成小写；Jync 2.4.5 起写海量前会读取目标目录的实际列名，按实际大小写生成 INSERT / UPDATE / DELETE，不需要改库参数。
 - 达梦源表名是小写时，LogMiner 元数据若被强制转大写会读成“无列、无主键”；2.4.5 已改为按事件中的实际大小写读取，失败再回退大写。
 - MySQL → MySQL 的 `DATETIME` / `TIME` 保留源列精度，`TEXT` / `BLOB` / `JSON` / `BINARY` 保留原类型；跨库源仍按更宽精度建目标，避免丢微秒。
 - 这些类型变化只影响新建的目标表；已有目标表不会自动 ALTER，需要重建目标表或等对应列发生结构变更。
+
+## 视图与存储过程的跨 schema 改写
+
+源 schema 与目标 schema 不同（例如 `public` → `app`）时，结构同步会在自动转换后改写视图、函数、存储过程、包体等对象定义中的源 schema 限定名，让对象指向目标 schema 下的表。
+
+- 只改限定名的第一个段：`public.orders.id` → `app.orders.id`，不会把列名或别名 `public` 误改。
+- 识别裸标识符、双引号、MySQL 反引号与反斜杠转义、MySQL `#` 注释、SQL Server 方括号，以及 PostgreSQL `$tag$` 函数体（函数体内部递归改写）。
+- 单引号字符串与注释里的内容不改写；源 schema 与目标 schema 相同时不做任何改写。
+- 手工保存的 DDL 覆盖按原文执行，不参与自动改写；覆盖头里写的 schema 必须等于项目目标 schema，否则结构同步会拒绝执行并给出原因。
+- 视图 / 存储过程自动转换被判定为不安全时，Jync 会拒绝执行并列出原因，此时应修改源对象或提供 DDL 覆盖；改写本身不会绕过这个安全判断。
+
+## 升级到 2.6.0 的注意点
+
+- 新增「系统管理 → 集群」多实例管理页（登记开关、节点与租约、健康检查、撤离、可选共享会话）；不开启登记时行为与旧版一致，租约始终生效。
+- 同族类型保留范围扩大（MySQL 完整列声明、PG 特殊类型与数组、Oracle XMLTYPE、SQL Server 原生类型、Oracle → 达梦子集）。只影响升级后新建的目标表，旧表不会自动改类型。
+- 结构同步新增跨 schema 改写，修复源 / 目标 schema 不同时视图和存储过程里仍引用 `public.xxx` 的问题。
+- 元数据结构随首次启动自动演进（`ddl-auto: update`）；升级前备份元数据库与 data 目录。多节点滚动升级按「撤离 → 替换 → 确认 ACTIVE → 下一个」执行。
 
 ## Docker 部署与 ARM64
 
@@ -919,6 +965,19 @@ sync.audit-retention-days，每小时自动清理，设 0 关闭）；系统日�
 - Docker Hub 不可达时改用 `ghcr.io/vfaner/jync:latest`；完全离线可在一台机器 `docker save` 后拷贝 `docker load`，或直接使用 `jync.jar` + JDK 17 aarch64。
 - 麒麟 / SELinux 环境下目录挂载用命名卷，或给 bind mount 加 `:Z`；否则容器可能没有写权限。
 - 默认账号 `admin / 123456`，首次登录强制修改密码；数据与日志分别挂载 `/app/data`、`/app/logs`。
+
+## 两级中转（跨隔离区暂存库）
+
+源库与目标库分处两个不能互通的网络区时，可以让两台 Jync 通过 DMZ 里的一台暂存数据库衔接：
+
+- 第一跳 Jync A：源库 → 暂存库（普通同步项目，源端用日志 CDC）；第二跳 Jync B：暂存库 → 目标库，把暂存库自身的 binlog / WAL 当日志源。暂存库是完整数据副本，不是队列，也不是 Jync 的元数据库。
+- 前提：暂存库支持日志 CDC；暂存表保留源表名、列名与主键（第二跳才能幂等 upsert）；容量按源库全量规划；两台 Jync 各自使用独立元数据库；源库凭据只在 A 区、目标库凭据只在 B 区。
+- 启动顺序：hop1 基线 + CDC → 校验暂存数据 → hop2 基线 + CDC → 校验目标 → 切流。端到端延迟是两跳之和。
+- 删除与清空：两跳都要开启「同步删除」/ truncate；列清洗与掩码只在最后一跳做，第一跳做了不可逆清洗会让暂存库成为脱敏后的副本。
+- DDL 两段式：第一跳变更日志出现待办 → 在 A 执行到暂存库 → 暂存库 binlog 产生该 DDL → 在 B 的变更日志执行到目标库。可空 `ADD COLUMN` 可在两跳分别开启自动补齐；不要用不带默认 schema 的客户端手工执行 DDL，否则 binlog 事件可能不带库名，第二跳会跳过。
+- 监控：两跳分别看延迟与错误；暂存库 binlog 保留时长决定第二跳最长能停机多久，超出后需要重建基线。
+- 与多实例的关系：每个区可各自部署多实例，暂存库成为跨区共享依赖，需要单独做高可用；两跳各自持有自己的项目租约。
+- 详细步骤、排查表与实测结论见 `docs/relay-staging.md`。
 
 ## 一源多目标（fan-out）
 

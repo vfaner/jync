@@ -10,6 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.qqmu.jync.dto.ChunkCheckpointStatusRow;
 import com.qqmu.jync.model.ChunkCheckpoint;
 
+@Transactional(readOnly = true)
 public interface ChunkCheckpointRepository extends JpaRepository<ChunkCheckpoint, Long> {
 
     /**

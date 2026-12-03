@@ -11,6 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.ClusterNode;
 
+@Transactional(readOnly = true)
 public interface ClusterNodeRepository extends JpaRepository<ClusterNode, String> {
 
     /** Oldest first: the node list reads like a join order, new arrivals at the bottom. */
