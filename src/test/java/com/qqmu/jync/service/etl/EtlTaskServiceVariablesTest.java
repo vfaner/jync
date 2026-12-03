@@ -56,7 +56,7 @@ class EtlTaskServiceVariablesTest {
     @BeforeEach
     void setUp() {
         guard = new EtlExecutionGuard();
-        service = new EtlTaskService(taskRepository, runRepository, mock(EtlProgressStore.class), databaseConfigService, runner,
+        service = new EtlTaskService(taskRepository, runRepository, mock(EtlProgressStore.class), new EtlRunControl(0), databaseConfigService, runner,
                 checkpointStore, dataSourceManager, guard, Runnable::run, events);
     }
 

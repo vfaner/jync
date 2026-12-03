@@ -76,6 +76,12 @@ class EtlResultTextTest {
     }
 
     @Test
+    void aCanceledSummaryAndItsReasonAreLocalized() {
+        assertThat(text.display("CANCELED read=5 written=2 error=error.etl.timeout", ZH))
+                .isEqualTo("已取消 · 读取 5 · 写入 2 · 错误：运行超过允许时间，已取消。");
+    }
+
+    @Test
     void aMissingSummaryStaysMissing() {
         assertThat(text.display(null, ZH)).isNull();
     }

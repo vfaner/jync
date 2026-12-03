@@ -27,6 +27,10 @@ import com.qqmu.jync.model.ChangeLog;
 import com.qqmu.jync.model.ChangeType;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.ObjectType;
+import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.EtlBatch;
+import com.qqmu.jync.repository.EtlTaskRepository;
+import com.qqmu.jync.repository.EtlBatchRepository;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.model.SyncTask;
 import com.qqmu.jync.model.TaskStatus;
@@ -77,6 +81,12 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
     private final ChangeLogRepository changeLogRepository;
     private final MessageSource messages;
     private final Clock clock;
+
+    /** Optional so hand-built collector tests keep their constructor. */
+    @Autowired(required = false)
+    private EtlTaskRepository etlTaskRepository;
+    @Autowired(required = false)
+    private EtlBatchRepository etlBatchRepository;
 
     /** Optional so hand-built tests keep their constructor; production injects the thresholds. */
     @Autowired(required = false)
@@ -143,6 +153,7 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
         collectDrift(events, infoRows);
         collectTargetRepairs(events, infoRows);
         collectConnectionHealth(now, events, locale);
+        collectEtlConditions(now, events);
         return events;
     }
 
@@ -155,6 +166,71 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
             log.debug("Cannot read recent repairs for alerting: {}", e.toString());
             return null;
         }
+    }
+
+    /** ETL has no project row, so these events use projectId 0 and an etl/etl-batch object. */
+    private void collectEtlConditions(Instant now, List<AlertEvent> events) {
+        Duration staleWindow = Duration.ofHours(24);
+        if (etlTaskRepository != null) {
+            try {
+                for (EtlTask task : etlTaskRepository.findAll()) {
+                    if (!Boolean.TRUE.equals(task.getEnabled()) || !cron(task.getCronExpression())) {
+                        continue;
+                    }
+                    Instant last = task.getLastRunTime();
+                    if (last != null && last.isBefore(now.minus(staleWindow))) {
+                        events.add(new AlertEvent(AlertCategory.ETL_NOT_RUNNING, 0L,
+                                task.getName(), "etl:" + task.getId(),
+                                "alert.detail.etlNotRunning",
+                                new Object[]{staleWindow.toHours()}, now));
+                    } else if (last != null && Boolean.FALSE.equals(task.getLastRunSuccess())) {
+                        String result = task.getLastRunResult() == null ? "" : task.getLastRunResult();
+                        boolean timeout = result.contains("error.etl.timeout");
+                        events.add(new AlertEvent(
+                                timeout ? AlertCategory.ETL_TIMEOUT : AlertCategory.ETL_FAILURE, 0L,
+                                task.getName(), "etl:" + task.getId(),
+                                timeout ? "alert.detail.etlTimeout" : "alert.detail.etlFailure",
+                                new Object[]{result}, now));
+                    }
+                }
+            } catch (RuntimeException e) {
+                log.debug("Cannot evaluate ETL task alerts: {}", e.toString());
+            }
+        }
+        if (etlBatchRepository != null) {
+            try {
+                for (EtlBatch batch : etlBatchRepository.findAll()) {
+                    if (!Boolean.TRUE.equals(batch.getEnabled()) || !cron(batch.getCronExpression())) {
+                        continue;
+                    }
+                    Instant last = batch.getLastRunTime();
+                    if (last != null && last.isBefore(now.minus(staleWindow))) {
+                        events.add(new AlertEvent(AlertCategory.ETL_NOT_RUNNING, 0L,
+                                batch.getName(), "etl-batch:" + batch.getId(),
+                                "alert.detail.etlNotRunning",
+                                new Object[]{staleWindow.toHours()}, now));
+                    } else if (last != null && Boolean.FALSE.equals(batch.getLastRunSuccess())) {
+                        String result = batch.getLastRunResult() == null ? "" : batch.getLastRunResult();
+                        boolean timeout = result.contains("error.etl.timeout");
+                        boolean partial = result.startsWith("PARTIAL");
+                        AlertCategory category = timeout ? AlertCategory.ETL_TIMEOUT
+                                : partial ? AlertCategory.ETL_PARTIAL : AlertCategory.ETL_FAILURE;
+                        String detail = timeout ? "alert.detail.etlTimeout"
+                                : partial ? "alert.detail.etlPartial"
+                                : "alert.detail.etlFailure";
+                        events.add(new AlertEvent(category, 0L, batch.getName(),
+                                "etl-batch:" + batch.getId(), detail,
+                                new Object[]{result}, now));
+                    }
+                }
+            } catch (RuntimeException e) {
+                log.debug("Cannot evaluate ETL batch alerts: {}", e.toString());
+            }
+        }
+    }
+
+    private static boolean cron(String expression) {
+        return expression != null && !expression.isBlank();
     }
 
     // ── 同步失败 ────────────────────────────────────────────────────────────────

@@ -82,6 +82,15 @@ final class MongoEtlSourceCursor implements EtlSourceCursor {
     }
 
     @Override
+    public void cancel() {
+        try {
+            handle.close();
+        } catch (RuntimeException e) {
+            // Closing a driver cursor is the only interruption the native Mongo source has.
+        }
+    }
+
+    @Override
     public void close() {
         handle.close();
     }

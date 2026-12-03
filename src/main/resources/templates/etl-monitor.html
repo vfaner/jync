@@ -221,8 +221,9 @@
                                      ? #messages.msg('etl.run.trigger.' + run.triggerType) : '—'}">—</td>
                         <td>
                             <span class="badge"
-                                  th:classappend="${run.success} ? 'badge-ok' : 'badge-danger'"
-                                  th:text="${run.success} ? #{etl.result.status.SUCCESS} : #{etl.result.status.FAILED}">Success</span>
+                                  th:title="${run.skipReason}"
+                                  th:classappend="${run.skipped} ? 'badge-mute' : (${run.canceled} ? 'badge-mute' : (${run.success} ? 'badge-ok' : 'badge-danger'))"
+                                  th:text="${run.skipped} ? #{etl.result.status.SKIPPED} : (${run.canceled} ? #{etl.result.status.CANCELED} : (${run.success} ? #{etl.result.status.SUCCESS} : #{etl.result.status.FAILED}))">Success</span>
                         </td>
                     </tr>
                     </tbody>
@@ -284,8 +285,9 @@
                             th:text="${#messages.msg('etl.run.trigger.' + run.triggerType)}">—</td>
                         <td>
                             <span class="badge"
-                                  th:classappend="${run.success} ? 'badge-ok' : 'badge-danger'"
-                                  th:text="${run.success} ? #{etl.result.status.SUCCESS} : #{etl.result.status.PARTIAL}">Success</span>
+                                  th:title="${run.skipReason}"
+                                  th:classappend="${run.skipped} ? 'badge-mute' : (${run.canceled} ? 'badge-mute' : (${run.success} ? 'badge-ok' : 'badge-danger'))"
+                                  th:text="${run.skipped} ? #{etl.result.status.SKIPPED} : (${run.canceled} ? #{etl.result.status.CANCELED} : (${run.success} ? #{etl.result.status.SUCCESS} : #{etl.result.status.PARTIAL}))">Success</span>
                         </td>
                     </tr>
                     </tbody>

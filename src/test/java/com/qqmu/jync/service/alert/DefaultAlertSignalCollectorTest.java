@@ -24,7 +24,13 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.MessageSource;
+import org.springframework.test.util.ReflectionTestUtils;
 
+import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.EtlBatch;
+import com.qqmu.jync.model.AlertCategory;
+import com.qqmu.jync.repository.EtlTaskRepository;
+import com.qqmu.jync.repository.EtlBatchRepository;
 import com.qqmu.jync.model.CaptureStrategy;
 import com.qqmu.jync.model.ChangeLog;
 import com.qqmu.jync.model.ChangeType;
@@ -60,6 +66,8 @@ class DefaultAlertSignalCollectorTest {
     @Mock private DatabaseHealthService healthService;
     @Mock private ChangeLogRepository changeLogRepository;
     @Mock private MessageSource messages;
+    @Mock private EtlTaskRepository etlTaskRepository;
+    @Mock private EtlBatchRepository etlBatchRepository;
 
     private MutableClock clock;
     private DefaultAlertSignalCollector collector;
@@ -75,6 +83,29 @@ class DefaultAlertSignalCollectorTest {
         lenient().when(projectRepository.findAllById(any())).thenReturn(new ArrayList<>());
         lenient().when(databaseConfigService.findAll()).thenReturn(new ArrayList<>());
         lenient().when(healthService.check(anyList(), anyBoolean(), any(Duration.class))).thenReturn(new ArrayList<>());
+        lenient().when(etlTaskRepository.findAll()).thenReturn(new ArrayList<>());
+        lenient().when(etlBatchRepository.findAll()).thenReturn(new ArrayList<>());
+        ReflectionTestUtils.setField(collector, "etlTaskRepository", etlTaskRepository);
+        ReflectionTestUtils.setField(collector, "etlBatchRepository", etlBatchRepository);
+    }
+
+    @Test
+    void aFailedScheduledEtlTaskBecomesAnEtlFailureAlert() {
+        EtlTask task = new EtlTask();
+        task.setId(7L);
+        task.setName("orders");
+        task.setEnabled(true);
+        task.setCronExpression("0 0 3 * * *");
+        task.setLastRunTime(T0.minus(Duration.ofMinutes(5)));
+        task.setLastRunSuccess(false);
+        task.setLastRunResult("FAILED side=TARGET error=denied");
+        when(etlTaskRepository.findAll()).thenReturn(List.of(task));
+
+        assertThat(collect()).anySatisfy(event -> {
+            assertThat(event.category()).isEqualTo(AlertCategory.ETL_FAILURE);
+            assertThat(event.subject()).isEqualTo("orders");
+            assertThat(event.object()).isEqualTo("etl:7");
+        });
     }
 
     private static Project project(long id, String name) {

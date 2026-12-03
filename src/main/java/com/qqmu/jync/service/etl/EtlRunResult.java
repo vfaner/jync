@@ -10,7 +10,7 @@ import java.util.List;
  * They are not copied — the run writes the intersection — but it is still a success, so the
  * labels travel with the result instead of failing it.
  */
-public record EtlRunResult(boolean success, long rowsRead, long rowsWritten,
+public record EtlRunResult(boolean success, boolean canceled, long rowsRead, long rowsWritten,
                            Side failureSide, String errorMessage,
                            List<String> skippedColumns) {
 
@@ -34,7 +34,7 @@ public record EtlRunResult(boolean success, long rowsRead, long rowsWritten,
 
     public static EtlRunResult success(long rowsRead, long rowsWritten,
                                        List<String> skippedColumns) {
-        return new EtlRunResult(true, rowsRead, rowsWritten, null, null, skippedColumns);
+        return new EtlRunResult(true, false, rowsRead, rowsWritten, null, null, skippedColumns);
     }
 
     public static EtlRunResult failure(long rowsRead, long rowsWritten, Side side, String message) {
@@ -43,6 +43,16 @@ public record EtlRunResult(boolean success, long rowsRead, long rowsWritten,
 
     public static EtlRunResult failure(long rowsRead, long rowsWritten, Side side, String message,
                                        List<String> skippedColumns) {
-        return new EtlRunResult(false, rowsRead, rowsWritten, side, message, skippedColumns);
+        return new EtlRunResult(false, false, rowsRead, rowsWritten, side, message, skippedColumns);
+    }
+
+    /** A run stopped by the operator or the configured run-timeout. */
+    public static EtlRunResult canceled(long rowsRead, long rowsWritten) {
+        return canceled(rowsRead, rowsWritten, "error.etl.cancelled");
+    }
+
+    public static EtlRunResult canceled(long rowsRead, long rowsWritten, String reason) {
+        return new EtlRunResult(false, true, rowsRead, rowsWritten, Side.PROGRAM,
+                reason == null || reason.isBlank() ? "error.etl.cancelled" : reason, List.of());
     }
 }

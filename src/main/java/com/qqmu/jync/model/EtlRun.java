@@ -48,6 +48,17 @@ public class EtlRun {
     @Column(nullable = false)
     private Boolean success = true;
 
+    /** True when the operator or the configured run-timeout stopped this run. */
+    @Column(name = "canceled")
+    private Boolean canceled = false;
+
+    /** True when the trigger could not start because the task was busy or the queue was full. */
+    @Column(name = "skipped")
+    private Boolean skipped = false;
+
+    @Column(name = "skip_reason", length = 256)
+    private String skipReason;
+
     /** When the run started. Null for history rows written before this field existed. */
     @Column(name = "started_at")
     private Instant startedAt;

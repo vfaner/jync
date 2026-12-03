@@ -47,7 +47,7 @@ class EtlTaskServiceExecuteWithinTest {
 
     @BeforeEach
     void setUp() {
-        service = new EtlTaskService(taskRepository, runRepository, mock(EtlProgressStore.class), databaseConfigService, runner,
+        service = new EtlTaskService(taskRepository, runRepository, mock(EtlProgressStore.class), new EtlRunControl(0), databaseConfigService, runner,
                 checkpointStore, dataSourceManager, new EtlExecutionGuard(), Runnable::run, events);
     }
 
@@ -57,7 +57,7 @@ class EtlTaskServiceExecuteWithinTest {
         when(taskRepository.findById(7L)).thenReturn(Optional.of(task));
         stubConnections();
         EtlConnectionProvider connections = mock(EtlConnectionProvider.class);
-        when(runner.run(eq(task), any(), any(), same(connections), any()))
+        when(runner.run(eq(task), any(), any(), same(connections), any(), any()))
                 .thenReturn(EtlRunResult.success(2, 2));
         when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -84,7 +84,7 @@ class EtlTaskServiceExecuteWithinTest {
                 .thenReturn(Optional.of(loadedAtStart), Optional.of(editedDuringTheRun));
         stubConnections();
         EtlConnectionProvider connections = mock(EtlConnectionProvider.class);
-        when(runner.run(eq(loadedAtStart), any(), any(), same(connections), any()))
+        when(runner.run(eq(loadedAtStart), any(), any(), same(connections), any(), any()))
                 .thenReturn(EtlRunResult.success(2, 2));
         when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -106,7 +106,7 @@ class EtlTaskServiceExecuteWithinTest {
         when(taskRepository.findById(7L)).thenReturn(Optional.of(task));
         stubConnections();
         EtlConnectionProvider connections = mock(EtlConnectionProvider.class);
-        when(runner.run(eq(task), any(), any(), same(connections), any()))
+        when(runner.run(eq(task), any(), any(), same(connections), any(), any()))
                 .thenReturn(EtlRunResult.success(2, 2));
         when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -122,7 +122,7 @@ class EtlTaskServiceExecuteWithinTest {
         when(taskRepository.findById(7L)).thenReturn(Optional.of(task));
         stubConnections();
         EtlConnectionProvider connections = mock(EtlConnectionProvider.class);
-        when(runner.run(eq(task), any(), any(), same(connections), any()))
+        when(runner.run(eq(task), any(), any(), same(connections), any(), any()))
                 .thenReturn(EtlRunResult.failure(0, 0, EtlRunResult.Side.SOURCE, "down"));
         when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -142,7 +142,7 @@ class EtlTaskServiceExecuteWithinTest {
                 .thenReturn(Optional.of(loadedAtStart), Optional.of(editedDuringTheRun));
         stubConnections();
         EtlConnectionProvider connections = mock(EtlConnectionProvider.class);
-        when(runner.run(eq(loadedAtStart), any(), any(), same(connections), any()))
+        when(runner.run(eq(loadedAtStart), any(), any(), same(connections), any(), any()))
                 .thenReturn(EtlRunResult.success(1, 1));
         when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -158,7 +158,7 @@ class EtlTaskServiceExecuteWithinTest {
         when(taskRepository.findById(7L)).thenReturn(Optional.of(task));
         stubConnections();
         EtlConnectionProvider connections = mock(EtlConnectionProvider.class);
-        when(runner.run(eq(task), any(), any(), same(connections), any()))
+        when(runner.run(eq(task), any(), any(), same(connections), any(), any()))
                 .thenThrow(new IllegalArgumentException("bad task"));
         when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -174,14 +174,14 @@ class EtlTaskServiceExecuteWithinTest {
         EtlTask task = task(7L);
         when(taskRepository.findById(7L)).thenReturn(Optional.of(task));
         stubConnections();
-        when(runner.run(eq(task), any(), any(), any(), any())).thenReturn(EtlRunResult.success(1, 1));
+        when(runner.run(eq(task), any(), any(), any(), any(), any())).thenReturn(EtlRunResult.success(1, 1));
         when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
         service.execute(7L);
 
         ArgumentCaptor<EtlConnectionProvider> captor =
                 ArgumentCaptor.forClass(EtlConnectionProvider.class);
-        verify(runner).run(eq(task), any(), any(), captor.capture(), any());
+        verify(runner).run(eq(task), any(), any(), captor.capture(), any(), any());
         assertThat(captor.getValue()).isInstanceOf(EtlConnections.class);
     }
 

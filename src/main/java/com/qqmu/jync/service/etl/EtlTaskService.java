@@ -36,6 +36,7 @@ public class EtlTaskService {
     private final EtlTaskRepository taskRepository;
     private final EtlRunRepository runRepository;
     private final EtlProgressStore progressStore;
+    private final EtlRunControl runControl;
     private final DatabaseConfigService databaseConfigService;
     private final EtlRunner runner;
     private final EtlCheckpointStore checkpointStore;
@@ -47,6 +48,7 @@ public class EtlTaskService {
     public EtlTaskService(EtlTaskRepository taskRepository,
                           EtlRunRepository runRepository,
                           EtlProgressStore progressStore,
+                          EtlRunControl runControl,
                           DatabaseConfigService databaseConfigService,
                           EtlRunner runner,
                           EtlCheckpointStore checkpointStore,
@@ -57,6 +59,7 @@ public class EtlTaskService {
         this.taskRepository = taskRepository;
         this.runRepository = runRepository;
         this.progressStore = progressStore;
+        this.runControl = runControl;
         this.databaseConfigService = databaseConfigService;
         this.runner = runner;
         this.checkpointStore = checkpointStore;
@@ -81,6 +84,17 @@ public class EtlTaskService {
         return runRepository.findTop20ByEtlTaskIdOrderByOccurredAtDesc(taskId);
     }
 
+    public List<EtlRun> recentRuns(Long taskId, java.time.Instant since) {
+        return since == null ? recentRuns(taskId)
+                : runRepository.findTop100ByEtlTaskIdAndOccurredAtAfterOrderByOccurredAtDesc(
+                        taskId, since);
+    }
+
+    /** Member runs belonging to one batch execution. */
+    public List<EtlRun> runsForBatchRun(String batchRunId) {
+        return runRepository.findByBatchRunIdOrderByIdAsc(batchRunId);
+    }
+
     /** Live progress for the detail page; empty when the task is not currently copying. */
     public java.util.Optional<com.qqmu.jync.model.EtlProgress> progress(Long taskId) {
         return progressStore.task(taskId);
@@ -89,6 +103,11 @@ public class EtlTaskService {
     /** Successful writes accumulated by this task across its retained history. */
     public long totalRowsWritten(Long taskId) {
         return runRepository.sumSuccessfulAffectedRows(taskId);
+    }
+
+    /** Requests a cooperative stop; false when this node has no live handle. */
+    public boolean cancel(Long taskId) {
+        return runControl.cancelTask(taskId);
     }
 
     @Transactional(readOnly = true)
@@ -296,6 +315,7 @@ public class EtlTaskService {
     /** Queues one run and records who asked for it (manual button or cron firing). */
     public boolean submit(Long id, EtlRunTrigger trigger) {
         if (!guard.tryAcquire(id)) {
+            recordSkipped(id, trigger, "already running");
             return false;
         }
         try {
@@ -315,11 +335,37 @@ public class EtlTaskService {
         } catch (RejectedExecutionException e) {
             // The queue is full. Releasing the guard matters more than the message: otherwise
             // the task would read as running until restart.
+            recordSkipped(id, trigger, "queue full");
             guard.release(id);
             throw new IllegalStateException("error.etl.queue.full");
         } catch (RuntimeException e) {
             guard.release(id);
             throw e;
+        }
+    }
+
+    /** A trigger that could not start is still visible in history, without replacing lastRun. */
+    private void recordSkipped(Long taskId, EtlRunTrigger trigger, String reason) {
+        try {
+            EtlTask task = taskRepository.findById(taskId).orElse(null);
+            if (task == null) {
+                return;
+            }
+            Instant now = Instant.now();
+            EtlRun run = new EtlRun();
+            run.setEtlTaskId(taskId);
+            run.setSuccess(false);
+            run.setSkipped(true);
+            run.setSkipReason(reason);
+            run.setStartedAt(now);
+            run.setDurationMs(0L);
+            run.setTriggerType((trigger == null ? EtlRunTrigger.MANUAL : trigger).name());
+            run.setOccurredAt(now);
+            runRepository.save(run);
+            log.debug("ETL task {} trigger skipped ({}); recorded in history", taskId, reason);
+        } catch (RuntimeException e) {
+            log.warn("Could not record the skipped ETL trigger for {}: {}",
+                    taskId, e.getMessage());
         }
     }
 
@@ -348,6 +394,7 @@ public class EtlTaskService {
         EtlTask task = taskRepository.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.not.found"));
         Instant startedAt = Instant.now();
+        EtlRunControl.Handle control = runControl.registerTask(id, task.getBatchId());
         progressStore.startTask(id, task.getBatchId(), trigger, batchRunId, startedAt);
         EtlRunResult result;
         try {
@@ -356,11 +403,13 @@ public class EtlTaskService {
             DatabaseConfig target = databaseConfigService.findById(task.getTargetDbId())
                     .orElseThrow(() -> new IllegalArgumentException("error.etl.target.missing"));
             result = runner.run(task, source, target, connections,
-                    (rowsRead, rowsWritten) -> progressStore.updateTask(id, rowsRead, rowsWritten));
+                    (rowsRead, rowsWritten) -> progressStore.updateTask(id, rowsRead, rowsWritten),
+                    control);
         } catch (IllegalArgumentException e) {
             result = EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM, e.getMessage());
         } finally {
             progressStore.finishTask(id);
+            runControl.release(control);
         }
 
         record(id, result, startedAt, trigger, batchRunId);
@@ -415,7 +464,10 @@ public class EtlTaskService {
         // the page shows why fewer columns were written than the extraction selects.
         String skipped = result.skippedColumns().isEmpty()
                 ? "" : " skipped=" + String.join(",", result.skippedColumns());
-        task.setLastRunResult(result.success()
+        task.setLastRunResult(result.canceled()
+                ? "CANCELED read=" + result.rowsRead() + " written=" + result.rowsWritten()
+                + skipped + " error=" + result.errorMessage()
+                : result.success()
                 ? "SUCCESS read=" + result.rowsRead() + " written=" + result.rowsWritten() + skipped
                 : "FAILED side=" + result.failureSide() + skipped
                 + " error=" + result.errorMessage());
@@ -427,6 +479,7 @@ public class EtlTaskService {
         EtlRun run = new EtlRun();
         run.setEtlTaskId(task.getId());
         run.setSuccess(result.success());
+        run.setCanceled(result.canceled());
         run.setAffectedRows((int) Math.min(Integer.MAX_VALUE, result.rowsWritten()));
         run.setRowsRead(Math.min(Integer.MAX_VALUE, result.rowsRead()));
         run.setStartedAt(startedAt);

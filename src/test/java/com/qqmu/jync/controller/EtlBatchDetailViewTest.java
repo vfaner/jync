@@ -94,6 +94,7 @@ class EtlBatchDetailViewTest {
         progress.setRowsRead(5L);
         progress.setRowsWritten(4L);
         when(etlBatchService.recentRuns(5L)).thenReturn(List.of(run));
+        when(etlBatchService.recentRuns(5L, null)).thenReturn(List.of(run));
         when(etlBatchService.progress(5L)).thenReturn(Optional.of(progress));
         when(etlTaskService.isRunning(7L)).thenReturn(false);
         when(etlTaskService.connections()).thenReturn(List.of());

@@ -13,6 +13,20 @@
                th:text="#{etl.detail.subtitle}">Task configuration and the latest run.</p>
         </div>
         <div class="page-actions">
+            <div class="seg" style="margin-right:8px">
+                <a class="seg-btn" th:classappend="${range == '20'} ? 'is-active' : ''"
+                   th:href="@{/etl/{id}(id=${task.id},range='20')}"
+                   th:text="#{etl.trend.range20}">Last 20</a>
+                <a class="seg-btn" th:classappend="${range == '7d'} ? 'is-active' : ''"
+                   th:href="@{/etl/{id}(id=${task.id},range='7d')}"
+                   th:text="#{etl.trend.range7d}">7d</a>
+                <a class="seg-btn" th:classappend="${range == '30d'} ? 'is-active' : ''"
+                   th:href="@{/etl/{id}(id=${task.id},range='30d')}"
+                   th:text="#{etl.trend.range30d}">30d</a>
+                <a class="seg-btn" th:classappend="${range == '90d'} ? 'is-active' : ''"
+                   th:href="@{/etl/{id}(id=${task.id},range='90d')}"
+                   th:text="#{etl.trend.range90d}">90d</a>
+            </div>
             <a class="btn btn-ghost btn-sm" th:href="@{/etl}">
                 <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{common.back}">Back</span>
             </a>
@@ -22,6 +36,13 @@
                     <button type="submit" class="btn btn-primary btn-sm">
                         <svg class="ico"><use href="#play-fill"/></svg>
                         <span th:text="#{etl.runNow}">Run now</span>
+                    </button>
+                </form>
+                <form method="post" style="display:inline" th:if="${running}"
+                      th:action="@{/etl/{id}/cancel(id=${task.id})}">
+                    <button type="submit" class="btn btn-ghost btn-sm">
+                        <svg class="ico"><use href="#x-lg"/></svg>
+                        <span th:text="#{etl.cancel}">Cancel run</span>
                     </button>
                 </form>
                 <a class="btn btn-ghost btn-sm" th:href="@{/etl/{id}/edit(id=${task.id})}">
@@ -231,8 +252,9 @@
                                      ? #messages.msg('etl.run.trigger.' + run.triggerType) : '—'}">—</td>
                         <td>
                             <span class="badge"
-                                  th:classappend="${run.success} ? 'badge-ok' : 'badge-danger'"
-                                  th:text="${run.success} ? #{etl.result.status.SUCCESS} : #{etl.result.status.FAILED}">Success</span>
+                                  th:title="${run.skipReason}"
+                                  th:classappend="${run.skipped} ? 'badge-mute' : (${run.canceled} ? 'badge-mute' : (${run.success} ? 'badge-ok' : 'badge-danger'))"
+                                  th:text="${run.skipped} ? #{etl.result.status.SKIPPED} : (${run.canceled} ? #{etl.result.status.CANCELED} : (${run.success} ? #{etl.result.status.SUCCESS} : #{etl.result.status.FAILED}))">Success</span>
                         </td>
                     </tr>
                     </tbody>

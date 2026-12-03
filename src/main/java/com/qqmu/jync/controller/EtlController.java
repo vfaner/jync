@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
 import com.qqmu.jync.service.auth.AccessGuard;
@@ -102,7 +103,9 @@ public class EtlController {
      * template, exactly like the list page.
      */
     @GetMapping("/{id:\\d+}")
-    public String detail(@PathVariable Long id, Model model, RedirectAttributes flash) {
+    public String detail(@PathVariable Long id,
+                         @RequestParam(defaultValue = "20") String range,
+                         Model model, RedirectAttributes flash) {
         EtlTask task = etlTaskService.findById(id).orElse(null);
         if (task == null) {
             flash.addFlashAttribute("error", "error.etl.not.found");
@@ -113,10 +116,11 @@ public class EtlController {
         model.addAttribute("task", task);
         model.addAttribute("batch", batch);
         model.addAttribute("running", etlTaskService.isRunning(id));
-        List<EtlRun> runs = etlTaskService.recentRuns(id);
+        List<EtlRun> runs = etlTaskService.recentRuns(id, EtlTrendChart.since(range));
         model.addAttribute("progress", etlTaskService.progress(id).orElse(null));
         model.addAttribute("totalRows", etlTaskService.totalRowsWritten(id));
         model.addAttribute("runs", runs);
+        model.addAttribute("range", range);
         addTrend(model, runs);
         model.addAttribute("connectionNames", connectionNames());
         return "etl-detail";
@@ -200,6 +204,21 @@ public class EtlController {
             flash.addFlashAttribute("error", e.getMessage());
         }
         return "redirect:/etl";
+    }
+
+    @PostMapping("/{id}/cancel")
+    public String cancel(@PathVariable Long id, RedirectAttributes flash) {
+        try {
+            etlTaskService.requireEditable(id, AccessGuard.current());
+            if (etlTaskService.cancel(id)) {
+                flash.addFlashAttribute("message", "msg.etl.cancelRequested");
+            } else {
+                flash.addFlashAttribute("error", "error.etl.notRunning");
+            }
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            flash.addFlashAttribute("error", e.getMessage());
+        }
+        return "redirect:/etl/" + id;
     }
 
     @PostMapping("/{id}/delete")

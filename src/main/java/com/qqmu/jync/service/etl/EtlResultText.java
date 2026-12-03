@@ -80,7 +80,7 @@ public class EtlResultText {
         Map<String, String> values;
         String error = null;
 
-        if ("FAILED".equals(kind)) {
+        if ("FAILED".equals(kind) || "CANCELED".equals(kind)) {
             int errorAt = rest.indexOf(ERROR_MARK);
             String head = errorAt < 0 ? rest : rest.substring(0, errorAt);
             if (errorAt >= 0) {
@@ -90,7 +90,7 @@ public class EtlResultText {
                 head = "";
                 error = rest.substring("error=".length());
             }
-            values = parsePairs(head, FAILURE_KEYS);
+            values = parsePairs(head, "FAILED".equals(kind) ? FAILURE_KEYS : PARTIAL_KEYS);
         } else if ("SUCCESS".equals(kind)) {
             values = parsePairs(rest, SUCCESS_KEYS);
         } else if ("PARTIAL".equals(kind)) {
@@ -104,17 +104,24 @@ public class EtlResultText {
 
         List<String> parts = new ArrayList<>();
         parts.add(message("etl.result.status." + kind, locale));
-        if ("SUCCESS".equals(kind) || "PARTIAL".equals(kind)) {
+        if ("SUCCESS".equals(kind) || "PARTIAL".equals(kind) || "CANCELED".equals(kind)) {
             add(parts, values, "members", "etl.result.label.members", locale);
-            if ("PARTIAL".equals(kind)) {
+            if ("PARTIAL".equals(kind) || "CANCELED".equals(kind)) {
                 add(parts, values, "ok", "etl.result.label.ok", locale);
                 add(parts, values, "failed", "etl.result.label.failed", locale);
                 add(parts, values, "skipped", "etl.result.label.skipped", locale);
             }
             add(parts, values, "read", "etl.result.label.read", locale);
             add(parts, values, "written", "etl.result.label.written", locale);
-            if ("SUCCESS".equals(kind)) {
+            if ("SUCCESS".equals(kind) || "CANCELED".equals(kind)) {
                 add(parts, values, "skipped", "etl.result.label.skippedColumns", locale);
+            }
+            if ("CANCELED".equals(kind) && error != null) {
+                String errorText = localizeError(error, locale);
+                if (errorText == null) {
+                    return null;
+                }
+                parts.add(message("etl.result.error", locale, errorText));
             }
             return String.join(SEP, parts);
         }

@@ -186,6 +186,7 @@ class EtlListViewTest {
         progress.setRowsRead(10L);
         progress.setRowsWritten(9L);
         when(etlTaskService.recentRuns(9L)).thenReturn(List.of(run));
+        when(etlTaskService.recentRuns(9L, null)).thenReturn(List.of(run));
         when(etlTaskService.progress(9L)).thenReturn(Optional.of(progress));
 
         String page = mvc.perform(get("/etl/9").locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))

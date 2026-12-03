@@ -106,6 +106,15 @@ final class JdbcEtlSourceCursor implements EtlSourceCursor {
     }
 
     @Override
+    public void cancel() {
+        try {
+            statement.cancel();
+        } catch (SQLException e) {
+            // The runner's cooperative flag is the fallback; do not mask it with this.
+        }
+    }
+
+    @Override
     public Object getObject(int oneBasedIndex) throws SQLException {
         EtlSourceColumn column = columns.get(oneBasedIndex - 1);
         if (vendorHandled[oneBasedIndex - 1]) {

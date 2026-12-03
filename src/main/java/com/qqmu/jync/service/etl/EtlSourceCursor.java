@@ -23,6 +23,14 @@ public interface EtlSourceCursor extends AutoCloseable {
 
     String getString(int oneBasedIndex) throws SQLException;
 
+    /**
+     * Best-effort interruption from another thread. Drivers that block in {@code next()}
+     * should cancel their statement/cursor here; the runner's cooperative flag remains the
+     * portable fallback. Implementations must not throw.
+     */
+    default void cancel() {
+    }
+
     @Override
     void close() throws SQLException;
 }

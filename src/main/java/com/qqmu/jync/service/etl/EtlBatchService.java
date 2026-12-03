@@ -54,6 +54,7 @@ public class EtlBatchService {
     private final EtlBatchRepository batchRepository;
     private final EtlBatchRunRepository batchRunRepository;
     private final EtlProgressStore progressStore;
+    private final EtlRunControl runControl;
     private final EtlTaskRepository taskRepository;
     private final DatabaseConfigService databaseConfigService;
     private final EtlTaskService taskService;
@@ -68,6 +69,7 @@ public class EtlBatchService {
     public EtlBatchService(EtlBatchRepository batchRepository,
                            EtlBatchRunRepository batchRunRepository,
                            EtlProgressStore progressStore,
+                           EtlRunControl runControl,
                            EtlTaskRepository taskRepository,
                            DatabaseConfigService databaseConfigService,
                            EtlTaskService taskService,
@@ -81,6 +83,7 @@ public class EtlBatchService {
         this.batchRepository = batchRepository;
         this.batchRunRepository = batchRunRepository;
         this.progressStore = progressStore;
+        this.runControl = runControl;
         this.taskRepository = taskRepository;
         this.databaseConfigService = databaseConfigService;
         this.taskService = taskService;
@@ -108,6 +111,16 @@ public class EtlBatchService {
         return batchRunRepository.findTop20ByBatchIdOrderByStartedAtDesc(batchId);
     }
 
+    public java.util.Optional<EtlBatchRun> batchRun(String runId) {
+        return batchRunRepository.findById(runId);
+    }
+
+    public List<EtlBatchRun> recentRuns(Long batchId, java.time.Instant since) {
+        return since == null ? recentRuns(batchId)
+                : batchRunRepository.findTop100ByBatchIdAndStartedAtAfterOrderByStartedAtDesc(
+                        batchId, since);
+    }
+
     /** Live progress for the batch detail page; empty while it is not executing. */
     public java.util.Optional<com.qqmu.jync.model.EtlProgress> progress(Long batchId) {
         return progressStore.batch(batchId);
@@ -116,6 +129,11 @@ public class EtlBatchService {
     /** Successful writes accumulated by this batch across its retained history. */
     public long totalRowsWritten(Long batchId) {
         return batchRunRepository.sumSuccessfulRowsWritten(batchId);
+    }
+
+    /** Requests a cooperative stop for the batch and its current member. */
+    public boolean cancel(Long batchId) {
+        return runControl.cancelBatch(batchId);
     }
 
     @Transactional(readOnly = true)
@@ -648,6 +666,7 @@ public class EtlBatchService {
             throw new IllegalArgumentException("error.etl.batch.not.found");
         }
         if (!guard.tryAcquire(batchKey(batchId))) {
+            recordSkipped(batchId, trigger, "already running");
             return false;
         }
         try {
@@ -668,11 +687,43 @@ public class EtlBatchService {
             return true;
         } catch (RejectedExecutionException e) {
             // Releasing matters more than the message: a held key would read as running forever.
+            recordSkipped(batchId, trigger, "queue full");
             guard.release(batchKey(batchId));
             throw new IllegalStateException("error.etl.queue.full");
         } catch (RuntimeException e) {
             guard.release(batchKey(batchId));
             throw e;
+        }
+    }
+
+    /** A trigger that could not start is visible in the batch history. */
+    private void recordSkipped(Long batchId, EtlRunTrigger trigger, String reason) {
+        try {
+            if (!batchRepository.existsById(batchId)) {
+                return;
+            }
+            Instant now = Instant.now();
+            EtlBatchRun run = new EtlBatchRun();
+            run.setRunId(UUID.randomUUID().toString());
+            run.setBatchId(batchId);
+            run.setStartedAt(now);
+            run.setFinishedAt(now);
+            run.setDurationMs(0L);
+            run.setTriggerType((trigger == null ? EtlRunTrigger.MANUAL : trigger).name());
+            run.setSuccess(false);
+            run.setSkipped(true);
+            run.setSkipReason(reason);
+            run.setMembers(0);
+            run.setOkCount(0);
+            run.setFailedCount(0);
+            run.setSkippedCount(0);
+            run.setRowsRead(0L);
+            run.setRowsWritten(0L);
+            batchRunRepository.save(run);
+            log.debug("ETL batch {} trigger skipped ({}); recorded in history", batchId, reason);
+        } catch (RuntimeException e) {
+            log.warn("Could not record the skipped ETL batch trigger for {}: {}",
+                    batchId, e.getMessage());
         }
     }
 
@@ -690,6 +741,7 @@ public class EtlBatchService {
         List<EtlTask> members = taskRepository.findByBatchIdOrderByIdAsc(batchId);
         Instant startedAt = Instant.now();
         String batchRunId = UUID.randomUUID().toString();
+        EtlRunControl.Handle control = runControl.registerBatch(batchId);
         progressStore.startBatch(batchId, trigger, members.size(), startedAt);
 
         int ok = 0;
@@ -699,6 +751,9 @@ public class EtlBatchService {
         long rowsWritten = 0;
         try (EtlConnections connections = new EtlConnections(dataSourceManager)) {
             for (EtlTask member : members) {
+                if (control.isCancelled()) {
+                    break;
+                }
                 Long memberId = member.getId();
                 progressStore.updateBatch(batchId, memberId, ok + failed + skipped,
                         rowsRead, rowsWritten);
@@ -727,10 +782,13 @@ public class EtlBatchService {
             }
         } finally {
             progressStore.finishBatch(batchId);
+            runControl.release(control);
         }
 
-        recordRun(batch, batchRunId, startedAt, trigger, members.size(), ok, failed, skipped,
-                rowsRead, rowsWritten);
+        boolean canceled = control.isCancelled();
+        recordRun(batch, batchRunId, startedAt, trigger, canceled,
+                canceled ? control.cancelReason() : null, members.size(), ok, failed,
+                skipped, rowsRead, rowsWritten);
     }
 
     @Transactional
@@ -937,8 +995,9 @@ public class EtlBatchService {
     }
 
     private void recordRun(EtlBatch batch, String batchRunId, Instant startedAt,
-                           EtlRunTrigger trigger, int members, int ok, int failed, int skipped,
-                           long rowsRead, long rowsWritten) {
+                           EtlRunTrigger trigger, boolean canceled, String cancelReason,
+                           int members, int ok, int failed, int skipped, long rowsRead,
+                           long rowsWritten) {
         // Re-read: the batch was loaded before the members ran, and a settings edit meanwhile
         // bumps @Version. Writing the pre-run snapshot would lose that edit or fail the merge,
         // turning a run that finished every member into "crashed outside the member loop".
@@ -950,10 +1009,14 @@ public class EtlBatchService {
         }
         // A skipped member means its table was not refreshed, so the batch is not a clean success
         // even though nothing failed.
-        boolean success = failed == 0 && skipped == 0;
+        boolean success = failed == 0 && skipped == 0 && !canceled;
         batch.setLastRunTime(Instant.now());
         batch.setLastRunSuccess(success);
-        batch.setLastRunResult(success
+        batch.setLastRunResult(canceled
+                ? "CANCELED members=" + members + " ok=" + ok + " failed=" + failed
+                + " skipped=" + skipped + " read=" + rowsRead + " written=" + rowsWritten
+                + " error=" + (cancelReason == null ? "error.etl.cancelled" : cancelReason)
+                : success
                 ? "SUCCESS members=" + members + " read=" + rowsRead + " written=" + rowsWritten
                 : "PARTIAL members=" + members + " ok=" + ok + " failed=" + failed
                 + " skipped=" + skipped + " read=" + rowsRead + " written=" + rowsWritten);
@@ -968,6 +1031,7 @@ public class EtlBatchService {
                 java.time.Duration.between(startedAt, batch.getLastRunTime()).toMillis()));
         run.setTriggerType((trigger == null ? EtlRunTrigger.MANUAL : trigger).name());
         run.setSuccess(success);
+        run.setCanceled(canceled);
         run.setMembers(members);
         run.setOkCount(ok);
         run.setFailedCount(failed);

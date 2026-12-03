@@ -13,6 +13,20 @@
                th:text="#{etl.batch.detail.subtitle}">Batch configuration, members and latest run.</p>
         </div>
         <div class="page-actions">
+            <div class="seg" style="margin-right:8px">
+                <a class="seg-btn" th:classappend="${range == '20'} ? 'is-active' : ''"
+                   th:href="@{/etl/batches/{id}(id=${batch.id},range='20')}"
+                   th:text="#{etl.trend.range20}">Last 20</a>
+                <a class="seg-btn" th:classappend="${range == '7d'} ? 'is-active' : ''"
+                   th:href="@{/etl/batches/{id}(id=${batch.id},range='7d')}"
+                   th:text="#{etl.trend.range7d}">7d</a>
+                <a class="seg-btn" th:classappend="${range == '30d'} ? 'is-active' : ''"
+                   th:href="@{/etl/batches/{id}(id=${batch.id},range='30d')}"
+                   th:text="#{etl.trend.range30d}">30d</a>
+                <a class="seg-btn" th:classappend="${range == '90d'} ? 'is-active' : ''"
+                   th:href="@{/etl/batches/{id}(id=${batch.id},range='90d')}"
+                   th:text="#{etl.trend.range90d}">90d</a>
+            </div>
             <a class="btn btn-ghost btn-sm" th:href="@{/etl}">
                 <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{common.back}">Back</span>
             </a>
@@ -22,6 +36,13 @@
                     <button type="submit" class="btn btn-primary btn-sm">
                         <svg class="ico"><use href="#play-fill"/></svg>
                         <span th:text="#{etl.batch.run}">Run batch</span>
+                    </button>
+                </form>
+                <form method="post" style="display:inline" th:if="${running}"
+                      th:action="@{/etl/batches/{id}/cancel(id=${batch.id})}">
+                    <button type="submit" class="btn btn-ghost btn-sm">
+                        <svg class="ico"><use href="#x-lg"/></svg>
+                        <span th:text="#{etl.cancel}">Cancel run</span>
                     </button>
                 </form>
                 <a class="btn btn-ghost btn-sm" th:href="@{/etl/batches/{id}/edit(id=${batch.id})}">
@@ -243,8 +264,11 @@
                     </thead>
                     <tbody>
                     <tr th:each="run : ${runs}">
-                        <td class="small muted nowrap"
-                            th:text="${#temporals.format(run.startedAt, 'yyyy-MM-dd HH:mm:ss')}">—</td>
+                        <td class="small muted nowrap">
+                            <a class="name-link"
+                               th:href="@{/etl/batches/{id}/runs/{runId}(id=${batch.id},runId=${run.runId})}"
+                               th:text="${#temporals.format(run.startedAt, 'yyyy-MM-dd HH:mm:ss')}">—</a>
+                        </td>
                         <td class="small muted nowrap"
                             th:text="${#temporals.format(run.finishedAt, 'yyyy-MM-dd HH:mm:ss')}">—</td>
                         <td class="small"
@@ -255,8 +279,9 @@
                             th:text="${#messages.msg('etl.run.trigger.' + run.triggerType)}">—</td>
                         <td>
                             <span class="badge"
-                                  th:classappend="${run.success} ? 'badge-ok' : 'badge-danger'"
-                                  th:text="${run.success} ? #{etl.result.status.SUCCESS} : #{etl.result.status.PARTIAL}">Success</span>
+                                  th:title="${run.skipReason}"
+                                  th:classappend="${run.skipped} ? 'badge-mute' : (${run.canceled} ? 'badge-mute' : (${run.success} ? 'badge-ok' : 'badge-danger'))"
+                                  th:text="${run.skipped} ? #{etl.result.status.SKIPPED} : (${run.canceled} ? #{etl.result.status.CANCELED} : (${run.success} ? #{etl.result.status.SUCCESS} : #{etl.result.status.PARTIAL}))">Success</span>
                         </td>
                     </tr>
                     </tbody>

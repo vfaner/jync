@@ -58,7 +58,7 @@ class EtlTaskServiceTest {
     @BeforeEach
     void setUp() {
         guard = new EtlExecutionGuard();
-        service = new EtlTaskService(taskRepository, runRepository, mock(EtlProgressStore.class), databaseConfigService, runner,
+        service = new EtlTaskService(taskRepository, runRepository, mock(EtlProgressStore.class), new EtlRunControl(0), databaseConfigService, runner,
                 checkpointStore, dataSourceManager, guard, Runnable::run, events);
     }
 
@@ -372,7 +372,7 @@ class EtlTaskServiceTest {
     @Test
     void aRejectedSubmissionReleasesTheGuardAndReportsAFullQueue() {
         EtlTaskService saturated = new EtlTaskService(taskRepository, runRepository, mock(EtlProgressStore.class),
-                databaseConfigService, runner, checkpointStore, dataSourceManager, guard, task -> {
+                new EtlRunControl(0), databaseConfigService, runner, checkpointStore, dataSourceManager, guard, task -> {
                     throw new RejectedExecutionException("queue full");
                 }, events);
 
@@ -387,7 +387,7 @@ class EtlTaskServiceTest {
         EtlTask task = existing(7L, "SELECT id FROM src");
         when(taskRepository.findById(7L)).thenReturn(Optional.of(task));
         stubConnections(1L, 2L);
-        when(runner.run(eq(task), any(), any(), any(), any())).thenReturn(EtlRunResult.success(3, 3));
+        when(runner.run(eq(task), any(), any(), any(), any(), any())).thenReturn(EtlRunResult.success(3, 3));
         when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
         EtlRunResult result = service.execute(7L);
@@ -408,7 +408,7 @@ class EtlTaskServiceTest {
         EtlTask task = existing(7L, "SELECT id, name FROM src");
         when(taskRepository.findById(7L)).thenReturn(Optional.of(task));
         stubConnections(1L, 2L);
-        when(runner.run(eq(task), any(), any(), any(), any()))
+        when(runner.run(eq(task), any(), any(), any(), any(), any()))
                 .thenReturn(EtlRunResult.success(1, 1, List.of("name", "updated_at")));
         when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -429,7 +429,7 @@ class EtlTaskServiceTest {
         EtlTask task = existing(7L, "SELECT id FROM src");
         when(taskRepository.findById(7L)).thenReturn(Optional.of(task));
         stubConnections(1L, 2L);
-        when(runner.run(eq(task), any(), any(), any(), any())).thenReturn(EtlRunResult.success(9, 3));
+        when(runner.run(eq(task), any(), any(), any(), any(), any())).thenReturn(EtlRunResult.success(9, 3));
         when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
         service.execute(7L);
@@ -453,7 +453,7 @@ class EtlTaskServiceTest {
         EtlTask task = existing(7L, "SELECT id FROM src");
         when(taskRepository.findById(7L)).thenReturn(Optional.of(task));
         stubConnections(1L, 2L);
-        when(runner.run(eq(task), any(), any(), any(), any()))
+        when(runner.run(eq(task), any(), any(), any(), any(), any()))
                 .thenReturn(EtlRunResult.failure(0, 0, EtlRunResult.Side.TARGET, "denied"));
         when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -490,7 +490,7 @@ class EtlTaskServiceTest {
         EtlTask task = existing(7L, "SELECT id FROM src");
         when(taskRepository.findById(7L)).thenReturn(Optional.of(task));
         stubConnections(1L, 2L);
-        when(runner.run(eq(task), any(), any(), any(), any()))
+        when(runner.run(eq(task), any(), any(), any(), any(), any()))
                 .thenThrow(new IllegalStateException("driver died"));
         when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 

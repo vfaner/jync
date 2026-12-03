@@ -55,7 +55,7 @@ class EtlBatchMembershipTest {
 
     @BeforeEach
     void setUp() {
-        service = new EtlBatchService(batchRepository, batchRunRepository, mock(EtlProgressStore.class), taskRepository, databaseConfigService,
+        service = new EtlBatchService(batchRepository, batchRunRepository, mock(EtlProgressStore.class), new EtlRunControl(0), taskRepository, databaseConfigService,
                 taskService, checkpointStore, dataSourceManager, guard, catalogService,
                 dialectFactory, Runnable::run, events);
     }

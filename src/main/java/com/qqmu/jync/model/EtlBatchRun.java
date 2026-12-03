@@ -52,6 +52,17 @@ public class EtlBatchRun {
     @Column(nullable = false)
     private Boolean success = true;
 
+    /** True when the operator or the configured run-timeout stopped the batch. */
+    @Column(nullable = false)
+    private Boolean canceled = false;
+
+    /** True when the trigger could not start because the batch was busy or the queue was full. */
+    @Column(nullable = false)
+    private Boolean skipped = false;
+
+    @Column(name = "skip_reason", length = 256)
+    private String skipReason;
+
     @Column(nullable = false)
     private Integer members;
 

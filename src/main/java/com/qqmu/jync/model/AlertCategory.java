@@ -48,7 +48,19 @@ public enum AlertCategory {
      * operator must hear about it: a target that lost a table is an incident even when nothing
      * stopped syncing.
      */
-    CDC_TARGET_REPAIRED("alert.category.cdcTargetRepaired");
+    CDC_TARGET_REPAIRED("alert.category.cdcTargetRepaired"),
+
+    /** An ETL task's latest run failed. */
+    ETL_FAILURE("alert.category.etlFailure"),
+
+    /** An ETL task or batch exceeded the configured run-timeout and was canceled. */
+    ETL_TIMEOUT("alert.category.etlTimeout"),
+
+    /** An enabled scheduled ETL task/batch has not succeeded within the stale window. */
+    ETL_NOT_RUNNING("alert.category.etlNotRunning"),
+
+    /** A batch finished with failed or skipped members. */
+    ETL_PARTIAL("alert.category.etlPartial");
 
     private final String messageKey;
 

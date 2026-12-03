@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: page(~{::content}, ~{::scripts}, 'etl', 'etl.batch.run.detail.title')}">
+<body>
+<th:block th:fragment="content" th:remove="tag">
+<div th:remove="tag">
+
+    <div class="page-head">
+        <div>
+            <h1 th:text="#{etl.batch.run.detail.title}">Batch run</h1>
+            <p class="sub" th:text="${batch.name}">batch</p>
+        </div>
+        <div class="page-actions">
+            <a class="btn btn-ghost btn-sm" th:href="@{/etl/batches/{id}(id=${batch.id})}">
+                <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{common.back}">Back</span>
+            </a>
+        </div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px">
+        <div class="card-head">
+            <h2><svg class="ico"><use href="#clock-history"/></svg>
+                <span th:text="#{etl.batch.run.detail.title}">Batch run</span></h2>
+        </div>
+        <div class="card-body">
+            <div class="grid-2">
+                <div class="small muted" th:text="#{etl.monitor.started}">Started</div>
+                <div class="small" th:text="${#temporals.format(run.startedAt, 'yyyy-MM-dd HH:mm:ss')}">—</div>
+                <div class="small muted" th:text="#{etl.monitor.finished}">Finished</div>
+                <div class="small" th:text="${#temporals.format(run.finishedAt, 'yyyy-MM-dd HH:mm:ss')}">—</div>
+                <div class="small muted" th:text="#{etl.monitor.duration}">Duration</div>
+                <div class="small" th:text="${#numbers.formatDecimal(run.durationMs / 1000.0, 0, 1) + ' s'}">—</div>
+                <div class="small muted" th:text="#{etl.monitor.trigger}">Trigger</div>
+                <div class="small" th:text="${#messages.msg('etl.run.trigger.' + run.triggerType)}">—</div>
+                <div class="small muted" th:text="#{etl.monitor.members}">Members</div>
+                <div class="small" th:text="|${run.okCount}/${run.members}|">—</div>
+                <div class="small muted" th:text="#{etl.monitor.rowsReadWritten}">Read / written</div>
+                <div class="small" th:text="|${run.rowsRead} / ${run.rowsWritten}|">0 / 0</div>
+                <div class="small muted" th:text="#{common.status}">Status</div>
+                <div>
+                    <span class="badge"
+                          th:classappend="${run.skipped} ? 'badge-mute' : (${run.canceled} ? 'badge-mute' : (${run.success} ? 'badge-ok' : 'badge-danger'))"
+                          th:text="${run.skipped} ? #{etl.result.status.SKIPPED} : (${run.canceled} ? #{etl.result.status.CANCELED} : (${run.success} ? #{etl.result.status.SUCCESS} : #{etl.result.status.PARTIAL}))">Status</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-head">
+            <h2><svg class="ico"><use href="#table"/></svg>
+                <span th:text="#{etl.batch.run.detail.members}">Member runs</span></h2>
+        </div>
+        <div class="card-body tight">
+            <div class="empty" th:if="${#lists.isEmpty(runs)}">
+                <p th:text="#{etl.monitor.noRuns}">No member runs have been recorded yet.</p>
+            </div>
+            <div class="tbl-wrap" th:unless="${#lists.isEmpty(runs)}">
+                <table class="tbl">
+                    <thead>
+                    <tr>
+                        <th th:text="#{common.name}">Name</th>
+                        <th th:text="#{etl.monitor.started}">Started</th>
+                        <th th:text="#{etl.monitor.finished}">Finished</th>
+                        <th th:text="#{etl.monitor.duration}">Duration</th>
+                        <th th:text="#{etl.monitor.rowsReadWritten}">Read / written</th>
+                        <th th:text="#{etl.monitor.trigger}">Trigger</th>
+                        <th th:text="#{common.status}">Status</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    <tr th:each="memberRun : ${runs}">
+                        <td>
+                            <a class="name-link" th:if="${memberRun.etlTaskId != null}"
+                               th:href="@{/etl/{id}(id=${memberRun.etlTaskId})}"
+                               th:text="${taskNames.get(memberRun.etlTaskId) != null ? taskNames.get(memberRun.etlTaskId) : memberRun.etlTaskId}">task</a>
+                        </td>
+                        <td class="small muted nowrap"
+                            th:text="${memberRun.startedAt != null}
+                                     ? ${#temporals.format(memberRun.startedAt, 'yyyy-MM-dd HH:mm:ss')}
+                                     : #{common.never}">—</td>
+                        <td class="small muted nowrap"
+                            th:text="${memberRun.occurredAt != null}
+                                     ? ${#temporals.format(memberRun.occurredAt, 'yyyy-MM-dd HH:mm:ss')}
+                                     : #{common.never}">—</td>
+                        <td class="small"
+                            th:text="${memberRun.durationMs != null
+                                     ? #numbers.formatDecimal(memberRun.durationMs / 1000.0, 0, 1) + ' s'
+                                     : '—'}">—</td>
+                        <td class="small"
+                            th:text="|${memberRun.rowsRead != null ? memberRun.rowsRead : 0} / ${memberRun.affectedRows != null ? memberRun.affectedRows : 0}|">0 / 0</td>
+                        <td class="small"
+                            th:text="${memberRun.triggerType != null
+                                     ? #messages.msg('etl.run.trigger.' + memberRun.triggerType) : '—'}">—</td>
+                        <td>
+                            <span class="badge"
+                                  th:title="${memberRun.skipReason}"
+                                  th:classappend="${memberRun.skipped} ? 'badge-mute' : (${memberRun.canceled} ? 'badge-mute' : (${memberRun.success} ? 'badge-ok' : 'badge-danger'))"
+                                  th:text="${memberRun.skipped} ? #{etl.result.status.SKIPPED} : (${memberRun.canceled} ? #{etl.result.status.CANCELED} : (${memberRun.success} ? #{etl.result.status.SUCCESS} : #{etl.result.status.FAILED}))">Status</span>
+                        </td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+</div>
+</th:block>
+
+<th:block th:fragment="scripts" th:remove="tag"></th:block>
+</body>
+</html>

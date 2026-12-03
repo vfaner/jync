@@ -100,6 +100,12 @@ public class EtlRunner {
     public EtlRunResult run(EtlTask task, DatabaseConfig sourceConfig,
                             DatabaseConfig targetConfig, EtlConnectionProvider connections,
                             ProgressListener progress) {
+        return run(task, sourceConfig, targetConfig, connections, progress, null);
+    }
+
+    public EtlRunResult run(EtlTask task, DatabaseConfig sourceConfig,
+                            DatabaseConfig targetConfig, EtlConnectionProvider connections,
+                            ProgressListener progress, EtlRunControl.Handle control) {
         long rowsRead = 0;
         long rowsWritten = 0;
         // Labels of the result columns an existing target does not have. Empty when the table
@@ -156,6 +162,9 @@ public class EtlRunner {
 
             stage = Side.SOURCE;
             try (EtlSourceCursor cursor = source.query(task, checkpoint)) {
+                if (control != null) {
+                    control.attach(cursor);
+                }
                 List<EtlSourceColumn> columns = cursor.columns();
                 // The bind type is the target's, not the source's: Oracle creates a CLOB for
                 // a wide/LONGVARCHAR source column, and the copy loop must bind and NULL-type
@@ -330,6 +339,9 @@ public class EtlRunner {
                     }
 
                     while (true) {
+                        if (control != null && control.isCancelled()) {
+                            return EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason());
+                        }
                         // Set before the fetch: the loop leaves the stage at TARGET after each
                         // row's insert, so a next() that throws was blamed on the target.
                         stage = Side.SOURCE;
@@ -455,6 +467,9 @@ public class EtlRunner {
                     }
                 } finally {
                     lobTracker.releaseAll();
+                    if (control != null) {
+                        control.detach(cursor);
+                    }
                 }
             }
 
@@ -489,14 +504,23 @@ public class EtlRunner {
 
             return EtlRunResult.success(rowsRead, rowsWritten, skippedColumns);
         } catch (EtlProgramException e) {
+            if (control != null && control.isCancelled()) {
+                return EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason());
+            }
             return EtlRunResult.failure(rowsRead, rowsWritten, Side.PROGRAM, e.getMessage(),
                     skippedColumns);
         } catch (EtlSourceException e) {
+            if (control != null && control.isCancelled()) {
+                return EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason());
+            }
             log.warn("ETL task {} failed on the source side: {}", task.getId(), e.getMessage());
             safeRollback(target);
             return EtlRunResult.failure(rowsRead, rowsWritten, Side.SOURCE, e.getMessage(),
                     skippedColumns);
         } catch (SQLException e) {
+            if (control != null && control.isCancelled()) {
+                return EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason());
+            }
             log.warn("ETL task {} failed on the {} side: {}", task.getId(), stage, e.getMessage());
             safeRollback(target);
             // The same GaussDB batch-mode remedy the sync and CDC paths attach: an operator
@@ -509,6 +533,9 @@ public class EtlRunner {
             return EtlRunResult.failure(rowsRead, rowsWritten, stage, message,
                     skippedColumns);
         } catch (RuntimeException e) {
+            if (control != null && control.isCancelled()) {
+                return EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason());
+            }
             log.warn("ETL task {} failed in the program: {}", task.getId(), e.getMessage());
             safeRollback(target);
             return EtlRunResult.failure(rowsRead, rowsWritten, Side.PROGRAM,

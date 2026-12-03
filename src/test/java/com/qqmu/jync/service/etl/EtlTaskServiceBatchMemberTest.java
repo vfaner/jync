@@ -48,7 +48,7 @@ class EtlTaskServiceBatchMemberTest {
 
     @BeforeEach
     void setUp() {
-        service = new EtlTaskService(taskRepository, runRepository, mock(EtlProgressStore.class), databaseConfigService, runner,
+        service = new EtlTaskService(taskRepository, runRepository, mock(EtlProgressStore.class), new EtlRunControl(0), databaseConfigService, runner,
                 checkpointStore, dataSourceManager, new EtlExecutionGuard(), Runnable::run, events);
     }
 

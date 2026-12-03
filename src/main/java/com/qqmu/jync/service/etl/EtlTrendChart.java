@@ -1,5 +1,7 @@
 package com.qqmu.jync.service.etl;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 
 /**
@@ -13,6 +15,19 @@ public final class EtlTrendChart {
     private static final int HEIGHT = 120;
 
     private EtlTrendChart() {
+    }
+
+    /** Detail-page range: null means the bounded "last 20 runs" view. */
+    public static Instant since(String range) {
+        if (range == null) {
+            return null;
+        }
+        return switch (range) {
+            case "7d" -> Instant.now().minus(Duration.ofDays(7));
+            case "30d" -> Instant.now().minus(Duration.ofDays(30));
+            case "90d" -> Instant.now().minus(Duration.ofDays(90));
+            default -> null;
+        };
     }
 
     public static String points(List<Long> values) {

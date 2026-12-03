@@ -39,6 +39,12 @@ public interface EtlRunRepository extends JpaRepository<EtlRun, Long> {
      */
     List<EtlRun> findTop20ByEtlTaskIdOrderByOccurredAtDesc(Long etlTaskId);
 
+    /** Member runs of one batch execution, for the batch drill-down page. */
+    List<EtlRun> findByBatchRunIdOrderByIdAsc(String batchRunId);
+
+    List<EtlRun> findTop100ByEtlTaskIdAndOccurredAtAfterOrderByOccurredAtDesc(
+            Long etlTaskId, Instant since);
+
     /** The monitor page's cross-task history with optional task/status filters. */
     @Query("select r from EtlRun r "
             + "where (:taskId is null or r.etlTaskId = :taskId) "
@@ -56,4 +62,7 @@ public interface EtlRunRepository extends JpaRepository<EtlRun, Long> {
     @Query("select coalesce(sum(r.affectedRows), 0) from EtlRun r "
             + "where r.etlTaskId = :taskId and r.success = true")
     long sumSuccessfulAffectedRows(@Param("taskId") Long taskId);
+
+    @Transactional
+    long deleteByOccurredAtBefore(Instant cutoff);
 }

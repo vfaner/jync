@@ -24,10 +24,16 @@ public interface EtlBatchRunRepository extends JpaRepository<EtlBatchRun, String
 
     List<EtlBatchRun> findTop20ByBatchIdOrderByStartedAtDesc(Long batchId);
 
+    List<EtlBatchRun> findTop100ByBatchIdAndStartedAtAfterOrderByStartedAtDesc(
+            Long batchId, java.time.Instant since);
+
     List<EtlBatchRun> findByFinishedAtBetweenOrderByFinishedAtAsc(
             java.time.Instant from, java.time.Instant to);
 
     @Query("select coalesce(sum(r.rowsWritten), 0) from EtlBatchRun r "
             + "where r.batchId = :batchId and r.success = true")
     long sumSuccessfulRowsWritten(@Param("batchId") Long batchId);
+
+    @Transactional
+    long deleteByFinishedAtBefore(java.time.Instant cutoff);
 }

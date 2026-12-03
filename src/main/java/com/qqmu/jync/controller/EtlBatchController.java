@@ -99,7 +99,9 @@ public class EtlBatchController {
      * outcome are readable by viewers; edit/run actions are gated in the template.
      */
     @GetMapping("/{id:\\d+}")
-    public String detail(@PathVariable Long id, Model model, RedirectAttributes flash) {
+    public String detail(@PathVariable Long id,
+                         @RequestParam(defaultValue = "20") String range,
+                         Model model, RedirectAttributes flash) {
         EtlBatch batch = etlBatchService.findById(id).orElse(null);
         if (batch == null) {
             flash.addFlashAttribute("error", "error.etl.batch.not.found");
@@ -117,13 +119,42 @@ public class EtlBatchController {
         model.addAttribute("memberRunning", memberRunning);
         model.addAttribute("memberNames", memberNames);
         model.addAttribute("running", etlBatchService.isRunning(id));
-        List<EtlBatchRun> runs = etlBatchService.recentRuns(id);
+        List<EtlBatchRun> runs = etlBatchService.recentRuns(id, EtlTrendChart.since(range));
         model.addAttribute("progress", etlBatchService.progress(id).orElse(null));
         model.addAttribute("totalRows", etlBatchService.totalRowsWritten(id));
         model.addAttribute("runs", runs);
+        model.addAttribute("range", range);
         addTrend(model, runs);
         model.addAttribute("connectionNames", connectionNames());
         return "etl-batch-detail";
+    }
+
+    /**
+     * One batch execution's member breakdown. The history row links here; the aggregate row
+     * alone cannot tell which table failed or was skipped.
+     */
+    @GetMapping("/{id:\\d+}/runs/{runId}")
+    public String runDetail(@PathVariable Long id, @PathVariable String runId,
+                            Model model, RedirectAttributes flash) {
+        EtlBatch batch = etlBatchService.findById(id).orElse(null);
+        if (batch == null) {
+            flash.addFlashAttribute("error", "error.etl.batch.not.found");
+            return "redirect:/etl";
+        }
+        EtlBatchRun run = etlBatchService.batchRun(runId).orElse(null);
+        if (run == null || !id.equals(run.getBatchId())) {
+            flash.addFlashAttribute("error", "error.etl.batch.run.notFound");
+            return "redirect:/etl/batches/" + id;
+        }
+        Map<Long, String> taskNames = new HashMap<>();
+        for (EtlTask task : etlTaskService.findAll()) {
+            taskNames.put(task.getId(), task.getName());
+        }
+        model.addAttribute("batch", batch);
+        model.addAttribute("run", run);
+        model.addAttribute("runs", etlTaskService.runsForBatchRun(runId));
+        model.addAttribute("taskNames", taskNames);
+        return "etl-batch-run-detail";
     }
 
     @GetMapping("/{id}/edit")
@@ -257,6 +288,21 @@ public class EtlBatchController {
             flash.addFlashAttribute("error", e.getMessage());
         }
         return "redirect:/etl";
+    }
+
+    @PostMapping("/{id}/cancel")
+    public String cancel(@PathVariable Long id, RedirectAttributes flash) {
+        try {
+            etlBatchService.requireEditable(id, AccessGuard.current());
+            if (etlBatchService.cancel(id)) {
+                flash.addFlashAttribute("message", "msg.etl.cancelRequested");
+            } else {
+                flash.addFlashAttribute("error", "error.etl.notRunning");
+            }
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            flash.addFlashAttribute("error", e.getMessage());
+        }
+        return "redirect:/etl/batches/" + id;
     }
 
     @PostMapping("/{id}/start")
