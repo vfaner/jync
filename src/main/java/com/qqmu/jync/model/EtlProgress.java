@@ -38,6 +38,16 @@ public class EtlProgress {
     @Column(name = "batch_run_id", length = 64)
     private String batchRunId;
 
+    /** Identifies this execution; a cancellation row for an older token is ignored. */
+    @Column(name = "run_token", length = 64)
+    private String runToken;
+
+    @Column(name = "cancel_requested_at")
+    private Instant cancelRequestedAt;
+
+    @Column(name = "cancel_reason", length = 64)
+    private String cancelReason;
+
     @Column(name = "trigger_type", length = 16)
     private String triggerType;
 

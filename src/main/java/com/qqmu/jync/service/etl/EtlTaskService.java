@@ -107,7 +107,11 @@ public class EtlTaskService {
 
     /** Requests a cooperative stop; false when this node has no live handle. */
     public boolean cancel(Long taskId) {
-        return runControl.cancelTask(taskId);
+        // Request through the metadata store first so a run owned by another node sees it;
+        // the local handle makes the same-node case immediate.
+        boolean shared = progressStore.requestCancelTask(taskId, "error.etl.cancelled");
+        boolean local = runControl.cancelTask(taskId);
+        return shared || local;
     }
 
     @Transactional(readOnly = true)
@@ -395,7 +399,8 @@ public class EtlTaskService {
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.not.found"));
         Instant startedAt = Instant.now();
         EtlRunControl.Handle control = runControl.registerTask(id, task.getBatchId());
-        progressStore.startTask(id, task.getBatchId(), trigger, batchRunId, startedAt);
+        progressStore.startTask(id, task.getBatchId(), trigger, batchRunId, startedAt,
+                control.runToken());
         EtlRunResult result;
         try {
             DatabaseConfig source = databaseConfigService.findById(task.getSourceDbId())

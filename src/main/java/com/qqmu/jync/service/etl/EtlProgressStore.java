@@ -33,6 +33,11 @@ public class EtlProgressStore {
 
     public void startTask(Long taskId, Long batchId, EtlRunTrigger trigger,
                           String batchRunId, Instant startedAt) {
+        startTask(taskId, batchId, trigger, batchRunId, startedAt, null);
+    }
+
+    public void startTask(Long taskId, Long batchId, EtlRunTrigger trigger,
+                          String batchRunId, Instant startedAt, String runToken) {
         cleanupStale();
         try {
             EtlProgress progress = new EtlProgress();
@@ -40,6 +45,7 @@ public class EtlProgressStore {
             progress.setTaskId(taskId);
             progress.setBatchId(batchId);
             progress.setBatchRunId(batchRunId);
+            progress.setRunToken(runToken);
             progress.setTriggerType((trigger == null ? EtlRunTrigger.MANUAL : trigger).name());
             progress.setStartedAt(startedAt);
             progress.setHeartbeatAt(startedAt);
@@ -78,6 +84,32 @@ public class EtlProgressStore {
         }
     }
 
+    /** Writes a shared cancellation request; the owning node observes it on its next poll. */
+    public boolean requestCancelTask(Long taskId, String reason) {
+        try {
+            return repository.findById("task:" + taskId).map(progress -> {
+                progress.setCancelRequestedAt(Instant.now());
+                progress.setCancelReason(reason == null || reason.isBlank()
+                        ? "error.etl.cancelled" : reason);
+                save(progress);
+                return true;
+            }).orElse(false);
+        } catch (RuntimeException e) {
+            warn("request cancel task " + taskId, e);
+            return false;
+        }
+    }
+
+    public boolean requestCancelBatch(Long batchId, String reason) {
+        try {
+            return repository.requestCancelForBatch(batchId, Instant.now(),
+                    reason == null || reason.isBlank() ? "error.etl.cancelled" : reason) > 0;
+        } catch (RuntimeException e) {
+            warn("request cancel batch " + batchId, e);
+            return false;
+        }
+    }
+
     public void finishTask(Long taskId) {
         try {
             repository.deleteById("task:" + taskId);
@@ -87,11 +119,17 @@ public class EtlProgressStore {
     }
 
     public void startBatch(Long batchId, EtlRunTrigger trigger, int members, Instant startedAt) {
+        startBatch(batchId, trigger, members, startedAt, null);
+    }
+
+    public void startBatch(Long batchId, EtlRunTrigger trigger, int members, Instant startedAt,
+                           String runToken) {
         cleanupStale();
         try {
             EtlProgress progress = new EtlProgress();
             progress.setProgressKey("batch:" + batchId);
             progress.setBatchId(batchId);
+            progress.setRunToken(runToken);
             progress.setTriggerType((trigger == null ? EtlRunTrigger.MANUAL : trigger).name());
             progress.setStartedAt(startedAt);
             progress.setHeartbeatAt(startedAt);

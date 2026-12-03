@@ -133,7 +133,9 @@ public class EtlBatchService {
 
     /** Requests a cooperative stop for the batch and its current member. */
     public boolean cancel(Long batchId) {
-        return runControl.cancelBatch(batchId);
+        boolean shared = progressStore.requestCancelBatch(batchId, "error.etl.cancelled");
+        boolean local = runControl.cancelBatch(batchId);
+        return shared || local;
     }
 
     @Transactional(readOnly = true)
@@ -742,7 +744,8 @@ public class EtlBatchService {
         Instant startedAt = Instant.now();
         String batchRunId = UUID.randomUUID().toString();
         EtlRunControl.Handle control = runControl.registerBatch(batchId);
-        progressStore.startBatch(batchId, trigger, members.size(), startedAt);
+        progressStore.startBatch(batchId, trigger, members.size(), startedAt,
+                control.runToken());
 
         int ok = 0;
         int failed = 0;

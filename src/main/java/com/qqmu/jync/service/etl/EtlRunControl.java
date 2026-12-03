@@ -3,15 +3,21 @@ package com.qqmu.jync.service.etl;
 import java.sql.Statement;
 import java.time.Instant;
 import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+
+import com.qqmu.jync.model.EtlProgress;
+import com.qqmu.jync.repository.EtlProgressRepository;
 
 /**
  * Cooperative cancellation for running ETL work.
@@ -27,20 +33,31 @@ public class EtlRunControl {
     private static final Logger log = LoggerFactory.getLogger(EtlRunControl.class);
 
     private final Map<String, Handle> handles = new ConcurrentHashMap<>();
+    private final EtlProgressRepository progressRepository;
     private final long timeoutSeconds;
 
-    public EtlRunControl(@Value("${sync.etl.run-timeout-seconds:0}") long timeoutSeconds) {
+    /** Test/hand-built constructor: no shared cancellation feedback loop. */
+    public EtlRunControl(long timeoutSeconds) {
+        this(null, timeoutSeconds);
+    }
+
+    @Autowired
+    public EtlRunControl(EtlProgressRepository progressRepository,
+                         @Value("${sync.etl.run-timeout-seconds:0}") long timeoutSeconds) {
+        this.progressRepository = progressRepository;
         this.timeoutSeconds = Math.max(0L, timeoutSeconds);
     }
 
     public Handle registerTask(Long taskId, Long batchId) {
-        Handle handle = new Handle("task:" + taskId, taskId, batchId);
+        Handle handle = new Handle("task:" + taskId, taskId, batchId,
+                UUID.randomUUID().toString());
         handles.put(handle.key(), handle);
         return handle;
     }
 
     public Handle registerBatch(Long batchId) {
-        Handle handle = new Handle("batch:" + batchId, null, batchId);
+        Handle handle = new Handle("batch:" + batchId, null, batchId,
+                UUID.randomUUID().toString());
         handles.put(handle.key(), handle);
         return handle;
     }
@@ -79,6 +96,27 @@ public class EtlRunControl {
         handles.remove(handle.key(), handle);
     }
 
+    /** Reads cancel requests written by another node; token matching ignores stale requests. */
+    @Scheduled(fixedDelay = 2_000L)
+    public void observeSharedCancellations() {
+        if (progressRepository == null || handles.isEmpty()) {
+            return;
+        }
+        for (Handle handle : handles.values()) {
+            try {
+                progressRepository.findById(handle.key()).ifPresent(progress -> {
+                    if (progress.getCancelRequestedAt() != null
+                            && Objects.equals(progress.getRunToken(), handle.runToken())) {
+                        handle.cancel(progress.getCancelReason());
+                    }
+                });
+            } catch (RuntimeException e) {
+                log.debug("Cannot read shared cancellation for {}: {}",
+                        handle.key(), e.toString());
+            }
+        }
+    }
+
     /** Optional wall-clock ceiling; 0 keeps the pre-existing "manual stop only" behavior. */
     @Scheduled(fixedDelay = 5_000L)
     public void cancelTimedOutRuns() {
@@ -100,16 +138,18 @@ public class EtlRunControl {
         private final String key;
         private final Long taskId;
         private final Long batchId;
+        private final String runToken;
         private final Instant startedAt = Instant.now();
         private final AtomicBoolean canceled = new AtomicBoolean();
         private final AtomicReference<String> cancelReason = new AtomicReference<>("error.etl.cancelled");
         private final AtomicReference<Statement> statement = new AtomicReference<>();
         private final AtomicReference<EtlSourceCursor> cursor = new AtomicReference<>();
 
-        private Handle(String key, Long taskId, Long batchId) {
+        private Handle(String key, Long taskId, Long batchId, String runToken) {
             this.key = key;
             this.taskId = taskId;
             this.batchId = batchId;
+            this.runToken = runToken;
         }
 
         public String key() {
@@ -126,6 +166,10 @@ public class EtlRunControl {
 
         public Instant startedAt() {
             return startedAt;
+        }
+
+        public String runToken() {
+            return runToken;
         }
 
         public boolean isCancelled() {
