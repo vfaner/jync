@@ -1,0 +1,214 @@
+package com.qqmu.jync.service.converter;
+
+/**
+ * Rewrites the schema qualifier of a view or routine body: {@code source.table} becomes
+ * {@code target.table}.
+ *
+ * <p>The source dictionary spells the source schema out ({@code public.reg_record}) while the
+ * target's tables are created in the project's target schema. Left untouched, the target
+ * view body references a schema that does not hold the copied table and creation fails with
+ * {@code relation "reg_record" does not exist}. The rewrite is product-neutral: it replaces
+ * the identifier in front of a dot outside string literals and comments, and renders the
+ * replacement with the target dialect's own quoting ({@code "s"}, {@code `s`} or {@code [s]}).
+ *
+ * <p>PostgreSQL dollar-quoted routine bodies ({@code $tag$ ... $tag$}) are code, not data,
+ * and are rewritten as well; a same-named column alias or a string literal is never touched.
+ * A reference to a schema other than the source schema is left alone — Jync only copies the
+ * project's own schema.
+ */
+public final class SqlSchemaRewriter {
+
+    private SqlSchemaRewriter() {
+    }
+
+    public static String rewrite(String sql, String sourceSchema, String targetSchema,
+                                 SqlDialect targetDialect) {
+        return rewrite(sql, sourceSchema, targetSchema, targetDialect, false);
+    }
+
+    /**
+     * @param backslashEscapes whether the source body's single-quoted literals use MySQL's
+     *                         backslash escapes; those must be skipped as one unit or a
+     *                         {@code \'} ends the literal early and the rest is mistaken for
+     *                         code
+     */
+    public static String rewrite(String sql, String sourceSchema, String targetSchema,
+                                 SqlDialect targetDialect, boolean backslashEscapes) {
+        if (sql == null || sql.isEmpty()
+                || sourceSchema == null || sourceSchema.isBlank()
+                || targetSchema == null || targetSchema.isBlank()
+                || sourceSchema.equals(targetSchema)) {
+            return sql;
+        }
+        String replacement = targetDialect == null
+                ? targetSchema : targetDialect.quoteIdentifier(targetSchema);
+        StringBuilder out = new StringBuilder(sql.length() + 16);
+        int i = 0;
+        int n = sql.length();
+        while (i < n) {
+            char c = sql.charAt(i);
+            if (c == '\'') {
+                i = copySingleQuoted(sql, i, out, backslashEscapes);
+                continue;
+            }
+            if (c == '-' && i + 1 < n && sql.charAt(i + 1) == '-') {
+                int end = sql.indexOf('\n', i);
+                end = end < 0 ? n : end;
+                out.append(sql, i, end);
+                i = end;
+                continue;
+            }
+            if (c == '/' && i + 1 < n && sql.charAt(i + 1) == '*') {
+                int end = sql.indexOf("*/", i + 2);
+                end = end < 0 ? n : end + 2;
+                out.append(sql, i, end);
+                i = end;
+                continue;
+            }
+            if (c == '#' && backslashEscapes) {
+                // MySQL's second line-comment form; the source dialect is MySQL when the
+                // backslash flag is set.
+                int end = sql.indexOf('\n', i);
+                end = end < 0 ? n : end;
+                out.append(sql, i, end);
+                i = end;
+                continue;
+            }
+            if (c == '"' || c == '`' || c == '[') {
+                int end = quotedEnd(sql, i, c);
+                String token = sql.substring(i + 1, end - 1);
+                if (isSchemaToken(token, sourceSchema) && !precededByDot(sql, i)
+                        && followedByDot(sql, end)) {
+                    out.append(replacement);
+                } else {
+                    out.append(sql, i, end);
+                }
+                i = end;
+                continue;
+            }
+            if (c == '$') {
+                int tagEnd = dollarTagEnd(sql, i);
+                if (tagEnd > 0) {
+                    String tag = sql.substring(i, tagEnd);
+                    int close = sql.indexOf(tag, tagEnd);
+                    out.append(tag);
+                    if (close < 0) {
+                        out.append(sql, tagEnd, n);
+                        return out.toString();
+                    }
+                    out.append(rewrite(sql.substring(tagEnd, close), sourceSchema,
+                            targetSchema, targetDialect, backslashEscapes));
+                    out.append(tag);
+                    i = close + tag.length();
+                    continue;
+                }
+            }
+            if (isIdentifierChar(c)) {
+                int end = i + 1;
+                while (end < n && isIdentifierChar(sql.charAt(end))) {
+                    end++;
+                }
+                String token = sql.substring(i, end);
+                if (isSchemaToken(token, sourceSchema) && !precededByDot(sql, i)
+                        && followedByDot(sql, end)) {
+                    out.append(replacement);
+                } else {
+                    out.append(token);
+                }
+                i = end;
+                continue;
+            }
+            out.append(c);
+            i++;
+        }
+        return out.toString();
+    }
+
+    private static boolean isSchemaToken(String token, String sourceSchema) {
+        return token != null && token.equalsIgnoreCase(sourceSchema.trim());
+    }
+
+    private static boolean followedByDot(String sql, int end) {
+        int i = end;
+        while (i < sql.length() && Character.isWhitespace(sql.charAt(i))) {
+            i++;
+        }
+        return i < sql.length() && sql.charAt(i) == '.';
+    }
+
+    /** A segment after a dot is a table/column name, never the schema qualifier. */
+    private static boolean precededByDot(String sql, int start) {
+        int i = start - 1;
+        while (i >= 0 && Character.isWhitespace(sql.charAt(i))) {
+            i--;
+        }
+        return i >= 0 && sql.charAt(i) == '.';
+    }
+
+    private static boolean isIdentifierChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '_' || c == '$' || c == '@' || c == '#';
+    }
+
+    /** Copies one single-quoted literal, including {@code ''} escapes; returns the next index. */
+    private static int copySingleQuoted(String sql, int start, StringBuilder out,
+                                        boolean backslashEscapes) {
+        int i = start + 1;
+        int n = sql.length();
+        while (i < n) {
+            char c = sql.charAt(i);
+            if (backslashEscapes && c == '\\' && i + 1 < n) {
+                // MySQL's default: the backslash escapes the next character, so \' does not
+                // end the literal.
+                i += 2;
+                continue;
+            }
+            if (c == '\'') {
+                if (i + 1 < n && sql.charAt(i + 1) == '\'') {
+                    i += 2;
+                    continue;
+                }
+                i++;
+                break;
+            }
+            i++;
+        }
+        out.append(sql, start, i);
+        return i;
+    }
+
+    /** The index just past a quoted identifier, handling the doubled-quote escape. */
+    private static int quotedEnd(String sql, int start, char open) {
+        char close = open == '[' ? ']' : open;
+        int i = start + 1;
+        int n = sql.length();
+        while (i < n) {
+            char c = sql.charAt(i);
+            if (c == close) {
+                if (i + 1 < n && sql.charAt(i + 1) == close) {
+                    i += 2;
+                    continue;
+                }
+                return i + 1;
+            }
+            i++;
+        }
+        return n;
+    }
+
+    /** The index just past a PostgreSQL dollar-quote opening tag, or -1. */
+    private static int dollarTagEnd(String sql, int start) {
+        int i = start + 1;
+        int n = sql.length();
+        if (i < n && sql.charAt(i) == '$') {
+            return i + 1;
+        }
+        if (i >= n || !(Character.isLetter(sql.charAt(i)) || sql.charAt(i) == '_')) {
+            return -1;
+        }
+        i++;
+        while (i < n && (Character.isLetterOrDigit(sql.charAt(i)) || sql.charAt(i) == '_')) {
+            i++;
+        }
+        return i < n && sql.charAt(i) == '$' ? i + 1 : -1;
+    }
+}

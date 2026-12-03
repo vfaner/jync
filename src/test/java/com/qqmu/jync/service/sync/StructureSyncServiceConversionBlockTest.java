@@ -113,6 +113,104 @@ class StructureSyncServiceConversionBlockTest {
         assertThat(executed).isEmpty();
     }
 
+    @Test
+    void aViewBodySchemaIsRewrittenToTheTargetSchema() throws SQLException {
+        ViewMeta view = new ViewMeta();
+        view.setName("V_QUEUE");
+        view.setSchema("public");
+        view.setDefinition("SELECT r.id FROM public.reg_record r");
+        ChangeEvent create = ChangeEvent.of(ObjectType.VIEW, ChangeType.CREATE,
+                "V_QUEUE", "view create", view);
+
+        StructureSyncService.ApplyOutcome outcome =
+                structure.apply(recordOnly(), create, ctxWithSchemas());
+
+        assertThat(outcome.applied).isTrue();
+        String ddl = executed.stream().filter(sql -> sql.contains("CREATE VIEW"))
+                .findFirst().orElseThrow(
+                        () -> new AssertionError("the CREATE VIEW never reached the driver"));
+        assertThat(ddl).contains("\"fee\".reg_record").doesNotContain("public.reg_record");
+    }
+
+    @Test
+    void aRoutineBodySchemaIsRewrittenToTheTargetSchema() throws SQLException {
+        com.qqmu.jync.dto.meta.ProcedureMeta proc =
+                new com.qqmu.jync.dto.meta.ProcedureMeta();
+        proc.setRoutineType("FUNCTION");
+        proc.setName("F_QUEUE");
+        proc.setSchema("public");
+        proc.setReturnType("INTEGER");
+        proc.setDefinition("CREATE OR REPLACE FUNCTION public.f_queue() RETURNS int AS $$"
+                + " SELECT count(*)::int FROM public.reg_record $$ LANGUAGE sql");
+        ChangeEvent create = ChangeEvent.of(ObjectType.PROCEDURE, ChangeType.CREATE,
+                "F_QUEUE", "function create", proc);
+
+        StructureSyncService.ApplyOutcome outcome =
+                structure.apply(recordOnly(), create, ctxWithSchemas());
+
+        assertThat(outcome.applied).isTrue();
+        String ddl = executed.stream().filter(sql -> sql.contains("FUNCTION"))
+                .findFirst().orElseThrow(
+                        () -> new AssertionError("the function DDL never reached the driver"));
+        assertThat(ddl).contains("\"fee\".reg_record").doesNotContain("public.reg_record");
+    }
+
+    /** Record-only proxy: the assertion is the DDL Jync hands the driver, not H2's view rules. */
+    private Connection recordOnly() {
+        return (Connection) java.lang.reflect.Proxy.newProxyInstance(
+                Connection.class.getClassLoader(), new Class<?>[] {Connection.class},
+                (proxy, method, args) -> {
+                    if ("createStatement".equals(method.getName())) {
+                        return (Statement) java.lang.reflect.Proxy.newProxyInstance(
+                                Statement.class.getClassLoader(),
+                                new Class<?>[] {Statement.class},
+                                (sp, sm, sa) -> {
+                                    if ("execute".equals(sm.getName())
+                                            && sa[0] instanceof String) {
+                                        executed.add((String) sa[0]);
+                                    }
+                                    return defaultValue(sm.getReturnType());
+                                });
+                    }
+                    if ("close".equals(method.getName())) {
+                        return null;
+                    }
+                    return defaultValue(method.getReturnType());
+                });
+    }
+
+    private static Object defaultValue(Class<?> type) {
+        if (!type.isPrimitive()) {
+            return null;
+        }
+        if (type == boolean.class) {
+            return false;
+        }
+        if (type == int.class) {
+            return 0;
+        }
+        if (type == long.class) {
+            return 0L;
+        }
+        return null;
+    }
+
+    private SyncContext ctxWithSchemas() {
+        Project project = new Project();
+        project.setId(7L);
+        project.setName("P");
+        return SyncContext.builder()
+                .project(project)
+                .config(new SyncConfig())
+                .sourceType(DatabaseType.POSTGRESQL)
+                .targetType(DatabaseType.POSTGRESQL)
+                .targetDialect(new PostgresDialect())
+                .sourceSchema("public")
+                .targetSchema("fee")
+                .batchSize(50)
+                .build();
+    }
+
     private SyncContext ctx(DatabaseType source, DatabaseType target,
                             com.qqmu.jync.service.converter.SqlDialect targetDialect) {
         Project project = new Project();

@@ -23,7 +23,9 @@ import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.service.converter.DdlHeader;
 import com.qqmu.jync.service.converter.RoutineTypeMapper;
 import com.qqmu.jync.service.converter.SqlBodyConverter;
+import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.service.converter.SqlDialect;
+import com.qqmu.jync.service.converter.SqlSchemaRewriter;
 import com.qqmu.jync.util.JdbcUtil;
 import com.qqmu.jync.util.TargetTableVerifier;
 
@@ -657,7 +659,14 @@ public class StructureSyncService {
                         + " is not safe: " + String.join("; ", conversion.blockingReasons())
                         + ". Fix the source object or provide a DDL override.");
             }
-            translated.setDefinition(conversion.sql());
+            // The source dictionary spells the source schema out (public.reg_record) while the
+            // copied table lives in the project's target schema; without this rewrite the
+            // target view is created against a schema that does not hold it.
+            String sourceSchema = view.getSchema() != null && !view.getSchema().isBlank()
+                    ? view.getSchema() : ctx.getSourceSchema();
+            translated.setDefinition(SqlSchemaRewriter.rewrite(conversion.sql(),
+                    sourceSchema, ctx.getTargetSchema(), dialect,
+                    mysqlBackslashEscapes(ctx)));
             statements = dialect.getCreateViewSql(translated, ctx.getTargetSchema(),
                     ctx.effectiveSourceType());
         }
@@ -667,6 +676,12 @@ public class StructureSyncService {
         executor.executeReplaceSequence(statements);
         return ApplyOutcome.ok((event.getChangeType() == ChangeType.CREATE ? "Created" : "Replaced")
                 + " view " + view.getName());
+    }
+
+    /** MySQL's default backslash escapes change how a single-quoted literal is scanned. */
+    private static boolean mysqlBackslashEscapes(SyncContext ctx) {
+        DatabaseType source = ctx.effectiveSourceType();
+        return source != null && source.getFamily() == DatabaseType.DialectFamily.MYSQL;
     }
 
     private ApplyOutcome applyProcedure(DdlExecutor executor, ChangeEvent event, SyncContext ctx)
@@ -774,7 +789,11 @@ public class StructureSyncService {
                         + String.join("; ", conversion.blockingReasons())
                         + ". Fix the source object or provide a DDL override.");
             }
-            translated.setDefinition(conversion.sql());
+            String sourceSchema = proc.getSchema() != null && !proc.getSchema().isBlank()
+                    ? proc.getSchema() : ctx.getSourceSchema();
+            translated.setDefinition(SqlSchemaRewriter.rewrite(conversion.sql(),
+                    sourceSchema, ctx.getTargetSchema(), dialect,
+                    mysqlBackslashEscapes(ctx)));
             statements = dialect.getCreateProcedureSql(translated, ctx.getTargetSchema(),
                     ctx.effectiveSourceType());
         }
