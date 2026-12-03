@@ -32,7 +32,7 @@
             <input type="hidden" name="type" value="ETL">
             <input type="hidden" name="etlView" th:value="${etlView}">
             <div class="card-body" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">
-                <div class="field" style="margin:0">
+                <div class="field" style="margin:0" th:if="${etlView == 'TASKS'}">
                     <label for="etlTaskId" th:text="#{log.etlTaskRuns}">ETL task</label>
                     <select class="select" id="etlTaskId" name="etlTaskId">
                         <option value="" th:text="#{log.all}">All</option>
@@ -41,7 +41,7 @@
                                 th:text="${task.name}">task</option>
                     </select>
                 </div>
-                <div class="field" style="margin:0">
+                <div class="field" style="margin:0" th:if="${etlView == 'BATCHES'}">
                     <label for="etlBatchId" th:text="#{log.etlBatchRuns}">ETL batch</label>
                     <select class="select" id="etlBatchId" name="etlBatchId">
                         <option value="" th:text="#{log.all}">All</option>

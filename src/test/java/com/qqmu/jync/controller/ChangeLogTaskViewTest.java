@@ -113,9 +113,13 @@ class ChangeLogTaskViewTest {
         assertThat(tasksPage).contains("ETL 任务运行")
                 .contains("ETL 批次运行")
                 .contains("orders")
-                .contains("href=\"/etl/7\"");
+                .contains("href=\"/etl/7\"")
+                .contains("id=\"etlTaskId\"")
+                .doesNotContain("id=\"etlBatchId\"");
         assertThat(batchesPage).contains("nightly")
-                .contains("href=\"/etl/batches/5\"");
+                .contains("href=\"/etl/batches/5\"")
+                .contains("id=\"etlBatchId\"")
+                .doesNotContain("id=\"etlTaskId\"");
     }
 
     @Test
