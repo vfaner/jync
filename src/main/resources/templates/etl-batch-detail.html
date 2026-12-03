@@ -82,6 +82,13 @@
                         <td class="muted" th:text="#{etl.monitor.totalRows}">Total rows written</td>
                         <td class="mono" th:text="${totalRows}">0</td>
                     </tr>
+                    <tr th:if="${batch.cronExpression != null and !#strings.isEmpty(batch.cronExpression)}">
+                        <td class="muted" th:text="#{etl.nextRun}">Next run</td>
+                        <td class="small"
+                            th:text="${nextRun != null
+                                     ? #messages.msg('etl.nextRunAt', #temporals.format(nextRun, 'yyyy-MM-dd HH:mm:ss'))
+                                     : #messages.msg('etl.notScheduled')}">—</td>
+                    </tr>
                     <tr>
                         <td class="muted" th:text="#{common.status}">Status</td>
                         <td>

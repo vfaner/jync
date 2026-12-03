@@ -27,6 +27,7 @@ import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.service.etl.EtlBatchService;
 import com.qqmu.jync.service.etl.EtlPrecheckResult;
 import com.qqmu.jync.service.etl.EtlPrecheckService;
+import com.qqmu.jync.service.etl.EtlScheduler;
 import com.qqmu.jync.service.etl.EtlTaskService;
 import com.qqmu.jync.service.etl.EtlTrendChart;
 
@@ -44,6 +45,8 @@ import com.qqmu.jync.service.etl.EtlTrendChart;
 public class EtlController {
 
     private final EtlTaskService etlTaskService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EtlScheduler etlScheduler;
     private final EtlPrecheckService precheckService;
     private final EtlBatchService etlBatchService;
 
@@ -93,6 +96,18 @@ public class EtlController {
         model.addAttribute("batchMembers", batchMembers);
         model.addAttribute("batchRunning", batchRunning);
         model.addAttribute("running", running);
+        Map<Long, java.time.Instant> nextRuns = new HashMap<>();
+        Map<Long, java.time.Instant> nextBatchRuns = new HashMap<>();
+        if (etlScheduler != null) {
+            for (EtlTask task : tasks) {
+                nextRuns.put(task.getId(), etlScheduler.nextRun(task.getId()));
+            }
+            for (EtlBatch batch : batches) {
+                nextBatchRuns.put(batch.getId(), etlScheduler.nextBatchRun(batch.getId()));
+            }
+        }
+        model.addAttribute("nextRuns", nextRuns);
+        model.addAttribute("nextBatchRuns", nextBatchRuns);
         model.addAttribute("connectionNames", connectionNames());
         return "etl-list";
     }
@@ -118,6 +133,7 @@ public class EtlController {
         model.addAttribute("running", etlTaskService.isRunning(id));
         List<EtlRun> runs = etlTaskService.recentRuns(id, EtlTrendChart.since(range));
         model.addAttribute("progress", etlTaskService.progress(id).orElse(null));
+        model.addAttribute("nextRun", etlScheduler == null ? null : etlScheduler.nextRun(id));
         model.addAttribute("totalRows", etlTaskService.totalRowsWritten(id));
         model.addAttribute("runs", runs);
         model.addAttribute("range", range);

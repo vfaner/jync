@@ -55,6 +55,9 @@
                 <div class="btn-row">
                     <span class="badge badge-ok" th:if="${batchRunning[batch.id]}"
                           th:text="#{etl.batch.running}">Batch running</span>
+                    <span class="badge badge-mute"
+                          th:if="${!batchRunning[batch.id] and nextBatchRuns.get(batch.id) != null}"
+                          th:text="#{etl.nextRunAt(${#temporals.format(nextBatchRuns.get(batch.id), 'yyyy-MM-dd HH:mm:ss')})}">Next run</span>
                     <th:block th:unless="${batchRunning[batch.id]}">
                         <span class="badge"
                               th:if="${batch.cronExpression != null and !#strings.isEmpty(batch.cronExpression)}"
@@ -82,6 +85,14 @@
                                     th:disabled="${batch.cronExpression == null or #strings.isEmpty(batch.cronExpression)}"
                                     th:title="#{etl.enable}">
                                 <svg class="ico"><use href="#arrow-clockwise"/></svg>
+                            </button>
+                        </form>
+                        <form method="post" style="display:inline"
+                              th:if="${batchRunning[batch.id]}"
+                              th:action="@{/etl/batches/{id}/cancel(id=${batch.id})}">
+                            <button type="submit" class="btn-icon is-warn"
+                                    th:title="#{etl.cancel}">
+                                <svg class="ico"><use href="#x-lg"/></svg>
                             </button>
                         </form>
                         <form method="post" style="display:inline"
@@ -214,9 +225,13 @@
                             <td>
                                 <span class="chip" th:text="#{${'etl.mode.' + task.writeMode.name()}}">Overwrite</span>
                             </td>
-                            <td class="small muted nowrap"
-                                th:text="${task.cronExpression != null and !#strings.isEmpty(task.cronExpression)
-                                         ? task.cronExpression : #messages.msg('etl.schedule.manual')}">Manual</td>
+                            <td class="small muted nowrap">
+                                <div th:text="${task.cronExpression != null and !#strings.isEmpty(task.cronExpression)
+                                              ? task.cronExpression : #messages.msg('etl.schedule.manual')}">Manual</div>
+                                <div class="small muted"
+                                     th:if="${nextRuns.get(task.id) != null}"
+                                     th:text="#{etl.nextRunAt(${#temporals.format(nextRuns.get(task.id), 'yyyy-MM-dd HH:mm:ss')})}">Next run</div>
+                            </td>
                             <td>
                                 <span class="badge badge-ok" th:if="${running[task.id]}"
                                       th:text="#{etl.running}">Running</span>
@@ -246,6 +261,14 @@
                             <td>
                                 <div class="btn-row" style="justify-content:flex-end">
                                     <th:block th:if="${access.canEdit(task.ownerUsername)}">
+                                    <form method="post" style="display:inline"
+                                          th:if="${running[task.id]}"
+                                          th:action="@{/etl/{id}/cancel(id=${task.id})}">
+                                        <button type="submit" class="btn-icon is-warn"
+                                                th:title="#{etl.cancel}">
+                                            <svg class="ico"><use href="#x-lg"/></svg>
+                                        </button>
+                                    </form>
                                     <form method="post" style="display:inline"
                                           th:action="@{/etl/{id}/run(id=${task.id})}">
                                         <button type="submit" class="btn-icon is-ok"

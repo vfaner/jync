@@ -24,6 +24,7 @@ import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.service.etl.EtlBatchService;
 import com.qqmu.jync.service.etl.EtlBatchTableException;
+import com.qqmu.jync.service.etl.EtlScheduler;
 import com.qqmu.jync.service.etl.EtlTaskService;
 import com.qqmu.jync.service.etl.EtlTrendChart;
 
@@ -41,6 +42,8 @@ public class EtlBatchController {
 
     private final EtlBatchService etlBatchService;
     private final EtlTaskService etlTaskService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EtlScheduler etlScheduler;
 
     public EtlBatchController(EtlBatchService etlBatchService, EtlTaskService etlTaskService) {
         this.etlBatchService = etlBatchService;
@@ -121,6 +124,7 @@ public class EtlBatchController {
         model.addAttribute("running", etlBatchService.isRunning(id));
         List<EtlBatchRun> runs = etlBatchService.recentRuns(id, EtlTrendChart.since(range));
         model.addAttribute("progress", etlBatchService.progress(id).orElse(null));
+        model.addAttribute("nextRun", etlScheduler == null ? null : etlScheduler.nextBatchRun(id));
         model.addAttribute("totalRows", etlBatchService.totalRowsWritten(id));
         model.addAttribute("runs", runs);
         model.addAttribute("range", range);

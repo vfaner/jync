@@ -1,8 +1,10 @@
 package com.qqmu.jync.service.etl;
 
+import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 import jakarta.annotation.PreDestroy;
 
@@ -178,6 +180,23 @@ public class EtlScheduler {
         } catch (RuntimeException e) {
             log.warn("ETL batch {} could not be started: {}", batchId, e.getMessage());
         }
+    }
+
+    /** Next scheduled firing, or null when this task has no live trigger. */
+    public Instant nextRun(Long taskId) {
+        return next(scheduled.get(taskId));
+    }
+
+    public Instant nextBatchRun(Long batchId) {
+        return next(batchScheduled.get(batchId));
+    }
+
+    private static Instant next(ScheduledFuture<?> future) {
+        if (future == null || future.isCancelled() || future.isDone()) {
+            return null;
+        }
+        long delay = future.getDelay(TimeUnit.MILLISECONDS);
+        return Instant.now().plusMillis(Math.max(0L, delay));
     }
 
     private void cancel(Long taskId) {

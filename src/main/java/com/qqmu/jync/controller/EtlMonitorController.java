@@ -24,6 +24,7 @@ import com.qqmu.jync.repository.EtlBatchRunRepository;
 import com.qqmu.jync.repository.EtlRunRepository;
 import com.qqmu.jync.service.etl.EtlBatchService;
 import com.qqmu.jync.service.etl.EtlProgressStore;
+import com.qqmu.jync.service.etl.EtlScheduler;
 import com.qqmu.jync.service.etl.EtlTaskService;
 
 /**
@@ -41,6 +42,8 @@ public class EtlMonitorController {
     private final EtlRunRepository runRepository;
     private final EtlBatchRunRepository batchRunRepository;
     private final EtlProgressStore progressStore;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EtlScheduler etlScheduler;
 
     public EtlMonitorController(EtlTaskService etlTaskService,
                                 EtlBatchService etlBatchService,
@@ -121,6 +124,18 @@ public class EtlMonitorController {
         model.addAttribute("taskId", taskId);
         model.addAttribute("batchId", batchId);
         model.addAttribute("success", success);
+        Map<Long, java.time.Instant> nextRuns = new HashMap<>();
+        Map<Long, java.time.Instant> nextBatchRuns = new HashMap<>();
+        if (etlScheduler != null) {
+            for (EtlTask task : tasks) {
+                nextRuns.put(task.getId(), etlScheduler.nextRun(task.getId()));
+            }
+            for (EtlBatch batch : batches) {
+                nextBatchRuns.put(batch.getId(), etlScheduler.nextBatchRun(batch.getId()));
+            }
+        }
+        model.addAttribute("nextRuns", nextRuns);
+        model.addAttribute("nextBatchRuns", nextBatchRuns);
         model.addAttribute("tasks", tasks);
         model.addAttribute("batches", batches);
         model.addAttribute("runningTasks", runningTasks);
