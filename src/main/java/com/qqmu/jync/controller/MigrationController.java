@@ -25,6 +25,7 @@ import com.qqmu.jync.service.auth.Ownership;
 import com.qqmu.jync.dto.MigrationTaskForm;
 import com.qqmu.jync.model.MigrationConnection;
 import com.qqmu.jync.model.MigrationRunTrigger;
+import com.qqmu.jync.model.MigrationRun;
 import com.qqmu.jync.model.MigrationTask;
 import com.qqmu.jync.model.MigrationType;
 import com.qqmu.jync.repository.MigrationRunRepository;
@@ -32,6 +33,7 @@ import com.qqmu.jync.service.migration.MigrationConnectionService;
 import com.qqmu.jync.service.migration.MigrationPrecheckResult;
 import com.qqmu.jync.service.migration.MigrationTaskService;
 import com.qqmu.jync.service.migration.MigrationTypeHandler;
+import com.qqmu.jync.service.migration.MigrationRunStore;
 import com.qqmu.jync.service.migration.MigrationTypeRegistry;
 
 /**
@@ -52,6 +54,8 @@ public class MigrationController {
     private final MigrationConnectionService connectionService;
     private final MigrationTypeRegistry registry;
     private final MigrationRunRepository runRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private MigrationRunStore runStore;
 
     public MigrationController(MigrationTaskService taskService,
                                MigrationConnectionService connectionService,
@@ -225,6 +229,32 @@ public class MigrationController {
         model.addAttribute("runs", runRepository
                 .findTop50ByMigrationTaskIdOrderByStartedAtDesc(id));
         return "migration-detail";
+    }
+
+    @GetMapping("/{type}/{id}/runs/{runId}")
+    public String runDetail(@PathVariable String type, @PathVariable Long id,
+                            @PathVariable Long runId, Model model,
+                            RedirectAttributes flash) {
+        MigrationType resolved = resolve(type, flash);
+        if (resolved == null) {
+            return "redirect:/migrations";
+        }
+        MigrationTask task = taskService.findById(id).orElse(null);
+        if (task == null || task.getType() != resolved) {
+            flash.addFlashAttribute("error", "error.migration.not.found");
+            return "redirect:/migrations/" + type;
+        }
+        MigrationRun run = runRepository.findById(runId).orElse(null);
+        if (run == null || !id.equals(run.getMigrationTaskId())) {
+            flash.addFlashAttribute("error", "error.migration.run.notFound");
+            return "redirect:/migrations/" + type + "/" + id;
+        }
+        model.addAttribute("type", resolved);
+        model.addAttribute("task", task);
+        model.addAttribute("run", run);
+        model.addAttribute("indices", runStore == null
+                ? java.util.List.of() : runStore.indices(runId));
+        return "migration-run-detail";
     }
 
     @PostMapping("/{type}/{id}/run")

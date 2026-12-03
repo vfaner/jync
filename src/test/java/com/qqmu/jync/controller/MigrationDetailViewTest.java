@@ -22,6 +22,8 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import com.qqmu.jync.model.AppUser;
 import com.qqmu.jync.model.MigrationRun;
+import com.qqmu.jync.service.migration.MigrationRunStore;
+import com.qqmu.jync.model.MigrationRunIndex;
 import com.qqmu.jync.model.MigrationRunStatus;
 import com.qqmu.jync.model.MigrationRunTrigger;
 import com.qqmu.jync.model.MigrationTask;
@@ -43,6 +45,7 @@ class MigrationDetailViewTest {
     @MockitoBean private MigrationConnectionService connectionService;
     @MockitoBean private MigrationTypeRegistry registry;
     @MockitoBean private MigrationRunRepository runRepository;
+    @MockitoBean private MigrationRunStore runStore;
 
     @Test
     void theDetailShowsTheTaskItsOptionsAndTheLastFiftyRuns() throws Exception {
@@ -64,6 +67,35 @@ class MigrationDetailViewTest {
                 .contains("bulk failed: id=7")
                 .contains("orders-*")
                 .contains("0 0 3 * * *");
+    }
+
+    @Test
+    void aRunDetailShowsItsPerIndexResults() throws Exception {
+        MigrationTask task = task();
+        MigrationRun run = run(MigrationRunStatus.FAILED, "boom");
+        run.setId(100L);
+        MigrationRunIndex index = new MigrationRunIndex();
+        index.setRunId(100L);
+        index.setSourceIndex("orders-*");
+        index.setTargetIndex("orders-*");
+        index.setStatus("FAILED");
+        index.setDocumentsRead(7);
+        index.setDocumentsWritten(3);
+        index.setMessage("bulk failed: id=7");
+        when(taskService.findById(9L)).thenReturn(Optional.of(task));
+        when(runRepository.findById(100L)).thenReturn(Optional.of(run));
+        when(runStore.indices(100L)).thenReturn(List.of(index));
+        when(registry.isRegistered(MigrationType.ES_TO_EASYSEARCH)).thenReturn(true);
+
+        String page = mvc.perform(get("/migrations/es-to-easysearch/9/runs/100")
+                        .locale(java.util.Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("迁移运行详情")
+                .contains("orders-*")
+                .contains("bulk failed: id=7")
+                .contains("失败");
     }
 
     @Test

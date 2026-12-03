@@ -9,9 +9,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.MigrationRun;
+import com.qqmu.jync.model.MigrationRunIndex;
 import com.qqmu.jync.model.MigrationRunStatus;
 import com.qqmu.jync.model.MigrationRunTrigger;
 import com.qqmu.jync.model.MigrationTask;
+import com.qqmu.jync.repository.MigrationRunIndexRepository;
 import com.qqmu.jync.repository.MigrationRunRepository;
 import com.qqmu.jync.repository.MigrationTaskRepository;
 
@@ -28,13 +30,16 @@ public class MigrationRunStore {
     private static final Logger log = LoggerFactory.getLogger(MigrationRunStore.class);
 
     private final MigrationRunRepository runRepository;
+    private final MigrationRunIndexRepository runIndexRepository;
     private final MigrationTaskRepository taskRepository;
     private final MigrationNodeId nodeId;
 
     public MigrationRunStore(MigrationRunRepository runRepository,
+                             MigrationRunIndexRepository runIndexRepository,
                              MigrationTaskRepository taskRepository,
                              MigrationNodeId nodeId) {
         this.runRepository = runRepository;
+        this.runIndexRepository = runIndexRepository;
         this.taskRepository = taskRepository;
         this.nodeId = nodeId;
     }
@@ -83,6 +88,18 @@ public class MigrationRunStore {
             run.setDocumentsWritten(result.documentsWritten());
             run.setMessage(result.message());
             runRepository.save(run);
+            runIndexRepository.deleteByRunId(runId);
+            for (MigrationRunResult.IndexResult index : result.indices()) {
+                MigrationRunIndex row = new MigrationRunIndex();
+                row.setRunId(runId);
+                row.setSourceIndex(index.sourceIndex());
+                row.setTargetIndex(index.targetIndex());
+                row.setStatus(index.status() == null ? "SKIPPED" : index.status().name());
+                row.setDocumentsRead(index.documentsRead());
+                row.setDocumentsWritten(index.documentsWritten());
+                row.setMessage(index.message());
+                runIndexRepository.save(row);
+            }
         });
         updateTaskSummary(taskId, finishedAt, status == MigrationRunStatus.SUCCESS,
                 summary(status, result));
@@ -140,6 +157,10 @@ public class MigrationRunStore {
         }
         log.warn("Could not update the last-run summary of migration task {}: the row kept "
                 + "changing while the run finished; the run history keeps the outcome", taskId);
+    }
+
+    public java.util.List<MigrationRunIndex> indices(Long runId) {
+        return runIndexRepository.findByRunIdOrderByIdAsc(runId);
     }
 
     private static MigrationRunStatus statusOf(MigrationRunResult result) {

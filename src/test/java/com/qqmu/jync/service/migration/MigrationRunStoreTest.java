@@ -21,9 +21,12 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 
 import com.qqmu.jync.model.MigrationRun;
+import com.qqmu.jync.service.migration.MigrationRunResult.IndexResult;
+import com.qqmu.jync.model.MigrationRunIndex;
 import com.qqmu.jync.model.MigrationRunStatus;
 import com.qqmu.jync.model.MigrationRunTrigger;
 import com.qqmu.jync.model.MigrationTask;
+import com.qqmu.jync.repository.MigrationRunIndexRepository;
 import com.qqmu.jync.repository.MigrationRunRepository;
 import com.qqmu.jync.repository.MigrationTaskRepository;
 
@@ -31,6 +34,7 @@ import com.qqmu.jync.repository.MigrationTaskRepository;
 class MigrationRunStoreTest {
 
     @Mock private MigrationRunRepository runRepository;
+    @Mock private MigrationRunIndexRepository runIndexRepository;
     @Mock private MigrationTaskRepository taskRepository;
 
     private MigrationRunStore store;
@@ -39,7 +43,7 @@ class MigrationRunStoreTest {
     @BeforeEach
     void setUp() {
         nodeId = new MigrationNodeId("node-under-test");
-        store = new MigrationRunStore(runRepository, taskRepository, nodeId);
+        store = new MigrationRunStore(runRepository, runIndexRepository, taskRepository, nodeId);
     }
 
     @Test
@@ -55,6 +59,28 @@ class MigrationRunStoreTest {
         assertThat(run.getStartedAt()).isNotNull();
         // The owner is what lets another node's recovery leave a live run alone.
         assertThat(run.getRunNode()).isEqualTo(nodeId.id());
+    }
+
+    @Test
+    void finishPersistsEveryPerIndexResult() {
+        MigrationRun run = running(100L, 9L);
+        MigrationTask task = task(9L);
+        when(runRepository.findById(100L)).thenReturn(Optional.of(run));
+        when(taskRepository.findById(9L)).thenReturn(Optional.of(task));
+
+        MigrationRunResult result = new MigrationRunResult(false, false, 2, 1, 1, 10, 8,
+                null, List.of(
+                new IndexResult("a", "a", MigrationRunResult.Status.SUCCESS, 6, 6, null),
+                new IndexResult("b", "b", MigrationRunResult.Status.FAILED, 4, 2, "boom")));
+        store.finish(100L, 9L, result);
+
+        ArgumentCaptor<MigrationRunIndex> captor = ArgumentCaptor.forClass(MigrationRunIndex.class);
+        verify(runIndexRepository, times(2)).save(captor.capture());
+        assertThat(captor.getAllValues()).extracting(MigrationRunIndex::getSourceIndex)
+                .containsExactly("a", "b");
+        assertThat(captor.getAllValues()).extracting(MigrationRunIndex::getStatus)
+                .containsExactly("SUCCESS", "FAILED");
+        verify(runIndexRepository).deleteByRunId(100L);
     }
 
     @Test

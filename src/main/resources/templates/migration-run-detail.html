@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: page(~{::content}, ~{::scripts}, 'migrations', 'migration.run.detail.title')}">
+<body>
+<th:block th:fragment="content" th:remove="tag">
+<div th:remove="tag">
+
+    <div class="page-head">
+        <div>
+            <h1 th:text="#{migration.run.detail.title}">Migration run</h1>
+            <p class="sub" th:text="${task.name}">task</p>
+        </div>
+        <div class="page-actions">
+            <a class="btn btn-ghost btn-sm"
+               th:href="@{/migrations/{type}/{id}(type=${type.key()},id=${task.id})}">
+                <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{common.back}">Back</span>
+            </a>
+        </div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px">
+        <div class="card-head">
+            <h2><svg class="ico"><use href="#clock-history"/></svg>
+                <span th:text="#{migration.run.detail.title}">Migration run</span></h2>
+        </div>
+        <div class="card-body">
+            <div class="grid-2">
+                <div class="small muted" th:text="#{migration.detail.started}">Started</div>
+                <div class="small" th:text="${#temporals.format(run.startedAt, 'yyyy-MM-dd HH:mm:ss')}">—</div>
+                <div class="small muted" th:text="#{migration.detail.finished}">Finished</div>
+                <div class="small"
+                     th:text="${run.finishedAt != null
+                              ? #temporals.format(run.finishedAt, 'yyyy-MM-dd HH:mm:ss') : '—'}">—</div>
+                <div class="small muted" th:text="#{migration.run.status.label}">Status</div>
+                <div>
+                    <span class="badge"
+                          th:classappend="${run.status.name() == 'SUCCESS'} ? 'badge-ok'
+                                          : (${run.status.name() == 'FAILED' or run.status.name() == 'INTERRUPTED'} ? 'badge-danger' : 'badge-mute')"
+                          th:text="#{${'migration.run.status.' + run.status.name()}}">—</span>
+                </div>
+                <div class="small muted" th:text="#{migration.detail.trigger}">Trigger</div>
+                <div class="small" th:text="#{${'migration.run.trigger.' + run.triggerType.name()}}">—</div>
+                <div class="small muted" th:text="#{migration.detail.indexProgress}">Indices</div>
+                <div class="small" th:text="|${run.indicesSucceeded}/${run.indicesTotal}|">—</div>
+                <div class="small muted" th:text="#{migration.detail.documents}">Documents</div>
+                <div class="small" th:text="|${run.documentsRead} / ${run.documentsWritten}|">0 / 0</div>
+                <div class="small muted" th:text="#{migration.detail.message}">Message</div>
+                <div class="small"
+                     th:text="${run.message != null
+                              ? (#messages.msgOrNull(run.message) ?: run.message) : ''}">—</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-head">
+            <h2><svg class="ico"><use href="#list-check"/></svg>
+                <span th:text="#{migration.run.detail.indices}">Index results</span></h2>
+        </div>
+        <div class="card-body tight">
+            <div class="empty" th:if="${#lists.isEmpty(indices)}">
+                <p th:text="#{migration.detail.noRuns}">No index results were recorded for this run.</p>
+            </div>
+            <div class="tbl-wrap" th:unless="${#lists.isEmpty(indices)}">
+                <table class="tbl">
+                    <thead>
+                    <tr>
+                        <th th:text="#{migration.index.source}">Source index</th>
+                        <th th:text="#{migration.index.target}">Target index</th>
+                        <th th:text="#{migration.run.status.label}">Status</th>
+                        <th th:text="#{migration.detail.documents}">Documents</th>
+                        <th th:text="#{migration.detail.message}">Message</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    <tr th:each="index : ${indices}">
+                        <td class="mono small" th:text="${index.sourceIndex}">—</td>
+                        <td class="mono small" th:text="${index.targetIndex}">—</td>
+                        <td>
+                            <span class="badge"
+                                  th:classappend="${index.status == 'SUCCESS'} ? 'badge-ok'
+                                                  : (${index.status == 'FAILED'} ? 'badge-danger' : 'badge-mute')"
+                                  th:text="#{${'migration.index.status.' + index.status}}">—</span>
+                        </td>
+                        <td class="small" th:text="|${index.documentsRead} / ${index.documentsWritten}|">0 / 0</td>
+                        <td class="small" style="max-width:420px"
+                            th:text="${index.message != null
+                                     ? (#messages.msgOrNull(index.message) ?: index.message) : ''}">—</td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+</div>
+</th:block>
+
+<th:block th:fragment="scripts" th:remove="tag"></th:block>
+</body>
+</html>
