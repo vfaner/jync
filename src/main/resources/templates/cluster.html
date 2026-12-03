@@ -109,14 +109,19 @@
                     <tbody>
                     <tr th:each="node : ${nodes}">
                         <td>
-                            <span class="mono small" th:text="${node.nodeId}">host</span>
+                            <span class="mono small"
+                                  th:text="${node.host + ':' + node.port}">host</span>
                             <span class="badge badge-brand" th:if="${node.nodeId == thisNodeId}"
                                   th:text="#{cluster.thisNode}">This</span>
                         </td>
                         <td class="mono small" th:text="${node.version}">2.6.0</td>
                         <td>
-                            <span class="chip" th:if="${node.state != null}"
-                                  th:text="#{${'cluster.state.' + node.state}}">Active</span>
+                            <span class="badge badge-ok" th:if="${node.state == 'ACTIVE'}"
+                                  th:text="#{cluster.state.ACTIVE}">Active</span>
+                            <span class="badge badge-warn" th:if="${node.state == 'DRAINING'}"
+                                  th:text="#{cluster.state.DRAINING}">Draining</span>
+                            <span class="badge badge-mute" th:if="${node.state == 'STOPPED'}"
+                                  th:text="#{cluster.state.STOPPED}">Stopped</span>
                         </td>
                         <td class="mono small"
                             th:text="${node.heartbeatAt != null}
@@ -146,7 +151,8 @@
                 <span class="badge badge-mute" th:text="${#lists.size(leases)}">0</span></h2>
         </div>
         <div class="card-body tight">
-            <p class="help small muted" th:text="#{cluster.leasesHint}">
+            <p class="help small muted" style="padding:16px 20px 0"
+               th:text="#{cluster.leasesHint}">
                 A lease is what prevents two instances from running the same project. Draining
                 this node releases nothing forcibly: running work finishes and releases its own.
             </p>
