@@ -28,8 +28,8 @@ import com.qqmu.jync.service.etl.EtlTaskService;
  *
  * <p>The batch form is one page for creating a group and for editing its settings afterwards. A
  * batch owns its source/target pair once created, so the edit form renders the pair as read-only
- * hidden values. Every route is admin-only: the GETs through {@code ADMIN_ONLY_GET}, every POST
- * through the blanket rule.
+ * hidden values. The list's batch name links to the read-only detail; forms are writer-only
+ * through {@code WRITER_ONLY_GET}, and every POST follows the blanket writer rule.
  */
 @Controller
 @RequestMapping("/etl/batches")
@@ -88,6 +88,30 @@ public class EtlBatchController {
         model.addAttribute("upsertKeys", upsertKeys == null ? "" : upsertKeys);
         addFormOptions(model, batch);
         return "etl-batch-form";
+    }
+
+    /**
+     * Read-only batch detail: the list's batch name links here. Members and the latest batch
+     * outcome are readable by viewers; edit/run actions are gated in the template.
+     */
+    @GetMapping("/{id:\\d+}")
+    public String detail(@PathVariable Long id, Model model, RedirectAttributes flash) {
+        EtlBatch batch = etlBatchService.findById(id).orElse(null);
+        if (batch == null) {
+            flash.addFlashAttribute("error", "error.etl.batch.not.found");
+            return "redirect:/etl";
+        }
+        List<EtlTask> members = etlBatchService.members(id);
+        Map<Long, Boolean> memberRunning = new HashMap<>();
+        for (EtlTask member : members) {
+            memberRunning.put(member.getId(), etlTaskService.isRunning(member.getId()));
+        }
+        model.addAttribute("batch", batch);
+        model.addAttribute("members", members);
+        model.addAttribute("memberRunning", memberRunning);
+        model.addAttribute("running", etlBatchService.isRunning(id));
+        model.addAttribute("connectionNames", connectionNames());
+        return "etl-batch-detail";
     }
 
     @GetMapping("/{id}/edit")
@@ -253,6 +277,14 @@ public class EtlBatchController {
             flash.addFlashAttribute("error", e.getMessage());
         }
         return "redirect:/etl";
+    }
+
+    private Map<Long, String> connectionNames() {
+        Map<Long, String> names = new HashMap<>();
+        for (DatabaseConfig config : etlTaskService.connections()) {
+            names.put(config.getId(), config.getName());
+        }
+        return names;
     }
 
     private void addFormOptions(Model model, EtlBatch batch) {

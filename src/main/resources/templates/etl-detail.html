@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: page(~{::content}, ~{::scripts}, 'etl', 'etl.detail.title')}">
+<body>
+<th:block th:fragment="content" th:remove="tag">
+<div th:remove="tag">
+
+    <div class="page-head">
+        <div>
+            <h1 th:text="${task.name}">ETL task</h1>
+            <p class="sub" th:if="${task.description}" th:text="${task.description}">description</p>
+            <p class="sub" th:unless="${task.description}"
+               th:text="#{etl.detail.subtitle}">Task configuration and the latest run.</p>
+        </div>
+        <div class="page-actions">
+            <a class="btn btn-ghost btn-sm" th:href="@{/etl}">
+                <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{common.back}">Back</span>
+            </a>
+            <th:block th:if="${access.canEdit(task.ownerUsername)}">
+                <form method="post" style="display:inline" th:if="${!running}"
+                      th:action="@{/etl/{id}/run(id=${task.id})}">
+                    <button type="submit" class="btn btn-primary btn-sm">
+                        <svg class="ico"><use href="#play-fill"/></svg>
+                        <span th:text="#{etl.runNow}">Run now</span>
+                    </button>
+                </form>
+                <a class="btn btn-ghost btn-sm" th:href="@{/etl/{id}/edit(id=${task.id})}">
+                    <svg class="ico"><use href="#pencil"/></svg>
+                    <span th:text="#{common.edit}">Edit</span>
+                </a>
+            </th:block>
+        </div>
+    </div>
+
+    <div class="alert alert-info" th:if="${batch != null}">
+        <svg class="ico"><use href="#diagram-3"/></svg>
+        <div class="alert-body">
+            <span th:text="#{etl.batch.memberHint(${batch.name})}">This task belongs to a batch.</span>
+            <a th:href="@{/etl/batches/{id}(id=${batch.id})}">
+                <span th:text="${batch.name}">batch</span>
+                <span th:text="#{etl.batch.memberManaged}">Managed by a batch</span>
+            </a>
+        </div>
+    </div>
+
+    <div class="grid-2">
+        <div class="card">
+            <div class="card-head">
+                <h2><svg class="ico"><use href="#diagram-3"/></svg>
+                    <span th:text="#{etl.detail.summary}">Task</span></h2>
+            </div>
+            <div class="card-body">
+                <table class="tbl">
+                    <tbody>
+                    <tr>
+                        <td class="muted" th:text="#{etl.route}">Source → target</td>
+                        <td th:text="|${connectionNames.get(task.sourceDbId)} → ${connectionNames.get(task.targetDbId)}|">
+                            src → dst
+                        </td>
+                    </tr>
+                    <tr>
+                        <td class="muted" th:text="#{etl.targetTable}">Target table</td>
+                        <td class="mono" th:text="${task.targetTable}">orders</td>
+                    </tr>
+                    <tr>
+                        <td class="muted" th:text="#{etl.writeMode}">Write mode</td>
+                        <td>
+                            <span class="chip" th:text="#{${'etl.mode.' + task.writeMode.name()}}">Overwrite</span>
+                        </td>
+                    </tr>
+                    <tr>
+                        <td class="muted" th:text="#{etl.schedule}">Schedule</td>
+                        <td class="mono"
+                            th:text="${task.cronExpression != null and !#strings.isEmpty(task.cronExpression)
+                                     ? task.cronExpression : #messages.msg('etl.schedule.manual')}">Manual</td>
+                    </tr>
+                    <tr>
+                        <td class="muted" th:text="#{common.status}">Status</td>
+                        <td>
+                            <span class="badge badge-ok" th:if="${running}"
+                                  th:text="#{etl.running}">Running</span>
+                            <th:block th:unless="${running}">
+                                <span class="badge"
+                                      th:if="${task.cronExpression != null and !#strings.isEmpty(task.cronExpression)}"
+                                      th:classappend="${task.enabled} ? 'badge-ok' : 'badge-mute'">
+                                    <span class="dot" th:classappend="${task.enabled} ? 'dot-live' : ''"></span>
+                                    <span th:text="${task.enabled} ? #{etl.status.enabled} : #{etl.status.disabled}">Enabled</span>
+                                </span>
+                                <span class="badge badge-mute"
+                                      th:unless="${task.cronExpression != null and !#strings.isEmpty(task.cronExpression)}"
+                                      th:text="#{etl.status.idle}">Idle</span>
+                            </th:block>
+                        </td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-head">
+                <h2><svg class="ico"><use href="#clock-history"/></svg>
+                    <span th:text="#{etl.lastRun}">Last run</span></h2>
+            </div>
+            <div class="card-body">
+                <div class="small muted"
+                     th:text="${task.lastRunTime != null}
+                              ? ${#temporals.format(task.lastRunTime, 'yyyy-MM-dd HH:mm:ss')}
+                              : #{common.never}">Never</div>
+                <div class="small" style="white-space:pre-wrap;margin-top:8px"
+                     th:if="${task.lastRunResult != null}"
+                     th:text="${@etlResultText.display(task.lastRunResult)}">result</div>
+                <div class="small muted" th:if="${task.lastRunResult == null}"
+                     th:text="#{etl.detail.noRun}">No runs yet.</div>
+                <span class="badge badge-ok" th:if="${running}"
+                      th:text="#{etl.running}">Running</span>
+            </div>
+        </div>
+    </div>
+
+</div>
+</th:block>
+
+<th:block th:fragment="scripts" th:remove="tag"></th:block>
+</body>
+</html>

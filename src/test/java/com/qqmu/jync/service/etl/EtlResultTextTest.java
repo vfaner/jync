@@ -31,28 +31,35 @@ class EtlResultTextTest {
     @Test
     void aProgramKeyIsTranslatedAndTheColumnAfterTheColonStaysVisible() {
         assertThat(text.display("FAILED side=PROGRAM error=error.etl.resumeKey.null:id", ZH))
-                .isEqualTo("FAILED side=PROGRAM error=取数结果中的续传键值为 NULL，"
+                .isEqualTo("失败 · 端：程序 · 错误：取数结果中的续传键值为 NULL，"
                         + "续跑永远读不到该行。 id");
     }
 
     @Test
     void aKeyWithoutAContextSuffixIsTranslated() {
         assertThat(text.display("FAILED error=error.etl.queue.full", ZH))
-                .isEqualTo("FAILED error=" + message("error.etl.queue.full"));
+                .isEqualTo("失败 · 错误：" + message("error.etl.queue.full"));
     }
 
     @Test
-    void aSuccessfulSummaryIsLeftAlone() {
+    void successfulAndPartialSummariesUseThePageLanguage() {
         assertThat(text.display("SUCCESS read=10 written=10", ZH))
-                .isEqualTo("SUCCESS read=10 written=10");
+                .isEqualTo("成功 · 读取 10 · 写入 10");
+        assertThat(text.display("SUCCESS read=10 written=9 skipped=item_id", ZH))
+                .isEqualTo("成功 · 读取 10 · 写入 9 · 跳过列 item_id");
+        assertThat(text.display("SUCCESS members=2 read=10 written=10", ZH))
+                .isEqualTo("成功 · 成员 2 · 读取 10 · 写入 10");
         assertThat(text.display("PARTIAL members=2 ok=1 failed=1 skipped=0 read=5 written=5", ZH))
-                .isEqualTo("PARTIAL members=2 ok=1 failed=1 skipped=0 read=5 written=5");
+                .isEqualTo("部分成功 · 成员 2 · 成功 1 · 失败 1 · 跳过 0 · 读取 5 · 写入 5");
+        assertThat(text.display("SUCCESS read=10 written=10", Locale.ENGLISH))
+                .isEqualTo("Success · read 10 · written 10");
     }
 
     @Test
-    void aDriverMessageOnTheErrorTailIsLeftExactlyAsStored() {
+    void aDriverMessageOnTheErrorTailKeepsItsWordsButLabelsAreLocalized() {
         String driver = "FAILED side=TARGET error=Unknown column 'region' in 'field list'";
-        assertThat(text.display(driver, ZH)).isEqualTo(driver);
+        assertThat(text.display(driver, ZH))
+                .isEqualTo("失败 · 端：目标端 · 错误：Unknown column 'region' in 'field list'");
     }
 
     @Test
@@ -64,7 +71,7 @@ class EtlResultTextTest {
     @Test
     void englishUsesTheEnglishBundle() {
         assertThat(text.display("FAILED error=error.etl.resumeKey.null:id", Locale.ENGLISH))
-                .isEqualTo("FAILED error=The resume key is NULL in the extraction result;"
+                .isEqualTo("Failed · error: The resume key is NULL in the extraction result;"
                         + " a continuation can never reach that row. id");
     }
 

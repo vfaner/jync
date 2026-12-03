@@ -29,10 +29,11 @@ import com.qqmu.jync.service.etl.EtlTaskService;
 /**
  * Server-rendered ETL task management.
  *
- * <p>Same authorization split as the real-time project pages: the listing is readable by every
- * signed-in user, while the forms and every POST (save, schedule, run, delete) are admin-only
- * through the blanket {@code POST /**} rule and the {@code ADMIN_ONLY_GET} entries for the
- * forms. A viewer therefore never sees a button whose submit would be refused.
+ * <p>Same authorization split as the real-time project pages: the listing and read-only detail
+ * are readable by every signed-in user, while the forms and every POST (save, schedule, run,
+ * delete) are writer/admin-only through the blanket {@code POST /**} rule and the
+ * {@code WRITER_ONLY_GET} entries for the forms. A viewer therefore never sees a button whose
+ * submit would be refused.
  */
 @Controller
 @RequestMapping("/etl")
@@ -90,6 +91,27 @@ public class EtlController {
         model.addAttribute("running", running);
         model.addAttribute("connectionNames", connectionNames());
         return "etl-list";
+    }
+
+    /**
+     * Read-only task detail: the list names link here. Configuration and the latest outcome
+     * are visible to every signed-in user; edit/run actions are gated by ownership in the
+     * template, exactly like the list page.
+     */
+    @GetMapping("/{id:\\d+}")
+    public String detail(@PathVariable Long id, Model model, RedirectAttributes flash) {
+        EtlTask task = etlTaskService.findById(id).orElse(null);
+        if (task == null) {
+            flash.addFlashAttribute("error", "error.etl.not.found");
+            return "redirect:/etl";
+        }
+        EtlBatch batch = task.getBatchId() == null ? null
+                : etlBatchService.findById(task.getBatchId()).orElse(null);
+        model.addAttribute("task", task);
+        model.addAttribute("batch", batch);
+        model.addAttribute("running", etlTaskService.isRunning(id));
+        model.addAttribute("connectionNames", connectionNames());
+        return "etl-detail";
     }
 
     @GetMapping("/new")

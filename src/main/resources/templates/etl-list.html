@@ -39,7 +39,8 @@
             <div class="card-head">
                 <h2>
                     <svg class="ico"><use href="#diagram-3"/></svg>
-                    <span th:text="${batch.name}">batch</span>
+                    <a class="name-link" th:href="@{/etl/batches/{id}(id=${batch.id})}"
+                       th:text="${batch.name}">batch</a>
                     <span class="badge badge-mute"
                           th:text="#{etl.batch.memberCount(${#lists.size(batchMembers[batch.id])})}">0 tables</span>
                     <span class="chip small"
@@ -47,13 +48,19 @@
                                    ? batch.cronExpression : #messages.msg('etl.schedule.manual')}">Manual</span>
                 </h2>
                 <div class="btn-row">
-                    <span class="badge"
-                          th:classappend="${batch.enabled} ? 'badge-ok' : 'badge-mute'">
-                        <span class="dot" th:classappend="${batch.enabled} ? 'dot-live' : ''"></span>
-                        <span th:text="${batch.enabled} ? #{etl.status.enabled} : #{etl.status.disabled}">Enabled</span>
-                    </span>
                     <span class="badge badge-ok" th:if="${batchRunning[batch.id]}"
                           th:text="#{etl.batch.running}">Batch running</span>
+                    <th:block th:unless="${batchRunning[batch.id]}">
+                        <span class="badge"
+                              th:if="${batch.cronExpression != null and !#strings.isEmpty(batch.cronExpression)}"
+                              th:classappend="${batch.enabled} ? 'badge-ok' : 'badge-mute'">
+                            <span class="dot" th:classappend="${batch.enabled} ? 'dot-live' : ''"></span>
+                            <span th:text="${batch.enabled} ? #{etl.status.enabled} : #{etl.status.disabled}">Enabled</span>
+                        </span>
+                        <span class="badge badge-mute"
+                              th:unless="${batch.cronExpression != null and !#strings.isEmpty(batch.cronExpression)}"
+                              th:text="#{etl.status.idle}">Idle</span>
+                    </th:block>
                     <th:block th:if="${access.canEdit(batch.ownerUsername)}">
                         <form method="post" style="display:inline"
                               th:action="@{/etl/batches/{id}/run(id=${batch.id})}">
@@ -99,8 +106,9 @@
                     <tbody>
                     <tr th:each="member : ${batchMembers[batch.id]}">
                         <td>
-                            <div class="truncate" style="font-weight:600" th:title="${member.name}"
-                                 th:text="${member.name}">table</div>
+                            <a class="truncate name-link" style="font-weight:600"
+                               th:href="@{/etl/{id}(id=${member.id})}" th:title="${member.name}"
+                               th:text="${member.name}">table</a>
                         </td>
                         <td class="small"
                             th:text="|${connectionNames.get(member.sourceDbId)} → ${connectionNames.get(member.targetDbId)} · ${member.targetTable}|">
@@ -188,8 +196,9 @@
                         <tbody>
                         <tr th:each="task : ${standaloneTasks}">
                             <td>
-                                <div class="truncate" style="font-weight:600" th:title="${task.name}"
-                                     th:text="${task.name}">Task</div>
+                                <a class="truncate name-link" style="font-weight:600"
+                                   th:href="@{/etl/{id}(id=${task.id})}" th:title="${task.name}"
+                                   th:text="${task.name}">Task</a>
                                 <div class="small muted truncate" th:if="${task.description}"
                                      th:text="${task.description}">description</div>
                             </td>
@@ -204,13 +213,19 @@
                                 th:text="${task.cronExpression != null and !#strings.isEmpty(task.cronExpression)
                                          ? task.cronExpression : #messages.msg('etl.schedule.manual')}">Manual</td>
                             <td>
-                                <span class="badge"
-                                      th:classappend="${task.enabled} ? 'badge-ok' : 'badge-mute'">
-                                    <span class="dot" th:classappend="${task.enabled} ? 'dot-live' : ''"></span>
-                                    <span th:text="${task.enabled} ? #{etl.status.enabled} : #{etl.status.disabled}">Enabled</span>
-                                </span>
                                 <span class="badge badge-ok" th:if="${running[task.id]}"
                                       th:text="#{etl.running}">Running</span>
+                                <th:block th:unless="${running[task.id]}">
+                                    <span class="badge"
+                                          th:if="${task.cronExpression != null and !#strings.isEmpty(task.cronExpression)}"
+                                          th:classappend="${task.enabled} ? 'badge-ok' : 'badge-mute'">
+                                        <span class="dot" th:classappend="${task.enabled} ? 'dot-live' : ''"></span>
+                                        <span th:text="${task.enabled} ? #{etl.status.enabled} : #{etl.status.disabled}">Enabled</span>
+                                    </span>
+                                    <span class="badge badge-mute"
+                                          th:unless="${task.cronExpression != null and !#strings.isEmpty(task.cronExpression)}"
+                                          th:text="#{etl.status.idle}">Idle</span>
+                                </th:block>
                             </td>
                             <td>
                                 <div class="small muted nowrap"

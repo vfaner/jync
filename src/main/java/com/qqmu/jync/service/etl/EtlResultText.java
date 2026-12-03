@@ -1,21 +1,30 @@
 package com.qqmu.jync.service.etl;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
 import org.springframework.context.MessageSource;
 import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.stereotype.Component;
 
 /**
- * Renders an ETL task's stored {@code lastRunResult} in the page's language.
+ * Renders an ETL task's or batch's stored run summary in the page's language.
  *
- * <p>The summary is composed when the run ends. A failure records whatever the run threw:
- * a driver's message, or — for a program failure — one of our own {@code error.etl.*} keys,
- * optionally with the offending column appended after a colon
- * ({@code error.etl.resumeKey.null:id}). The list badge and the last-run card printed it raw,
- * so a Chinese page showed the key. Translating only the known key keeps a driver's message
- * exactly as the database said it, and leaves an unrecognized key-shaped tail alone rather
- * than half-translating it.
+ * <p>The runner stores a compact summary when a run ends:
+ * {@code SUCCESS read=10 written=10}, {@code FAILED side=TARGET error=...}, or a batch's
+ * {@code PARTIAL members=2 ok=1 failed=1 skipped=0 read=5 written=5}. Printing it raw made a
+ * Chinese page show English labels; translating only the {@code error=} key also left the
+ * success summary untranslated. This helper parses the known summary shape and translates its
+ * labels, while leaving column names, driver messages and unknown formats exactly as stored.
+ *
+ * <p>A driver message on the error tail is deliberately not rewritten: the database's own
+ * words are what an operator needs to diagnose it. For a program failure the tail is one of
+ * our {@code error.etl.*} keys, optionally followed by {@code :column}; that key is translated
+ * and the column remains visible.
  */
 @Component("etlResultText")
 public class EtlResultText {
@@ -25,6 +34,14 @@ public class EtlResultText {
 
     /** Where the composers ({@code record}, {@code recordCrash}) put the run's message. */
     private static final String ERROR_MARK = " error=";
+
+    private static final String SEP = " · ";
+
+    private static final Set<String> SUCCESS_KEYS =
+            Set.of("members", "read", "written", "skipped");
+    private static final Set<String> PARTIAL_KEYS =
+            Set.of("members", "ok", "failed", "skipped", "read", "written");
+    private static final Set<String> FAILURE_KEYS = Set.of("side", "skipped");
 
     private final MessageSource messageSource;
 
@@ -41,6 +58,132 @@ public class EtlResultText {
         if (raw == null) {
             return null;
         }
+        String summary = localizeSummary(raw, locale);
+        if (summary != null) {
+            return summary;
+        }
+        return translateErrorTail(raw, locale);
+    }
+
+    /**
+     * Returns the localized summary for the three formats this application writes, or null
+     * when the string is not one of them (a future format or a driver's legacy text): the
+     * caller then falls back to the old error-tail translation instead of guessing.
+     */
+    private String localizeSummary(String raw, Locale locale) {
+        int space = raw.indexOf(' ');
+        if (space <= 0) {
+            return null;
+        }
+        String kind = raw.substring(0, space);
+        String rest = raw.substring(space + 1);
+        Map<String, String> values;
+        String error = null;
+
+        if ("FAILED".equals(kind)) {
+            int errorAt = rest.indexOf(ERROR_MARK);
+            String head = errorAt < 0 ? rest : rest.substring(0, errorAt);
+            if (errorAt >= 0) {
+                error = rest.substring(errorAt + ERROR_MARK.length());
+            } else if (rest.startsWith("error=")) {
+                // recordCrash and failures without a side put the marker at the start.
+                head = "";
+                error = rest.substring("error=".length());
+            }
+            values = parsePairs(head, FAILURE_KEYS);
+        } else if ("SUCCESS".equals(kind)) {
+            values = parsePairs(rest, SUCCESS_KEYS);
+        } else if ("PARTIAL".equals(kind)) {
+            values = parsePairs(rest, PARTIAL_KEYS);
+        } else {
+            return null;
+        }
+        if (values == null) {
+            return null;
+        }
+
+        List<String> parts = new ArrayList<>();
+        parts.add(message("etl.result.status." + kind, locale));
+        if ("SUCCESS".equals(kind) || "PARTIAL".equals(kind)) {
+            add(parts, values, "members", "etl.result.label.members", locale);
+            if ("PARTIAL".equals(kind)) {
+                add(parts, values, "ok", "etl.result.label.ok", locale);
+                add(parts, values, "failed", "etl.result.label.failed", locale);
+                add(parts, values, "skipped", "etl.result.label.skipped", locale);
+            }
+            add(parts, values, "read", "etl.result.label.read", locale);
+            add(parts, values, "written", "etl.result.label.written", locale);
+            if ("SUCCESS".equals(kind)) {
+                add(parts, values, "skipped", "etl.result.label.skippedColumns", locale);
+            }
+            return String.join(SEP, parts);
+        }
+
+        // FAILED: name the side first, then the skipped columns and the error. A crash before
+        // the copy loop has no side; it is still a localizable failed summary.
+        String side = values.get("side");
+        if (side != null && !side.isBlank()) {
+            String sideText = messageSource.getMessage(
+                    "etl.result.side." + side, null, side, locale);
+            parts.add(message("etl.result.label.side", locale, sideText));
+        }
+        add(parts, values, "skipped", "etl.result.label.skippedColumns", locale);
+        if (error != null) {
+            String errorText = localizeError(error, locale);
+            if (errorText == null) {
+                // An unknown program key must not be half-translated; keep the raw line.
+                return null;
+            }
+            parts.add(message("etl.result.error", locale, errorText));
+        }
+        return String.join(SEP, parts);
+    }
+
+    private void add(List<String> parts, Map<String, String> values, String key,
+                            String messageKey, Locale locale) {
+        String value = values.get(key);
+        if (value != null && !value.isBlank()) {
+            parts.add(message(messageKey, locale, value));
+        }
+    }
+
+    private String message(String key, Locale locale, Object... args) {
+        return messageSource.getMessage(key, args.length == 0 ? null : args, key, locale);
+    }
+
+    private String localizeError(String error, Locale locale) {
+        int colon = error.indexOf(':');
+        String key = colon < 0 ? error : error.substring(0, colon);
+        String suffix = colon < 0 ? "" : error.substring(colon + 1);
+        String text = messageSource.getMessage(key, null, MISSING, locale);
+        if (!MISSING.equals(text)) {
+            return suffix.isEmpty() ? text : text + " " + suffix;
+        }
+        // A key-shaped tail is a program failure whose bundle entry is missing. Returning
+        // null makes the caller preserve the original line instead of exposing a half merge.
+        return key.startsWith("error.") ? null : error;
+    }
+
+    private static Map<String, String> parsePairs(String text, Set<String> allowed) {
+        if (text.isBlank()) {
+            return Map.of();
+        }
+        Map<String, String> values = new LinkedHashMap<>();
+        for (String token : text.trim().split("\\s+")) {
+            int eq = token.indexOf('=');
+            if (eq <= 0 || eq == token.length() - 1) {
+                return null;
+            }
+            String key = token.substring(0, eq);
+            if (!allowed.contains(key) || values.put(key, token.substring(eq + 1)) != null) {
+                return null;
+            }
+        }
+        return values;
+    }
+
+    /** Legacy fallback: translate only the program key after {@code error=}. */
+    private String translateErrorTail(String raw, Locale locale) {
         int at = raw.indexOf(ERROR_MARK);
         if (at < 0) {
             return raw;

@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -71,8 +72,11 @@ class EtlListViewTest {
 
         String batches = section(page, BATCH_MARKER, STANDALONE_MARKER);
         String standalone = page.substring(page.indexOf(STANDALONE_MARKER));
-        assertThat(batches).contains("nightly").contains("orders-member").contains("0 0 3 * * *");
-        assertThat(standalone).contains("lone-task").doesNotContain("orders-member");
+        assertThat(batches).contains("nightly").contains("orders-member").contains("0 0 3 * * *")
+                .contains("href=\"/etl/batches/5\"")
+                .contains("href=\"/etl/7\"");
+        assertThat(standalone).contains("lone-task").doesNotContain("orders-member")
+                .contains("href=\"/etl/9\"");
     }
 
     /**
@@ -111,6 +115,65 @@ class EtlListViewTest {
         assertThat(page).contains("nightly").doesNotContain("/etl/batches/5/run")
                 .doesNotContain("/etl/batches/5/delete")
                 .doesNotContain("href=\"/etl/batches/new\"");
+    }
+
+    @Test
+    void aManualTaskShowsOneStatusAndNeverLooksDisabled() throws Exception {
+        EtlTask lone = task(9L, "lone-task", null, "people");
+        lone.setCronExpression(null);
+        lone.setEnabled(false);
+        when(etlTaskService.findAll()).thenReturn(List.of(lone));
+        when(etlTaskService.connections()).thenReturn(List.of());
+        when(etlTaskService.isRunning(9L)).thenReturn(false);
+        when(etlBatchService.findAll()).thenReturn(List.of());
+
+        String idle = mvc.perform(get("/etl").locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(idle).contains("空闲").doesNotContain("已停用");
+
+        when(etlTaskService.isRunning(9L)).thenReturn(true);
+        String running = mvc.perform(get("/etl").locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(running).contains("运行中").doesNotContain("已停用");
+    }
+
+    @Test
+    void aManualBatchShowsIdleInsteadOfDisabled() throws Exception {
+        EtlBatch batch = batch(5L, "manual-batch");
+        batch.setCronExpression(null);
+        batch.setEnabled(false);
+        when(etlTaskService.findAll()).thenReturn(List.of());
+        when(etlTaskService.connections()).thenReturn(List.of());
+        when(etlBatchService.findAll()).thenReturn(List.of(batch));
+        when(etlBatchService.isRunning(5L)).thenReturn(false);
+
+        String page = mvc.perform(get("/etl").locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        String batches = section(page, BATCH_MARKER, STANDALONE_MARKER);
+        assertThat(batches).contains("空闲").doesNotContain("已停用");
+    }
+
+    @Test
+    void theTaskDetailShowsALocalizedLatestResult() throws Exception {
+        EtlTask lone = task(9L, "lone-task", null, "people");
+        lone.setLastRunTime(java.time.Instant.parse("2026-12-03T14:40:13Z"));
+        lone.setLastRunSuccess(true);
+        lone.setLastRunResult("SUCCESS read=0 written=0 skipped=item_id");
+        when(etlTaskService.findById(9L)).thenReturn(Optional.of(lone));
+        when(etlTaskService.connections()).thenReturn(List.of());
+        when(etlTaskService.isRunning(9L)).thenReturn(false);
+
+        String page = mvc.perform(get("/etl/9").locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("lone-task")
+                .contains("成功 · 读取 0 · 写入 0 · 跳过列 item_id")
+                .doesNotContain("SUCCESS read=0");
     }
 
     private static String section(String page, String startMarker, String endMarker) {

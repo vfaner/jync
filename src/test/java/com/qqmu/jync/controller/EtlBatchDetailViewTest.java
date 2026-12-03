@@ -1,0 +1,96 @@
+package com.qqmu.jync.controller;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
+
+import com.qqmu.jync.model.AppUser;
+import com.qqmu.jync.model.EtlBatch;
+import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.UserRole;
+import com.qqmu.jync.service.auth.SyncUserDetails;
+import com.qqmu.jync.service.etl.EtlBatchService;
+import com.qqmu.jync.service.etl.EtlResultText;
+import com.qqmu.jync.service.etl.EtlTaskService;
+
+/** The batch detail is the name-link target from the ETL list and localizes its last summary. */
+@WebMvcTest(EtlBatchController.class)
+@Import({GlobalModelAdvice.class, EtlResultText.class})
+@TestPropertySource(properties = "app.github-url=https://example.com/repo")
+class EtlBatchDetailViewTest {
+
+    @Autowired
+    private MockMvc mvc;
+
+    @MockitoBean
+    private EtlBatchService etlBatchService;
+
+    @MockitoBean
+    private EtlTaskService etlTaskService;
+
+    @Test
+    void theBatchDetailShowsMembersAndALocalizedLastResult() throws Exception {
+        EtlBatch batch = new EtlBatch();
+        batch.setId(5L);
+        batch.setName("nightly");
+        batch.setSourceDbId(1L);
+        batch.setTargetDbId(2L);
+        batch.setLastRunTime(Instant.parse("2026-12-03T14:40:13Z"));
+        batch.setLastRunSuccess(false);
+        batch.setLastRunResult("PARTIAL members=2 ok=1 failed=1 skipped=0 read=5 written=5");
+        EtlTask member = new EtlTask();
+        member.setId(7L);
+        member.setName("orders");
+        member.setTargetTable("orders");
+        member.setLastRunTime(Instant.parse("2026-12-03T14:40:13Z"));
+        member.setLastRunResult("SUCCESS read=5 written=5");
+
+        when(etlBatchService.findById(5L)).thenReturn(Optional.of(batch));
+        when(etlBatchService.members(5L)).thenReturn(List.of(member));
+        when(etlBatchService.isRunning(5L)).thenReturn(false);
+        when(etlTaskService.isRunning(7L)).thenReturn(false);
+        when(etlTaskService.connections()).thenReturn(List.of());
+
+        String page = mvc.perform(get("/etl/batches/5")
+                        .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("nightly")
+                .contains("部分成功 · 成员 2 · 成功 1 · 失败 1 · 跳过 0 · 读取 5 · 写入 5")
+                .contains("href=\"/etl/7\"")
+                .doesNotContain("PARTIAL members=2");
+    }
+
+    private static RequestPostProcessor asAdmin() {
+        return authentication(principal(UserRole.ADMIN));
+    }
+
+    private static UsernamePasswordAuthenticationToken principal(UserRole role) {
+        AppUser user = new AppUser();
+        user.setId(1L);
+        user.setUsername(role.name().toLowerCase());
+        user.setPasswordHash("not-checked-here");
+        user.setRole(role);
+        SyncUserDetails details = new SyncUserDetails(user, false);
+        return new UsernamePasswordAuthenticationToken(
+                details, null, details.getAuthorities());
+    }
+}
