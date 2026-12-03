@@ -13,6 +13,13 @@ public class ColumnMeta {
     /** Product-specific type name as reported by the driver, e.g. {@code VARCHAR}. */
     private String typeName;
 
+    /**
+     * The vendor's full declaration when the JDBC metadata loses information, e.g. MySQL's
+     * {@code enum('red','green')} / {@code set('a','b')} from {@code information_schema}.
+     * Read and used only for same-family DDL rendering; never part of {@link #signature()}.
+     */
+    private String typeDeclaration;
+
     /** {@link java.sql.Types} constant. */
     private int jdbcType;
 

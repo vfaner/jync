@@ -27,6 +27,16 @@ public class PostgresqlDialect extends PostgresDialect {
     }
 
     @Override
+    protected boolean preservesPgOnlyTypes() {
+        return true;
+    }
+
+    @Override
+    protected boolean supportsMacaddr8() {
+        return true;
+    }
+
+    @Override
     protected String postgresOtherType(ColumnMeta column) {
         String name = column.getTypeName();
         if (name != null && "uuid".equalsIgnoreCase(name.trim())) {

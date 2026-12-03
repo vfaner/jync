@@ -29,6 +29,17 @@ public class OpenGaussDialect extends PostgresDialect {
         return DatabaseType.OPENGAUSS;
     }
 
+    @Override
+    protected boolean preservesPgOnlyTypes() {
+        return true;
+    }
+
+    // openGauss has no macaddr8 (probe: "type macaddr8 does not exist").
+    @Override
+    protected boolean supportsMacaddr8() {
+        return false;
+    }
+
     /**
      * openGauss's pgjdbc-derived driver rejects the generic binary stream for
      * {@code bytea} ("incorrect binary data format in bind parameter N"); a real

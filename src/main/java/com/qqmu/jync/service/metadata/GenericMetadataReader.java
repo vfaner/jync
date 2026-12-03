@@ -354,6 +354,11 @@ public class GenericMetadataReader implements MetadataReader {
         }
         table.getColumns().sort((a, b) -> Integer.compare(a.getOrdinalPosition(), b.getOrdinalPosition()));
 
+        // MySQL's JDBC metadata reports ENUM/SET as the bare type name; the label list lives
+        // in information_schema.COLUMNS.COLUMN_TYPE. Same-family DDL needs it to keep the
+        // column's domain instead of degrading it to VARCHAR.
+        enrichMySqlDeclarations(conn, schema, tableName, table);
+
         // Product-specific autoincrement detection beyond JDBC IS_AUTOINCREMENT (e.g. the
         // 11g sequence+trigger emulation, or identity views the driver misreports).
         enrichAutoIncrementColumns(conn, schema, table);
@@ -401,6 +406,59 @@ public class GenericMetadataReader implements MetadataReader {
                     break;
                 }
             }
+        }
+    }
+
+    /**
+     * MySQL/MariaDB {@code ENUM}/{@code SET} declarations, from
+     * {@code information_schema.COLUMNS.COLUMN_TYPE}. JDBC reports only the bare type name;
+     * without the label list a same-family target would receive VARCHAR and lose the domain.
+     * Failures are advisory: the rows still sync, and the dialect falls back to VARCHAR.
+     */
+    private static void enrichMySqlDeclarations(Connection conn, String schema,
+                                                String tableName, TableMeta table) {
+        try {
+            DatabaseMetaData meta = conn.getMetaData();
+            if (meta == null) {
+                return;
+            }
+            String product = meta.getDatabaseProductName();
+            String lower = product == null ? "" : product.toLowerCase(java.util.Locale.ROOT);
+            if (!lower.contains("mysql") && !lower.contains("mariadb")) {
+                return;
+            }
+            // MySQL's JDBC catalog is the database; the app usually passes it as the schema.
+            String database = schema != null && !schema.isBlank() ? schema : conn.getCatalog();
+            if (database == null || database.isBlank()) {
+                return;
+            }
+            Map<String, String> declarations = new LinkedHashMap<>();
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS"
+                            + " WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?")) {
+                ps.setString(1, database);
+                ps.setString(2, tableName);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        declarations.put(rs.getString(1).toUpperCase(java.util.Locale.ROOT),
+                                rs.getString(2));
+                    }
+                }
+            } catch (SQLException e) {
+                log.debug("information_schema column declarations unavailable for {}: {}",
+                        tableName, e.getMessage());
+                return;
+            }
+            for (ColumnMeta column : table.getColumns()) {
+                String declaration = declarations.get(
+                        column.getName().toUpperCase(java.util.Locale.ROOT));
+                if (declaration != null) {
+                    column.setTypeDeclaration(declaration);
+                }
+            }
+        } catch (SQLException e) {
+            log.debug("Could not read MySQL column declarations for {}: {}",
+                    tableName, e.getMessage());
         }
     }
 

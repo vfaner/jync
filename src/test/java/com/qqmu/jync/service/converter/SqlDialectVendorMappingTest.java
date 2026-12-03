@@ -29,9 +29,11 @@ class SqlDialectVendorMappingTest {
     }
 
     @Test
-    void oracleTargetMapsXmlTypeToClob() {
+    void oracleTargetKeepsXmlTypeNowThatTheValueIsReadAsText() {
+        // JdbcValueNormalizer hands XMLTYPE over as text, and Oracle/DM accept a string on
+        // the XMLTYPE write path, so same-family keeps the native type instead of CLOB.
         assertThat(new OracleDialect().mapType(column(2007, "XMLTYPE"), DatabaseType.ORACLE))
-                .isEqualTo("CLOB");
+                .isEqualTo("XMLTYPE");
     }
 
     @Test

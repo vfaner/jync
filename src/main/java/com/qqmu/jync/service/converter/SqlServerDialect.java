@@ -34,11 +34,74 @@ public class SqlServerDialect extends AbstractSqlDialect {
         // A SQL Server target keeps its native UUID type: an NVARCHAR(36) source value
         // converts implicitly, and the column keeps its index/storage semantics. Other
         // targets have no equivalent and get NVARCHAR(36) through the canonical mapping.
-        if (column.getTypeName() != null
-                && "UNIQUEIDENTIFIER".equalsIgnoreCase(column.getTypeName().trim())) {
-            return "UNIQUEIDENTIFIER";
+        if (column.getTypeName() != null) {
+            String type = column.getTypeName().trim();
+            if ("UNIQUEIDENTIFIER".equalsIgnoreCase(type)) {
+                return "UNIQUEIDENTIFIER";
+            }
+            // SQL Server-to-SQL Server keeps its own dictionary entries too: MONEY is not
+            // DECIMAL, DATETIME is not DATETIME2, VARCHAR is not NVARCHAR and BINARY is not
+            // VARBINARY. The value readers already hand over BigDecimal/Timestamp/String/
+            // byte[], all of which the same-family target binds unchanged.
+            if (sourceType != null
+                    && sourceType.getFamily() == DatabaseType.DialectFamily.SQLSERVER) {
+                String preserved = preservedSqlServerType(column);
+                if (preserved != null) {
+                    return preserved;
+                }
+            }
         }
         return super.mapType(column, sourceType);
+    }
+
+    private static String preservedSqlServerType(ColumnMeta column) {
+        String type = column.getTypeName().trim().toUpperCase(java.util.Locale.ROOT);
+        switch (type) {
+            case "MONEY":
+            case "SMALLMONEY":
+            case "DATETIME":
+            case "SMALLDATETIME":
+            case "TEXT":
+            case "NTEXT":
+            case "IMAGE":
+                return type;
+            case "DATETIME2":
+            case "DATETIMEOFFSET":
+            case "TIME":
+                return type + fractionalSeconds(column);
+            case "VARCHAR":
+            case "NVARCHAR":
+            case "VARBINARY":
+                return type + varyingLength(column, type.equals("NVARCHAR") ? 4000 : 8000);
+            case "CHAR":
+            case "NCHAR":
+            case "BINARY":
+                return fixedLength(column, type.equals("NCHAR") ? 4000 : 8000, type);
+            default:
+                // XML, SQL_VARIANT, GEOGRAPHY/GEOMETRY and ROWVERSION keep their portable
+                // landing: the first three carry driver-private values, and a preserved
+                // ROWVERSION column would reject the explicit value the sync must write.
+                return null;
+        }
+    }
+
+    /** The fractional-seconds precision (0–7); empty means the default (7). */
+    private static String fractionalSeconds(ColumnMeta column) {
+        Integer scale = column.getDecimalDigits();
+        if (scale == null || scale < 0 || scale > 7) {
+            return "";
+        }
+        return "(" + scale + ")";
+    }
+
+    private static String varyingLength(ColumnMeta column, int max) {
+        int size = column.getSize() == null ? 0 : column.getSize();
+        return size <= 0 || size > max ? "(MAX)" : "(" + size + ")";
+    }
+
+    private static String fixedLength(ColumnMeta column, int max, String name) {
+        int size = column.getSize() == null ? 0 : column.getSize();
+        return size <= 0 || size > max ? null : name + "(" + size + ")";
     }
 
     @Override

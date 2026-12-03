@@ -198,6 +198,100 @@ public class OracleDialect extends AbstractSqlDialect {
     }
 
     @Override
+    public String mapType(ColumnMeta column, DatabaseType sourceType) {
+        // Oracle-to-Oracle must not re-type the source's own dictionary entries: DECIMAL is a
+        // synonym for NUMBER, TIMESTAMP is not a DATE, and NVARCHAR2 is not VARCHAR2. The
+        // generic mapping exists for cross-family portability; inside the same product the
+        // native declaration is both valid and the only one that keeps structure sync from
+        // "fixing" a column that was never wrong.
+        //
+        // DM keeps the subset verified against DM8: NUMBER/NCHAR/NVARCHAR2/FLOAT and the
+        // TIMESTAMP variants are accepted and bind the same values. Oracle DATE still lands
+        // as TIMESTAMP because DM's DATE stores only the calendar day (probe: a
+        // 12:34:56 value came back as 00:00:00). YashanDB keeps the portable mapping: it
+        // shares the grammar, not every type name, and was not probed here.
+        if (sourceType != null
+                && sourceType.getFamily() == DatabaseType.DialectFamily.ORACLE
+                && column.getTypeName() != null) {
+            String preserved = oracleProduct
+                    ? preservedOracleType(column)
+                    : dmProduct ? preservedDmType(column, sourceType) : null;
+            if (preserved != null) {
+                return preserved;
+            }
+        }
+        return super.mapType(column, sourceType);
+    }
+
+    /**
+     * DM8's share of the native types. Oracle DATE is excluded unless the source itself is
+     * DM: Oracle's DATE carries a time of day, DM's does not, so only TIMESTAMP preserves the
+     * source value across an Oracle→DM sync. ROWID and INTERVAL stay portable for the reasons
+     * on {@link #preservedOracleType}; XMLTYPE is preserved because the reader now hands it
+     * over as text, which both Oracle and DM accept on the write path.
+     */
+    private static String preservedDmType(ColumnMeta column, DatabaseType sourceType) {
+        String type = column.getTypeName().trim().toUpperCase(Locale.ROOT);
+        if ("DATE".equals(type) && sourceType != DatabaseType.DM) {
+            return null;
+        }
+        return preservedOracleType(column);
+    }
+
+    /** The native type for the Oracle-family types whose value binding is unchanged. */
+    private static String preservedOracleType(ColumnMeta column) {
+        String type = column.getTypeName().trim().toUpperCase(Locale.ROOT);
+        int size = column.getSize() == null ? 0 : column.getSize();
+        switch (type) {
+            case "NUMBER":
+            case "NUMERIC":
+            case "DECIMAL": {
+                if (size <= 0) {
+                    // Unconstrained NUMBER (drivers report scale -127 or nothing).
+                    return "NUMBER";
+                }
+                int scale = column.getDecimalDigits() == null ? 0 : column.getDecimalDigits();
+                if (scale < 0) {
+                    return "NUMBER";
+                }
+                return scale == 0 ? "NUMBER(" + size + ")" : "NUMBER(" + size + "," + scale + ")";
+            }
+            case "DATE":
+                return "DATE";
+            case "NCHAR":
+                return "NCHAR(" + Math.max(size, 1) + ")";
+            case "NVARCHAR2":
+                return "NVARCHAR2(" + (size > 0 ? size : 2000) + ")";
+            case "FLOAT":
+                return "FLOAT";
+            case "TIMESTAMP":
+                return "TIMESTAMP" + timestampPrecision(column);
+            case "TIMESTAMP WITH TIME ZONE":
+                return "TIMESTAMP" + timestampPrecision(column) + " WITH TIME ZONE";
+            case "TIMESTAMP WITH LOCAL TIME ZONE":
+                return "TIMESTAMP" + timestampPrecision(column) + " WITH LOCAL TIME ZONE";
+            case "XMLTYPE":
+                // The reader hands XMLTYPE over as text (getSQLXML), and both Oracle and DM
+                // accept a string on the XMLTYPE write path; the column keeps its XML
+                // semantics instead of degrading to CLOB.
+                return "XMLTYPE";
+            default:
+                // ROWID, LONG and INTERVAL keep their portable landing: their physical
+                // meaning or bind form cannot be carried safely.
+                return null;
+        }
+    }
+
+    /** Oracle's fractional-seconds precision (0–9); empty means the default (6). */
+    private static String timestampPrecision(ColumnMeta column) {
+        Integer scale = column.getDecimalDigits();
+        if (scale == null || scale < 0 || scale > 9) {
+            return "";
+        }
+        return "(" + scale + ")";
+    }
+
+    @Override
     protected String booleanType() {
         // Oracle had no BOOLEAN column type before 23c.
         return "NUMBER(1)";

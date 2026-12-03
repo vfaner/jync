@@ -252,6 +252,16 @@ public class MySqlDialect extends AbstractSqlDialect {
             return null;
         }
         String type = column.getTypeName().trim().toUpperCase(Locale.ROOT);
+        // The server's own COLUMN_TYPE is the most faithful same-family declaration: it keeps
+        // ENUM/SET label lists, BIT widths, spatial types, unsigned/zerofill and the exact
+        // fractional-second precision (the JDBC metadata alone mis-derived DATETIME(3) as
+        // DATETIME(4) when DECIMAL_DIGITS was absent). Values still bind as before: the
+        // numeric BIT image accepts the numeric bind, geometry accepts its bytes, and
+        // ENUM/SET accept their label text.
+        String declaration = column.getTypeDeclaration();
+        if (declaration != null && !declaration.isBlank()) {
+            return declaration.trim();
+        }
         switch (type) {
             case "TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT", "JSON",
                     "TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB" -> {

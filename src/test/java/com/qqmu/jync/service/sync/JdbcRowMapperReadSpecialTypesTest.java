@@ -112,6 +112,21 @@ class JdbcRowMapperReadSpecialTypesTest {
     }
 
     @Test
+    void oracleXmlTypeIsReadAsText() throws Exception {
+        // JdbcValueNormalizer reads XMLTYPE through getString (xdb is on the classpath);
+        // getObject would hand over oracle.xdb.XMLType, which no target driver can bind.
+        ResultSet rs = mockRow(Types.OTHER, "XMLTYPE");
+        when(rs.getString(1)).thenReturn("<a>1</a>");
+        when(rs.wasNull()).thenReturn(false);
+
+        Map<String, Object> row = JdbcRowMapper.readRow(rs, List.of("c"),
+                List.of(Types.OTHER), List.of("XMLTYPE"),
+                com.qqmu.jync.model.DatabaseType.ORACLE);
+
+        assertThat(row.get("c")).isEqualTo("<a>1</a>");
+    }
+
+    @Test
     void nullYearStaysNull() throws Exception {
         ResultSet rs = mockRow(Types.DATE, "YEAR");
         when(rs.getInt(1)).thenReturn(0);

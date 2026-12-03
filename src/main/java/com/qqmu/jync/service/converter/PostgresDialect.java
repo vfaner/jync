@@ -2,6 +2,7 @@ package com.qqmu.jync.service.converter;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Component;
@@ -29,6 +30,75 @@ public class PostgresDialect extends AbstractSqlDialect {
     @Override
     public DatabaseType.DialectFamily family() {
         return DatabaseType.DialectFamily.POSTGRES;
+    }
+
+    /**
+     * Whether this product keeps the PG-only types (interval, network types, xml and the
+     * built-in array types) as native columns. Only products whose connection URL is
+     * forced to {@code stringtype=unspecified} qualify: Jync reads those values as the
+     * server's text and the server infers the column type. The shared family dialect
+     * (Vastbase, OSCAR) keeps the portable landing.
+     */
+    protected boolean preservesPgOnlyTypes() {
+        return false;
+    }
+
+    /** Whether the product has PostgreSQL 10's {@code macaddr8}. */
+    protected boolean supportsMacaddr8() {
+        return false;
+    }
+
+    @Override
+    public String mapType(ColumnMeta column, DatabaseType sourceType) {
+        if (preservesPgOnlyTypes() && sourceType != null
+                && sourceType.getFamily() == DatabaseType.DialectFamily.POSTGRES
+                && column.getTypeName() != null) {
+            String preserved = preservedPgOnlyType(
+                    column.getTypeName().trim().toLowerCase(Locale.ROOT));
+            if (preserved != null) {
+                return preserved;
+            }
+        }
+        return super.mapType(column, sourceType);
+    }
+
+    private String preservedPgOnlyType(String type) {
+        switch (type) {
+            case "uuid":
+                return "UUID";
+            case "interval":
+                return "INTERVAL";
+            case "inet":
+                return "INET";
+            case "cidr":
+                return "CIDR";
+            case "macaddr":
+                return "MACADDR";
+            case "macaddr8":
+                return supportsMacaddr8() ? "MACADDR8" : null;
+            case "xml":
+                return "XML";
+            default:
+                return type.startsWith("_") ? arrayType(type.substring(1)) : null;
+        }
+    }
+
+    /**
+     * A PostgreSQL array's JDBC type name is the internal {@code _element} spelling; the DDL
+     * is {@code element[]}. Only the common built-in element types are rendered: a
+     * user-defined enum or extension type does not exist on the target, and the
+     * special-element arrays (uuid/json/interval/network/xml) were not probed as arrays, so
+     * they keep the text landing until they are.
+     */
+    private String arrayType(String element) {
+        switch (element) {
+            case "int2", "int4", "int8", "float4", "float8", "numeric", "bool", "text",
+                    "varchar", "bpchar", "date", "time", "timetz", "timestamp",
+                    "timestamptz", "bytea":
+                return element + "[]";
+            default:
+                return null;
+        }
     }
 
     /**
