@@ -54,6 +54,8 @@
     <!--/* 基底 URL 必须提前算好：Thymeleaf 的片段调用参数里不认
            @{/x}(k=v) 这种带参链接表达式（括号配对会把签名解析搞崩），
            所以在外层 th:with 里先展开成普通字符串再传进去。 */-->
+    <div th:replace="~{fragments/change-log-tabs :: tabs}"></div>
+
     <div class="card" id="log-card"
          th:with="pagerBase=@{/change-logs(projectId=${selectedProjectId},
                                             failedOnly=${failedOnly} ? 'true' : null)}">

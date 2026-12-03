@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<body>
+<th:block th:fragment="tabs" th:remove="tag">
+<div class="seg" role="group" style="margin-bottom:16px">
+    <a class="seg-btn" th:classappend="${logType == 'SYNC'} ? 'is-active' : ''"
+       th:href="@{/change-logs(type='SYNC')}" th:text="#{log.tab.sync}">Realtime sync</a>
+    <a class="seg-btn" th:classappend="${logType == 'ETL'} ? 'is-active' : ''"
+       th:href="@{/change-logs(type='ETL')}" th:text="#{log.tab.etl}">ETL</a>
+    <a class="seg-btn" th:classappend="${logType == 'MIGRATION'} ? 'is-active' : ''"
+       th:href="@{/change-logs(type='MIGRATION')}" th:text="#{log.tab.migration}">Migration</a>
+</div>
+</th:block>
+</body>
+</html>

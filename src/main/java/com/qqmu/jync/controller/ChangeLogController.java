@@ -1,6 +1,8 @@
 package com.qqmu.jync.controller;
 
 import java.util.List;
+import java.util.Locale;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -21,6 +23,19 @@ import org.springframework.web.bind.annotation.ResponseBody;
 
 import com.qqmu.jync.dto.Pager;
 import com.qqmu.jync.model.ChangeLog;
+import com.qqmu.jync.repository.MigrationTaskRepository;
+import com.qqmu.jync.repository.MigrationRunRepository;
+import com.qqmu.jync.repository.EtlBatchRepository;
+import com.qqmu.jync.repository.EtlTaskRepository;
+import com.qqmu.jync.repository.EtlBatchRunRepository;
+import com.qqmu.jync.repository.EtlRunRepository;
+import com.qqmu.jync.model.MigrationTask;
+import com.qqmu.jync.model.MigrationRunStatus;
+import com.qqmu.jync.model.MigrationRun;
+import com.qqmu.jync.model.EtlBatch;
+import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.EtlBatchRun;
+import com.qqmu.jync.model.EtlRun;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.service.ChangeLogService;
 import com.qqmu.jync.service.ProjectService;
@@ -49,6 +64,20 @@ public class ChangeLogController {
     @Autowired(required = false)
     private MessageSource messageSource;
 
+    /** Optional ETL/migration histories: sync-only WebMvcTest slices do not need them. */
+    @Autowired(required = false)
+    private EtlRunRepository etlRunRepository;
+    @Autowired(required = false)
+    private EtlBatchRunRepository etlBatchRunRepository;
+    @Autowired(required = false)
+    private EtlTaskRepository etlTaskRepository;
+    @Autowired(required = false)
+    private EtlBatchRepository etlBatchRepository;
+    @Autowired(required = false)
+    private MigrationRunRepository migrationRunRepository;
+    @Autowired(required = false)
+    private MigrationTaskRepository migrationTaskRepository;
+
     public ChangeLogController(ChangeLogService changeLogService,
                                ProjectService projectService) {
         this.changeLogService = changeLogService;
@@ -58,11 +87,27 @@ public class ChangeLogController {
     @GetMapping("/change-logs")
     public String list(@RequestParam(required = false) Long projectId,
                        @RequestParam(required = false, defaultValue = "false") Boolean failedOnly,
+                       @RequestParam(defaultValue = "SYNC") String type,
+                       @RequestParam(required = false) Long etlTaskId,
+                       @RequestParam(required = false) Long etlBatchId,
+                       @RequestParam(required = false) Boolean etlSuccess,
+                       @RequestParam(required = false) Integer etlPage,
+                       @RequestParam(required = false) Integer etlBatchPage,
+                       @RequestParam(required = false) String migrationStatus,
+                       @RequestParam(required = false) Integer migrationPage,
                        @RequestParam(defaultValue = "1") Integer page,
                        @RequestParam(required = false) Integer size,
                        @RequestParam(required = false) Integer spanL,
                        @RequestParam(required = false) Integer spanR,
                        Model model) {
+        String logType = type == null ? "SYNC" : type.trim().toUpperCase(Locale.ROOT);
+        if ("ETL".equals(logType)) {
+            return listEtl(etlTaskId, etlBatchId, etlSuccess, etlPage, etlBatchPage, model);
+        }
+        if ("MIGRATION".equals(logType)) {
+            return listMigration(migrationStatus, migrationPage, model);
+        }
+        model.addAttribute("logType", "SYNC");
         boolean errorsOnly = Boolean.TRUE.equals(failedOnly);
         // Count first: the pager clamps the requested page to the real page count, and the
         // clamped value is what the row query must use.
@@ -93,6 +138,73 @@ public class ChangeLogController {
         model.addAttribute("purgeMaxDate",
                 com.qqmu.jync.util.LogPurgeDates.maxSelectable().toString());
         return "change-logs";
+    }
+
+    private String listEtl(Long etlTaskId, Long etlBatchId, Boolean success,
+                           Integer etlPage, Integer etlBatchPage, Model model) {
+        int taskPage = Math.max(0, etlPage == null ? 0 : etlPage);
+        int batchPage = Math.max(0, etlBatchPage == null ? 0 : etlBatchPage);
+        PageRequest taskRequest = PageRequest.of(taskPage, 50);
+        PageRequest batchRequest = PageRequest.of(batchPage, 50);
+        Page<EtlRun> taskRuns = etlRunRepository == null
+                ? Page.empty(taskRequest)
+                : etlRunRepository.search(etlTaskId, success, taskRequest);
+        Page<EtlBatchRun> batchRuns = etlBatchRunRepository == null
+                ? Page.empty(batchRequest)
+                : etlBatchRunRepository.search(etlBatchId, success, batchRequest);
+        Map<Long, String> taskNames = new HashMap<>();
+        Map<Long, String> batchNames = new HashMap<>();
+        List<EtlTask> etlTasks = etlTaskRepository == null ? List.of() : etlTaskRepository.findAll();
+        List<EtlBatch> etlBatches = etlBatchRepository == null ? List.of() : etlBatchRepository.findAll();
+        for (EtlTask task : etlTasks) {
+            taskNames.put(task.getId(), task.getName());
+        }
+        for (EtlBatch batch : etlBatches) {
+            batchNames.put(batch.getId(), batch.getName());
+        }
+        model.addAttribute("logType", "ETL");
+        model.addAttribute("taskRuns", taskRuns);
+        model.addAttribute("batchRuns", batchRuns);
+        model.addAttribute("taskNames", taskNames);
+        model.addAttribute("batchNames", batchNames);
+        model.addAttribute("etlTasks", etlTasks);
+        model.addAttribute("etlBatches", etlBatches);
+        model.addAttribute("etlTaskId", etlTaskId);
+        model.addAttribute("etlBatchId", etlBatchId);
+        model.addAttribute("etlSuccess", success);
+        return "change-logs-task";
+    }
+
+    private String listMigration(String status, Integer migrationPage, Model model) {
+        int page = Math.max(0, migrationPage == null ? 0 : migrationPage);
+        PageRequest request = PageRequest.of(page, 50);
+        MigrationRunStatus parsed = null;
+        if (status != null && !status.isBlank()) {
+            try {
+                parsed = MigrationRunStatus.valueOf(status.trim().toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException ignored) {
+                parsed = null;
+            }
+        }
+        Page<MigrationRun> runs = migrationRunRepository == null
+                ? Page.empty(request)
+                : parsed == null
+                ? migrationRunRepository.findAllByOrderByStartedAtDesc(request)
+                : migrationRunRepository.findByStatusOrderByStartedAtDesc(parsed, request);
+        Map<Long, String> names = new HashMap<>();
+        Map<Long, com.qqmu.jync.model.MigrationType> types = new HashMap<>();
+        if (migrationTaskRepository != null) {
+            for (MigrationTask task : migrationTaskRepository.findAllByOrderByIdDesc()) {
+                names.put(task.getId(), task.getName());
+                types.put(task.getId(), task.getType());
+            }
+        }
+        model.addAttribute("logType", "MIGRATION");
+        model.addAttribute("migrationRuns", runs);
+        model.addAttribute("migrationNames", names);
+        model.addAttribute("migrationTypes", types);
+        model.addAttribute("migrationStatus", status);
+        return "change-logs-task";
     }
 
     /**

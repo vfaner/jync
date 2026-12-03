@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: page(~{::content}, ~{::scripts}, 'change-logs', 'log.title')}">
+<body>
+<th:block th:fragment="content" th:remove="tag">
+<div th:remove="tag">
+
+    <div class="page-head">
+        <div>
+            <h1 th:text="#{log.title}">Change log</h1>
+            <p class="sub" th:text="#{log.hint}">Execution history across realtime sync, ETL and dedicated migration.</p>
+        </div>
+        <div class="page-actions">
+            <a class="btn btn-ghost btn-sm" th:href="@{/change-logs(type='SYNC')}">
+                <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{log.tab.sync}">Realtime sync</span>
+            </a>
+        </div>
+    </div>
+
+    <div th:replace="~{fragments/change-log-tabs :: tabs}"></div>
+
+    <th:block th:if="${logType == 'ETL'}">
+        <form method="get" th:action="@{/change-logs}" class="card" style="margin-bottom:16px">
+            <input type="hidden" name="type" value="ETL">
+            <div class="card-body" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">
+                <div class="field" style="margin:0">
+                    <label for="etlTaskId" th:text="#{log.etlTaskRuns}">ETL task</label>
+                    <select class="select" id="etlTaskId" name="etlTaskId">
+                        <option value="" th:text="#{log.all}">All</option>
+                        <option th:each="task : ${etlTasks}" th:value="${task.id}"
+                                th:selected="${etlTaskId != null and task.id == etlTaskId}"
+                                th:text="${task.name}">task</option>
+                    </select>
+                </div>
+                <div class="field" style="margin:0">
+                    <label for="etlBatchId" th:text="#{log.etlBatchRuns}">ETL batch</label>
+                    <select class="select" id="etlBatchId" name="etlBatchId">
+                        <option value="" th:text="#{log.all}">All</option>
+                        <option th:each="batch : ${etlBatches}" th:value="${batch.id}"
+                                th:selected="${etlBatchId != null and batch.id == etlBatchId}"
+                                th:text="${batch.name}">batch</option>
+                    </select>
+                </div>
+                <div class="field" style="margin:0">
+                    <label for="etlSuccess" th:text="#{common.status}">Status</label>
+                    <select class="select" id="etlSuccess" name="etlSuccess">
+                        <option value="" th:text="#{log.all}">All</option>
+                        <option value="true" th:selected="${etlSuccess != null and etlSuccess}"
+                                th:text="#{etl.result.status.SUCCESS}">Success</option>
+                        <option value="false" th:selected="${etlSuccess != null and !etlSuccess}"
+                                th:text="#{etl.result.status.FAILED}">Failed</option>
+                    </select>
+                </div>
+                <button type="submit" class="btn btn-ghost btn-sm" th:text="#{etl.monitor.apply}">Apply</button>
+            </div>
+        </form>
+
+        <div class="card" style="margin-bottom:16px">
+            <div class="card-head">
+                <h2><svg class="ico"><use href="#list-check"/></svg>
+                    <span th:text="#{log.etlTaskRuns}">ETL task runs</span></h2>
+            </div>
+            <div class="card-body tight">
+                <div class="empty" th:if="${taskRuns.totalElements == 0}">
+                    <p th:text="#{log.noEtlRuns}">No ETL runs yet.</p>
+                </div>
+                <div class="tbl-wrap" th:unless="${taskRuns.totalElements == 0}">
+                    <table class="tbl">
+                        <thead>
+                        <tr>
+                            <th th:text="#{common.name}">Name</th>
+                            <th th:text="#{etl.monitor.started}">Started</th>
+                            <th th:text="#{etl.monitor.finished}">Finished</th>
+                            <th th:text="#{etl.monitor.duration}">Duration</th>
+                            <th th:text="#{etl.monitor.rowsReadWritten}">Read / written</th>
+                            <th th:text="#{etl.monitor.trigger}">Trigger</th>
+                            <th th:text="#{common.status}">Status</th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        <tr th:each="run : ${taskRuns.content}">
+                            <td>
+                                <a class="name-link" th:if="${run.etlTaskId != null}"
+                                   th:href="@{/etl/{id}(id=${run.etlTaskId})}"
+                                   th:text="${taskNames.get(run.etlTaskId) != null
+                                            ? taskNames.get(run.etlTaskId) : run.etlTaskId}">task</a>
+                            </td>
+                            <td class="small muted nowrap"
+                                th:text="${run.startedAt != null}
+                                         ? ${#temporals.format(run.startedAt, 'yyyy-MM-dd HH:mm:ss')}
+                                         : #{common.never}">—</td>
+                            <td class="small muted nowrap"
+                                th:text="${run.occurredAt != null}
+                                         ? ${#temporals.format(run.occurredAt, 'yyyy-MM-dd HH:mm:ss')}
+                                         : #{common.never}">—</td>
+                            <td class="small"
+                                th:text="${run.durationMs != null
+                                         ? #numbers.formatDecimal(run.durationMs / 1000.0, 0, 1) + ' s'
+                                         : '—'}">—</td>
+                            <td class="small"
+                                th:text="|${run.rowsRead != null ? run.rowsRead : 0} / ${run.affectedRows != null ? run.affectedRows : 0}|">0 / 0</td>
+                            <td class="small"
+                                th:text="${run.triggerType != null
+                                         ? #messages.msg('etl.run.trigger.' + run.triggerType) : '—'}">—</td>
+                            <td>
+                                <span class="badge"
+                                      th:classappend="${run.skipped} ? 'badge-mute' : (${run.canceled} ? 'badge-mute' : (${run.success} ? 'badge-ok' : 'badge-danger'))"
+                                      th:title="${run.skipReason}"
+                                      th:text="${run.skipped} ? #{etl.result.status.SKIPPED} : (${run.canceled} ? #{etl.result.status.CANCELED} : (${run.success} ? #{etl.result.status.SUCCESS} : #{etl.result.status.FAILED}))">Status</span>
+                            </td>
+                        </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div class="btn-row" style="justify-content:flex-end;margin-top:10px"
+                     th:if="${taskRuns.totalPages > 1}">
+                    <a class="btn btn-ghost btn-sm" th:if="${taskRuns.hasPrevious()}"
+                       th:href="@{/change-logs(type='ETL',etlTaskId=${etlTaskId},etlBatchId=${etlBatchId},etlSuccess=${etlSuccess},etlPage=${taskRuns.number - 1},etlBatchPage=${batchRuns.number})}"
+                       th:text="#{etl.monitor.previous}">Previous</a>
+                    <span class="small muted" th:text="|${taskRuns.number + 1} / ${taskRuns.totalPages}|">1 / 1</span>
+                    <a class="btn btn-ghost btn-sm" th:if="${taskRuns.hasNext()}"
+                       th:href="@{/change-logs(type='ETL',etlTaskId=${etlTaskId},etlBatchId=${etlBatchId},etlSuccess=${etlSuccess},etlPage=${taskRuns.number + 1},etlBatchPage=${batchRuns.number})}"
+                       th:text="#{etl.monitor.next}">Next</a>
+                </div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-head">
+                <h2><svg class="ico"><use href="#diagram-3"/></svg>
+                    <span th:text="#{log.etlBatchRuns}">ETL batch runs</span></h2>
+            </div>
+            <div class="card-body tight">
+                <div class="empty" th:if="${batchRuns.totalElements == 0}">
+                    <p th:text="#{log.noEtlRuns}">No ETL runs yet.</p>
+                </div>
+                <div class="tbl-wrap" th:unless="${batchRuns.totalElements == 0}">
+                    <table class="tbl">
+                        <thead>
+                        <tr>
+                            <th th:text="#{common.name}">Name</th>
+                            <th th:text="#{etl.monitor.started}">Started</th>
+                            <th th:text="#{etl.monitor.finished}">Finished</th>
+                            <th th:text="#{etl.monitor.duration}">Duration</th>
+                            <th th:text="#{etl.monitor.members}">Members</th>
+                            <th th:text="#{etl.monitor.rowsReadWritten}">Read / written</th>
+                            <th th:text="#{etl.monitor.trigger}">Trigger</th>
+                            <th th:text="#{common.status}">Status</th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        <tr th:each="run : ${batchRuns.content}">
+                            <td>
+                                <a class="name-link" th:href="@{/etl/batches/{id}(id=${run.batchId})}"
+                                   th:text="${batchNames.get(run.batchId) != null
+                                            ? batchNames.get(run.batchId) : run.batchId}">batch</a>
+                            </td>
+                            <td class="small muted nowrap"
+                                th:text="${#temporals.format(run.startedAt, 'yyyy-MM-dd HH:mm:ss')}">—</td>
+                            <td class="small muted nowrap"
+                                th:text="${#temporals.format(run.finishedAt, 'yyyy-MM-dd HH:mm:ss')}">—</td>
+                            <td class="small"
+                                th:text="${#numbers.formatDecimal(run.durationMs / 1000.0, 0, 1) + ' s'}">—</td>
+                            <td class="small" th:text="|${run.okCount}/${run.members}|">—</td>
+                            <td class="small" th:text="|${run.rowsRead} / ${run.rowsWritten}|">0 / 0</td>
+                            <td class="small"
+                                th:text="${#messages.msg('etl.run.trigger.' + run.triggerType)}">—</td>
+                            <td>
+                                <span class="badge"
+                                      th:classappend="${run.skipped} ? 'badge-mute' : (${run.canceled} ? 'badge-mute' : (${run.success} ? 'badge-ok' : 'badge-danger'))"
+                                      th:text="${run.skipped} ? #{etl.result.status.SKIPPED} : (${run.canceled} ? #{etl.result.status.CANCELED} : (${run.success} ? #{etl.result.status.SUCCESS} : #{etl.result.status.PARTIAL}))">Status</span>
+                            </td>
+                        </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div class="btn-row" style="justify-content:flex-end;margin-top:10px"
+                     th:if="${batchRuns.totalPages > 1}">
+                    <a class="btn btn-ghost btn-sm" th:if="${batchRuns.hasPrevious()}"
+                       th:href="@{/change-logs(type='ETL',etlTaskId=${etlTaskId},etlBatchId=${etlBatchId},etlSuccess=${etlSuccess},etlPage=${taskRuns.number},etlBatchPage=${batchRuns.number - 1})}"
+                       th:text="#{etl.monitor.previous}">Previous</a>
+                    <span class="small muted" th:text="|${batchRuns.number + 1} / ${batchRuns.totalPages}|">1 / 1</span>
+                    <a class="btn btn-ghost btn-sm" th:if="${batchRuns.hasNext()}"
+                       th:href="@{/change-logs(type='ETL',etlTaskId=${etlTaskId},etlBatchId=${etlBatchId},etlSuccess=${etlSuccess},etlPage=${taskRuns.number},etlBatchPage=${batchRuns.number + 1})}"
+                       th:text="#{etl.monitor.next}">Next</a>
+                </div>
+            </div>
+        </div>
+    </th:block>
+
+    <th:block th:if="${logType == 'MIGRATION'}">
+        <form method="get" th:action="@{/change-logs}" class="card" style="margin-bottom:16px">
+            <input type="hidden" name="type" value="MIGRATION">
+            <div class="card-body" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">
+                <div class="field" style="margin:0">
+                    <label for="migrationStatus" th:text="#{common.status}">Status</label>
+                    <select class="select" id="migrationStatus" name="migrationStatus">
+                        <option value="" th:text="#{log.all}">All</option>
+                        <option value="SUCCESS" th:selected="${migrationStatus == 'SUCCESS'}"
+                                th:text="#{migration.run.status.SUCCESS}">Success</option>
+                        <option value="FAILED" th:selected="${migrationStatus == 'FAILED'}"
+                                th:text="#{migration.run.status.FAILED}">Failed</option>
+                        <option value="CANCELLED" th:selected="${migrationStatus == 'CANCELLED'}"
+                                th:text="#{migration.run.status.CANCELLED}">Cancelled</option>
+                        <option value="RUNNING" th:selected="${migrationStatus == 'RUNNING'}"
+                                th:text="#{migration.run.status.RUNNING}">Running</option>
+                    </select>
+                </div>
+                <button type="submit" class="btn btn-ghost btn-sm" th:text="#{etl.monitor.apply}">Apply</button>
+            </div>
+        </form>
+
+        <div class="card">
+            <div class="card-head">
+                <h2><svg class="ico"><use href="#arrow-left-right"/></svg>
+                    <span th:text="#{log.migrationRuns}">Migration runs</span></h2>
+            </div>
+            <div class="card-body tight">
+                <div class="empty" th:if="${migrationRuns.totalElements == 0}">
+                    <p th:text="#{log.noMigrationRuns}">No migration runs yet.</p>
+                </div>
+                <div class="tbl-wrap" th:unless="${migrationRuns.totalElements == 0}">
+                    <table class="tbl">
+                        <thead>
+                        <tr>
+                            <th th:text="#{common.name}">Name</th>
+                            <th th:text="#{etl.monitor.started}">Started</th>
+                            <th th:text="#{etl.monitor.finished}">Finished</th>
+                            <th th:text="#{common.status}">Status</th>
+                            <th th:text="#{etl.monitor.trigger}">Trigger</th>
+                            <th th:text="#{etl.monitor.members}">Indices</th>
+                            <th th:text="#{etl.monitor.rowsReadWritten}">Read / written</th>
+                            <th th:text="#{common.details}">Message</th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        <tr th:each="run : ${migrationRuns.content}">
+                            <td>
+                                <a class="name-link"
+                                   th:if="${run.migrationTaskId != null and migrationTypes.get(run.migrationTaskId) != null}"
+                                   th:href="@{/migrations/{type}/{id}(type=${migrationTypes.get(run.migrationTaskId).key()},id=${run.migrationTaskId})}"
+                                   th:text="${migrationNames.get(run.migrationTaskId) != null
+                                            ? migrationNames.get(run.migrationTaskId) : run.migrationTaskId}">task</a>
+                            </td>
+                            <td class="small muted nowrap"
+                                th:text="${#temporals.format(run.startedAt, 'yyyy-MM-dd HH:mm:ss')}">—</td>
+                            <td class="small muted nowrap"
+                                th:text="${run.finishedAt != null
+                                         ? #temporals.format(run.finishedAt, 'yyyy-MM-dd HH:mm:ss') : '—'}">—</td>
+                            <td>
+                                <span class="badge"
+                                      th:classappend="${run.status.name() == 'SUCCESS'} ? 'badge-ok'
+                                                      : (${run.status.name() == 'FAILED' or run.status.name() == 'INTERRUPTED'} ? 'badge-danger' : 'badge-mute')"
+                                      th:text="#{${'migration.run.status.' + run.status.name()}}">—</span>
+                            </td>
+                            <td class="small" th:text="#{${'migration.run.trigger.' + run.triggerType.name()}}">—</td>
+                            <td class="small" th:text="|${run.indicesSucceeded}/${run.indicesTotal}|">—</td>
+                            <td class="small" th:text="|${run.documentsRead} / ${run.documentsWritten}|">0 / 0</td>
+                            <td class="small" style="max-width:420px"
+                                th:text="${run.message != null
+                                         ? (#messages.msgOrNull(run.message) ?: run.message) : ''}">message</td>
+                        </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div class="btn-row" style="justify-content:flex-end;margin-top:10px"
+                     th:if="${migrationRuns.totalPages > 1}">
+                    <a class="btn btn-ghost btn-sm" th:if="${migrationRuns.hasPrevious()}"
+                       th:href="@{/change-logs(type='MIGRATION',migrationStatus=${migrationStatus},migrationPage=${migrationRuns.number - 1})}"
+                       th:text="#{etl.monitor.previous}">Previous</a>
+                    <span class="small muted" th:text="|${migrationRuns.number + 1} / ${migrationRuns.totalPages}|">1 / 1</span>
+                    <a class="btn btn-ghost btn-sm" th:if="${migrationRuns.hasNext()}"
+                       th:href="@{/change-logs(type='MIGRATION',migrationStatus=${migrationStatus},migrationPage=${migrationRuns.number + 1})}"
+                       th:text="#{etl.monitor.next}">Next</a>
+                </div>
+            </div>
+        </div>
+    </th:block>
+
+</div>
+</th:block>
+
+<th:block th:fragment="scripts" th:remove="tag"></th:block>
+</body>
+</html>

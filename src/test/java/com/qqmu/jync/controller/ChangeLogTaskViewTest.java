@@ -1,0 +1,164 @@
+package com.qqmu.jync.controller;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Locale;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
+
+import com.qqmu.jync.model.AppUser;
+import com.qqmu.jync.model.EtlBatch;
+import com.qqmu.jync.model.EtlBatchRun;
+import com.qqmu.jync.model.EtlRun;
+import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.MigrationRun;
+import com.qqmu.jync.model.MigrationRunStatus;
+import com.qqmu.jync.model.MigrationRunTrigger;
+import com.qqmu.jync.model.MigrationTask;
+import com.qqmu.jync.model.MigrationType;
+import com.qqmu.jync.model.UserRole;
+import com.qqmu.jync.repository.EtlBatchRepository;
+import com.qqmu.jync.repository.EtlBatchRunRepository;
+import com.qqmu.jync.repository.EtlRunRepository;
+import com.qqmu.jync.repository.EtlTaskRepository;
+import com.qqmu.jync.repository.MigrationRunRepository;
+import com.qqmu.jync.repository.MigrationTaskRepository;
+import com.qqmu.jync.service.ChangeLogDetailsLocalizer;
+import com.qqmu.jync.service.ChangeLogService;
+import com.qqmu.jync.service.ProjectService;
+import com.qqmu.jync.service.auth.SyncUserDetails;
+
+@WebMvcTest(ChangeLogController.class)
+@Import({GlobalModelAdvice.class, ChangeLogDetailsLocalizer.class})
+@TestPropertySource(properties = "app.github-url=https://example.com/repo")
+class ChangeLogTaskViewTest {
+
+    @Autowired
+    private MockMvc mvc;
+
+    @MockitoBean private ChangeLogService changeLogService;
+    @MockitoBean private ProjectService projectService;
+    @MockitoBean private EtlRunRepository etlRunRepository;
+    @MockitoBean private EtlBatchRunRepository etlBatchRunRepository;
+    @MockitoBean private EtlTaskRepository etlTaskRepository;
+    @MockitoBean private EtlBatchRepository etlBatchRepository;
+    @MockitoBean private MigrationRunRepository migrationRunRepository;
+    @MockitoBean private MigrationTaskRepository migrationTaskRepository;
+
+    @Test
+    void theEtlTabShowsTaskAndBatchRuns() throws Exception {
+        EtlTask task = new EtlTask();
+        task.setId(7L);
+        task.setName("orders");
+        EtlRun run = new EtlRun();
+        run.setEtlTaskId(7L);
+        run.setSuccess(true);
+        run.setStartedAt(Instant.parse("2026-12-04T00:00:00Z"));
+        run.setOccurredAt(Instant.parse("2026-12-04T00:00:05Z"));
+        run.setDurationMs(5_000L);
+        run.setRowsRead(10L);
+        run.setAffectedRows(10);
+        run.setTriggerType("MANUAL");
+        EtlBatch batch = new EtlBatch();
+        batch.setId(5L);
+        batch.setName("nightly");
+        EtlBatchRun batchRun = new EtlBatchRun();
+        batchRun.setRunId("run-1");
+        batchRun.setBatchId(5L);
+        batchRun.setStartedAt(Instant.parse("2026-12-04T00:00:00Z"));
+        batchRun.setFinishedAt(Instant.parse("2026-12-04T00:00:10Z"));
+        batchRun.setDurationMs(10_000L);
+        batchRun.setTriggerType("SCHEDULE");
+        batchRun.setSuccess(true);
+        batchRun.setMembers(1);
+        batchRun.setOkCount(1);
+        batchRun.setFailedCount(0);
+        batchRun.setSkippedCount(0);
+        batchRun.setRowsRead(10L);
+        batchRun.setRowsWritten(10L);
+
+        when(etlTaskRepository.findAll()).thenReturn(List.of(task));
+        when(etlBatchRepository.findAll()).thenReturn(List.of(batch));
+        when(etlRunRepository.search(any(), any(), any()))
+                .thenReturn(new PageImpl<>(List.of(run), PageRequest.of(0, 50), 1));
+        when(etlBatchRunRepository.search(any(), any(), any()))
+                .thenReturn(new PageImpl<>(List.of(batchRun), PageRequest.of(0, 50), 1));
+
+        String page = mvc.perform(get("/change-logs?type=ETL")
+                        .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("ETL 任务运行")
+                .contains("ETL 批次运行")
+                .contains("orders")
+                .contains("nightly")
+                .contains("href=\"/etl/7\"")
+                .contains("href=\"/etl/batches/5\"");
+    }
+
+    @Test
+    void theMigrationTabShowsRunHistoryAndLinksTheTask() throws Exception {
+        MigrationTask task = new MigrationTask();
+        task.setId(9L);
+        task.setName("mongo-copy");
+        task.setType(MigrationType.MONGODB_TO_MONGODB);
+        MigrationRun run = new MigrationRun();
+        run.setMigrationTaskId(9L);
+        run.setStatus(MigrationRunStatus.SUCCESS);
+        run.setTriggerType(MigrationRunTrigger.MANUAL);
+        run.setStartedAt(Instant.parse("2026-12-04T00:00:00Z"));
+        run.setFinishedAt(Instant.parse("2026-12-04T00:00:10Z"));
+        run.setIndicesTotal(2);
+        run.setIndicesSucceeded(2);
+        run.setIndicesFailed(0);
+        run.setDocumentsRead(20L);
+        run.setDocumentsWritten(20L);
+
+        when(migrationTaskRepository.findAllByOrderByIdDesc()).thenReturn(List.of(task));
+        when(migrationRunRepository.findAllByOrderByStartedAtDesc(any()))
+                .thenReturn(new PageImpl<>(List.of(run), PageRequest.of(0, 50), 1));
+
+        String page = mvc.perform(get("/change-logs?type=MIGRATION")
+                        .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("专属迁移运行")
+                .contains("mongo-copy")
+                .contains("href=\"/migrations/mongodb-to-mongodb/9\"")
+                .contains("成功");
+    }
+
+    private static RequestPostProcessor asAdmin() {
+        return authentication(principal(UserRole.ADMIN));
+    }
+
+    private static UsernamePasswordAuthenticationToken principal(UserRole role) {
+        AppUser user = new AppUser();
+        user.setId(1L);
+        user.setUsername(role.name().toLowerCase());
+        user.setPasswordHash("not-checked-here");
+        user.setRole(role);
+        SyncUserDetails details = new SyncUserDetails(user, false);
+        return new UsernamePasswordAuthenticationToken(
+                details, null, details.getAuthorities());
+    }
+}
