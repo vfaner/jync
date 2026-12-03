@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.util.Optional;
@@ -55,7 +56,7 @@ class EtlTaskServiceVariablesTest {
     @BeforeEach
     void setUp() {
         guard = new EtlExecutionGuard();
-        service = new EtlTaskService(taskRepository, runRepository, databaseConfigService, runner,
+        service = new EtlTaskService(taskRepository, runRepository, mock(EtlProgressStore.class), databaseConfigService, runner,
                 checkpointStore, dataSourceManager, guard, Runnable::run, events);
     }
 

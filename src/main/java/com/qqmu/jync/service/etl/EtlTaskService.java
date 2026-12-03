@@ -35,6 +35,7 @@ public class EtlTaskService {
 
     private final EtlTaskRepository taskRepository;
     private final EtlRunRepository runRepository;
+    private final EtlProgressStore progressStore;
     private final DatabaseConfigService databaseConfigService;
     private final EtlRunner runner;
     private final EtlCheckpointStore checkpointStore;
@@ -45,6 +46,7 @@ public class EtlTaskService {
 
     public EtlTaskService(EtlTaskRepository taskRepository,
                           EtlRunRepository runRepository,
+                          EtlProgressStore progressStore,
                           DatabaseConfigService databaseConfigService,
                           EtlRunner runner,
                           EtlCheckpointStore checkpointStore,
@@ -54,6 +56,7 @@ public class EtlTaskService {
                           ApplicationEventPublisher events) {
         this.taskRepository = taskRepository;
         this.runRepository = runRepository;
+        this.progressStore = progressStore;
         this.databaseConfigService = databaseConfigService;
         this.runner = runner;
         this.checkpointStore = checkpointStore;
@@ -76,6 +79,16 @@ public class EtlTaskService {
     /** The task detail's recent history, newest first; bounded for an old installation. */
     public List<EtlRun> recentRuns(Long taskId) {
         return runRepository.findTop20ByEtlTaskIdOrderByOccurredAtDesc(taskId);
+    }
+
+    /** Live progress for the detail page; empty when the task is not currently copying. */
+    public java.util.Optional<com.qqmu.jync.model.EtlProgress> progress(Long taskId) {
+        return progressStore.task(taskId);
+    }
+
+    /** Successful writes accumulated by this task across its retained history. */
+    public long totalRowsWritten(Long taskId) {
+        return runRepository.sumSuccessfulAffectedRows(taskId);
     }
 
     @Transactional(readOnly = true)
@@ -335,15 +348,19 @@ public class EtlTaskService {
         EtlTask task = taskRepository.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.not.found"));
         Instant startedAt = Instant.now();
+        progressStore.startTask(id, task.getBatchId(), trigger, batchRunId, startedAt);
         EtlRunResult result;
         try {
             DatabaseConfig source = databaseConfigService.findById(task.getSourceDbId())
                     .orElseThrow(() -> new IllegalArgumentException("error.etl.source.missing"));
             DatabaseConfig target = databaseConfigService.findById(task.getTargetDbId())
                     .orElseThrow(() -> new IllegalArgumentException("error.etl.target.missing"));
-            result = runner.run(task, source, target, connections);
+            result = runner.run(task, source, target, connections,
+                    (rowsRead, rowsWritten) -> progressStore.updateTask(id, rowsRead, rowsWritten));
         } catch (IllegalArgumentException e) {
             result = EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM, e.getMessage());
+        } finally {
+            progressStore.finishTask(id);
         }
 
         record(id, result, startedAt, trigger, batchRunId);
@@ -359,6 +376,7 @@ public class EtlTaskService {
     }
 
     void recordFailure(Long taskId, String detail, EtlRunTrigger trigger, String batchRunId) {
+        progressStore.finishTask(taskId);
         try {
             record(taskId, EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM, detail),
                     Instant.now(), trigger, batchRunId);

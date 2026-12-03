@@ -61,7 +61,7 @@ class EtlBatchRunTest {
 
     @BeforeEach
     void setUp() {
-        service = new EtlBatchService(batchRepository, batchRunRepository, taskRepository, databaseConfigService,
+        service = new EtlBatchService(batchRepository, batchRunRepository, mock(EtlProgressStore.class), taskRepository, databaseConfigService,
                 taskService, checkpointStore, dataSourceManager, guard, catalogService,
                 dialectFactory, executor, events);
     }

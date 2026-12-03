@@ -53,6 +53,7 @@ public class EtlBatchService {
 
     private final EtlBatchRepository batchRepository;
     private final EtlBatchRunRepository batchRunRepository;
+    private final EtlProgressStore progressStore;
     private final EtlTaskRepository taskRepository;
     private final DatabaseConfigService databaseConfigService;
     private final EtlTaskService taskService;
@@ -66,6 +67,7 @@ public class EtlBatchService {
 
     public EtlBatchService(EtlBatchRepository batchRepository,
                            EtlBatchRunRepository batchRunRepository,
+                           EtlProgressStore progressStore,
                            EtlTaskRepository taskRepository,
                            DatabaseConfigService databaseConfigService,
                            EtlTaskService taskService,
@@ -78,6 +80,7 @@ public class EtlBatchService {
                            ApplicationEventPublisher events) {
         this.batchRepository = batchRepository;
         this.batchRunRepository = batchRunRepository;
+        this.progressStore = progressStore;
         this.taskRepository = taskRepository;
         this.databaseConfigService = databaseConfigService;
         this.taskService = taskService;
@@ -103,6 +106,16 @@ public class EtlBatchService {
     /** The batch detail's recent aggregate history, newest first. */
     public List<EtlBatchRun> recentRuns(Long batchId) {
         return batchRunRepository.findTop20ByBatchIdOrderByStartedAtDesc(batchId);
+    }
+
+    /** Live progress for the batch detail page; empty while it is not executing. */
+    public java.util.Optional<com.qqmu.jync.model.EtlProgress> progress(Long batchId) {
+        return progressStore.batch(batchId);
+    }
+
+    /** Successful writes accumulated by this batch across its retained history. */
+    public long totalRowsWritten(Long batchId) {
+        return batchRunRepository.sumSuccessfulRowsWritten(batchId);
     }
 
     @Transactional(readOnly = true)
@@ -677,6 +690,7 @@ public class EtlBatchService {
         List<EtlTask> members = taskRepository.findByBatchIdOrderByIdAsc(batchId);
         Instant startedAt = Instant.now();
         String batchRunId = UUID.randomUUID().toString();
+        progressStore.startBatch(batchId, trigger, members.size(), startedAt);
 
         int ok = 0;
         int failed = 0;
@@ -686,6 +700,8 @@ public class EtlBatchService {
         try (EtlConnections connections = new EtlConnections(dataSourceManager)) {
             for (EtlTask member : members) {
                 Long memberId = member.getId();
+                progressStore.updateBatch(batchId, memberId, ok + failed + skipped,
+                        rowsRead, rowsWritten);
                 if (!guard.tryAcquire(memberId)) {
                     skipped++;
                     log.info("ETL batch {} skipped task {}: it is already running", batchId, memberId);
@@ -709,6 +725,8 @@ public class EtlBatchService {
                     guard.release(memberId);
                 }
             }
+        } finally {
+            progressStore.finishBatch(batchId);
         }
 
         recordRun(batch, batchRunId, startedAt, trigger, members.size(), ok, failed, skipped,

@@ -86,8 +86,20 @@ public class EtlRunner {
         this.clock = clock;
     }
 
+    /** A target-commit callback used for live progress; implementations must never throw. */
+    @FunctionalInterface
+    public interface ProgressListener {
+        void onProgress(long rowsRead, long rowsWritten);
+    }
+
     public EtlRunResult run(EtlTask task, DatabaseConfig sourceConfig,
                             DatabaseConfig targetConfig, EtlConnectionProvider connections) {
+        return run(task, sourceConfig, targetConfig, connections, (read, written) -> { });
+    }
+
+    public EtlRunResult run(EtlTask task, DatabaseConfig sourceConfig,
+                            DatabaseConfig targetConfig, EtlConnectionProvider connections,
+                            ProgressListener progress) {
         long rowsRead = 0;
         long rowsWritten = 0;
         // Labels of the result columns an existing target does not have. Empty when the table
@@ -416,6 +428,7 @@ public class EtlRunner {
                             lobTracker.releaseAll();
                             rowsWritten += pending;
                             pending = 0;
+                            progress.onProgress(rowsRead, rowsWritten);
                             stage = Side.PROGRAM;
                             // Only after the commit: a checkpoint written for an uncommitted
                             // batch would skip those rows on restart (at-least-once, not
@@ -436,6 +449,7 @@ public class EtlRunner {
                         target.commit();
                         lobTracker.releaseAll();
                         rowsWritten += pending;
+                        progress.onProgress(rowsRead, rowsWritten);
                         stage = Side.PROGRAM;
                         saveCheckpoint(task, resumable, keyType, keyValue);
                     }

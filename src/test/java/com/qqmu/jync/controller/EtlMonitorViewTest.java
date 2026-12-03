@@ -24,6 +24,7 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import com.qqmu.jync.model.AppUser;
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlBatchRun;
+import com.qqmu.jync.model.EtlProgress;
 import com.qqmu.jync.model.EtlRun;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.UserRole;
@@ -31,6 +32,7 @@ import com.qqmu.jync.repository.EtlBatchRunRepository;
 import com.qqmu.jync.repository.EtlRunRepository;
 import com.qqmu.jync.service.auth.SyncUserDetails;
 import com.qqmu.jync.service.etl.EtlBatchService;
+import com.qqmu.jync.service.etl.EtlProgressStore;
 import com.qqmu.jync.service.etl.EtlResultText;
 import com.qqmu.jync.service.etl.EtlTaskService;
 
@@ -53,6 +55,9 @@ class EtlMonitorViewTest {
 
     @MockitoBean
     private EtlBatchRunRepository batchRunRepository;
+
+    @MockitoBean
+    private EtlProgressStore progressStore;
 
     @Test
     void theMonitorShowsRecentRunsAndLocalizedTriggers() throws Exception {
@@ -90,7 +95,7 @@ class EtlMonitorViewTest {
 
         when(etlTaskService.findAll()).thenReturn(List.of(task));
         when(etlTaskService.connections()).thenReturn(List.of());
-        when(etlTaskService.isRunning(7L)).thenReturn(false);
+        when(etlTaskService.isRunning(7L)).thenReturn(true);
         when(etlBatchService.findAll()).thenReturn(List.of(batch));
         when(etlBatchService.isRunning(5L)).thenReturn(false);
         when(runRepository.findByOccurredAtBetweenOrderByOccurredAtAsc(any(), any()))
@@ -99,6 +104,15 @@ class EtlMonitorViewTest {
         when(batchRunRepository.findByFinishedAtBetweenOrderByFinishedAtAsc(any(), any()))
                 .thenReturn(List.of(batchRun));
         when(batchRunRepository.findTop100ByOrderByStartedAtDesc()).thenReturn(List.of(batchRun));
+        EtlProgress progress = new EtlProgress();
+        progress.setProgressKey("task:7");
+        progress.setTaskId(7L);
+        progress.setStartedAt(Instant.parse("2026-12-03T14:40:00Z"));
+        progress.setHeartbeatAt(Instant.now());
+        progress.setPhase("COPY");
+        progress.setRowsRead(10L);
+        progress.setRowsWritten(9L);
+        when(progressStore.activeSince(any())).thenReturn(List.of(progress));
 
         String page = mvc.perform(get("/etl/monitor")
                         .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))

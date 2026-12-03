@@ -110,6 +110,8 @@ public class EtlController {
         model.addAttribute("task", task);
         model.addAttribute("batch", batch);
         model.addAttribute("running", etlTaskService.isRunning(id));
+        model.addAttribute("progress", etlTaskService.progress(id).orElse(null));
+        model.addAttribute("totalRows", etlTaskService.totalRowsWritten(id));
         model.addAttribute("runs", etlTaskService.recentRuns(id));
         model.addAttribute("connectionNames", connectionNames());
         return "etl-detail";

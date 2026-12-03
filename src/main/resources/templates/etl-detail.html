@@ -75,6 +75,10 @@
                                      ? task.cronExpression : #messages.msg('etl.schedule.manual')}">Manual</td>
                     </tr>
                     <tr>
+                        <td class="muted" th:text="#{etl.monitor.totalRows}">Total rows written</td>
+                        <td class="mono" th:text="${totalRows}">0</td>
+                    </tr>
+                    <tr>
                         <td class="muted" th:text="#{common.status}">Status</td>
                         <td>
                             <span class="badge badge-ok" th:if="${running}"
@@ -114,6 +118,33 @@
                      th:text="#{etl.detail.noRun}">No runs yet.</div>
                 <span class="badge badge-ok" th:if="${running}"
                       th:text="#{etl.running}">Running</span>
+            </div>
+        </div>
+    </div>
+
+    <div class="card" th:if="${progress != null}" style="margin-top:16px" data-role="live-progress">
+        <div class="card-head">
+            <h2><svg class="ico"><use href="#speedometer2"/></svg>
+                <span th:text="#{etl.monitor.liveProgress}">Live progress</span></h2>
+        </div>
+        <div class="card-body">
+            <div class="grid-2">
+                <div class="small muted" th:text="#{etl.monitor.started}">Started</div>
+                <div class="small"
+                     th:text="${#temporals.format(progress.startedAt, 'yyyy-MM-dd HH:mm:ss')}">—</div>
+                <div class="small muted" th:text="#{etl.monitor.duration}">Elapsed</div>
+                <div class="small"
+                     th:text="${#numbers.formatDecimal(progress.elapsedMillis / 1000.0, 0, 1) + ' s'}">—</div>
+                <div class="small muted" th:text="#{etl.monitor.rowsReadWritten}">Read / written</div>
+                <div class="small" th:text="|${progress.rowsRead} / ${progress.rowsWritten}|">0 / 0</div>
+                <div class="small muted" th:text="#{etl.monitor.throughput}">Rows/s</div>
+                <div class="small"
+                     th:text="${progress.rowsPerSecond > 0
+                              ? #numbers.formatDecimal(progress.rowsPerSecond, 1, 1) : '—'}">—</div>
+                <div class="small muted" th:text="#{etl.monitor.phase}">Phase</div>
+                <div class="small"
+                     th:text="${progress.phase != null
+                              ? #messages.msg('etl.progress.phase.' + progress.phase) : '—'}">—</div>
             </div>
         </div>
     </div>
@@ -178,6 +209,14 @@
 </div>
 </th:block>
 
-<th:block th:fragment="scripts" th:remove="tag"></th:block>
+<th:block th:fragment="scripts" th:remove="tag">
+<script th:inline="javascript" th:if="${progress != null}">
+(function () {
+    setInterval(function () {
+        if (!document.hidden) window.location.reload();
+    }, 3000);
+})();
+</script>
+</th:block>
 </body>
 </html>

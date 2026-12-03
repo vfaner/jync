@@ -59,27 +59,42 @@
                     <tr>
                         <th th:text="#{common.name}">Name</th>
                         <th th:text="#{etl.route}">Source → target</th>
-                        <th th:text="#{etl.lastRun}">Last run</th>
+                        <th th:text="#{etl.monitor.started}">Started</th>
+                        <th th:text="#{etl.monitor.duration}">Elapsed</th>
+                        <th th:text="#{etl.monitor.rowsReadWritten}">Read / written</th>
+                        <th th:text="#{etl.monitor.throughput}">Rows/s</th>
                         <th th:text="#{common.status}">Status</th>
                     </tr>
                     </thead>
                     <tbody>
-                    <tr th:each="batch : ${runningBatches}">
+                    <tr th:each="batch : ${runningBatches}" th:with="p=${batchProgress.get(batch.id)}">
                         <td>
                             <a class="name-link" th:href="@{/etl/batches/{id}(id=${batch.id})}"
                                th:text="${batch.name}">batch</a>
+                            <div class="small muted" th:if="${p != null and p.currentTaskId != null}"
+                                 th:text="${taskNames.get(p.currentTaskId)}">member</div>
                         </td>
                         <td class="small"
                             th:text="|${connectionNames.get(batch.sourceDbId)} → ${connectionNames.get(batch.targetDbId)}|">
                             src → dst
                         </td>
-                        <td class="small muted"
-                            th:text="${batch.lastRunTime != null}
-                                     ? ${#temporals.format(batch.lastRunTime, 'yyyy-MM-dd HH:mm:ss')}
-                                     : #{common.never}">Never</td>
+                        <td class="small muted nowrap"
+                            th:text="${p != null}
+                                     ? ${#temporals.format(p.startedAt, 'yyyy-MM-dd HH:mm:ss')}
+                                     : #{common.never}">—</td>
+                        <td class="small"
+                            th:text="${p != null
+                                     ? #numbers.formatDecimal(p.elapsedMillis / 1000.0, 0, 1) + ' s'
+                                     : '—'}">—</td>
+                        <td class="small"
+                            th:text="${p != null ? p.rowsRead + ' / ' + p.rowsWritten : '—'}">—</td>
+                        <td class="small"
+                            th:text="${p != null and p.rowsPerSecond > 0
+                                     ? #numbers.formatDecimal(p.rowsPerSecond, 1, 1)
+                                     : '—'}">—</td>
                         <td><span class="badge badge-ok" th:text="#{etl.batch.running}">Batch running</span></td>
                     </tr>
-                    <tr th:each="task : ${runningTasks}">
+                    <tr th:each="task : ${runningTasks}" th:with="p=${taskProgress.get(task.id)}">
                         <td>
                             <a class="name-link" th:href="@{/etl/{id}(id=${task.id})}"
                                th:text="${task.name}">task</a>
@@ -92,10 +107,20 @@
                             th:text="|${connectionNames.get(task.sourceDbId)} → ${connectionNames.get(task.targetDbId)}|">
                             src → dst
                         </td>
-                        <td class="small muted"
-                            th:text="${task.lastRunTime != null}
-                                     ? ${#temporals.format(task.lastRunTime, 'yyyy-MM-dd HH:mm:ss')}
-                                     : #{common.never}">Never</td>
+                        <td class="small muted nowrap"
+                            th:text="${p != null}
+                                     ? ${#temporals.format(p.startedAt, 'yyyy-MM-dd HH:mm:ss')}
+                                     : #{common.never}">—</td>
+                        <td class="small"
+                            th:text="${p != null
+                                     ? #numbers.formatDecimal(p.elapsedMillis / 1000.0, 0, 1) + ' s'
+                                     : '—'}">—</td>
+                        <td class="small"
+                            th:text="${p != null ? p.rowsRead + ' / ' + p.rowsWritten : '—'}">—</td>
+                        <td class="small"
+                            th:text="${p != null and p.rowsPerSecond > 0
+                                     ? #numbers.formatDecimal(p.rowsPerSecond, 1, 1)
+                                     : '—'}">—</td>
                         <td><span class="badge badge-ok" th:text="#{etl.running}">Running</span></td>
                     </tr>
                     </tbody>
@@ -225,6 +250,14 @@
 </div>
 </th:block>
 
-<th:block th:fragment="scripts" th:remove="tag"></th:block>
+<th:block th:fragment="scripts" th:remove="tag">
+<script th:inline="javascript">
+(function () {
+    setInterval(function () {
+        if (!document.hidden) window.location.reload();
+    }, 5000);
+})();
+</script>
+</th:block>
 </body>
 </html>

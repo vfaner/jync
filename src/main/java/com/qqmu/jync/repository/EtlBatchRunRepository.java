@@ -3,6 +3,8 @@ package com.qqmu.jync.repository;
 import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.EtlBatchRun;
@@ -16,4 +18,8 @@ public interface EtlBatchRunRepository extends JpaRepository<EtlBatchRun, String
 
     List<EtlBatchRun> findByFinishedAtBetweenOrderByFinishedAtAsc(
             java.time.Instant from, java.time.Instant to);
+
+    @Query("select coalesce(sum(r.rowsWritten), 0) from EtlBatchRun r "
+            + "where r.batchId = :batchId and r.success = true")
+    long sumSuccessfulRowsWritten(@Param("batchId") Long batchId);
 }

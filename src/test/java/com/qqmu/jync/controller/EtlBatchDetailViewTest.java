@@ -24,6 +24,7 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import com.qqmu.jync.model.AppUser;
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlBatchRun;
+import com.qqmu.jync.model.EtlProgress;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.UserRole;
 import com.qqmu.jync.service.auth.SyncUserDetails;
@@ -81,7 +82,19 @@ class EtlBatchDetailViewTest {
         when(etlBatchService.findById(5L)).thenReturn(Optional.of(batch));
         when(etlBatchService.members(5L)).thenReturn(List.of(member));
         when(etlBatchService.isRunning(5L)).thenReturn(false);
+        EtlProgress progress = new EtlProgress();
+        progress.setProgressKey("batch:5");
+        progress.setBatchId(5L);
+        progress.setCurrentTaskId(7L);
+        progress.setTotalMembers(2);
+        progress.setCompletedMembers(1);
+        progress.setPhase("RUNNING");
+        progress.setStartedAt(Instant.parse("2026-12-03T14:40:00Z"));
+        progress.setHeartbeatAt(Instant.now());
+        progress.setRowsRead(5L);
+        progress.setRowsWritten(4L);
         when(etlBatchService.recentRuns(5L)).thenReturn(List.of(run));
+        when(etlBatchService.progress(5L)).thenReturn(Optional.of(progress));
         when(etlTaskService.isRunning(7L)).thenReturn(false);
         when(etlTaskService.connections()).thenReturn(List.of());
 
@@ -93,6 +106,8 @@ class EtlBatchDetailViewTest {
         assertThat(page).contains("nightly")
                 .contains("部分成功 · 成员 2 · 成功 1 · 失败 1 · 跳过 0 · 读取 5 · 写入 5")
                 .contains("批次运行历史")
+                .contains("实时进度")
+                .contains("orders")
                 .contains("定时")
                 .contains("href=\"/etl/7\"")
                 .doesNotContain("PARTIAL members=2");

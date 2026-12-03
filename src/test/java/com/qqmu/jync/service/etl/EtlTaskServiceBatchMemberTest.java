@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.util.Optional;
@@ -47,7 +48,7 @@ class EtlTaskServiceBatchMemberTest {
 
     @BeforeEach
     void setUp() {
-        service = new EtlTaskService(taskRepository, runRepository, databaseConfigService, runner,
+        service = new EtlTaskService(taskRepository, runRepository, mock(EtlProgressStore.class), databaseConfigService, runner,
                 checkpointStore, dataSourceManager, new EtlExecutionGuard(), Runnable::run, events);
     }
 

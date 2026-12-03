@@ -103,13 +103,18 @@ public class EtlBatchController {
         }
         List<EtlTask> members = etlBatchService.members(id);
         Map<Long, Boolean> memberRunning = new HashMap<>();
+        Map<Long, String> memberNames = new HashMap<>();
         for (EtlTask member : members) {
             memberRunning.put(member.getId(), etlTaskService.isRunning(member.getId()));
+            memberNames.put(member.getId(), member.getName());
         }
         model.addAttribute("batch", batch);
         model.addAttribute("members", members);
         model.addAttribute("memberRunning", memberRunning);
+        model.addAttribute("memberNames", memberNames);
         model.addAttribute("running", etlBatchService.isRunning(id));
+        model.addAttribute("progress", etlBatchService.progress(id).orElse(null));
+        model.addAttribute("totalRows", etlBatchService.totalRowsWritten(id));
         model.addAttribute("runs", etlBatchService.recentRuns(id));
         model.addAttribute("connectionNames", connectionNames());
         return "etl-batch-detail";

@@ -14,11 +14,13 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlBatchRun;
+import com.qqmu.jync.model.EtlProgress;
 import com.qqmu.jync.model.EtlRun;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.repository.EtlBatchRunRepository;
 import com.qqmu.jync.repository.EtlRunRepository;
 import com.qqmu.jync.service.etl.EtlBatchService;
+import com.qqmu.jync.service.etl.EtlProgressStore;
 import com.qqmu.jync.service.etl.EtlTaskService;
 
 /**
@@ -35,15 +37,18 @@ public class EtlMonitorController {
     private final EtlBatchService etlBatchService;
     private final EtlRunRepository runRepository;
     private final EtlBatchRunRepository batchRunRepository;
+    private final EtlProgressStore progressStore;
 
     public EtlMonitorController(EtlTaskService etlTaskService,
                                 EtlBatchService etlBatchService,
                                 EtlRunRepository runRepository,
-                                EtlBatchRunRepository batchRunRepository) {
+                                EtlBatchRunRepository batchRunRepository,
+                                EtlProgressStore progressStore) {
         this.etlTaskService = etlTaskService;
         this.etlBatchService = etlBatchService;
         this.runRepository = runRepository;
         this.batchRunRepository = batchRunRepository;
+        this.progressStore = progressStore;
     }
 
     @GetMapping("/monitor")
@@ -68,11 +73,26 @@ public class EtlMonitorController {
             batchNames.put(batch.getId(), batch.getName());
         }
 
+        Map<Long, EtlProgress> taskProgress = new HashMap<>();
+        Map<Long, EtlProgress> batchProgress = new HashMap<>();
+        for (EtlProgress progress : progressStore.activeSince(
+                now.minus(EtlProgressStore.STALE_AFTER))) {
+            if (progress.getTaskId() != null) {
+                taskProgress.put(progress.getTaskId(), progress);
+            }
+            if (progress.getBatchId() != null) {
+                batchProgress.put(progress.getBatchId(), progress);
+            }
+        }
+        // The in-process guard only knows this node. A progress row is the cluster-wide
+        // evidence that another instance is running the task/batch.
         List<EtlTask> runningTasks = tasks.stream()
-                .filter(task -> etlTaskService.isRunning(task.getId()))
+                .filter(task -> etlTaskService.isRunning(task.getId())
+                        || taskProgress.containsKey(task.getId()))
                 .toList();
         List<EtlBatch> runningBatches = batches.stream()
-                .filter(batch -> etlBatchService.isRunning(batch.getId()))
+                .filter(batch -> etlBatchService.isRunning(batch.getId())
+                        || batchProgress.containsKey(batch.getId()))
                 .toList();
 
         long taskSuccess = runs24.stream().filter(run -> Boolean.TRUE.equals(run.getSuccess())).count();
@@ -86,6 +106,8 @@ public class EtlMonitorController {
         model.addAttribute("batchRuns", batchRunRepository.findTop100ByOrderByStartedAtDesc());
         model.addAttribute("runningTasks", runningTasks);
         model.addAttribute("runningBatches", runningBatches);
+        model.addAttribute("taskProgress", taskProgress);
+        model.addAttribute("batchProgress", batchProgress);
         model.addAttribute("taskNames", taskNames);
         model.addAttribute("batchNames", batchNames);
         model.addAttribute("taskBatchIds", taskBatchIds);

@@ -22,6 +22,7 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import com.qqmu.jync.model.AppUser;
 import com.qqmu.jync.model.EtlBatch;
+import com.qqmu.jync.model.EtlProgress;
 import com.qqmu.jync.model.EtlRun;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.UserRole;
@@ -176,7 +177,16 @@ class EtlListViewTest {
         when(etlTaskService.findById(9L)).thenReturn(Optional.of(lone));
         when(etlTaskService.connections()).thenReturn(List.of());
         when(etlTaskService.isRunning(9L)).thenReturn(false);
+        EtlProgress progress = new EtlProgress();
+        progress.setProgressKey("task:9");
+        progress.setTaskId(9L);
+        progress.setStartedAt(java.time.Instant.parse("2026-12-03T14:40:00Z"));
+        progress.setHeartbeatAt(java.time.Instant.now());
+        progress.setPhase("COPY");
+        progress.setRowsRead(10L);
+        progress.setRowsWritten(9L);
         when(etlTaskService.recentRuns(9L)).thenReturn(List.of(run));
+        when(etlTaskService.progress(9L)).thenReturn(Optional.of(progress));
 
         String page = mvc.perform(get("/etl/9").locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
                 .andExpect(status().isOk())
@@ -185,6 +195,8 @@ class EtlListViewTest {
         assertThat(page).contains("lone-task")
                 .contains("成功 · 读取 0 · 写入 0 · 跳过列 item_id")
                 .contains("任务运行历史")
+                .contains("实时进度")
+                .contains("复制中")
                 .contains("手动")
                 .doesNotContain("SUCCESS read=0");
     }

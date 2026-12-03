@@ -44,7 +44,7 @@ class EtlTaskServiceMongoTest {
         runRepository = mock(EtlRunRepository.class);
         configs = mock(DatabaseConfigService.class);
         checkpointStore = mock(EtlCheckpointStore.class);
-        service = new EtlTaskService(taskRepository, runRepository, configs,
+        service = new EtlTaskService(taskRepository, runRepository, mock(EtlProgressStore.class), configs,
                 mock(EtlRunner.class), checkpointStore, mock(DataSourceManager.class),
                 new EtlExecutionGuard(), Runnable::run, mock(ApplicationEventPublisher.class));
     }

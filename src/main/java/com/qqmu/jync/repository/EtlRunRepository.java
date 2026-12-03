@@ -43,4 +43,9 @@ public interface EtlRunRepository extends JpaRepository<EtlRun, Long> {
     @Query("select coalesce(sum(r.affectedRows), 0) from EtlRun r "
             + "where r.occurredAt >= :from and r.occurredAt <= :to")
     long sumAffectedRowsBetween(@Param("from") Instant from, @Param("to") Instant to);
+
+    /** Successful writes accumulated by one task; the detail page's cumulative tile. */
+    @Query("select coalesce(sum(r.affectedRows), 0) from EtlRun r "
+            + "where r.etlTaskId = :taskId and r.success = true")
+    long sumSuccessfulAffectedRows(@Param("taskId") Long taskId);
 }
