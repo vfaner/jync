@@ -59,6 +59,34 @@ class SqlSchemaRewriterTest {
     }
 
     @Test
+    void aThreePartNameStillRewritesTheSchemaSegment() {
+        assertThat(SqlSchemaRewriter.rewrite(
+                "SELECT * FROM mydb.public.t", "public", "fee", new PostgresDialect(),
+                false, true))
+                .isEqualTo("SELECT * FROM mydb.\"fee\".t");
+    }
+
+    @Test
+    void aSqlServerDatabaseQualifierIsRewrittenButADoubledSchemaIsNot() {
+        assertThat(SqlSchemaRewriter.rewrite(
+                "SELECT * FROM mydb.dbo.t", "dbo", "fee", new SqlServerDialect(), false, true))
+                .isEqualTo("SELECT * FROM mydb.[fee].t");
+        assertThat(SqlSchemaRewriter.rewrite(
+                "SELECT dbo.dbo.id FROM dbo.t", "dbo", "fee", new SqlServerDialect(), false, true))
+                .isEqualTo("SELECT [fee].dbo.id FROM [fee].t");
+    }
+
+    @Test
+    void anOracleQQuoteEndsOnlyAtAClosingDelimiterFollowedByAQuote() {
+        String body = "SELECT q'[a] public.t]' FROM public.t";
+        assertThat(SqlSchemaRewriter.rewrite(body, "public", "fee", new OracleDialect()))
+                .isEqualTo("SELECT q'[a] public.t]' FROM \"FEE\".t");
+        String brace = "SELECT q'{a} public.t}' FROM public.t";
+        assertThat(SqlSchemaRewriter.rewrite(brace, "public", "fee", new OracleDialect()))
+                .isEqualTo("SELECT q'{a} public.t}' FROM \"FEE\".t");
+    }
+
+    @Test
     void otherSchemasAndTheSameSchemaAreLeftAlone() {
         assertThat(SqlSchemaRewriter.rewrite(
                 "SELECT * FROM other.t", "public", "fee", new PostgresDialect()))

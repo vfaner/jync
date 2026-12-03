@@ -68,6 +68,7 @@ public class PostgresLobMigration implements EnvironmentPostProcessor {
             "metadata_snapshot",
             "migration_connection",
             "migration_run",
+            "migration_run_index",
             "migration_task",
             "oa_auth_config",
             "project",
@@ -244,6 +245,11 @@ public class PostgresLobMigration implements EnvironmentPostProcessor {
             host = InetAddress.getLocalHost().getHostName();
         } catch (UnknownHostException e) {
             return;
+        }
+        // Use the same host cap as NodeIdentity, or a long FQDN would not recognize this
+        // process's own registry row and would falsely block startup.
+        if (host.length() > com.qqmu.jync.service.cluster.NodeIdentity.MAX_HOST_LENGTH) {
+            host = host.substring(0, com.qqmu.jync.service.cluster.NodeIdentity.MAX_HOST_LENGTH);
         }
         String port = environment.resolvePlaceholders(
                 environment.getProperty("server.port", "8080"));

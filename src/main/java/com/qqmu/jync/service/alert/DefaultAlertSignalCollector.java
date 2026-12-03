@@ -186,6 +186,10 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
                     } else if (last != null && Boolean.FALSE.equals(task.getLastRunSuccess())) {
                         String result = task.getLastRunResult() == null ? "" : task.getLastRunResult();
                         boolean timeout = result.contains("error.etl.timeout");
+                        if (result.startsWith("CANCELED") && !timeout) {
+                            // The operator asked for this stop; it is not a fault.
+                            continue;
+                        }
                         events.add(new AlertEvent(
                                 timeout ? AlertCategory.ETL_TIMEOUT : AlertCategory.ETL_FAILURE, 0L,
                                 task.getName(), "etl:" + task.getId(),
@@ -212,6 +216,9 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
                     } else if (last != null && Boolean.FALSE.equals(batch.getLastRunSuccess())) {
                         String result = batch.getLastRunResult() == null ? "" : batch.getLastRunResult();
                         boolean timeout = result.contains("error.etl.timeout");
+                        if (result.startsWith("CANCELED") && !timeout) {
+                            continue;
+                        }
                         boolean partial = result.startsWith("PARTIAL");
                         AlertCategory category = timeout ? AlertCategory.ETL_TIMEOUT
                                 : partial ? AlertCategory.ETL_PARTIAL : AlertCategory.ETL_FAILURE;

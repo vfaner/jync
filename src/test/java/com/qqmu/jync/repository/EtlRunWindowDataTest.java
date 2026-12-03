@@ -37,6 +37,38 @@ class EtlRunWindowDataTest {
     }
 
     @Test
+    void summariesUseAggregatesInsteadOfLoadingTheWindow() {
+        run(Instant.parse("2026-01-01T10:30:00Z"), 5, true);
+        run(Instant.parse("2026-01-01T11:30:00Z"), 4, false);
+        EtlBatchRun batchRun = new EtlBatchRun();
+        batchRun.setRunId("summary-run");
+        batchRun.setBatchId(5L);
+        batchRun.setStartedAt(Instant.parse("2026-01-01T10:00:00Z"));
+        batchRun.setFinishedAt(Instant.parse("2026-01-01T10:01:00Z"));
+        batchRun.setDurationMs(60_000L);
+        batchRun.setTriggerType("MANUAL");
+        batchRun.setSuccess(true);
+        batchRun.setMembers(1);
+        batchRun.setOkCount(1);
+        batchRun.setFailedCount(0);
+        batchRun.setSkippedCount(0);
+        batchRun.setRowsRead(1L);
+        batchRun.setRowsWritten(1L);
+        batchRunRepository.save(batchRun);
+
+        EtlRunSummary tasks = repository.summaryBetween(
+                Instant.parse("2026-01-01T00:00:00Z"), Instant.parse("2026-01-01T23:59:59Z"));
+        EtlBatchSummary batches = batchRunRepository.summaryBetween(
+                Instant.parse("2026-01-01T00:00:00Z"), Instant.parse("2026-01-01T23:59:59Z"));
+
+        assertThat(tasks.count()).isEqualTo(2L);
+        assertThat(tasks.success()).isEqualTo(1L);
+        assertThat(tasks.rowsWritten()).isEqualTo(9L);
+        assertThat(batches.count()).isEqualTo(1L);
+        assertThat(batches.success()).isEqualTo(1L);
+    }
+
+    @Test
     void taskHistorySearchSupportsNullAndSpecificFilters() {
         run(Instant.parse("2026-01-01T10:30:00Z"), 5, true);
 

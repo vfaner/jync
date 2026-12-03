@@ -1,5 +1,6 @@
 package com.qqmu.jync.service.cluster;
 
+import java.time.Duration;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -22,10 +23,13 @@ import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.boot.web.server.Cookie;
 import org.springframework.boot.web.server.autoconfigure.ServerProperties;
 import org.springframework.boot.web.servlet.DelegatingFilterProxyRegistrationBean;
+import org.springframework.session.jdbc.JdbcIndexedSessionRepository;
 import org.springframework.session.jdbc.config.annotation.web.http.EnableJdbcHttpSession;
 import org.springframework.session.web.http.DefaultCookieSerializer;
 import org.springframework.session.web.http.SessionRepositoryFilter;
 import org.springframework.util.Assert;
+
+import com.qqmu.jync.service.settings.SessionTimeoutService;
 
 /**
  * Opt-in shared HTTP sessions for multi-instance deployments.
@@ -43,7 +47,7 @@ import org.springframework.util.Assert;
  */
 @Configuration
 @ConditionalOnProperty(name = "sync.cluster.shared-sessions", havingValue = "true")
-@EnableJdbcHttpSession(maxInactiveIntervalInSeconds = 8 * 60 * 60)
+@EnableJdbcHttpSession
 public class SharedSessionConfig {
 
     @Bean
@@ -52,14 +56,18 @@ public class SharedSessionConfig {
     }
 
     /**
-     * Registers the session filter ahead of Spring Security.
-     *
-     * <p>Boot's own registration lives in {@code SessionAutoConfiguration}, which is excluded
-     * so that the default stays in-memory sessions. Without this registration the filter bean
-     * would be auto-registered at the end of the chain — after authentication — and the
-     * SecurityContext would be stored in the servlet container's in-memory session instead of
-     * the shared one. The order mirrors Boot's ({@link SessionRepositoryFilter#DEFAULT_ORDER}).
+     * Spring Session's repository has its own default idle timeout; leaving the annotation's
+     * hardcoded value in place would bypass the servlet-context/YAML timeout and the
+     * administrator override. Initialize it from the same service that owns the timeout.
      */
+    @Bean
+    public InitializingBean sessionTimeoutInitializer(
+            JdbcIndexedSessionRepository repository,
+            ObjectProvider<SessionTimeoutService> timeouts) {
+        return () -> repository.setDefaultMaxInactiveInterval(Duration.ofMinutes(
+                timeouts.getIfAvailable(SessionTimeoutService::fallback).currentMinutes()));
+    }
+
     /**
      * The app's cookie hardening lives in {@code server.servlet.session.cookie}
      * (HttpOnly, SameSite, Secure from JYN_* environment variables). Those properties only
@@ -96,6 +104,15 @@ public class SharedSessionConfig {
         return serializer;
     }
 
+    /**
+     * Registers the session filter ahead of Spring Security.
+     *
+     * <p>Boot's own registration lives in {@code SessionAutoConfiguration}, which is excluded
+     * so that the default stays in-memory sessions. Without this registration the filter bean
+     * would be auto-registered at the end of the chain — after authentication — and the
+     * SecurityContext would be stored in the servlet container's in-memory session instead of
+     * the shared one. The order mirrors Boot's ({@link SessionRepositoryFilter#DEFAULT_ORDER}).
+     */
     @Bean
     public DelegatingFilterProxyRegistrationBean sessionRepositoryFilterRegistration(
             ListableBeanFactory beanFactory) {

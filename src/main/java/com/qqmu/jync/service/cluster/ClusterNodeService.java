@@ -112,11 +112,11 @@ public class ClusterNodeService {
             registrationStopped = false;
         }
         try {
-            // Rows written before the registry key became stable carry this host:port plus a
-            // per-process suffix. Remove them once, so a restart does not leave a STOPPED
-            // duplicate per previous process.
-            repository.deleteStaleRows(identity.host(), identity.port(),
-                    identity.registryPort(), identity.registryId());
+            // Remove this host's stopped/expired predecessor rows once, so a restart does
+            // not leave a duplicate per previous process. A live cloned peer has a fresh
+            // heartbeat and is deliberately not touched.
+            repository.deleteStaleRows(identity.host(), identity.registryId(),
+                    Instant.now().minusMillis(heartbeatIntervalMs() * 3));
             heartbeatOnce();
             repository.deleteByHeartbeatAtBefore(Instant.now().minusMillis(PRUNE_AFTER_MS));
         } catch (RuntimeException e) {
@@ -177,8 +177,7 @@ public class ClusterNodeService {
             node.setHost(identity.host());
             node.setPort(identity.port());
             node.setVersion(identity.version());
-            // The row represents the logical node, so a restart moves its start time to the
-            // new process instead of preserving the first-ever boot.
+            // The row represents this process; startup removed the predecessor's rows.
             node.setStartedAt(identity.startedAt());
             node.setHeartbeatAt(now);
             node.setState(state.state().name());

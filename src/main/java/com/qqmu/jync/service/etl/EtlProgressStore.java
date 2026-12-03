@@ -60,25 +60,18 @@ public class EtlProgressStore {
 
     public void updateTask(Long taskId, long rowsRead, long rowsWritten) {
         try {
-            repository.findById("task:" + taskId).ifPresent(progress -> {
-                progress.setRowsRead(rowsRead);
-                progress.setRowsWritten(rowsWritten);
-                progress.setHeartbeatAt(Instant.now());
-                save(progress);
-                if (progress.getBatchId() != null) {
-                    // Keep the batch aggregate live while its current member is copying:
-                    // completed members are the base, this member's rows are the increment.
-                    repository.findById("batch:" + progress.getBatchId()).ifPresent(batch -> {
-                        batch.setCurrentTaskId(taskId);
-                        batch.setRowsRead((batch.getBaseRowsRead() == null ? 0L
-                                : batch.getBaseRowsRead()) + rowsRead);
-                        batch.setRowsWritten((batch.getBaseRowsWritten() == null ? 0L
-                                : batch.getBaseRowsWritten()) + rowsWritten);
-                        batch.setHeartbeatAt(Instant.now());
-                        save(batch);
-                    });
-                }
-            });
+            EtlProgress progress = repository.findById("task:" + taskId).orElse(null);
+            if (progress == null) {
+                return;
+            }
+            Instant now = Instant.now();
+            // Narrow updates: a full-entity merge would overwrite a cancel request written
+            // by another node between this read and save.
+            repository.updateTaskCounters(progress.getProgressKey(), rowsRead, rowsWritten, now);
+            if (progress.getBatchId() != null) {
+                repository.updateBatchCurrent("batch:" + progress.getBatchId(), taskId,
+                        rowsRead, rowsWritten, now);
+            }
         } catch (RuntimeException e) {
             warn("update task " + taskId, e);
         }
@@ -86,14 +79,15 @@ public class EtlProgressStore {
 
     /** Writes a shared cancellation request; the owning node observes it on its next poll. */
     public boolean requestCancelTask(Long taskId, String reason) {
+        String key = "task:" + taskId;
         try {
-            return repository.findById("task:" + taskId).map(progress -> {
-                progress.setCancelRequestedAt(Instant.now());
-                progress.setCancelReason(reason == null || reason.isBlank()
-                        ? "error.etl.cancelled" : reason);
-                save(progress);
+            if (repository.requestCancelTask(key, Instant.now(),
+                    reason == null || reason.isBlank() ? "error.etl.cancelled" : reason) > 0) {
                 return true;
-            }).orElse(false);
+            }
+            // A second click after the first request already set the flag is still a live
+            // cancellation, not "not running".
+            return repository.existsById(key);
         } catch (RuntimeException e) {
             warn("request cancel task " + taskId, e);
             return false;
@@ -102,8 +96,11 @@ public class EtlProgressStore {
 
     public boolean requestCancelBatch(Long batchId, String reason) {
         try {
-            return repository.requestCancelForBatch(batchId, Instant.now(),
-                    reason == null || reason.isBlank() ? "error.etl.cancelled" : reason) > 0;
+            if (repository.requestCancelForBatch(batchId, Instant.now(),
+                    reason == null || reason.isBlank() ? "error.etl.cancelled" : reason) > 0) {
+                return true;
+            }
+            return repository.existsByBatchId(batchId);
         } catch (RuntimeException e) {
             warn("request cancel batch " + batchId, e);
             return false;
@@ -147,16 +144,8 @@ public class EtlProgressStore {
     public void updateBatch(Long batchId, Long currentTaskId, int completedMembers,
                             long rowsRead, long rowsWritten) {
         try {
-            repository.findById("batch:" + batchId).ifPresent(progress -> {
-                progress.setCurrentTaskId(currentTaskId);
-                progress.setCompletedMembers(completedMembers);
-                progress.setBaseRowsRead(rowsRead);
-                progress.setBaseRowsWritten(rowsWritten);
-                progress.setRowsRead(rowsRead);
-                progress.setRowsWritten(rowsWritten);
-                progress.setHeartbeatAt(Instant.now());
-                save(progress);
-            });
+            repository.updateBatchBase("batch:" + batchId, currentTaskId, completedMembers,
+                    rowsRead, rowsWritten, Instant.now());
         } catch (RuntimeException e) {
             warn("update batch " + batchId, e);
         }

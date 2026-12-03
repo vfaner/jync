@@ -20,7 +20,7 @@ class NodeIdentityTest {
         NodeIdentity identity = new NodeIdentity("db-node-1", 8443, "abcdef123456", "2.6.0");
 
         assertThat(identity.id()).isEqualTo("db-node-1:8443:abcdef123456");
-        assertThat(identity.registryId()).isEqualTo("db-node-1:8443");
+        assertThat(identity.registryId()).isEqualTo("db-node-1:8443:abcdef123456");
         assertThat(identity.host()).isEqualTo("db-node-1");
         assertThat(identity.port()).isEqualTo(8443);
         assertThat(identity.version()).isEqualTo("2.6.0");
@@ -36,14 +36,24 @@ class NodeIdentityTest {
     }
 
     @Test
+    void aLongHostStillProducesALeaseIdThatFitsTheMetadataColumns() {
+        String host = "a".repeat(120);
+        NodeIdentity identity = new NodeIdentity(host, 8443, "abcdef123456", "2.6.0");
+
+        assertThat(identity.id().length()).isLessThanOrEqualTo(128);
+        assertThat(identity.id()).endsWith(":8443:abcdef123456");
+        assertThat(identity.registryId()).isEqualTo(identity.host() + ":8443:abcdef123456");
+    }
+
+    @Test
     void twoProcessesNeverShareAnId() {
         NodeIdentity first = new NodeIdentity(8080, "2.6.0");
         NodeIdentity second = new NodeIdentity(8080, "2.6.0");
 
         assertThat(first.id()).isNotEqualTo(second.id());
-        // The registry key is the stable logical node, so a restart updates one row; the
-        // per-process id above is what keeps lease ownership unique.
-        assertThat(first.registryId()).isEqualTo(second.registryId());
+        // Both the lease id and the registry key carry the process suffix, so cloned hosts
+        // cannot overwrite each other's registry row while both are live.
+        assertThat(first.registryId()).isNotEqualTo(second.registryId());
     }
 
     @Test
@@ -53,7 +63,7 @@ class NodeIdentityTest {
         assertThat(identity.id()).isEqualTo("h:8443:abc");
         assertThat(identity.port()).isEqualTo(8443);
         assertThat(identity.registryPort()).isEqualTo(8080);
-        assertThat(identity.registryId()).isEqualTo("h:8080");
+        assertThat(identity.registryId()).isEqualTo("h:8080:abc");
     }
 
     @Test

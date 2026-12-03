@@ -36,6 +36,17 @@ public final class SqlSchemaRewriter {
      */
     public static String rewrite(String sql, String sourceSchema, String targetSchema,
                                  SqlDialect targetDialect, boolean backslashEscapes) {
+        return rewrite(sql, sourceSchema, targetSchema, targetDialect, backslashEscapes, false);
+    }
+
+    /**
+     * @param allowThreePart whether {@code database.schema.object} is valid in the source
+     *                       product (SQL Server); a three-part token there is a schema, while
+     *                       in PostgreSQL the middle segment is a table and must stay.
+     */
+    public static String rewrite(String sql, String sourceSchema, String targetSchema,
+                                 SqlDialect targetDialect, boolean backslashEscapes,
+                                 boolean allowThreePart) {
         if (sql == null || sql.isEmpty()
                 || sourceSchema == null || sourceSchema.isBlank()
                 || targetSchema == null || targetSchema.isBlank()
@@ -80,7 +91,10 @@ public final class SqlSchemaRewriter {
             if (c == '"' || c == '`' || c == '[') {
                 int end = quotedEnd(sql, i, c, backslashEscapes && c == '"');
                 String token = sql.substring(i + 1, end - 1);
-                if (isSchemaToken(token, sourceSchema) && !precededByDot(sql, i)
+                if (isSchemaToken(token, sourceSchema)
+                        && (allowThreePart
+                            ? !precededBySourceSchema(sql, i, sourceSchema)
+                            : !precededByDot(sql, i))
                         && followedByDot(sql, end)) {
                     out.append(replacement);
                 } else {
@@ -123,7 +137,7 @@ public final class SqlSchemaRewriter {
                         return out.toString();
                     }
                     out.append(rewrite(sql.substring(tagEnd, close), sourceSchema,
-                            targetSchema, targetDialect, backslashEscapes));
+                            targetSchema, targetDialect, backslashEscapes, allowThreePart));
                     out.append(tag);
                     i = close + tag.length();
                     continue;
@@ -135,7 +149,10 @@ public final class SqlSchemaRewriter {
                     end++;
                 }
                 String token = sql.substring(i, end);
-                if (isSchemaToken(token, sourceSchema) && !precededByDot(sql, i)
+                if (isSchemaToken(token, sourceSchema)
+                        && (allowThreePart
+                            ? !precededBySourceSchema(sql, i, sourceSchema)
+                            : !precededByDot(sql, i))
                         && followedByDot(sql, end)) {
                     out.append(replacement);
                 } else {
@@ -150,8 +167,53 @@ public final class SqlSchemaRewriter {
         return out.toString();
     }
 
+    /** A segment after a dot is a table/column name unless a three-part name is allowed. */
+    private static boolean precededByDot(String sql, int start) {
+        int i = start - 1;
+        while (i >= 0 && Character.isWhitespace(sql.charAt(i))) {
+            i--;
+        }
+        return i >= 0 && sql.charAt(i) == '.';
+    }
+
     private static boolean isSchemaToken(String token, String sourceSchema) {
         return token != null && token.equalsIgnoreCase(sourceSchema.trim());
+    }
+
+    /**
+     * A three-part name's first segment may be a database; do not also rewrite a segment
+     * whose preceding segment is the source schema ({@code dbo.dbo.id}: the second dbo is a
+     * table, not a schema).
+     */
+    private static boolean precededBySourceSchema(String sql, int start, String sourceSchema) {
+        int i = start - 1;
+        while (i >= 0 && Character.isWhitespace(sql.charAt(i))) {
+            i--;
+        }
+        if (i < 0 || sql.charAt(i) != '.') {
+            return false;
+        }
+        i--;
+        while (i >= 0 && Character.isWhitespace(sql.charAt(i))) {
+            i--;
+        }
+        int end = i + 1;
+        char previous = i >= 0 ? sql.charAt(i) : '\0';
+        if (previous == '"' || previous == '`' || previous == ']') {
+            char open = previous == ']' ? '[' : previous;
+            int openAt = sql.lastIndexOf(open, i - 1);
+            if (openAt < 0) {
+                return false;
+            }
+            return isSchemaToken(sql.substring(openAt + 1, i), sourceSchema);
+        }
+        while (i >= 0 && isIdentifierChar(sql.charAt(i))) {
+            i--;
+        }
+        if (i + 1 >= end) {
+            return false;
+        }
+        return isSchemaToken(sql.substring(i + 1, end), sourceSchema);
     }
 
     private static boolean followedByDot(String sql, int end) {
@@ -160,15 +222,6 @@ public final class SqlSchemaRewriter {
             i++;
         }
         return i < sql.length() && sql.charAt(i) == '.';
-    }
-
-    /** A segment after a dot is a table/column name, never the schema qualifier. */
-    private static boolean precededByDot(String sql, int start) {
-        int i = start - 1;
-        while (i >= 0 && Character.isWhitespace(sql.charAt(i))) {
-            i--;
-        }
-        return i >= 0 && sql.charAt(i) == '.';
     }
 
     /**
@@ -251,15 +304,17 @@ public final class SqlSchemaRewriter {
             case '<' -> '>';
             default -> open;
         };
-        int found = sql.indexOf(close, delimiter + 1);
-        if (found < 0) {
-            return n;
+        // Oracle's q-quote terminator is the delimiter followed by a quote, not the first
+        // occurrence of the delimiter: q'[a] public.t]' contains a non-terminating ']'.
+        int found = delimiter + 1;
+        while ((found = sql.indexOf(close, found)) >= 0) {
+            int end = found + 1;
+            if (end < n && sql.charAt(end) == '\'') {
+                return end + 1;
+            }
+            found++;
         }
-        int end = found + 1;
-        if (end < n && sql.charAt(end) == '\'') {
-            end++;
-        }
-        return end;
+        return n;
     }
 
     /**

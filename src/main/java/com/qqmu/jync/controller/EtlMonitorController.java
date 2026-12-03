@@ -67,9 +67,10 @@ public class EtlMonitorController {
         Instant now = Instant.now();
         Instant since = now.minus(WINDOW);
 
-        List<EtlRun> runs24 = runRepository.findByOccurredAtBetweenOrderByOccurredAtAsc(since, now);
-        List<EtlBatchRun> batchRuns24 = batchRunRepository
-                .findByFinishedAtBetweenOrderByFinishedAtAsc(since, now);
+        com.qqmu.jync.repository.EtlRunSummary runSummary =
+                runRepository.summaryBetween(since, now);
+        com.qqmu.jync.repository.EtlBatchSummary batchSummary =
+                batchRunRepository.summaryBetween(since, now);
         List<EtlTask> tasks = etlTaskService.findAll();
         List<EtlBatch> batches = etlBatchService.findAll();
 
@@ -106,12 +107,11 @@ public class EtlMonitorController {
                         || batchProgress.containsKey(batch.getId()))
                 .toList();
 
-        long taskSuccess = runs24.stream().filter(run -> Boolean.TRUE.equals(run.getSuccess())).count();
-        long taskRows = runs24.stream()
-                .mapToLong(run -> run.getAffectedRows() == null ? 0 : run.getAffectedRows())
-                .sum();
-        long batchSuccess = batchRuns24.stream()
-                .filter(run -> Boolean.TRUE.equals(run.getSuccess())).count();
+        long taskRunCount = number(runSummary == null ? null : runSummary.count());
+        long taskSuccess = number(runSummary == null ? null : runSummary.success());
+        long taskRows = number(runSummary == null ? null : runSummary.rowsWritten());
+        long batchRunCount = number(batchSummary == null ? null : batchSummary.count());
+        long batchSuccess = number(batchSummary == null ? null : batchSummary.success());
 
         Page<EtlRun> runPage = runRepository.search(taskId, success,
                 PageRequest.of(Math.max(0, page), 20));
@@ -146,12 +146,16 @@ public class EtlMonitorController {
         model.addAttribute("batchNames", batchNames);
         model.addAttribute("taskBatchIds", taskBatchIds);
         model.addAttribute("connectionNames", connectionNames());
-        model.addAttribute("taskRunCount24", runs24.size());
+        model.addAttribute("taskRunCount24", taskRunCount);
         model.addAttribute("taskSuccessCount24", taskSuccess);
         model.addAttribute("taskRows24", taskRows);
-        model.addAttribute("batchRunCount24", batchRuns24.size());
+        model.addAttribute("batchRunCount24", batchRunCount);
         model.addAttribute("batchSuccessCount24", batchSuccess);
         return "etl-monitor";
+    }
+
+    private static long number(Number value) {
+        return value == null ? 0L : value.longValue();
     }
 
     private Map<Long, String> connectionNames() {

@@ -19,10 +19,10 @@ import com.qqmu.jync.service.tls.TlsRuntimeState;
  * The sync lock and the ETL guard use it.
  *
  * <p>The cluster <em>registry</em> row is keyed by {@link #registryId()}
- * ({@code host:httpPort}), a stable logical-node key: a restart updates the same row instead
- * of leaving a STOPPED duplicate for every process start. The HTTP port, not the serving
- * port, is the key on purpose — enabling or disabling the app's HTTPS connector changes the
- * serving port, and a key tied to it would strand the old row.
+ * ({@code host:httpPort:instance}). The HTTP port, not the serving port, is used on purpose
+ * — enabling or disabling the app's HTTPS connector changes the serving port. The process
+ * suffix keeps cloned live hosts from sharing one row; startup removes this host's stale
+ * rows before registering the new process.
  *
  * <p>The {@code port} is the one this node is actually served on: the application's HTTPS
  * connector when a certificate is loaded (the HTTP port only redirects there), otherwise the
@@ -31,11 +31,15 @@ import com.qqmu.jync.service.tls.TlsRuntimeState;
 @Component
 public class NodeIdentity {
 
+    /** Keeps the lease id within the 128-char metadata column and the AI owner prefix usable. */
+    public static final int MAX_HOST_LENGTH = 100;
+
     private final String host;
     /** The serving port: HTTPS when the app's connector is active, otherwise HTTP. */
     private final int port;
     /** The stable HTTP port; the registry key uses it across TLS toggles. */
     private final int registryPort;
+    private final String suffix;
     private final String id;
     private final String version;
     private final Instant startedAt = Instant.now();
@@ -69,20 +73,39 @@ public class NodeIdentity {
 
     /** Explicit serving/registry ports, for tests that exercise a TLS-served node. */
     NodeIdentity(String host, int servingPort, int registryPort, String suffix, String version) {
-        this.host = host;
+        this.host = host != null && host.length() > MAX_HOST_LENGTH
+                ? host.substring(0, MAX_HOST_LENGTH) : host;
         this.port = servingPort;
         this.registryPort = registryPort;
-        this.id = host + ":" + servingPort + ":" + suffix;
+        this.suffix = suffix;
+        this.id = leaseId(host, servingPort, suffix);
         this.version = version;
+    }
+
+    /**
+     * The lease-owner id must fit {@code sync_task.lock_owner} / {@code etl_run_lock.owner_id}
+     * (128/160 chars). A long FQDN used to produce an id longer than the sync-task column;
+     * keep the random suffix and truncate the host prefix instead of failing the lease insert.
+     */
+    static String leaseId(String host, int servingPort, String suffix) {
+        String tail = ":" + servingPort + ":" + suffix;
+        int room = Math.max(0, 128 - tail.length());
+        String prefix = host == null ? "" : host;
+        if (prefix.length() > room) {
+            prefix = prefix.substring(0, room);
+        }
+        return prefix + tail;
     }
 
     public String id() {
         return id;
     }
 
-    /** The stable logical-node key used by the cluster registry row ({@code host:httpPort}). */
+    /** The process key used by the cluster registry row ({@code host:httpPort:instance}). */
     public String registryId() {
-        return host + ":" + registryPort;
+        // Include the process suffix: cloned hosts can share host:port while both are live.
+        // A restart deletes its predecessor's rows by host/port before registering.
+        return host + ":" + registryPort + ":" + suffix;
     }
 
     public String host() {
@@ -94,7 +117,7 @@ public class NodeIdentity {
         return port;
     }
 
-    /** The stable HTTP port used by the registry key. */
+    /** The HTTP port used by the registry key across TLS toggles. */
     public int registryPort() {
         return registryPort;
     }
@@ -114,7 +137,7 @@ public class NodeIdentity {
         } catch (Exception e) {
             host = "unknown-host";
         }
-        return host.length() > 120 ? host.substring(0, 120) : host;
+        return host.length() > MAX_HOST_LENGTH ? host.substring(0, MAX_HOST_LENGTH) : host;
     }
 
     /** Twelve hex chars from a strong generator, so distinct processes never share an id. */

@@ -8,7 +8,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.repository.EtlBatchRunRepository;
 import com.qqmu.jync.repository.EtlRunRepository;
@@ -36,7 +35,6 @@ public class EtlHistoryPruner {
     }
 
     @Scheduled(initialDelay = 10 * 60_000L, fixedDelay = 24 * 60 * 60_000L)
-    @Transactional
     public void prune() {
         if (retentionDays <= 0) {
             return;

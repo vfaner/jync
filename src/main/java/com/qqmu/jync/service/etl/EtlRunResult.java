@@ -47,10 +47,6 @@ public record EtlRunResult(boolean success, boolean canceled, long rowsRead, lon
     }
 
     /** A run stopped by the operator or the configured run-timeout. */
-    public static EtlRunResult canceled(long rowsRead, long rowsWritten) {
-        return canceled(rowsRead, rowsWritten, "error.etl.cancelled");
-    }
-
     public static EtlRunResult canceled(long rowsRead, long rowsWritten, String reason) {
         return new EtlRunResult(false, true, rowsRead, rowsWritten, Side.PROGRAM,
                 reason == null || reason.isBlank() ? "error.etl.cancelled" : reason, List.of());

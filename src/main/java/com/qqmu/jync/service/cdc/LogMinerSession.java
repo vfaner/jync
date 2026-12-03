@@ -438,8 +438,8 @@ public class LogMinerSession implements AutoCloseable {
             // V$TRANSACTION / V$TRX.
             throw new SQLException("LogMiner cannot read open transactions before advancing"
                     + " from SCN " + startScn + " to " + highWaterScn
-                    + " (grant SELECT on V$TRANSACTION / V$TRX to the mining account): "
-                    + e.getMessage(), e);
+                    + " (grant SELECT on V$TRANSACTION / V$TRX to the project source account"
+                    + " and, for a CDB, to the mining account): " + e.getMessage(), e);
         } catch (RuntimeException e) {
             // A hand-built/mock dialect may not implement the query; do not advance blindly.
             activeKnown = false;

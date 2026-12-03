@@ -82,6 +82,21 @@ class EtlResultTextTest {
     }
 
     @Test
+    void aCanceledTaskNamesSkippedColumnsOnlyOnce() {
+        assertThat(text.display("CANCELED read=5 written=2 skipped=item_id "
+                        + "error=error.etl.cancelled", ZH))
+                .isEqualTo("已取消 · 读取 5 · 写入 2 · 跳过列 item_id · 错误：运行已取消。");
+    }
+
+    @Test
+    void aCanceledBatchKeepsTheMemberSkipCountAsACount() {
+        assertThat(text.display("CANCELED members=2 ok=1 failed=0 skipped=1 read=5 written=2 "
+                        + "error=error.etl.cancelled", ZH))
+                .isEqualTo("已取消 · 成员 2 · 成功 1 · 失败 0 · 跳过 1 · 读取 5 · 写入 2"
+                        + " · 错误：运行已取消。");
+    }
+
+    @Test
     void aMissingSummaryStaysMissing() {
         assertThat(text.display(null, ZH)).isNull();
     }

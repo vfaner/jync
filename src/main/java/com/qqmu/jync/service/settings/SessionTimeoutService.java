@@ -12,6 +12,7 @@ import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.context.ServletContextAware;
+import org.springframework.session.jdbc.JdbcIndexedSessionRepository;
 import org.springframework.stereotype.Service;
 
 import com.qqmu.jync.service.auth.AccessGuard;
@@ -42,6 +43,10 @@ public class SessionTimeoutService implements ServletContextAware {
     private volatile int baseMinutes;
     private volatile int effectiveMinutes;
     private volatile ServletContext servletContext;
+
+    /** Present only when shared sessions are enabled; field injection avoids a test cycle. */
+    @Autowired(required = false)
+    private JdbcIndexedSessionRepository sharedRepository;
 
     @Autowired
     public SessionTimeoutService(SystemSettingService settings,
@@ -131,17 +136,32 @@ public class SessionTimeoutService implements ServletContextAware {
 
     private void applyToContext() {
         ServletContext context = servletContext;
-        if (context == null) {
-            return;
+        if (context != null) {
+            try {
+                context.setSessionTimeout(effectiveMinutes);
+            } catch (RuntimeException e) {
+                // The filter still applies the value to active sessions; a restart repairs
+                // the servlet-context default for sessions created before the next request.
+                log.warn("Could not apply session timeout {}m to the servlet context: {}",
+                        effectiveMinutes, e.toString());
+            }
         }
-        try {
-            context.setSessionTimeout(effectiveMinutes);
-        } catch (RuntimeException e) {
-            // The filter still applies the value to active sessions; a restart repairs the
-            // servlet-context default for sessions created before the next request.
-            log.warn("Could not apply session timeout {}m to the servlet context: {}",
-                    effectiveMinutes, e.toString());
+        JdbcIndexedSessionRepository repository = sharedRepository;
+        if (repository != null) {
+            try {
+                // Shared sessions use the repository's default for newly created sessions;
+                // the servlet context alone does not reach Spring Session.
+                repository.setDefaultMaxInactiveInterval(Duration.ofMinutes(effectiveMinutes));
+            } catch (RuntimeException e) {
+                log.warn("Could not apply session timeout {}m to shared sessions: {}",
+                        effectiveMinutes, e.toString());
+            }
         }
+    }
+
+    /** A service stand-in for a context without the settings store. */
+    public static SessionTimeoutService fallback() {
+        return new SessionTimeoutService(null, 8 * 60);
     }
 
     private static void validate(int minutes) {

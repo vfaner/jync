@@ -49,14 +49,14 @@ public class EtlRunControl {
     }
 
     public Handle registerTask(Long taskId, Long batchId) {
-        Handle handle = new Handle("task:" + taskId, taskId, batchId,
+        Handle handle = new Handle("task:" + taskId, batchId,
                 UUID.randomUUID().toString());
         handles.put(handle.key(), handle);
         return handle;
     }
 
     public Handle registerBatch(Long batchId) {
-        Handle handle = new Handle("batch:" + batchId, null, batchId,
+        Handle handle = new Handle("batch:" + batchId, batchId,
                 UUID.randomUUID().toString());
         handles.put(handle.key(), handle);
         return handle;
@@ -84,14 +84,6 @@ public class EtlRunControl {
         return found;
     }
 
-    public boolean isRunning(Long taskId) {
-        return handles.containsKey("task:" + taskId);
-    }
-
-    public boolean isBatchRunning(Long batchId) {
-        return handles.containsKey("batch:" + batchId);
-    }
-
     void release(Handle handle) {
         handles.remove(handle.key(), handle);
     }
@@ -117,6 +109,22 @@ public class EtlRunControl {
         }
     }
 
+    /** Keeps long pre-SQL/first-fetch runs visible even when no target batch committed. */
+    @Scheduled(fixedDelay = 30_000L)
+    public void heartbeatLocalRuns() {
+        if (progressRepository == null || handles.isEmpty()) {
+            return;
+        }
+        Instant now = Instant.now();
+        for (Handle handle : handles.values()) {
+            try {
+                progressRepository.touchHeartbeat(handle.key(), now);
+            } catch (RuntimeException e) {
+                log.debug("Cannot heartbeat ETL progress for {}: {}", handle.key(), e.toString());
+            }
+        }
+    }
+
     /** Optional wall-clock ceiling; 0 keeps the pre-existing "manual stop only" behavior. */
     @Scheduled(fixedDelay = 5_000L)
     public void cancelTimedOutRuns() {
@@ -136,7 +144,6 @@ public class EtlRunControl {
     /** One task or batch execution's cancellation state. */
     public static final class Handle {
         private final String key;
-        private final Long taskId;
         private final Long batchId;
         private final String runToken;
         private final Instant startedAt = Instant.now();
@@ -145,19 +152,14 @@ public class EtlRunControl {
         private final AtomicReference<Statement> statement = new AtomicReference<>();
         private final AtomicReference<EtlSourceCursor> cursor = new AtomicReference<>();
 
-        private Handle(String key, Long taskId, Long batchId, String runToken) {
+        private Handle(String key, Long batchId, String runToken) {
             this.key = key;
-            this.taskId = taskId;
             this.batchId = batchId;
             this.runToken = runToken;
         }
 
         public String key() {
             return key;
-        }
-
-        public Long taskId() {
-            return taskId;
         }
 
         public Long batchId() {
@@ -206,12 +208,15 @@ public class EtlRunControl {
             return cancel("error.etl.cancelled");
         }
 
-        private boolean cancel(String reason) {
-            cancelReason.set(reason == null || reason.isBlank()
-                    ? "error.etl.cancelled" : reason);
-            if (!canceled.compareAndSet(false, true)) {
+        private synchronized boolean cancel(String reason) {
+            if (canceled.get()) {
+                // A later timeout/peer request must not rewrite the reason that already
+                // stopped the run (for example, an operator cancel followed by a timeout).
                 return false;
             }
+            cancelReason.set(reason == null || reason.isBlank()
+                    ? "error.etl.cancelled" : reason);
+            canceled.set(true);
             cancelStatement(statement.get());
             cancelCursor(cursor.get());
             return true;

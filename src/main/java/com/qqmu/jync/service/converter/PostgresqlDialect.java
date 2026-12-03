@@ -2,7 +2,6 @@ package com.qqmu.jync.service.converter;
 
 import org.springframework.stereotype.Component;
 
-import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.model.DatabaseType;
 
 /**
@@ -34,15 +33,6 @@ public class PostgresqlDialect extends PostgresDialect {
     @Override
     protected boolean supportsMacaddr8() {
         return true;
-    }
-
-    @Override
-    protected String postgresOtherType(ColumnMeta column) {
-        String name = column.getTypeName();
-        if (name != null && "uuid".equalsIgnoreCase(name.trim())) {
-            return "UUID";
-        }
-        return super.postgresOtherType(column);
     }
 
     /**

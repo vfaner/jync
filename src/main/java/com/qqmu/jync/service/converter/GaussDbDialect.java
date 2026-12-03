@@ -5,7 +5,6 @@ import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Component;
 
-import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.model.DatabaseType;
 
 /**
@@ -54,20 +53,6 @@ public class GaussDbDialect extends PostgresDialect {
     protected String jsonType(String sourceTypeName) {
         return "jsonb".equalsIgnoreCase(sourceTypeName == null ? "" : sourceTypeName.trim())
                 ? "JSONB" : "JSON";
-    }
-
-    /**
-     * A native {@code uuid} is safe here for the same reason as openGauss: the URL is
-     * forced to {@code stringtype=unspecified}, so the text Jync reads binds to it. The
-     * other PG-family products without that property keep the portable varchar(36).
-     */
-    @Override
-    protected String postgresOtherType(ColumnMeta column) {
-        String name = column.getTypeName();
-        if (name != null && "uuid".equalsIgnoreCase(name.trim())) {
-            return "UUID";
-        }
-        return super.postgresOtherType(column);
     }
 
     /**

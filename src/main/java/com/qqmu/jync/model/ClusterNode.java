@@ -29,9 +29,9 @@ import lombok.Setter;
 public class ClusterNode {
 
     /**
-     * {@code host:HTTP port} — the stable logical-node key, so a restart updates one row. It is
-     * deliberately not the lease owner id ({@code host:serving port:instance}), which stays
-     * per-process so two live nodes can never share lease ownership.
+     * {@code host:HTTP port:instance} — the process key, so two cloned live hosts cannot
+     * overwrite one row. Startup removes this host's stale rows; the HTTP port stays in the
+     * key when the serving HTTPS port changes. Lease owners use the same process-style key.
      */
     @Id
     @Column(name = "node_id", nullable = false, length = 160)
@@ -57,7 +57,11 @@ public class ClusterNode {
     @Column(name = "state", length = 16)
     private String state;
 
-    /** Reserved for the scheduler-leader increment; always false until then. */
+    /**
+     * Legacy reserved column from an intermediate build. Kept mapped even though nothing
+     * reads it: Hibernate ddl-auto=update never drops columns, and that store's
+     * {@code scheduler_leader NOT NULL} would reject every new registry INSERT.
+     */
     @Column(name = "scheduler_leader", nullable = false)
     private Boolean schedulerLeader = false;
 }

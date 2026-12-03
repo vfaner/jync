@@ -88,17 +88,23 @@ public class MigrationRunStore {
             run.setDocumentsWritten(result.documentsWritten());
             run.setMessage(result.message());
             runRepository.save(run);
-            runIndexRepository.deleteByRunId(runId);
-            for (MigrationRunResult.IndexResult index : result.indices()) {
-                MigrationRunIndex row = new MigrationRunIndex();
-                row.setRunId(runId);
-                row.setSourceIndex(index.sourceIndex());
-                row.setTargetIndex(index.targetIndex());
-                row.setStatus(index.status() == null ? "SKIPPED" : index.status().name());
-                row.setDocumentsRead(index.documentsRead());
-                row.setDocumentsWritten(index.documentsWritten());
-                row.setMessage(index.message());
-                runIndexRepository.save(row);
+            // Per-index evidence is useful but must not turn a completed run into a crash.
+            try {
+                runIndexRepository.deleteByRunId(runId);
+                for (MigrationRunResult.IndexResult index : result.indices()) {
+                    MigrationRunIndex row = new MigrationRunIndex();
+                    row.setRunId(runId);
+                    row.setSourceIndex(index.sourceIndex());
+                    row.setTargetIndex(index.targetIndex());
+                    row.setStatus(index.status() == null ? "SKIPPED" : index.status().name());
+                    row.setDocumentsRead(index.documentsRead());
+                    row.setDocumentsWritten(index.documentsWritten());
+                    row.setMessage(index.message());
+                    runIndexRepository.save(row);
+                }
+            } catch (RuntimeException e) {
+                log.warn("Could not persist per-index history for migration run {}: {}",
+                        runId, e.getMessage());
             }
         });
         updateTaskSummary(taskId, finishedAt, status == MigrationRunStatus.SUCCESS,

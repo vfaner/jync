@@ -8,6 +8,10 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Index;
 import jakarta.persistence.Table;
 
+import org.hibernate.annotations.JdbcType;
+
+import com.qqmu.jync.model.type.LongTextJdbcType;
+
 import lombok.Getter;
 import lombok.Setter;
 
@@ -47,6 +51,7 @@ public class MigrationRunIndex {
     @Column(name = "documents_written", nullable = false)
     private long documentsWritten;
 
-    @Column(length = 4096)
+    @JdbcType(LongTextJdbcType.class)
+    @Column(length = Integer.MAX_VALUE)
     private String message;
 }

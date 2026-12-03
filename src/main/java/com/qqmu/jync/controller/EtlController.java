@@ -21,12 +21,14 @@ import com.qqmu.jync.service.auth.AccessGuard;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlBatch;
+import com.qqmu.jync.model.EtlProgress;
 import com.qqmu.jync.model.EtlRun;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.service.etl.EtlBatchService;
 import com.qqmu.jync.service.etl.EtlPrecheckResult;
 import com.qqmu.jync.service.etl.EtlPrecheckService;
+import com.qqmu.jync.service.etl.EtlProgressStore;
 import com.qqmu.jync.service.etl.EtlScheduler;
 import com.qqmu.jync.service.etl.EtlTaskService;
 import com.qqmu.jync.service.etl.EtlTrendChart;
@@ -47,6 +49,8 @@ public class EtlController {
     private final EtlTaskService etlTaskService;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private EtlScheduler etlScheduler;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EtlProgressStore progressStore;
     private final EtlPrecheckService precheckService;
     private final EtlBatchService etlBatchService;
 
@@ -91,6 +95,17 @@ public class EtlController {
             members.sort(Comparator.comparing(EtlTask::getId));
         }
 
+        if (progressStore != null) {
+            for (EtlProgress progress : progressStore.activeSince(
+                    java.time.Instant.now().minus(EtlProgressStore.STALE_AFTER))) {
+                if (progress.getTaskId() != null) {
+                    running.put(progress.getTaskId(), true);
+                }
+                if (progress.getBatchId() != null) {
+                    batchRunning.put(progress.getBatchId(), true);
+                }
+            }
+        }
         model.addAttribute("standaloneTasks", standaloneTasks);
         model.addAttribute("batches", batches);
         model.addAttribute("batchMembers", batchMembers);
@@ -130,9 +145,10 @@ public class EtlController {
                 : etlBatchService.findById(task.getBatchId()).orElse(null);
         model.addAttribute("task", task);
         model.addAttribute("batch", batch);
-        model.addAttribute("running", etlTaskService.isRunning(id));
         List<EtlRun> runs = etlTaskService.recentRuns(id, EtlTrendChart.since(range));
-        model.addAttribute("progress", etlTaskService.progress(id).orElse(null));
+        EtlProgress progress = etlTaskService.progress(id).orElse(null);
+        model.addAttribute("progress", progress);
+        model.addAttribute("running", etlTaskService.isRunning(id) || progress != null);
         model.addAttribute("nextRun", etlScheduler == null ? null : etlScheduler.nextRun(id));
         model.addAttribute("totalRows", etlTaskService.totalRowsWritten(id));
         model.addAttribute("runs", runs);

@@ -2,7 +2,9 @@ package com.qqmu.jync.service.etl;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -49,9 +51,8 @@ class EtlProgressStoreTest {
 
         store.updateTask(7L, 10L, 9L);
 
-        verify(repository).save(progress);
-        assertThat(progress.getRowsRead()).isEqualTo(10L);
-        assertThat(progress.getRowsWritten()).isEqualTo(9L);
+        verify(repository).updateTaskCounters(eq("task:7"), eq(10L), eq(9L), any());
+        verify(repository, never()).save(progress);
     }
 
     @Test

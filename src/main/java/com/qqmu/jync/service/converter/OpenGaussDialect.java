@@ -5,7 +5,6 @@ import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Component;
 
-import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.model.DatabaseType;
 
 /**
@@ -69,14 +68,6 @@ public class OpenGaussDialect extends PostgresDialect {
      * insert, uuid-vs-text comparison and {@code ON DUPLICATE KEY UPDATE} all succeed, and
      * text/varchar2/clob/numeric/date binds are unchanged by the property.
      */
-    @Override
-    protected String postgresOtherType(ColumnMeta column) {
-        String name = column.getTypeName();
-        if (name != null && "uuid".equalsIgnoreCase(name.trim())) {
-            return "UUID";
-        }
-        return super.postgresOtherType(column);
-    }
 
     /**
      * openGauss has native {@code json}/{@code jsonb}, and its URL is forced to

@@ -192,11 +192,19 @@ public class EtlScheduler {
     }
 
     private static Instant next(ScheduledFuture<?> future) {
-        if (future == null || future.isCancelled() || future.isDone()) {
+        if (future == null) {
             return null;
         }
-        long delay = future.getDelay(TimeUnit.MILLISECONDS);
-        return Instant.now().plusMillis(Math.max(0L, delay));
+        try {
+            if (future.isCancelled() || future.isDone()) {
+                return null;
+            }
+            long delay = future.getDelay(TimeUnit.MILLISECONDS);
+            return Instant.now().plusMillis(Math.max(0L, delay));
+        } catch (RuntimeException e) {
+            // A scheduler implementation that cannot answer must not fail a list page.
+            return null;
+        }
     }
 
     private void cancel(Long taskId) {

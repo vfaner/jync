@@ -100,12 +100,12 @@ class EtlMonitorViewTest {
         when(etlTaskService.isRunning(7L)).thenReturn(true);
         when(etlBatchService.findAll()).thenReturn(List.of(batch));
         when(etlBatchService.isRunning(5L)).thenReturn(false);
-        when(runRepository.findByOccurredAtBetweenOrderByOccurredAtAsc(any(), any()))
-                .thenReturn(List.of(run));
+        when(runRepository.summaryBetween(any(), any()))
+                .thenReturn(new com.qqmu.jync.repository.EtlRunSummary(1L, 1L, 9L));
         when(runRepository.search(any(), any(), any()))
                 .thenReturn(new PageImpl<>(List.of(run), PageRequest.of(0, 20), 1));
-        when(batchRunRepository.findByFinishedAtBetweenOrderByFinishedAtAsc(any(), any()))
-                .thenReturn(List.of(batchRun));
+        when(batchRunRepository.summaryBetween(any(), any()))
+                .thenReturn(new com.qqmu.jync.repository.EtlBatchSummary(1L, 0L));
         when(batchRunRepository.search(any(), any(), any()))
                 .thenReturn(new PageImpl<>(List.of(batchRun), PageRequest.of(0, 20), 1));
         EtlProgress progress = new EtlProgress();

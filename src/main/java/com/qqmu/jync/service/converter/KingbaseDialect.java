@@ -2,7 +2,6 @@ package com.qqmu.jync.service.converter;
 
 import org.springframework.stereotype.Component;
 
-import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.model.DatabaseType;
 
 /**
@@ -38,15 +37,5 @@ public class KingbaseDialect extends PostgresDialect {
     protected String jsonType(String sourceTypeName) {
         return "jsonb".equalsIgnoreCase(sourceTypeName == null ? "" : sourceTypeName.trim())
                 ? "JSONB" : "JSON";
-    }
-
-    /** Native uuid is safe: the URL is forced to {@code stringtype=unspecified}. */
-    @Override
-    protected String postgresOtherType(ColumnMeta column) {
-        String name = column.getTypeName();
-        if (name != null && "uuid".equalsIgnoreCase(name.trim())) {
-            return "UUID";
-        }
-        return super.postgresOtherType(column);
     }
 }

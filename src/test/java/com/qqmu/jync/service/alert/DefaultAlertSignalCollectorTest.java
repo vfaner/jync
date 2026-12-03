@@ -108,6 +108,22 @@ class DefaultAlertSignalCollectorTest {
         });
     }
 
+    @Test
+    void anOperatorCancelIsNotReportedAsAnEtlFailure() {
+        EtlTask task = new EtlTask();
+        task.setId(7L);
+        task.setName("orders");
+        task.setEnabled(true);
+        task.setCronExpression("0 0 3 * * *");
+        task.setLastRunTime(T0.minus(Duration.ofMinutes(5)));
+        task.setLastRunSuccess(false);
+        task.setLastRunResult("CANCELED read=5 written=2 error=error.etl.cancelled");
+        when(etlTaskRepository.findAll()).thenReturn(List.of(task));
+
+        assertThat(collect()).extracting(AlertEvent::category)
+                .doesNotContain(AlertCategory.ETL_FAILURE);
+    }
+
     private static Project project(long id, String name) {
         Project project = new Project();
         project.setId(id);

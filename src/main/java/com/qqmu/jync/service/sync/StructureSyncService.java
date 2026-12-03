@@ -666,7 +666,7 @@ public class StructureSyncService {
                     ? view.getSchema() : ctx.getSourceSchema();
             translated.setDefinition(SqlSchemaRewriter.rewrite(conversion.sql(),
                     sourceSchema, ctx.getTargetSchema(), dialect,
-                    mysqlBackslashEscapes(ctx)));
+                    mysqlBackslashEscapes(ctx), sqlServerSource(ctx)));
             statements = dialect.getCreateViewSql(translated, ctx.getTargetSchema(),
                     ctx.effectiveSourceType());
         }
@@ -682,6 +682,12 @@ public class StructureSyncService {
     private static boolean mysqlBackslashEscapes(SyncContext ctx) {
         DatabaseType source = ctx.effectiveSourceType();
         return source != null && source.getFamily() == DatabaseType.DialectFamily.MYSQL;
+    }
+
+    /** SQL Server allows database.schema.object; its middle segment is the schema. */
+    private static boolean sqlServerSource(SyncContext ctx) {
+        DatabaseType source = ctx.effectiveSourceType();
+        return source != null && source.getFamily() == DatabaseType.DialectFamily.SQLSERVER;
     }
 
     private ApplyOutcome applyProcedure(DdlExecutor executor, ChangeEvent event, SyncContext ctx)
@@ -793,7 +799,7 @@ public class StructureSyncService {
                     ? proc.getSchema() : ctx.getSourceSchema();
             translated.setDefinition(SqlSchemaRewriter.rewrite(conversion.sql(),
                     sourceSchema, ctx.getTargetSchema(), dialect,
-                    mysqlBackslashEscapes(ctx)));
+                    mysqlBackslashEscapes(ctx), sqlServerSource(ctx)));
             statements = dialect.getCreateProcedureSql(translated, ctx.getTargetSchema(),
                     ctx.effectiveSourceType());
         }

@@ -105,15 +105,16 @@ public class EtlResultText {
         List<String> parts = new ArrayList<>();
         parts.add(message("etl.result.status." + kind, locale));
         if ("SUCCESS".equals(kind) || "PARTIAL".equals(kind) || "CANCELED".equals(kind)) {
+            boolean batch = values.containsKey("members");
             add(parts, values, "members", "etl.result.label.members", locale);
-            if ("PARTIAL".equals(kind) || "CANCELED".equals(kind)) {
+            if ("PARTIAL".equals(kind) || ("CANCELED".equals(kind) && batch)) {
                 add(parts, values, "ok", "etl.result.label.ok", locale);
                 add(parts, values, "failed", "etl.result.label.failed", locale);
                 add(parts, values, "skipped", "etl.result.label.skipped", locale);
             }
             add(parts, values, "read", "etl.result.label.read", locale);
             add(parts, values, "written", "etl.result.label.written", locale);
-            if ("SUCCESS".equals(kind) || "CANCELED".equals(kind)) {
+            if ("SUCCESS".equals(kind) || ("CANCELED".equals(kind) && !batch)) {
                 add(parts, values, "skipped", "etl.result.label.skippedColumns", locale);
             }
             if ("CANCELED".equals(kind) && error != null) {

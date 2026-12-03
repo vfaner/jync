@@ -417,6 +417,15 @@ public class GenericMetadataReader implements MetadataReader {
      */
     private static void enrichMySqlDeclarations(Connection conn, String schema,
                                                 String tableName, TableMeta table) {
+        // COLUMN_TYPE is the source of truth for ENUM/SET labels, BIT widths, spatial
+        // subtypes, unsigned/zerofill and exact temporal precision. Ordinary VARCHAR/INT
+        // tables do not need this extra query; the gate keeps the N+1 off the common path.
+        boolean declaredType = table.getColumns().stream()
+                .map(ColumnMeta::getTypeName)
+                .anyMatch(GenericMetadataReader::needsMySqlDeclaration);
+        if (!declaredType) {
+            return;
+        }
         try {
             DatabaseMetaData meta = conn.getMetaData();
             if (meta == null) {
@@ -460,6 +469,22 @@ public class GenericMetadataReader implements MetadataReader {
             log.debug("Could not read MySQL column declarations for {}: {}",
                     tableName, e.getMessage());
         }
+    }
+
+    private static boolean needsMySqlDeclaration(String typeName) {
+        if (typeName == null) {
+            return false;
+        }
+        String type = typeName.toUpperCase(java.util.Locale.ROOT);
+        return type.startsWith("ENUM") || type.startsWith("SET")
+                || type.startsWith("BIT")
+                || type.startsWith("GEOMETRY") || type.startsWith("POINT")
+                || type.startsWith("LINESTRING") || type.startsWith("POLYGON")
+                || type.startsWith("MULTIPOINT") || type.startsWith("MULTILINESTRING")
+                || type.startsWith("MULTIPOLYGON") || type.startsWith("GEOMETRYCOLLECTION")
+                || type.startsWith("DATETIME") || type.startsWith("TIMESTAMP")
+                || type.startsWith("TIME")
+                || type.contains("UNSIGNED") || type.contains("ZEROFILL");
     }
 
     /**

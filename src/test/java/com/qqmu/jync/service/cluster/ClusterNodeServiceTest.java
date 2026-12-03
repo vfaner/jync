@@ -2,6 +2,7 @@ package com.qqmu.jync.service.cluster;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -63,9 +64,9 @@ class ClusterNodeServiceTest {
         ArgumentCaptor<ClusterNode> saved = ArgumentCaptor.forClass(ClusterNode.class);
         verify(repository).save(saved.capture());
         ClusterNode node = saved.getValue();
-        // The row is keyed by the stable logical node, not the per-process lease owner id.
+        // The registry key carries the process suffix, just like the lease owner id.
         assertThat(node.getNodeId()).isEqualTo(identity.registryId());
-        assertThat(identity.registryId()).isEqualTo("db-node-1:8443");
+        assertThat(identity.registryId()).isEqualTo("db-node-1:8443:abcdef123456");
         assertThat(node.getHost()).isEqualTo("db-node-1");
         assertThat(node.getPort()).isEqualTo(8443);
         assertThat(node.getVersion()).isEqualTo("2.6.0");
@@ -140,7 +141,8 @@ class ClusterNodeServiceTest {
         service.reconcile();
         verify(repository).save(any());
         // Rows from the old per-process key are removed on every registry start.
-        verify(repository).deleteStaleRows("db-node-1", 8443, 8443, "db-node-1:8443");
+        verify(repository).deleteStaleRows(eq("db-node-1"),
+                eq("db-node-1:8443:abcdef123456"), any());
 
         when(settings.findBoolean(SystemSettingKey.CLUSTER_ENABLED))
                 .thenReturn(Optional.of(false));
@@ -165,11 +167,12 @@ class ClusterNodeServiceTest {
 
         service.reconcile();
 
-        verify(repository).deleteStaleRows("db-node-1", 8443, 8080, "db-node-1:8080");
+        verify(repository).deleteStaleRows(eq("db-node-1"),
+                eq("db-node-1:8080:abcdef123456"), any());
         ArgumentCaptor<ClusterNode> saved = ArgumentCaptor.forClass(ClusterNode.class);
         verify(repository).save(saved.capture());
         assertThat(saved.getValue().getPort()).isEqualTo(8443);
-        assertThat(saved.getValue().getNodeId()).isEqualTo("db-node-1:8080");
+        assertThat(saved.getValue().getNodeId()).isEqualTo("db-node-1:8080:abcdef123456");
     }
 
     private static ClusterNode node(String id, Instant heartbeat, String status) {
