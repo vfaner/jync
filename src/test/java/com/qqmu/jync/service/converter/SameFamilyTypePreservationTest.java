@@ -50,6 +50,9 @@ class SameFamilyTypePreservationTest {
                 .isEqualTo("NVARCHAR2(50)");
         assertThat(oracle.mapType(col("FLOAT", FLOAT, 0, null), DatabaseType.ORACLE))
                 .isEqualTo("FLOAT");
+        // FLOAT(p) is binary precision; dropping it widens the column to the 126-bit default.
+        assertThat(oracle.mapType(col("FLOAT", FLOAT, 10, null), DatabaseType.ORACLE))
+                .isEqualTo("FLOAT(10)");
         assertThat(oracle.mapType(col("TIMESTAMP", TIMESTAMP, 11, 6), DatabaseType.ORACLE))
                 .isEqualTo("TIMESTAMP(6)");
         assertThat(oracle.mapType(col("TIMESTAMP WITH TIME ZONE",
@@ -82,6 +85,9 @@ class SameFamilyTypePreservationTest {
         assertThat(dm.mapType(col("NVARCHAR2", NVARCHAR, 50, null), DatabaseType.ORACLE))
                 .isEqualTo("NVARCHAR2(50)");
         assertThat(dm.mapType(col("FLOAT", FLOAT, 0, null), DatabaseType.ORACLE))
+                .isEqualTo("FLOAT");
+        // DM's FLOAT(p) unit was not probed; only the verified bare FLOAT is kept.
+        assertThat(dm.mapType(col("FLOAT", FLOAT, 10, null), DatabaseType.ORACLE))
                 .isEqualTo("FLOAT");
         assertThat(dm.mapType(col("TIMESTAMP", TIMESTAMP, 11, 6), DatabaseType.ORACLE))
                 .isEqualTo("TIMESTAMP(6)");

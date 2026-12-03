@@ -49,6 +49,13 @@ public final class DmLogMinerDialect implements MiningDialect {
      * Archived files carrying changes above {@code startScn}. Deliberately without Oracle's
      * {@code DEST_ID = 1}: DM leaves {@code DEST_ID} NULL on every row, so that predicate
      * would match nothing, forever.
+     *
+     * <p>{@code NEXT_CHANGE#} is exclusive — a file holds changes strictly below it. An
+     * idle DM lands exactly on the newest file's boundary (the resume SCN is
+     * {@code MAX(NEXT_CHANGE#)}), so {@code >=} would re-select that already-applied file
+     * on every poll and keep LogMiner from ever reaching {@link #waitsForArchives()}'
+     * idle path. {@code >} still selects the next file, whose first commit can sit exactly
+     * on {@code startScn} (see {@link #contentsQuery}).
      */
     static final String Q_ARCHIVED_LOGS_SINCE =
             // DELETED/STATUS matter exactly as they do on Oracle: V$ARCHIVED_LOG keeps a row
@@ -56,7 +63,7 @@ public final class DmLogMinerDialect implements MiningDialect {
             // ORA-01291. DM leaves DEST_ID null, so the local copy is selected by these
             // predicates rather than by destination id.
             "SELECT NAME, THREAD#, SEQUENCE# FROM V$ARCHIVED_LOG"
-                    + " WHERE NEXT_CHANGE# >= ? AND NAME IS NOT NULL"
+                    + " WHERE NEXT_CHANGE# > ? AND NAME IS NOT NULL"
                     + " AND NVL(DELETED, 'NO') = 'NO' AND NVL(STATUS, 'A') = 'A'"
                     + " ORDER BY FIRST_CHANGE#";
 

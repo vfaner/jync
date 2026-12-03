@@ -43,6 +43,8 @@ public class ClusterNodeService {
 
     /** Rows older than this are noise; the page shows real outages well before it. */
     private static final long PRUNE_AFTER_MS = 7L * 24 * 3600 * 1000;
+    /** How often a long-lived process re-runs the registry prune (startup already runs it). */
+    private static final long PRUNE_INTERVAL_MS = 24L * 3600 * 1000;
 
     /** How often a node re-reads the shared switch; a save on another node lands within this. */
     private static final long RECONCILE_INTERVAL_MS = 10_000L;
@@ -64,6 +66,9 @@ public class ClusterNodeService {
 
     /** Set once the context is closing; a late reconcile tick must not restart the heartbeat. */
     private volatile boolean closed;
+
+    /** Last registry prune; startup prunes, and a long-lived process repeats it daily. */
+    private volatile long lastPruneAt;
 
     public ClusterNodeService(ClusterNodeRepository repository, NodeIdentity identity,
                               NodeState state, ClusterEnabledResolver enabledResolver,
@@ -101,6 +106,8 @@ public class ClusterNodeService {
         if (wanted) {
             if (heartbeat == null) {
                 startHeartbeat();
+            } else if (System.currentTimeMillis() - lastPruneAt >= PRUNE_INTERVAL_MS) {
+                pruneRegistry();
             }
         } else if (heartbeat != null) {
             stopHeartbeat();
@@ -118,11 +125,14 @@ public class ClusterNodeService {
             repository.deleteStaleRows(identity.host(), identity.registryId(),
                     Instant.now().minusMillis(heartbeatIntervalMs() * 3));
             heartbeatOnce();
-            repository.deleteByHeartbeatAtBefore(Instant.now().minusMillis(PRUNE_AFTER_MS));
         } catch (RuntimeException e) {
             // A registry write must never keep Jync from starting; the next heartbeat retries.
             log.warn("Cluster registry unavailable at startup: {}", e.toString());
         }
+        // Pruning is maintenance, not registration: a failed DELETE must not keep this node
+        // out of the registry. Stale rows from crashed peers would otherwise live until the
+        // next restart, which a long-lived cluster may not have for months.
+        pruneRegistry();
         long interval = heartbeatIntervalMs();
         ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "jync-cluster-heartbeat");
@@ -162,6 +172,16 @@ public class ClusterNodeService {
             executor.shutdownNow();
         }
         log.info("Cluster registry disabled on {}: heartbeat stopped", identity.registryId());
+    }
+
+    /** Drops rows whose owner stopped heartbeating long ago; best effort, never fatal. */
+    private void pruneRegistry() {
+        lastPruneAt = System.currentTimeMillis();
+        try {
+            repository.deleteByHeartbeatAtBefore(Instant.now().minusMillis(PRUNE_AFTER_MS));
+        } catch (RuntimeException e) {
+            log.debug("Cluster registry prune failed: {}", e.toString());
+        }
     }
 
     /** One heartbeat write; public for tests and the drain path. */

@@ -32,11 +32,6 @@ public class EtlProgressStore {
     }
 
     public void startTask(Long taskId, Long batchId, EtlRunTrigger trigger,
-                          String batchRunId, Instant startedAt) {
-        startTask(taskId, batchId, trigger, batchRunId, startedAt, null);
-    }
-
-    public void startTask(Long taskId, Long batchId, EtlRunTrigger trigger,
                           String batchRunId, Instant startedAt, String runToken) {
         cleanupStale();
         try {
@@ -113,10 +108,6 @@ public class EtlProgressStore {
         } catch (RuntimeException e) {
             warn("finish task " + taskId, e);
         }
-    }
-
-    public void startBatch(Long batchId, EtlRunTrigger trigger, int members, Instant startedAt) {
-        startBatch(batchId, trigger, members, startedAt, null);
     }
 
     public void startBatch(Long batchId, EtlRunTrigger trigger, int members, Instant startedAt,

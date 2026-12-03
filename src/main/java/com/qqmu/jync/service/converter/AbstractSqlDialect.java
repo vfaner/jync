@@ -325,9 +325,6 @@ public abstract class AbstractSqlDialect implements SqlDialect {
         switch (name.trim().toLowerCase(java.util.Locale.ROOT)) {
             case "uuid":
                 return varcharType(36);
-            case "json":
-            case "jsonb":
-                return jsonType(name);
             default:
                 // xml, enums and PG arrays (type names like "_int4") move as text.
                 return clobType();

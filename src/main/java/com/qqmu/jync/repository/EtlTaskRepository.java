@@ -3,12 +3,26 @@ package com.qqmu.jync.repository;
 import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.EtlTask;
 
 @Transactional(readOnly = true)
 public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
+
+    /**
+     * Label-only projection for pickers and name maps. A full {@code findAll()} drags every
+     * task's SQL body and variables along; these screens only print the name.
+     */
+    interface NameOption {
+        Long getId();
+
+        String getName();
+    }
+
+    @Query("select t.id as id, t.name as name from EtlTask t order by t.name")
+    List<NameOption> findNameOptions();
 
     List<EtlTask> findAllByOrderByIdDesc();
 

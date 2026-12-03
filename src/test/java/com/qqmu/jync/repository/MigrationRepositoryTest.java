@@ -129,4 +129,20 @@ class MigrationRepositoryTest {
         assertThat(runRepository.countByMigrationTaskIdAndStatus(1L, MigrationRunStatus.RUNNING))
                 .isEqualTo(1);
     }
+
+    @Test
+    void theNameProjectionCarriesTheLabelAndTypeWithoutTheTaskBody() {
+        MigrationConnection source = connection("mongo-src", MigrationConnectionKind.MONGODB);
+        MigrationConnection target = connection("mongo-dst", MigrationConnectionKind.MONGODB);
+        MigrationTask created = task(MigrationType.MONGODB_TO_MONGODB,
+                source.getId(), target.getId(), false);
+
+        List<MigrationTaskRepository.NameOption> options = taskRepository.findNameOptions();
+
+        assertThat(options).singleElement().satisfies(option -> {
+            assertThat(option.getId()).isEqualTo(created.getId());
+            assertThat(option.getName()).isEqualTo(created.getName());
+            assertThat(option.getType()).isEqualTo(MigrationType.MONGODB_TO_MONGODB);
+        });
+    }
 }

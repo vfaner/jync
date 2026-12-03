@@ -41,8 +41,8 @@ public class EtlHistoryPruner {
         }
         Instant cutoff = Instant.now().minus(retentionDays, ChronoUnit.DAYS);
         try {
-            long tasks = runRepository.deleteByOccurredAtBefore(cutoff);
-            long batches = batchRunRepository.deleteByFinishedAtBefore(cutoff);
+            long tasks = runRepository.deleteExpired(cutoff);
+            long batches = batchRunRepository.deleteExpired(cutoff);
             if (tasks + batches > 0) {
                 log.info("Pruned {} ETL task run(s) and {} batch run(s) older than {} days",
                         tasks, batches, retentionDays);

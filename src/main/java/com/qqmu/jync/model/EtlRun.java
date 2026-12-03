@@ -23,7 +23,9 @@ import lombok.Setter;
  */
 @Entity
 @Table(name = "etl_run", indexes = {
-        @Index(name = "idx_etl_run_time", columnList = "occurred_at")
+        @Index(name = "idx_etl_run_time", columnList = "occurred_at"),
+        @Index(name = "idx_etl_run_task_time", columnList = "etl_task_id, occurred_at"),
+        @Index(name = "idx_etl_run_batch", columnList = "batch_run_id")
 })
 @Getter
 @Setter

@@ -26,7 +26,7 @@ class EtlProgressStoreTest {
 
     @Test
     void startTaskPersistsTheLiveScopeAndZeroCounters() {
-        store.startTask(7L, 5L, EtlRunTrigger.SCHEDULE, "run-1", Instant.now());
+        store.startTask(7L, 5L, EtlRunTrigger.SCHEDULE, "run-1", Instant.now(), "token");
 
         ArgumentCaptor<EtlProgress> captor = ArgumentCaptor.forClass(EtlProgress.class);
         verify(repository).save(captor.capture());

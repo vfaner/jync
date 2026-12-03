@@ -155,12 +155,10 @@ public class YStreamClientFactory {
                     || m.contains("not available") || m.contains("超出")
                     || m.contains("失效");
             // A position word plus "invalid" can also appear in a network/host error. Only
-            // a server error packet (or the library's link exception that carries one) is
-            // evidence that the SERVICE rejected the position.
-            boolean serverReported = m.contains("server error")
-                    || c.getClass().getName().toLowerCase(java.util.Locale.ROOT)
-                            .contains("ystreamlinkexception");
-            if (position && rejected && serverReported) {
+            // the server error packet's own wording is evidence that the SERVICE rejected
+            // the position: the library also wraps ordinary connection failures in
+            // YstreamLinkException, so the exception type alone is not enough.
+            if (position && rejected && m.contains("server error")) {
                 return true;
             }
         }

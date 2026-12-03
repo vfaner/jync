@@ -29,11 +29,8 @@ import com.qqmu.jync.repository.EtlBatchRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.repository.EtlBatchRunRepository;
 import com.qqmu.jync.repository.EtlRunRepository;
-import com.qqmu.jync.model.MigrationTask;
 import com.qqmu.jync.model.MigrationRunStatus;
 import com.qqmu.jync.model.MigrationRun;
-import com.qqmu.jync.model.EtlBatch;
-import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlBatchRun;
 import com.qqmu.jync.model.EtlRun;
 import com.qqmu.jync.model.Project;
@@ -144,24 +141,29 @@ public class ChangeLogController {
     private String listEtl(String view, Long etlTaskId, Long etlBatchId, Boolean success,
                            Integer etlPage, Integer etlBatchPage, Model model) {
         String etlView = "BATCHES".equalsIgnoreCase(view) ? "BATCHES" : "TASKS";
+        boolean tasksView = "TASKS".equals(etlView);
         int taskPage = Math.max(0, etlPage == null ? 0 : etlPage);
         int batchPage = Math.max(0, etlBatchPage == null ? 0 : etlBatchPage);
         PageRequest taskRequest = PageRequest.of(taskPage, 50);
         PageRequest batchRequest = PageRequest.of(batchPage, 50);
-        Page<EtlRun> taskRuns = etlRunRepository == null
+        // Only the visible sub-tab's history and labels are read: the hidden block is not
+        // rendered, so querying it would cost a second count+page on every visit.
+        Page<EtlRun> taskRuns = !tasksView || etlRunRepository == null
                 ? Page.empty(taskRequest)
                 : etlRunRepository.search(etlTaskId, success, taskRequest);
-        Page<EtlBatchRun> batchRuns = etlBatchRunRepository == null
+        Page<EtlBatchRun> batchRuns = tasksView || etlBatchRunRepository == null
                 ? Page.empty(batchRequest)
                 : etlBatchRunRepository.search(etlBatchId, success, batchRequest);
         Map<Long, String> taskNames = new HashMap<>();
         Map<Long, String> batchNames = new HashMap<>();
-        List<EtlTask> etlTasks = etlTaskRepository == null ? List.of() : etlTaskRepository.findAll();
-        List<EtlBatch> etlBatches = etlBatchRepository == null ? List.of() : etlBatchRepository.findAll();
-        for (EtlTask task : etlTasks) {
+        List<EtlTaskRepository.NameOption> etlTasks =
+                !tasksView || etlTaskRepository == null ? List.of() : etlTaskRepository.findNameOptions();
+        List<EtlBatchRepository.NameOption> etlBatches =
+                tasksView || etlBatchRepository == null ? List.of() : etlBatchRepository.findNameOptions();
+        for (EtlTaskRepository.NameOption task : etlTasks) {
             taskNames.put(task.getId(), task.getName());
         }
-        for (EtlBatch batch : etlBatches) {
+        for (EtlBatchRepository.NameOption batch : etlBatches) {
             batchNames.put(batch.getId(), batch.getName());
         }
         model.addAttribute("logType", "ETL");
@@ -197,7 +199,7 @@ public class ChangeLogController {
         Map<Long, String> names = new HashMap<>();
         Map<Long, com.qqmu.jync.model.MigrationType> types = new HashMap<>();
         if (migrationTaskRepository != null) {
-            for (MigrationTask task : migrationTaskRepository.findAllByOrderByIdDesc()) {
+            for (MigrationTaskRepository.NameOption task : migrationTaskRepository.findNameOptions()) {
                 names.put(task.getId(), task.getName());
                 types.put(task.getId(), task.getType());
             }

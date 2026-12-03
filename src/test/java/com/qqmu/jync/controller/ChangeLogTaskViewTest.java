@@ -24,14 +24,11 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import com.qqmu.jync.model.AppUser;
-import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlBatchRun;
 import com.qqmu.jync.model.EtlRun;
-import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.MigrationRun;
 import com.qqmu.jync.model.MigrationRunStatus;
 import com.qqmu.jync.model.MigrationRunTrigger;
-import com.qqmu.jync.model.MigrationTask;
 import com.qqmu.jync.model.MigrationType;
 import com.qqmu.jync.model.UserRole;
 import com.qqmu.jync.repository.EtlBatchRepository;
@@ -64,9 +61,6 @@ class ChangeLogTaskViewTest {
 
     @Test
     void theEtlTabShowsTaskAndBatchRuns() throws Exception {
-        EtlTask task = new EtlTask();
-        task.setId(7L);
-        task.setName("orders");
         EtlRun run = new EtlRun();
         run.setEtlTaskId(7L);
         run.setSuccess(true);
@@ -76,9 +70,6 @@ class ChangeLogTaskViewTest {
         run.setRowsRead(10L);
         run.setAffectedRows(10);
         run.setTriggerType("MANUAL");
-        EtlBatch batch = new EtlBatch();
-        batch.setId(5L);
-        batch.setName("nightly");
         EtlBatchRun batchRun = new EtlBatchRun();
         batchRun.setRunId("run-1");
         batchRun.setBatchId(5L);
@@ -94,8 +85,10 @@ class ChangeLogTaskViewTest {
         batchRun.setRowsRead(10L);
         batchRun.setRowsWritten(10L);
 
-        when(etlTaskRepository.findAll()).thenReturn(List.of(task));
-        when(etlBatchRepository.findAll()).thenReturn(List.of(batch));
+        EtlTaskRepository.NameOption orderOption = taskOption(7L, "orders");
+        EtlBatchRepository.NameOption nightlyOption = batchOption(5L, "nightly");
+        when(etlTaskRepository.findNameOptions()).thenReturn(List.of(orderOption));
+        when(etlBatchRepository.findNameOptions()).thenReturn(List.of(nightlyOption));
         when(etlRunRepository.search(any(), any(), any()))
                 .thenReturn(new PageImpl<>(List.of(run), PageRequest.of(0, 50), 1));
         when(etlBatchRunRepository.search(any(), any(), any()))
@@ -124,10 +117,6 @@ class ChangeLogTaskViewTest {
 
     @Test
     void theMigrationTabShowsRunHistoryAndLinksTheTask() throws Exception {
-        MigrationTask task = new MigrationTask();
-        task.setId(9L);
-        task.setName("mongo-copy");
-        task.setType(MigrationType.MONGODB_TO_MONGODB);
         MigrationRun run = new MigrationRun();
         run.setMigrationTaskId(9L);
         run.setStatus(MigrationRunStatus.SUCCESS);
@@ -140,7 +129,9 @@ class ChangeLogTaskViewTest {
         run.setDocumentsRead(20L);
         run.setDocumentsWritten(20L);
 
-        when(migrationTaskRepository.findAllByOrderByIdDesc()).thenReturn(List.of(task));
+        MigrationTaskRepository.NameOption mongoOption =
+                migrationOption(9L, "mongo-copy", MigrationType.MONGODB_TO_MONGODB);
+        when(migrationTaskRepository.findNameOptions()).thenReturn(List.of(mongoOption));
         when(migrationRunRepository.findAllByOrderByStartedAtDesc(any()))
                 .thenReturn(new PageImpl<>(List.of(run), PageRequest.of(0, 50), 1));
 
@@ -153,6 +144,30 @@ class ChangeLogTaskViewTest {
                 .contains("mongo-copy")
                 .contains("href=\"/migrations/mongodb-to-mongodb/9\"")
                 .contains("成功");
+    }
+
+    private static EtlTaskRepository.NameOption taskOption(Long id, String name) {
+        EtlTaskRepository.NameOption option = org.mockito.Mockito.mock(EtlTaskRepository.NameOption.class);
+        when(option.getId()).thenReturn(id);
+        when(option.getName()).thenReturn(name);
+        return option;
+    }
+
+    private static EtlBatchRepository.NameOption batchOption(Long id, String name) {
+        EtlBatchRepository.NameOption option = org.mockito.Mockito.mock(EtlBatchRepository.NameOption.class);
+        when(option.getId()).thenReturn(id);
+        when(option.getName()).thenReturn(name);
+        return option;
+    }
+
+    private static MigrationTaskRepository.NameOption migrationOption(Long id, String name,
+                                                                      MigrationType type) {
+        MigrationTaskRepository.NameOption option =
+                org.mockito.Mockito.mock(MigrationTaskRepository.NameOption.class);
+        when(option.getId()).thenReturn(id);
+        when(option.getName()).thenReturn(name);
+        when(option.getType()).thenReturn(type);
+        return option;
     }
 
     private static RequestPostProcessor asAdmin() {

@@ -10,8 +10,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 
+import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlBatchRun;
 import com.qqmu.jync.model.EtlRun;
+import com.qqmu.jync.model.EtlTask;
 
 /**
  * The dashboard's ETL line reads this history over the chart's window. Unlike the change log
@@ -26,6 +28,12 @@ class EtlRunWindowDataTest {
 
     @Autowired
     private EtlBatchRunRepository batchRunRepository;
+
+    @Autowired
+    private EtlTaskRepository taskRepository;
+
+    @Autowired
+    private EtlBatchRepository batchRepository;
 
     private EtlRun run(Instant occurredAt, Integer affectedRows, boolean success) {
         EtlRun run = new EtlRun();
@@ -123,5 +131,33 @@ class EtlRunWindowDataTest {
         // A failed run with no rows written must still round-trip: the chart counts attempts.
         assertThat(runs.get(0).getSuccess()).isFalse();
         assertThat(runs.get(0).getAffectedRows()).isNull();
+    }
+
+    @Test
+    void nameProjectionsCarryOnlyTheLabelsTheChangeLogNeeds() {
+        EtlTask task = new EtlTask();
+        task.setName("orders");
+        task.setSourceDbId(1L);
+        task.setTargetDbId(2L);
+        task.setSourceSql("select 1");
+        task.setTargetTable("orders_copy");
+        taskRepository.save(task);
+        EtlBatch batch = new EtlBatch();
+        batch.setName("nightly");
+        batch.setSourceDbId(1L);
+        batch.setTargetDbId(2L);
+        batchRepository.save(batch);
+
+        List<EtlTaskRepository.NameOption> tasks = taskRepository.findNameOptions();
+        List<EtlBatchRepository.NameOption> batches = batchRepository.findNameOptions();
+
+        assertThat(tasks).singleElement().satisfies(option -> {
+            assertThat(option.getId()).isEqualTo(task.getId());
+            assertThat(option.getName()).isEqualTo("orders");
+        });
+        assertThat(batches).singleElement().satisfies(option -> {
+            assertThat(option.getId()).isEqualTo(batch.getId());
+            assertThat(option.getName()).isEqualTo("nightly");
+        });
     }
 }

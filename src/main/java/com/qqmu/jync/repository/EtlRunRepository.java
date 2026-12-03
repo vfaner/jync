@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Page;
 import org.springframework.data.jpa.repository.Query;
@@ -69,6 +70,12 @@ public interface EtlRunRepository extends JpaRepository<EtlRun, Long> {
             + "where r.etlTaskId = :taskId and r.success = true")
     long sumSuccessfulAffectedRows(@Param("taskId") Long taskId);
 
+    /**
+     * Retention prune as one DELETE. The derived {@code deleteBy} loads every expired entity
+     * first; after months of runs that is thousands of selects for rows about to vanish.
+     */
+    @Modifying
     @Transactional
-    long deleteByOccurredAtBefore(Instant cutoff);
+    @Query("delete from EtlRun r where r.occurredAt < :cutoff")
+    int deleteExpired(@Param("cutoff") Instant cutoff);
 }

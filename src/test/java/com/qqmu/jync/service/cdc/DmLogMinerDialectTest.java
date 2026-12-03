@@ -115,6 +115,9 @@ class DmLogMinerDialectTest {
         assertThat(files).containsExactly("/arch/a.log", "/arch/b.log");
         assertThat(DmLogMinerDialect.Q_ARCHIVED_LOGS_SINCE).doesNotContain("DEST_ID");
         assertThat(DmLogMinerDialect.Q_ARCHIVED_LOGS_SINCE).contains("V$ARCHIVED_LOG");
+        // Exclusive: at the idle boundary (start == MAX(NEXT_CHANGE#)) the newest file must
+        // not be selected again, or DM never reaches the idle fast path.
+        assertThat(DmLogMinerDialect.Q_ARCHIVED_LOGS_SINCE).contains("NEXT_CHANGE# > ?");
         verify(fx.archivesPs).setLong(1, 400L);
     }
 

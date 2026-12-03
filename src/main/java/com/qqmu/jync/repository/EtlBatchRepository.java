@@ -3,12 +3,23 @@ package com.qqmu.jync.repository;
 import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.EtlBatch;
 
 @Transactional(readOnly = true)
 public interface EtlBatchRepository extends JpaRepository<EtlBatch, Long> {
+
+    /** Label-only projection; see {@link EtlTaskRepository.NameOption}. */
+    interface NameOption {
+        Long getId();
+
+        String getName();
+    }
+
+    @Query("select b.id as id, b.name as name from EtlBatch b order by b.name")
+    List<NameOption> findNameOptions();
 
     List<EtlBatch> findAllByOrderByIdDesc();
 

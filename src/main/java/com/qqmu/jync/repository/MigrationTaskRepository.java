@@ -3,6 +3,7 @@ package com.qqmu.jync.repository;
 import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.MigrationTask;
@@ -10,6 +11,19 @@ import com.qqmu.jync.model.MigrationType;
 
 @Transactional(readOnly = true)
 public interface MigrationTaskRepository extends JpaRepository<MigrationTask, Long> {
+
+    /** Label-and-type projection; the run-history screen never reads the task's options. */
+    interface NameOption {
+        Long getId();
+
+        String getName();
+
+        MigrationType getType();
+    }
+
+    @Query("select m.id as id, m.name as name, m.type as type from MigrationTask m"
+            + " order by m.id desc")
+    List<NameOption> findNameOptions();
 
     List<MigrationTask> findByTypeOrderByIdDesc(MigrationType type);
 

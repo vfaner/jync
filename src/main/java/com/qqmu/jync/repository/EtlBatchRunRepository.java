@@ -3,6 +3,7 @@ package com.qqmu.jync.repository;
 import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Page;
 import org.springframework.data.jpa.repository.Query;
@@ -37,6 +38,9 @@ public interface EtlBatchRunRepository extends JpaRepository<EtlBatchRun, String
             + "where r.batchId = :batchId and r.success = true")
     long sumSuccessfulRowsWritten(@Param("batchId") Long batchId);
 
+    /** One DELETE instead of the derived variant's row-by-row load-then-delete. */
+    @Modifying
     @Transactional
-    long deleteByFinishedAtBefore(java.time.Instant cutoff);
+    @Query("delete from EtlBatchRun r where r.finishedAt < :cutoff")
+    int deleteExpired(@Param("cutoff") java.time.Instant cutoff);
 }

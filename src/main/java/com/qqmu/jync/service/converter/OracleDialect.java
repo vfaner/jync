@@ -214,7 +214,7 @@ public class OracleDialect extends AbstractSqlDialect {
                 && sourceType.getFamily() == DatabaseType.DialectFamily.ORACLE
                 && column.getTypeName() != null) {
             String preserved = oracleProduct
-                    ? preservedOracleType(column)
+                    ? preservedOracleType(column, true)
                     : dmProduct ? preservedDmType(column, sourceType) : null;
             if (preserved != null) {
                 return preserved;
@@ -235,11 +235,11 @@ public class OracleDialect extends AbstractSqlDialect {
         if ("DATE".equals(type) && sourceType != DatabaseType.DM) {
             return null;
         }
-        return preservedOracleType(column);
+        return preservedOracleType(column, false);
     }
 
     /** The native type for the Oracle-family types whose value binding is unchanged. */
-    private static String preservedOracleType(ColumnMeta column) {
+    private static String preservedOracleType(ColumnMeta column, boolean keepFloatPrecision) {
         String type = column.getTypeName().trim().toUpperCase(Locale.ROOT);
         int size = column.getSize() == null ? 0 : column.getSize();
         switch (type) {
@@ -263,7 +263,13 @@ public class OracleDialect extends AbstractSqlDialect {
             case "NVARCHAR2":
                 return "NVARCHAR2(" + (size > 0 ? size : 2000) + ")";
             case "FLOAT":
-                return "FLOAT";
+                // FLOAT(p) is binary precision (1–126), not bytes or decimal digits.
+                // Dropping it widens the column to the default 126-bit range, so a target
+                // created from this DDL accepts values the source would reject. Only the
+                // Oracle→Oracle path keeps it: DM8 verified the bare FLOAT, and whether its
+                // FLOAT(p) counts bits or decimal digits was not probed here.
+                return keepFloatPrecision && size > 0 && size <= 126
+                        ? "FLOAT(" + size + ")" : "FLOAT";
             case "TIMESTAMP":
                 return "TIMESTAMP" + timestampPrecision(column);
             case "TIMESTAMP WITH TIME ZONE":
