@@ -1,0 +1,72 @@
+package com.qqmu.jync.model;
+
+import java.time.Instant;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Index;
+import jakarta.persistence.Table;
+
+import lombok.Getter;
+import lombok.Setter;
+
+/**
+ * One finished execution of an ETL batch.
+ *
+ * <p>{@link EtlRun} keeps one row per member task; this row is the batch-level history the
+ * monitor page needs (overall start/end, member counts and aggregate throughput). The id is
+ * generated when the batch starts and copied to every member run, so the two views join even
+ * when a member fails before the batch summary is written.
+ */
+@Entity
+@Table(name = "etl_batch_run", indexes = {
+        @Index(name = "idx_etl_batch_run_batch_time", columnList = "batch_id, started_at"),
+        @Index(name = "idx_etl_batch_run_time", columnList = "started_at")
+})
+@Getter
+@Setter
+public class EtlBatchRun {
+
+    /** Generated at start; also stored on each member's {@link EtlRun#getBatchRunId()}. */
+    @Id
+    @Column(name = "run_id", nullable = false, length = 64)
+    private String runId;
+
+    @Column(name = "batch_id", nullable = false)
+    private Long batchId;
+
+    @Column(name = "started_at", nullable = false)
+    private Instant startedAt;
+
+    @Column(name = "finished_at", nullable = false)
+    private Instant finishedAt;
+
+    @Column(name = "duration_ms", nullable = false)
+    private Long durationMs;
+
+    @Column(name = "trigger_type", nullable = false, length = 16)
+    private String triggerType;
+
+    /** False when at least one member failed or was skipped. */
+    @Column(nullable = false)
+    private Boolean success = true;
+
+    @Column(nullable = false)
+    private Integer members;
+
+    @Column(name = "ok_count", nullable = false)
+    private Integer okCount;
+
+    @Column(name = "failed_count", nullable = false)
+    private Integer failedCount;
+
+    @Column(name = "skipped_count", nullable = false)
+    private Integer skippedCount;
+
+    @Column(name = "rows_read", nullable = false)
+    private Long rowsRead;
+
+    @Column(name = "rows_written", nullable = false)
+    private Long rowsWritten;
+}

@@ -40,10 +40,34 @@ public class EtlRun {
     @Column(name = "affected_rows")
     private Integer affectedRows;
 
+    /** Rows the extraction returned, including rows later skipped by the target. */
+    @Column(name = "rows_read")
+    private Long rowsRead;
+
     /** False when the run failed; the chart still counts it — an attempt is activity. */
     @Column(nullable = false)
     private Boolean success = true;
 
+    /** When the run started. Null for history rows written before this field existed. */
+    @Column(name = "started_at")
+    private Instant startedAt;
+
+    /** Wall-clock duration; null for history rows written before this field existed. */
+    @Column(name = "duration_ms")
+    private Long durationMs;
+
+    /** Manual run or cron firing. Null for history rows written before this field existed. */
+    @Column(name = "trigger_type", length = 16)
+    private String triggerType;
+
+    /**
+     * Groups the member runs of one batch execution. Null for standalone tasks and for rows
+     * written before batch history existed.
+     */
+    @Column(name = "batch_run_id", length = 64)
+    private String batchRunId;
+
+    /** Completion time; the dashboard's 24-hour series keeps using this column. */
     @Column(name = "occurred_at", nullable = false)
     private Instant occurredAt;
 }

@@ -22,6 +22,7 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import com.qqmu.jync.model.AppUser;
 import com.qqmu.jync.model.EtlBatch;
+import com.qqmu.jync.model.EtlRun;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.UserRole;
 import com.qqmu.jync.service.auth.SyncUserDetails;
@@ -163,9 +164,19 @@ class EtlListViewTest {
         lone.setLastRunTime(java.time.Instant.parse("2026-12-03T14:40:13Z"));
         lone.setLastRunSuccess(true);
         lone.setLastRunResult("SUCCESS read=0 written=0 skipped=item_id");
+        EtlRun run = new EtlRun();
+        run.setEtlTaskId(9L);
+        run.setStartedAt(java.time.Instant.parse("2026-12-03T14:40:00Z"));
+        run.setOccurredAt(java.time.Instant.parse("2026-12-03T14:40:05Z"));
+        run.setDurationMs(5_000L);
+        run.setRowsRead(0L);
+        run.setAffectedRows(0);
+        run.setSuccess(true);
+        run.setTriggerType("MANUAL");
         when(etlTaskService.findById(9L)).thenReturn(Optional.of(lone));
         when(etlTaskService.connections()).thenReturn(List.of());
         when(etlTaskService.isRunning(9L)).thenReturn(false);
+        when(etlTaskService.recentRuns(9L)).thenReturn(List.of(run));
 
         String page = mvc.perform(get("/etl/9").locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
                 .andExpect(status().isOk())
@@ -173,6 +184,8 @@ class EtlListViewTest {
 
         assertThat(page).contains("lone-task")
                 .contains("成功 · 读取 0 · 写入 0 · 跳过列 item_id")
+                .contains("任务运行历史")
+                .contains("手动")
                 .doesNotContain("SUCCESS read=0");
     }
 

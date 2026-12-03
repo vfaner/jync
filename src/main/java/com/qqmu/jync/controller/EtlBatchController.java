@@ -110,6 +110,7 @@ public class EtlBatchController {
         model.addAttribute("members", members);
         model.addAttribute("memberRunning", memberRunning);
         model.addAttribute("running", etlBatchService.isRunning(id));
+        model.addAttribute("runs", etlBatchService.recentRuns(id));
         model.addAttribute("connectionNames", connectionNames());
         return "etl-batch-detail";
     }

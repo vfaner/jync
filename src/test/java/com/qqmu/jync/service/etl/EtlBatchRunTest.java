@@ -26,8 +26,11 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.context.ApplicationEventPublisher;
 
 import com.qqmu.jync.model.EtlBatch;
+import com.qqmu.jync.model.EtlBatchRun;
+import com.qqmu.jync.model.EtlRunTrigger;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.repository.EtlBatchRepository;
+import com.qqmu.jync.repository.EtlBatchRunRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.connection.DataSourceManager;
@@ -42,6 +45,7 @@ import com.qqmu.jync.service.metadata.ConnectionCatalogService;
 class EtlBatchRunTest {
 
     private final EtlBatchRepository batchRepository = mock(EtlBatchRepository.class);
+    private final EtlBatchRunRepository batchRunRepository = mock(EtlBatchRunRepository.class);
     private final EtlTaskRepository taskRepository = mock(EtlTaskRepository.class);
     private final DatabaseConfigService databaseConfigService = mock(DatabaseConfigService.class);
     private final EtlTaskService taskService = mock(EtlTaskService.class);
@@ -57,7 +61,7 @@ class EtlBatchRunTest {
 
     @BeforeEach
     void setUp() {
-        service = new EtlBatchService(batchRepository, taskRepository, databaseConfigService,
+        service = new EtlBatchService(batchRepository, batchRunRepository, taskRepository, databaseConfigService,
                 taskService, checkpointStore, dataSourceManager, guard, catalogService,
                 dialectFactory, executor, events);
     }
@@ -65,14 +69,14 @@ class EtlBatchRunTest {
     @Test
     void runsMembersInIdOrderSharingOneConnectionProvider() {
         stubBatchAndMembers(List.of(member(1L), member(2L), member(3L)));
-        when(taskService.executeWithin(anyLong(), any())).thenReturn(EtlRunResult.success(1, 1));
+        when(taskService.executeWithin(anyLong(), any(), any(), any())).thenReturn(EtlRunResult.success(1, 1));
 
         service.execute(5L);
 
         ArgumentCaptor<Long> ids = ArgumentCaptor.forClass(Long.class);
         ArgumentCaptor<EtlConnectionProvider> providers =
                 ArgumentCaptor.forClass(EtlConnectionProvider.class);
-        verify(taskService, times(3)).executeWithin(ids.capture(), providers.capture());
+        verify(taskService, times(3)).executeWithin(ids.capture(), providers.capture(), any(), any());
         assertThat(ids.getAllValues()).containsExactly(1L, 2L, 3L);
         EtlConnectionProvider first = providers.getAllValues().get(0);
         assertThat(providers.getAllValues()).allMatch(provider -> provider == first);
@@ -81,26 +85,26 @@ class EtlBatchRunTest {
     @Test
     void oneMemberFailureDoesNotStopTheRest() {
         stubBatchAndMembers(List.of(member(1L), member(2L), member(3L)));
-        when(taskService.executeWithin(eq(1L), any())).thenThrow(new IllegalStateException("boom"));
-        when(taskService.executeWithin(eq(2L), any())).thenReturn(EtlRunResult.success(2, 2));
-        when(taskService.executeWithin(eq(3L), any())).thenReturn(EtlRunResult.success(3, 3));
+        when(taskService.executeWithin(eq(1L), any(), any(), any())).thenThrow(new IllegalStateException("boom"));
+        when(taskService.executeWithin(eq(2L), any(), any(), any())).thenReturn(EtlRunResult.success(2, 2));
+        when(taskService.executeWithin(eq(3L), any(), any(), any())).thenReturn(EtlRunResult.success(3, 3));
 
         service.execute(5L);
 
-        verify(taskService).recordFailure(1L, "boom");
-        verify(taskService).executeWithin(eq(2L), any());
-        verify(taskService).executeWithin(eq(3L), any());
+        verify(taskService).recordFailure(eq(1L), eq("boom"), any(), any());
+        verify(taskService).executeWithin(eq(2L), any(), any(), any());
+        verify(taskService).executeWithin(eq(3L), any(), any(), any());
     }
 
     @Test
     void aBusyMemberIsSkippedAndCounted() {
         stubBatchAndMembers(List.of(member(1L), member(2L), member(3L)));
-        when(taskService.executeWithin(anyLong(), any())).thenReturn(EtlRunResult.success(1, 1));
+        when(taskService.executeWithin(anyLong(), any(), any(), any())).thenReturn(EtlRunResult.success(1, 1));
         guard.tryAcquire(2L);
 
         service.execute(5L);
 
-        verify(taskService, never()).executeWithin(eq(2L), any());
+        verify(taskService, never()).executeWithin(eq(2L), any(), any(), any());
         ArgumentCaptor<EtlBatch> saved = ArgumentCaptor.forClass(EtlBatch.class);
         verify(batchRepository).save(saved.capture());
         assertThat(saved.getValue().getLastRunSuccess()).isFalse();
@@ -110,7 +114,7 @@ class EtlBatchRunTest {
     @Test
     void aCleanRunWritesASuccessSummary() {
         stubBatchAndMembers(List.of(member(1L), member(2L)));
-        when(taskService.executeWithin(anyLong(), any())).thenReturn(EtlRunResult.success(4, 3));
+        when(taskService.executeWithin(anyLong(), any(), any(), any())).thenReturn(EtlRunResult.success(4, 3));
 
         service.execute(5L);
 
@@ -120,6 +124,29 @@ class EtlBatchRunTest {
         assertThat(batch.getLastRunSuccess()).isTrue();
         assertThat(batch.getLastRunTime()).isNotNull();
         assertThat(batch.getLastRunResult()).isEqualTo("SUCCESS members=2 read=8 written=6");
+
+        ArgumentCaptor<EtlBatchRun> history = ArgumentCaptor.forClass(EtlBatchRun.class);
+        verify(batchRunRepository).save(history.capture());
+        EtlBatchRun run = history.getValue();
+        assertThat(run.getBatchId()).isEqualTo(5L);
+        assertThat(run.getTriggerType()).isEqualTo("MANUAL");
+        assertThat(run.getMembers()).isEqualTo(2);
+        assertThat(run.getRowsRead()).isEqualTo(8L);
+        assertThat(run.getRowsWritten()).isEqualTo(6L);
+        assertThat(run.getSuccess()).isTrue();
+    }
+
+    @Test
+    void aScheduledBatchRecordsTheScheduleTrigger() {
+        stubBatchAndMembers(List.of(member(1L)));
+        when(taskService.executeWithin(anyLong(), any(), any(), any()))
+                .thenReturn(EtlRunResult.success(1, 1));
+
+        service.execute(5L, EtlRunTrigger.SCHEDULE);
+
+        ArgumentCaptor<EtlBatchRun> history = ArgumentCaptor.forClass(EtlBatchRun.class);
+        verify(batchRunRepository).save(history.capture());
+        assertThat(history.getValue().getTriggerType()).isEqualTo("SCHEDULE");
     }
 
     /**
@@ -147,8 +174,8 @@ class EtlBatchRunTest {
     @Test
     void aRunWithFailuresWritesAPartialSummary() {
         stubBatchAndMembers(List.of(member(1L), member(2L), member(3L)));
-        when(taskService.executeWithin(eq(1L), any())).thenReturn(EtlRunResult.success(5, 4));
-        when(taskService.executeWithin(eq(2L), any())).thenThrow(new IllegalStateException("boom"));
+        when(taskService.executeWithin(eq(1L), any(), any(), any())).thenReturn(EtlRunResult.success(5, 4));
+        when(taskService.executeWithin(eq(2L), any(), any(), any())).thenThrow(new IllegalStateException("boom"));
         guard.tryAcquire(3L);
 
         service.execute(5L);
@@ -216,11 +243,11 @@ class EtlBatchRunTest {
             return null;
         }).when(executor).execute(any());
         stubBatchAndMembers(List.of(member(1L)));
-        when(taskService.executeWithin(anyLong(), any())).thenReturn(EtlRunResult.success(1, 1));
+        when(taskService.executeWithin(anyLong(), any(), any(), any())).thenReturn(EtlRunResult.success(1, 1));
 
         assertThat(service.submit(5L)).isTrue();
 
-        verify(taskService).executeWithin(eq(1L), any());
+        verify(taskService).executeWithin(eq(1L), any(), any(), any());
         assertThat(service.isRunning(5L)).isFalse();
     }
 

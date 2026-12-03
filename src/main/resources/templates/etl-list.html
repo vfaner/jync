@@ -10,13 +10,18 @@
             <h1 th:text="#{etl.title}">ETL tasks</h1>
             <p class="sub" th:text="#{etl.listHint}">Copy the rows of your own extraction SQL on a schedule.</p>
         </div>
-        <div class="page-actions" th:if="${canWrite}">
+        <div class="page-actions">
+            <a class="btn btn-ghost btn-sm" th:href="@{/etl/monitor}">
+                <svg class="ico"><use href="#graph-up"/></svg><span th:text="#{etl.monitor.link}">Monitor</span>
+            </a>
+            <th:block th:if="${canWrite}">
             <a class="btn btn-ghost btn-sm" th:href="@{/etl/batches/new}">
                 <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{etl.batch.new}">New batch</span>
             </a>
             <a class="btn btn-primary btn-sm" th:href="@{/etl/new}">
                 <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{etl.new}">New ETL task</span>
             </a>
+            </th:block>
         </div>
     </div>
 

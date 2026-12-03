@@ -1,0 +1,108 @@
+package com.qqmu.jync.controller;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.springframework.stereotype.Controller;
+import org.springframework.ui.Model;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+
+import com.qqmu.jync.model.DatabaseConfig;
+import com.qqmu.jync.model.EtlBatch;
+import com.qqmu.jync.model.EtlBatchRun;
+import com.qqmu.jync.model.EtlRun;
+import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.repository.EtlBatchRunRepository;
+import com.qqmu.jync.repository.EtlRunRepository;
+import com.qqmu.jync.service.etl.EtlBatchService;
+import com.qqmu.jync.service.etl.EtlTaskService;
+
+/**
+ * Read-only cross-task ETL monitor. It answers "what is running and what happened recently?"
+ * without changing the execution path; live per-run counters arrive with the progress store.
+ */
+@Controller
+@RequestMapping("/etl")
+public class EtlMonitorController {
+
+    private static final Duration WINDOW = Duration.ofHours(24);
+
+    private final EtlTaskService etlTaskService;
+    private final EtlBatchService etlBatchService;
+    private final EtlRunRepository runRepository;
+    private final EtlBatchRunRepository batchRunRepository;
+
+    public EtlMonitorController(EtlTaskService etlTaskService,
+                                EtlBatchService etlBatchService,
+                                EtlRunRepository runRepository,
+                                EtlBatchRunRepository batchRunRepository) {
+        this.etlTaskService = etlTaskService;
+        this.etlBatchService = etlBatchService;
+        this.runRepository = runRepository;
+        this.batchRunRepository = batchRunRepository;
+    }
+
+    @GetMapping("/monitor")
+    public String monitor(Model model) {
+        Instant now = Instant.now();
+        Instant since = now.minus(WINDOW);
+
+        List<EtlRun> runs24 = runRepository.findByOccurredAtBetweenOrderByOccurredAtAsc(since, now);
+        List<EtlBatchRun> batchRuns24 = batchRunRepository
+                .findByFinishedAtBetweenOrderByFinishedAtAsc(since, now);
+        List<EtlTask> tasks = etlTaskService.findAll();
+        List<EtlBatch> batches = etlBatchService.findAll();
+
+        Map<Long, String> taskNames = new HashMap<>();
+        Map<Long, String> batchNames = new HashMap<>();
+        Map<Long, Long> taskBatchIds = new HashMap<>();
+        for (EtlTask task : tasks) {
+            taskNames.put(task.getId(), task.getName());
+            taskBatchIds.put(task.getId(), task.getBatchId());
+        }
+        for (EtlBatch batch : batches) {
+            batchNames.put(batch.getId(), batch.getName());
+        }
+
+        List<EtlTask> runningTasks = tasks.stream()
+                .filter(task -> etlTaskService.isRunning(task.getId()))
+                .toList();
+        List<EtlBatch> runningBatches = batches.stream()
+                .filter(batch -> etlBatchService.isRunning(batch.getId()))
+                .toList();
+
+        long taskSuccess = runs24.stream().filter(run -> Boolean.TRUE.equals(run.getSuccess())).count();
+        long taskRows = runs24.stream()
+                .mapToLong(run -> run.getAffectedRows() == null ? 0 : run.getAffectedRows())
+                .sum();
+        long batchSuccess = batchRuns24.stream()
+                .filter(run -> Boolean.TRUE.equals(run.getSuccess())).count();
+
+        model.addAttribute("runs", runRepository.findTop100ByOrderByOccurredAtDesc());
+        model.addAttribute("batchRuns", batchRunRepository.findTop100ByOrderByStartedAtDesc());
+        model.addAttribute("runningTasks", runningTasks);
+        model.addAttribute("runningBatches", runningBatches);
+        model.addAttribute("taskNames", taskNames);
+        model.addAttribute("batchNames", batchNames);
+        model.addAttribute("taskBatchIds", taskBatchIds);
+        model.addAttribute("connectionNames", connectionNames());
+        model.addAttribute("taskRunCount24", runs24.size());
+        model.addAttribute("taskSuccessCount24", taskSuccess);
+        model.addAttribute("taskRows24", taskRows);
+        model.addAttribute("batchRunCount24", batchRuns24.size());
+        model.addAttribute("batchSuccessCount24", batchSuccess);
+        return "etl-monitor";
+    }
+
+    private Map<Long, String> connectionNames() {
+        Map<Long, String> names = new HashMap<>();
+        for (DatabaseConfig config : etlTaskService.connections()) {
+            names.put(config.getId(), config.getName());
+        }
+        return names;
+    }
+}

@@ -17,6 +17,7 @@ import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
 import com.qqmu.jync.model.EtlBatch;
+import com.qqmu.jync.model.EtlRunTrigger;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.repository.EtlBatchRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
@@ -156,7 +157,7 @@ public class EtlScheduler {
     /** One cron firing. */
     void trigger(Long taskId) {
         try {
-            if (!taskService.submit(taskId)) {
+            if (!taskService.submit(taskId, EtlRunTrigger.SCHEDULE)) {
                 // The previous run has not finished. Skipping is right — a second copy would
                 // race it — but the operator should be able to see why this firing did nothing.
                 log.info("ETL task {} is still running; the scheduled run was skipped", taskId);
@@ -171,7 +172,7 @@ public class EtlScheduler {
     /** One cron firing of a batch. */
     void triggerBatch(Long batchId) {
         try {
-            if (!batchService.submit(batchId)) {
+            if (!batchService.submit(batchId, EtlRunTrigger.SCHEDULE)) {
                 log.info("ETL batch {} is still running; the scheduled run was skipped", batchId);
             }
         } catch (RuntimeException e) {

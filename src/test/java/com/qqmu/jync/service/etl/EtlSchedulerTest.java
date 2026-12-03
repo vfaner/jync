@@ -1,6 +1,8 @@
 package com.qqmu.jync.service.etl;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -45,38 +47,38 @@ class EtlSchedulerTest {
 
     @Test
     void aTriggerWhileTheTaskIsAlreadyRunningDoesNotEscape() {
-        when(taskService.submit(9L)).thenReturn(false);
+        when(taskService.submit(eq(9L), any())).thenReturn(false);
 
         scheduler.trigger(9L);
 
-        verify(taskService).submit(9L);
+        verify(taskService).submit(eq(9L), any());
     }
 
     @Test
     void aTriggerWithAFullQueueDoesNotEscape() {
-        when(taskService.submit(9L)).thenThrow(new IllegalStateException("error.etl.queue.full"));
+        when(taskService.submit(eq(9L), any())).thenThrow(new IllegalStateException("error.etl.queue.full"));
 
         scheduler.trigger(9L);
 
-        verify(taskService).submit(9L);
+        verify(taskService).submit(eq(9L), any());
     }
 
     @Test
     void aTriggeredBatchSubmitsIt() {
-        when(batchService.submit(5L)).thenReturn(true);
+        when(batchService.submit(eq(5L), any())).thenReturn(true);
 
         scheduler.triggerBatch(5L);
 
-        verify(batchService).submit(5L);
+        verify(batchService).submit(eq(5L), any());
     }
 
     @Test
     void aTriggeredBatchSwallowsSubmitFailures() {
-        when(batchService.submit(5L)).thenThrow(new IllegalStateException("error.etl.queue.full"));
+        when(batchService.submit(eq(5L), any())).thenThrow(new IllegalStateException("error.etl.queue.full"));
 
         scheduler.triggerBatch(5L);
 
-        verify(batchService).submit(5L);
+        verify(batchService).submit(eq(5L), any());
     }
 
     /** A member's schedule belongs to its batch; registering it here would run it twice. */

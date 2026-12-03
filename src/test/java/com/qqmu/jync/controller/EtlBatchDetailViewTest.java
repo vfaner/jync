@@ -23,6 +23,7 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import com.qqmu.jync.model.AppUser;
 import com.qqmu.jync.model.EtlBatch;
+import com.qqmu.jync.model.EtlBatchRun;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.UserRole;
 import com.qqmu.jync.service.auth.SyncUserDetails;
@@ -62,9 +63,25 @@ class EtlBatchDetailViewTest {
         member.setLastRunTime(Instant.parse("2026-12-03T14:40:13Z"));
         member.setLastRunResult("SUCCESS read=5 written=5");
 
+        EtlBatchRun run = new EtlBatchRun();
+        run.setRunId("run-1");
+        run.setBatchId(5L);
+        run.setStartedAt(Instant.parse("2026-12-03T14:40:00Z"));
+        run.setFinishedAt(Instant.parse("2026-12-03T14:40:10Z"));
+        run.setDurationMs(10_000L);
+        run.setTriggerType("SCHEDULE");
+        run.setSuccess(false);
+        run.setMembers(2);
+        run.setOkCount(1);
+        run.setFailedCount(1);
+        run.setSkippedCount(0);
+        run.setRowsRead(10L);
+        run.setRowsWritten(5L);
+
         when(etlBatchService.findById(5L)).thenReturn(Optional.of(batch));
         when(etlBatchService.members(5L)).thenReturn(List.of(member));
         when(etlBatchService.isRunning(5L)).thenReturn(false);
+        when(etlBatchService.recentRuns(5L)).thenReturn(List.of(run));
         when(etlTaskService.isRunning(7L)).thenReturn(false);
         when(etlTaskService.connections()).thenReturn(List.of());
 
@@ -75,6 +92,8 @@ class EtlBatchDetailViewTest {
 
         assertThat(page).contains("nightly")
                 .contains("部分成功 · 成员 2 · 成功 1 · 失败 1 · 跳过 0 · 读取 5 · 写入 5")
+                .contains("批次运行历史")
+                .contains("定时")
                 .contains("href=\"/etl/7\"")
                 .doesNotContain("PARTIAL members=2");
     }

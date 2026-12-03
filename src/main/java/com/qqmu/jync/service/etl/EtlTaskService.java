@@ -19,6 +19,7 @@ import com.qqmu.jync.service.auth.AccessGuard;
 import com.qqmu.jync.service.auth.Ownership;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.EtlRun;
+import com.qqmu.jync.model.EtlRunTrigger;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.repository.EtlRunRepository;
@@ -70,6 +71,11 @@ public class EtlTaskService {
     @Transactional(readOnly = true)
     public Optional<EtlTask> findById(Long id) {
         return taskRepository.findById(id);
+    }
+
+    /** The task detail's recent history, newest first; bounded for an old installation. */
+    public List<EtlRun> recentRuns(Long taskId) {
+        return runRepository.findTop20ByEtlTaskIdOrderByOccurredAtDesc(taskId);
     }
 
     @Transactional(readOnly = true)
@@ -271,18 +277,23 @@ public class EtlTaskService {
      * answer a request must ask {@link #requireEditable(Long, AccessGuard)} first.
      */
     public boolean submit(Long id) {
+        return submit(id, EtlRunTrigger.MANUAL);
+    }
+
+    /** Queues one run and records who asked for it (manual button or cron firing). */
+    public boolean submit(Long id, EtlRunTrigger trigger) {
         if (!guard.tryAcquire(id)) {
             return false;
         }
         try {
             executor.execute(() -> {
                 try {
-                    execute(id);
+                    execute(id, trigger);
                 } catch (RuntimeException e) {
                     log.warn("ETL task {} crashed outside the copy loop: {}", id, e.getMessage());
                     // Logging alone would leave the previous successful run on display, as if
                     // this trigger had never happened.
-                    recordFailure(id, "crashed outside the copy loop: " + e);
+                    recordFailure(id, "crashed outside the copy loop: " + e, trigger, null);
                 } finally {
                     guard.release(id);
                 }
@@ -301,8 +312,12 @@ public class EtlTaskService {
 
     /** Runs synchronously; used by tests and by the submit wrapper above. */
     public EtlRunResult execute(Long id) {
+        return execute(id, EtlRunTrigger.MANUAL);
+    }
+
+    public EtlRunResult execute(Long id, EtlRunTrigger trigger) {
         try (EtlConnections connections = new EtlConnections(dataSourceManager)) {
-            return executeWithin(id, connections);
+            return executeWithin(id, connections, trigger, null);
         }
     }
 
@@ -312,8 +327,14 @@ public class EtlTaskService {
      * pools instead of opening a fresh pair per table.
      */
     public EtlRunResult executeWithin(Long id, EtlConnectionProvider connections) {
+        return executeWithin(id, connections, EtlRunTrigger.MANUAL, null);
+    }
+
+    public EtlRunResult executeWithin(Long id, EtlConnectionProvider connections,
+                                      EtlRunTrigger trigger, String batchRunId) {
         EtlTask task = taskRepository.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.not.found"));
+        Instant startedAt = Instant.now();
         EtlRunResult result;
         try {
             DatabaseConfig source = databaseConfigService.findById(task.getSourceDbId())
@@ -325,7 +346,7 @@ public class EtlTaskService {
             result = EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM, e.getMessage());
         }
 
-        record(id, result);
+        record(id, result, startedAt, trigger, batchRunId);
         return result;
     }
 
@@ -334,8 +355,13 @@ public class EtlTaskService {
      * leaves a failed last-run and one failed history row rather than appearing never to have run.
      */
     void recordFailure(Long taskId, String detail) {
+        recordFailure(taskId, detail, EtlRunTrigger.MANUAL, null);
+    }
+
+    void recordFailure(Long taskId, String detail, EtlRunTrigger trigger, String batchRunId) {
         try {
-            record(taskId, EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM, detail));
+            record(taskId, EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM, detail),
+                    Instant.now(), trigger, batchRunId);
         } catch (RuntimeException e) {
             // Bookkeeping must not turn one crash into two: the caller is already reporting it.
             log.warn("Could not record the ETL failure for task {}: {}", taskId, e.getMessage());
@@ -349,6 +375,11 @@ public class EtlTaskService {
      * caller's crash handler would report a run that copied every row as FAILED.
      */
     private void record(Long taskId, EtlRunResult result) {
+        record(taskId, result, Instant.now(), EtlRunTrigger.MANUAL, null);
+    }
+
+    private void record(Long taskId, EtlRunResult result, Instant startedAt,
+                        EtlRunTrigger trigger, String batchRunId) {
         EtlTask task = taskRepository.findById(taskId).orElse(null);
         if (task == null) {
             log.debug("ETL task {} was deleted during its run; nothing to record", taskId);
@@ -379,6 +410,11 @@ public class EtlTaskService {
         run.setEtlTaskId(task.getId());
         run.setSuccess(result.success());
         run.setAffectedRows((int) Math.min(Integer.MAX_VALUE, result.rowsWritten()));
+        run.setRowsRead(Math.min(Integer.MAX_VALUE, result.rowsRead()));
+        run.setStartedAt(startedAt);
+        run.setDurationMs(Math.max(0L, java.time.Duration.between(startedAt, finishedAt).toMillis()));
+        run.setTriggerType((trigger == null ? EtlRunTrigger.MANUAL : trigger).name());
+        run.setBatchRunId(batchRunId);
         run.setOccurredAt(finishedAt);
         try {
             runRepository.save(run);

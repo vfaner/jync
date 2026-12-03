@@ -1,6 +1,8 @@
 package com.qqmu.jync.service.etl;
 
 import java.time.Instant;
+import java.util.UUID;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -24,9 +26,12 @@ import com.qqmu.jync.service.auth.Ownership;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlBatch;
+import com.qqmu.jync.model.EtlRunTrigger;
+import com.qqmu.jync.model.EtlBatchRun;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.repository.EtlBatchRepository;
+import com.qqmu.jync.repository.EtlBatchRunRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.connection.DataSourceManager;
@@ -47,6 +52,7 @@ public class EtlBatchService {
     private static final Logger log = LoggerFactory.getLogger(EtlBatchService.class);
 
     private final EtlBatchRepository batchRepository;
+    private final EtlBatchRunRepository batchRunRepository;
     private final EtlTaskRepository taskRepository;
     private final DatabaseConfigService databaseConfigService;
     private final EtlTaskService taskService;
@@ -59,6 +65,7 @@ public class EtlBatchService {
     private final ApplicationEventPublisher events;
 
     public EtlBatchService(EtlBatchRepository batchRepository,
+                           EtlBatchRunRepository batchRunRepository,
                            EtlTaskRepository taskRepository,
                            DatabaseConfigService databaseConfigService,
                            EtlTaskService taskService,
@@ -70,6 +77,7 @@ public class EtlBatchService {
                            @Qualifier("etlExecutor") Executor executor,
                            ApplicationEventPublisher events) {
         this.batchRepository = batchRepository;
+        this.batchRunRepository = batchRunRepository;
         this.taskRepository = taskRepository;
         this.databaseConfigService = databaseConfigService;
         this.taskService = taskService;
@@ -90,6 +98,11 @@ public class EtlBatchService {
     @Transactional(readOnly = true)
     public Optional<EtlBatch> findById(Long id) {
         return batchRepository.findById(id);
+    }
+
+    /** The batch detail's recent aggregate history, newest first. */
+    public List<EtlBatchRun> recentRuns(Long batchId) {
+        return batchRunRepository.findTop20ByBatchIdOrderByStartedAtDesc(batchId);
     }
 
     @Transactional(readOnly = true)
@@ -612,6 +625,10 @@ public class EtlBatchService {
      * executor, so a batch of tables occupies one slot rather than one slot per table.
      */
     public boolean submit(Long batchId) {
+        return submit(batchId, EtlRunTrigger.MANUAL);
+    }
+
+    public boolean submit(Long batchId, EtlRunTrigger trigger) {
         if (!batchRepository.existsById(batchId)) {
             // A stale tab pressing Run: "no tables yet" would send the operator looking in the
             // wrong place.
@@ -626,7 +643,7 @@ public class EtlBatchService {
             }
             executor.execute(() -> {
                 try {
-                    execute(batchId);
+                    execute(batchId, trigger);
                 } catch (RuntimeException e) {
                     log.warn("ETL batch {} crashed outside the member loop: {}", batchId, e.getMessage());
                     // Otherwise the page keeps showing the previous run as if nothing ran.
@@ -651,9 +668,15 @@ public class EtlBatchService {
      * failure never stops the tables behind it; the summary records both.
      */
     public void execute(Long batchId) {
+        execute(batchId, EtlRunTrigger.MANUAL);
+    }
+
+    public void execute(Long batchId, EtlRunTrigger trigger) {
         EtlBatch batch = batchRepository.findById(batchId)
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
         List<EtlTask> members = taskRepository.findByBatchIdOrderByIdAsc(batchId);
+        Instant startedAt = Instant.now();
+        String batchRunId = UUID.randomUUID().toString();
 
         int ok = 0;
         int failed = 0;
@@ -669,7 +692,8 @@ public class EtlBatchService {
                     continue;
                 }
                 try {
-                    EtlRunResult result = taskService.executeWithin(memberId, connections);
+                    EtlRunResult result = taskService.executeWithin(
+                            memberId, connections, trigger, batchRunId);
                     rowsRead += result.rowsRead();
                     rowsWritten += result.rowsWritten();
                     if (result.success()) {
@@ -679,7 +703,7 @@ public class EtlBatchService {
                     }
                 } catch (RuntimeException e) {
                     failed++;
-                    taskService.recordFailure(memberId, e.getMessage());
+                    taskService.recordFailure(memberId, e.getMessage(), trigger, batchRunId);
                     log.warn("ETL task {} failed inside batch {}: {}", memberId, batchId, e.getMessage());
                 } finally {
                     guard.release(memberId);
@@ -687,7 +711,8 @@ public class EtlBatchService {
             }
         }
 
-        recordRun(batch, members.size(), ok, failed, skipped, rowsRead, rowsWritten);
+        recordRun(batch, batchRunId, startedAt, trigger, members.size(), ok, failed, skipped,
+                rowsRead, rowsWritten);
     }
 
     @Transactional
@@ -893,7 +918,8 @@ public class EtlBatchService {
         return name.length() <= 256 && EtlSqlSupport.PLAIN_IDENTIFIER.matcher(name).matches();
     }
 
-    private void recordRun(EtlBatch batch, int members, int ok, int failed, int skipped,
+    private void recordRun(EtlBatch batch, String batchRunId, Instant startedAt,
+                           EtlRunTrigger trigger, int members, int ok, int failed, int skipped,
                            long rowsRead, long rowsWritten) {
         // Re-read: the batch was loaded before the members ran, and a settings edit meanwhile
         // bumps @Version. Writing the pre-run snapshot would lose that edit or fail the merge,
@@ -914,6 +940,30 @@ public class EtlBatchService {
                 : "PARTIAL members=" + members + " ok=" + ok + " failed=" + failed
                 + " skipped=" + skipped + " read=" + rowsRead + " written=" + rowsWritten);
         batchRepository.save(batch);
+
+        EtlBatchRun run = new EtlBatchRun();
+        run.setRunId(batchRunId);
+        run.setBatchId(batchId);
+        run.setStartedAt(startedAt);
+        run.setFinishedAt(batch.getLastRunTime());
+        run.setDurationMs(Math.max(0L,
+                java.time.Duration.between(startedAt, batch.getLastRunTime()).toMillis()));
+        run.setTriggerType((trigger == null ? EtlRunTrigger.MANUAL : trigger).name());
+        run.setSuccess(success);
+        run.setMembers(members);
+        run.setOkCount(ok);
+        run.setFailedCount(failed);
+        run.setSkippedCount(skipped);
+        run.setRowsRead(rowsRead);
+        run.setRowsWritten(rowsWritten);
+        try {
+            batchRunRepository.save(run);
+        } catch (RuntimeException e) {
+            // The member history and the batch's last-run summary are already durable; a
+            // missing aggregate row must not turn a finished batch into a failure.
+            log.warn("Could not record the ETL batch run history for {}: {}",
+                    batchId, e.getMessage());
+        }
     }
 
     /**

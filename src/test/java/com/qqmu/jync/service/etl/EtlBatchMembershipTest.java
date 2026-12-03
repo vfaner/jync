@@ -24,6 +24,7 @@ import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.repository.EtlBatchRepository;
+import com.qqmu.jync.repository.EtlBatchRunRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.connection.DataSourceManager;
@@ -39,6 +40,7 @@ import com.qqmu.jync.service.metadata.ConnectionCatalogService;
 class EtlBatchMembershipTest {
 
     private final EtlBatchRepository batchRepository = mock(EtlBatchRepository.class);
+    private final EtlBatchRunRepository batchRunRepository = mock(EtlBatchRunRepository.class);
     private final EtlTaskRepository taskRepository = mock(EtlTaskRepository.class);
     private final DatabaseConfigService databaseConfigService = mock(DatabaseConfigService.class);
     private final EtlTaskService taskService = mock(EtlTaskService.class);
@@ -53,7 +55,7 @@ class EtlBatchMembershipTest {
 
     @BeforeEach
     void setUp() {
-        service = new EtlBatchService(batchRepository, taskRepository, databaseConfigService,
+        service = new EtlBatchService(batchRepository, batchRunRepository, taskRepository, databaseConfigService,
                 taskService, checkpointStore, dataSourceManager, guard, catalogService,
                 dialectFactory, Runnable::run, events);
     }

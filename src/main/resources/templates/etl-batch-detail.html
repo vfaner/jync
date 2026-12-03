@@ -150,6 +150,52 @@
         </div>
     </div>
 
+    <div class="card" style="margin-top:16px" data-role="run-history">
+        <div class="card-head">
+            <h2><svg class="ico"><use href="#clock-history"/></svg>
+                <span th:text="#{etl.monitor.batchHistory}">Batch run history</span></h2>
+        </div>
+        <div class="card-body tight">
+            <div class="empty" th:if="${#lists.isEmpty(runs)}">
+                <p th:text="#{etl.monitor.noBatchRuns}">No batch runs have been recorded yet.</p>
+            </div>
+            <div class="tbl-wrap" th:unless="${#lists.isEmpty(runs)}">
+                <table class="tbl">
+                    <thead>
+                    <tr>
+                        <th th:text="#{etl.monitor.started}">Started</th>
+                        <th th:text="#{etl.monitor.finished}">Finished</th>
+                        <th th:text="#{etl.monitor.duration}">Duration</th>
+                        <th th:text="#{etl.monitor.members}">Members</th>
+                        <th th:text="#{etl.monitor.rowsReadWritten}">Read / written</th>
+                        <th th:text="#{etl.monitor.trigger}">Trigger</th>
+                        <th th:text="#{common.status}">Status</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    <tr th:each="run : ${runs}">
+                        <td class="small muted nowrap"
+                            th:text="${#temporals.format(run.startedAt, 'yyyy-MM-dd HH:mm:ss')}">—</td>
+                        <td class="small muted nowrap"
+                            th:text="${#temporals.format(run.finishedAt, 'yyyy-MM-dd HH:mm:ss')}">—</td>
+                        <td class="small"
+                            th:text="${#numbers.formatDecimal(run.durationMs / 1000.0, 0, 1) + ' s'}">—</td>
+                        <td class="small" th:text="|${run.okCount}/${run.members}|">—</td>
+                        <td class="small" th:text="|${run.rowsRead} / ${run.rowsWritten}|">0 / 0</td>
+                        <td class="small"
+                            th:text="${#messages.msg('etl.run.trigger.' + run.triggerType)}">—</td>
+                        <td>
+                            <span class="badge"
+                                  th:classappend="${run.success} ? 'badge-ok' : 'badge-danger'"
+                                  th:text="${run.success} ? #{etl.result.status.SUCCESS} : #{etl.result.status.PARTIAL}">Success</span>
+                        </td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
 </div>
 </th:block>
 

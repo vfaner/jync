@@ -439,6 +439,10 @@ class EtlTaskServiceTest {
         assertThat(run.getEtlTaskId()).isEqualTo(7L);
         assertThat(run.getSuccess()).isTrue();
         assertThat(run.getAffectedRows()).isEqualTo(3);
+        assertThat(run.getRowsRead()).isEqualTo(9L);
+        assertThat(run.getStartedAt()).isNotNull();
+        assertThat(run.getDurationMs()).isNotNull().isGreaterThanOrEqualTo(0L);
+        assertThat(run.getTriggerType()).isEqualTo("MANUAL");
         assertThat(run.getOccurredAt()).isNotNull();
     }
 
