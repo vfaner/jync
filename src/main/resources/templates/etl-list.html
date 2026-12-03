@@ -44,7 +44,8 @@
             <div class="card-head">
                 <h2>
                     <svg class="ico"><use href="#diagram-3"/></svg>
-                    <a class="name-link" th:href="@{/etl/batches/{id}(id=${batch.id})}"
+                    <a class="name-link etl-name" th:href="@{/etl/batches/{id}(id=${batch.id})}"
+                       th:attr="data-tip=${batch.name},data-tip-style='plain'"
                        th:text="${batch.name}">batch</a>
                     <span class="badge badge-mute"
                           th:text="#{etl.batch.memberCount(${#lists.size(batchMembers[batch.id])})}">0 tables</span>
@@ -122,8 +123,9 @@
                     <tbody>
                     <tr th:each="member : ${batchMembers[batch.id]}">
                         <td>
-                            <a class="truncate name-link" style="font-weight:600"
-                               th:href="@{/etl/{id}(id=${member.id})}" th:title="${member.name}"
+                            <a class="truncate etl-name" style="font-weight:600"
+                               th:href="@{/etl/{id}(id=${member.id})}"
+                               th:attr="data-tip=${member.name},data-tip-style='plain'"
                                th:text="${member.name}">table</a>
                         </td>
                         <td class="small"
@@ -212,8 +214,9 @@
                         <tbody>
                         <tr th:each="task : ${standaloneTasks}">
                             <td>
-                                <a class="truncate name-link" style="font-weight:600"
-                                   th:href="@{/etl/{id}(id=${task.id})}" th:title="${task.name}"
+                                <a class="truncate etl-name" style="font-weight:600"
+                                   th:href="@{/etl/{id}(id=${task.id})}"
+                                   th:attr="data-tip=${task.name},data-tip-style='plain'"
                                    th:text="${task.name}">Task</a>
                                 <div class="small muted truncate" th:if="${task.description}"
                                      th:text="${task.description}">description</div>

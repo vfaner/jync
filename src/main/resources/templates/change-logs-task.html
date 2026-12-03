@@ -20,8 +20,17 @@
     <div th:replace="~{fragments/change-log-tabs :: tabs}"></div>
 
     <th:block th:if="${logType == 'ETL'}">
+        <div class="seg" role="group" style="margin-bottom:16px">
+            <a class="seg-btn" th:classappend="${etlView == 'TASKS'} ? 'is-active' : ''"
+               th:href="@{/change-logs(type='ETL',etlView='TASKS')}"
+               th:text="#{log.etlTaskRuns}">ETL task runs</a>
+            <a class="seg-btn" th:classappend="${etlView == 'BATCHES'} ? 'is-active' : ''"
+               th:href="@{/change-logs(type='ETL',etlView='BATCHES')}"
+               th:text="#{log.etlBatchRuns}">ETL batch runs</a>
+        </div>
         <form method="get" th:action="@{/change-logs}" class="card" style="margin-bottom:16px">
             <input type="hidden" name="type" value="ETL">
+            <input type="hidden" name="etlView" th:value="${etlView}">
             <div class="card-body" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">
                 <div class="field" style="margin:0">
                     <label for="etlTaskId" th:text="#{log.etlTaskRuns}">ETL task</label>
@@ -55,6 +64,7 @@
             </div>
         </form>
 
+        <th:block th:if="${etlView == 'TASKS'}">
         <div class="card" style="margin-bottom:16px">
             <div class="card-head">
                 <h2><svg class="ico"><use href="#list-check"/></svg>
@@ -115,16 +125,19 @@
                 <div class="btn-row" style="justify-content:flex-end;margin-top:10px"
                      th:if="${taskRuns.totalPages > 1}">
                     <a class="btn btn-ghost btn-sm" th:if="${taskRuns.hasPrevious()}"
-                       th:href="@{/change-logs(type='ETL',etlTaskId=${etlTaskId},etlBatchId=${etlBatchId},etlSuccess=${etlSuccess},etlPage=${taskRuns.number - 1},etlBatchPage=${batchRuns.number})}"
+                       th:href="@{/change-logs(type='ETL',etlView=${etlView},etlTaskId=${etlTaskId},etlBatchId=${etlBatchId},etlSuccess=${etlSuccess},etlPage=${taskRuns.number - 1},etlBatchPage=${batchRuns.number})}"
                        th:text="#{etl.monitor.previous}">Previous</a>
                     <span class="small muted" th:text="|${taskRuns.number + 1} / ${taskRuns.totalPages}|">1 / 1</span>
                     <a class="btn btn-ghost btn-sm" th:if="${taskRuns.hasNext()}"
-                       th:href="@{/change-logs(type='ETL',etlTaskId=${etlTaskId},etlBatchId=${etlBatchId},etlSuccess=${etlSuccess},etlPage=${taskRuns.number + 1},etlBatchPage=${batchRuns.number})}"
+                       th:href="@{/change-logs(type='ETL',etlView=${etlView},etlTaskId=${etlTaskId},etlBatchId=${etlBatchId},etlSuccess=${etlSuccess},etlPage=${taskRuns.number + 1},etlBatchPage=${batchRuns.number})}"
                        th:text="#{etl.monitor.next}">Next</a>
                 </div>
             </div>
         </div>
 
+        </th:block>
+
+        <th:block th:if="${etlView == 'BATCHES'}">
         <div class="card">
             <div class="card-head">
                 <h2><svg class="ico"><use href="#diagram-3"/></svg>
@@ -177,16 +190,18 @@
                 <div class="btn-row" style="justify-content:flex-end;margin-top:10px"
                      th:if="${batchRuns.totalPages > 1}">
                     <a class="btn btn-ghost btn-sm" th:if="${batchRuns.hasPrevious()}"
-                       th:href="@{/change-logs(type='ETL',etlTaskId=${etlTaskId},etlBatchId=${etlBatchId},etlSuccess=${etlSuccess},etlPage=${taskRuns.number},etlBatchPage=${batchRuns.number - 1})}"
+                       th:href="@{/change-logs(type='ETL',etlView=${etlView},etlTaskId=${etlTaskId},etlBatchId=${etlBatchId},etlSuccess=${etlSuccess},etlPage=${taskRuns.number},etlBatchPage=${batchRuns.number - 1})}"
                        th:text="#{etl.monitor.previous}">Previous</a>
                     <span class="small muted" th:text="|${batchRuns.number + 1} / ${batchRuns.totalPages}|">1 / 1</span>
                     <a class="btn btn-ghost btn-sm" th:if="${batchRuns.hasNext()}"
-                       th:href="@{/change-logs(type='ETL',etlTaskId=${etlTaskId},etlBatchId=${etlBatchId},etlSuccess=${etlSuccess},etlPage=${taskRuns.number},etlBatchPage=${batchRuns.number + 1})}"
+                       th:href="@{/change-logs(type='ETL',etlView=${etlView},etlTaskId=${etlTaskId},etlBatchId=${etlBatchId},etlSuccess=${etlSuccess},etlPage=${taskRuns.number},etlBatchPage=${batchRuns.number + 1})}"
                        th:text="#{etl.monitor.next}">Next</a>
                 </div>
             </div>
         </div>
     </th:block>
+
+        </th:block>
 
     <th:block th:if="${logType == 'MIGRATION'}">
         <form method="get" th:action="@{/change-logs}" class="card" style="margin-bottom:16px">

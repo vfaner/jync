@@ -101,16 +101,20 @@ class ChangeLogTaskViewTest {
         when(etlBatchRunRepository.search(any(), any(), any()))
                 .thenReturn(new PageImpl<>(List.of(batchRun), PageRequest.of(0, 50), 1));
 
-        String page = mvc.perform(get("/change-logs?type=ETL")
+        String tasksPage = mvc.perform(get("/change-logs?type=ETL&etlView=TASKS")
+                        .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String batchesPage = mvc.perform(get("/change-logs?type=ETL&etlView=BATCHES")
                         .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
 
-        assertThat(page).contains("ETL 任务运行")
+        assertThat(tasksPage).contains("ETL 任务运行")
                 .contains("ETL 批次运行")
                 .contains("orders")
-                .contains("nightly")
-                .contains("href=\"/etl/7\"")
+                .contains("href=\"/etl/7\"");
+        assertThat(batchesPage).contains("nightly")
                 .contains("href=\"/etl/batches/5\"");
     }
 

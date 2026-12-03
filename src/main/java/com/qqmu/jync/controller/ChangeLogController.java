@@ -88,6 +88,7 @@ public class ChangeLogController {
     public String list(@RequestParam(required = false) Long projectId,
                        @RequestParam(required = false, defaultValue = "false") Boolean failedOnly,
                        @RequestParam(defaultValue = "SYNC") String type,
+                       @RequestParam(defaultValue = "TASKS") String etlView,
                        @RequestParam(required = false) Long etlTaskId,
                        @RequestParam(required = false) Long etlBatchId,
                        @RequestParam(required = false) Boolean etlSuccess,
@@ -102,7 +103,7 @@ public class ChangeLogController {
                        Model model) {
         String logType = type == null ? "SYNC" : type.trim().toUpperCase(Locale.ROOT);
         if ("ETL".equals(logType)) {
-            return listEtl(etlTaskId, etlBatchId, etlSuccess, etlPage, etlBatchPage, model);
+            return listEtl(etlView, etlTaskId, etlBatchId, etlSuccess, etlPage, etlBatchPage, model);
         }
         if ("MIGRATION".equals(logType)) {
             return listMigration(migrationStatus, migrationPage, model);
@@ -140,8 +141,9 @@ public class ChangeLogController {
         return "change-logs";
     }
 
-    private String listEtl(Long etlTaskId, Long etlBatchId, Boolean success,
+    private String listEtl(String view, Long etlTaskId, Long etlBatchId, Boolean success,
                            Integer etlPage, Integer etlBatchPage, Model model) {
+        String etlView = "BATCHES".equalsIgnoreCase(view) ? "BATCHES" : "TASKS";
         int taskPage = Math.max(0, etlPage == null ? 0 : etlPage);
         int batchPage = Math.max(0, etlBatchPage == null ? 0 : etlBatchPage);
         PageRequest taskRequest = PageRequest.of(taskPage, 50);
@@ -163,6 +165,7 @@ public class ChangeLogController {
             batchNames.put(batch.getId(), batch.getName());
         }
         model.addAttribute("logType", "ETL");
+        model.addAttribute("etlView", etlView);
         model.addAttribute("taskRuns", taskRuns);
         model.addAttribute("batchRuns", batchRuns);
         model.addAttribute("taskNames", taskNames);
