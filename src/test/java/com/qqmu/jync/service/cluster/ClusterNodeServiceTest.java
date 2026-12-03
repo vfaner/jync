@@ -56,44 +56,45 @@ class ClusterNodeServiceTest {
     @Test
     void withTheRegistryOnAHeartbeatWritesThisNode() {
         enableRegistry();
-        when(repository.findById(identity.id())).thenReturn(Optional.empty());
+        when(repository.findById(identity.registryId())).thenReturn(Optional.empty());
 
         service().heartbeatOnce();
 
         ArgumentCaptor<ClusterNode> saved = ArgumentCaptor.forClass(ClusterNode.class);
         verify(repository).save(saved.capture());
         ClusterNode node = saved.getValue();
-        assertThat(node.getNodeId()).isEqualTo(identity.id());
+        // The row is keyed by the stable logical node, not the per-process lease owner id.
+        assertThat(node.getNodeId()).isEqualTo(identity.registryId());
+        assertThat(identity.registryId()).isEqualTo("db-node-1:8443");
         assertThat(node.getHost()).isEqualTo("db-node-1");
         assertThat(node.getPort()).isEqualTo(8443);
         assertThat(node.getVersion()).isEqualTo("2.6.0");
         assertThat(node.getState()).isEqualTo("ACTIVE");
         assertThat(node.getHeartbeatAt()).isNotNull();
-        assertThat(node.getStartedAt()).isNotNull();
+        assertThat(node.getStartedAt()).isEqualTo(identity.startedAt());
     }
 
     @Test
-    void aLaterHeartbeatKeepsTheOriginalStartTimeAndCurrentState() {
+    void aLaterHeartbeatMovesTheStartTimeToThisProcessAndKeepsTheState() {
         enableRegistry();
-        Instant started = Instant.now().minusSeconds(3600);
         ClusterNode existing = new ClusterNode();
-        existing.setNodeId(identity.id());
-        existing.setStartedAt(started);
-        when(repository.findById(identity.id())).thenReturn(Optional.of(existing));
+        existing.setNodeId(identity.registryId());
+        existing.setStartedAt(Instant.now().minusSeconds(3600));
+        when(repository.findById(identity.registryId())).thenReturn(Optional.of(existing));
         state.drain();
 
         service().heartbeatOnce();
 
         ArgumentCaptor<ClusterNode> saved = ArgumentCaptor.forClass(ClusterNode.class);
         verify(repository).save(saved.capture());
-        assertThat(saved.getValue().getStartedAt()).isEqualTo(started);
+        assertThat(saved.getValue().getStartedAt()).isEqualTo(identity.startedAt());
         assertThat(saved.getValue().getState()).isEqualTo("DRAINING");
     }
 
     @Test
     void drainStopsNewWorkAndMarksTheNodeDraining() {
         enableRegistry();
-        when(repository.findById(identity.id())).thenReturn(Optional.empty());
+        when(repository.findById(identity.registryId())).thenReturn(Optional.empty());
 
         service().drain();
 
@@ -132,18 +133,20 @@ class ClusterNodeServiceTest {
 
     @Test
     void reconcileStartsAndStopsTheHeartbeatWithTheSharedSwitch() {
-        when(repository.findById(identity.id())).thenReturn(Optional.empty());
+        when(repository.findById(identity.registryId())).thenReturn(Optional.empty());
         enableRegistry();
         ClusterNodeService service = service();
 
         service.reconcile();
         verify(repository).save(any());
+        // Rows from the old per-process key are removed on every registry start.
+        verify(repository).deleteStaleRows("db-node-1", 8443, "db-node-1:8443");
 
         when(settings.findBoolean(SystemSettingKey.CLUSTER_ENABLED))
                 .thenReturn(Optional.of(false));
         when(settings.revision()).thenReturn(1L);
         service.reconcile();
-        verify(repository).deleteById(identity.id());
+        verify(repository).deleteById(identity.registryId());
     }
 
     private static ClusterNode node(String id, Instant heartbeat, String status) {

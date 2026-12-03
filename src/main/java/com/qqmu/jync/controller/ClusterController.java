@@ -69,7 +69,7 @@ public class ClusterController {
         model.addAttribute("clusterSource", registry.source().name());
         model.addAttribute("clusterConfigControlled", enabled.isConfigControlled());
         model.addAttribute("heartbeatMs", nodes.heartbeatIntervalMs());
-        model.addAttribute("thisNodeId", nodes.identity().id());
+        model.addAttribute("thisNodeId", nodes.identity().registryId());
         model.addAttribute("thisNodeState", nodeState.state().name());
         return "cluster";
     }
