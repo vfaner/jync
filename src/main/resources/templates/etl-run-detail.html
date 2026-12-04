@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: page(~{::content}, ~{::scripts}, 'etl', 'etl.run.detail.title')}">
+<body>
+<th:block th:fragment="content" th:remove="tag">
+<div th:remove="tag">
+
+    <div class="page-head">
+        <div>
+            <h1 th:text="#{etl.run.detail.title}">Run detail</h1>
+            <p class="sub" th:text="#{etl.run.detail.subtitle}">One recorded ETL task execution.</p>
+        </div>
+        <div class="page-actions">
+            <a class="btn btn-ghost btn-sm"
+               th:href="@{/change-logs(type='ETL',etlView='TASKS',etlTaskId=${run.etlTaskId})}">
+                <svg class="ico"><use href="#arrow-left"/></svg>
+                <span th:text="#{etl.history.viewAll}">View full history</span>
+            </a>
+            <a class="btn btn-ghost btn-sm" th:if="${task != null}"
+               th:href="@{/etl/{id}(id=${task.id})}">
+                <svg class="ico"><use href="#list-check"/></svg>
+                <span th:text="${task.name}">Task</span>
+            </a>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-head">
+            <h2><svg class="ico"><use href="#clock-history"/></svg>
+                <span th:text="#{etl.lastRun}">Last run</span></h2>
+            <span class="badge" th:if="${run.skipped}" th:classappend="'badge-mute'"
+                  th:text="#{etl.result.status.SKIPPED}">Skipped</span>
+            <span class="badge" th:if="${!run.skipped and run.canceled}" th:classappend="'badge-mute'"
+                  th:text="#{etl.result.status.CANCELED}">Canceled</span>
+            <span class="badge" th:if="${!run.skipped and !run.canceled}"
+                  th:classappend="${run.success} ? 'badge-ok' : 'badge-danger'"
+                  th:text="${run.success} ? #{etl.result.status.SUCCESS}
+                           : #{etl.result.status.FAILED}">Status</span>
+        </div>
+        <div class="card-body">
+            <div class="stat-grid"
+                 style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
+                <div class="stat is-info">
+                    <span class="stat-ico"><svg class="ico"><use href="#clock-history"/></svg></span>
+                    <div class="stat-body">
+                        <div class="stat-n"
+                             th:text="${run.durationMs != null
+                                      ? #numbers.formatDecimal(run.durationMs / 1000.0, 0, 1) + ' s'
+                                      : '—'}">0.0 s</div>
+                        <div class="stat-l" th:text="#{etl.monitor.duration}">Duration</div>
+                    </div>
+                </div>
+                <div class="stat is-ok">
+                    <span class="stat-ico"><svg class="ico"><use href="#table"/></svg></span>
+                    <div class="stat-body">
+                        <div class="stat-n"
+                             th:text="|${run.rowsRead != null ? run.rowsRead : 0} / ${run.affectedRows != null ? run.affectedRows : 0}|">0 / 0</div>
+                        <div class="stat-l" th:text="#{etl.monitor.rowsReadWritten}">Read / written</div>
+                    </div>
+                </div>
+                <div class="stat is-warn">
+                    <span class="stat-ico"><svg class="ico"><use href="#speedometer2"/></svg></span>
+                    <div class="stat-body">
+                        <div class="stat-n"
+                             th:text="${run.durationMs != null and run.durationMs > 0
+                                      ? #numbers.formatDecimal((run.affectedRows != null ? run.affectedRows : 0)
+                                          * 1000.0 / run.durationMs, 1, 1)
+                                      : '—'}">—</div>
+                        <div class="stat-l" th:text="#{etl.monitor.throughput}">Rows/s</div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="small muted" style="margin-top:14px"
+                 th:text="${(run.startedAt != null
+                             ? #temporals.format(run.startedAt, 'yyyy-MM-dd HH:mm:ss') : '—')
+                          + ' → '
+                          + (run.occurredAt != null
+                             ? #temporals.format(run.occurredAt, 'yyyy-MM-dd HH:mm:ss') : '—')
+                          + ' · ' + #messages.msg('etl.run.trigger.'
+                             + (run.triggerType != null ? run.triggerType : 'MANUAL'))}">—</div>
+
+            <table class="tbl" style="margin-top:12px">
+                <tbody>
+                <tr th:if="${task != null}">
+                    <td class="muted" th:text="#{common.name}">Task</td>
+                    <td><a class="name-link" th:href="@{/etl/{id}(id=${task.id})}"
+                           th:text="${task.name}">task</a></td>
+                </tr>
+                <tr th:if="${batch != null}">
+                    <td class="muted" th:text="#{etl.batch.members}">Batch</td>
+                    <td><a class="name-link" th:href="@{/etl/batches/{id}(id=${batch.id})}"
+                           th:text="${batch.name}">batch</a></td>
+                </tr>
+                <tr th:if="${run.batchRunId != null and batch != null}">
+                    <td class="muted" th:text="#{etl.monitor.batchHistory}">Batch run</td>
+                    <td><a class="name-link"
+                           th:href="@{/etl/batches/{id}/runs/{runId}(id=${batch.id},runId=${run.batchRunId})}"
+                           th:text="${run.batchRunId}">run</a></td>
+                </tr>
+                <tr th:if="${run.skipReason != null}">
+                    <td class="muted" th:text="#{etl.result.status.SKIPPED}">Skipped</td>
+                    <td class="small" th:text="${run.skipReason}">reason</td>
+                </tr>
+                <tr th:if="${run.batchRunId != null and batch == null}">
+                    <td class="muted">batchRunId</td>
+                    <td class="small mono" th:text="${run.batchRunId}">run</td>
+                </tr>
+                </tbody>
+            </table>
+
+            <div class="small" style="white-space:pre-wrap;margin-top:10px"
+                 th:if="${latestRunSummary != null}"
+                 th:text="${@etlResultText.display(latestRunSummary)}">result</div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px"
+                 th:if="${!#lists.isEmpty(@etlResultText.skippedColumns(latestRunSummary))}">
+                <span class="badge badge-warn"
+                      th:each="column : ${@etlResultText.skippedColumns(latestRunSummary)}"
+                      th:attr="data-tip=#{etl.result.skippedColumns.help}"
+                      th:text="#{etl.result.label.skippedColumns(${column})}">skipped</span>
+            </div>
+        </div>
+    </div>
+
+</div>
+</th:block>
+
+<th:block th:fragment="scripts" th:remove="tag"></th:block>
+</body>
+</html>

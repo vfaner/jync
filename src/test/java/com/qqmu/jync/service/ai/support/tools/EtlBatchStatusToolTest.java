@@ -23,6 +23,7 @@ import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.auth.AccessGuard;
 import com.qqmu.jync.service.etl.EtlBatchService;
 import com.qqmu.jync.service.etl.EtlProgressStore;
+import com.qqmu.jync.service.etl.EtlResultText;
 
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -40,7 +41,7 @@ class EtlBatchStatusToolTest {
     private final DatabaseConfigService configs = mock(DatabaseConfigService.class);
     private final EtlProgressStore progressStore = mock(EtlProgressStore.class);
     private final EtlBatchStatusTool tool =
-            new EtlBatchStatusTool(batches, configs, progressStore);
+            new EtlBatchStatusTool(batches, configs, progressStore, mock(EtlResultText.class));
 
     private String run(ObjectNode args) {
         return mapper.writeValueAsString(tool.execute(args, ctx));

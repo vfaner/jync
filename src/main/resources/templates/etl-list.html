@@ -25,26 +25,62 @@
     <div id="etl-live" th:attr="data-running=${anyRunning}">
 
         <!--/* 任务与批次分开展示：两类资源的调度、成员和执行单位不同，混在一页会越铺越长。 */-->
-        <div class="seg" style="margin-bottom:16px">
-            <a class="seg-btn" th:classappend="${view == 'TASKS'} ? 'is-active' : ''"
-               th:href="@{/etl(view='TASKS')}">
-                <svg class="ico"><use href="#arrow-repeat"/></svg>
-                <span th:text="#{etl.list.tabTasks}">Tasks</span>
-                <span class="badge badge-mute" th:text="${taskCount}">0</span>
-            </a>
-            <a class="seg-btn" th:classappend="${view == 'BATCHES'} ? 'is-active' : ''"
-               th:href="@{/etl(view='BATCHES')}">
-                <svg class="ico"><use href="#diagram-3"/></svg>
-                <span th:text="#{etl.list.tabBatches}">Batches</span>
-                <span class="badge badge-mute" th:text="${batchCount}">0</span>
-            </a>
+        <div style="display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:16px">
+            <div class="seg">
+                <a class="seg-btn" th:classappend="${view == 'TASKS'} ? 'is-active' : ''"
+                   th:href="@{/etl(view='TASKS',q=${query},status=${status})}">
+                    <svg class="ico"><use href="#arrow-repeat"/></svg>
+                    <span th:text="#{etl.list.tabTasks}">Tasks</span>
+                    <span class="badge badge-mute" th:text="${taskCount}">0</span>
+                </a>
+                <a class="seg-btn" th:classappend="${view == 'BATCHES'} ? 'is-active' : ''"
+                   th:href="@{/etl(view='BATCHES',q=${query},status=${status})}">
+                    <svg class="ico"><use href="#diagram-3"/></svg>
+                    <span th:text="#{etl.list.tabBatches}">Batches</span>
+                    <span class="badge badge-mute" th:text="${batchCount}">0</span>
+                </a>
+            </div>
+            <form method="get" th:action="@{/etl}"
+                  style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <input type="hidden" name="view" th:value="${view}">
+                <input type="hidden" name="size" th:value="${pager.size}">
+                <input class="input" type="search" name="q" th:value="${query}"
+                       th:placeholder="#{etl.search.placeholder}"
+                       style="width:200px;flex:0 0 200px"
+                       th:aria-label="#{etl.search.placeholder}">
+                <select class="select" name="status"
+                        style="width:150px;flex:0 0 150px" th:aria-label="#{common.status}">
+                    <option value="ALL" th:selected="${status == 'ALL'}"
+                            th:text="#{etl.status.all}">All statuses</option>
+                    <option value="RUNNING" th:selected="${status == 'RUNNING'}"
+                            th:text="#{etl.running}">Running</option>
+                    <option value="ENABLED" th:selected="${status == 'ENABLED'}"
+                            th:text="#{etl.status.enabled}">Enabled</option>
+                    <option value="DISABLED" th:selected="${status == 'DISABLED'}"
+                            th:text="#{etl.status.disabled}">Disabled</option>
+                    <option value="MANUAL" th:selected="${status == 'MANUAL'}"
+                            th:text="#{etl.schedule.manual}">Manual</option>
+                </select>
+                <button type="submit" class="btn btn-ghost btn-sm"
+                        style="flex:0 0 auto" th:text="#{etl.search}">Search</button>
+                <a class="btn btn-ghost btn-sm" style="flex:0 0 auto"
+                   th:if="${query != null}"
+                   th:href="@{/etl(view=${view},status=${status})}"
+                   th:text="#{etl.search.clear}">Clear</a>
+            </form>
         </div>
 
         <th:block th:if="${view == 'TASKS'}">
         <div data-role="standalone-tasks" class="card"
-             th:with="pagerBase=@{/etl(view='TASKS')}">
+             th:with="pagerBase=@{/etl(view='TASKS',q=${query},status=${status})}">
             <div class="card-body tight">
-                <div th:if="${#lists.isEmpty(standaloneTasks)}" class="empty">
+                <div th:if="${#lists.isEmpty(standaloneTasks) and (query != null or status != 'ALL')}" class="empty">
+                    <div class="empty-ico"><svg class="ico"><use href="#search"/></svg></div>
+                    <h3 th:text="#{etl.search.emptyTasks}">No matching ETL tasks.</h3>
+                    <a class="btn btn-ghost btn-sm" th:href="@{/etl(view='TASKS')}"
+                       th:text="#{etl.search.clear}">Clear</a>
+                </div>
+                <div th:if="${#lists.isEmpty(standaloneTasks) and query == null and status == 'ALL'}" class="empty">
                     <div class="empty-ico"><svg class="ico"><use href="#arrow-repeat"/></svg></div>
                     <h3 th:text="#{etl.empty}">No ETL tasks yet.</h3>
                     <p th:text="#{etl.emptyHint}">An ETL task copies the result of your own query; it does not claim the target matches the source.</p>
@@ -181,7 +217,17 @@
 
         <th:block th:if="${view == 'BATCHES'}">
         <div data-role="etl-batches">
-            <div th:if="${#lists.isEmpty(batches)}" class="card" style="margin-bottom:16px">
+            <div th:if="${#lists.isEmpty(batches) and (query != null or status != 'ALL')}" class="card" style="margin-bottom:16px">
+                <div class="card-body tight">
+                    <div class="empty">
+                        <div class="empty-ico"><svg class="ico"><use href="#search"/></svg></div>
+                        <h3 th:text="#{etl.search.emptyBatches}">No matching ETL batches.</h3>
+                        <a class="btn btn-ghost btn-sm" th:href="@{/etl(view='BATCHES')}"
+                           th:text="#{etl.search.clear}">Clear</a>
+                    </div>
+                </div>
+            </div>
+            <div th:if="${#lists.isEmpty(batches) and query == null and status == 'ALL'}" class="card" style="margin-bottom:16px">
                 <div class="card-body tight">
                     <div class="empty">
                         <div class="empty-ico"><svg class="ico"><use href="#diagram-3"/></svg></div>
@@ -303,6 +349,37 @@
                 </div>
 
                 <div class="card-body tight" th:if="${expanded}">
+                    <form method="get" th:action="@{/etl}"
+                          style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+                        <input type="hidden" name="view" value="BATCHES">
+                        <input type="hidden" name="q" th:value="${query}">
+                        <input type="hidden" name="status" th:value="${status}">
+                        <input type="hidden" name="page" th:value="${pager.page}">
+                        <input type="hidden" name="size" th:value="${pager.size}">
+                        <input type="hidden" name="expandedBatchId" th:value="${batch.id}">
+                        <input class="input" type="search" name="memberQuery"
+                               th:value="${memberQuery}" th:placeholder="#{etl.member.search}"
+                               style="width:200px;flex:0 0 200px"
+                               th:aria-label="#{etl.member.search}">
+                        <select class="select" name="memberSort"
+                                style="width:140px;flex:0 0 140px"
+                                th:aria-label="#{etl.member.sortLabel}">
+                            <option value="ID" th:selected="${memberSort == 'ID'}"
+                                    th:text="#{etl.member.sort.id}">Default</option>
+                            <option value="NAME" th:selected="${memberSort == 'NAME'}"
+                                    th:text="#{etl.member.sort.name}">Name</option>
+                            <option value="TARGET" th:selected="${memberSort == 'TARGET'}"
+                                    th:text="#{etl.member.sort.target}">Target table</option>
+                        </select>
+                        <button type="submit" class="btn btn-ghost btn-sm"
+                                style="flex:0 0 auto" th:text="#{etl.search}">Search</button>
+                        <a class="btn btn-ghost btn-sm" style="flex:0 0 auto"
+                           th:if="${memberQuery != null}"
+                           th:href="@{/etl(view='BATCHES',page=${pager.page},size=${pager.size},
+                                           expandedBatchId=${batch.id},memberSort=${memberSort},
+                                           q=${query},status=${status})}"
+                           th:text="#{etl.search.clear}">Clear</a>
+                    </form>
                     <div class="tbl-wrap">
                     <table class="tbl">
                         <thead>
@@ -375,7 +452,8 @@
                             </td>
                         </tr>
                         <tr th:if="${#lists.isEmpty(expandedMembers)}">
-                            <td colspan="5" class="small muted" th:text="#{etl.batch.empty}">No tables.</td>
+                            <td colspan="5" class="small muted"
+                                th:text="${memberQuery != null} ? #{etl.member.noMatch} : #{etl.batch.empty}">No tables.</td>
                         </tr>
                         </tbody>
                     </table>
@@ -388,18 +466,22 @@
                     <div class="btn-row" style="margin:0">
                         <a class="btn btn-ghost btn-sm" th:if="${memberPager.page > 1}"
                            th:href="@{/etl(view='BATCHES',page=${pager.page},size=${pager.size},
-                                           expandedBatchId=${batch.id},memberPage=${memberPager.page - 1})}"
+                                           expandedBatchId=${batch.id},memberPage=${memberPager.page - 1},
+                                           memberQuery=${memberQuery},memberSort=${memberSort},
+                                           q=${query},status=${status})}"
                            th:text="#{log.previous}">Previous</a>
                         <a class="btn btn-ghost btn-sm" th:if="${memberPager.page < memberPager.totalPages}"
                            th:href="@{/etl(view='BATCHES',page=${pager.page},size=${pager.size},
-                                           expandedBatchId=${batch.id},memberPage=${memberPager.page + 1})}"
+                                           expandedBatchId=${batch.id},memberPage=${memberPager.page + 1},
+                                           memberQuery=${memberQuery},memberSort=${memberSort},
+                                           q=${query},status=${status})}"
                            th:text="#{log.next}">Next</a>
                     </div>
                 </div>
             </div>
         </div>
         <div class="card" style="margin-top:16px" th:if="${!#lists.isEmpty(batches)}"
-             th:with="pagerBase=@{/etl(view='BATCHES')}">
+             th:with="pagerBase=@{/etl(view='BATCHES',q=${query},status=${status})}">
             <div th:replace="~{fragments/pager :: pager(${pager}, ${pagerBase})}"></div>
         </div>
         </th:block>

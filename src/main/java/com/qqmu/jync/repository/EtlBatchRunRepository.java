@@ -34,6 +34,12 @@ public interface EtlBatchRunRepository extends JpaRepository<EtlBatchRun, String
     List<EtlBatchRun> findTop100ByBatchIdAndStartedAtAfterOrderByStartedAtDesc(
             Long batchId, java.time.Instant since);
 
+    /** Assistant failure view: finished failures, newest first; skipped triggers are not runs. */
+    @Query("select r from EtlBatchRun r where r.success = false "
+            + "and (r.skipped is null or r.skipped = false) "
+            + "and r.finishedAt >= :since order by r.finishedAt desc")
+    List<EtlBatchRun> recentFailures(@Param("since") java.time.Instant since, Pageable pageable);
+
     @Query("select new com.qqmu.jync.repository.EtlBatchSummary("
             + "count(r), coalesce(sum(case when r.success = true then 1 else 0 end), 0), "
             + "coalesce(sum(r.rowsWritten), 0)) "

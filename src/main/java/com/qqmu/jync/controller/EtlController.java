@@ -3,10 +3,13 @@ package com.qqmu.jync.controller;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -76,11 +79,55 @@ public class EtlController {
                        @RequestParam(required = false) Integer spanR,
                        @RequestParam(required = false) Long expandedBatchId,
                        @RequestParam(defaultValue = "1") Integer memberPage,
+                       @RequestParam(required = false) String q,
+                       @RequestParam(required = false) String memberQuery,
+                       @RequestParam(defaultValue = "ID") String memberSort,
+                       @RequestParam(defaultValue = "ALL") String status,
                        Model model) {
         String tab = "BATCHES".equalsIgnoreCase(view) ? "BATCHES" : "TASKS";
         boolean batchesView = "BATCHES".equals(tab);
-        long taskCount = etlTaskService.countStandalone();
-        long batchCount = etlBatchService.count();
+        String query = q == null || q.isBlank() ? null : q.trim();
+        String memberNeedle = memberQuery == null || memberQuery.isBlank()
+                ? null : memberQuery.trim();
+        String memberSortKey = switch (memberSort == null ? ""
+                : memberSort.trim().toUpperCase(java.util.Locale.ROOT)) {
+            case "NAME" -> "NAME";
+            case "TARGET" -> "TARGET";
+            default -> "ID";
+        };
+        String statusKey = switch (status == null ? ""
+                : status.trim().toUpperCase(java.util.Locale.ROOT)) {
+            case "RUNNING" -> "RUNNING";
+            case "ENABLED" -> "ENABLED";
+            case "DISABLED" -> "DISABLED";
+            case "MANUAL" -> "MANUAL";
+            default -> "ALL";
+        };
+
+        // One progress read for this page: it feeds both the RUNNING filter and the badges.
+        Set<Long> activeTaskIds = new HashSet<>();
+        Set<Long> activeBatchIds = new HashSet<>();
+        if (progressStore != null) {
+            for (EtlProgress progress : progressStore.activeSince(
+                    java.time.Instant.now().minus(EtlProgressStore.STALE_AFTER))) {
+                if (progress.getTaskId() != null) {
+                    activeTaskIds.add(progress.getTaskId());
+                }
+                if (progress.getBatchId() != null) {
+                    activeBatchIds.add(progress.getBatchId());
+                }
+            }
+        }
+        Set<Long> runningTaskIds = new HashSet<>(etlTaskService.locallyRunningTaskIds());
+        runningTaskIds.addAll(activeTaskIds);
+        Set<Long> runningBatchIds = new HashSet<>(etlBatchService.locallyRunningBatchIds());
+        runningBatchIds.addAll(activeBatchIds);
+        List<Long> taskFilterIds = "RUNNING".equals(statusKey)
+                ? nonEmpty(runningTaskIds) : List.of(-1L);
+        List<Long> batchFilterIds = "RUNNING".equals(statusKey)
+                ? nonEmpty(runningBatchIds) : List.of(-1L);
+        long taskCount = etlTaskService.countStandalone(query, statusKey, taskFilterIds);
+        long batchCount = etlBatchService.countBatches(query, statusKey, batchFilterIds);
         Pager pager = Pager.of(page, size, batchesView ? batchCount : taskCount, spanL, spanR);
         PageRequest request = PageRequest.of(pager.getPage() - 1, pager.getSize());
 
@@ -95,7 +142,8 @@ public class EtlController {
         Pager memberPager = null;
 
         if (!batchesView) {
-            standaloneTasks = etlTaskService.pageStandalone(request);
+            standaloneTasks = etlTaskService.searchStandalone(
+                    query, statusKey, taskFilterIds, request);
             for (EtlTask task : standaloneTasks) {
                 running.put(task.getId(), etlTaskService.isRunning(task.getId()));
                 if (etlScheduler != null) {
@@ -103,7 +151,7 @@ public class EtlController {
                 }
             }
         } else {
-            batches = etlBatchService.page(request);
+            batches = etlBatchService.searchBatches(query, statusKey, batchFilterIds, request);
             List<Long> batchIds = new ArrayList<>();
             for (EtlBatch batch : batches) {
                 batchIds.add(batch.getId());
@@ -116,10 +164,15 @@ public class EtlController {
             if (expandedBatchId != null && batchIds.contains(expandedBatchId)) {
                 // Only one batch expands; the member table has its own page so a batch with
                 // hundreds of tables does not recreate the wall of rows this page removes.
-                long members = etlBatchService.countMembers(expandedBatchId);
+                long members = etlBatchService.countMembers(expandedBatchId, memberNeedle);
                 memberPager = Pager.of(memberPage, 10, members, null, null);
-                expandedMembers = etlBatchService.membersPage(expandedBatchId,
-                        PageRequest.of(memberPager.getPage() - 1, 10));
+                Sort sort = switch (memberSortKey) {
+                    case "NAME" -> Sort.by("name").and(Sort.by("id"));
+                    case "TARGET" -> Sort.by("targetTable").and(Sort.by("id"));
+                    default -> Sort.by("id");
+                };
+                expandedMembers = etlBatchService.membersPage(expandedBatchId, memberNeedle,
+                        PageRequest.of(memberPager.getPage() - 1, 10, sort));
                 for (EtlTask member : expandedMembers) {
                     running.put(member.getId(), etlTaskService.isRunning(member.getId()));
                 }
@@ -128,18 +181,16 @@ public class EtlController {
             }
         }
 
-        if (progressStore != null) {
-            for (EtlProgress progress : progressStore.activeSince(
-                    java.time.Instant.now().minus(EtlProgressStore.STALE_AFTER))) {
-                // Only rows this page can show: an invisible run must not make the whole
-                // page poll at the running cadence.
-                if (progress.getTaskId() != null && running.containsKey(progress.getTaskId())) {
-                    running.put(progress.getTaskId(), true);
-                }
-                if (progress.getBatchId() != null
-                        && batchRunning.containsKey(progress.getBatchId())) {
-                    batchRunning.put(progress.getBatchId(), true);
-                }
+        // Only rows this page can show: an invisible run must not make the whole page poll
+        // at the running cadence.
+        for (Long taskId : activeTaskIds) {
+            if (running.containsKey(taskId)) {
+                running.put(taskId, true);
+            }
+        }
+        for (Long batchId : activeBatchIds) {
+            if (batchRunning.containsKey(batchId)) {
+                batchRunning.put(batchId, true);
             }
         }
         model.addAttribute("view", tab);
@@ -154,12 +205,21 @@ public class EtlController {
         model.addAttribute("expandedBatchId", expandedBatchId);
         model.addAttribute("expandedMembers", expandedMembers);
         model.addAttribute("memberPager", memberPager);
+        model.addAttribute("query", query);
+        model.addAttribute("status", statusKey);
+        model.addAttribute("memberQuery", memberNeedle);
+        model.addAttribute("memberSort", memberSortKey);
         model.addAttribute("batchRunning", batchRunning);
         model.addAttribute("running", running);
         model.addAttribute("nextRuns", nextRuns);
         model.addAttribute("nextBatchRuns", nextBatchRuns);
         model.addAttribute("connectionNames", connectionNames());
         return "etl-list";
+    }
+
+    /** A non-empty IN list keeps the RUNNING predicate valid on every dialect. */
+    private static List<Long> nonEmpty(Set<Long> ids) {
+        return ids.isEmpty() ? List.of(-1L) : new ArrayList<>(ids);
     }
 
     /**
@@ -194,6 +254,31 @@ public class EtlController {
         addTrend(model, runs);
         model.addAttribute("connectionNames", connectionNames());
         return "etl-detail";
+    }
+
+    /**
+     * One task run, opened from the change log. The batch drill-down already exists; this is
+     * the equivalent for a standalone run (and a batch member's own attempt).
+     */
+    @GetMapping("/runs/{runId:\\d+}")
+    public String runDetail(@PathVariable Long runId, Model model, RedirectAttributes flash) {
+        EtlRun run = etlTaskService.run(runId).orElse(null);
+        if (run == null) {
+            flash.addFlashAttribute("error", "error.etl.run.notFound");
+            return "redirect:/change-logs?type=ETL&etlView=TASKS";
+        }
+        EtlTask task = etlTaskService.findById(run.getEtlTaskId()).orElse(null);
+        EtlBatch batch = task == null || task.getBatchId() == null ? null
+                : etlBatchService.findById(task.getBatchId()).orElse(null);
+        model.addAttribute("run", run);
+        model.addAttribute("task", task);
+        model.addAttribute("batch", batch);
+        // Only the newest run's stored summary is this run's; older rows have no error text.
+        boolean latest = task != null && run.getOccurredAt() != null
+                && run.getOccurredAt().equals(task.getLastRunTime());
+        model.addAttribute("latestRunSummary",
+                latest ? task.getLastRunResult() : null);
+        return "etl-run-detail";
     }
 
     @GetMapping("/new")

@@ -74,15 +74,27 @@ public class EtlTaskService {
         return taskRepository.findAllByOrderByIdDesc();
     }
 
-    /** The ETL list's task tab; batches are paged separately. The count is the pager's job. */
+    /** The ETL list's task tab: optional name search and status filter, one page at a time. */
     @Transactional(readOnly = true)
-    public List<EtlTask> pageStandalone(org.springframework.data.domain.Pageable pageable) {
-        return taskRepository.findByBatchIdIsNullOrderByIdDesc(pageable);
+    public List<EtlTask> searchStandalone(String query, String status, List<Long> runningIds,
+                                          org.springframework.data.domain.Pageable pageable) {
+        return taskRepository.searchStandalone(query, status, runningIds, pageable);
     }
 
     @Transactional(readOnly = true)
-    public long countStandalone() {
-        return taskRepository.countByBatchIdIsNull();
+    public long countStandalone(String query, String status, List<Long> runningIds) {
+        return taskRepository.countStandalone(query, status, runningIds);
+    }
+
+    /** Task ids this node is running right now (queued runs included). */
+    public java.util.Set<Long> locallyRunningTaskIds() {
+        return guard.runningTaskIds();
+    }
+
+    /** One run for the change-log drill-down. */
+    @Transactional(readOnly = true)
+    public java.util.Optional<EtlRun> run(Long runId) {
+        return runRepository.findById(runId);
     }
 
     @Transactional(readOnly = true)

@@ -781,9 +781,9 @@ fieldset.bare { border: 0; padding: 0; margin: 0; min-width: 0; }
 .tip-body.tip-float.plain-tip {
   width: auto; max-width: min(360px, calc(100vw - 16px));
   max-height: none; overflow: visible;
-  background: #fff; color: #64748b;
-  border: 1px solid var(--line); border-radius: 12px;
-  box-shadow: 0 10px 26px rgba(15, 23, 42, .14);
+  background: #0f172a; color: #f8fafc;
+  border: 1px solid #334155; border-radius: 12px;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, .32);
 }
 .tip-body.tip-float.plain-tip::before,
 .tip-body.tip-float.plain-tip::after {
@@ -793,33 +793,33 @@ fieldset.bare { border: 0; padding: 0; margin: 0; min-width: 0; }
 }
 .tip-body.tip-float.plain-tip::after { border-width: 7px; }
 .tip-body.tip-float.plain-tip.is-below::before {
-  top: -8px; border-top: 0; border-bottom-color: var(--line);
+  top: -8px; border-top: 0; border-bottom-color: #334155;
 }
 .tip-body.tip-float.plain-tip.is-below::after {
-  top: -7px; border-top: 0; border-bottom-color: #fff;
+  top: -7px; border-top: 0; border-bottom-color: #0f172a;
 }
 .tip-body.tip-float.plain-tip.is-above::before {
-  bottom: -8px; border-bottom: 0; border-top-color: var(--line);
+  bottom: -8px; border-bottom: 0; border-top-color: #334155;
 }
 .tip-body.tip-float.plain-tip.is-above::after {
-  bottom: -7px; border-bottom: 0; border-top-color: #fff;
+  bottom: -7px; border-bottom: 0; border-top-color: #0f172a;
 }
 [data-theme="dark"] .tip-body.tip-float.plain-tip {
-  background: #1f2937; color: #cbd5e1;
-  border-color: #4b5563;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, .45);
+  background: #0b1220; color: #f8fafc;
+  border-color: #374151;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, .55);
 }
 [data-theme="dark"] .tip-body.tip-float.plain-tip.is-below::before {
-  border-bottom-color: #4b5563;
+  border-bottom-color: #374151;
 }
 [data-theme="dark"] .tip-body.tip-float.plain-tip.is-below::after {
-  border-bottom-color: #1f2937;
+  border-bottom-color: #0b1220;
 }
 [data-theme="dark"] .tip-body.tip-float.plain-tip.is-above::before {
-  border-top-color: #4b5563;
+  border-top-color: #374151;
 }
 [data-theme="dark"] .tip-body.tip-float.plain-tip.is-above::after {
-  border-top-color: #1f2937;
+  border-top-color: #0b1220;
 }
 /* 变更日志里的错误详情：浅底红字的聊天气泡，默认在错误文字下方居中；下方空间
    不足时由脚本翻到上方，并切换箭头方向。 */

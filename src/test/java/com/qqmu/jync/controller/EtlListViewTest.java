@@ -2,6 +2,8 @@ package com.qqmu.jync.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -13,8 +15,10 @@ import java.util.Map;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.data.domain.Pageable;
 
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.context.annotation.Import;
@@ -63,11 +67,11 @@ class EtlListViewTest {
         EtlTask member = task(7L, "orders-member", 5L, "orders");
         EtlTask lone = task(9L, "lone-task", null, "people");
         EtlBatch batch = batch(5L, "nightly");
-        when(etlTaskService.countStandalone()).thenReturn(1L);
-        when(etlTaskService.pageStandalone(any())).thenReturn(List.of(lone));
+        when(etlTaskService.countStandalone(any(), any(), any())).thenReturn(1L);
+        when(etlTaskService.searchStandalone(any(), any(), any(), any())).thenReturn(List.of(lone));
         when(etlTaskService.connections()).thenReturn(List.of());
         when(etlTaskService.isRunning(9L)).thenReturn(false);
-        when(etlBatchService.count()).thenReturn(1L);
+        when(etlBatchService.countBatches(any(), any(), any())).thenReturn(1L);
 
         String tasks = mvc.perform(get("/etl?view=TASKS").locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
                 .andExpect(status().isOk())
@@ -81,11 +85,11 @@ class EtlListViewTest {
                 .contains("id=\"etl-live\"")
                 .contains("fetch(window.location.href");
 
-        when(etlBatchService.page(any())).thenReturn(List.of(batch));
+        when(etlBatchService.searchBatches(any(), any(), any(), any())).thenReturn(List.of(batch));
         when(etlBatchService.memberCounts(any())).thenReturn(Map.of(5L, 1L));
         when(etlBatchService.isRunning(5L)).thenReturn(false);
-        when(etlBatchService.countMembers(5L)).thenReturn(1L);
-        when(etlBatchService.membersPage(any(), any()))
+        when(etlBatchService.countMembers(any(), any())).thenReturn(1L);
+        when(etlBatchService.membersPage(any(), any(), any()))
                 .thenReturn(List.of(member));
 
         String collapsed = mvc.perform(get("/etl?view=BATCHES").locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
@@ -114,11 +118,11 @@ class EtlListViewTest {
         EtlTask lone = task(9L, "lone-task", null, "people");
         lone.setLastRunSuccess(false);
         lone.setLastRunResult("FAILED side=PROGRAM error=error.etl.resumeKey.null:id");
-        when(etlTaskService.countStandalone()).thenReturn(1L);
-        when(etlTaskService.pageStandalone(any())).thenReturn(List.of(lone));
+        when(etlTaskService.countStandalone(any(), any(), any())).thenReturn(1L);
+        when(etlTaskService.searchStandalone(any(), any(), any(), any())).thenReturn(List.of(lone));
         when(etlTaskService.connections()).thenReturn(List.of());
         when(etlTaskService.isRunning(9L)).thenReturn(false);
-        when(etlBatchService.count()).thenReturn(0L);
+        when(etlBatchService.countBatches(any(), any(), any())).thenReturn(0L);
 
         String page = mvc.perform(get("/etl").locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
                 .andExpect(status().isOk())
@@ -130,10 +134,10 @@ class EtlListViewTest {
 
     @Test
     void aViewerSeesTheBatchesButNoActionForms() throws Exception {
-        when(etlTaskService.countStandalone()).thenReturn(0L);
+        when(etlTaskService.countStandalone(any(), any(), any())).thenReturn(0L);
         when(etlTaskService.connections()).thenReturn(List.of());
-        when(etlBatchService.count()).thenReturn(1L);
-        when(etlBatchService.page(any())).thenReturn(List.of(batch(5L, "nightly")));
+        when(etlBatchService.countBatches(any(), any(), any())).thenReturn(1L);
+        when(etlBatchService.searchBatches(any(), any(), any(), any())).thenReturn(List.of(batch(5L, "nightly")));
         when(etlBatchService.memberCounts(any())).thenReturn(Map.of(5L, 0L));
         when(etlBatchService.isRunning(5L)).thenReturn(false);
 
@@ -151,22 +155,25 @@ class EtlListViewTest {
         EtlTask lone = task(9L, "lone-task", null, "people");
         lone.setCronExpression(null);
         lone.setEnabled(false);
-        when(etlTaskService.countStandalone()).thenReturn(1L);
-        when(etlTaskService.pageStandalone(any())).thenReturn(List.of(lone));
+        when(etlTaskService.countStandalone(any(), any(), any())).thenReturn(1L);
+        when(etlTaskService.searchStandalone(any(), any(), any(), any())).thenReturn(List.of(lone));
         when(etlTaskService.connections()).thenReturn(List.of());
         when(etlTaskService.isRunning(9L)).thenReturn(false);
-        when(etlBatchService.count()).thenReturn(0L);
+        when(etlBatchService.countBatches(any(), any(), any())).thenReturn(0L);
 
         String idle = mvc.perform(get("/etl").locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
-        assertThat(idle).contains("空闲").doesNotContain("已停用");
+        String idleTable = idle.substring(idle.indexOf("data-role=\"standalone-tasks\""));
+        assertThat(idleTable).contains("空闲").doesNotContain("已停用");
 
         when(etlTaskService.isRunning(9L)).thenReturn(true);
         String running = mvc.perform(get("/etl").locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
-        assertThat(running).contains("运行中").doesNotContain("已停用");
+        String runningTable = running.substring(
+                running.indexOf("data-role=\"standalone-tasks\""));
+        assertThat(runningTable).contains("运行中").doesNotContain("已停用");
     }
 
     @Test
@@ -174,10 +181,10 @@ class EtlListViewTest {
         EtlBatch batch = batch(5L, "manual-batch");
         batch.setCronExpression(null);
         batch.setEnabled(false);
-        when(etlTaskService.countStandalone()).thenReturn(0L);
+        when(etlTaskService.countStandalone(any(), any(), any())).thenReturn(0L);
         when(etlTaskService.connections()).thenReturn(List.of());
-        when(etlBatchService.count()).thenReturn(1L);
-        when(etlBatchService.page(any())).thenReturn(List.of(batch));
+        when(etlBatchService.countBatches(any(), any(), any())).thenReturn(1L);
+        when(etlBatchService.searchBatches(any(), any(), any(), any())).thenReturn(List.of(batch));
         when(etlBatchService.memberCounts(any())).thenReturn(Map.of(5L, 0L));
         when(etlBatchService.isRunning(5L)).thenReturn(false);
 
@@ -281,14 +288,14 @@ class EtlListViewTest {
     @Test
     void anExpandedBatchPagesItsMembersPastTen() throws Exception {
         EtlTask member = task(21L, "orders-21", 5L, "orders");
-        when(etlTaskService.countStandalone()).thenReturn(0L);
+        when(etlTaskService.countStandalone(any(), any(), any())).thenReturn(0L);
         when(etlTaskService.connections()).thenReturn(List.of());
-        when(etlBatchService.count()).thenReturn(1L);
-        when(etlBatchService.page(any())).thenReturn(List.of(batch(5L, "nightly")));
+        when(etlBatchService.countBatches(any(), any(), any())).thenReturn(1L);
+        when(etlBatchService.searchBatches(any(), any(), any(), any())).thenReturn(List.of(batch(5L, "nightly")));
         when(etlBatchService.memberCounts(any())).thenReturn(Map.of(5L, 23L));
         when(etlBatchService.isRunning(5L)).thenReturn(false);
-        when(etlBatchService.countMembers(5L)).thenReturn(23L);
-        when(etlBatchService.membersPage(any(), any())).thenReturn(List.of(member));
+        when(etlBatchService.countMembers(any(), any())).thenReturn(23L);
+        when(etlBatchService.membersPage(any(), any(), any())).thenReturn(List.of(member));
 
         String page = mvc.perform(get("/etl?view=BATCHES&expandedBatchId=5&memberPage=2")
                         .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
@@ -301,5 +308,70 @@ class EtlListViewTest {
                 .contains("memberPage=1")
                 .contains("memberPage=3")
                 .contains("expandedBatchId=5");
+    }
+
+    @Test
+    void theSearchBoxFiltersTheVisibleTabAndKeepsTheQueryInLinks() throws Exception {
+        EtlTask lone = task(9L, "nightly-orders", null, "orders");
+        when(etlTaskService.countStandalone(eq("night"), any(), any())).thenReturn(1L);
+        when(etlBatchService.countBatches(eq("night"), any(), any())).thenReturn(0L);
+        when(etlTaskService.searchStandalone(eq("night"), any(), any(), any()))
+                .thenReturn(List.of(lone));
+        when(etlTaskService.connections()).thenReturn(List.of());
+        when(etlTaskService.isRunning(9L)).thenReturn(false);
+
+        String page = mvc.perform(get("/etl?view=TASKS&q=night")
+                        .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("nightly-orders")
+                .contains("value=\"night\"")
+                .contains("q=night")
+                .contains("清除");
+    }
+
+    @Test
+    void theMemberFilterAndSortReachThePageQuery() throws Exception {
+        EtlTask member = task(21L, "orders-21", 5L, "orders");
+        when(etlTaskService.countStandalone(any(), any(), any())).thenReturn(0L);
+        when(etlTaskService.connections()).thenReturn(List.of());
+        when(etlBatchService.countBatches(any(), any(), any())).thenReturn(1L);
+        when(etlBatchService.searchBatches(any(), any(), any(), any())).thenReturn(List.of(batch(5L, "nightly")));
+        when(etlBatchService.memberCounts(any())).thenReturn(Map.of(5L, 1L));
+        when(etlBatchService.isRunning(5L)).thenReturn(false);
+        when(etlBatchService.countMembers(5L, "ord")).thenReturn(1L);
+        when(etlBatchService.membersPage(eq(5L), eq("ord"), any()))
+                .thenReturn(List.of(member));
+
+        mvc.perform(get("/etl?view=BATCHES&expandedBatchId=5&memberQuery=ord&memberSort=NAME")
+                        .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk());
+
+        ArgumentCaptor<Pageable> captor = ArgumentCaptor.forClass(Pageable.class);
+        org.mockito.Mockito.verify(etlBatchService)
+                .membersPage(eq(5L), eq("ord"), captor.capture());
+        assertThat(captor.getValue().getSort().getOrderFor("name")).isNotNull();
+    }
+
+    @Test
+    void theStatusFilterUsesLocallyRunningIds() throws Exception {
+        EtlTask lone = task(9L, "nightly-orders", null, "orders");
+        when(etlTaskService.countStandalone(any(), any(), any())).thenReturn(1L);
+        when(etlBatchService.countBatches(any(), any(), any())).thenReturn(0L);
+        when(etlTaskService.locallyRunningTaskIds()).thenReturn(java.util.Set.of(9L));
+        when(etlTaskService.searchStandalone(any(), any(), any(), any()))
+                .thenReturn(List.of(lone));
+        when(etlTaskService.connections()).thenReturn(List.of());
+        when(etlTaskService.isRunning(9L)).thenReturn(true);
+
+        String page = mvc.perform(get("/etl?view=TASKS&status=RUNNING")
+                        .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("nightly-orders").contains("运行中");
+        org.mockito.Mockito.verify(etlTaskService)
+                .searchStandalone(isNull(), eq("RUNNING"), eq(List.of(9L)), any());
     }
 }

@@ -91,13 +91,15 @@
                             <th th:text="#{etl.monitor.rowsReadWritten}">Read / written</th>
                             <th th:text="#{etl.monitor.trigger}">Trigger</th>
                             <th th:text="#{common.status}">Status</th>
+                            <th class="num" th:text="#{common.actions}">Actions</th>
                         </tr>
                         </thead>
                         <tbody>
                         <tr th:each="run : ${taskRuns.content}">
                             <td>
-                                <a class="name-link" th:if="${run.etlTaskId != null}"
+                                <a class="name-link etl-name" th:if="${run.etlTaskId != null}"
                                    th:href="@{/etl/{id}(id=${run.etlTaskId})}"
+                                   th:attr="data-tip=#{log.etlTask.openTip},data-tip-style='plain'"
                                    th:text="${taskNames.get(run.etlTaskId) != null
                                             ? taskNames.get(run.etlTaskId) : run.etlTaskId}">task</a>
                             </td>
@@ -123,6 +125,13 @@
                                       th:classappend="${run.skipped} ? 'badge-mute' : (${run.canceled} ? 'badge-mute' : (${run.success} ? 'badge-ok' : 'badge-danger'))"
                                       th:title="${run.skipReason}"
                                       th:text="${run.skipped} ? #{etl.result.status.SKIPPED} : (${run.canceled} ? #{etl.result.status.CANCELED} : (${run.success} ? #{etl.result.status.SUCCESS} : #{etl.result.status.FAILED}))">Status</span>
+                            </td>
+                            <td class="num">
+                                <a class="btn-icon" th:href="@{/etl/runs/{id}(id=${run.id})}"
+                                   th:attr="data-tip=#{log.etlRun.openTip},data-tip-style='plain'"
+                                   th:aria-label="#{log.etlRun.openTip}">
+                                    <svg class="ico"><use href="#eye"/></svg>
+                                </a>
                             </td>
                         </tr>
                         </tbody>
@@ -157,12 +166,15 @@
                             <th th:text="#{etl.monitor.rowsReadWritten}">Read / written</th>
                             <th th:text="#{etl.monitor.trigger}">Trigger</th>
                             <th th:text="#{common.status}">Status</th>
+                            <th class="num" th:text="#{common.actions}">Actions</th>
                         </tr>
                         </thead>
                         <tbody>
                         <tr th:each="run : ${batchRuns.content}">
                             <td>
-                                <a class="name-link" th:href="@{/etl/batches/{id}(id=${run.batchId})}"
+                                <a class="name-link etl-name"
+                                   th:href="@{/etl/batches/{id}(id=${run.batchId})}"
+                                   th:attr="data-tip=#{log.etlBatch.openTip},data-tip-style='plain'"
                                    th:text="${batchNames.get(run.batchId) != null
                                             ? batchNames.get(run.batchId) : run.batchId}">batch</a>
                             </td>
@@ -180,6 +192,14 @@
                                 <span class="badge"
                                       th:classappend="${run.skipped} ? 'badge-mute' : (${run.canceled} ? 'badge-mute' : (${run.success} ? 'badge-ok' : 'badge-danger'))"
                                       th:text="${run.skipped} ? #{etl.result.status.SKIPPED} : (${run.canceled} ? #{etl.result.status.CANCELED} : (${run.success} ? #{etl.result.status.SUCCESS} : #{etl.result.status.PARTIAL}))">Status</span>
+                            </td>
+                            <td class="num">
+                                <a class="btn-icon"
+                                   th:href="@{/etl/batches/{id}/runs/{runId}(id=${run.batchId},runId=${run.runId})}"
+                                   th:attr="data-tip=#{log.etlBatchRun.openTip},data-tip-style='plain'"
+                                   th:aria-label="#{log.etlBatchRun.openTip}">
+                                    <svg class="ico"><use href="#eye"/></svg>
+                                </a>
                             </td>
                         </tr>
                         </tbody>
@@ -236,23 +256,21 @@
                             <th th:text="#{etl.monitor.members}">Indices</th>
                             <th th:text="#{etl.monitor.rowsReadWritten}">Read / written</th>
                             <th th:text="#{common.details}">Message</th>
+                            <th class="num" th:text="#{common.actions}">Actions</th>
                         </tr>
                         </thead>
                         <tbody>
                         <tr th:each="run : ${migrationRuns.content}">
                             <td>
-                                <a class="name-link"
+                                <a class="name-link etl-name"
                                    th:if="${run.migrationTaskId != null and migrationTypes.get(run.migrationTaskId) != null}"
+                                   th:attr="data-tip=#{log.migrationTask.openTip},data-tip-style='plain'"
                                    th:href="@{/migrations/{type}/{id}(type=${migrationTypes.get(run.migrationTaskId).key()},id=${run.migrationTaskId})}"
                                    th:text="${migrationNames.get(run.migrationTaskId) != null
                                             ? migrationNames.get(run.migrationTaskId) : run.migrationTaskId}">task</a>
                             </td>
-                            <td class="small muted nowrap">
-                                <a class="name-link"
-                                   th:if="${run.migrationTaskId != null and migrationTypes.get(run.migrationTaskId) != null}"
-                                   th:href="@{/migrations/{type}/{id}/runs/{runId}(type=${migrationTypes.get(run.migrationTaskId).key()},id=${run.migrationTaskId},runId=${run.id})}"
-                                   th:text="${#temporals.format(run.startedAt, 'yyyy-MM-dd HH:mm:ss')}">—</a>
-                            </td>
+                            <td class="small muted nowrap"
+                                th:text="${#temporals.format(run.startedAt, 'yyyy-MM-dd HH:mm:ss')}">—</td>
                             <td class="small muted nowrap"
                                 th:text="${run.finishedAt != null
                                          ? #temporals.format(run.finishedAt, 'yyyy-MM-dd HH:mm:ss') : '—'}">—</td>
@@ -268,6 +286,16 @@
                             <td class="small" style="max-width:420px"
                                 th:text="${run.message != null
                                          ? (#messages.msgOrNull(run.message) ?: run.message) : ''}">message</td>
+                            <td class="num">
+                                <a class="btn-icon"
+                                   th:if="${run.migrationTaskId != null
+                                            and migrationTypes.get(run.migrationTaskId) != null}"
+                                   th:href="@{/migrations/{type}/{id}/runs/{runId}(type=${migrationTypes.get(run.migrationTaskId).key()},id=${run.migrationTaskId},runId=${run.id})}"
+                                   th:attr="data-tip=#{log.migrationRun.openTip},data-tip-style='plain'"
+                                   th:aria-label="#{log.migrationRun.openTip}">
+                                    <svg class="ico"><use href="#eye"/></svg>
+                                </a>
+                            </td>
                         </tr>
                         </tbody>
                     </table>

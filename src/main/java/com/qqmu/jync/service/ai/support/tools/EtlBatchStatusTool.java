@@ -20,6 +20,7 @@ import com.qqmu.jync.service.ai.support.SupportTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.etl.EtlBatchService;
 import com.qqmu.jync.service.etl.EtlProgressStore;
+import com.qqmu.jync.service.etl.EtlResultText;
 
 import tools.jackson.databind.JsonNode;
 
@@ -40,12 +41,14 @@ public class EtlBatchStatusTool implements SupportTool {
     private final EtlBatchService batches;
     private final DatabaseConfigService configs;
     private final EtlProgressStore progressStore;
+    private final EtlResultText resultText;
 
     public EtlBatchStatusTool(EtlBatchService batches, DatabaseConfigService configs,
-                              EtlProgressStore progressStore) {
+                              EtlProgressStore progressStore, EtlResultText resultText) {
         this.batches = batches;
         this.configs = configs;
         this.progressStore = progressStore;
+        this.resultText = resultText;
     }
 
     public String name() {
@@ -80,7 +83,7 @@ public class EtlBatchStatusTool implements SupportTool {
             if (batch == null) {
                 return Map.of("error", "error.etl.batch.not.found");
             }
-            return detail(batch);
+            return detail(batch, ctx);
         }
         List<EtlBatch> matched = query == null || query.isBlank()
                 ? batches.findTop10()
@@ -105,13 +108,15 @@ public class EtlBatchStatusTool implements SupportTool {
                     || activeBatches.contains(batch.getId()));
             row.put("lastRunTime", instant(batch.getLastRunTime()));
             row.put("lastRunSuccess", batch.getLastRunSuccess());
-            row.put("lastRunResult", clamp(batch.getLastRunResult(), MAX_RESULT_LIST));
+            row.put("lastRunResult", clamp(
+                    ToolText.localized(resultText, batch.getLastRunResult(), ctx),
+                    MAX_RESULT_LIST));
             rows.add(row);
         }
         return rows;
     }
 
-    private Map<String, Object> detail(EtlBatch batch) {
+    private Map<String, Object> detail(EtlBatch batch, ToolContext ctx) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("id", batch.getId());
         out.put("name", batch.getName());
@@ -124,7 +129,9 @@ public class EtlBatchStatusTool implements SupportTool {
         out.put("totalRowsWritten", batches.totalRowsWritten(batch.getId()));
         out.put("lastRunTime", instant(batch.getLastRunTime()));
         out.put("lastRunSuccess", batch.getLastRunSuccess());
-        out.put("lastRunResult", clamp(batch.getLastRunResult(), MAX_RESULT_DETAIL));
+        out.put("lastRunResult", clamp(
+                ToolText.localized(resultText, batch.getLastRunResult(), ctx),
+                MAX_RESULT_DETAIL));
 
         EtlProgress progress = progress(batch.getId());
         boolean memberProgress = false;

@@ -33,15 +33,53 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
 
     List<EtlTask> findTop10ByNameContainingIgnoreCaseOrderByIdDesc(String name);
 
-    /** The ETL list's task tab: standalone tasks only, one page at a time. */
-    List<EtlTask> findByBatchIdIsNullOrderByIdDesc(Pageable pageable);
+    /**
+     * The ETL list's task tab: standalone tasks, optional name search and status filter.
+     * {@code status} is ALL / MANUAL / ENABLED / DISABLED / RUNNING; RUNNING matches the ids
+     * this node or another node currently holds.
+     */
+    @Query("select t from EtlTask t where t.batchId is null "
+            + "and (:q is null or lower(t.name) like lower(concat('%', :q, '%'))) "
+            + "and (:status = 'ALL' "
+            + " or (:status = 'MANUAL' and (t.cronExpression is null or t.cronExpression = '')) "
+            + " or (:status = 'ENABLED' and t.enabled = true "
+            + "     and t.cronExpression is not null and t.cronExpression <> '') "
+            + " or (:status = 'DISABLED' and t.enabled = false "
+            + "     and t.cronExpression is not null and t.cronExpression <> '') "
+            + " or (:status = 'RUNNING' and t.id in :runningIds)) "
+            + "order by t.id desc")
+    List<EtlTask> searchStandalone(@Param("q") String q, @Param("status") String status,
+                                   @Param("runningIds") List<Long> runningIds,
+                                   Pageable pageable);
 
-    long countByBatchIdIsNull();
+    @Query("select count(t) from EtlTask t where t.batchId is null "
+            + "and (:q is null or lower(t.name) like lower(concat('%', :q, '%'))) "
+            + "and (:status = 'ALL' "
+            + " or (:status = 'MANUAL' and (t.cronExpression is null or t.cronExpression = '')) "
+            + " or (:status = 'ENABLED' and t.enabled = true "
+            + "     and t.cronExpression is not null and t.cronExpression <> '') "
+            + " or (:status = 'DISABLED' and t.enabled = false "
+            + "     and t.cronExpression is not null and t.cronExpression <> '') "
+            + " or (:status = 'RUNNING' and t.id in :runningIds))")
+    long countStandalone(@Param("q") String q, @Param("status") String status,
+                         @Param("runningIds") List<Long> runningIds);
 
     /** One expanded batch's members, ordered oldest first. */
     List<EtlTask> findByBatchIdOrderByIdAsc(Long batchId, Pageable pageable);
 
     long countByBatchId(Long batchId);
+
+    /** Expanded members filtered by name or target table; sorting is applied through Pageable. */
+    @Query("select t from EtlTask t where t.batchId = :batchId and (:q is null "
+            + "or lower(t.name) like lower(concat('%', :q, '%')) "
+            + "or lower(t.targetTable) like lower(concat('%', :q, '%')))")
+    List<EtlTask> searchMembers(@Param("batchId") Long batchId, @Param("q") String q,
+                                Pageable pageable);
+
+    @Query("select count(t) from EtlTask t where t.batchId = :batchId and (:q is null "
+            + "or lower(t.name) like lower(concat('%', :q, '%')) "
+            + "or lower(t.targetTable) like lower(concat('%', :q, '%')))")
+    long countMembers(@Param("batchId") Long batchId, @Param("q") String q);
 
     /** The "N tables" badge for the visible batch cards, in one grouped query. */
     interface BatchMemberCount {

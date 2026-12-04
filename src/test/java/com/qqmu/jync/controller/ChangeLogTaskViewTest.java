@@ -65,6 +65,7 @@ class ChangeLogTaskViewTest {
     @Test
     void theEtlTabShowsTaskAndBatchRuns() throws Exception {
         EtlRun run = new EtlRun();
+        run.setId(11L);
         run.setEtlTaskId(7L);
         run.setSuccess(true);
         run.setStartedAt(Instant.parse("2026-12-04T00:00:00Z"));
@@ -118,9 +119,16 @@ class ChangeLogTaskViewTest {
                 // only the active sub-tab's filters.
                 .contains("data-role=\"pager\"")
                 .contains("20 条/页")
-                .contains("etlView=TASKS");
+                .contains("etlView=TASKS")
+                .contains("href=\"/etl/runs/11\"")
+                .contains("class=\"name-link etl-name\"")
+                .contains("查看任务详情与运行监控")
+                .contains("查看本次运行详情")
+                .contains("data-tip-style=\"plain\"");
         assertThat(batchesPage).contains("nightly")
                 .contains("href=\"/etl/batches/5\"")
+                .contains("href=\"/etl/batches/5/runs/run-1\"")
+                .contains("查看批次运行明细")
                 .contains("id=\"etlBatchId\"")
                 .doesNotContain("id=\"etlTaskId\"")
                 .contains("data-role=\"pager\"")
@@ -134,6 +142,7 @@ class ChangeLogTaskViewTest {
     @Test
     void theMigrationTabShowsRunHistoryAndLinksTheTask() throws Exception {
         MigrationRun run = new MigrationRun();
+        run.setId(21L);
         run.setMigrationTaskId(9L);
         run.setStatus(MigrationRunStatus.SUCCESS);
         run.setTriggerType(MigrationRunTrigger.MANUAL);
@@ -157,6 +166,8 @@ class ChangeLogTaskViewTest {
                 .andReturn().getResponse().getContentAsString();
 
         assertThat(page).contains("专属迁移运行")
+                .contains("runs/21")
+                .contains("查看迁移运行明细")
                 .contains("mongo-copy")
                 .contains("href=\"/migrations/mongodb-to-mongodb/9\"")
                 .contains("成功");

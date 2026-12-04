@@ -86,7 +86,7 @@ public class EtlStatusTool implements SupportTool {
             if (task == null) {
                 return Map.of("error", "error.etl.not.found");
             }
-            return detail(task);
+            return detail(task, ctx);
         }
         // One progress read for the whole list instead of one per row.
         Set<Long> activeTasks = activeTaskIds();
@@ -104,13 +104,15 @@ public class EtlStatusTool implements SupportTool {
             row.put("running", running(task.getId()) || activeTasks.contains(task.getId()));
             row.put("lastRunTime", instant(task.getLastRunTime()));
             row.put("lastRunSuccess", task.getLastRunSuccess());
-            row.put("lastRunResult", clamp(task.getLastRunResult(), MAX_RESULT_LIST));
+            row.put("lastRunResult", clamp(
+                    ToolText.localized(resultText, task.getLastRunResult(), ctx),
+                    MAX_RESULT_LIST));
             rows.add(row);
         }
         return rows;
     }
 
-    private Map<String, Object> detail(EtlTask task) {
+    private Map<String, Object> detail(EtlTask task, ToolContext ctx) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("id", task.getId());
         out.put("name", task.getName());
@@ -127,7 +129,9 @@ public class EtlStatusTool implements SupportTool {
         out.put("nextRun", nextRun(task.getId()));
         out.put("lastRunTime", instant(task.getLastRunTime()));
         out.put("lastRunSuccess", task.getLastRunSuccess());
-        out.put("lastRunResult", clamp(task.getLastRunResult(), MAX_RESULT_DETAIL));
+        out.put("lastRunResult", clamp(
+                ToolText.localized(resultText, task.getLastRunResult(), ctx),
+                MAX_RESULT_DETAIL));
         out.put("lastRunSkippedColumns", skippedColumns(task.getLastRunResult()));
         out.put("runIndex", task.getRunIndex());
         return out;

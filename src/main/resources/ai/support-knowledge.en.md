@@ -563,8 +563,9 @@ variables change. It suits a window that advances by run, e.g. `WHERE slot = ${r
 - The trend card switches between the last 20 runs / 7 / 30 / 90 days and charts duration
   (seconds) and throughput (rows/s) with max ticks and start/end times.
 - The history table shows only the newest 5 runs; "View full history" opens Logs -> Change log ->
-  ETL task runs with the task filter applied.
-- The ETL list separates Tasks and Batches into tabs, 10 rows per page; batches start collapsed, only one expands at a time, and an expanded batch's members page separately past 10.
+  ETL task runs with the task filter applied, and the action at the end of a row opens its
+  single-run detail.
+- The ETL list separates Tasks and Batches into tabs, 10 rows per page, with a name search and a status filter (running / enabled / disabled / manual); batches start collapsed, only one expands at a time, and an expanded batch's members can be filtered/sorted by name or target table and page separately past 10.
 - Common questions: why a manual task shows running (it is executing, queued, or running on
   another node - the schedule did not change); why cancel says the run already finished (it
   completed before the click); what a skipped column means (the target lacks that column, its
@@ -1106,6 +1107,9 @@ Conversion review lists a task's views, procedures and functions with a mechanic
   latest result and skipped columns, and the last 20 runs with trigger, duration, read/written
   rows, cancel/skip flags and timestamps - separating "running fine with no new data" from
   "failing all night". A non-null batchId marks a batch member sharing connections and scheduling.
+- It lists failed or canceled ETL task and batch runs from the last 1-168 hours
+  (recent_etl_failures): merged by time, skipped triggers excluded, canceled runs marked, and
+  a localized error summary only for the newest run of each task or batch.
 - It reads ETL batch state (etl_batch_status): enabled, cron/manual, both connections, member
   count, running state (including queued or another node), member and row progress, the latest
   result, and the last 10 batch runs with trigger, duration, member success/failure/skip counts

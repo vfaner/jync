@@ -247,6 +247,30 @@ public class EtlExecutionGuard {
         }
     }
 
+    /** Task ids this node currently holds (executing or queued). */
+    public java.util.Set<Long> runningTaskIds() {
+        return runningIds("task:");
+    }
+
+    /** Batch ids this node currently holds (executing or queued). */
+    public java.util.Set<Long> runningBatchIds() {
+        return runningIds("batch:");
+    }
+
+    private java.util.Set<Long> runningIds(String prefix) {
+        java.util.Set<Long> ids = new java.util.HashSet<>();
+        for (String key : running) {
+            if (key.startsWith(prefix)) {
+                try {
+                    ids.add(Long.parseLong(key.substring(prefix.length())));
+                } catch (NumberFormatException ignored) {
+                    // Not a numeric key; it cannot match a task or batch row.
+                }
+            }
+        }
+        return ids;
+    }
+
     /** Whether this node is running the key. Cheap; the UI calls it once per row. */
     public boolean isRunning(Long taskId) {
         return isRunning(taskKey(taskId));

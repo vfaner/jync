@@ -50,6 +50,12 @@ public interface EtlRunRepository extends JpaRepository<EtlRun, Long> {
     /** Member runs of one batch execution, for the batch drill-down page. */
     List<EtlRun> findByBatchRunIdOrderByIdAsc(String batchRunId);
 
+    /** Assistant failure view: finished failures, newest first; skipped triggers are not runs. */
+    @Query("select r from EtlRun r where r.success = false "
+            + "and (r.skipped is null or r.skipped = false) "
+            + "and r.occurredAt >= :since order by r.occurredAt desc")
+    List<EtlRun> recentFailures(@Param("since") Instant since, Pageable pageable);
+
     List<EtlRun> findTop100ByEtlTaskIdAndOccurredAtAfterOrderByOccurredAtDesc(
             Long etlTaskId, Instant since);
 

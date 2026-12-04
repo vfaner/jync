@@ -138,6 +138,8 @@ public class SupportAssistantService {
                  不要向用户索要数字 id。
                - 当前仍生效的异常 → alerts；最近 N 小时的失败记录（含已经恢复的短暂故障）→
                  recent_failures（hours 默认 24，最长 168；可带 projectId）
+               - 最近哪些 ETL 任务/批次失败（含已恢复、按时间合并）→ recent_etl_failures
+                 （hours 默认 24，最长 168；跳过触发不计，取消会标注，错误摘要只对最新一次运行）
                - 任务详情（两端连接的名称与类型、捕获策略、选中表数量、同步开关、下次
                  计划时间）与运行状态、最近失败、1 小时吞吐 → project_status
                - 某张表或某些表的同步状态（已完成 / 进行中 / 中断未完成 / 未开始）与

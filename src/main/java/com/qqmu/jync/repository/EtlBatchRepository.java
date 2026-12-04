@@ -5,6 +5,7 @@ import java.util.List;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.EtlBatch;
@@ -29,7 +30,32 @@ public interface EtlBatchRepository extends JpaRepository<EtlBatch, Long> {
 
     List<EtlBatch> findTop10ByNameContainingIgnoreCaseOrderByIdDesc(String name);
 
-    List<EtlBatch> findAllByOrderByIdDesc(Pageable pageable);
+    /** The ETL list's batch tab: optional name search and status filter, one page at a time. */
+    @Query("select b from EtlBatch b where "
+            + "(:q is null or lower(b.name) like lower(concat('%', :q, '%'))) "
+            + "and (:status = 'ALL' "
+            + " or (:status = 'MANUAL' and (b.cronExpression is null or b.cronExpression = '')) "
+            + " or (:status = 'ENABLED' and b.enabled = true "
+            + "     and b.cronExpression is not null and b.cronExpression <> '') "
+            + " or (:status = 'DISABLED' and b.enabled = false "
+            + "     and b.cronExpression is not null and b.cronExpression <> '') "
+            + " or (:status = 'RUNNING' and b.id in :runningIds)) "
+            + "order by b.id desc")
+    List<EtlBatch> searchBatches(@Param("q") String q, @Param("status") String status,
+                                 @Param("runningIds") List<Long> runningIds,
+                                 Pageable pageable);
+
+    @Query("select count(b) from EtlBatch b where "
+            + "(:q is null or lower(b.name) like lower(concat('%', :q, '%'))) "
+            + "and (:status = 'ALL' "
+            + " or (:status = 'MANUAL' and (b.cronExpression is null or b.cronExpression = '')) "
+            + " or (:status = 'ENABLED' and b.enabled = true "
+            + "     and b.cronExpression is not null and b.cronExpression <> '') "
+            + " or (:status = 'DISABLED' and b.enabled = false "
+            + "     and b.cronExpression is not null and b.cronExpression <> '') "
+            + " or (:status = 'RUNNING' and b.id in :runningIds))")
+    long countBatches(@Param("q") String q, @Param("status") String status,
+                      @Param("runningIds") List<Long> runningIds);
 
     List<EtlBatch> findByEnabledTrue();
 

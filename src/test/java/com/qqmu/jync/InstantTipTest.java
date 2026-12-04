@@ -53,7 +53,7 @@ class InstantTipTest {
     }
 
     @Test
-    @DisplayName("项目名气泡在名称下方展开，带尖角和灰色正文")
+    @DisplayName("项目名气泡在名称下方展开，带尖角和黑底白字")
     void projectNameTipsSitBelowWithACaret() throws Exception {
         String body = functionBody(read(JS), "function bindInstantTips(");
         assertThat(body).as("plain 提示才走下方定位")
@@ -62,7 +62,8 @@ class InstantTipTest {
 
         String css = read(CSS);
         String rule = cssRule(css, ".tip-body.tip-float.plain-tip {");
-        assertThat(rule).contains("color: #64748b", "overflow: visible");
+        assertThat(rule).contains("background: #0f172a", "color: #f8fafc",
+                "overflow: visible");
         assertThat(css).contains(
                 ".tip-body.tip-float.plain-tip.is-below::after",
                 ".tip-body.tip-float.plain-tip.is-above::after");

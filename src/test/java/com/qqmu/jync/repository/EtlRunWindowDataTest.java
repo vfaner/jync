@@ -8,6 +8,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 
 import com.qqmu.jync.model.EtlBatch;
@@ -203,8 +204,8 @@ class EtlRunWindowDataTest {
         EtlTask second = etlTask("member-2", 5L);
         EtlTask other = etlTask("member-3", 6L);
 
-        assertThat(taskRepository.countByBatchIdIsNull()).isEqualTo(1L);
-        assertThat(taskRepository.findByBatchIdIsNullOrderByIdDesc(
+        assertThat(taskRepository.countStandalone(null, "ALL", List.of(-1L))).isEqualTo(1L);
+        assertThat(taskRepository.searchStandalone(null, "ALL", List.of(-1L),
                         org.springframework.data.domain.PageRequest.of(0, 10)))
                 .extracting(EtlTask::getName).containsExactly("lone");
         assertThat(taskRepository.findByBatchIdOrderByIdAsc(
@@ -232,5 +233,91 @@ class EtlRunWindowDataTest {
         task.setSourceSql("select 1");
         task.setTargetTable("copy_" + name);
         return taskRepository.save(task);
+    }
+
+    @Test
+    void theMemberSearchFiltersAndSortsByNameOrTargetTable() {
+        EtlTask beta = etlTask("beta", 5L);
+        beta.setTargetTable("z_target");
+        taskRepository.save(beta);
+        EtlTask alpha = etlTask("alpha", 5L);
+        alpha.setTargetTable("a_target");
+        taskRepository.save(alpha);
+
+        assertThat(taskRepository.searchMembers(5L, null,
+                        org.springframework.data.domain.PageRequest.of(0, 10, Sort.by("name"))))
+                .extracting(EtlTask::getName).containsExactly("alpha", "beta");
+        assertThat(taskRepository.searchMembers(5L, "z_target",
+                        org.springframework.data.domain.PageRequest.of(0, 10)))
+                .extracting(EtlTask::getName).containsExactly("beta");
+        assertThat(taskRepository.countMembers(5L, null)).isEqualTo(2L);
+        assertThat(taskRepository.countMembers(5L, "alpha")).isEqualTo(1L);
+    }
+
+    @Test
+    void batchesCanBeSearchedByName() {
+        EtlBatch nightly = new EtlBatch();
+        nightly.setName("nightly-orders");
+        nightly.setSourceDbId(1L);
+        nightly.setTargetDbId(2L);
+        batchRepository.save(nightly);
+
+        assertThat(batchRepository.searchBatches("night", "ALL", List.of(-1L),
+                        org.springframework.data.domain.PageRequest.of(0, 10)))
+                .extracting(EtlBatch::getName).containsExactly("nightly-orders");
+        assertThat(batchRepository.countBatches("night", "ALL", List.of(-1L))).isEqualTo(1L);
+        assertThat(batchRepository.countBatches("other", "ALL", List.of(-1L))).isZero();
+    }
+
+    @Test
+    void theStatusFilterSelectsByScheduleStateAndRunningIds() {
+        EtlTask manual = etlTask("manual", null);
+        EtlTask enabled = etlTask("enabled", null);
+        enabled.setCronExpression("0 0 2 * * ?");
+        enabled.setEnabled(true);
+        taskRepository.save(enabled);
+        EtlTask disabled = etlTask("disabled", null);
+        disabled.setCronExpression("0 0 2 * * ?");
+        disabled.setEnabled(false);
+        taskRepository.save(disabled);
+        List<Long> none = List.of(-1L);
+
+        assertThat(taskRepository.countStandalone(null, "ALL", none)).isEqualTo(3L);
+        assertThat(taskRepository.countStandalone(null, "MANUAL", none)).isEqualTo(1L);
+        assertThat(taskRepository.countStandalone(null, "ENABLED", none)).isEqualTo(1L);
+        assertThat(taskRepository.countStandalone(null, "DISABLED", none)).isEqualTo(1L);
+        assertThat(taskRepository.countStandalone(null, "RUNNING", List.of(enabled.getId())))
+                .isEqualTo(1L);
+        assertThat(taskRepository.searchStandalone(null, "RUNNING", List.of(manual.getId()),
+                        org.springframework.data.domain.PageRequest.of(0, 10)))
+                .extracting(EtlTask::getName).containsExactly("manual");
+    }
+
+    @Test
+    void theBatchStatusFilterUsesTheSameScheduleStates() {
+        EtlBatch manual = batch("manual-batch", null, false);
+        EtlBatch enabled = batch("enabled-batch", "0 0 2 * * ?", true);
+        EtlBatch disabled = batch("disabled-batch", "0 0 2 * * ?", false);
+        List<Long> none = List.of(-1L);
+
+        assertThat(batchRepository.countBatches(null, "ALL", none)).isEqualTo(3L);
+        assertThat(batchRepository.countBatches(null, "MANUAL", none)).isEqualTo(1L);
+        assertThat(batchRepository.countBatches(null, "ENABLED", none)).isEqualTo(1L);
+        assertThat(batchRepository.countBatches(null, "DISABLED", none)).isEqualTo(1L);
+        assertThat(batchRepository.countBatches(null, "RUNNING", List.of(manual.getId())))
+                .isEqualTo(1L);
+        assertThat(batchRepository.searchBatches(null, "RUNNING", List.of(enabled.getId()),
+                        org.springframework.data.domain.PageRequest.of(0, 10)))
+                .extracting(EtlBatch::getName).containsExactly("enabled-batch");
+    }
+
+    private EtlBatch batch(String name, String cron, boolean enabled) {
+        EtlBatch batch = new EtlBatch();
+        batch.setName(name);
+        batch.setSourceDbId(1L);
+        batch.setTargetDbId(2L);
+        batch.setCronExpression(cron);
+        batch.setEnabled(enabled);
+        return batchRepository.save(batch);
     }
 }

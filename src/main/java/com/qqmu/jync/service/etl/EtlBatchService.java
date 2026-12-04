@@ -110,13 +110,19 @@ public class EtlBatchService {
         return batchRepository.findTop10ByNameContainingIgnoreCaseOrderByIdDesc(name);
     }
 
-    /** The ETL list's batch tab: one page of batch cards (the pager already has the count). */
-    public List<EtlBatch> page(org.springframework.data.domain.Pageable pageable) {
-        return batchRepository.findAllByOrderByIdDesc(pageable);
+    /** The ETL list's batch tab: optional name search and status filter, one page at a time. */
+    public List<EtlBatch> searchBatches(String query, String status, List<Long> runningIds,
+                                        org.springframework.data.domain.Pageable pageable) {
+        return batchRepository.searchBatches(query, status, runningIds, pageable);
     }
 
-    public long count() {
-        return batchRepository.count();
+    public long countBatches(String query, String status, List<Long> runningIds) {
+        return batchRepository.countBatches(query, status, runningIds);
+    }
+
+    /** Batch ids this node is running right now (queued runs included). */
+    public java.util.Set<Long> locallyRunningBatchIds() {
+        return guard.runningBatchIds();
     }
 
     /** Member counts for the batch cards on the current page, in one grouped query. */
@@ -138,6 +144,20 @@ public class EtlBatchService {
     /** One expanded batch's member page, oldest first (counted separately by the pager). */
     public List<EtlTask> membersPage(Long batchId, org.springframework.data.domain.Pageable pageable) {
         return taskRepository.findByBatchIdOrderByIdAsc(batchId, pageable);
+    }
+
+    public long countMembers(Long batchId, String query) {
+        return taskRepository.countMembers(batchId, blankToNull(query));
+    }
+
+    /** Filtered/sorted member page; the caller supplies the Pageable sort. */
+    public List<EtlTask> membersPage(Long batchId, String query,
+                                     org.springframework.data.domain.Pageable pageable) {
+        return taskRepository.searchMembers(batchId, blankToNull(query), pageable);
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     @Transactional(readOnly = true)

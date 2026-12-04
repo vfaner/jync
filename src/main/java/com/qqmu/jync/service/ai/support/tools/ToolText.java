@@ -1,6 +1,10 @@
 package com.qqmu.jync.service.ai.support.tools;
 
+import java.util.Locale;
+
+import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.diagnostics.DiagnosticRedactor;
+import com.qqmu.jync.service.etl.EtlResultText;
 
 /**
  * Free text leaving a support tool for the external model.
@@ -18,6 +22,25 @@ final class ToolText {
     static final int MAX_SUMMARY = 200;
 
     private ToolText() {
+    }
+
+    /**
+     * Renders a stored ETL summary in the conversation's language. Unknown formats fall back
+     * to the raw text, and a rendering failure must never fail the tool.
+     */
+    static String localized(EtlResultText texts, String raw, ToolContext ctx) {
+        if (texts == null || raw == null) {
+            return raw;
+        }
+        Locale locale = ctx != null && ctx.language() != null
+                && ctx.language().toLowerCase(Locale.ROOT).startsWith("en")
+                ? Locale.ENGLISH : Locale.SIMPLIFIED_CHINESE;
+        try {
+            String rendered = texts.display(raw, locale);
+            return rendered == null ? raw : rendered;
+        } catch (RuntimeException e) {
+            return raw;
+        }
     }
 
     static String safe(String text, int max) {

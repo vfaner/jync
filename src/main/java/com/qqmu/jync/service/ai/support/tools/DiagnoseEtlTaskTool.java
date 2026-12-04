@@ -123,7 +123,9 @@ public class DiagnoseEtlTaskTool implements SupportTool {
         out.put("runIndex", task.getRunIndex());
         out.put("lastRunTime", instant(task.getLastRunTime()));
         out.put("lastRunSuccess", task.getLastRunSuccess());
-        out.put("lastRunResult", clamp(task.getLastRunResult(), MAX_RESULT_DETAIL));
+        out.put("lastRunResult", clamp(
+                ToolText.localized(resultText, task.getLastRunResult(), ctx),
+                MAX_RESULT_DETAIL));
         out.put("lastRunSkippedColumns", skippedColumns(task.getLastRunResult()));
         out.put("minutesSinceLastRun", minutesSince(task.getLastRunTime()));
 

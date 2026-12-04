@@ -90,7 +90,8 @@ public class EtlResultText {
         return display(raw, LocaleContextHolder.getLocale());
     }
 
-    String display(String raw, Locale locale) {
+    /** Explicit-locale variant used by the AI tools, which carry their own language. */
+    public String display(String raw, Locale locale) {
         if (raw == null) {
             return null;
         }
