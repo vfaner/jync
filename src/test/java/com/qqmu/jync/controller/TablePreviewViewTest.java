@@ -279,6 +279,6 @@ class TablePreviewViewTest {
         assertThat(html).contains("'rowcount.consistent': \"Consistent\"");
         assertThat(html).contains("'rowcount.mismatch': \"Mismatch\"");
         assertThat(html).contains("'rowcount.timeout': \"Timed out\"");
-        assertThat(html).contains("'rowcount.badgeClean': \"All consistent\"");
+        assertThat(html).contains("'rowcount.badgeClean': \"{0} checked, all consistent\"");
     }
 }

@@ -52,6 +52,35 @@
             <div class="empty-ico"><svg class="ico"><use href="#hourglass"/></svg></div>
             <h3 th:text="#{dashboard.noActivity}">No activity yet.</h3>
         </div>
+        <!--/* 客户端筛选：表名 + 增量状态。状态徽标带 data-inc-state，轮询替换后重跑，
+               所以筛选项不会停在旧状态；纯前端，不打库。 */-->
+        <div class="list-filter-bar progress-filter-bar"
+             th:if="${!#lists.isEmpty(tableStatuses)}">
+            <input type="search" class="input mono"
+                   data-role="progress-filter-name"
+                   aria-describedby="progress-filter-count"
+                   th:placeholder="#{common.filter.name}"
+                   th:attr="aria-label=#{common.filter.name}">
+            <select class="select" data-role="progress-filter-inc"
+                    aria-describedby="progress-filter-count"
+                    th:attr="aria-label=#{tablesync.filter.allInc}">
+                <option value="" th:text="#{tablesync.filter.allInc}">All incremental states</option>
+                <option value="RUNNING" th:text="#{tablesync.inc.RUNNING}">Running</option>
+                <option value="PAUSED" th:text="#{tablesync.inc.PAUSED}">Paused</option>
+                <option value="ERROR" th:text="#{tablesync.inc.ERROR}">Error</option>
+                <option value="NOT_STARTED" th:text="#{tablesync.inc.NOT_STARTED}">Not started</option>
+                <option value="LIMITED" th:text="#{tablesync.inc.LIMITED}">Limited</option>
+                <option value="WAITING" th:text="#{tablesync.inc.WAITING}">Waiting</option>
+            </select>
+            <span id="progress-filter-count" class="muted small filter-count"
+                  role="status" aria-live="polite"
+                  data-role="progress-filter-count"
+                  th:attr="data-template=#{common.filter.count}"
+                  th:text="#{common.filter.count(${#lists.size(tableStatuses)}, ${#lists.size(tableStatuses)})}">Showing 0 / 0</span>
+            <button type="button" class="btn btn-ghost btn-xs is-hidden"
+                    data-role="progress-filter-clear"
+                    th:text="#{common.filter.clear}">Clear filters</button>
+        </div>
         <div th:unless="${#lists.isEmpty(tableStatuses)}" class="tbl-wrap">
             <table class="tbl dense">
                 <thead>
@@ -150,6 +179,10 @@
                             <span th:text="#{tableReload.open}">Reload table</span>
                         </button>
                     </td>
+                </tr>
+                <tr data-role="progress-filter-empty" class="is-hidden">
+                    <td colspan="8" class="muted small"
+                        th:text="#{common.filter.empty}">No matching tables.</td>
                 </tr>
                 </tbody>
             </table>
@@ -258,10 +291,12 @@
               data-confirm-running=#{rowcount.confirmRunning},
               data-summary=#{rowcount.summary},
               data-summary-estimated=#{rowcount.summaryEstimated},
+              data-summary-cancelled=#{rowcount.summaryCancelled},
               data-confirm-estimate=#{rowcount.confirmEstimate},
               data-confirm-running-estimate=#{rowcount.confirmRunningEstimate},
               data-badge-mismatch=#{rowcount.badgeMismatch},
               data-badge-failed=#{rowcount.badgeFailed},
+              data-badge-cancelled=#{rowcount.badgeCancelled},
               data-badge-estimated=#{rowcount.badgeEstimated},
               data-stopped=#{rowcount.stopped}">
     <div class="modal-mask" data-close-modal="row-count-modal"></div>
@@ -277,6 +312,35 @@
             <p class="small muted"
                th:text="#{rowcount.scopeHint}">Only tables that already have a sync
                 record are listed; the rest appear after the next sync.</p>
+            <!--/* 核对结果是逐个回填的，筛选条在每次结果变化后重跑；「开始核对」只
+                   核对当前可见的表，清空筛选后才是全部表。 */-->
+            <div class="list-filter-bar row-count-filter">
+                <input type="search" class="input mono"
+                       data-role="row-count-filter-name"
+                       aria-describedby="row-count-filter-count"
+                       th:placeholder="#{common.filter.name}"
+                       th:attr="aria-label=#{common.filter.name}">
+                <select class="select" data-role="row-count-filter-status"
+                        aria-describedby="row-count-filter-count"
+                        th:attr="aria-label=#{rowcount.filter.allStatus}">
+                    <option value="" th:text="#{rowcount.filter.allStatus}">All statuses</option>
+                    <option value="unchecked" th:text="#{rowcount.notChecked}">Not checked</option>
+                    <option value="checking" th:text="#{rowcount.checking}">Checking…</option>
+                    <option value="ok" th:text="#{rowcount.consistent}">Consistent</option>
+                    <option value="mismatch" th:text="#{rowcount.mismatch}">Mismatch</option>
+                    <option value="estimated" th:text="#{rowcount.estimated}">Estimated</option>
+                    <option value="failed" th:text="#{rowcount.error}">Failed</option>
+                    <option value="cancelled" th:text="#{rowcount.cancelled}">Cancelled</option>
+                </select>
+                <span id="row-count-filter-count" class="muted small filter-count"
+                      role="status" aria-live="polite"
+                      data-role="row-count-filter-count"
+                      th:attr="data-template=#{common.filter.count}"
+                      th:text="#{common.filter.count(${#lists.size(tableStatuses)}, ${#lists.size(tableStatuses)})}">Showing 0 / 0</span>
+                <button type="button" class="btn btn-ghost btn-xs is-hidden"
+                        data-role="row-count-filter-clear"
+                        th:text="#{common.filter.clear}">Clear filters</button>
+            </div>
         </div>
         <div id="row-count-body" class="preview-body">
             <table class="tbl dense">
@@ -309,6 +373,10 @@
                             <span th:text="#{rowcount.recheck}">Re-check</span>
                         </button>
                     </td>
+                </tr>
+                <tr data-role="row-count-empty" class="is-hidden">
+                    <td colspan="6" class="muted small"
+                        th:text="#{common.filter.empty}">No matching tables.</td>
                 </tr>
                 </tbody>
             </table>
@@ -347,6 +415,34 @@
             <p id="batch-check-summary" class="small muted"
                th:text="#{batchCheck.idle}">Not started</p>
             <p class="small muted" th:text="#{batchCheck.hint}">Hint</p>
+            <!--/* 与核对行数一致：筛选只决定可见行和「开始校验」的范围；
+                   清空筛选后即全部表。 */-->
+            <div class="list-filter-bar batch-check-filter">
+                <input type="search" class="input mono"
+                       data-role="batch-check-filter-name"
+                       aria-describedby="batch-check-filter-count"
+                       th:placeholder="#{common.filter.name}"
+                       th:attr="aria-label=#{common.filter.name}">
+                <select class="select" data-role="batch-check-filter-status"
+                        aria-describedby="batch-check-filter-count"
+                        th:attr="aria-label=#{batchCheck.filter.allStatus}">
+                    <option value="" th:text="#{batchCheck.filter.allStatus}">All statuses</option>
+                    <option value="pending" th:text="#{batchCheck.pending}">Not checked</option>
+                    <option value="checking" th:text="#{batchCheck.checking}">Checking…</option>
+                    <option value="ok" th:text="#{previewCheck.status.OK}">Consistent</option>
+                    <option value="mismatch" th:text="#{previewCheck.status.MISMATCH}">Differ</option>
+                    <option value="skipped" th:text="#{previewCheck.status.SKIPPED}">Skipped</option>
+                    <option value="error" th:text="#{previewCheck.status.ERROR}">Failed</option>
+                </select>
+                <span id="batch-check-filter-count" class="muted small filter-count"
+                      role="status" aria-live="polite"
+                      data-role="batch-check-filter-count"
+                      th:attr="data-template=#{common.filter.count}"
+                      th:text="#{common.filter.count(${#lists.size(tableStatuses)}, ${#lists.size(tableStatuses)})}">Showing 0 / 0</span>
+                <button type="button" class="btn btn-ghost btn-xs is-hidden"
+                        data-role="batch-check-filter-clear"
+                        th:text="#{common.filter.clear}">Clear filters</button>
+            </div>
         </div>
         <div id="batch-check-body" class="preview-body">
             <table class="tbl dense">
@@ -368,6 +464,10 @@
                         <span class="badge badge-mute" th:text="#{batchCheck.pending}">Not checked</span>
                     </td>
                     <td class="small" data-role="batch-detail">—</td>
+                </tr>
+                <tr data-role="batch-check-empty" class="is-hidden">
+                    <td colspan="4" class="muted small"
+                        th:text="#{common.filter.empty}">No matching tables.</td>
                 </tr>
                 </tbody>
             </table>

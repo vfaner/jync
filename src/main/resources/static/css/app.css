@@ -2448,6 +2448,16 @@ table.tbl a.truncate.project-name { display: inline-block; vertical-align: top; 
 .column-rule-toolbar .column-rule-summary { margin-left: auto; }
 .column-rule-toolbar .btn { flex-shrink: 0; }
 
+/* 通用列表筛选条：各表同步进度、核对行数弹窗。筛选只隐藏行，不重新请求。 */
+.list-filter-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.list-filter-bar .select { max-width: 190px; }
+.list-filter-bar .input { max-width: 240px; }
+.list-filter-bar .filter-count { margin-left: auto; white-space: nowrap; }
+.list-filter-bar .btn { flex-shrink: 0; }
+.progress-filter-bar { padding: 0 20px; margin-bottom: 12px; }
+.row-count-filter { margin-top: 10px; }
+.batch-check-filter { margin-top: 10px; }
+
 /* 趋势图 */
 .chart-card { display: flex; flex-direction: column; }
 /* 两张趋势图不套卡片外框，直接铺在页面底色上，只留一行标题。

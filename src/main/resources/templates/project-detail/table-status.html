@@ -53,7 +53,8 @@
                         : (${s.incremental.name() == 'LIMITED'} ? 'badge-warn'
                         : (${s.incremental.name() == 'WAITING'} ? 'badge-info'
                         : 'badge-mute')))"
-          th:attr="title=#{'tablesync.inc.' + ${s.incremental.name()} + '.help'}"
+          th:attr="title=#{'tablesync.inc.' + ${s.incremental.name()} + '.help'},
+                   data-inc-state=${s.incremental.name()}"
           th:text="#{'tablesync.inc.' + ${s.incremental.name()}}">state</span>
 </td>
 

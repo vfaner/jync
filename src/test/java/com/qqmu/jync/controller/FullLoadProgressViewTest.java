@@ -336,6 +336,9 @@ class FullLoadProgressViewTest {
         assertThat(fragment).contains("data-table-status-name=\"TODO\"");
         assertThat(fragment).contains("id=\"progress-summary-data\"");
         assertThat(fragment).contains("data-status-cell=\"fullState\"");
+        // The live refresh replaces the status badge; the filter reads this attribute
+        // afterwards to re-apply the incremental-state filter.
+        assertThat(fragment).contains("data-inc-state=\"NOT_STARTED\"");
     }
 
     @Test
@@ -365,6 +368,23 @@ class FullLoadProgressViewTest {
         assertThat(html).contains("Limited");
         assertThat(html).contains("data-role=\"row-count-row\"");
         assertThat(html).contains("data-object=\"TODO\"");
+        // Both lists filter in the browser: the table by name/incremental state, the
+        // row-count modal by name/result. The state lives on the badge so the 2-second
+        // refresh keeps it current.
+        assertThat(html).contains("data-role=\"progress-filter-name\"");
+        assertThat(html).contains("data-role=\"progress-filter-inc\"");
+        assertThat(html).contains("data-inc-state=\"LIMITED\"");
+        assertThat(html).contains("data-role=\"progress-filter-empty\"");
+        assertThat(html).contains("data-role=\"row-count-filter-name\"");
+        assertThat(html).contains("data-role=\"row-count-filter-status\"");
+        assertThat(html).contains("value=\"cancelled\"");
+        assertThat(html).contains("data-badge-cancelled=");
+        assertThat(html).contains("data-role=\"row-count-empty\"");
+        assertThat(html).contains("data-role=\"batch-check-filter-name\"");
+        assertThat(html).contains("data-role=\"batch-check-filter-status\"");
+        assertThat(html).contains("value=\"pending\"");
+        assertThat(html).contains("data-role=\"batch-check-filter-count\"");
+        assertThat(html).contains("data-role=\"batch-check-empty\"");
         // Cursor overrides are a one-icon action now; the wide input form is gone.
         assertThat(html).contains("data-role=\"cursor-open\"");
         assertThat(html).contains("id=\"cursor-picker-modal\"");

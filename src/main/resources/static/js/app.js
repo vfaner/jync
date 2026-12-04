@@ -2303,10 +2303,60 @@
     var perRowBusy = false;
     var activeJobUrl = null;
     var activeJobRow = null;
+    var filterName = modal.querySelector('[data-role="row-count-filter-name"]');
+    var filterStatus = modal.querySelector('[data-role="row-count-filter-status"]');
+    var filterCount = modal.querySelector('[data-role="row-count-filter-count"]');
+    var filterClear = modal.querySelector('[data-role="row-count-filter-clear"]');
+    var filterEmpty = modal.querySelector('[data-role="row-count-empty"]');
+    var filterTemplate = filterCount
+        ? (filterCount.getAttribute('data-template') || '') : '';
 
     function rows() {
       return Array.prototype.slice.call(body.querySelectorAll('tr[data-object]'));
     }
+
+    /** 当前筛选下可见的行；「开始核对」只核对这些表，清空筛选后即全部表。 */
+    function visibleRows() {
+      return rows().filter(function (row) {
+        return !row.classList.contains('is-hidden');
+      });
+    }
+
+    /**
+     * 核对结果由逐表回填，筛选要在每次结果变化后重跑。筛选决定可见行与「开始核对」的
+     * 范围，汇总和卡片徽标也按这个范围统计，避免把部分表的结果说成整个项目的结果。
+     */
+    function applyFilter() {
+      var q = filterName ? filterName.value.trim().toLowerCase() : '';
+      var status = filterStatus ? filterStatus.value : '';
+      var all = rows();
+      var visible = 0;
+      all.forEach(function (row) {
+        var name = (row.getAttribute('data-object') || '').toLowerCase();
+        var result = row.dataset.result || 'unchecked';
+        var show = (!q || name.indexOf(q) >= 0) && (!status || result === status);
+        row.classList.toggle('is-hidden', !show);
+        if (show) visible++;
+      });
+      if (filterEmpty) filterEmpty.classList.toggle('is-hidden', visible > 0);
+      if (filterCount) {
+        filterCount.textContent = filterTemplate.replace('{0}', String(visible))
+            .replace('{1}', String(all.length));
+      }
+      if (filterClear) filterClear.classList.toggle('is-hidden', !q && !status);
+    }
+
+    if (filterName) filterName.addEventListener('input', applyFilter);
+    if (filterStatus) filterStatus.addEventListener('change', applyFilter);
+    if (filterClear) {
+      filterClear.addEventListener('click', function () {
+        if (filterName) filterName.value = '';
+        if (filterStatus) filterStatus.value = '';
+        applyFilter();
+        if (filterName) filterName.focus();
+      });
+    }
+    applyFilter();
 
     function oneButtons() {
       return body.querySelectorAll('[data-role="row-count-one"]');
@@ -2351,6 +2401,7 @@
       setCount(row, 'diff', null);
       var status = row.querySelector('[data-role="status"]');
       if (status && message) { status.title = t(message); }
+      applyFilter();
     }
 
     function apply(row, result) {
@@ -2382,6 +2433,7 @@
           row.dataset.result = 'mismatch';
           setStatus(row, 'rowcount.mismatch', 'badge-warn');
         }
+        applyFilter();
         return;
       }
 
@@ -2396,10 +2448,13 @@
       } else {
         setStatus(row, 'rowcount.error', 'badge-danger');
       }
+      applyFilter();
     }
 
     function checkOne(row) {
+      row.dataset.result = 'checking';
       setStatus(row, 'rowcount.checking', 'badge-info');
+      applyFilter();
       var table = row.dataset.object || '';
       if (estimateMode()) {
         var url = btn.dataset.action + '?table=' + encodeURIComponent(table)
@@ -2453,11 +2508,12 @@
           return;
         }
         if (job.status === 'CANCELLED') {
-          row.dataset.result = 'failed';
+          row.dataset.result = 'cancelled';
           setCount(row, 'source-count', null);
           setCount(row, 'target-count', null);
           setCount(row, 'diff', null);
           setStatus(row, 'rowcount.cancelled', 'badge-mute');
+          applyFilter();
           return;
         }
         return new Promise(function (resolve) {
@@ -2470,17 +2526,23 @@
       });
     }
 
-    function summarize() {
-      var all = rows();
+    /**
+     * 汇总只覆盖本次「开始核对」的范围（筛选后可能只是部分表）；{0} 是本次核对的表数，
+     * 不是项目全部表数，避免 3 张一致被读成整个项目全部一致。
+     */
+    function summarize(scope) {
+      var all = scope || rows();
       var consistent = 0;
       var mismatch = 0;
       var failed = 0;
       var estimated = 0;
+      var cancelled = 0;
       all.forEach(function (row) {
         if (row.dataset.result === 'ok') { consistent++; }
         else if (row.dataset.result === 'mismatch') { mismatch++; }
         else if (row.dataset.result === 'estimated') { estimated++; }
         else if (row.dataset.result === 'failed') { failed++; }
+        else if (row.dataset.result === 'cancelled') { cancelled++; }
       });
       if (summary) {
         var text = (modal.dataset.summary || '')
@@ -2491,6 +2553,9 @@
         if (estimated > 0) {
           text += (modal.dataset.summaryEstimated || '').replace('{0}', estimated);
         }
+        if (cancelled > 0) {
+          text += (modal.dataset.summaryCancelled || '').replace('{0}', cancelled);
+        }
         summary.textContent = text;
       }
       if (!badge) { return; }
@@ -2500,8 +2565,11 @@
       } else if (failed > 0) {
         badge.textContent = (modal.dataset.badgeFailed || '').replace('{0}', failed);
         badge.className = 'badge badge-danger';
+      } else if (cancelled > 0) {
+        badge.textContent = (modal.dataset.badgeCancelled || '').replace('{0}', cancelled);
+        badge.className = 'badge badge-mute';
       } else if (consistent > 0) {
-        badge.textContent = t('rowcount.badgeClean');
+        badge.textContent = t('rowcount.badgeClean').replace('{0}', consistent);
         badge.className = 'badge badge-ok';
       } else if (estimated > 0) {
         badge.textContent = (modal.dataset.badgeEstimated || '').replace('{0}', estimated);
@@ -2517,11 +2585,12 @@
       if (activeJobUrl) {
         postJson(activeJobUrl + '/cancel').catch(function () { /* next poll sees it */ });
         if (activeJobRow) {
-          activeJobRow.dataset.result = 'failed';
+          activeJobRow.dataset.result = 'cancelled';
           setCount(activeJobRow, 'source-count', null);
           setCount(activeJobRow, 'target-count', null);
           setCount(activeJobRow, 'diff', null);
           setStatus(activeJobRow, 'rowcount.cancelled', 'badge-mute');
+          applyFilter();
         }
         activeJobUrl = null;
         activeJobRow = null;
@@ -2542,7 +2611,7 @@
       }
       if (index >= list.length) {
         setRunning(false);
-        summarize();
+        summarize(list);
         return;
       }
       checkOne(list[index]).then(function () {
@@ -2570,7 +2639,7 @@
 
     if (startBtn) {
       startBtn.addEventListener('click', function () {
-        var all = rows();
+        var all = visibleRows();
         if (!all.length) { return; }
         if (!estimateMode() && all.length > ROW_COUNT_EXACT_MAX) {
           JyncDialog.alert(t('rowcount.exactTooMany')
@@ -2588,6 +2657,7 @@
         }
         JyncDialog.confirm(template.replace('{0}', all.length), function () {
           all.forEach(reset);
+          applyFilter();
           if (badge) { badge.className = 'badge is-hidden'; }
           if (summary) { summary.textContent = t('rowcount.notChecked'); }
           setRunning(true);
@@ -3075,10 +3145,60 @@
         body.querySelectorAll('[data-role="batch-check-row"]')) : [];
     if (!body || !summary || !start || !stop || !rows.length) { return; }
 
+    var filterName = modal.querySelector('[data-role="batch-check-filter-name"]');
+    var filterStatus = modal.querySelector('[data-role="batch-check-filter-status"]');
+    var filterCount = modal.querySelector('[data-role="batch-check-filter-count"]');
+    var filterClear = modal.querySelector('[data-role="batch-check-filter-clear"]');
+    var filterEmpty = modal.querySelector('[data-role="batch-check-empty"]');
+    var filterTemplate = filterCount
+        ? (filterCount.getAttribute('data-template') || '') : '';
     var running = false;
     var stopRequested = false;
     var index = 0;
+    var runRows = rows;
     var counts = { OK: 0, MISMATCH: 0, SKIPPED: 0, ERROR: 0 };
+
+    /** 当前筛选下可见的行；「开始校验」只校验这些表，清空筛选后即全部表。 */
+    function visibleRows() {
+      return rows.filter(function (row) {
+        return !row.classList.contains('is-hidden');
+      });
+    }
+
+    /**
+     * 校验结果逐表回填，筛选在每次结果变化后重跑；本次校验的汇总只按 runRows 统计，
+     * 不把未参与本次校验的表混进来。
+     */
+    function applyFilter() {
+      var q = filterName ? filterName.value.trim().toLowerCase() : '';
+      var status = filterStatus ? filterStatus.value : '';
+      var visible = 0;
+      rows.forEach(function (row) {
+        var name = (row.getAttribute('data-table') || '').toLowerCase();
+        var result = row.dataset.result || 'pending';
+        var show = (!q || name.indexOf(q) >= 0) && (!status || result === status);
+        row.classList.toggle('is-hidden', !show);
+        if (show) visible++;
+      });
+      if (filterEmpty) filterEmpty.classList.toggle('is-hidden', visible > 0);
+      if (filterCount) {
+        filterCount.textContent = filterTemplate.replace('{0}', String(visible))
+            .replace('{1}', String(rows.length));
+      }
+      if (filterClear) filterClear.classList.toggle('is-hidden', !q && !status);
+    }
+
+    if (filterName) filterName.addEventListener('input', applyFilter);
+    if (filterStatus) filterStatus.addEventListener('change', applyFilter);
+    if (filterClear) {
+      filterClear.addEventListener('click', function () {
+        if (filterName) filterName.value = '';
+        if (filterStatus) filterStatus.value = '';
+        applyFilter();
+        if (filterName) filterName.focus();
+      });
+    }
+    applyFilter();
 
     function format(template) {
       var values = Array.prototype.slice.call(arguments, 1);
@@ -3102,17 +3222,20 @@
         statusCell.appendChild(badge);
       }
       if (detailCell) { detailCell.textContent = detail || '—'; }
+      row.dataset.result = String(status || '').toLowerCase();
     }
 
-    function resetRows() {
-      rows.forEach(function (row) {
+    function resetRows(scope) {
+      (scope || rows).forEach(function (row) {
         setStatus(row, 'SKIPPED', '—', '—', 'badge-mute');
         var statusCell = row.querySelector('[data-role="batch-status"]');
         if (statusCell) {
           statusCell.innerHTML = '<span class="badge badge-mute">'
               + t('batchCheck.pending') + '</span>';
         }
+        row.dataset.result = 'pending';
       });
+      applyFilter();
     }
 
     function detailText(check, fallback) {
@@ -3135,9 +3258,9 @@
       start.classList.remove('is-hidden');
       stop.classList.add('is-hidden');
       if (stopRequested) {
-        summary.textContent = format(t('batchCheck.stopped'), index, rows.length);
+        summary.textContent = format(t('batchCheck.stopped'), index, runRows.length);
       } else {
-        summary.textContent = format(t('batchCheck.summary'), rows.length,
+        summary.textContent = format(t('batchCheck.summary'), runRows.length,
             counts.OK, counts.MISMATCH, counts.SKIPPED, counts.ERROR);
         toast(t('msg.batchCheck.done'), 'ok');
       }
@@ -3147,12 +3270,22 @@
     function step() {
       if (!running) { return; }
       if (stopRequested || modal.getAttribute('aria-hidden') === 'true'
-          || index >= rows.length) {
+          || index >= runRows.length) {
         finish();
         return;
       }
-      var row = rows[index++];
-      summary.textContent = format(t('batchCheck.progress'), index, rows.length);
+      var row = runRows[index++];
+      summary.textContent = format(t('batchCheck.progress'), index, runRows.length);
+      row.dataset.result = 'checking';
+      var checkingCell = row.querySelector('[data-role="batch-status"]');
+      if (checkingCell) {
+        checkingCell.textContent = '';
+        var checkingBadge = document.createElement('span');
+        checkingBadge.className = 'badge badge-info';
+        checkingBadge.textContent = t('batchCheck.checking');
+        checkingCell.appendChild(checkingBadge);
+      }
+      applyFilter();
       var rowsSelect = document.getElementById('batch-check-rows');
       var rowLimit = rowsSelect ? rowsSelect.value : '50';
       var url = modal.dataset.action + '?table='
@@ -3164,6 +3297,7 @@
           counts.ERROR++;
           setStatus(row, 'ERROR', '—', t(payload.message || 'error.unexpected'),
               'badge-danger');
+          applyFilter();
           return;
         }
         var check = payload.previewCheck || {};
@@ -3174,10 +3308,12 @@
             : status === 'MISMATCH' ? 'badge-warn'
             : status === 'SKIPPED' ? 'badge-mute' : 'badge-danger';
         setStatus(row, status, columns, detailText(check, '—'), badgeClass);
+        applyFilter();
       }).catch(function () {
         if (!running) { return; }
         counts.ERROR++;
         setStatus(row, 'ERROR', '—', t('error.unexpected'), 'badge-danger');
+        applyFilter();
       }).then(function () {
         step();
       });
@@ -3185,13 +3321,16 @@
 
     start.addEventListener('click', function () {
       if (running) { return; }
-      var message = format(modal.dataset.confirm, rows.length);
+      var scope = visibleRows();
+      if (!scope.length) { return; }
+      var message = format(modal.dataset.confirm, scope.length);
       JyncDialog.confirm(message, function () {
         running = true;
         stopRequested = false;
         index = 0;
+        runRows = scope;
         counts = { OK: 0, MISMATCH: 0, SKIPPED: 0, ERROR: 0 };
-        resetRows();
+        resetRows(runRows);
         start.disabled = true;
         start.classList.add('is-hidden');
         stop.classList.remove('is-hidden');
@@ -4207,6 +4346,64 @@
   }
 
   /**
+   * 各表同步进度的客户端筛选：表名子串 + 增量状态。
+   *
+   * <p>状态从增量徽标的 data-inc-state 读取，而 2/5 秒轮询只替换徽标的 innerHTML，
+   * 所以每次刷新后重新执行 apply()，筛选结果不会停在旧状态。列表本身由服务端一次渲染
+   * 全部已选表，这里只切换行的 is-hidden，不请求服务端，也不改配置表单。
+   *
+   * @return 轮询刷新后需要重新应用的 apply 函数；没有筛选条时返回 null
+   */
+  function bindProgressFilter() {
+    var card = document.getElementById('progress-card');
+    if (!card) return null;
+    var nameInput = card.querySelector('[data-role="progress-filter-name"]');
+    var incSelect = card.querySelector('[data-role="progress-filter-inc"]');
+    var count = card.querySelector('[data-role="progress-filter-count"]');
+    var clear = card.querySelector('[data-role="progress-filter-clear"]');
+    var empty = card.querySelector('[data-role="progress-filter-empty"]');
+    if (!nameInput && !incSelect) return null;
+    var rows = Array.prototype.slice.call(
+        card.querySelectorAll('tbody tr[data-progress-table]'));
+    var template = count ? (count.getAttribute('data-template') || '') : '';
+
+    function incrementalOf(row) {
+      var badge = row.querySelector('[data-status-cell="incState"] [data-inc-state]');
+      return badge ? badge.getAttribute('data-inc-state') : '';
+    }
+
+    function apply() {
+      var q = nameInput ? nameInput.value.trim().toLowerCase() : '';
+      var inc = incSelect ? incSelect.value : '';
+      var visible = 0;
+      rows.forEach(function (row) {
+        var name = (row.getAttribute('data-progress-table') || '').toLowerCase();
+        var show = (!q || name.indexOf(q) >= 0)
+            && (!inc || incrementalOf(row) === inc);
+        row.classList.toggle('is-hidden', !show);
+        if (show) visible++;
+      });
+      if (empty) empty.classList.toggle('is-hidden', visible > 0);
+      if (count) {
+        count.textContent = template.replace('{0}', String(visible))
+            .replace('{1}', String(rows.length));
+      }
+      if (clear) clear.classList.toggle('is-hidden', !q && !inc);
+    }
+
+    if (nameInput) nameInput.addEventListener('input', apply);
+    if (incSelect) incSelect.addEventListener('change', apply);
+    if (clear) clear.addEventListener('click', function () {
+      if (nameInput) nameInput.value = '';
+      if (incSelect) incSelect.value = '';
+      apply();
+      if (nameInput) nameInput.focus();
+    });
+    apply();
+    return apply;
+  }
+
+  /**
    * 「全量进度」卡的活动期轻量刷新（2 秒）。卡片内容只在全量检查点存在时出现，而开始按钮
    * 触发全量可能与页面渲染存在先后竞态；没有轮询的话，页面会一直空着，直到用户
    * 手动刷新。外层 #full-load-card 始终在页面上，空片段就是「当前没有全量」。
@@ -4215,7 +4412,7 @@
   /** An enabled project keeps its status cells fresh even between full loads. */
   var STATUS_REFRESH_INTERVAL = 5000;
 
-  function bindFullLoadRefresh() {
+  function bindFullLoadRefresh(onStatusRefresh) {
     var card = document.getElementById('full-load-card');
     if (!card) return;
     var refreshUrl = card.getAttribute('data-refresh-url')
@@ -4295,6 +4492,8 @@
       if (summary && freshSummary) {
         summary.innerHTML = freshSummary.innerHTML;
       }
+      // 增量状态可能随轮询变化，按新徽标重新判断哪些行仍然匹配筛选。
+      if (onStatusRefresh) onStatusRefresh();
     }
 
     function refresh() {
@@ -6417,7 +6616,7 @@
     bindExternalBaselineReverify();
     bindBatchCheck();
     bindPreviewCellCopy();
-    bindFullLoadRefresh();
+    bindFullLoadRefresh(bindProgressFilter());
     bindFanoutStatusRefresh();
     bindResourceRefresh();
     bindGaugeTopProcesses();
