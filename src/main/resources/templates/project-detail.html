@@ -62,7 +62,62 @@
                            数据库目标与非管理员都不渲染，避免在运行按钮行里造成误解。 */-->
                     <th:block th:replace="~{project-detail/redis-rebuild :: card}"/>
                 </th:block>
-                <th:block th:unless="${isRedisTarget}">
+                <div class="card" th:if="${isKafkaTarget}">
+                    <div class="card-head">
+                        <h2><svg class="ico"><use href="#send"/></svg>
+                            <span th:text="#{kafka.targets.title}">Kafka target</span></h2>
+                    </div>
+                    <div class="card-body" th:if="${kafkaTarget != null}">
+                        <div th:if="${access.canEdit(project.ownerUsername)}" id="db-health" hidden
+                             th:attr="data-health-url=@{/kafka/targets/health},
+                                      data-ok=#{db.health.ok}, data-fail=#{db.health.fail},
+                                      data-checking=#{db.health.checking},
+                                      data-timeout=#{db.health.timeout},
+                                      data-invalid=#{db.health.invalid}"></div>
+                        <table class="tbl">
+                            <tbody>
+                            <tr><td class="muted" th:text="#{common.name}">Name</td>
+                                <td th:text="${kafkaTarget.name}">events</td></tr>
+                            <tr><td class="muted" th:text="#{kafka.target.form.bootstrap}">Broker</td>
+                                <td class="mono small" th:text="${kafkaTarget.bootstrapServers}">localhost:9092</td></tr>
+                            <tr><td class="muted" th:text="#{kafka.target.form.topic}">Topic</td>
+                                <td class="mono small" th:text="${kafkaTarget.topicTemplate}">jync-changes</td></tr>
+                            <tr><td class="muted" th:text="#{kafka.targets.snapshot}">Sync mode</td>
+                                <td th:text="${kafkaTarget.skipFullLoad} ? #{kafka.targets.snapshot.skip} : #{kafka.targets.snapshot.send}">Snapshot + changes</td></tr>
+                            <tr th:if="${access.canEdit(project.ownerUsername)
+                                          and access.canEdit(kafkaTarget.ownerUsername)}">
+                                <td class="muted" th:text="#{kafka.target.connection}">Kafka connection</td>
+                                <td class="health-cell"
+                                    th:attr="data-health-id=${kafkaTarget.id}">
+                                    <span class="health is-unknown">
+                                        <span class="health-dot"></span>
+                                        <span class="health-text" th:text="#{db.health.unknown}">Not checked</span>
+                                    </span>
+                                </td></tr>
+                            <tr th:if="${cdcStats != null}">
+                                <td class="muted" th:text="#{kafka.target.consumer}">Consumer</td>
+                                <td>
+                                    <span class="badge badge-ok" th:if="${cdcStats.connected == true}"
+                                          th:text="#{kafka.target.connected}">Connected</span>
+                                    <span class="badge badge-mute" th:unless="${cdcStats.connected == true}"
+                                          th:text="#{kafka.target.disconnected}">Not connected</span>
+                                </td>
+                            </tr>
+                            <tr th:if="${cdcStats != null}">
+                                <td class="muted" th:text="#{kafka.target.sent}">Sent</td>
+                                <td>
+                                    <span th:text="${cdcStats.rowsApplied}">0</span>
+                                    <span class="small muted" th:text="#{kafka.target.events}">events</span>
+                                    <span class="small muted" th:if="${cdcStats.lastEventAt != null}"
+                                          th:text="' · ' + ${#temporals.format(cdcStats.lastEventAt, 'MM-dd HH:mm:ss')}">time</span>
+                                </td>
+                            </tr>
+                            </tbody>
+                        </table>
+                        <div class="help" th:text="#{kafka.target.form.hint}">Hint</div>
+                    </div>
+                </div>
+                <th:block th:unless="${isRedisTarget or isKafkaTarget}">
                     <th:block th:replace="~{project-detail/options :: card}"/>
                     <th:block th:replace="~{project-detail/schedule :: card}"/>
                     <th:block th:replace="~{project-detail/performance :: card}"/>
@@ -74,7 +129,8 @@
     </form>
 
     <th:block th:replace="~{project-detail/column-rules :: card}"/>
-    <th:block th:replace="~{project-detail/progress :: block}"/>
+    <th:block th:if="${!isKafkaTarget}"
+              th:replace="~{project-detail/progress :: block}"/>
     <th:block th:replace="~{project-detail/precheck :: modal}"/>
     <th:block th:replace="~{project-detail/external-baseline :: modal}"/>
 

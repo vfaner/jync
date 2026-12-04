@@ -11,7 +11,10 @@
             <span th:text="#{columnrule.title}">Column cleansing</span>
             <span class="badge badge-info" th:if="${!#lists.isEmpty(config.columnRules)}"
                   th:text="${#lists.size(config.columnRules)}">0</span></h2>
-        <span class="hint" th:text="#{columnrule.help}">help</span>
+        <span class="hint" th:if="${isKafkaTarget}"
+              th:text="#{columnrule.help.kafka}">Kafka payloads are cleansed too.</span>
+        <span class="hint" th:unless="${isKafkaTarget}"
+              th:text="#{columnrule.help}">help</span>
     </div>
     <div class="card-body">
         <p class="muted small" th:if="${#lists.isEmpty(config.columnRules)}"

@@ -145,6 +145,14 @@
             <artifactId>lettuce-core</artifactId>
         </dependency>
 
+        <!-- Kafka producer for the event-stream target. Only the official clients are used:
+             there is no Spring Kafka auto-configuration or @KafkaListener in this app. -->
+        <dependency>
+            <groupId>org.apache.kafka</groupId>
+            <artifactId>kafka-clients</artifactId>
+            <version>3.9.1</version>
+        </dependency>
+
         <!-- Tool's own metadata store -->
         <dependency>
             <groupId>com.h2database</groupId>

@@ -107,7 +107,7 @@ public final class ProjectTuning {
             if (value < field.min || value > field.max) {
                 throw new IllegalArgumentException("error.support.param.range");
             }
-            if (field == Field.POLL_INTERVAL_MS && targetKind == SyncTargetKind.REDIS) {
+            if (field == Field.POLL_INTERVAL_MS && targetKind.isEventTarget()) {
                 throw new IllegalArgumentException("error.support.param.target");
             }
             if (!appliesTo(field, strategy, targetKind)) {
@@ -163,7 +163,7 @@ public final class ProjectTuning {
             case BATCH_SIZE, FULL_LOAD_PARALLELISM -> true;
             // A Redis target has no Quartz trigger at all: the interval would be dead config.
             case POLL_INTERVAL_MS -> !strategy.isLogCdc()
-                    && targetKind != SyncTargetKind.REDIS;
+                    && !targetKind.isEventTarget();
             case CDC_IDLE_POLL_MS -> strategy == CaptureStrategy.LOGMINER_CDC
                     || strategy == CaptureStrategy.PG_LOGICAL_CDC
                     || strategy == CaptureStrategy.SQLSERVER_CDC
@@ -188,7 +188,7 @@ public final class ProjectTuning {
     public static void requireCursorApplicable(SyncConfig config, SyncTargetKind targetKind) {
         CaptureStrategy strategy = config.getCaptureStrategyOrDefault();
         if (strategy.isLogCdc() || strategy == CaptureStrategy.FULL_COMPARE
-                || targetKind == SyncTargetKind.REDIS) {
+                || targetKind.isEventTarget()) {
             // IllegalArgumentException so a tool call surfaces the specific key instead of
             // the registry's generic "tool failed".
             throw new IllegalArgumentException("error.project.cursor.not.polling");
@@ -198,7 +198,7 @@ public final class ProjectTuning {
     /** Log CDC has no Quartz trigger, and a Redis target has no JDBC cycle to schedule. */
     public static void requireScheduleApplicable(SyncConfig config, SyncTargetKind targetKind) {
         if (config.getCaptureStrategyOrDefault().isLogCdc()
-                || targetKind == SyncTargetKind.REDIS) {
+                || targetKind.isEventTarget()) {
             throw new IllegalArgumentException("error.project.schedule.not.polling");
         }
     }

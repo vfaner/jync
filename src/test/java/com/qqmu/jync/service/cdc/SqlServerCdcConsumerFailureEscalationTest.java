@@ -433,7 +433,7 @@ class SqlServerCdcConsumerFailureEscalationTest {
         when(positionStore.find(1L)).thenReturn(Optional.empty());
         CdcBaselineService baselineService = mock(CdcBaselineService.class);
         doThrow(new LockLostException("lease lost mid-baseline"))
-                .when(baselineService).runBaseline(any(), any());
+                .when(baselineService).runBaseline(any(), any(), any());
         SyncStateWriter stateWriter = mock(SyncStateWriter.class);
         SyncLockService.LockHandle lock = mock(SyncLockService.LockHandle.class);
         when(lock.renew()).thenReturn(false);

@@ -98,9 +98,9 @@
                    空跑。禁用并说明原因,服务端仍做兜底拒绝(stale 页面/直接调 API)。
                    CDC 不受同步选项影响,服务端与这里都不会因此禁用。 */-->
             <button type="button" class="btn btn-ok btn-sm" th:unless="${project.enabled}"
-                    th:disabled="${noSyncWorkMessage != null}"
+                    th:disabled="${startBlockedMessage != null}"
                     data-role="api-btn" data-reload="true"
-                    th:title="${noSyncWorkMessage != null} ? ${noSyncWorkMessage} : #{project.startHelp}"
+                    th:title="${startBlockedMessage != null} ? ${startBlockedMessage} : #{project.startHelp}"
                     th:attr="data-action=@{/api/projects/{id}/start(id=${project.id})},
                              data-default-title=#{project.startHelp},
                              data-busy-text=#{common.loading}">
@@ -143,7 +143,7 @@
                 <span th:text="#{cdc.rebaseline.button}">Rebuild baseline</span>
             </button>
             <button type="button" class="btn btn-ghost btn-sm"
-                    th:if="${cdcActive and !isRedisTarget and cdcBaselinePending
+                    th:if="${cdcActive and !isRedisTarget and !isKafkaTarget and cdcBaselinePending
                               and cdcPosition != null and task != null and task.status != null
                               and task.status.name() == 'ERROR'}"
                     data-role="api-btn" data-reload="true" data-cdc-visibility="cdc"
@@ -164,7 +164,7 @@
             <!--/* CDC 任务的进度行不参与续流,清空进度是空操作;全量重载的入口是
                    旁边的「重建基线」。服务端同样会拒绝,这里只是不去点一个死按钮。 */-->
             <button type="button" class="btn btn-outline-danger btn-sm"
-                    th:if="${!isRedisTarget}"
+                    th:if="${!isRedisTarget and !isKafkaTarget}"
                     th:classappend="${cdcActive} ? 'is-hidden' : ''"
                     data-role="api-btn" data-reload="true" data-cdc-visibility="non-cdc"
                     th:attr="data-action=@{/api/projects/{id}/reset(id=${project.id})},
@@ -194,14 +194,14 @@
         </div>
         <!--/* 禁用态的按钮不会弹 tooltip，这里把原因直接写在页面上。 */-->
         <p class="small muted" style="margin:11px 0 0"
-           th:if="${access.canEdit(project.ownerUsername) and noSyncWorkMessage != null}"
-           th:text="${noSyncWorkMessage}">No sync objects selected</p>
+           th:if="${access.canEdit(project.ownerUsername) and startBlockedMessage != null}"
+           th:text="${startBlockedMessage}">No sync objects selected</p>
         <!--/* 停用项目上的重建基线只清进度和错误状态,不启动消费者(服务端强制):
                全量加载是消费者线程的一部分,巡检又只保留启用项目的消费者,先起后停
                必然打断基线,页面还会同时出现「已停止」与「CDC 运行中」。把「启用后
                才全量」明说,别让用户猜。 */-->
         <p class="small muted" id="cdc-rebaseline-disabled-hint" style="margin:11px 0 0"
-           th:if="${access.canEdit(project.ownerUsername) and cdcActive and !isRedisTarget and !project.enabled}"
+           th:if="${access.canEdit(project.ownerUsername) and cdcActive and !isRedisTarget and !isKafkaTarget and !project.enabled}"
            data-cdc-visibility="cdc"
            th:text="#{cdc.rebaseline.disabled.hint}">Disabled-project rebaseline hint</p>
         <p class="small muted" style="margin:11px 0 0" th:if="${access.canEdit(project.ownerUsername) and !cdcActive}"

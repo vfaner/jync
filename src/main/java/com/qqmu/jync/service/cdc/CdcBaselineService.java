@@ -47,6 +47,9 @@ public class CdcBaselineService {
     private final DataSourceManager dataSourceManager;
     private final SyncEngine engine;
     private final RedisBaselineService redisBaseline;
+    /** Optional so hand-built baseline tests keep their constructor; Spring injects it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.KafkaBaselineService kafkaBaseline;
     private final AutoSyncService autoSync;
 
     /**
@@ -313,7 +316,13 @@ public class CdcBaselineService {
         // first, so this branch is only the "continue unfinished baseline" path.
         if (ctx.getProject().getTargetKindOrDefault() != SyncTargetKind.REDIS) {
             CdcPosition existing = positionStore.find(projectId).orElse(null);
-            if (existing != null && !Boolean.TRUE.equals(existing.isBaselineDone())) {
+            // A kind switch resets the row without deleting it (the Redis key contract lives
+            // there), so a not-done row may carry no anchor at all. Treating it as a resume
+            // would mark the baseline done while the next consumer has nowhere to start —
+            // on a skip-full-load Kafka target that silently drops every change. Only a row
+            // that still has a capture position can actually resume.
+            if (existing != null && !Boolean.TRUE.equals(existing.isBaselineDone())
+                    && hasAnchor(existing)) {
                 log.info("CDC baseline for project {} resumes from its existing anchor;"
                         + " completed tables and chunk checkpoints are kept", projectId);
                 return existing.getScn();
@@ -410,7 +419,7 @@ public class CdcBaselineService {
                         && strategy != CaptureStrategy.LOGMINER_CDC
                         && strategy != CaptureStrategy.SQLSERVER_CDC
                         && strategy != CaptureStrategy.YSTREAM_CDC)
-                || ctx.getProject().getTargetKindOrDefault() == SyncTargetKind.REDIS) {
+                || ctx.getProject().getTargetKindOrDefault().isEventTarget()) {
             return false;
         }
         List<String> added;
@@ -571,11 +580,24 @@ public class CdcBaselineService {
         }
     }
 
+    /** Whether the row still carries a capture position for any supported log engine. */
+    static boolean hasAnchor(CdcPosition position) {
+        return position.getBinlogFile() != null || position.getBinlogPos() != null
+                || (position.getGtidSet() != null && !position.getGtidSet().isBlank())
+                || position.getScn() != null
+                || (position.getLsn() != null && !position.getLsn().isBlank());
+    }
+
     private static String quoted(String identifier) {
         return "\"" + identifier.replace("\"", "\"\"") + "\"";
     }
 
     public void runBaseline(SyncContext ctx, BooleanSupplier lockRenewer) {
+        runBaseline(ctx, lockRenewer, null);
+    }
+
+    public void runBaseline(SyncContext ctx, BooleanSupplier lockRenewer,
+                            CdcRuntimeStats stats) {
         long projectId = ctx.getProject().getId();
         // LogMiner only: the SCN the full load anchored at, checked against the source's
         // archive floor once the load finishes (see assertArchiveStillCovers).
@@ -589,6 +611,21 @@ public class CdcBaselineService {
                 // reset rather than the row deleted, because the row also carries the contract
                 // of the keys the partial baseline already wrote.
                 redisBaseline.run(ctx, lockRenewer, this::recordBaselineAnchor);
+                return;
+            }
+            if (ctx.getProject().getTargetKindOrDefault() == SyncTargetKind.KAFKA) {
+                if (kafkaBaseline == null) {
+                    throw new IllegalStateException("Kafka baseline bean is not wired");
+                }
+                // The Kafka baseline records the same anchor and publishes either SNAPSHOT
+                // events or, when the target skips the full load, nothing at all.
+                kafkaBaseline.run(ctx, lockRenewer, this::recordBaselineAnchor,
+                        stats,
+                        scn -> {
+                            if (scn > 0) {
+                                assertArchiveStillCovers(ctx.getSourceConfig(), scn);
+                            }
+                        });
                 return;
             }
             com.qqmu.jync.service.fanout.FanoutRuntime fanout =

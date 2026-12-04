@@ -140,6 +140,37 @@ class ProjectControllerConfigAjaxTest {
     }
 
     @Test
+    void savingAKafkaProjectKeepsOptionsItsPageNeverRenders() throws Exception {
+        // The options/schedule/performance cards are hidden for Kafka too, so their fields
+        // are absent from the submission; the form defaults must not overwrite the stored
+        // values (a switch back to a JDBC target would otherwise start with them all off).
+        Project project = new Project();
+        project.setId(1L);
+        project.setName("proj");
+        project.setEnabled(false);
+        project.setTargetKind(com.qqmu.jync.model.SyncTargetKind.KAFKA);
+        when(projectService.findById(1L)).thenReturn(Optional.of(project));
+        SyncConfig config = new SyncConfig();
+        config.setCaptureStrategy(CaptureStrategy.BINLOG_CDC);
+        config.setSyncData(true);
+        config.setBatchSize(777);
+        config.setFullLoadParallelism(3);
+        when(projectService.loadConfig(project)).thenReturn(config);
+
+        mvc.perform(post("/projects/1/config").with(csrf())
+                        .header("X-Jync-Ajax", "1")
+                        .param("objectSelectionExplicit", "true")
+                        .param("tables", "orders")
+                        .param("captureStrategy", "BINLOG_CDC"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true));
+
+        assertThat(config.isSyncData()).isTrue();
+        assertThat(config.getBatchSize()).isEqualTo(777);
+        assertThat(config.getFullLoadParallelism()).isEqualTo(3);
+    }
+
+    @Test
     void aPlainFormPostKeepsTheRedirectAndItsFlashMessage() throws Exception {
         stubStoppedProject();
 

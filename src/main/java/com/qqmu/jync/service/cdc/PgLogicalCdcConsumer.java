@@ -292,7 +292,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 Thread walSampler = startBaselineWalSampler(slotName,
                         BASELINE_WAL_SAMPLE_INTERVAL_MS, dialect);
                 try {
-                    baselineService.runBaseline(ctx, lock::renew);
+                    baselineService.runBaseline(ctx, lock::renew, stats);
                 } finally {
                     stopBaselineWalSampler(walSampler);
                 }

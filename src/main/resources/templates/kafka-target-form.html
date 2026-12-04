@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: page(~{::content}, ~{::scripts}, 'databases', 'kafka.targets.title')}">
+<body>
+<th:block th:fragment="content" th:remove="tag">
+<div th:remove="tag">
+
+    <div class="page-head">
+        <div>
+            <h1 th:text="${form.id != null} ? #{kafka.target.form.edit} : #{kafka.target.form.new}">New Kafka target</h1>
+            <p class="sub" th:text="#{kafka.target.form.hint}">Publishes CDC changes as JSON events. Used only as a target.</p>
+        </div>
+        <div class="page-actions">
+            <a class="btn btn-ghost btn-sm" th:href="@{/kafka/targets}">
+                <svg class="ico"><use href="#arrow-left"/></svg>
+                <span th:text="#{common.back}">Back</span>
+            </a>
+        </div>
+    </div>
+
+    <div th:if="${errorDetail != null}" class="alert alert-danger" th:text="${errorDetail}">Connection failed</div>
+
+    <div class="kafka-form-layout">
+        <div class="kafka-form-main">
+        <form method="post" id="kafka-target-form"
+              th:action="@{/kafka/targets/save}" th:object="${form}">
+            <input type="hidden" th:field="*{id}">
+
+            <div class="card">
+                <div class="card-head">
+                    <h2><svg class="ico"><use href="#send"/></svg>
+                        <span th:text="#{kafka.target.form.endpoint}">Broker and topic</span></h2>
+                </div>
+                <div class="card-body">
+                    <div class="field">
+                        <label for="name">
+                            <span th:text="#{common.name}">Name</span><span class="req">*</span>
+                        </label>
+                        <input type="text" class="input" id="name" th:field="*{name}"
+                               required maxlength="128" autocomplete="off">
+                    </div>
+
+                    <div class="field">
+                        <label for="bootstrapServers">
+                            <span th:text="#{kafka.target.form.bootstrap}">Bootstrap servers</span><span class="req">*</span>
+                        </label>
+                        <input type="text" class="input mono" id="bootstrapServers"
+                               th:field="*{bootstrapServers}" required maxlength="512"
+                               placeholder="kafka1:9092,kafka2:9092" autocomplete="off">
+                        <div class="help" th:text="#{kafka.target.form.bootstrapHelp}">Comma-separated host:port list.</div>
+                    </div>
+
+                    <div class="grid-2">
+                        <div class="field">
+                            <label for="topicTemplate">
+                                <span th:text="#{kafka.target.form.topic}">Topic template</span><span class="req">*</span>
+                            </label>
+                            <input type="text" class="input mono" id="topicTemplate"
+                                   th:field="*{topicTemplate}" required maxlength="255"
+                                   placeholder="jync-changes" autocomplete="off">
+                            <div class="help" th:text="#{kafka.target.form.topicHelp}">
+                                One topic, or placeholders {table}, {schema}, {projectId}.
+                            </div>
+                        </div>
+                        <div class="field">
+                            <label for="clientId" th:text="#{kafka.target.form.clientId}">Client ID</label>
+                            <input type="text" class="input mono" id="clientId" th:field="*{clientId}"
+                                   maxlength="128" autocomplete="off">
+                            <div class="help" th:text="#{kafka.target.form.clientIdHelp}">Optional; defaults to jync-kafka-&lt;target id&gt;.</div>
+                        </div>
+                    </div>
+
+                    <div class="grid-3">
+                        <div class="field">
+                            <label for="compressionType" th:text="#{kafka.target.form.compression}">Compression</label>
+                            <select class="select" id="compressionType" th:field="*{compressionType}">
+                                <option value="none">none</option>
+                                <option value="lz4">lz4</option>
+                                <option value="snappy">snappy</option>
+                                <option value="gzip">gzip</option>
+                                <option value="zstd">zstd</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="lingerMs" th:text="#{kafka.target.form.linger}">Linger (ms)</label>
+                            <input type="number" class="input" id="lingerMs" th:field="*{lingerMs}"
+                                   min="0" max="1000">
+                        </div>
+                        <div class="field">
+                            <label for="maxRequestBytes" th:text="#{kafka.target.form.maxRequest}">Max request (bytes)</label>
+                            <input type="number" class="input" id="maxRequestBytes"
+                                   th:field="*{maxRequestBytes}" min="1024" max="20971520">
+                        </div>
+                    </div>
+                    <div class="help" th:text="#{kafka.target.form.producerHelp}">Producer tuning help.</div>
+
+                    <div class="field">
+                        <label class="switch">
+                            <input type="checkbox" th:field="*{skipFullLoad}">
+                            <span class="track"></span>
+                            <span class="switch-text"><strong th:text="#{kafka.target.form.skipFullLoad}">Skip the initial snapshot</strong></span>
+                        </label>
+                        <div class="help" th:text="#{kafka.target.form.skipFullLoadHelp}">
+                            Off: publish existing rows as SNAPSHOT events first. On: only changes after start.
+                        </div>
+                    </div>
+
+                    <div class="field">
+                        <label for="description" th:text="#{common.description}">Description</label>
+                        <input type="text" class="input" id="description" th:field="*{description}"
+                               maxlength="512">
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-head">
+                    <h2><svg class="ico"><use href="#shield-check"/></svg>
+                        <span th:text="#{kafka.target.form.security}">Security</span></h2>
+                </div>
+                <div class="card-body">
+                    <div class="grid-2">
+                        <div class="field">
+                            <label for="securityProtocol" th:text="#{kafka.target.form.protocol}">Security protocol</label>
+                            <select class="select" id="securityProtocol" th:field="*{securityProtocol}">
+                                <option value="PLAINTEXT">PLAINTEXT</option>
+                                <option value="SSL">SSL</option>
+                                <option value="SASL_PLAINTEXT">SASL_PLAINTEXT</option>
+                                <option value="SASL_SSL">SASL_SSL</option>
+                            </select>
+                        </div>
+                        <div class="field" id="sasl-mechanism-field">
+                            <label for="saslMechanism" th:text="#{kafka.target.form.mechanism}">SASL mechanism</label>
+                            <select class="select" id="saslMechanism" th:field="*{saslMechanism}">
+                                <option value="">--</option>
+                                <option value="PLAIN">PLAIN</option>
+                                <option value="SCRAM-SHA-256">SCRAM-SHA-256</option>
+                                <option value="SCRAM-SHA-512">SCRAM-SHA-512</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="grid-2" id="sasl-credentials">
+                        <div class="field">
+                            <label for="saslUsername" th:text="#{kafka.target.form.username}">SASL username</label>
+                            <input type="text" class="input" id="saslUsername" th:field="*{saslUsername}"
+                                   maxlength="255" autocomplete="off">
+                        </div>
+                        <div class="field">
+                            <label for="rawPassword" th:text="#{kafka.target.form.password}">SASL password</label>
+                            <input type="password" class="input" id="rawPassword" name="rawPassword"
+                                   autocomplete="new-password">
+                            <div class="help" th:if="${form.id != null}"
+                                 th:text="#{kafka.target.form.passwordKeep}">Leave blank to keep the stored password.</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-body btn-row">
+                    <button type="submit" class="btn btn-primary">
+                        <svg class="ico"><use href="#check-lg"/></svg>
+                        <span th:text="#{common.save}">Save</span>
+                    </button>
+                    <button type="submit" class="btn btn-ghost"
+                            th:formaction="@{/kafka/targets/verify}">
+                        <svg class="ico"><use href="#plug"/></svg>
+                        <span th:text="#{common.test}">Test connection</span>
+                    </button>
+                    <a class="btn btn-ghost" th:href="@{/kafka/targets}"
+                       th:text="#{common.cancel}">Cancel</a>
+                </div>
+            </div>
+        </form>
+        </div>
+
+        <aside class="card kafka-sample">
+            <div class="card-head">
+                <h2><svg class="ico"><use href="#code-square"/></svg>
+                    <span th:text="#{kafka.sample.title}">Message example</span></h2>
+            </div>
+            <div class="card-body">
+                <p class="small muted" th:text="#{kafka.sample.hint}">Consume by table + primary key.</p>
+                <div class="kafka-sample-label" th:text="#{kafka.sample.key}">Record key</div>
+                <pre class="code-block kafka-sample-code">{"schema":"shop","table":"orders","pk":{"ID":42}}</pre>
+                <div class="kafka-sample-label" th:text="#{kafka.sample.value}">Record value</div>
+                <pre class="code-block kafka-sample-code">{
+  "event": "jync.change",
+  "projectId": 1,
+  "schema": "shop",
+  "table": "orders",
+  "op": "UPSERT",
+  "pk": {"ID": 42},
+  "after": {"ID": 42, "NAME": "widget", "AMOUNT": "12.50"},
+  "at": "2026-12-04T09:30:00Z"
+}</pre>
+                <p class="small muted" th:text="#{kafka.sample.ops}">UPSERT, DELETE, SNAPSHOT.</p>
+                <p class="small muted" th:text="#{kafka.sample.headers}">Headers.</p>
+            </div>
+        </aside>
+    </div>
+
+</div>
+</th:block>
+
+<th:block th:fragment="scripts" th:remove="tag">
+<script>
+(function () {
+    var protocol = document.getElementById('securityProtocol');
+    var mechanism = document.getElementById('sasl-mechanism-field');
+    var credentials = document.getElementById('sasl-credentials');
+    if (!protocol || !mechanism || !credentials) { return; }
+    function apply() {
+        var sasl = protocol.value.indexOf('SASL') === 0;
+        mechanism.classList.toggle('is-hidden', !sasl);
+        credentials.classList.toggle('is-hidden', !sasl);
+    }
+    protocol.addEventListener('change', apply);
+    apply();
+})();
+</script>
+</th:block>
+</body>
+</html>

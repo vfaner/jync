@@ -1,0 +1,100 @@
+package com.qqmu.jync.service.kafka;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+
+import java.sql.SQLException;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.apache.kafka.clients.producer.Callback;
+import org.apache.kafka.clients.producer.Producer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.KafkaException;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import com.qqmu.jync.dto.SyncConfig;
+import com.qqmu.jync.dto.meta.TableMeta;
+import com.qqmu.jync.model.KafkaTarget;
+import com.qqmu.jync.model.Project;
+import com.qqmu.jync.service.cdc.CdcRuntimeStats;
+import com.qqmu.jync.service.cdc.CdcTableBinding;
+import com.qqmu.jync.service.sync.SyncContext;
+
+class KafkaCdcTargetTransactionTest {
+
+    @Test
+    void upsertsAndDeletesAreSentAndFlushedBeforeTheTransactionCommits() throws Exception {
+        Producer<String, String> producer = mock(Producer.class);
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        KafkaCdcTargetTransaction tx = transaction(producer, stats);
+        CdcTableBinding binding = binding();
+
+        tx.applyUpserts(binding, List.of(row(1L, "one")));
+        tx.applyDeletes(binding, List.of(row(2L, "two")));
+        tx.commit();
+
+        ArgumentCaptor<ProducerRecord<String, String>> records =
+                ArgumentCaptor.forClass(ProducerRecord.class);
+        verify(producer, times(2)).send(records.capture(), any(Callback.class));
+        verify(producer).flush();
+        assertThat(records.getAllValues().get(0).topic()).isEqualTo("jync-orders");
+        assertThat(records.getAllValues().get(0).value()).contains("\"op\":\"UPSERT\"");
+        assertThat(records.getAllValues().get(1).value()).contains("\"op\":\"DELETE\"");
+        // Per-table counters already advance the project-wide totals; counting the sums
+        // again would show every streamed row twice on the detail card.
+        assertThat(stats.getRowsApplied()).isEqualTo(2L);
+    }
+
+    @Test
+    void aSynchronousProduceFailureDoesNotAdvanceThePosition() {
+        Producer<String, String> producer = mock(Producer.class);
+        doThrow(new KafkaException("broker down")).when(producer)
+                .send(any(ProducerRecord.class), any(Callback.class));
+        KafkaCdcTargetTransaction tx = transaction(producer);
+
+        assertThatThrownBy(() -> tx.applyUpserts(binding(), List.of(row(1L, "one"))))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("Kafka send failed");
+    }
+
+    private static KafkaCdcTargetTransaction transaction(Producer<String, String> producer) {
+        return transaction(producer, new CdcRuntimeStats());
+    }
+
+    private static KafkaCdcTargetTransaction transaction(Producer<String, String> producer,
+                                                        CdcRuntimeStats stats) {
+        Project project = new Project();
+        project.setId(7L);
+        SyncContext ctx = SyncContext.builder()
+                .project(project)
+                .config(new SyncConfig())
+                .build();
+        KafkaTarget target = new KafkaTarget();
+        target.setId(3L);
+        target.setName("events");
+        target.setTopicTemplate("jync-{table}");
+        return new KafkaCdcTargetTransaction(ctx, target, producer, stats);
+    }
+
+    private static CdcTableBinding binding() {
+        TableMeta meta = new TableMeta();
+        meta.setName("orders");
+        meta.setPrimaryKeys(List.of("ID"));
+        return CdcTableBinding.of("shop", "orders", meta, "orders", null);
+    }
+
+    private static Map<String, Object> row(Long id, String name) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("ID", id);
+        row.put("NAME", name);
+        return row;
+    }
+}

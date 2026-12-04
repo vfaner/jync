@@ -227,6 +227,20 @@ public class SyncContextFactory {
                 .build();
     }
 
+    /**
+     * A source-only context for a Kafka target: like {@link #buildForRedis}, the target has no
+     * JDBC endpoint to resolve. Topic and producer settings live on {@code KafkaTarget}, not in
+     * the project's sync config.
+     */
+    public SyncContext buildForKafka(Project project, String lockOwner,
+                                     BooleanSupplier lockRenewer, BooleanSupplier stopRequested) {
+        return buildSourceOnly(project, parseConfig(project)).toBuilder()
+                .lockOwner(lockOwner)
+                .lockRenewer(lockRenewer)
+                .stopRequested(stopRequested)
+                .build();
+    }
+
     /** Hard ceiling on a full-load batch: a statement must stay small whatever is configured. */
     private static final int MAX_FULL_LOAD_BATCH = 20_000;
 

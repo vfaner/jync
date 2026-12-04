@@ -33,6 +33,7 @@ import com.qqmu.jync.model.MigrationConnection;
 import com.qqmu.jync.model.MigrationTask;
 import com.qqmu.jync.model.OaAuthConfig;
 import com.qqmu.jync.model.Project;
+import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.model.RedisTarget;
 import com.qqmu.jync.model.SyncProgress;
 import com.qqmu.jync.model.SyncTargetKind;
@@ -52,6 +53,7 @@ import com.qqmu.jync.repository.MigrationConnectionRepository;
 import com.qqmu.jync.repository.MigrationTaskRepository;
 import com.qqmu.jync.repository.OaAuthConfigRepository;
 import com.qqmu.jync.repository.ProjectRepository;
+import com.qqmu.jync.repository.KafkaTargetRepository;
 import com.qqmu.jync.repository.RedisTargetRepository;
 import com.qqmu.jync.repository.SyncProgressRepository;
 import com.qqmu.jync.repository.SystemSettingRepository;
@@ -79,6 +81,7 @@ public class ConfigImportService {
     /** What the page reports after a successful import. */
     public record ImportResult(int databases,
                                int redisTargets,
+                               int kafkaTargets,
                                int migrationConnections,
                                int projects,
                                int etlBatches,
@@ -103,6 +106,7 @@ public class ConfigImportService {
 
     private final DatabaseConfigRepository databaseConfigs;
     private final RedisTargetRepository redisTargets;
+    private final KafkaTargetRepository kafkaTargets;
     private final MigrationConnectionRepository migrationConnections;
     private final ProjectRepository projects;
     private final EtlBatchRepository etlBatches;
@@ -129,6 +133,7 @@ public class ConfigImportService {
                                ObjectMapper objectMapper,
                                DatabaseConfigRepository databaseConfigs,
                                RedisTargetRepository redisTargets,
+                               KafkaTargetRepository kafkaTargets,
                                MigrationConnectionRepository migrationConnections,
                                ProjectRepository projects,
                                EtlBatchRepository etlBatches,
@@ -154,6 +159,7 @@ public class ConfigImportService {
         this.objectMapper = objectMapper;
         this.databaseConfigs = databaseConfigs;
         this.redisTargets = redisTargets;
+        this.kafkaTargets = kafkaTargets;
         this.migrationConnections = migrationConnections;
         this.projects = projects;
         this.etlBatches = etlBatches;
@@ -254,6 +260,26 @@ public class ConfigImportService {
             redisIds.put(dto.id(), redisTargets.save(target).getId());
         }
 
+        Map<Long, Long> kafkaIds = new HashMap<>();
+        for (ConfigPackageDtos.KafkaTargetDto dto : content.kafkaTargets()) {
+            KafkaTarget target = new KafkaTarget();
+            target.setName(dto.name());
+            target.setBootstrapServers(dto.bootstrapServers());
+            target.setTopicTemplate(dto.topicTemplate());
+            target.setClientId(dto.clientId());
+            target.setSecurityProtocol(dto.securityProtocol());
+            target.setSaslMechanism(dto.saslMechanism());
+            target.setSaslUsername(dto.saslUsername());
+            target.setSaslPasswordEnc(secrets.kafkaPassword.get(dto.id()));
+            target.setSkipFullLoad(dto.skipFullLoad());
+            target.setCompressionType(dto.compressionType());
+            target.setLingerMs(dto.lingerMs());
+            target.setMaxRequestBytes(dto.maxRequestBytes());
+            target.setDescription(dto.description());
+            target.setOwnerUsername(dto.ownerUsername());
+            kafkaIds.put(dto.id(), kafkaTargets.save(target).getId());
+        }
+
         Map<Long, Long> migrationIds = new HashMap<>();
         for (ConfigPackageDtos.MigrationConnectionDto dto : content.migrationConnections()) {
             MigrationConnection connection = new MigrationConnection();
@@ -291,9 +317,15 @@ public class ConfigImportService {
             if (project.getTargetKindOrDefault() == SyncTargetKind.REDIS) {
                 project.setTargetRedisId(map(redisIds, dto.targetRedisId()));
                 project.setTargetDbId(null);
+                project.setTargetKafkaId(null);
+            } else if (project.getTargetKindOrDefault() == SyncTargetKind.KAFKA) {
+                project.setTargetKafkaId(map(kafkaIds, dto.targetKafkaId()));
+                project.setTargetDbId(null);
+                project.setTargetRedisId(null);
             } else {
                 project.setTargetDbId(map(databaseIds, dto.targetDbId()));
                 project.setTargetRedisId(null);
+                project.setTargetKafkaId(null);
             }
             project.setSyncConfig(remapFanoutTargets(dto.syncConfig(), databaseIds,
                     redisIds));
@@ -386,7 +418,7 @@ public class ConfigImportService {
 
         return new ImportResult(
                 content.databaseConfigs().size(), content.redisTargets().size(),
-                content.migrationConnections().size(), content.projects().size(),
+                content.kafkaTargets().size(), content.migrationConnections().size(), content.projects().size(),
                 content.etlBatches().size(), content.etlTasks().size(),
                 content.migrationTasks().size(), content.aiProviders().size(),
                 userCounts[0], userCounts[1], settingCounts[0], stateImported,
@@ -395,7 +427,8 @@ public class ConfigImportService {
 
     private void requireEmptyDatabase() {
         if (databaseConfigs.count() > 0 || redisTargets.count() > 0
-                || migrationConnections.count() > 0 || projects.count() > 0
+                || kafkaTargets.count() > 0 || migrationConnections.count() > 0
+                || projects.count() > 0
                 || etlBatches.count() > 0 || etlTasks.count() > 0
                 || migrationTasks.count() > 0 || aiProviders.count() > 0
                 || syncProgress.count() > 0 || cdcPositions.count() > 0
@@ -419,6 +452,7 @@ public class ConfigImportService {
         Set<Long> databaseIds = ids(content.databaseConfigs(),
                 ConfigPackageDtos.DatabaseConfigDto::id);
         Set<Long> redisIds = ids(content.redisTargets(), ConfigPackageDtos.RedisTargetDto::id);
+        Set<Long> kafkaIds = ids(content.kafkaTargets(), ConfigPackageDtos.KafkaTargetDto::id);
         Set<Long> migrationIds = ids(content.migrationConnections(),
                 ConfigPackageDtos.MigrationConnectionDto::id);
         Set<Long> batchIds = ids(content.etlBatches(), ConfigPackageDtos.EtlBatchDto::id);
@@ -427,6 +461,7 @@ public class ConfigImportService {
             require(databaseIds, project.sourceDbId());
             require(databaseIds, project.targetDbId());
             require(redisIds, project.targetRedisId());
+            require(kafkaIds, project.targetKafkaId());
             // Dangling ids above are one problem; a combination the UI can never produce is
             // another. A REDIS project without its Redis target imports "successfully" and
             // then cannot be rebuilt at all — refuse the whole package while it is still
@@ -437,6 +472,10 @@ public class ConfigImportService {
                     ? SyncTargetKind.JDBC : project.targetKind();
             if (kind == SyncTargetKind.REDIS) {
                 if (project.targetRedisId() == null) {
+                    throw new ConfigPackageException("error.config.import.targetKindInvalid");
+                }
+            } else if (kind == SyncTargetKind.KAFKA) {
+                if (project.targetKafkaId() == null) {
                     throw new ConfigPackageException("error.config.import.targetKindInvalid");
                 }
             } else if (project.targetDbId() == null
@@ -540,6 +579,10 @@ public class ConfigImportService {
         }
         for (ConfigPackageDtos.RedisTargetDto dto : content.redisTargets()) {
             secrets.redisPassword.put(dto.id(),
+                    translator.toTargetKey(dto.passwordEnc(), sourcePassword, sourceSalt));
+        }
+        for (ConfigPackageDtos.KafkaTargetDto dto : content.kafkaTargets()) {
+            secrets.kafkaPassword.put(dto.id(),
                     translator.toTargetKey(dto.passwordEnc(), sourcePassword, sourceSalt));
         }
         for (ConfigPackageDtos.MigrationConnectionDto dto : content.migrationConnections()) {
@@ -836,6 +879,7 @@ public class ConfigImportService {
         private final Map<Long, String> databasePassword = new HashMap<>();
         private final Map<Long, String> databaseMinerPassword = new HashMap<>();
         private final Map<Long, String> redisPassword = new HashMap<>();
+        private final Map<Long, String> kafkaPassword = new HashMap<>();
         private final Map<Long, String> migrationPassword = new HashMap<>();
         private final Map<Long, String> migrationApiKey = new HashMap<>();
         private final Map<Long, String> aiApiKey = new HashMap<>();

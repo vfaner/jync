@@ -200,6 +200,26 @@ class CdcBaselineServiceTest {
     }
 
     @Test
+    void aResetRowWithoutAnAnchorDoesNotCountAsAResume() throws SQLException {
+        // Switching a project's target kind resets the row (the Redis key contract lives in
+        // it) but clears the capture columns. Treating that as a resume would leave the new
+        // target with no anchor at all — a skip-full-load Kafka retry would silently drop
+        // every change made before it started streaming.
+        CdcPosition reset = new CdcPosition();
+        reset.setProjectId(7L);
+        reset.setBaselineDone(false);
+        when(positionStore.find(7L)).thenReturn(java.util.Optional.of(reset));
+        Connection sourceConn = stubSource("mysql-bin.000004", 400L, "OFF", null);
+        when(dataSourceManager.getConnection(any())).thenReturn(sourceConn);
+
+        Long anchor = service.recordBaselineAnchor(ctx(7L));
+
+        assertThat(anchor).isNull();
+        verify(positionStore).recordBaselineStart(eq(7L), eq("mysql-bin.000004"), eq(400L),
+                org.mockito.ArgumentMatchers.isNull(), anyLong());
+    }
+
+    @Test
     void baselineSequenceIsPositionResetRunMarkDone() throws SQLException {
         Connection sourceConn = stubSource("mysql-bin.000003", 154L, "OFF", null);
         when(dataSourceManager.getConnection(any())).thenReturn(sourceConn);

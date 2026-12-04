@@ -17,7 +17,7 @@
 
 Jync 是面向**信创迁移与异构数据集成**的开源同步工具：单个 jar 启动，浏览器完成建连接、选表、配调度与启动；在 **35 种数据库（另支持自定义 JDBC 类型）** 之间持续同步**结构与数据**，另有三条不走 JDBC 的专属迁移链路（Elasticsearch / OpenSearch → Easysearch、MongoDB → MongoDB、MongoDB → KingbaseES）。
 
-不需要 Kafka、Flink、ZooKeeper，也不需要编写作业代码；Apache-2.0 协议，可完全私有化部署、内网离线运行。覆盖全量、轮询、日志 CDC、ETL、Redis 缓存投影与一源多目标分发，并提供可选 AI 运维助手。
+自身不依赖 Kafka、Flink、ZooKeeper，也不需要编写作业代码；如需事件驱动，可把日志 CDC 变更直接发布到 Kafka（可选目标）。Apache-2.0 协议，可完全私有化部署、内网离线运行。覆盖全量、轮询、日志 CDC、ETL、Redis 缓存投影、Kafka 事件目标与一源多目标分发，并提供可选 AI 运维助手。
 
 ## 核心亮点
 
@@ -28,6 +28,7 @@ Jync 是面向**信创迁移与异构数据集成**的开源同步工具：单�
 - **结构与数据一起走**：缺表自动建表、索引、视图与存储过程，内置各方言类型映射与函数转换。
 - **ETL 取数**：按一条 SQL 从源库取数写入 JDBC 目标；OVERWRITE / APPEND / RANGE_OVERWRITE / UPSERT 四种写入模式，支持变量、断点续跑、预检与运行历史。
 - **Redis 缓存投影**：把选中的表投影到 Redis（键前缀、TTL、值格式可选），CDC 变更同步更新或删除。
+- **Kafka 事件目标**：把日志 CDC 变更按行发布为 JSON（UPSERT / DELETE / SNAPSHOT），支持单 topic 或 `{table}` / `{schema}` / `{projectId}` 模板、初始快照开关、压缩与批量参数调优。
 - **专属迁移**：Elasticsearch / OpenSearch → Easysearch、MongoDB → MongoDB、MongoDB → KingbaseES；独立连接模型，带预检、进度 / 取消与运行记录。
 - **安全与 HTTPS**：管理员 / 运维 / 访客三角色与资源归属；BCrypt 口令、连接密码与 Webhook 加密存储、CSRF 防护；支持应用内 TLS 1.2/1.3 或前置代理 HTTPS；元数据库可换 MySQL / PostgreSQL / Oracle / 达梦 DM8 / GaussDB（含 openGauss），内网离线运行。
 - **断点续传**：停机、断网、进程被杀都能从检查点继续；写入幂等，停机期间的变更自动补齐。
@@ -76,6 +77,7 @@ AI 只做**助手**，不参与同步链路：未启用供应商时不产生任�
 - **六类日志 CDC**：MySQL binlog、Oracle LogMiner、达梦 LogMiner、PostgreSQL 系逻辑解码、SQL Server CDC、崖山 YStream。
 - **只作源的引擎**：Doris、ClickHouse、Hive、Impala、TDengine、Elasticsearch、MongoDB 没有日志 CDC，走轮询或全表比对。
 - **Redis 是同步目标**：把每一行按 CDC 投影为 JSON / HASH 缓存，支持 TTL、前缀清扫与基线重建。
+- **Kafka 是事件目标**：日志 CDC 变更按行发布为 JSON 事件，业务按 `(table, pk)` 幂等消费；支持初始快照开关、topic 模板与 SASL/SSL。
 - **自定义数据库**：JDBC URL + 驱动类名 + 驱动 jar，运行时独立类加载，可选方言家族。
 - **需自备驱动**：GBase、神通 Oscar、华为 GaussDB、SAP HANA、ClickHouse、Hive、Impala、TDengine、Elasticsearch、MongoDB 的构件不可再分发，需自备 jar。
 
@@ -190,13 +192,14 @@ com.qqmu.jync
 ## 文档与测试
 
 - **配置与调优**：[docs/configuration.md](docs/configuration.md)
+- **Kafka 事件目标**：[docs/kafka-target.md](docs/kafka-target.md)
 - **容器部署**：[docs/deploy-container.md](docs/deploy-container.md)
 - **安全与数据边界**：[docs/security-data-boundary.md](docs/security-data-boundary.md)
 - **已知限制**：[docs/known-limitations.md](docs/known-limitations.md)
 - **真库验证矩阵**：[docs/verification-matrix.md](docs/verification-matrix.md)
 - **发布说明**：[docs/release-notes/](docs/release-notes/)
 
-`mvn test` 运行全量单元测试，覆盖方言与 SQL 改写、全量与续传、六类 CDC、Redis 投影、专属迁移、ETL、告警、角色归属、AI 助手与安全。真库集成测试（`*IT`）需 Docker，命令见验证矩阵。
+`mvn test` 运行全量单元测试，覆盖方言与 SQL 改写、全量与续传、六类 CDC、Redis 投影、Kafka 事件目标、专属迁移、ETL、告警、角色归属、AI 助手与安全。真库集成测试（`*IT`）需 Docker，命令见验证矩阵。
 
 ## 参与贡献
 

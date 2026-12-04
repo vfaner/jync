@@ -18,6 +18,7 @@ import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.repository.MigrationConnectionRepository;
 import com.qqmu.jync.repository.MigrationTaskRepository;
 import com.qqmu.jync.repository.ProjectRepository;
+import com.qqmu.jync.repository.KafkaTargetRepository;
 import com.qqmu.jync.repository.RedisTargetRepository;
 import com.qqmu.jync.service.AdminAuditService;
 import com.qqmu.jync.service.audit.AuditDetail;
@@ -42,6 +43,7 @@ public class UserAdminService {
     private final ProjectRepository projects;
     private final DatabaseConfigRepository databases;
     private final RedisTargetRepository redisTargets;
+    private final KafkaTargetRepository kafkaTargets;
     private final EtlTaskRepository etlTasks;
     private final EtlBatchRepository etlBatches;
     private final MigrationTaskRepository migrationTasks;
@@ -51,7 +53,8 @@ public class UserAdminService {
 
     public UserAdminService(AppUserRepository users, ProjectRepository projects,
                             DatabaseConfigRepository databases, RedisTargetRepository redisTargets,
-                            EtlTaskRepository etlTasks, EtlBatchRepository etlBatches,
+                            KafkaTargetRepository kafkaTargets, EtlTaskRepository etlTasks,
+                            EtlBatchRepository etlBatches,
                             MigrationTaskRepository migrationTasks,
                             MigrationConnectionRepository migrationConnections,
                             AdminAuditService audit, PasswordEncoder passwordEncoder) {
@@ -59,6 +62,7 @@ public class UserAdminService {
         this.projects = projects;
         this.databases = databases;
         this.redisTargets = redisTargets;
+        this.kafkaTargets = kafkaTargets;
         this.etlTasks = etlTasks;
         this.etlBatches = etlBatches;
         this.migrationTasks = migrationTasks;
@@ -90,6 +94,7 @@ public class UserAdminService {
         return projects.countByOwnerUsername(username)
                 + databases.countByOwnerUsername(username)
                 + redisTargets.countByOwnerUsername(username)
+                + kafkaTargets.countByOwnerUsername(username)
                 + etlTasks.countByOwnerUsername(username)
                 + etlBatches.countByOwnerUsername(username)
                 + migrationTasks.countByOwnerUsername(username)
@@ -132,6 +137,7 @@ public class UserAdminService {
         return projects.renameOwner(oldName, newName)
                 + databases.renameOwner(oldName, newName)
                 + redisTargets.renameOwner(oldName, newName)
+                + kafkaTargets.renameOwner(oldName, newName)
                 + etlTasks.renameOwner(oldName, newName)
                 + etlBatches.renameOwner(oldName, newName)
                 + migrationTasks.renameOwner(oldName, newName)

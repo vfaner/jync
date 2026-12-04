@@ -36,6 +36,10 @@ public enum AuditAction {
     SYSTEM_LOG_PURGE,
     /** A diagnostics bundle was exported, including logs and configuration shape. */
     DIAGNOSTICS_EXPORT,
+    /** A Kafka event target was created or updated. */
+    KAFKA_TARGET_SAVE,
+    /** A Kafka event target was deleted. */
+    KAFKA_TARGET_DELETE,
     /** A Redis cache target was created or updated. */
     REDIS_TARGET_SAVE,
     /** A Redis cache target was deleted. */

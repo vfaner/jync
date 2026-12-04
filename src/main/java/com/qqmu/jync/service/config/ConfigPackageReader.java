@@ -30,6 +30,7 @@ public class ConfigPackageReader {
     public record Content(ConfigPackageDtos.Meta meta,
                           List<ConfigPackageDtos.DatabaseConfigDto> databaseConfigs,
                           List<ConfigPackageDtos.RedisTargetDto> redisTargets,
+                          List<ConfigPackageDtos.KafkaTargetDto> kafkaTargets,
                           List<ConfigPackageDtos.MigrationConnectionDto> migrationConnections,
                           List<ConfigPackageDtos.ProjectDto> projects,
                           List<ConfigPackageDtos.EtlBatchDto> etlBatches,
@@ -94,6 +95,9 @@ public class ConfigPackageReader {
                 parse(entries, "config/redis-targets.json",
                         new TypeReference<List<ConfigPackageDtos.RedisTargetDto>>() {
                         }),
+                parseOptional(entries, "config/kafka-targets.json",
+                        new TypeReference<List<ConfigPackageDtos.KafkaTargetDto>>() {
+                        }, List.of()),
                 parse(entries, "config/migration-connections.json",
                         new TypeReference<List<ConfigPackageDtos.MigrationConnectionDto>>() {
                         }),
@@ -123,6 +127,12 @@ public class ConfigPackageReader {
                         new TypeReference<List<ConfigPackageDtos.SystemSettingDto>>() {
                         }),
                 state);
+    }
+
+    /** Older packages predate the entry; an absent optional file means the empty value. */
+    private <T> T parseOptional(Map<String, byte[]> entries, String name,
+                                TypeReference<T> type, T absent) {
+        return entries.containsKey(name) ? parse(entries, name, type) : absent;
     }
 
     private <T> T parse(Map<String, byte[]> entries, String name, TypeReference<T> type) {

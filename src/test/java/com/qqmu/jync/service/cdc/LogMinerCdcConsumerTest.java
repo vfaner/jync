@@ -119,7 +119,7 @@ class LogMinerCdcConsumerTest {
         t.join(5_000);
 
         assertThat(t.isAlive()).isFalse();
-        verify(baselineService, never()).runBaseline(any(), any());
+        verify(baselineService, never()).runBaseline(any(), any(), any());
         verify(taskStore, never()).recordCdcFailure(anyLong(), any());
         verify(stateWriter, never()).recordLog(anyLong(), any(), anyString(),
                 eq(ChangeType.ERROR), anyString(), anyBoolean(), anyLong());

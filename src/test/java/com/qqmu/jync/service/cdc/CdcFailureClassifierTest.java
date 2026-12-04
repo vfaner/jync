@@ -98,6 +98,19 @@ class CdcFailureClassifierTest {
     }
 
     @Test
+    void anUnencodableOrOversizeKafkaRecordParksInsteadOfReplaying() {
+        // Both failures are deterministic: the same row is re-encoded and re-sent on every
+        // replay, so backoff would loop forever. Park the project with the cause instead.
+        assertThat(CdcFailureClassifier.classify(new IllegalArgumentException(
+                "Kafka event cannot encode a value of type java.sql.Clob")))
+                .isEqualTo(CdcFailureClassifier.Kind.TRANSACTION_TOO_LARGE);
+        assertThat(CdcFailureClassifier.classify(
+                new org.apache.kafka.common.errors.RecordTooLargeException(
+                        "The message is 2097152 bytes when serialized")))
+                .isEqualTo(CdcFailureClassifier.Kind.TRANSACTION_TOO_LARGE);
+    }
+
+    @Test
     void xaOrderingViolationIsFatalNotTransient() {
         // 源端在 XA 分支准备期间提交了别的被跟踪事务/分支交错:重连只会重放同一段流、
         // 再次命中同一处,退避热重连毫无意义。必须一次性停机等人处置(改用轮询或让

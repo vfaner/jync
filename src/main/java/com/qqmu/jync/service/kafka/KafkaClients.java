@@ -1,0 +1,184 @@
+package com.qqmu.jync.service.kafka;
+
+import java.time.Duration;
+import java.util.Map;
+import java.util.Properties;
+import java.util.concurrent.ConcurrentHashMap;
+
+import jakarta.annotation.PreDestroy;
+
+import org.apache.kafka.clients.admin.AdminClient;
+import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.Producer;
+import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.common.serialization.StringSerializer;
+import org.springframework.stereotype.Component;
+
+import com.qqmu.jync.model.KafkaTarget;
+import com.qqmu.jync.util.CryptoUtil;
+
+/**
+ * Builds and caches Kafka producers per target.
+ *
+ * <p>One producer is shared by every consumer run of a target on this node; a producer is
+ * thread-safe. The cache is keyed by the target id and its optimistic version, so editing a
+ * target closes the old producer and the next transaction builds one from the new settings.
+ */
+@Component
+public class KafkaClients {
+
+    private static final Duration ADMIN_TIMEOUT = Duration.ofSeconds(15);
+
+    private final CryptoUtil crypto;
+    private final Map<Long, Holder> producers = new ConcurrentHashMap<>();
+
+    public KafkaClients(CryptoUtil crypto) {
+        this.crypto = crypto;
+    }
+
+    public Producer<String, String> producer(KafkaTarget target) {
+        if (target.getId() == null) {
+            return new KafkaProducer<>(properties(target, plainPassword(target)));
+        }
+        String version = versionOf(target);
+        Holder holder = producers.compute(target.getId(), (id, current) -> {
+            if (current != null && current.version().equals(version)) {
+                return current;
+            }
+            if (current != null) {
+                current.producer().close(Duration.ofSeconds(5));
+            }
+            return new Holder(version, new KafkaProducer<>(
+                    properties(target, plainPassword(target))));
+        });
+        return holder.producer();
+    }
+
+    /**
+     * Checks that the broker answers an AdminClient request. It deliberately does not create or
+     * describe the business topic: topic auto-creation is the broker's policy, and a broker with
+     * auto-create disabled must still pass the form's connectivity test.
+     */
+    public String verify(KafkaTarget target, String rawPassword) {
+        try (AdminClient admin = AdminClient.create(adminProperties(target, rawPassword))) {
+            return admin.describeCluster().clusterId().get(
+                    ADMIN_TIMEOUT.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (Exception e) {
+            throw new IllegalStateException(clean(e, rawPassword), e);
+        }
+    }
+
+    /** Whether the broker already knows the concrete topic; does not create it. */
+    public boolean topicExists(KafkaTarget target, String rawPassword, String topic) {
+        try (AdminClient admin = AdminClient.create(adminProperties(target, rawPassword))) {
+            return admin.listTopics().names().get(ADMIN_TIMEOUT.toMillis(),
+                    java.util.concurrent.TimeUnit.MILLISECONDS).contains(topic);
+        } catch (Exception e) {
+            throw new IllegalStateException(clean(e, rawPassword), e);
+        }
+    }
+
+    private static Properties adminProperties(KafkaTarget target, String rawPassword) {
+        Properties props = new Properties();
+        props.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, target.getBootstrapServers());
+        props.put(AdminClientConfig.CLIENT_ID_CONFIG,
+                target.getClientId() == null || target.getClientId().isBlank()
+                        ? "jync-kafka-verify" : target.getClientId());
+        props.put(AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG, 10000);
+        props.put(AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, (int) ADMIN_TIMEOUT.toMillis());
+        applySecurity(props, target, rawPassword);
+        return props;
+    }
+
+    /** Drops the cached producer for a target that is being deleted or repointed. */
+    public void evict(Long targetId) {
+        if (targetId == null) {
+            return;
+        }
+        Holder holder = producers.remove(targetId);
+        if (holder != null) {
+            holder.producer().close(Duration.ofSeconds(5));
+        }
+    }
+
+    @PreDestroy
+    void close() {
+        producers.values().forEach(holder -> holder.producer().close(Duration.ofSeconds(5)));
+        producers.clear();
+    }
+
+    private Properties properties(KafkaTarget target, String password) {
+        Properties props = new Properties();
+        props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, target.getBootstrapServers());
+        props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+        props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+        props.put(ProducerConfig.CLIENT_ID_CONFIG,
+                target.getClientId() == null || target.getClientId().isBlank()
+                        ? "jync-kafka-" + target.getId() : target.getClientId());
+        props.put(ProducerConfig.ACKS_CONFIG, "all");
+        props.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);
+        props.put(ProducerConfig.RETRIES_CONFIG, Integer.MAX_VALUE);
+        props.put(ProducerConfig.MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION, 5);
+        props.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, 120000);
+        props.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, 30000);
+        props.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, 10000);
+        String compression = target.getCompressionType() == null
+                || target.getCompressionType().isBlank()
+                ? "lz4" : target.getCompressionType().toLowerCase(java.util.Locale.ROOT);
+        props.put(ProducerConfig.COMPRESSION_TYPE_CONFIG, compression);
+        props.put(ProducerConfig.LINGER_MS_CONFIG,
+                target.getLingerMs() == null ? 5 : Math.max(0, target.getLingerMs()));
+        props.put(ProducerConfig.MAX_REQUEST_SIZE_CONFIG,
+                target.getMaxRequestBytes() == null || target.getMaxRequestBytes() <= 0
+                        ? 1_048_576 : target.getMaxRequestBytes());
+        applySecurity(props, target, password);
+        return props;
+    }
+
+    private static void applySecurity(Properties props, KafkaTarget target, String password) {
+        String protocol = target.getSecurityProtocol() == null
+                || target.getSecurityProtocol().isBlank()
+                ? "PLAINTEXT" : target.getSecurityProtocol().toUpperCase(java.util.Locale.ROOT);
+        props.put("security.protocol", protocol);
+        if (!protocol.startsWith("SASL")) {
+            return;
+        }
+        String mechanism = target.getSaslMechanism() == null
+                || target.getSaslMechanism().isBlank()
+                ? "PLAIN" : target.getSaslMechanism().toUpperCase(java.util.Locale.ROOT);
+        props.put("sasl.mechanism", mechanism);
+        String module = mechanism.startsWith("SCRAM")
+                ? "org.apache.kafka.common.security.scram.ScramLoginModule"
+                : "org.apache.kafka.common.security.plain.PlainLoginModule";
+        String user = target.getSaslUsername() == null ? "" : target.getSaslUsername();
+        String pass = password == null ? "" : password;
+        props.put("sasl.jaas.config", module + " required username=\""
+                + escape(user) + "\" password=\"" + escape(pass) + "\";");
+    }
+
+    private String plainPassword(KafkaTarget target) {
+        return target.getSaslPasswordEnc() == null || target.getSaslPasswordEnc().isBlank()
+                ? null : crypto.decrypt(target.getSaslPasswordEnc());
+    }
+
+    private static String versionOf(KafkaTarget target) {
+        return String.valueOf(target.getOptVersion()) + "|" + target.getUpdatedAt();
+    }
+
+    private static String escape(String value) {
+        return value.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    private static String clean(Throwable error, String password) {
+        String message = error.getClass().getSimpleName()
+                + (error.getMessage() == null ? "" : ": " + error.getMessage());
+        if (password != null && !password.isEmpty()) {
+            message = message.replace(password, "***");
+        }
+        return message.length() > 300 ? message.substring(0, 300) : message;
+    }
+
+    private record Holder(String version, Producer<String, String> producer) {
+    }
+}

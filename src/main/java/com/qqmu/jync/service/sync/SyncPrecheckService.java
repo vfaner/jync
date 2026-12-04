@@ -72,6 +72,11 @@ public class SyncPrecheckService {
     private final SyncProperties properties;
     private final RedisTargetService redisTargets;
     private final RedisPrecheckService redisPrecheck;
+    /** Optional so hand-built tests keep their constructor; Spring injects them. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.KafkaTargetRepository kafkaTargets;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargetService;
 
     public SyncPrecheckService(ProjectRepository projectRepository,
                                SyncContextFactory contextFactory,
@@ -103,6 +108,9 @@ public class SyncPrecheckService {
                 .orElseThrow(() -> new IllegalArgumentException("error.project.not.found"));
         if (project.getTargetKindOrDefault() == SyncTargetKind.REDIS) {
             return redisReport(project, started);
+        }
+        if (project.getTargetKindOrDefault() == SyncTargetKind.KAFKA) {
+            return kafkaReport(project, started);
         }
         List<PrecheckReport.Check> checks = new ArrayList<>();
 
@@ -178,6 +186,46 @@ public class SyncPrecheckService {
             checks.addAll(redisPrecheck.precheck(project, target,
                     contextFactory.parseConfig(project)));
         }
+        return report(project, checks, startedNanos);
+    }
+
+    /**
+     * Kafka has no JDBC target to rehearse, so the check is the broker, the topic template and
+     * the snapshot switch — the three things that make the first start succeed or fail.
+     */
+    private PrecheckReport kafkaReport(Project project, long startedNanos) {
+        List<PrecheckReport.Check> checks = new ArrayList<>();
+        com.qqmu.jync.model.KafkaTarget target = project.getTargetKafkaId() == null
+                || kafkaTargets == null ? null
+                : kafkaTargets.findById(project.getTargetKafkaId()).orElse(null);
+        if (target == null || kafkaTargetService == null) {
+            checks.add(error("precheck.kafka.targetMissing", PROJECT, project.getName(),
+                    "precheck.kafka.targetMissing", null));
+            return report(project, checks, startedNanos);
+        }
+        try {
+            kafkaTargetService.probe(target);
+            checks.add(ok("precheck.kafka.clusterOk", CONNECTION, target.getName(),
+                    "precheck.kafka.clusterOk", null));
+        } catch (RuntimeException e) {
+            checks.add(error("precheck.kafka.clusterFailed", CONNECTION, target.getName(),
+                    "precheck.kafka.clusterFailed", messageOf(e)));
+        }
+        try {
+            String topic = com.qqmu.jync.service.kafka.KafkaTopics.resolve(
+                    target.getTopicTemplate(), project.getId(), null, "sample");
+            checks.add(ok("precheck.kafka.topicOk", PROJECT, topic, "precheck.kafka.topicOk",
+                    target.getTopicTemplate()));
+        } catch (RuntimeException e) {
+            checks.add(error("precheck.kafka.topicFailed", PROJECT, project.getName(),
+                    "precheck.kafka.topicFailed", messageOf(e)));
+        }
+        checks.add(new PrecheckReport.Check("precheck.kafka.snapshotEnabled",
+                target.isSkipFullLoad() ? PrecheckReport.Severity.WARN
+                        : PrecheckReport.Severity.OK,
+                PROJECT, project.getName(), target.isSkipFullLoad()
+                        ? "precheck.kafka.snapshotSkipped" : "precheck.kafka.snapshotEnabled",
+                null));
         return report(project, checks, startedNanos);
     }
 

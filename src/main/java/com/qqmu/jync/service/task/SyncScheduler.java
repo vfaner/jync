@@ -93,8 +93,8 @@ public class SyncScheduler {
             return;
         }
         Long projectId = project.getId();
-        if (project.getTargetKindOrDefault() == com.qqmu.jync.model.SyncTargetKind.REDIS) {
-            // A cache target has no JDBC endpoint, so a polling job would fail on every fire
+        if (project.getTargetKindOrDefault().isEventTarget()) {
+            // An event target has no JDBC endpoint, so a polling job would fail on every fire
             // (SyncContextFactory refuses to build a context) while the page still showed the
             // project as running. start() refuses this combination, but a project whose
             // target was switched while enabled — or an older row — can still reach here;

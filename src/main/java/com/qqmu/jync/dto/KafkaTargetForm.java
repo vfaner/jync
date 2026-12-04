@@ -1,0 +1,64 @@
+package com.qqmu.jync.dto;
+
+import com.qqmu.jync.model.KafkaTarget;
+
+import lombok.Getter;
+import lombok.Setter;
+
+/** Editable fields of a Kafka target; the password is submitted separately and never echoed. */
+@Getter
+@Setter
+public class KafkaTargetForm {
+
+    private Long id;
+    private String name;
+    private String bootstrapServers;
+    private String topicTemplate = "jync-changes";
+    private String clientId;
+    private String securityProtocol = "PLAINTEXT";
+    private String saslMechanism;
+    private String saslUsername;
+    private boolean skipFullLoad;
+    private String compressionType = "lz4";
+    private Integer lingerMs = 5;
+    private Integer maxRequestBytes = 1_048_576;
+    private String description;
+
+    public static KafkaTargetForm from(KafkaTarget target) {
+        KafkaTargetForm form = new KafkaTargetForm();
+        form.setId(target.getId());
+        form.setName(target.getName());
+        form.setBootstrapServers(target.getBootstrapServers());
+        form.setTopicTemplate(target.getTopicTemplate());
+        form.setClientId(target.getClientId());
+        form.setSecurityProtocol(target.getSecurityProtocol());
+        form.setSaslMechanism(target.getSaslMechanism());
+        form.setSaslUsername(target.getSaslUsername());
+        form.setSkipFullLoad(target.isSkipFullLoad());
+        form.setCompressionType(target.getCompressionType() == null
+                ? "lz4" : target.getCompressionType());
+        form.setLingerMs(target.getLingerMs() == null ? 5 : target.getLingerMs());
+        form.setMaxRequestBytes(target.getMaxRequestBytes() == null
+                ? 1_048_576 : target.getMaxRequestBytes());
+        form.setDescription(target.getDescription());
+        return form;
+    }
+
+    public KafkaTarget toEntity() {
+        KafkaTarget target = new KafkaTarget();
+        target.setId(id);
+        target.setName(name);
+        target.setBootstrapServers(bootstrapServers);
+        target.setTopicTemplate(topicTemplate);
+        target.setClientId(clientId);
+        target.setSecurityProtocol(securityProtocol);
+        target.setSaslMechanism(saslMechanism);
+        target.setSaslUsername(saslUsername);
+        target.setSkipFullLoad(skipFullLoad);
+        target.setCompressionType(compressionType);
+        target.setLingerMs(lingerMs);
+        target.setMaxRequestBytes(maxRequestBytes);
+        target.setDescription(description);
+        return target;
+    }
+}

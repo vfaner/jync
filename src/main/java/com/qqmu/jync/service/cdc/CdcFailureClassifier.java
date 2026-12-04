@@ -198,7 +198,12 @@ public final class CdcFailureClassifier {
             // A transaction that exceeds the configured buffer cap: replaying it would
             // buffer the same rows again (previously until the heap died), so backoff
             // cannot help. Park it with a verdict naming the limits and the remedies.
-            if (message.contains("cdc transaction exceeds the configured buffer limit")) {
+            if (message.contains("cdc transaction exceeds the configured buffer limit")
+                    || message.contains("kafka event cannot encode")
+                    || typeName.contains("recordtoolargeexception")) {
+                // A record Jync cannot encode, or one above the broker/producer message ceiling,
+                // fails identically on every retry. Re-baselining forever would only republish
+                // the rows before it; park the project with the actionable message.
                 return Kind.TRANSACTION_TOO_LARGE;
             }
             // v1.9.0 YStream: the consumer/lifecycle mark every "retrying meets the same

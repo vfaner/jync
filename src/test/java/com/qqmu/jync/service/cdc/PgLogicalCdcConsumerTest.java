@@ -250,7 +250,7 @@ class PgLogicalCdcConsumerTest {
         InOrder order = inOrder(dsm, baselineService, slotStmt);
         order.verify(dsm).getConnection(sourceConfig);
         order.verify(slotStmt).execute(contains("pg_create_logical_replication_slot"));
-        order.verify(baselineService).runBaseline(any(), any());
+        order.verify(baselineService).runBaseline(any(), any(), any());
         // 预建连接必须关闭:不泄漏,也避免占着源端连接池。
         verify(slotConn).close();
     }

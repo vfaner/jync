@@ -32,6 +32,7 @@ import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.repository.MigrationConnectionRepository;
 import com.qqmu.jync.repository.MigrationTaskRepository;
 import com.qqmu.jync.repository.ProjectRepository;
+import com.qqmu.jync.repository.KafkaTargetRepository;
 import com.qqmu.jync.repository.RedisTargetRepository;
 import com.qqmu.jync.service.AdminAuditService;
 
@@ -47,6 +48,7 @@ class UserAdminServiceTest {
     @Autowired private ProjectRepository projects;
     @Autowired private DatabaseConfigRepository databases;
     @Autowired private RedisTargetRepository redisTargets;
+    @Autowired private KafkaTargetRepository kafkaTargets;
     @Autowired private EtlTaskRepository etlTasks;
     @Autowired private EtlBatchRepository etlBatches;
     @Autowired private MigrationTaskRepository migrationTasks;
@@ -58,7 +60,7 @@ class UserAdminServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new UserAdminService(users, projects, databases, redisTargets, etlTasks,
+        service = new UserAdminService(users, projects, databases, redisTargets, kafkaTargets, etlTasks,
                 etlBatches, migrationTasks, migrationConnections,
                 new AdminAuditService(auditEvents), encoder);
     }

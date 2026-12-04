@@ -73,6 +73,7 @@ public class PostgresLobMigration implements EnvironmentPostProcessor {
             "oa_auth_config",
             "project",
             "redis_target",
+            "kafka_target",
             "sync_progress",
             "sync_task");
 

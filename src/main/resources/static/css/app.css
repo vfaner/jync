@@ -2826,3 +2826,31 @@ a.type-card:focus-visible {
   .support-widget { right: 12px; bottom: 12px; }
   .support-panel { right: 8px; bottom: 8px; width: calc(100vw - 16px); height: min(560px, calc(100vh - 16px)); }
 }
+
+/* Kafka target form: form on the left, a copyable event contract on the right. */
+.kafka-form-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 820px) minmax(320px, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+.kafka-form-main { min-width: 0; }
+.kafka-sample { position: sticky; top: 18px; }
+.kafka-sample-label {
+  margin: 14px 0 6px;
+  color: var(--ink-mute);
+  font-size: 12px;
+  font-weight: 600;
+}
+.kafka-sample-code {
+  max-height: none;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+@media (max-width: 1180px) {
+  .kafka-form-layout { grid-template-columns: 1fr; }
+  .kafka-sample { position: static; }
+}

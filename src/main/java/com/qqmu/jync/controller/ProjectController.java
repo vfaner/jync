@@ -85,6 +85,8 @@ public class ProjectController {
     private final CdcConsumerManager cdcConsumerManager;
     private final CdcPositionStore cdcPositionStore;
     private final RedisTargetService redisTargetService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargetService;
     private final I18nConfig.MessageSourceAccessorHolder messages;
     private final SyncProperties properties;
     /** Absent in MVC slices that do not import the support assistant. */
@@ -128,7 +130,7 @@ public class ProjectController {
         // their start icon and shows the reason; the service refuses the action anyway.
         Map<Long, String> noSyncWorkMessages = new HashMap<>();
         for (Project project : projects) {
-            String reason = noSyncWorkMessage(project, projectService.loadConfig(project));
+            String reason = startBlockedMessage(project, projectService.loadConfig(project));
             if (reason != null) {
                 noSyncWorkMessages.put(project.getId(), reason);
             }
@@ -209,6 +211,7 @@ public class ProjectController {
                 sourceConfig == null ? null : sourceConfig.getFanoutRedisTargetId()));
         addDatabaseOptions(model, project);
         addRedisOptions(model, project);
+        addKafkaOptions(model, project);
         return "project-form";
     }
 
@@ -326,12 +329,32 @@ public class ProjectController {
      * replays row events regardless of those switches.
      */
     private String noSyncWorkMessage(Project project, SyncConfig config) {
+        return noSyncWorkMessage(project, config, false);
+    }
+
+    /**
+     * Start's own gate. A Kafka row whose stored strategy is still polling is repaired by
+     * {@code ProjectService.start} (the source's log engine is persisted before the consumer
+     * launches), so it must not disable the button the way it disables "Sync now".
+     */
+    private String startBlockedMessage(Project project, SyncConfig config) {
+        return noSyncWorkMessage(project, config, true);
+    }
+
+    private String noSyncWorkMessage(Project project, SyncConfig config,
+                                     boolean startFixesKafkaStrategy) {
         // A cache target runs only on the log stream; a stored polling strategy on a row that
         // was switched to Redis keeps the start button enabled and makes it fail server-side.
         // Start refuses it with this key, so the page must say the same thing.
         if (project.getTargetKindOrDefault() == SyncTargetKind.REDIS
                 && !config.getCaptureStrategyOrDefault().isLogCdc()) {
             return messages.get("error.project.redis.cdcOnly",
+                    LocaleContextHolder.getLocale());
+        }
+        if (!startFixesKafkaStrategy
+                && project.getTargetKindOrDefault() == SyncTargetKind.KAFKA
+                && !config.getCaptureStrategyOrDefault().isLogCdc()) {
+            return messages.get("error.project.kafka.cdcOnly",
                     LocaleContextHolder.getLocale());
         }
         if (config.hasNoSyncObjects()) {
@@ -375,6 +398,7 @@ public class ProjectController {
                     editConfig == null ? null : editConfig.getFanoutRedisTargetId()));
             addDatabaseOptions(model, project);
             addRedisOptions(model, project);
+            addKafkaOptions(model, project);
             return "project-form";
         }).orElseGet(() -> {
             flash.addFlashAttribute("error", "error.project.not.found");
@@ -403,6 +427,16 @@ public class ProjectController {
         String scope = optionScope(project.getOwnerUsername(), AccessGuard.current());
         model.addAttribute("redisTargets", scoped(redisTargetService.findAll(), scope,
                 RedisTarget::getOwnerUsername));
+    }
+
+    private void addKafkaOptions(Model model, Project project) {
+        if (kafkaTargetService == null) {
+            model.addAttribute("kafkaTargets", List.of());
+            return;
+        }
+        String scope = optionScope(project.getOwnerUsername(), AccessGuard.current());
+        model.addAttribute("kafkaTargets", scoped(kafkaTargetService.findAll(), scope,
+                com.qqmu.jync.model.KafkaTarget::getOwnerUsername));
     }
 
     private List<DatabaseConfig> optionsForRole(ConnectionRole role, Long selectedId,
@@ -535,13 +569,20 @@ public class ProjectController {
         // projection card and the table picker, and skips every JDBC-only card. The target
         // id is resolved here rather than in the template so a stale id cannot 500 the page.
         boolean isRedisTarget = project.getTargetKindOrDefault() == SyncTargetKind.REDIS;
+        boolean isKafkaTarget = project.getTargetKindOrDefault() == SyncTargetKind.KAFKA;
         model.addAttribute("isRedisTarget", isRedisTarget);
+        model.addAttribute("isKafkaTarget", isKafkaTarget);
         RedisTarget redisTarget = isRedisTarget && project.getTargetRedisId() != null
                 ? redisTargetService.find(project.getTargetRedisId()).orElse(null)
                 : null;
         model.addAttribute("redisTarget", redisTarget);
+        com.qqmu.jync.model.KafkaTarget kafkaTarget = isKafkaTarget
+                && project.getTargetKafkaId() != null && kafkaTargetService != null
+                ? kafkaTargetService.find(project.getTargetKafkaId()).orElse(null) : null;
+        model.addAttribute("kafkaTarget", kafkaTarget);
         // Drives the disabled state of start/sync-now plus the reason shown on the page.
         model.addAttribute("noSyncWorkMessage", noSyncWorkMessage(project, config));
+        model.addAttribute("startBlockedMessage", startBlockedMessage(project, config));
         SyncTask task = projectService.findTask(id).orElse(null);
         model.addAttribute("task", task);
         // The polling cycle executing on this node, if any: the next-run block uses it to
@@ -679,6 +720,14 @@ public class ProjectController {
                         id, e.toString());
             }
         }
+        // An event target has no polling path at all. If a legacy row still stores a
+        // polling strategy, preselect its source's log engine so the page never renders
+        // with zero selected strategies; the dirty badge correctly asks for one save.
+        if (project.getTargetKindOrDefault().isEventTarget()
+                && (recommendedStrategy == null) && !current.isLogCdc()) {
+            recommendedStrategy = supportedStrategies.stream()
+                    .filter(CaptureStrategy::isLogCdc).findFirst().orElse(null);
+        }
         model.addAttribute("cdcProbe", cdcProbe);
         model.addAttribute("cdcProbePassed", cdcProbe != null && cdcProbe.passed());
         model.addAttribute("cdcMissingChecks",
@@ -742,7 +791,7 @@ public class ProjectController {
         // External baseline adoption is a strict admin-only, MySQL-binlog, single-target,
         // stopped-project operation; keep the entry point off every other page state.
         boolean externalBaselineEligible = cdcActive
-                && !isRedisTarget
+                && project.getTargetKindOrDefault() == SyncTargetKind.JDBC
                 && !Boolean.TRUE.equals(project.getEnabled())
                 && AccessGuard.current().isAdmin()
                 && (config == null || config.getFanoutTargetDbIds() == null
@@ -1296,12 +1345,12 @@ public class ProjectController {
                 return ConfigSaveOutcome.error("error.project.cdc.idle.poll.too.small");
             }
 
-            // The option, schedule and performance cards are not rendered for a cache target
-            // (see project-detail.html), so their fields are absent from the submission. The
-            // form defaults would overwrite what a converted project saved while it still had
-            // a database target — the baseline load of the projection still uses batch size
-            // and worker count. Write only what the Redis page actually renders.
-            if (project.getTargetKindOrDefault() != SyncTargetKind.REDIS) {
+            // The option, schedule and performance cards are not rendered for an event/cache
+            // target (see project-detail.html), so their fields are absent from the submission.
+            // The form defaults would overwrite what a converted project saved while it still
+            // had a database target — the baseline load still uses batch size and worker count.
+            // Write only what the page actually renders.
+            if (!project.getTargetKindOrDefault().isEventTarget()) {
                 config.setSyncStructure(form.isSyncStructure());
                 config.setSyncData(form.isSyncData());
                 config.setSyncIndexes(form.isSyncIndexes());

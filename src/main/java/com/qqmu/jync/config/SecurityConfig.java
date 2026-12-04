@@ -154,6 +154,8 @@ public class SecurityConfig {
             // Redis targets hold connection credentials; the list is a configuration page
             // too, like every other connection listing.
             "/redis/targets", "/redis/targets/new", "/redis/targets/*/edit",
+            "/kafka/targets", "/kafka/targets/new", "/kafka/targets/*/edit",
+            "/kafka/targets/health",
             "/migrations/*/new", "/migrations/*/*/edit",
             // Index discovery dials the configured search endpoint to list indices; advisory
             // for the form, but still a call into another system, like the health dots.

@@ -8,6 +8,10 @@ import java.util.function.IntSupplier;
 
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.model.SyncTargetKind;
+import com.qqmu.jync.model.KafkaTarget;
+import com.qqmu.jync.service.kafka.KafkaCdcTargetTransaction;
+import com.qqmu.jync.service.kafka.KafkaClients;
+import com.qqmu.jync.service.kafka.KafkaTargetService;
 import com.qqmu.jync.service.projection.redis.RedisCdcTargetTransaction;
 import com.qqmu.jync.service.projection.redis.RedisProjectionWriter;
 import com.qqmu.jync.service.projection.redis.RedisTargetService;
@@ -53,20 +57,22 @@ public class CdcTargetTransactionFactory {
      * hand-built factories/tests, which keeps the direct-write path.
      */
     private final com.qqmu.jync.service.fanout.FanoutRuntimeRegistry fanoutRuntimes;
+    private final KafkaTargetService kafkaTargets;
+    private final KafkaClients kafkaClients;
 
     public CdcTargetTransactionFactory(CdcRuntimeStats stats, int queryTimeoutSeconds) {
-        this(stats, queryTimeoutSeconds, null, null, null, null);
+        this(stats, queryTimeoutSeconds, null, null, null, null, null, null);
     }
 
     public CdcTargetTransactionFactory(CdcRuntimeStats stats, int queryTimeoutSeconds,
                                        IntSupplier batchSize) {
-        this(stats, queryTimeoutSeconds, null, null, null, batchSize);
+        this(stats, queryTimeoutSeconds, null, null, null, batchSize, null, null);
     }
 
     public CdcTargetTransactionFactory(CdcRuntimeStats stats, int queryTimeoutSeconds,
                                        RedisTargetService redisTargets,
                                        RedisProjectionWriter redisWriter) {
-        this(stats, queryTimeoutSeconds, redisTargets, redisWriter, null, null);
+        this(stats, queryTimeoutSeconds, redisTargets, redisWriter, null, null, null, null);
     }
 
     public CdcTargetTransactionFactory(CdcRuntimeStats stats, int queryTimeoutSeconds,
@@ -74,7 +80,7 @@ public class CdcTargetTransactionFactory {
                                        RedisProjectionWriter redisWriter,
                                        com.qqmu.jync.service.fanout.FanoutRuntimeRegistry
                                                fanoutRuntimes) {
-        this(stats, queryTimeoutSeconds, redisTargets, redisWriter, fanoutRuntimes, null);
+        this(stats, queryTimeoutSeconds, redisTargets, redisWriter, fanoutRuntimes, null, null, null);
     }
 
     public CdcTargetTransactionFactory(CdcRuntimeStats stats, int queryTimeoutSeconds,
@@ -82,13 +88,24 @@ public class CdcTargetTransactionFactory {
                                        RedisProjectionWriter redisWriter,
                                        com.qqmu.jync.service.fanout.FanoutRuntimeRegistry
                                                fanoutRuntimes,
-                                       IntSupplier batchSize) {
+                                       IntSupplier batchSize,
+                                       KafkaTargetService kafkaTargets,
+                                       KafkaClients kafkaClients) {
         this.stats = stats;
         this.queryTimeoutSeconds = queryTimeoutSeconds;
         this.redisTargets = redisTargets;
         this.redisWriter = redisWriter;
         this.fanoutRuntimes = fanoutRuntimes;
         this.batchSize = batchSize;
+        this.kafkaTargets = kafkaTargets;
+        this.kafkaClients = kafkaClients;
+    }
+
+    /** Convenience constructor for callers that only need a Kafka target, mostly tests. */
+    public CdcTargetTransactionFactory(CdcRuntimeStats stats, int queryTimeoutSeconds,
+                                       KafkaTargetService kafkaTargets,
+                                       KafkaClients kafkaClients) {
+        this(stats, queryTimeoutSeconds, null, null, null, null, kafkaTargets, kafkaClients);
     }
 
     public CdcTargetTransaction open(Project project, SyncContext ctx) throws SQLException {
@@ -105,6 +122,21 @@ public class CdcTargetTransactionFactory {
             }
             return new RedisCdcTargetTransaction(ctx, redisTargets, redisWriter, stats,
                     hashColumnsByTable);
+        }
+        if (project.getTargetKindOrDefault() == SyncTargetKind.KAFKA) {
+            if (kafkaTargets == null || kafkaClients == null) {
+                throw new IllegalStateException("Kafka CDC targets need the Kafka target and"
+                        + " client beans; this factory was built without them");
+            }
+            Long targetId = project.getTargetKafkaId();
+            KafkaTarget target = targetId == null ? null
+                    : kafkaTargets.find(targetId).orElse(null);
+            if (target == null) {
+                throw new IllegalStateException("Kafka target is not configured for project "
+                        + project.getId());
+            }
+            return new KafkaCdcTargetTransaction(ctx, target,
+                    kafkaClients.producer(target), stats);
         }
         return new JdbcCdcTargetTransaction(ctx, stats, queryTimeoutSeconds, writePlans(ctx),
                 batchSize);

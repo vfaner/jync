@@ -140,6 +140,9 @@ public class ProjectService {
     private final AlertStateRepository alertStateRepository;
     private final SyncProperties properties;
     private final RedisProjectionPolicy redisPolicy;
+    /** Optional so hand-built service tests keep their constructor; Spring injects it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.KafkaTargetRepository kafkaTargetRepository;
 
     /**
      * Lenient reader for the persisted sync_config JSON, used only to recover the CURRENT
@@ -204,13 +207,27 @@ public class ProjectService {
         this.redisPolicy = redisPolicy;
     }
 
+    /** Kafka, like Redis, is CDC-only: the source must expose at least one log engine. */
+    private static void requireKafkaCdcCapableSource(DatabaseConfig source) {
+        if (source == null) {
+            return;
+        }
+        boolean capable = CaptureStrategyParser
+                .supportedFor(source.getType(), source.resolvedFamily()).stream()
+                .anyMatch(CaptureStrategy::isLogCdc);
+        if (!capable) {
+            throw new IllegalArgumentException("error.project.kafka.sourceNoCdc");
+        }
+    }
+
     /**
      * Routes a saved config through the target-kind rules. Database targets simply drop a
      * stale projection contract; Redis targets are validated and forced by their own policy.
      */
     private void applyTargetPolicy(Project project, SyncConfig config, CaptureStrategy effective,
                                    DatabaseConfig resolvedSource) {
-        if (project.getTargetKindOrDefault() != SyncTargetKind.REDIS) {
+        SyncTargetKind kind = project.getTargetKindOrDefault();
+        if (kind != SyncTargetKind.REDIS && kind != SyncTargetKind.KAFKA) {
             redisPolicy.clear(config);
             return;
         }
@@ -221,8 +238,31 @@ public class ProjectService {
             // when a name was submitted.
             source = databaseConfigRepository.findById(project.getSourceDbId()).orElse(null);
         }
+        if (kind == SyncTargetKind.KAFKA) {
+            // A Kafka target has no polling semantics. Persist the source's log engine as
+            // the default instead of leaving an unsaved recommendation in the page: the
+            // project then starts without the first "configuration not saved" dialog.
+            if (source != null && (effective == null || !effective.isLogCdc())) {
+                CaptureStrategy log = firstLogStrategy(source);
+                if (log == null) {
+                    throw new IllegalArgumentException("error.project.kafka.sourceNoCdc");
+                }
+                config.setCaptureStrategy(log);
+            }
+            requireKafkaCdcCapableSource(source);
+            redisPolicy.clear(config);
+            return;
+        }
         redisPolicy.requireTarget(project);
         redisPolicy.apply(project, config, effective, source);
+    }
+
+    private static CaptureStrategy firstLogStrategy(DatabaseConfig source) {
+        if (source == null) {
+            return null;
+        }
+        return CaptureStrategyParser.supportedFor(source.getType(), source.resolvedFamily())
+                .stream().filter(CaptureStrategy::isLogCdc).findFirst().orElse(null);
     }
 
     public List<Project> findAll() {
@@ -368,11 +408,30 @@ public class ProjectService {
             // target-only actions (preview, AI assist) read a database this project no longer
             // writes to. The other direction clears its stale id the same way.
             project.setTargetDbId(null);
+            project.setTargetKafkaId(null);
+        } else if (project.getTargetKindOrDefault() == SyncTargetKind.KAFKA) {
+            if (project.getTargetKafkaId() == null) {
+                throw new IllegalArgumentException("error.project.kafka.target.required");
+            }
+            if (kafkaTargetRepository == null) {
+                throw new IllegalStateException("Kafka target repository is not wired");
+            }
+            com.qqmu.jync.model.KafkaTarget kafkaTarget = kafkaTargetRepository
+                    .findById(project.getTargetKafkaId())
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "error.project.kafka.target.required"));
+            Ownership.requireReferenceable(
+                    kafkaTarget.getOwnerUsername(), kafkaTarget.getName(), actor);
+            requireKafkaCdcCapableSource(project.getSourceDbId() == null ? null
+                    : databaseConfigRepository.findById(project.getSourceDbId()).orElse(null));
+            project.setTargetDbId(null);
+            project.setTargetRedisId(null);
         } else {
-            // A JDBC project has no Redis target. A stale id from the form (or a switch back
+            // A JDBC project has no event target. A stale id from the form (or a switch back
             // to JDBC) must not survive into the row: the target dropdown on the next edit
             // would otherwise disagree with the actual target kind.
             project.setTargetRedisId(null);
+            project.setTargetKafkaId(null);
             if (project.getTargetDbId() != null) {
                 databaseConfigRepository.findById(project.getTargetDbId())
                         .ifPresent(db -> Ownership.requireReferenceable(
@@ -418,7 +477,8 @@ public class ProjectService {
             endpointsChanged = sourceChanged
                     || !Objects.equals(project.getTargetDbId(), existing.getTargetDbId())
                     || targetKindChanged
-                    || !Objects.equals(project.getTargetRedisId(), existing.getTargetRedisId());
+                    || !Objects.equals(project.getTargetRedisId(), existing.getTargetRedisId())
+                    || !Objects.equals(project.getTargetKafkaId(), existing.getTargetKafkaId());
             if (endpointsChanged && isRunning(existing)) {
                 // The running cycle (or live CDC consumer) holds the old endpoints; switching
                 // them mid-flight would read one database and write another within a single
@@ -431,6 +491,19 @@ public class ProjectService {
             project.setEnabled(existing.getEnabled());
             project.setSyncConfig(existing.getSyncConfig());
             project.setCreatedAt(existing.getCreatedAt());
+        }
+        if (isNew && project.getTargetKindOrDefault() == SyncTargetKind.KAFKA
+                && (project.getSyncConfig() == null || project.getSyncConfig().isBlank())
+                && project.getSourceDbId() != null) {
+            DatabaseConfig source = databaseConfigRepository
+                    .findById(project.getSourceDbId()).orElse(null);
+            CaptureStrategy log = firstLogStrategy(source);
+            if (log == null) {
+                throw new IllegalArgumentException("error.project.kafka.sourceNoCdc");
+            }
+            SyncConfig seed = new SyncConfig();
+            seed.setCaptureStrategy(log);
+            project.setSyncConfig(contextFactory.serializeConfig(seed));
         }
         Project saved = projectRepository.save(project);
         taskStore.ensureTask(saved);
@@ -554,7 +627,7 @@ public class ProjectService {
         SyncConfig config = loadConfig(project);
         if (config.getCaptureStrategyOrDefault().isLogCdc()
                 || config.getCaptureStrategyOrDefault() == CaptureStrategy.FULL_COMPARE
-                || project.getTargetKindOrDefault() == SyncTargetKind.REDIS) {
+                || project.getTargetKindOrDefault().isEventTarget()) {
             throw new IllegalStateException("error.project.cursor.priority.cdc");
         }
         List<String> normalized = ProjectTuning.normalizePriority(cursorColumnPriority);
@@ -1300,7 +1373,8 @@ public class ProjectService {
                 // comparison goes through the defaulting accessor or opening and saving an
                 // unchanged project would bump updated_at and write an audit row.
                 && form.getTargetKindOrDefault() == stored.getTargetKindOrDefault()
-                && Objects.equals(form.getTargetRedisId(), stored.getTargetRedisId());
+                && Objects.equals(form.getTargetRedisId(), stored.getTargetRedisId())
+                && Objects.equals(form.getTargetKafkaId(), stored.getTargetKafkaId());
     }
 
     private static String normalizeBlank(String value) {
@@ -1435,6 +1509,10 @@ public class ProjectService {
             if (project.getTargetRedisId() == null) {
                 throw new IllegalStateException("error.project.redis.target.required");
             }
+        } else if (project.getTargetKindOrDefault() == SyncTargetKind.KAFKA) {
+            if (project.getTargetKafkaId() == null) {
+                throw new IllegalStateException("error.project.kafka.target.required");
+            }
         } else if (project.getTargetDbId() == null) {
             throw new IllegalStateException("error.project.endpoints.required");
         }
@@ -1475,6 +1553,23 @@ public class ProjectService {
                 throw new IllegalStateException("error.project.redis.cdcOnly");
             }
             prepareRedisProjection(project, config);
+        } else if (project.getTargetKindOrDefault() == SyncTargetKind.KAFKA
+                && !config.getCaptureStrategyOrDefault().isLogCdc()) {
+            // A Kafka target has no polling path. A pre-seeded or legacy project may still
+            // carry the default polling strategy before its settings page was saved; pick
+            // the source's log engine here so Start does not require an extra save round.
+            DatabaseConfig source = project.getSourceDbId() == null ? null
+                    : databaseConfigRepository.findById(project.getSourceDbId()).orElse(null);
+            CaptureStrategy log = firstLogStrategy(source);
+            if (log == null) {
+                throw new IllegalStateException("error.project.kafka.sourceNoCdc");
+            }
+            config.setCaptureStrategy(log);
+            project.setSyncConfig(contextFactory.serializeConfig(config));
+            projectRepository.save(project);
+            auditService.record(AuditAction.PROJECT_SAVE,
+                    AuditDetail.of("audit.detail.projectStrategy",
+                            project.getName(), log.name()));
         }
         // The save path validates the expression, but a config can also arrive by clone, by
         // a direct database edit, or from an older version that stored it unchecked.
@@ -1620,6 +1715,9 @@ public class ProjectService {
         // when an older polling project's target was switched to Redis (the stored config is
         // kept) or via a direct API call. Without this guard the task runs, fails on the null
         // target inside the runner, and parks a raw English error on the cache project.
+        if (project.getTargetKindOrDefault() == SyncTargetKind.KAFKA) {
+            throw new IllegalStateException("error.project.kafka.cdcOnly");
+        }
         if (project.getTargetKindOrDefault() == SyncTargetKind.REDIS) {
             throw new IllegalStateException("error.project.redis.cdcOnly");
         }

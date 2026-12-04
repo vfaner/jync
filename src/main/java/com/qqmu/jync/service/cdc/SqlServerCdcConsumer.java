@@ -257,7 +257,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             }
             CdcPosition position = positionStore.find(projectId).orElse(null);
             if (position == null || !Boolean.TRUE.equals(position.isBaselineDone())) {
-                baselineService.runBaseline(ctx, lock::renew);
+                baselineService.runBaseline(ctx, lock::renew, stats);
                 position = positionStore.find(projectId).orElse(null);
             }
             if (position == null || position.getLsn() == null) {

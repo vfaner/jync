@@ -31,6 +31,7 @@ import com.qqmu.jync.model.MigrationConnection;
 import com.qqmu.jync.model.MigrationTask;
 import com.qqmu.jync.model.OaAuthConfig;
 import com.qqmu.jync.model.Project;
+import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.model.RedisTarget;
 import com.qqmu.jync.model.SyncProgress;
 import com.qqmu.jync.model.SystemSetting;
@@ -47,6 +48,7 @@ import com.qqmu.jync.repository.MigrationConnectionRepository;
 import com.qqmu.jync.repository.MigrationTaskRepository;
 import com.qqmu.jync.repository.OaAuthConfigRepository;
 import com.qqmu.jync.repository.ProjectRepository;
+import com.qqmu.jync.repository.KafkaTargetRepository;
 import com.qqmu.jync.repository.RedisTargetRepository;
 import com.qqmu.jync.repository.SyncProgressRepository;
 import com.qqmu.jync.repository.SystemSettingRepository;
@@ -76,6 +78,7 @@ public class ConfigExportService {
                                 int entryCount,
                                 int databases,
                                 int redisTargets,
+                                int kafkaTargets,
                                 int migrationConnections,
                                 int projects,
                                 int etlBatches,
@@ -100,6 +103,7 @@ public class ConfigExportService {
 
     private final DatabaseConfigRepository databaseConfigs;
     private final RedisTargetRepository redisTargets;
+    private final KafkaTargetRepository kafkaTargets;
     private final MigrationConnectionRepository migrationConnections;
     private final ProjectRepository projects;
     private final EtlBatchRepository etlBatches;
@@ -125,6 +129,7 @@ public class ConfigExportService {
                                ObjectProvider<BuildProperties> buildProperties,
                                DatabaseConfigRepository databaseConfigs,
                                RedisTargetRepository redisTargets,
+                               KafkaTargetRepository kafkaTargets,
                                MigrationConnectionRepository migrationConnections,
                                ProjectRepository projects,
                                EtlBatchRepository etlBatches,
@@ -154,6 +159,7 @@ public class ConfigExportService {
         this.buildProperties = buildProperties;
         this.databaseConfigs = databaseConfigs;
         this.redisTargets = redisTargets;
+        this.kafkaTargets = kafkaTargets;
         this.migrationConnections = migrationConnections;
         this.projects = projects;
         this.etlBatches = etlBatches;
@@ -177,6 +183,7 @@ public class ConfigExportService {
         Map<String, byte[]> entries = new TreeMap<>();
         entries.put("config/database-configs.json", json(snapshot.databaseConfigs()));
         entries.put("config/redis-targets.json", json(snapshot.redisTargets()));
+        entries.put("config/kafka-targets.json", json(snapshot.kafkaTargets()));
         entries.put("config/migration-connections.json", json(snapshot.migrationConnections()));
         entries.put("config/projects.json", json(snapshot.projects()));
         entries.put("config/etl-batches.json", json(snapshot.etlBatches()));
@@ -198,6 +205,7 @@ public class ConfigExportService {
         ConfigPackageDtos.Counts counts = new ConfigPackageDtos.Counts(
                 snapshot.databaseConfigs().size(),
                 snapshot.redisTargets().size(),
+                snapshot.kafkaTargets().size(),
                 snapshot.migrationConnections().size(),
                 snapshot.projects().size(),
                 snapshot.etlBatches().size(),
@@ -231,7 +239,8 @@ public class ConfigExportService {
         return new ConfigPackage(sealed,
                 "jync-config-" + FILENAME_STAMP.format(Instant.now()) + ".jync",
                 entries.size(),
-                counts.databases(), counts.redisTargets(), counts.migrationConnections(),
+                counts.databases(), counts.redisTargets(), counts.kafkaTargets(),
+                counts.migrationConnections(),
                 counts.projects(), counts.etlBatches(), counts.etlTasks(), counts.migrationTasks(),
                 counts.aiProviders(), counts.users(), counts.systemSettings(),
                 includeState);
@@ -255,6 +264,7 @@ public class ConfigExportService {
         return new Snapshot(
                 databaseConfigs.findAll().stream().map(ConfigExportService::toDto).toList(),
                 redisTargets.findAll().stream().map(ConfigExportService::toDto).toList(),
+                kafkaTargets.findAll().stream().map(ConfigExportService::toDto).toList(),
                 migrationConnections.findAll().stream().map(ConfigExportService::toDto).toList(),
                 projects.findAll().stream().map(ConfigExportService::toDto).toList(),
                 etlBatches.findAll().stream().map(ConfigExportService::toDto).toList(),
@@ -305,6 +315,15 @@ public class ConfigExportService {
                 target.getDescription(), target.getOwnerUsername());
     }
 
+    private static ConfigPackageDtos.KafkaTargetDto toDto(KafkaTarget target) {
+        return new ConfigPackageDtos.KafkaTargetDto(target.getId(), target.getName(),
+                target.getBootstrapServers(), target.getTopicTemplate(), target.getClientId(),
+                target.getSecurityProtocol(), target.getSaslMechanism(), target.getSaslUsername(),
+                target.getSaslPasswordEnc(), target.isSkipFullLoad(),
+                target.getCompressionType(), target.getLingerMs(), target.getMaxRequestBytes(),
+                target.getDescription(), target.getOwnerUsername());
+    }
+
     private static ConfigPackageDtos.MigrationConnectionDto toDto(MigrationConnection connection) {
         return new ConfigPackageDtos.MigrationConnectionDto(connection.getId(),
                 connection.getName(), connection.getKind(), connection.getBaseUrl(),
@@ -318,7 +337,8 @@ public class ConfigExportService {
     private static ConfigPackageDtos.ProjectDto toDto(Project project) {
         return new ConfigPackageDtos.ProjectDto(project.getId(), project.getName(),
                 project.getDescription(), project.getSourceDbId(), project.getTargetDbId(),
-                project.getTargetKind(), project.getTargetRedisId(), project.getSyncConfig(),
+                project.getTargetKind(), project.getTargetRedisId(), project.getTargetKafkaId(),
+                project.getSyncConfig(),
                 project.getEnabled(), project.getOwnerUsername());
     }
 
@@ -425,6 +445,7 @@ public class ConfigExportService {
 
     private record Snapshot(List<ConfigPackageDtos.DatabaseConfigDto> databaseConfigs,
                             List<ConfigPackageDtos.RedisTargetDto> redisTargets,
+                            List<ConfigPackageDtos.KafkaTargetDto> kafkaTargets,
                             List<ConfigPackageDtos.MigrationConnectionDto> migrationConnections,
                             List<ConfigPackageDtos.ProjectDto> projects,
                             List<ConfigPackageDtos.EtlBatchDto> etlBatches,

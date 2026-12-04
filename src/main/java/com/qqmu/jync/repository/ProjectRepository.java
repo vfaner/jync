@@ -38,6 +38,10 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
 
     List<Project> findByTargetRedisId(Long targetRedisId);
 
+    boolean existsByTargetKafkaId(Long targetKafkaId);
+
+    List<Project> findByTargetKafkaId(Long targetKafkaId);
+
     /** Moves every resource this account owns to its new sign-in name (see UserAdminService). */
     @Transactional
     @org.springframework.data.jpa.repository.Modifying

@@ -223,7 +223,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             }
             CdcPosition position = positionStore.find(projectId).orElse(null);
             if (position == null || !Boolean.TRUE.equals(position.isBaselineDone())) {
-                baselineService.runBaseline(ctx, lock::renew);   // 抛异常 → catch-all 走停机
+                baselineService.runBaseline(ctx, lock::renew, stats);   // 抛异常 → catch-all 走停机
                 position = positionStore.find(projectId).orElse(null);  // 基线写入了新位点
             }
             if (position != null) {

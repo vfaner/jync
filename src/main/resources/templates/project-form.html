@@ -111,10 +111,16 @@
                                        th:attr="disabled=${topologyLocked} ? 'disabled' : null">
                                 <span th:text="#{project.targetKind.redis}">Redis cache</span>
                             </label>
+                            <label class="radio-inline">
+                                <input type="radio" name="targetKind" value="KAFKA"
+                                       th:checked="${project.targetKindOrDefault.name() == 'KAFKA'}"
+                                       th:attr="disabled=${topologyLocked} ? 'disabled' : null">
+                                <span th:text="#{project.targetKind.kafka}">Kafka events</span>
+                            </label>
                         </div>
                         <input type="hidden" name="targetKind" th:if="${topologyLocked}"
                                th:value="${project.targetKindOrDefault.name()}">
-                        <div class="help" th:text="#{project.targetKind.help}">A Redis target mirrors rows into a cache and runs only with log-based change capture.</div>
+                        <div class="help" th:text="#{project.targetKind.help}">Redis and Kafka targets receive changes from log CDC; they have no polling cycle.</div>
                     </div>
                     <div class="field" id="jdbc-target-field"
                          th:classappend="${project.targetKindOrDefault.name() == 'JDBC'} ? '' : 'is-hidden'">
@@ -237,6 +243,25 @@
                             <a th:href="@{/redis/targets/new}" th:text="#{redis.targets.new}">New Redis target</a>
                         </div>
                     </div>
+                    <div class="field" id="kafka-target-field"
+                         th:classappend="${project.targetKindOrDefault.name() == 'KAFKA'} ? '' : 'is-hidden'">
+                        <label for="targetKafkaId">
+                            <span th:text="#{project.kafkaTarget}">Kafka target</span><span class="req">*</span>
+                        </label>
+                        <select class="select" id="targetKafkaId" th:field="*{targetKafkaId}"
+                                th:attr="required=${project.targetKindOrDefault.name() == 'KAFKA'} ? 'required' : null,
+                                         disabled=${topologyLocked} ? 'disabled' : null">
+                            <option value="" th:text="#{project.kafkaTarget.select}">-- select --</option>
+                            <option th:each="kt : ${kafkaTargets}" th:value="${kt.id}"
+                                    th:text="|${kt.name} · ${kt.bootstrapServers}|">kafka</option>
+                        </select>
+                        <input type="hidden" name="targetKafkaId" th:if="${topologyLocked}"
+                               th:value="${project.targetKafkaId}">
+                        <div class="help" th:if="${#lists.isEmpty(kafkaTargets)}">
+                            <span th:text="#{project.kafkaTarget.empty}">No Kafka targets yet.</span>
+                            <a th:href="@{/kafka/targets/new}" th:text="#{kafka.targets.new}">New Kafka target</a>
+                        </div>
+                    </div>
                     <div class="help" th:if="${copyFrom != null}"
                          th:text="#{project.clone.targetHint}">Choose a different target for this project.</div>
                     <div class="help" id="endpoint-lock-hint" th:if="${topologyLocked}"
@@ -257,9 +282,12 @@
     (function () {
         var jdbcField = document.getElementById('jdbc-target-field');
         var redisField = document.getElementById('redis-target-field');
+        var kafkaField = document.getElementById('kafka-target-field');
         var jdbcSelect = document.getElementById('targetDbId');
         var redisSelect = document.getElementById('targetRedisId');
-        if (!jdbcField || !redisField || !jdbcSelect || !redisSelect) {
+        var kafkaSelect = document.getElementById('targetKafkaId');
+        if (!jdbcField || !redisField || !kafkaField || !jdbcSelect || !redisSelect
+                || !kafkaSelect) {
             return;
         }
         var fanoutField = document.getElementById('fanout-target-field');
@@ -293,10 +321,12 @@
             kind = nextKind;
             jdbcField.classList.toggle('is-hidden', kind !== 'JDBC');
             redisField.classList.toggle('is-hidden', kind !== 'REDIS');
+            kafkaField.classList.toggle('is-hidden', kind !== 'KAFKA');
             // The JDBC proxy select is visually hidden; validating it in the submit
             // handler avoids a native bubble anchored to a 1px box.
             jdbcSelect.required = false;
             redisSelect.required = kind === 'REDIS';
+            kafkaSelect.required = kind === 'KAFKA';
             applyTransport();
         }
         document.querySelectorAll('input[name="targetKind"]').forEach(function (radio) {

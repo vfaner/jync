@@ -58,6 +58,10 @@ public class Project {
     @Column(name = "target_redis_id")
     private Long targetRedisId;
 
+    /** Set only when {@link #targetKind} is {@code KAFKA}. */
+    @Column(name = "target_kafka_id")
+    private Long targetKafkaId;
+
     /** Serialized {@link com.qqmu.jync.dto.SyncConfig}. */
     @JdbcType(LongTextJdbcType.class)
     @Column(name = "sync_config", length = Integer.MAX_VALUE)

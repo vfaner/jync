@@ -191,7 +191,7 @@ class ConfigPackageControllerTest {
     @Test
     void importSuccessFlashesTheCountsAndWarnings() throws Exception {
         when(importService.importPackage(any(), any(), eq(false))).thenReturn(new ConfigImportService
-                .ImportResult(2, 1, 1, 3, 0, 2, 1, 1, 1, 1, 4, true, true,
+                .ImportResult(2, 1, 0, 1, 3, 0, 2, 1, 1, 1, 1, 4, true, true,
                         List.of("warn.config.import.httpsReset")));
 
         mvc.perform(multipart("/system-config/import")
@@ -440,7 +440,7 @@ class ConfigPackageControllerTest {
 
     private static ConfigExportService.ConfigPackage packageOf(byte[] bytes) {
         return new ConfigExportService.ConfigPackage(bytes, "jync-config-1.jync", 14,
-                2, 1, 1, 3, 0, 2, 1, 1, 2, 4, true);
+                2, 1, 0, 1, 3, 0, 2, 1, 1, 2, 4, true);
     }
 
     private static RequestPostProcessor remoteAddress(String address) {

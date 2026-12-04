@@ -235,7 +235,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                 // The service was started BEFORE the baseline, so every change the baseline
                 // is about to read is already inside the stream; replaying from the anchor
                 // afterwards is an idempotent overlap, not a gap.
-                baselineService.runBaseline(ctx, lock::renew);
+                baselineService.runBaseline(ctx, lock::renew, stats);
             }
             attachFrom = outcome.attachFrom();
             backoff = new CdcReconnectBackoff(

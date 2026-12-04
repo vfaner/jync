@@ -3,7 +3,8 @@
 <body>
 <th:block th:fragment="block" th:remove="tag">
 <!-- 各表进度与游标策略 -->
-<div class="card" id="progress-card">
+<div class="card" id="progress-card"
+     th:if="${project == null or project.targetKindOrDefault.name() != 'KAFKA'}">
     <div class="card-head">
         <h2><svg class="ico"><use href="#graph-up"/></svg> <span th:text="#{project.progress}">Progress</span></h2>
         <div class="card-head-tools">
@@ -16,7 +17,7 @@
             <!-- 行数核对是显式动作：页面打开不查库，点击后才逐表 COUNT(*)。 -->
             <button type="button" class="btn btn-ghost btn-sm"
                     data-role="row-count-open"
-                    th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and !#lists.isEmpty(tableStatuses)}"
+                    th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and !isKafkaTarget and !#lists.isEmpty(tableStatuses)}"
                     th:attr="data-action=@{/api/projects/{id}/row-count(id=${project.id})},
                              data-running=${project.enabled},
                              title=#{rowcount.hint}">
@@ -26,7 +27,7 @@
             <button type="button" class="btn btn-ghost btn-sm"
                     data-role="batch-check-open"
                     data-open-modal="batch-check-modal"
-                    th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and !#lists.isEmpty(tableStatuses)}"
+                    th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and !isKafkaTarget and !#lists.isEmpty(tableStatuses)}"
                     th:attr="title=#{batchCheck.hint}">
                 <svg class="ico"><use href="#list-check"/></svg>
                 <span th:text="#{batchCheck.open}">Batch check</span>
@@ -36,7 +37,7 @@
             <button type="button" class="btn btn-ghost btn-sm"
                     data-role="cursor-priority-open"
                     data-open-modal="cursor-priority-modal"
-                    th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and cursorPriorityApplicable and !project.enabled and !lockHeld}"
+                    th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and !isKafkaTarget and cursorPriorityApplicable and !project.enabled and !lockHeld}"
                     th:attr="title=#{cursor.priority.openHint}">
                 <svg class="ico"><use href="#list-ul"/></svg>
                 <span th:text="#{cursor.priority.open}">Bulk set cursor</span>
@@ -136,7 +137,7 @@
                     <th:block th:replace="~{project-detail/table-status :: fullProgress(${s})}"/>
                     <td class="num nowrap row-actions">
                         <span data-role="polling-only"
-                              th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and !cdcActive}">
+                              th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and !isKafkaTarget and !cdcActive}">
                             <button type="button" class="btn btn-ghost btn-xs" data-role="cursor-open"
                                     th:attr="data-table=${s.name},
                                              data-current=${config.cursorColumnFor(s.name)},
@@ -160,7 +161,7 @@
                                双写同一张表。CDC 位点不动，重灌完成后再启动项目即可继续回放。 */-->
                         <button type="button" class="btn btn-ghost btn-xs"
                                 data-role="table-reload"
-                                th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget
+                                th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and !isKafkaTarget
                                          and !project.enabled and !lockHeld and config.syncData
                                          and (config.fanoutTargetDbIds == null
                                               or #lists.isEmpty(config.fanoutTargetDbIds))}"
@@ -204,13 +205,13 @@
        保存仍走原来的表单 POST，页面刷新后策略/游标列立即更新。 */-->
 <form id="cursor-save-form" method="post" style="display:none"
       th:action="@{/projects/{id}/cursor(id=${project.id})}"
-      th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and !cdcActive}">
+      th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and !isKafkaTarget and !cdcActive}">
     <input type="hidden" name="tableName" id="cursor-save-table">
     <input type="hidden" name="cursorColumn" id="cursor-save-column">
 </form>
 
 <div class="modal" id="cursor-picker-modal" aria-hidden="true" role="dialog" aria-modal="true"
-     th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and !cdcActive}"
+     th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and !isKafkaTarget and !cdcActive}"
      th:attr="aria-label=#{cursor.picker.title}">
     <div class="modal-mask" data-close-modal="cursor-picker-modal"></div>
     <div class="modal-dialog">
@@ -252,11 +253,11 @@
                         data-role="preview-side" data-side="source"
                         th:text="#{preview.source}">Source</button>
                 <button type="button" class="seg-btn"
-                        th:if="${!isRedisTarget}"
+                        th:if="${!isRedisTarget and !isKafkaTarget}"
                         data-role="preview-side" data-side="target"
                         th:text="#{preview.target}">Target</button>
                 <button type="button" class="seg-btn"
-                        th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget}"
+                        th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and !isKafkaTarget}"
                         data-role="preview-check-tab"
                         th:text="#{previewCheck.title}">Content check</button>
                 <label id="preview-check-rows-wrap" class="small muted is-hidden"
@@ -285,7 +286,7 @@
 <!-- 行数核对弹窗：行由服务端按进度列表渲染，app.js 只负责逐表填数。
      带 {0} 的文案放在 data-* 上，由 JS 替换（同 preview.truncated）。 -->
 <div class="modal" id="row-count-modal" aria-hidden="true" role="dialog" aria-modal="true"
-     th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and !#lists.isEmpty(tableStatuses)}"
+     th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and !isKafkaTarget and !#lists.isEmpty(tableStatuses)}"
      th:attr="aria-label=#{rowcount.title},
               data-confirm=#{rowcount.confirm},
               data-confirm-running=#{rowcount.confirmRunning},
@@ -400,7 +401,7 @@
 <!-- 项目级批量校验：逐表调用预览前 50 行/列数检查，浏览器串行执行，可随时停止。
      页面只渲染空壳行，结果由 app.js 填充。 -->
 <div class="modal" id="batch-check-modal" aria-hidden="true" role="dialog" aria-modal="true"
-     th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and !#lists.isEmpty(tableStatuses)}"
+     th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and !isKafkaTarget and !#lists.isEmpty(tableStatuses)}"
      th:attr="aria-label=#{batchCheck.title},
               data-action=@{/api/projects/{id}/preview-check(id=${project.id})},
               data-confirm=#{batchCheck.confirm}">
@@ -495,7 +496,7 @@
 <!--/* 项目级游标优先级：标签顺序就是匹配顺序。保存只写项目配置，不扫源库；
        已跑过的表若换列，由同步引擎在下一轮惰性重载。未首次跑也可直接保存。 */-->
 <div class="modal" id="cursor-priority-modal" aria-hidden="true" role="dialog" aria-modal="true"
-     th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and cursorPriorityApplicable and !project.enabled and !lockHeld}"
+     th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and !isKafkaTarget and cursorPriorityApplicable and !project.enabled and !lockHeld}"
      th:attr="data-action=@{/api/projects/{id}/cursor-priority(id=${project.id})},
               aria-label=#{cursor.priority.title}">
     <div class="modal-mask" data-close-modal="cursor-priority-modal"></div>

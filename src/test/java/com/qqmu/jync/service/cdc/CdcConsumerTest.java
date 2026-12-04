@@ -118,7 +118,7 @@ class CdcConsumerTest {
         thread.join(10_000);
 
         assertThat(thread.isAlive()).isFalse();               // 快速安静退出
-        verify(baselineService, never()).runBaseline(any(), any()); // 基线已完成,不重跑
+        verify(baselineService, never()).runBaseline(any(), any(), any()); // 基线已完成,不重跑
         verify(clientFactory, never()).createClient(any(), anyLong(), any()); // 不再建流
         verify(taskStore, never()).recordCdcFailure(anyLong(), any());        // 绝不是致命错
         verify(stateWriter, never()).recordLog(anyLong(), any(), anyString(),
@@ -146,7 +146,7 @@ class CdcConsumerTest {
         when(positionStore.find(9L)).thenReturn(Optional.empty());   // 基线还没做
         CdcBaselineService baselineService = mock(CdcBaselineService.class);
         doThrow(new LockLostException("lease lost mid-baseline"))
-                .when(baselineService).runBaseline(any(), any());
+                .when(baselineService).runBaseline(any(), any(), any());
         SyncTaskStore taskStore = mock(SyncTaskStore.class);
         SyncStateWriter stateWriter = mock(SyncStateWriter.class);
 
@@ -1089,7 +1089,7 @@ class CdcConsumerTest {
             Thread.currentThread().interrupt();                      // ensureStopped 的 interrupt
             throw new IllegalStateException(
                     "CDC baseline full load failed: stop requested (thread interrupted)");
-        }).when(baselineService).runBaseline(any(), any());
+        }).when(baselineService).runBaseline(any(), any(), any());
         BinlogClientFactory clientFactory = mock(BinlogClientFactory.class);
         SyncTaskStore taskStore = mock(SyncTaskStore.class);
         SyncStateWriter stateWriter = mock(SyncStateWriter.class);

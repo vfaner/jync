@@ -850,6 +850,8 @@ public final class CdcRuntimeStats {
         snapshot.put("batchRowsPerSecond", batchRowsPerSecond());
         snapshot.put("lastBatchAt", lastBatchAt());
         snapshot.put("rowsApplied", getRowsApplied());
+        snapshot.put("upserts", upserts.get());
+        snapshot.put("deletes", deletes.get());
         snapshot.put("skippedDdl", skippedDdl.get());
         snapshot.put("prunedColumns", prunedColumns.get());
         snapshot.put("schemaMismatches", schemaMismatches.get());

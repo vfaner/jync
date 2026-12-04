@@ -25,6 +25,8 @@ import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.repository.SyncTaskRepository;
 import com.qqmu.jync.service.CaptureStrategyParser;
 import com.qqmu.jync.service.connection.DataSourceManager;
+import com.qqmu.jync.service.kafka.KafkaClients;
+import com.qqmu.jync.service.kafka.KafkaTargetService;
 import com.qqmu.jync.service.projection.redis.RedisProjectionWriter;
 import com.qqmu.jync.service.projection.redis.RedisTargetService;
 import com.qqmu.jync.service.sync.SyncContext;
@@ -120,6 +122,11 @@ public class CdcConsumerManager {
     @Autowired(required = false)
     private com.qqmu.jync.service.fanout.FanoutRuntimeRegistry fanoutRuntimes;
     private final RedisProjectionWriter redisProjectionWriter;
+    /** Optional so hand-built manager tests keep the old constructor; Spring injects them. */
+    @Autowired(required = false)
+    private KafkaTargetService kafkaTargets;
+    @Autowired(required = false)
+    private KafkaClients kafkaClients;
     /**
      * Target-table repair handed to every engine it supports; null in hand-built managers
      * (tests), where a missing target table parks instead of looping.
@@ -341,9 +348,11 @@ public class CdcConsumerManager {
             // behind an unreachable database.
             // A Redis target has no JDBC endpoint to resolve, so the ordinary build (which
             // insists on a target database) cannot serve it. Same lock wiring, source side only.
-            SyncContext ctx = project.getTargetKindOrDefault() == SyncTargetKind.REDIS
-                    ? contextFactory.buildForRedis(project, lock.owner(), lock::renew, null)
-                    : contextFactory.build(project, lock.owner(), lock::renew);
+            SyncContext ctx = switch (project.getTargetKindOrDefault()) {
+                case REDIS -> contextFactory.buildForRedis(project, lock.owner(), lock::renew, null);
+                case KAFKA -> contextFactory.buildForKafka(project, lock.owner(), lock::renew, null);
+                default -> contextFactory.build(project, lock.owner(), lock::renew);
+            };
             CaptureStrategy strategy = strategyOf(project);
             CdcRuntimeStats stats = new CdcRuntimeStats();
             ManagedCdcConsumer consumer = consumerFor(project, lock, ctx, strategy, stats);
@@ -431,7 +440,7 @@ public class CdcConsumerManager {
         // the project it hands out publishing transactions instead of direct writes.
         CdcTargetTransactionFactory targetTransactions = new CdcTargetTransactionFactory(
                 stats, properties.getQueryTimeoutSeconds(), redisTargets, redisProjectionWriter,
-                fanoutRuntimes, properties::getBatchSize);
+                fanoutRuntimes, properties::getBatchSize, kafkaTargets, kafkaClients);
         ManagedCdcConsumer engine = engineConsumer(project, lock, ctx, strategy, stats,
                 targetTransactions);
         if (fanout && strategy.isLogCdc()) {

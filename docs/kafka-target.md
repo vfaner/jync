@@ -1,0 +1,76 @@
+# Kafka 事件目标
+
+Jync 可以把日志 CDC 捕获的变更直接发布到 Kafka，业务应用按主键消费、通知或驱动下游处理。Kafka 只是一种**目标**（`targetKind=KAFKA`），不会作为 Jync 的源。
+
+## 适用范围
+
+- 只支持日志 CDC：MySQL binlog、Oracle / 达梦 LogMiner、PostgreSQL 逻辑复制、SQL Server CDC、崖山 YStream。
+- 没有轮询、全量比对、目标表 DDL、同步前结构检查等 JDBC 目标概念。
+- 没有主键的表无法生成稳定的记录 key，基线会跳过并告警；CDC 本身也不会为无主键表生成行事件。
+
+## 连接配置
+
+在「连接管理 → Kafka 目标」新建目标：
+
+| 字段 | 说明 |
+|---|---|
+| Broker 地址 | `host1:9092,host2:9092` |
+| Topic 模板 | 单 topic 直接填 `jync-changes`；也可用 `{table}`、`{schema}`、`{projectId}`，例如 `jync-{table}` |
+| 跳过初始快照 | 关闭（默认）：首次启动先发送存量行的 `SNAPSHOT`，再发送变更；开启：只发送启用后的变更 |
+| 安全协议 | `PLAINTEXT` / `SSL` / `SASL_PLAINTEXT` / `SASL_SSL` |
+| SASL 机制 | `PLAIN` / `SCRAM-SHA-256` / `SCRAM-SHA-512` |
+| 压缩 | `none` / `lz4` / `snappy` / `gzip` / `zstd`，默认 `lz4` |
+| Linger | 毫秒，默认 5；让 producer 形成小批次而不明显增加延迟 |
+| 最大请求 | 默认 1 MB；仍受 Broker `message.max.bytes` 限制 |
+
+SASL 密码只保存加密后的值，编辑页留空表示保留原密码。SSL 使用 JVM 默认 truststore；需要自定义 CA 时通过启动参数的 truststore 配置提供。
+
+## 事件格式
+
+记录 key 是 JSON，包含源 schema、表名与主键；同一行始终进入同一分区：
+
+```json
+{"schema":"shop","table":"orders","pk":{"ID":42}}
+```
+
+记录 value 是 UTF-8 JSON：
+
+```json
+{
+  "event": "jync.change",
+  "projectId": 12,
+  "schema": "shop",
+  "table": "orders",
+  "op": "UPSERT",
+  "pk": {"ID": 42},
+  "after": {"ID": 42, "NAME": "widget", "AMOUNT": "12.50"},
+  "at": "2026-12-04T06:00:00Z"
+}
+```
+
+- `op=UPSERT`：新增或更新，`after` 是清洗后的完整新行。
+- `op=DELETE`：删除，只带 `pk`，不带旧行（即使源引擎的日志镜像包含完整旧行）。
+- `op=SNAPSHOT`：初始全量快照行。
+- 消息头另带 `jync-op`、`jync-schema`、`jync-table`、`jync-project`。当前版本不把源位点写进事件；需要位点时请以源表主键和 `at` 为准，后续版本再加。
+- 二进制列按 Base64 字符串、`DECIMAL` 按普通十进制字符串输出，避免浮点丢精度。
+
+## 投递语义
+
+- **at-least-once**：一条 CDC 事务的所有消息发送成功后才推进源位点；失败会重放，业务按 `(table, pk)` 幂等消费。
+- producer 开启 `acks=all` 与幂等发送；不启用 Kafka 事务，也不承诺 exactly-once。
+- 初始快照先记录源位点再读表，随后从该位点回放；快照期间发生的变更会以 `UPSERT` / `DELETE` 重放。
+- 未配置 topic 自动创建时，请先由运维创建目标 topic；Jync 不会主动创建业务 topic。
+
+## 状态与排查
+
+- 「Kafka 目标」列表的状态点是页面加载/点击「检测全部」时对 Broker 做的实时健康检查，不需要手工先测试；对不含占位符的单 topic 还会检查 topic 是否存在，带 `{table}` 等占位符的模板只检查 Broker。表单里的「测试连接」采用同一套检查。
+- 如果 Broker 开启了自动建 topic，首次发送前字面 topic 尚未存在，健康点和「测试连接」会报 `Topic not found`；可先由运维创建，或等首条事件发送后再检查。关闭自动建 topic 时这是必须的预检。
+- 任务详情里的「源端 CDC 连接」表示 Jync 读取源库日志的消费者已连接，不代表 Kafka Broker 可用；两者分开显示。
+- 列清洗仍然生效：规则在事件进入 Kafka 前执行，可用于脱敏；它不修改源库。
+- 基线已完成后再点「启动」只续流，不会重发存量；要重发快照请点「重建基线」（目标关闭「跳过初始快照」时才会产生 `SNAPSHOT`）。
+
+## 当前边界
+
+- 不支持 Kafka 作为源，也不支持把 Kafka 目标加入一源多目标 fan-out。
+- PostgreSQL 逻辑解码中无法还原的未变化 TOAST 列会按既有规则跳过，不发送不完整的行事件。
+- 没有 Schema Registry / Avro 集成；事件格式按本文的 JSON 契约演进。

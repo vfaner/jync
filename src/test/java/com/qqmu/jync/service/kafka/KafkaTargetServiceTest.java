@@ -1,0 +1,236 @@
+package com.qqmu.jync.service.kafka;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.util.List;
+import java.util.Optional;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import com.qqmu.jync.dto.KafkaTargetForm;
+import com.qqmu.jync.model.KafkaTarget;
+import com.qqmu.jync.model.Project;
+import com.qqmu.jync.repository.KafkaTargetRepository;
+import com.qqmu.jync.repository.ProjectRepository;
+import com.qqmu.jync.service.AdminAuditService;
+import com.qqmu.jync.service.auth.AccessGuard;
+import com.qqmu.jync.service.cdc.CdcPositionStore;
+import com.qqmu.jync.util.CryptoUtil;
+
+/**
+ * The delivery contract of a Kafka target (broker, topic template, snapshot switch) is bound to
+ * the positions already recorded by its projects. Editing it while they are stopped must clear
+ * those positions so the next start re-baselines instead of streaming from an anchor the new
+ * endpoint never received.
+ */
+class KafkaTargetServiceTest {
+
+    private static final long TARGET_ID = 7L;
+
+    private final KafkaTargetRepository targets = mock(KafkaTargetRepository.class);
+    private final ProjectRepository projects = mock(ProjectRepository.class);
+    private final CdcPositionStore positions = mock(CdcPositionStore.class);
+    private final com.qqmu.jync.service.task.SyncTaskStore taskStore =
+            mock(com.qqmu.jync.service.task.SyncTaskStore.class);
+    private final CryptoUtil crypto = mock(CryptoUtil.class);
+    private final KafkaClients clients = mock(KafkaClients.class);
+    private final AccessGuard actor = mock(AccessGuard.class);
+
+    private KafkaTargetService service;
+
+    @BeforeEach
+    void setUp() {
+        service = new KafkaTargetService(targets, projects, crypto,
+                mock(AdminAuditService.class), clients, positions, taskStore);
+        when(actor.username()).thenReturn("ops");
+        when(actor.canEdit("ops")).thenReturn(true);
+        when(clients.verify(any(KafkaTarget.class), any())).thenReturn("cluster-1");
+        when(clients.topicExists(any(KafkaTarget.class), any(), anyString())).thenReturn(true);
+    }
+
+    @Test
+    void changingTheBrokerClearsThePositionsOfStoppedProjects() {
+        KafkaTarget stored = target();
+        when(targets.findByName("events")).thenReturn(Optional.of(stored));
+        when(targets.findById(TARGET_ID)).thenReturn(Optional.of(stored));
+        when(targets.save(any(KafkaTarget.class))).thenAnswer(call -> call.getArgument(0));
+        when(projects.findByTargetKafkaId(TARGET_ID))
+                .thenReturn(List.of(project(11L, false), project(12L, false)));
+
+        KafkaTargetForm form = form(stored);
+        form.setBootstrapServers("kafka-new:9092");
+        service.save(form, null, actor);
+
+        verify(positions).delete(11L);
+        verify(positions).delete(12L);
+    }
+
+    @Test
+    void changingTheTopicOrSnapshotSwitchAlsoClearsPositions() {
+        KafkaTarget stored = target();
+        when(targets.findByName("events")).thenReturn(Optional.of(stored));
+        when(targets.findById(TARGET_ID)).thenReturn(Optional.of(stored));
+        when(targets.save(any(KafkaTarget.class))).thenAnswer(call -> call.getArgument(0));
+        when(projects.findByTargetKafkaId(TARGET_ID)).thenReturn(List.of(project(11L, false)));
+
+        KafkaTargetForm form = form(stored);
+        form.setTopicTemplate("jync-{table}");
+        service.save(form, null, actor);
+
+        verify(positions).delete(11L);
+    }
+
+    @Test
+    void tuningTheProducerDoesNotThrowAwayAValidSnapshot() {
+        KafkaTarget stored = target();
+        when(targets.findByName("events")).thenReturn(Optional.of(stored));
+        when(targets.findById(TARGET_ID)).thenReturn(Optional.of(stored));
+        when(targets.save(any(KafkaTarget.class))).thenAnswer(call -> call.getArgument(0));
+        when(projects.findByTargetKafkaId(TARGET_ID)).thenReturn(List.of(project(11L, false)));
+
+        KafkaTargetForm form = form(stored);
+        form.setCompressionType("zstd");
+        form.setLingerMs(20);
+        service.save(form, null, actor);
+
+        verify(positions, never()).delete(any(Long.class));
+    }
+
+    @Test
+    void anOverlongFieldIsAValidationErrorInsteadOfACommitTime500() {
+        KafkaTargetForm form = form(null);
+        form.setName("x".repeat(129));
+
+        assertThatThrownBy(() -> service.save(form, null, actor))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.kafka.target.name.too.long");
+        verify(targets, never()).save(any(KafkaTarget.class));
+    }
+
+    @Test
+    void aNewTargetHasNoPositionsToReset() {
+        when(targets.findByName("events")).thenReturn(Optional.empty());
+        when(targets.save(any(KafkaTarget.class))).thenAnswer(call -> {
+            KafkaTarget saved = call.getArgument(0);
+            saved.setId(TARGET_ID);
+            return saved;
+        });
+
+        service.save(form(null), null, actor);
+
+        verify(positions, never()).delete(any(Long.class));
+    }
+
+    @Test
+    void aStoppedProjectWhoseConsumerIsStillJoiningAlsoRefusesTheEdit() {
+        KafkaTarget stored = target();
+        when(targets.findByName("events")).thenReturn(Optional.of(stored));
+        when(targets.findById(TARGET_ID)).thenReturn(Optional.of(stored));
+        when(projects.findByTargetKafkaId(TARGET_ID)).thenReturn(List.of(project(11L, false)));
+        com.qqmu.jync.model.SyncTask task = new com.qqmu.jync.model.SyncTask();
+        task.setLockOwner("node-a");
+        task.setLockExpiresAt(java.time.Instant.now().plusSeconds(60));
+        when(taskStore.find(11L)).thenReturn(Optional.of(task));
+
+        KafkaTargetForm form = form(stored);
+        form.setBootstrapServers("kafka-new:9092");
+
+        assertThatThrownBy(() -> service.save(form, null, actor))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("error.project.stillStopping");
+        verify(targets, never()).save(any(KafkaTarget.class));
+        verify(positions, never()).delete(any(Long.class));
+    }
+
+    @Test
+    void aRunningProjectRefusesTheEditBeforeAnythingIsCleared() {
+        KafkaTarget stored = target();
+        when(targets.findByName("events")).thenReturn(Optional.of(stored));
+        when(targets.findById(TARGET_ID)).thenReturn(Optional.of(stored));
+        when(projects.findByTargetKafkaId(TARGET_ID)).thenReturn(List.of(project(11L, true)));
+
+        KafkaTargetForm form = form(stored);
+        form.setBootstrapServers("kafka-new:9092");
+
+        assertThatThrownBy(() -> service.save(form, null, actor))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("error.kafka.target.edit.running");
+        verify(targets, never()).save(any(KafkaTarget.class));
+        verify(positions, never()).delete(any(Long.class));
+    }
+
+    @Test
+    void healthProbesOnceThenServesTheCachedVerdictUntilRefresh() {
+        KafkaTarget stored = target();
+        when(targets.findById(TARGET_ID)).thenReturn(Optional.of(stored));
+
+        List<KafkaTargetService.Health> first = service.health(List.of(TARGET_ID), actor, false);
+        List<KafkaTargetService.Health> second = service.health(List.of(TARGET_ID), actor, false);
+        service.health(List.of(TARGET_ID), actor, true);
+
+        assertThat(first).singleElement().satisfies(health -> {
+            assertThat(health.ok()).isTrue();
+            assertThat(health.id()).isEqualTo(TARGET_ID);
+        });
+        assertThat(second).extracting(
+                KafkaTargetService.Health::ok).containsExactly(true);
+        verify(clients, times(2)).verify(any(KafkaTarget.class), any());
+    }
+
+    @Test
+    void aBrokenStoredSecretFailsOnlyThatRow() {
+        KafkaTarget broken = target();
+        broken.setSaslPasswordEnc("enc-broken");
+        KafkaTarget healthy = target();
+        healthy.setId(8L);
+        healthy.setName("healthy");
+        when(targets.findById(TARGET_ID)).thenReturn(Optional.of(broken));
+        when(targets.findById(8L)).thenReturn(Optional.of(healthy));
+        when(crypto.decrypt("enc-broken")).thenThrow(new IllegalStateException("bad key"));
+
+        List<KafkaTargetService.Health> health =
+                service.health(List.of(TARGET_ID, 8L), actor, false);
+
+        assertThat(health).hasSize(2);
+        assertThat(health.get(0).ok()).isFalse();
+        assertThat(health.get(1).ok()).isTrue();
+    }
+
+    private static KafkaTarget target() {
+        KafkaTarget target = new KafkaTarget();
+        target.setId(TARGET_ID);
+        target.setName("events");
+        target.setBootstrapServers("kafka-old:9092");
+        target.setTopicTemplate("jync-changes");
+        target.setSecurityProtocol("PLAINTEXT");
+        target.setOwnerUsername("ops");
+        return target;
+    }
+
+    private static KafkaTargetForm form(KafkaTarget stored) {
+        KafkaTargetForm form = stored == null ? new KafkaTargetForm() : KafkaTargetForm.from(stored);
+        form.setId(stored == null ? null : stored.getId());
+        form.setName("events");
+        form.setBootstrapServers(stored == null ? "kafka-old:9092" : stored.getBootstrapServers());
+        form.setTopicTemplate(stored == null ? "jync-changes" : stored.getTopicTemplate());
+        form.setSecurityProtocol("PLAINTEXT");
+        return form;
+    }
+
+    private static Project project(long id, boolean enabled) {
+        Project project = new Project();
+        project.setId(id);
+        project.setName("p" + id);
+        project.setEnabled(enabled);
+        return project;
+    }
+}

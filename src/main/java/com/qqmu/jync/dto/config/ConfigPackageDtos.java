@@ -57,6 +57,7 @@ public final class ConfigPackageDtos {
 
     public record Counts(int databases,
                          int redisTargets,
+                         int kafkaTargets,
                          int migrationConnections,
                          int projects,
                          int etlBatches,
@@ -103,6 +104,23 @@ public final class ConfigPackageDtos {
                                  String ownerUsername) {
     }
 
+    public record KafkaTargetDto(Long id,
+                                 String name,
+                                 String bootstrapServers,
+                                 String topicTemplate,
+                                 String clientId,
+                                 String securityProtocol,
+                                 String saslMechanism,
+                                 String saslUsername,
+                                 String passwordEnc,
+                                 boolean skipFullLoad,
+                                 String compressionType,
+                                 Integer lingerMs,
+                                 Integer maxRequestBytes,
+                                 String description,
+                                 String ownerUsername) {
+    }
+
     public record MigrationConnectionDto(Long id,
                                          String name,
                                          MigrationConnectionKind kind,
@@ -128,6 +146,7 @@ public final class ConfigPackageDtos {
                              Long targetDbId,
                              SyncTargetKind targetKind,
                              Long targetRedisId,
+                             Long targetKafkaId,
                              String syncConfig,
                              Boolean enabled,
                              String ownerUsername) {
