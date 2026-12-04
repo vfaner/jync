@@ -2,8 +2,10 @@ package com.qqmu.jync.repository;
 
 import java.util.List;
 
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.EtlTask;
@@ -25,6 +27,32 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
     List<NameOption> findNameOptions();
 
     List<EtlTask> findAllByOrderByIdDesc();
+
+    /** The assistant lists at most ten; filter and limit in the query, not after loading all. */
+    List<EtlTask> findTop10ByOrderByIdDesc();
+
+    List<EtlTask> findTop10ByNameContainingIgnoreCaseOrderByIdDesc(String name);
+
+    /** The ETL list's task tab: standalone tasks only, one page at a time. */
+    List<EtlTask> findByBatchIdIsNullOrderByIdDesc(Pageable pageable);
+
+    long countByBatchIdIsNull();
+
+    /** One expanded batch's members, ordered oldest first. */
+    List<EtlTask> findByBatchIdOrderByIdAsc(Long batchId, Pageable pageable);
+
+    long countByBatchId(Long batchId);
+
+    /** The "N tables" badge for the visible batch cards, in one grouped query. */
+    interface BatchMemberCount {
+        Long getBatchId();
+
+        long getTotal();
+    }
+
+    @Query("select t.batchId as batchId, count(t) as total from EtlTask t "
+            + "where t.batchId in :batchIds group by t.batchId")
+    List<BatchMemberCount> countByBatchIds(@Param("batchIds") List<Long> batchIds);
 
     /** Standalone tasks only; batch members inherit their schedule from the batch. */
     List<EtlTask> findByEnabledTrueAndBatchIdIsNull();

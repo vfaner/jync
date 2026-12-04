@@ -5760,6 +5760,9 @@
      页码和省略号都是服务端渲染好的链接，这里只接两个拼 URL 的控件：
      每页条数下拉（改条数回到第 1 页）和跳页输入（回车或失焦跳转，越界夹住）。 */
 
+  // 片段刷新（ETL 列表后台替换 #etl-live）后，客户端需要重新绑定新插入的分页条。
+  window.JyncBindPager = bindPager;
+
   function bindPager(bar) {
     var base = bar.dataset.base;
     var sep = bar.dataset.sep;

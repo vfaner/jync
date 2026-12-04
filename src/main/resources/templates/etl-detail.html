@@ -130,11 +130,48 @@
             </div>
         </div>
 
-        <div class="card">
-            <div class="card-head">
-                <h2><svg class="ico"><use href="#clock-history"/></svg>
-                    <span th:text="#{etl.lastRun}">Last run</span></h2>
-                <span class="badge badge-ok" th:if="${running}"
+        <div class="etl-detail-side">
+            <div class="card">
+                <div class="card-head">
+                    <h2><svg class="ico"><use href="#activity"/></svg>
+                        <span th:text="#{etl.summary.title}">Last 24 hours</span></h2>
+                </div>
+                <div class="card-body">
+                    <div class="stat-grid"
+                         style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr));margin-bottom:0">
+                        <div class="stat is-info">
+                            <span class="stat-ico"><svg class="ico"><use href="#arrow-repeat"/></svg></span>
+                            <div class="stat-body">
+                                <div class="stat-n"
+                                     th:text="${summary != null and summary.count != null ? summary.count : 0}">0</div>
+                                <div class="stat-l" th:text="#{etl.monitor.taskRuns24}">Runs (24h)</div>
+                            </div>
+                        </div>
+                        <div class="stat is-ok">
+                            <span class="stat-ico"><svg class="ico"><use href="#check-lg"/></svg></span>
+                            <div class="stat-body">
+                                <div class="stat-n"
+                                     th:text="${summary != null and summary.success != null ? summary.success : 0}">0</div>
+                                <div class="stat-l" th:text="#{etl.monitor.taskSuccess24}">Successful (24h)</div>
+                            </div>
+                        </div>
+                        <div class="stat is-warn">
+                            <span class="stat-ico"><svg class="ico"><use href="#table"/></svg></span>
+                            <div class="stat-body">
+                                <div class="stat-n"
+                                     th:text="${summary != null and summary.rowsWritten != null ? summary.rowsWritten : 0}">0</div>
+                                <div class="stat-l" th:text="#{etl.monitor.taskRows24}">Rows written (24h)</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card" style="flex:1">
+                <div class="card-head">
+                    <h2><svg class="ico"><use href="#clock-history"/></svg>
+                        <span th:text="#{etl.lastRun}">Last run</span></h2>
+                    <span class="badge badge-ok" th:if="${running}"
                       th:text="#{etl.running}">Running</span>
                 <span class="badge" th:if="${!running and lastRun != null}"
                       th:classappend="${lastRun.canceled} ? 'badge-mute'
@@ -142,10 +179,22 @@
                       th:text="${lastRun.canceled} ? #{etl.result.status.CANCELED}
                                : (${lastRun.success} ? #{etl.result.status.SUCCESS}
                                : #{etl.result.status.FAILED})">Success</span>
+                <span class="badge" th:if="${!running and lastRun == null and task.lastRunTime != null}"
+                      th:classappend="${task.lastRunSuccess} ? 'badge-ok' : 'badge-danger'"
+                      th:text="${task.lastRunSuccess} ? #{etl.result.status.SUCCESS}
+                               : #{etl.result.status.FAILED}">Success</span>
             </div>
             <div class="card-body">
-                <div class="small muted" th:if="${lastRun == null and !running}"
+                <div class="small muted" th:if="${lastRun == null and task.lastRunTime == null and !running}"
                      th:text="#{etl.detail.noRun}">No runs yet.</div>
+                <!--/* 历史被按日期清理后，运行记录可能为空，但任务行仍保留最后一次结果。 */-->
+                <div th:if="${lastRun == null and task.lastRunTime != null}">
+                    <div class="small muted"
+                         th:text="${#temporals.format(task.lastRunTime, 'yyyy-MM-dd HH:mm:ss')}">—</div>
+                    <div class="small" style="white-space:pre-wrap;margin-top:8px"
+                         th:if="${task.lastRunResult != null}"
+                         th:text="${@etlResultText.display(task.lastRunResult)}">result</div>
+                </div>
                 <th:block th:if="${lastRun != null}">
                     <!--/* 起止时间放在最上面；触发方式和跳过列用徽章表达，成功时不再重复
                            一行“成功 · 读取 … · 跳过列 …”的文字摘要。 */-->
@@ -216,6 +265,7 @@
                          th:if="${!lastRun.success and task.lastRunResult != null}"
                          th:text="${@etlResultText.display(task.lastRunResult)}">result</div>
                 </th:block>
+            </div>
             </div>
         </div>
     </div>

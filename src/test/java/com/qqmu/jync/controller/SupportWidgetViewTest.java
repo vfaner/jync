@@ -91,6 +91,7 @@ class SupportWidgetViewTest {
                 // 切页面后用来重接正在进行的回答。
                 .contains("data-run-url=\"/api/support/runs\"")
                 .contains("data-tool-project_status=")
+                .contains("data-tool-etl_batch_status=")
                 .contains("data-tool-project_table_status=")
                 .contains("data-tool-update_project_params=")
                 .contains("data-tool-update_project_cursor=")

@@ -16,7 +16,7 @@ import java.util.List;
 public final class Pager {
 
     public static final int DEFAULT_SIZE = 20;
-    public static final List<Integer> SIZES = List.of(15, 20, 30, 50, 100);
+    public static final List<Integer> SIZES = List.of(10, 15, 20, 30, 50, 100);
     public static final int DEFAULT_SPAN = 1;
     public static final int EXPAND_STEP = 5;
 

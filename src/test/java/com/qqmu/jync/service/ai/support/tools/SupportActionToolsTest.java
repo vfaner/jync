@@ -252,4 +252,18 @@ class SupportActionToolsTest {
 
         assertThat(result.path("error").asString()).isEqualTo("error.accessDenied");
     }
+
+    @Test
+    void anOperatorCanPrepareACancelOnItsOwnRunningTask() throws Exception {
+        EtlTaskService tasks = mock(EtlTaskService.class);
+        when(tasks.findById(3L)).thenReturn(Optional.of(etlTask(3L, "日汇总", "ops1", null)));
+
+        var tool = new ControlEtlTaskTool(tasks, store);
+        var result = out(tool.execute(args("taskId", 3L, "CANCEL"),
+                new ToolContext(AccessGuard.of("ops1", UserRole.OPS))));
+
+        assertThat(result.path("ok").asBoolean()).isTrue();
+        assertThat(result.path("titleKey").asString()).isEqualTo("support.action.etl_task.cancel");
+        verify(tasks, never()).cancel(any());
+    }
 }

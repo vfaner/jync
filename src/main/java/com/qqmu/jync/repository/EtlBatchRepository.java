@@ -2,6 +2,7 @@ package com.qqmu.jync.repository;
 
 import java.util.List;
 
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.transaction.annotation.Transactional;
@@ -22,6 +23,13 @@ public interface EtlBatchRepository extends JpaRepository<EtlBatch, Long> {
     List<NameOption> findNameOptions();
 
     List<EtlBatch> findAllByOrderByIdDesc();
+
+    /** The assistant lists at most ten; filter and limit in the query, not after loading all. */
+    List<EtlBatch> findTop10ByOrderByIdDesc();
+
+    List<EtlBatch> findTop10ByNameContainingIgnoreCaseOrderByIdDesc(String name);
+
+    List<EtlBatch> findAllByOrderByIdDesc(Pageable pageable);
 
     List<EtlBatch> findByEnabledTrue();
 

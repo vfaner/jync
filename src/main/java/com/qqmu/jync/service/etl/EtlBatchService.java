@@ -101,6 +101,45 @@ public class EtlBatchService {
         return batchRepository.findAllByOrderByIdDesc();
     }
 
+    /** Assistant list: newest ten, and the ten newest matching a name, without loading all. */
+    public List<EtlBatch> findTop10() {
+        return batchRepository.findTop10ByOrderByIdDesc();
+    }
+
+    public List<EtlBatch> findTop10ByName(String name) {
+        return batchRepository.findTop10ByNameContainingIgnoreCaseOrderByIdDesc(name);
+    }
+
+    /** The ETL list's batch tab: one page of batch cards (the pager already has the count). */
+    public List<EtlBatch> page(org.springframework.data.domain.Pageable pageable) {
+        return batchRepository.findAllByOrderByIdDesc(pageable);
+    }
+
+    public long count() {
+        return batchRepository.count();
+    }
+
+    /** Member counts for the batch cards on the current page, in one grouped query. */
+    public Map<Long, Long> memberCounts(List<Long> batchIds) {
+        if (batchIds == null || batchIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, Long> counts = new java.util.HashMap<>();
+        for (EtlTaskRepository.BatchMemberCount row : taskRepository.countByBatchIds(batchIds)) {
+            counts.put(row.getBatchId(), row.getTotal());
+        }
+        return counts;
+    }
+
+    public long countMembers(Long batchId) {
+        return taskRepository.countByBatchId(batchId);
+    }
+
+    /** One expanded batch's member page, oldest first (counted separately by the pager). */
+    public List<EtlTask> membersPage(Long batchId, org.springframework.data.domain.Pageable pageable) {
+        return taskRepository.findByBatchIdOrderByIdAsc(batchId, pageable);
+    }
+
     @Transactional(readOnly = true)
     public Optional<EtlBatch> findById(Long id) {
         return batchRepository.findById(id);
@@ -129,6 +168,12 @@ public class EtlBatchService {
     /** Successful writes accumulated by this batch across its retained history. */
     public long totalRowsWritten(Long batchId) {
         return batchRunRepository.sumSuccessfulRowsWritten(batchId);
+    }
+
+    /** The detail page's "last 24 hours" tiles; one aggregate query, no run loading. */
+    public com.qqmu.jync.repository.EtlBatchSummary summarySince(
+            Long batchId, java.time.Instant since) {
+        return batchRunRepository.summaryForBatch(batchId, since, java.time.Instant.now());
     }
 
     /** Requests a cooperative stop for the batch and its current member. */

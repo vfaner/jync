@@ -16,9 +16,9 @@ import com.qqmu.jync.service.ai.support.ToolContext;
 import tools.jackson.databind.JsonNode;
 
 /**
- * The retention windows in effect for the three logs the pages show: change log, audit log,
- * application log, plus the metrics history. Read-only and cheap — the values are the running
- * configuration, not a query.
+ * The retention windows in effect for the histories the pages show: change log, audit log,
+ * application log, metrics and the ETL run/batch history. Read-only and cheap — the values are
+ * the running configuration, not a query.
  *
  * <p>Answers "为什么日志/指标少了""保留多久" without the model guessing from the knowledge
  * base: an installation may have changed these in {@code application.yml}, and only the
@@ -31,13 +31,17 @@ public class LogRetentionTool implements SupportTool {
     private final SyncProperties sync;
     private final MetricsProperties metrics;
     private final int logMaxHistoryDays;
+    private final int etlHistoryDays;
 
     public LogRetentionTool(SyncProperties sync, MetricsProperties metrics,
                             @Value("${logging.logback.rollingpolicy.max-history:30}")
-                            int logMaxHistoryDays) {
+                            int logMaxHistoryDays,
+                            @Value("${sync.etl.history-retention-days:180}")
+                            int etlHistoryDays) {
         this.sync = sync;
         this.metrics = metrics;
         this.logMaxHistoryDays = logMaxHistoryDays;
+        this.etlHistoryDays = etlHistoryDays;
     }
 
     public String name() {
@@ -47,10 +51,11 @@ public class LogRetentionTool implements SupportTool {
     public String description() {
         return "Read the retention windows currently in effect: change-log days "
                 + "(sync.change-log-retention-days), audit-log days (sync.audit-retention-days), "
-                + "application-log days (logback max-history) and metrics days "
-                + "(metrics.retention-days). Use when asked how long logs or metrics are kept, "
-                + "why old entries disappeared, or whether a date purge is allowed. No arguments. "
-                + "Cheap; deleting logs itself is a manual action on the page.";
+                + "application-log days (logback max-history), metrics days "
+                + "(metrics.retention-days) and ETL run/batch history days "
+                + "(sync.etl.history-retention-days). Use when asked how long logs, metrics or "
+                + "ETL history are kept, why old entries disappeared, or whether a date purge is "
+                + "allowed. No arguments. Cheap; deleting logs itself is a manual action.";
     }
 
     public Map<String, Object> parameters() {
@@ -67,7 +72,9 @@ public class LogRetentionTool implements SupportTool {
         out.put("auditLogDays", sync.getAuditRetentionDays());
         out.put("applicationLogDays", logMaxHistoryDays);
         out.put("metricsDays", metrics.getRetentionDays());
-        out.put("datePurgeAllowedOn", "change log, audit log and system log pages "
+        out.put("etlHistoryDays", etlHistoryDays);
+        out.put("datePurgeAllowedOn", "change log (sync / ETL task runs / ETL batch runs / "
+                + "dedicated migration), audit log and system log pages "
                 + "(up to the last completed day; today is never purgeable)");
         out.put("note", "A value of zero or less disables automatic pruning for that store. "
                 + "Retention is applied by scheduled pruners; the assistant cannot delete logs.");

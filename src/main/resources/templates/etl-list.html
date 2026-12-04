@@ -11,9 +11,6 @@
             <p class="sub" th:text="#{etl.listHint}">Copy the rows of your own extraction SQL on a schedule.</p>
         </div>
         <div class="page-actions">
-            <a class="btn btn-ghost btn-sm" th:href="@{/etl/monitor}">
-                <svg class="ico"><use href="#graph-up"/></svg><span th:text="#{etl.monitor.link}">Monitor</span>
-            </a>
             <th:block th:if="${canWrite}">
             <a class="btn btn-ghost btn-sm" th:href="@{/etl/batches/new}">
                 <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{etl.batch.new}">New batch</span>
@@ -26,174 +23,26 @@
     </div>
 
     <div id="etl-live" th:attr="data-running=${anyRunning}">
-    <!-- 批次：同源同目标的表共享一对连接和一条调度，组内按顺序执行。 -->
-    <div data-role="etl-batches">
-        <div th:if="${#lists.isEmpty(batches)}" class="card" style="margin-bottom:16px">
-            <div class="card-body tight">
-                <div class="empty">
-                    <div class="empty-ico"><svg class="ico"><use href="#diagram-3"/></svg></div>
-                    <h3 th:text="#{etl.batch.empty}">No ETL batches yet.</h3>
-                    <p th:text="#{etl.batch.emptyHint}">Put tables that share a source and target in one batch; they run one after another instead of each taking a schedule.</p>
-                    <a class="btn btn-primary btn-sm" th:if="${canWrite}" th:href="@{/etl/batches/new}">
-                        <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{etl.batch.new}">New batch</span>
-                    </a>
-                </div>
-            </div>
+
+        <!--/* 任务与批次分开展示：两类资源的调度、成员和执行单位不同，混在一页会越铺越长。 */-->
+        <div class="seg" style="margin-bottom:16px">
+            <a class="seg-btn" th:classappend="${view == 'TASKS'} ? 'is-active' : ''"
+               th:href="@{/etl(view='TASKS')}">
+                <svg class="ico"><use href="#arrow-repeat"/></svg>
+                <span th:text="#{etl.list.tabTasks}">Tasks</span>
+                <span class="badge badge-mute" th:text="${taskCount}">0</span>
+            </a>
+            <a class="seg-btn" th:classappend="${view == 'BATCHES'} ? 'is-active' : ''"
+               th:href="@{/etl(view='BATCHES')}">
+                <svg class="ico"><use href="#diagram-3"/></svg>
+                <span th:text="#{etl.list.tabBatches}">Batches</span>
+                <span class="badge badge-mute" th:text="${batchCount}">0</span>
+            </a>
         </div>
 
-        <div class="card" style="margin-bottom:16px" th:each="batch : ${batches}">
-            <div class="card-head">
-                <h2>
-                    <svg class="ico"><use href="#diagram-3"/></svg>
-                    <a class="name-link etl-name" th:href="@{/etl/batches/{id}(id=${batch.id})}"
-                       th:attr="data-tip=${batch.name},data-tip-style='plain'"
-                       th:text="${batch.name}">batch</a>
-                    <span class="badge badge-mute"
-                          th:text="#{etl.batch.memberCount(${#lists.size(batchMembers[batch.id])})}">0 tables</span>
-                    <span class="chip small"
-                          th:text="${batch.cronExpression != null and !#strings.isEmpty(batch.cronExpression)
-                                   ? batch.cronExpression : #messages.msg('etl.schedule.manual')}">Manual</span>
-                </h2>
-                <div class="btn-row">
-                    <span class="badge badge-ok" th:if="${batchRunning[batch.id]}"
-                          th:text="#{etl.batch.running}">Batch running</span>
-                    <span class="badge badge-mute"
-                          th:if="${!batchRunning[batch.id] and nextBatchRuns.get(batch.id) != null}"
-                          th:text="#{etl.nextRunAt(${#temporals.format(nextBatchRuns.get(batch.id), 'yyyy-MM-dd HH:mm:ss')})}">Next run</span>
-                    <th:block th:unless="${batchRunning[batch.id]}">
-                        <span class="badge"
-                              th:if="${batch.cronExpression != null and !#strings.isEmpty(batch.cronExpression)}"
-                              th:classappend="${batch.enabled} ? 'badge-ok' : 'badge-mute'">
-                            <span class="dot" th:classappend="${batch.enabled} ? 'dot-live' : ''"></span>
-                            <span th:text="${batch.enabled} ? #{etl.status.enabled} : #{etl.status.disabled}">Enabled</span>
-                        </span>
-                        <span class="badge badge-mute"
-                              th:unless="${batch.cronExpression != null and !#strings.isEmpty(batch.cronExpression)}"
-                              th:text="#{etl.status.idle}">Idle</span>
-                    </th:block>
-                    <th:block th:if="${access.canEdit(batch.ownerUsername)}">
-                        <form method="post" style="display:inline"
-                              th:action="@{/etl/batches/{id}/run(id=${batch.id})}">
-                            <button type="submit" class="btn-icon is-ok"
-                                    th:disabled="${batchRunning[batch.id]}"
-                                    th:title="#{etl.batch.run}">
-                                <svg class="ico"><use href="#play-fill"/></svg>
-                            </button>
-                        </form>
-                        <form method="post" style="display:inline"
-                              th:action="@{/etl/batches/{id}/start(id=${batch.id})}"
-                              th:unless="${batch.enabled}">
-                            <button type="submit" class="btn-icon is-ok"
-                                    th:disabled="${batch.cronExpression == null or #strings.isEmpty(batch.cronExpression)}"
-                                    th:title="#{etl.enable}">
-                                <svg class="ico"><use href="#arrow-clockwise"/></svg>
-                            </button>
-                        </form>
-                        <form method="post" style="display:inline"
-                              th:if="${batchRunning[batch.id]}"
-                              th:action="@{/etl/batches/{id}/cancel(id=${batch.id})}">
-                            <button type="submit" class="btn-icon is-warn"
-                                    th:title="#{etl.cancel}">
-                                <svg class="ico"><use href="#x-lg"/></svg>
-                            </button>
-                        </form>
-                        <form method="post" style="display:inline"
-                              th:action="@{/etl/batches/{id}/stop(id=${batch.id})}"
-                              th:if="${batch.enabled}">
-                            <button type="submit" class="btn-icon is-warn"
-                                    th:title="#{etl.disable}">
-                                <svg class="ico"><use href="#pause-fill"/></svg>
-                            </button>
-                        </form>
-                        <a class="btn-icon" th:href="@{/etl/batches/{id}/edit(id=${batch.id})}"
-                           th:title="#{common.edit}"><svg class="ico"><use href="#pencil"/></svg></a>
-                        <form method="post" style="display:inline"
-                              th:action="@{/etl/batches/{id}/delete(id=${batch.id})}"
-                              th:attr="data-confirm=#{etl.batch.confirm.delete(${batch.name}, ${#lists.size(batchMembers[batch.id])})}">
-                            <button type="submit" class="btn-icon is-danger"
-                                    th:title="#{common.delete}">
-                                <svg class="ico"><use href="#trash"/></svg>
-                            </button>
-                        </form>
-                    </th:block>
-                </div>
-            </div>
-            <div class="card-body tight">
-                <div class="tbl-wrap">
-                <table class="tbl">
-                    <tbody>
-                    <tr th:each="member : ${batchMembers[batch.id]}">
-                        <td>
-                            <a class="truncate etl-name" style="font-weight:600"
-                               th:href="@{/etl/{id}(id=${member.id})}"
-                               th:attr="data-tip=${member.name},data-tip-style='plain'"
-                               th:text="${member.name}">table</a>
-                        </td>
-                        <td class="small"
-                            th:text="|${connectionNames.get(member.sourceDbId)} → ${connectionNames.get(member.targetDbId)} · ${member.targetTable}|">
-                            src → dst
-                        </td>
-                        <td>
-                            <span class="chip" th:if="${member.writeMode != null}"
-                                  th:text="#{${'etl.mode.' + member.writeMode.name()}}">Overwrite</span>
-                        </td>
-                        <td>
-                            <div class="small muted nowrap"
-                                 th:text="${member.lastRunTime != null}
-                                          ? ${#temporals.format(member.lastRunTime, 'yyyy-MM-dd HH:mm:ss')}
-                                          : #{common.never}">Never</div>
-                            <span class="badge"
-                                  th:if="${member.lastRunResult != null}"
-                                  th:classappend="${member.lastRunSuccess} ? 'badge-ok' : 'badge-danger'"
-                                  th:title="${@etlResultText.display(member.lastRunResult)}"
-                                  th:text="${#strings.abbreviate(@etlResultText.display(member.lastRunResult), 60)}">result</span>
-                            <svg class="ico" style="width:13px;height:13px;color:var(--ink-mute);vertical-align:-2px"
-                                 th:if="${member.lastRunResult != null
-                                          and !#lists.isEmpty(@etlResultText.skippedColumns(member.lastRunResult))}"
-                                 th:attr="data-tip=#{etl.result.skippedColumns.help}">
-                                <use href="#info-circle"/></svg>
-                        </td>
-                        <td>
-                            <div class="btn-row" style="justify-content:flex-end">
-                                <span class="badge badge-ok" th:if="${running[member.id]}"
-                                      th:text="#{etl.running}">Running</span>
-                                <th:block th:if="${access.canEdit(member.ownerUsername)}">
-                                <form method="post" style="display:inline"
-                                      th:action="@{/etl/{id}/run(id=${member.id})}">
-                                    <button type="submit" class="btn-icon is-ok"
-                                            th:disabled="${running[member.id]}"
-                                            th:title="#{etl.runNow}">
-                                        <svg class="ico"><use href="#play-fill"/></svg>
-                                    </button>
-                                </form>
-                                <a class="btn-icon" th:href="@{/etl/{id}/edit(id=${member.id})}"
-                                   th:title="#{common.edit}"><svg class="ico"><use href="#pencil"/></svg></a>
-                                <form method="post" style="display:inline"
-                                      th:action="@{/etl/batches/{id}/members/{taskId}/remove(id=${batch.id}, taskId=${member.id})}"
-                                      th:attr="data-confirm=#{etl.batch.removeMember}">
-                                    <button type="submit" class="btn-icon is-danger"
-                                            th:disabled="${running[member.id]}"
-                                            th:title="#{etl.batch.removeMember}">
-                                        <svg class="ico"><use href="#trash"/></svg>
-                                    </button>
-                                </form>
-                                </th:block>
-                            </div>
-                        </td>
-                    </tr>
-                    <tr th:if="${#lists.isEmpty(batchMembers[batch.id])}">
-                        <td colspan="5" class="small muted" th:text="#{etl.batch.empty}">No tables.</td>
-                    </tr>
-                    </tbody>
-                </table>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- 没有批次归属的单表任务保留自己的调度，行为与引入批次前一致。 -->
-    <div data-role="standalone-tasks">
-        <div class="card">
+        <th:block th:if="${view == 'TASKS'}">
+        <div data-role="standalone-tasks" class="card"
+             th:with="pagerBase=@{/etl(view='TASKS')}">
             <div class="card-body tight">
                 <div th:if="${#lists.isEmpty(standaloneTasks)}" class="empty">
                     <div class="empty-ico"><svg class="ico"><use href="#arrow-repeat"/></svg></div>
@@ -326,8 +175,235 @@
                     </table>
                 </div>
             </div>
+            <div th:replace="~{fragments/pager :: pager(${pager}, ${pagerBase})}"></div>
         </div>
-    </div>
+        </th:block>
+
+        <th:block th:if="${view == 'BATCHES'}">
+        <div data-role="etl-batches">
+            <div th:if="${#lists.isEmpty(batches)}" class="card" style="margin-bottom:16px">
+                <div class="card-body tight">
+                    <div class="empty">
+                        <div class="empty-ico"><svg class="ico"><use href="#diagram-3"/></svg></div>
+                        <h3 th:text="#{etl.batch.empty}">No ETL batches yet.</h3>
+                        <p th:text="#{etl.batch.emptyHint}">Put tables that share a source and target in one batch; they run one after another instead of each taking a schedule.</p>
+                        <a class="btn btn-primary btn-sm" th:if="${canWrite}" th:href="@{/etl/batches/new}">
+                            <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{etl.batch.new}">New batch</span>
+                        </a>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card" style="margin-bottom:16px" th:each="batch : ${batches}"
+                 th:with="expanded=${expandedBatchId != null and expandedBatchId == batch.id},
+                          members=${memberCounts.get(batch.id) != null ? memberCounts.get(batch.id) : 0}">
+                <div class="card-head">
+                    <div class="etl-batch-head">
+                        <a class="btn-icon etl-batch-toggle"
+                           th:href="@{/etl(view='BATCHES',page=${pager.page},size=${pager.size},
+                                           expandedBatchId=${expanded ? null : batch.id})}"
+                           th:title="${expanded} ? #{etl.batch.collapse} : #{etl.batch.expand}"
+                           th:aria-label="${expanded} ? #{etl.batch.collapse} : #{etl.batch.expand}">
+                            <svg class="ico"><use th:attr="href=${expanded ? '#chevron-down' : '#chevron-right'}"/></svg>
+                        </a>
+                        <div style="min-width:0">
+                            <h2>
+                                <svg class="ico"><use href="#diagram-3"/></svg>
+                                <a class="name-link etl-name" th:href="@{/etl/batches/{id}(id=${batch.id})}"
+                                   th:attr="data-tip=${batch.name},data-tip-style='plain'"
+                                   th:text="${batch.name}">batch</a>
+                                <span class="badge badge-mute"
+                                      th:text="#{etl.batch.memberCount(${members})}">0 tables</span>
+                                <span class="chip small"
+                                      th:text="${batch.cronExpression != null and !#strings.isEmpty(batch.cronExpression)
+                                               ? batch.cronExpression : #messages.msg('etl.schedule.manual')}">Manual</span>
+                            </h2>
+                            <div class="small muted etl-batch-last" th:if="${batch.lastRunTime != null}">
+                                <span th:text="#{etl.lastRun}">Last run</span>
+                                <span th:text="${#temporals.format(batch.lastRunTime, 'yyyy-MM-dd HH:mm:ss')}">—</span>
+                                <span class="badge" th:if="${batch.lastRunSuccess != null}"
+                                      th:classappend="${batch.lastRunResult != null
+                                                       and #strings.startsWith(batch.lastRunResult, 'CANCELED')}
+                                                      ? 'badge-mute'
+                                                      : (${batch.lastRunSuccess} ? 'badge-ok' : 'badge-danger')"
+                                      th:text="${batch.lastRunResult != null
+                                                and #strings.startsWith(batch.lastRunResult, 'CANCELED')}
+                                               ? #{etl.result.status.CANCELED}
+                                               : (${batch.lastRunResult != null
+                                                   and #strings.startsWith(batch.lastRunResult, 'FAILED')}
+                                                  ? #{etl.result.status.FAILED}
+                                                  : (${batch.lastRunSuccess} ? #{etl.result.status.SUCCESS}
+                                                     : #{etl.result.status.PARTIAL}))">—</span>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="btn-row">
+                        <span class="badge badge-ok" th:if="${batchRunning[batch.id]}"
+                              th:text="#{etl.batch.running}">Batch running</span>
+                        <span class="badge badge-mute"
+                              th:if="${!batchRunning[batch.id] and nextBatchRuns.get(batch.id) != null}"
+                              th:text="#{etl.nextRunAt(${#temporals.format(nextBatchRuns.get(batch.id), 'yyyy-MM-dd HH:mm:ss')})}">Next run</span>
+                        <th:block th:unless="${batchRunning[batch.id]}">
+                            <span class="badge"
+                                  th:if="${batch.cronExpression != null and !#strings.isEmpty(batch.cronExpression)}"
+                                  th:classappend="${batch.enabled} ? 'badge-ok' : 'badge-mute'">
+                                <span class="dot" th:classappend="${batch.enabled} ? 'dot-live' : ''"></span>
+                                <span th:text="${batch.enabled} ? #{etl.status.enabled} : #{etl.status.disabled}">Enabled</span>
+                            </span>
+                            <span class="badge badge-mute"
+                                  th:unless="${batch.cronExpression != null and !#strings.isEmpty(batch.cronExpression)}"
+                                  th:text="#{etl.status.idle}">Idle</span>
+                        </th:block>
+                        <th:block th:if="${access.canEdit(batch.ownerUsername)}">
+                            <form method="post" style="display:inline"
+                                  th:action="@{/etl/batches/{id}/run(id=${batch.id})}">
+                                <button type="submit" class="btn-icon is-ok"
+                                        th:disabled="${batchRunning[batch.id]}"
+                                        th:title="#{etl.batch.run}">
+                                    <svg class="ico"><use href="#play-fill"/></svg>
+                                </button>
+                            </form>
+                            <form method="post" style="display:inline"
+                                  th:action="@{/etl/batches/{id}/start(id=${batch.id})}"
+                                  th:unless="${batch.enabled}">
+                                <button type="submit" class="btn-icon is-ok"
+                                        th:disabled="${batch.cronExpression == null or #strings.isEmpty(batch.cronExpression)}"
+                                        th:title="#{etl.enable}">
+                                    <svg class="ico"><use href="#arrow-clockwise"/></svg>
+                                </button>
+                            </form>
+                            <form method="post" style="display:inline"
+                                  th:if="${batchRunning[batch.id]}"
+                                  th:action="@{/etl/batches/{id}/cancel(id=${batch.id})}">
+                                <button type="submit" class="btn-icon is-warn"
+                                        th:title="#{etl.cancel}">
+                                    <svg class="ico"><use href="#x-lg"/></svg>
+                                </button>
+                            </form>
+                            <form method="post" style="display:inline"
+                                  th:action="@{/etl/batches/{id}/stop(id=${batch.id})}"
+                                  th:if="${batch.enabled}">
+                                <button type="submit" class="btn-icon is-warn"
+                                        th:title="#{etl.disable}">
+                                    <svg class="ico"><use href="#pause-fill"/></svg>
+                                </button>
+                            </form>
+                            <a class="btn-icon" th:href="@{/etl/batches/{id}/edit(id=${batch.id})}"
+                               th:title="#{common.edit}"><svg class="ico"><use href="#pencil"/></svg></a>
+                            <form method="post" style="display:inline"
+                                  th:action="@{/etl/batches/{id}/delete(id=${batch.id})}"
+                                  th:attr="data-confirm=#{etl.batch.confirm.delete(${batch.name}, ${members})}">
+                                <button type="submit" class="btn-icon is-danger"
+                                        th:title="#{common.delete}">
+                                    <svg class="ico"><use href="#trash"/></svg>
+                                </button>
+                            </form>
+                        </th:block>
+                    </div>
+                </div>
+
+                <div class="card-body tight" th:if="${expanded}">
+                    <div class="tbl-wrap">
+                    <table class="tbl">
+                        <thead>
+                        <tr>
+                            <th th:text="#{common.name}">Name</th>
+                            <th th:text="#{etl.route}">Source → target</th>
+                            <th th:text="#{etl.writeMode}">Write mode</th>
+                            <th th:text="#{etl.lastRun}">Last run</th>
+                            <th class="num" th:text="#{common.actions}">Actions</th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        <tr th:each="member : ${expandedMembers}">
+                            <td>
+                                <a class="truncate etl-name" style="font-weight:600"
+                                   th:href="@{/etl/{id}(id=${member.id})}"
+                                   th:attr="data-tip=${member.name},data-tip-style='plain'"
+                                   th:text="${member.name}">table</a>
+                            </td>
+                            <td class="small"
+                                th:text="|${connectionNames.get(member.sourceDbId)} → ${connectionNames.get(member.targetDbId)} · ${member.targetTable}|">
+                                src → dst
+                            </td>
+                            <td>
+                                <span class="chip" th:if="${member.writeMode != null}"
+                                      th:text="#{${'etl.mode.' + member.writeMode.name()}}">Overwrite</span>
+                            </td>
+                            <td>
+                                <div class="small muted nowrap"
+                                     th:text="${member.lastRunTime != null}
+                                              ? ${#temporals.format(member.lastRunTime, 'yyyy-MM-dd HH:mm:ss')}
+                                              : #{common.never}">Never</div>
+                                <span class="badge"
+                                      th:if="${member.lastRunResult != null}"
+                                      th:classappend="${member.lastRunSuccess} ? 'badge-ok' : 'badge-danger'"
+                                      th:title="${@etlResultText.display(member.lastRunResult)}"
+                                      th:text="${#strings.abbreviate(@etlResultText.display(member.lastRunResult), 60)}">result</span>
+                                <svg class="ico" style="width:13px;height:13px;color:var(--ink-mute);vertical-align:-2px"
+                                     th:if="${member.lastRunResult != null
+                                              and !#lists.isEmpty(@etlResultText.skippedColumns(member.lastRunResult))}"
+                                     th:attr="data-tip=#{etl.result.skippedColumns.help}">
+                                    <use href="#info-circle"/></svg>
+                            </td>
+                            <td>
+                                <div class="btn-row" style="justify-content:flex-end">
+                                    <span class="badge badge-ok" th:if="${running[member.id]}"
+                                          th:text="#{etl.running}">Running</span>
+                                    <th:block th:if="${access.canEdit(member.ownerUsername)}">
+                                    <form method="post" style="display:inline"
+                                          th:action="@{/etl/{id}/run(id=${member.id})}">
+                                        <button type="submit" class="btn-icon is-ok"
+                                                th:disabled="${running[member.id]}"
+                                                th:title="#{etl.runNow}">
+                                            <svg class="ico"><use href="#play-fill"/></svg>
+                                        </button>
+                                    </form>
+                                    <a class="btn-icon" th:href="@{/etl/{id}/edit(id=${member.id})}"
+                                       th:title="#{common.edit}"><svg class="ico"><use href="#pencil"/></svg></a>
+                                    <form method="post" style="display:inline"
+                                          th:action="@{/etl/batches/{id}/members/{taskId}/remove(id=${batch.id}, taskId=${member.id})}"
+                                          th:attr="data-confirm=#{etl.batch.removeMember}">
+                                        <button type="submit" class="btn-icon is-danger"
+                                                th:disabled="${running[member.id]}"
+                                                th:title="#{etl.batch.removeMember}">
+                                            <svg class="ico"><use href="#trash"/></svg>
+                                        </button>
+                                    </form>
+                                    </th:block>
+                                </div>
+                            </td>
+                        </tr>
+                        <tr th:if="${#lists.isEmpty(expandedMembers)}">
+                            <td colspan="5" class="small muted" th:text="#{etl.batch.empty}">No tables.</td>
+                        </tr>
+                        </tbody>
+                    </table>
+                    </div>
+                </div>
+                <div class="card-foot pager-bar" style="justify-content:space-between"
+                     th:if="${expanded and memberPager != null and memberPager.totalPages > 1}">
+                    <span class="small muted"
+                          th:text="#{etl.batch.memberPageInfo(${memberPager.page}, ${memberPager.totalPages}, ${memberPager.totalItems})}">1 / 1</span>
+                    <div class="btn-row" style="margin:0">
+                        <a class="btn btn-ghost btn-sm" th:if="${memberPager.page > 1}"
+                           th:href="@{/etl(view='BATCHES',page=${pager.page},size=${pager.size},
+                                           expandedBatchId=${batch.id},memberPage=${memberPager.page - 1})}"
+                           th:text="#{log.previous}">Previous</a>
+                        <a class="btn btn-ghost btn-sm" th:if="${memberPager.page < memberPager.totalPages}"
+                           th:href="@{/etl(view='BATCHES',page=${pager.page},size=${pager.size},
+                                           expandedBatchId=${batch.id},memberPage=${memberPager.page + 1})}"
+                           th:text="#{log.next}">Next</a>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="card" style="margin-top:16px" th:if="${!#lists.isEmpty(batches)}"
+             th:with="pagerBase=@{/etl(view='BATCHES')}">
+            <div th:replace="~{fragments/pager :: pager(${pager}, ${pagerBase})}"></div>
+        </div>
+        </th:block>
+
     </div>
 
 </div>
@@ -363,6 +439,10 @@
                 var dialogOpen = document.querySelector('.modal.open, .jd-overlay:not(.jd-overlay-msg)');
                 if (!editing && !dialogOpen && next.innerHTML !== live.innerHTML) {
                     live.innerHTML = next.innerHTML;
+                    // 分页条是片段的一部分，替换后它的“每页条数/跳页”监听要重新挂上。
+                    live.querySelectorAll('[data-role="pager"]').forEach(function (bar) {
+                        if (window.JyncBindPager) { window.JyncBindPager(bar); }
+                    });
                 }
                 schedule(next.getAttribute('data-running') === 'true' ? 2500 : 8000);
             })

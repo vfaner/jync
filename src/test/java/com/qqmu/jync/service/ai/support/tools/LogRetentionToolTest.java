@@ -28,7 +28,7 @@ class LogRetentionToolTest {
         MetricsProperties metrics = new MetricsProperties();
         metrics.setRetentionDays(7);
 
-        var tool = new LogRetentionTool(sync, metrics, 30);
+        var tool = new LogRetentionTool(sync, metrics, 30, 180);
         var out = mapper.readTree(mapper.writeValueAsString(
                 tool.execute(mapper.createObjectNode(), ctx)));
 
@@ -36,7 +36,9 @@ class LogRetentionToolTest {
         assertThat(out.path("auditLogDays").asInt()).isEqualTo(90);
         assertThat(out.path("applicationLogDays").asInt()).isEqualTo(30);
         assertThat(out.path("metricsDays").asInt()).isEqualTo(7);
-        assertThat(out.path("datePurgeAllowedOn").asString()).contains("system log");
+        assertThat(out.path("etlHistoryDays").asInt()).isEqualTo(180);
+        assertThat(out.path("datePurgeAllowedOn").asString())
+                .contains("system log").contains("ETL batch runs");
         assertThat(tool.allowedKeys()).isEmpty();
     }
 }

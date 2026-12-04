@@ -35,10 +35,13 @@ public interface EtlBatchRunRepository extends JpaRepository<EtlBatchRun, String
             Long batchId, java.time.Instant since);
 
     @Query("select new com.qqmu.jync.repository.EtlBatchSummary("
-            + "count(r), coalesce(sum(case when r.success = true then 1 else 0 end), 0)) "
-            + "from EtlBatchRun r where r.finishedAt >= :from and r.finishedAt <= :to")
-    EtlBatchSummary summaryBetween(@Param("from") java.time.Instant from,
-                                   @Param("to") java.time.Instant to);
+            + "count(r), coalesce(sum(case when r.success = true then 1 else 0 end), 0), "
+            + "coalesce(sum(r.rowsWritten), 0)) "
+            + "from EtlBatchRun r where r.batchId = :batchId "
+            + "and r.finishedAt >= :from and r.finishedAt <= :to")
+    EtlBatchSummary summaryForBatch(@Param("batchId") Long batchId,
+                                    @Param("from") java.time.Instant from,
+                                    @Param("to") java.time.Instant to);
 
     @Query("select coalesce(sum(r.rowsWritten), 0) from EtlBatchRun r "
             + "where r.batchId = :batchId and r.success = true")

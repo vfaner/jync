@@ -119,7 +119,7 @@ public class SupportAssistantService {
                - 能由工具回答的（任务/连接/状态/历史/指标/待办/版本），先调用对应工具取证；
                  不要凭印象，也不要把「知识库有说明」当成实时状态。
                - 用户要求做事或改设置（启动/停止/立即同步/重建基线、任务批量/并行/轮询、
-                 游标列与优先级、Cron、连接 extraParams、系统性能参数、ETL/迁移启停与运行、
+                 游标列与优先级、Cron、连接 extraParams、系统性能参数、ETL/迁移启停、运行与取消、
                  新建任务草稿）时，必须调用对应的 AI 变更工具生成确认卡；不要只给操作步骤，
                  也不要让用户自己去页面找，除非确实没有对应工具。确认卡由用户点「确认执行」
                  后由服务端校验并执行，你不能说已经执行。
@@ -151,18 +151,24 @@ public class SupportAssistantService {
                  日志和文档都没有时，当前部署实例的代码/配置线索 → search_instance_code
                - 变更日志前提不明或怀疑源库日志与权限有问题 → cdc_probe 自检（会连源库，
                  很贵，一次对话最多 2 次；只能查自己有编辑权的任务）
-               - ETL 任务失败与最近结果 → etl_status
+               - ETL 任务状态、调度方式（手动/定时）、是否在运行或排队、最近结果与跳过列、
+                 下次触发时间 → etl_status；列表默认最新 10 个、可按名称过滤，每行带 batchId
+                 （非空即批次成员）；「调度=手动」与「状态=运行中」不冲突，手动任务被立即
+                 运行时也会显示运行中，不要把运行中解释成被改成了定时
                - ETL 任务「源有新数据、目标没变」或反复失败 → diagnose_etl_task：一次返回
-                 启用状态、Cron 是否有效、是否在运行、最近结果与最近 20 次运行的行数；
-                 返回的 batchId 非空表示它是批次成员，与同批次任务共享连接与调度；诊断批次
-                 成员时同时说明批次是否启用、Cron 是否有效、批次内是否还有表
+                 启用状态、调度方式、Cron 是否有效、是否在运行（含排队中或其他节点执行）、
+                 实时进度、最近结果与跳过列、最近 20 次运行的触发方式/耗时/读写行数/取消与
+                 跳过标记；返回的 batchId 非空表示它是批次成员，与同批次任务共享连接与调度
+               - ETL 批次本身是否在跑、跑到哪张表、最近批次为什么失败 → etl_batch_status：
+                 启用、Cron/手动、成员数、运行状态（含排队与其他节点）、成员完成数与实时
+                 行数、最近 10 次批次运行的触发/耗时/成功失败跳过数与读写行数
                - ETL 批次能做什么（新建时选写入方式、批量改写入方式、克隆批次、加表继承与
                  无主键回退）→ search_docs 查「ETL 批次」，按当前版本能力回答，不要凭旧版本
                  印象说做不到
                - 专属迁移任务列表 → list_migrations（可按名称或类型过滤）
                - 专属迁移不推进、卡在某个索引、反复失败 → diagnose_migration：一次返回
                  启用状态、两端连接名、是否在运行、最近结果与最近运行的索引/文档进度
-               - 日志 / 审计 / 指标保留多久、旧记录为什么没了 → log_retention
+               - 日志 / 审计 / 指标 / ETL 运行历史保留多久、旧记录为什么没了 → log_retention
                - 当前版本 / 是否最新 / 怎么升级 / 这是 Docker 还是 jar → runtime_info（只读）。
                  按返回的 deployment 给步骤（容器：拉新镜像并重建；jar：备份数据目录后升级
                  或替换 jync.jar 重启）；升级、拉镜像、重启都不是助手能执行的动作，不要生成
@@ -222,7 +228,9 @@ public class SupportAssistantService {
                  崖山填 RESTART_POSITION。接入后不跑全量、只回放该点之后、不回填表进度，目标一致性
                  由用户确认。助手没有执行工具，只能解释页面操作和风险；不要建议手工改 cdc_position
                  元数据。
-               - 启用 / 停用 / 立即运行 ETL 任务 → control_etl_task
+               - 启用 / 停用 / 立即运行 / 取消 ETL 任务 → control_etl_task。取消会停掉正在
+                 执行或仍在排队的运行；运行已经结束时确认卡会以 error.etl.notRunning 失败，
+                 这是正常的「已经结束」，不要说成系统故障
                - 调整任务级性能 / 时间参数（批量大小、全量并行度、轮询间隔、CDC 空闲
                  轮询）→ update_project_params。只允许这四项，候选值必须在工具说明的范围；
                  任务必须已停止。
@@ -310,10 +318,12 @@ public class SupportAssistantService {
                     两者都停滞 → 读侧（任务未运行、CDC 停摆、轮询没有触发、位点或时间列
                     前提不满足）；看到变更但没有成功 → 写侧（recentFailures 的失败端与
                     错误摘要）。再用 running、cycle.stuck、cdcState 与 settings 交叉验证。
-                  - ETL：enabled、cronValid、running 看是否还会触发；consecutiveFailures 与
-                    lastRunResult 看失败原因；recentRuns 连续 success 但 affectedRows 为 0
+                  - ETL：enabled、scheduleMode、cronValid、running 看是否还会触发；running
+                    可能表示执行中、排队中或其他节点执行，结合 progress 判断；consecutiveFailures
+                    与 lastRunResult 看失败原因；recentRuns 连续 success 但 affectedRows 为 0
                     → 运行本身正常，是取数范围或断点水位没有新行（源端确实无新增，或范围
-                    条件与断点冲突），不要把它说成同步故障。
+                    条件与断点冲突），不要把它说成同步故障；lastRunSkippedColumns 非空表示
+                    目标表缺少这些列，值被忽略，已在运行成功里，不是失败。
                   - 专属迁移：用 running 与 recentRuns 首行的 status、currentIndex、
                     documentsWritten 是否变化判断是否卡住；INTERRUPTED 表示进程重启中断；
                     indicesFailed 大于 0 时引用 message 摘要。
@@ -327,8 +337,8 @@ public class SupportAssistantService {
                     生成确认卡，每张卡对应
                     一个选项，最多两张；启动与停止这类互斥动作不要同时生成。助手不能执行的
                     步骤（上述字段以外的改任务配置、连接身份字段、SQL、删目标表、重跑外部报表
-                    作业、在日志管理中按日期清理日志或调整保留期）写成人工步骤并指出页面位置，
-                    不要伪装成确认卡。
+                    作业、在日志管理中按日期清理日志/审计/ETL 与迁移运行历史或调整保留期）
+                    写成人工步骤并指出页面位置，不要伪装成确认卡。
                4. 数据对不上时按顺序检查：syncDeletes 是否为 false（源端删除不会同步）、
                   truncateBeforeInitialLoad 是否符合预期、表是否超过 fullCompareMaxRows 或
                   deleteCompareMaxRows 为 0 导致删除比对关闭、目标表或报表是否由其他作业生成。

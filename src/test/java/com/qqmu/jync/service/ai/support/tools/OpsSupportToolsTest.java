@@ -31,6 +31,10 @@ import com.qqmu.jync.service.cdc.CdcOperationsService;
 import com.qqmu.jync.service.cdc.CdcPositionStore;
 import com.qqmu.jync.service.cdc.CdcProbeResult;
 import com.qqmu.jync.service.cdc.CdcRuntimeStats;
+import com.qqmu.jync.service.etl.EtlProgressStore;
+import com.qqmu.jync.service.etl.EtlResultText;
+import com.qqmu.jync.service.etl.EtlScheduler;
+import com.qqmu.jync.service.etl.EtlTaskService;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -288,11 +292,11 @@ class OpsSupportToolsTest {
     @Test
     void etlStatusListsTasksAndFiltersByName() throws Exception {
         EtlTaskRepository repo = mock(EtlTaskRepository.class);
-        when(repo.findAllByOrderByIdDesc()).thenReturn(List.of(
-                etlTask(2L, "daily-orders", true, "rows=120"),
-                etlTask(1L, "hourly-users", false, "error.etl.source.missing")));
+        when(repo.findTop10ByNameContainingIgnoreCaseOrderByIdDesc("order"))
+                .thenReturn(List.of(etlTask(2L, "daily-orders", true, "rows=120")));
 
-        var tool = new EtlStatusTool(repo);
+        var tool = new EtlStatusTool(repo, mock(EtlTaskService.class),
+                mock(EtlProgressStore.class), mock(EtlResultText.class), mock(EtlScheduler.class));
         var args = mapper.createObjectNode();
         args.put("query", "order");
         String json = run(tool, args);
@@ -307,7 +311,8 @@ class OpsSupportToolsTest {
         when(repo.findById(9L)).thenReturn(Optional.of(
                 etlTask(9L, "daily-orders", false, longResult)));
 
-        var tool = new EtlStatusTool(repo);
+        var tool = new EtlStatusTool(repo, mock(EtlTaskService.class),
+                mock(EtlProgressStore.class), mock(EtlResultText.class), mock(EtlScheduler.class));
         var args = mapper.createObjectNode();
         args.put("taskId", 9);
 
@@ -321,7 +326,8 @@ class OpsSupportToolsTest {
         EtlTaskRepository repo = mock(EtlTaskRepository.class);
         when(repo.findById(9L)).thenReturn(Optional.empty());
 
-        var tool = new EtlStatusTool(repo);
+        var tool = new EtlStatusTool(repo, mock(EtlTaskService.class),
+                mock(EtlProgressStore.class), mock(EtlResultText.class), mock(EtlScheduler.class));
         var args = mapper.createObjectNode();
         args.put("taskId", 9);
 

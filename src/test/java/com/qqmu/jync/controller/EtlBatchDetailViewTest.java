@@ -107,6 +107,7 @@ class EtlBatchDetailViewTest {
         assertThat(page).contains("nightly")
                 .contains("部分成功 · 成员 2 · 成功 1 · 失败 1 · 跳过 0 · 读取 5 · 写入 5")
                 .contains("id=\"etl-live\"")
+                .contains("最近 24 小时")
                 .contains("批次运行历史")
                 .contains("实时进度")
                 .contains("orders")

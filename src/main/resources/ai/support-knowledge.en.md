@@ -542,6 +542,57 @@ variables change. It suits a window that advances by run, e.g. `WHERE slot = ${r
   variable references.
 - An execution lease prevents the same ETL task from running twice concurrently.
 
+## ETL run state, cancellation and monitoring
+
+- Schedule and status are different columns: the schedule shows the cron (manual when empty); the
+  status shows whether an execution is running right now, otherwise enabled/disabled/idle. A
+  manual task can still be run now; it shows running while that one-off execution is in flight,
+  which does not mean its schedule changed.
+- "Running" can mean: executing on this node, queued behind other work, or executing on another
+  cluster node (judged by the shared progress row, heartbeat within 30 minutes). Do not infer
+  which from the list alone.
+- Cancellation is available from the list and the detail pages. A queued run can also be
+  cancelled; it is recorded as CANCELED and no connection or pre-SQL is opened. Clicking cancel
+  after the run already finished only reports "the run has already finished" - not a fault.
+- The detail page's last-run card shows start/finish times, duration, rows read/written, rows per
+  second and the trigger badge (manual/scheduled); a failure keeps the error detail.
+- A "skipped column" badge is not a failure: when the target table exists, Jync writes only the
+  columns present in both the extraction result and the target (case-insensitive). Result columns
+  missing from the target are ignored and listed. Add the column to the target and rerun if those
+  values are needed; a table created by the run uses the result columns and reports none.
+- The trend card switches between the last 20 runs / 7 / 30 / 90 days and charts duration
+  (seconds) and throughput (rows/s) with max ticks and start/end times.
+- The history table shows only the newest 5 runs; "View full history" opens Logs -> Change log ->
+  ETL task runs with the task filter applied.
+- The ETL list separates Tasks and Batches into tabs, 10 rows per page; batches start collapsed, only one expands at a time, and an expanded batch's members page separately past 10.
+- Common questions: why a manual task shows running (it is executing, queued, or running on
+  another node - the schedule did not change); why cancel says the run already finished (it
+  completed before the click); what a skipped column means (the target lacks that column, its
+  values were not written, the run itself succeeded); why a batch did not run (check enabled,
+  cron, member count and the latest run with etl_batch_status).
+- The task detail's right column carries a "last 24 hours" card (runs, successes, rows written)
+  above the last-run card; a batch detail page shows the batch's 24-hour runs, successes and rows.
+  Cross-task live state is on the ETL list (auto-refreshed), and history is in the change log.
+
+## Change-log views for ETL and dedicated migration
+
+Logs -> Change log has tabs for realtime sync, ETL and dedicated migration; ETL has "ETL task
+runs" and "ETL batch runs" sub-tabs.
+
+- Paging: all three views default to 20 rows per page with a size selector and page jump; filters
+  are kept across pages, and switching tabs starts again at page one.
+- Delete by date (administrators only): available on all three tabs and scoped by the current
+  filter. The rule matches realtime sync: the cutoff is yesterday or earlier, records on or before
+  that day are removed, today's records always survive, and there is no clear-all.
+- ETL task runs deletes etl_run history; ETL batch runs deletes etl_batch_run summaries and does
+  not remove the members' task-run rows shown in the task tab, so purge those separately when
+  needed.
+- Dedicated migration deletes migration_run and its migration_run_index evidence; a run still in
+  RUNNING is kept until it finishes.
+- Every purge writes an audit entry (actor, count, cutoff and which tab was cleared).
+- A purge only changes displayed history: task configuration, checkpoints and target data are
+  untouched. The trend and the last-run card recompute from the remaining history.
+
 ## ETL batches
 
 Tables with the same source and target can form a batch: one schedule and one source/target pair
@@ -890,15 +941,17 @@ by date (everything on or before the selected day; today's rows always survive, 
 clear-all), and the purge itself is recorded as a new audit event (actor, cutoff, count) — the
 trim can never erase its own trace. It records login success and failure with source, project and
 connection create/update/delete, force unlock, capture-strategy switches, CDC baseline rebuilds,
-date purges of the change, audit and system logs, dedicated migration and ETL writes, config-package import/export,
+date purges of the change, audit and system logs plus ETL/migration run histories, dedicated migration and ETL writes, config-package import/export,
 diagnostics exports and AI assistant questions, each with time, user, action and detail. Filter by
 action or user to reconstruct who changed what. Logs → Change log offers the same date-based
-deletion scoped to the current filter (project / errors only); open DDL tasks are pending work and
-are never deleted. Logs → System log lets administrators delete rolled archive files by date as
+deletion scoped to the current filter (project / errors only); the ETL task-run, ETL batch-run and
+dedicated-migration tabs each purge the rows matching their current filter (migration also removes
+its index evidence but keeps a RUNNING run). Open DDL tasks are pending work and are never deleted. Logs → System log lets administrators delete rolled archive files by date as
 well; the live jync.log and .tmp intermediates are untouched, and that purge is recorded
 in the audit trail too. Retention defaults: change log and
 audit log 180 days each (sync.change-log-retention-days / sync.audit-retention-days, hourly
-auto-prune, 0 disables); system log rolls with a 30-day history
+auto-prune, 0 disables); ETL run and batch history defaults to 180 days
+(sync.etl.history-retention-days, daily prune, 0 disables); system log rolls with a 30-day history
 (logging.logback.rollingpolicy.max-history, plus 10MB per file and a 500MB total cap).
 
 ## Diagnostics bundle
@@ -1039,14 +1092,24 @@ Conversion review lists a task's views, procedures and functions with a mechanic
   retention, supplemental logging, replication or mining privileges, server-id collisions) and list
   every failing item. It opens the source database, runs at most twice per conversation, and needs
   edit rights on the project — the same right as the page's self-check button.
-- It lists the alert conditions active right now (sync failure, stuck polling, CDC stopped or
-  lagging, drift, unhealthy connection, PG slot backlog, skipped DDL) plus ETL state.
 ## Assistant diagnosis: suggested executable steps
 
-- It diagnoses one ETL task (diagnose_etl_task): enabled, cron validity, in-flight state, both
-  connections, the latest result and the last 20 runs with row counts and timestamps — separating
-  "running fine with no new data" from "failing all night". A non-null batchId marks a batch member
-  sharing connections and scheduling.
+- It lists the alert conditions active right now (sync failure, stuck polling, CDC stopped or
+  lagging, drift, unhealthy connection, PG slot backlog, skipped DDL).
+- It reads ETL task state (etl_status): enabled, schedule mode (manual/scheduled), batchId (a
+  non-null value means a batch member), running/queued/other-node state, live progress, the last
+  result and skipped columns, and the next scheduled time; filter by name or list the newest 10.
+  The list rows carry batchId too.
+
+- It diagnoses one ETL task (diagnose_etl_task): enabled, schedule mode, cron validity, in-flight
+  state (including queued or owned by another node) with live counters, both connections, the
+  latest result and skipped columns, and the last 20 runs with trigger, duration, read/written
+  rows, cancel/skip flags and timestamps - separating "running fine with no new data" from
+  "failing all night". A non-null batchId marks a batch member sharing connections and scheduling.
+- It reads ETL batch state (etl_batch_status): enabled, cron/manual, both connections, member
+  count, running state (including queued or another node), member and row progress, the latest
+  result, and the last 10 batch runs with trigger, duration, member success/failure/skip counts
+  and row stats - answering "why did this batch not run" or "which table is it on".
 - It lists dedicated-migration tasks (list_migrations) and diagnoses one (diagnose_migration): type,
   both connections, enabled state, latest run status, current index, documents read and written, and
   failed-index count.
@@ -1060,9 +1123,10 @@ Conversion review lists a task's views, procedures and functions with a mechanic
   exact row count of one table on both sides.
 - It searches this knowledge base for how-to answers and drafts a new task from a description, which
   the user must review before it pre-fills the form.
-- It reads the effective retention windows for change-log, audit, system-log and metrics data
-  (log_retention), so "how long are logs kept" and "why did old entries disappear" are answered
-  from the running configuration; deleting logs itself stays a manual page action.
+- It reads the effective retention windows for change-log, audit, system-log, metrics and ETL
+  run/batch history data (log_retention), so "how long are logs kept" and "why did old entries
+  disappear" are answered from the running configuration; deleting logs or history itself stays
+  a manual page action.
 - The running version, newest published version and update state, plus whether this instance runs
   in a container (runtime_info), so "am I on the latest version", "how do I upgrade" and "Docker
   or jar" are answered from the installation; upgrading, pulling images and restarting remain
@@ -1071,8 +1135,8 @@ Conversion review lists a task's views, procedures and functions with a mechanic
 ## Assistant actions and confirmation cards
 
 - Runtime actions it can perform: start / stop a sync task, sync once now, rebuild the CDC
-  baseline, enable / disable / run an ETL task now, and enable / disable / run / cancel a
-  dedicated-migration task. The assistant only produces a confirmation card and never executes
+  baseline, enable / disable / run / cancel an ETL task (a queued run can be cancelled too), and
+  enable / disable / run / cancel a dedicated-migration task. The assistant only produces a confirmation card and never executes
   directly; when you click "Confirm" the server checks the acting account's role and resource
   ownership again — an operator can only act on resources they own, an administrator on anything,
   and viewers never see the assistant. A baseline rebuild triggers a full load and, with multiple

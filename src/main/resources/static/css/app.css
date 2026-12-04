@@ -853,6 +853,11 @@ fieldset.bare { border: 0; padding: 0; margin: 0; min-width: 0; }
 [data-theme="dark"] .tip-body.error-tip.is-above::after { border-top-color: #1f2937; }
 
 .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0 16px; }
+.etl-detail-side { display: flex; flex-direction: column; height: 100%; }
+/* 窄屏时网格折成单列，侧栏需要与上方卡片拉开距离（.card + .card 此时管不到它）。 */
+@media (max-width: 520px) {
+  .etl-detail-side { margin-top: 18px; }
+}
 .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0 16px; }
 /* 网格里的尾部按钮会掉到下一行最左边；列清洗这类「填完再提交」的小表单统一
    把按钮放在独立右对齐的行里，视线落点与表单末尾一致。 */
@@ -1431,6 +1436,10 @@ fieldset.bare { border: 0; padding: 0; margin: 0; min-width: 0; }
 .truncate { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .name-link { color: inherit; }
 .etl-name { color: var(--brand); }
+/* ETL 列表：批次手风琴的头与展开箭头。名称仍是到详情页的链接，箭头只负责展开。 */
+.etl-batch-head { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.etl-batch-toggle { flex: 0 0 auto; margin-top: 1px; }
+.etl-batch-last { margin-top: 3px; }
 table.tbl a.truncate.etl-name { display: inline-block; vertical-align: top; }
 .trend-svg { width: 100%; height: 120px; display: block; margin-top: 4px; }
 .trend { display: flex; gap: 8px; margin-top: 4px; }
@@ -2501,6 +2510,7 @@ table.tbl a.truncate.project-name { display: inline-block; vertical-align: top; 
   font-size: 12.5px; font-weight: 600; color: var(--ink-soft);
 }
 .seg-btn.is-active { background: var(--bg); color: var(--brand); box-shadow: var(--shadow-sm); }
+.seg-btn .badge { margin-left: 6px; }
 
 /* 实时活动流：固定高度，超出的条目靠轮播循环；上下边缘做淡出，切边不显得生硬。
    align-self:start 是关键 —— 默认按整行拉伸时，卡片高度由最高的一列决定，而活动流

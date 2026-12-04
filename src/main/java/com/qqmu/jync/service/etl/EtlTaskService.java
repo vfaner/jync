@@ -74,6 +74,17 @@ public class EtlTaskService {
         return taskRepository.findAllByOrderByIdDesc();
     }
 
+    /** The ETL list's task tab; batches are paged separately. The count is the pager's job. */
+    @Transactional(readOnly = true)
+    public List<EtlTask> pageStandalone(org.springframework.data.domain.Pageable pageable) {
+        return taskRepository.findByBatchIdIsNullOrderByIdDesc(pageable);
+    }
+
+    @Transactional(readOnly = true)
+    public long countStandalone() {
+        return taskRepository.countByBatchIdIsNull();
+    }
+
     @Transactional(readOnly = true)
     public Optional<EtlTask> findById(Long id) {
         return taskRepository.findById(id);
@@ -103,6 +114,11 @@ public class EtlTaskService {
     /** Successful writes accumulated by this task across its retained history. */
     public long totalRowsWritten(Long taskId) {
         return runRepository.sumSuccessfulAffectedRows(taskId);
+    }
+
+    /** The detail page's "last 24 hours" tiles; one aggregate query, no run loading. */
+    public com.qqmu.jync.repository.EtlRunSummary summarySince(Long taskId, java.time.Instant since) {
+        return runRepository.summaryForTask(taskId, since, java.time.Instant.now());
     }
 
     /** Requests a cooperative stop; false when this node has no live handle. */

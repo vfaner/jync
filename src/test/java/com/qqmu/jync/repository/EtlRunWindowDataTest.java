@@ -64,9 +64,9 @@ class EtlRunWindowDataTest {
         batchRun.setRowsWritten(1L);
         batchRunRepository.save(batchRun);
 
-        EtlRunSummary tasks = repository.summaryBetween(
+        EtlRunSummary tasks = repository.summaryForTask(1L,
                 Instant.parse("2026-01-01T00:00:00Z"), Instant.parse("2026-01-01T23:59:59Z"));
-        EtlBatchSummary batches = batchRunRepository.summaryBetween(
+        EtlBatchSummary batches = batchRunRepository.summaryForBatch(5L,
                 Instant.parse("2026-01-01T00:00:00Z"), Instant.parse("2026-01-01T23:59:59Z"));
 
         assertThat(tasks.count()).isEqualTo(2L);
@@ -74,6 +74,7 @@ class EtlRunWindowDataTest {
         assertThat(tasks.rowsWritten()).isEqualTo(9L);
         assertThat(batches.count()).isEqualTo(1L);
         assertThat(batches.success()).isEqualTo(1L);
+        assertThat(batches.rowsWritten()).isEqualTo(1L);
     }
 
     @Test
@@ -193,5 +194,43 @@ class EtlRunWindowDataTest {
                 .contains(1L, 2L);
         assertThat(batchRunRepository.purgeBefore(cutoff, 5L, true)).isEqualTo(1);
         assertThat(batchRunRepository.findAll()).isEmpty();
+    }
+
+    @Test
+    void theListQueriesPageStandaloneTasksAndGroupBatchMembers() {
+        EtlTask standalone = etlTask("lone", null);
+        EtlTask first = etlTask("member-1", 5L);
+        EtlTask second = etlTask("member-2", 5L);
+        EtlTask other = etlTask("member-3", 6L);
+
+        assertThat(taskRepository.countByBatchIdIsNull()).isEqualTo(1L);
+        assertThat(taskRepository.findByBatchIdIsNullOrderByIdDesc(
+                        org.springframework.data.domain.PageRequest.of(0, 10)))
+                .extracting(EtlTask::getName).containsExactly("lone");
+        assertThat(taskRepository.findByBatchIdOrderByIdAsc(
+                        5L, org.springframework.data.domain.PageRequest.of(0, 10)))
+                .extracting(EtlTask::getId)
+                .containsExactly(first.getId(), second.getId());
+        assertThat(taskRepository.countByBatchId(5L)).isEqualTo(2L);
+
+        java.util.Map<Long, Long> counts = new java.util.HashMap<>();
+        for (EtlTaskRepository.BatchMemberCount row
+                : taskRepository.countByBatchIds(List.of(5L, 6L))) {
+            counts.put(row.getBatchId(), row.getTotal());
+        }
+        assertThat(counts).containsEntry(5L, 2L).containsEntry(6L, 1L);
+        assertThat(standalone.getBatchId()).isNull();
+        assertThat(other.getBatchId()).isEqualTo(6L);
+    }
+
+    private EtlTask etlTask(String name, Long batchId) {
+        EtlTask task = new EtlTask();
+        task.setName(name);
+        task.setBatchId(batchId);
+        task.setSourceDbId(1L);
+        task.setTargetDbId(2L);
+        task.setSourceSql("select 1");
+        task.setTargetTable("copy_" + name);
+        return taskRepository.save(task);
     }
 }

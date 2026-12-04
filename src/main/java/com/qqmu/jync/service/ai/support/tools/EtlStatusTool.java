@@ -2,19 +2,24 @@ package com.qqmu.jync.service.ai.support.tools;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
 import org.springframework.stereotype.Component;
 
+import com.qqmu.jync.model.EtlProgress;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.service.ai.support.SupportArgs;
 import com.qqmu.jync.service.ai.support.SupportTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
+import com.qqmu.jync.service.etl.EtlProgressStore;
+import com.qqmu.jync.service.etl.EtlResultText;
+import com.qqmu.jync.service.etl.EtlScheduler;
+import com.qqmu.jync.service.etl.EtlTaskService;
 
 import tools.jackson.databind.JsonNode;
 
@@ -29,14 +34,23 @@ import tools.jackson.databind.JsonNode;
 @Component
 public class EtlStatusTool implements SupportTool {
 
-    private static final int MAX_ROWS = 10;
     private static final int MAX_RESULT_DETAIL = 300;
     private static final int MAX_RESULT_LIST = 160;
 
     private final EtlTaskRepository tasks;
+    private final EtlTaskService etlTasks;
+    private final EtlProgressStore progressStore;
+    private final EtlResultText resultText;
+    private final EtlScheduler scheduler;
 
-    public EtlStatusTool(EtlTaskRepository tasks) {
+    public EtlStatusTool(EtlTaskRepository tasks, EtlTaskService etlTasks,
+                         EtlProgressStore progressStore, EtlResultText resultText,
+                         EtlScheduler scheduler) {
         this.tasks = tasks;
+        this.etlTasks = etlTasks;
+        this.progressStore = progressStore;
+        this.resultText = resultText;
+        this.scheduler = scheduler;
     }
 
     public String name() {
@@ -44,9 +58,12 @@ public class EtlStatusTool implements SupportTool {
     }
 
     public String description() {
-        return "Read ETL task state: enabled, cron, write mode, last run time and success, and "
-                + "the last run's result line. Pass taskId for one task, query to match task "
-                + "names, or neither to list the newest 10. Cheap.";
+        return "Read ETL task state: enabled, cron (MANUAL when empty), batchId (non-null means "
+                + "a batch member), write mode, whether it is running (including a queued run or "
+                + "one owned by another node), the live progress counters, last run time/success/"
+                + "result, the skipped columns of the last run, and the next scheduled time. Pass "
+                + "taskId for one task, query to match task names, or neither to list the newest "
+                + "10. Cheap.";
     }
 
     public Map<String, Object> parameters() {
@@ -71,20 +88,20 @@ public class EtlStatusTool implements SupportTool {
             }
             return detail(task);
         }
-        String needle = query == null ? null : query.toLowerCase(Locale.ROOT);
+        // One progress read for the whole list instead of one per row.
+        Set<Long> activeTasks = activeTaskIds();
+        List<EtlTask> matches = query == null || query.isBlank()
+                ? tasks.findTop10ByOrderByIdDesc()
+                : tasks.findTop10ByNameContainingIgnoreCaseOrderByIdDesc(query.trim());
         List<Map<String, Object>> rows = new ArrayList<>();
-        for (EtlTask task : tasks.findAllByOrderByIdDesc()) {
-            if (rows.size() >= MAX_ROWS) {
-                break;
-            }
-            String name = task.getName() == null ? "" : task.getName();
-            if (needle != null && !name.toLowerCase(Locale.ROOT).contains(needle)) {
-                continue;
-            }
+        for (EtlTask task : matches) {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", task.getId());
             row.put("name", task.getName());
+            row.put("batchId", task.getBatchId());
             row.put("enabled", task.getEnabled());
+            row.put("scheduleMode", scheduleMode(task));
+            row.put("running", running(task.getId()) || activeTasks.contains(task.getId()));
             row.put("lastRunTime", instant(task.getLastRunTime()));
             row.put("lastRunSuccess", task.getLastRunSuccess());
             row.put("lastRunResult", clamp(task.getLastRunResult(), MAX_RESULT_LIST));
@@ -99,13 +116,96 @@ public class EtlStatusTool implements SupportTool {
         out.put("name", task.getName());
         out.put("enabled", task.getEnabled());
         out.put("cron", task.getCronExpression());
+        out.put("scheduleMode", scheduleMode(task));
+        out.put("batchId", task.getBatchId());
         out.put("writeMode", task.getWriteMode() == null ? null : task.getWriteMode().name());
         out.put("targetTable", task.getTargetTable());
+        out.put("timeoutSeconds", task.getTimeoutSeconds());
+        EtlProgress progress = progress(task.getId());
+        out.put("running", running(task.getId()) || progress != null);
+        out.put("progress", progress(progress));
+        out.put("nextRun", nextRun(task.getId()));
         out.put("lastRunTime", instant(task.getLastRunTime()));
         out.put("lastRunSuccess", task.getLastRunSuccess());
         out.put("lastRunResult", clamp(task.getLastRunResult(), MAX_RESULT_DETAIL));
+        out.put("lastRunSkippedColumns", skippedColumns(task.getLastRunResult()));
         out.put("runIndex", task.getRunIndex());
         return out;
+    }
+
+    private String scheduleMode(EtlTask task) {
+        String cron = task.getCronExpression();
+        return cron == null || cron.isBlank() ? "MANUAL" : "SCHEDULED";
+    }
+
+    private boolean running(Long taskId) {
+        try {
+            return etlTasks.isRunning(taskId);
+        } catch (RuntimeException e) {
+            // A guard read is in-memory; it must not fail the whole status call.
+            return false;
+        }
+    }
+
+    private Set<Long> activeTaskIds() {
+        if (progressStore == null) {
+            return Set.of();
+        }
+        try {
+            Set<Long> ids = new HashSet<>();
+            for (EtlProgress progress : progressStore.activeSince(
+                    Instant.now().minus(EtlProgressStore.STALE_AFTER))) {
+                if (progress.getTaskId() != null) {
+                    ids.add(progress.getTaskId());
+                }
+            }
+            return ids;
+        } catch (RuntimeException e) {
+            return Set.of();
+        }
+    }
+
+    private EtlProgress progress(Long taskId) {
+        try {
+            return progressStore == null ? null : progressStore.task(taskId).orElse(null);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private Map<String, Object> progress(EtlProgress progress) {
+        if (progress == null) {
+            return null;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("startedAt", instant(progress.getStartedAt()));
+        out.put("elapsedMs", progress.getElapsedMillis());
+        out.put("phase", progress.getPhase());
+        out.put("rowsRead", progress.getRowsRead());
+        out.put("rowsWritten", progress.getRowsWritten());
+        out.put("rowsPerSecond", progress.getRowsPerSecond());
+        out.put("cancelRequestedAt", instant(progress.getCancelRequestedAt()));
+        out.put("cancelReason", progress.getCancelReason());
+        return out;
+    }
+
+    private List<String> skippedColumns(String raw) {
+        try {
+            return resultText == null ? List.of() : resultText.skippedColumns(raw);
+        } catch (RuntimeException e) {
+            return List.of();
+        }
+    }
+
+    private String nextRun(Long taskId) {
+        if (scheduler == null) {
+            return null;
+        }
+        try {
+            return instant(scheduler.nextRun(taskId));
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     private String instant(Instant value) {

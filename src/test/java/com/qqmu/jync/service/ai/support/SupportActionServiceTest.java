@@ -421,4 +421,31 @@ class SupportActionServiceTest {
         assertThat(result.outcome()).isEqualTo(SupportActionService.Outcome.FAILED);
         assertThat(result.messageKey()).isEqualTo("error.migration.not.running");
     }
+
+    @Test
+    void aConfirmedEtlCancelCancelsTheRunInFlight() {
+        String token = token("ops1", SupportActionStore.Kind.ETL_TASK, 3L,
+                SupportActionStore.Action.CANCEL, "日汇总");
+        when(etlTasks.cancel(3L)).thenReturn(true);
+
+        var result = service().execute(token, ops);
+
+        assertThat(result.outcome()).isEqualTo(SupportActionService.Outcome.OK);
+        verify(etlTasks).requireEditable(3L, ops);
+        verify(etlTasks).cancel(3L);
+        verify(audit).record(eq(AuditAction.AI_SUPPORT_ACTION),
+                contains("support.action.etl_task.cancel"), eq("ops1"));
+    }
+
+    @Test
+    void anEtlCancelWithNothingRunningKeepsItsOwnKey() {
+        String token = token("ops1", SupportActionStore.Kind.ETL_TASK, 3L,
+                SupportActionStore.Action.CANCEL, "日汇总");
+        when(etlTasks.cancel(3L)).thenReturn(false);
+
+        var result = service().execute(token, ops);
+
+        assertThat(result.outcome()).isEqualTo(SupportActionService.Outcome.FAILED);
+        assertThat(result.messageKey()).isEqualTo("error.etl.notRunning");
+    }
 }

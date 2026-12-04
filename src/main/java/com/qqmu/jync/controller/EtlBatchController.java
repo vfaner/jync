@@ -124,21 +124,28 @@ public class EtlBatchController {
         if (progressStore != null) {
             for (EtlProgress memberProgress : progressStore.activeSince(
                     java.time.Instant.now().minus(EtlProgressStore.STALE_AFTER))) {
-                if (memberProgress.getTaskId() != null) {
+                // Only rows that belong to this batch: a running task from another batch
+                // must not make this page look busy (the map feeds anyMemberRunning).
+                if (memberProgress.getTaskId() != null
+                        && id.equals(memberProgress.getBatchId())) {
                     memberRunning.put(memberProgress.getTaskId(), true);
                 }
             }
         }
+        boolean anyMemberRunning = memberRunning.containsValue(Boolean.TRUE);
         model.addAttribute("batch", batch);
         model.addAttribute("members", members);
         model.addAttribute("memberRunning", memberRunning);
         model.addAttribute("memberNames", memberNames);
         EtlProgress progress = etlBatchService.progress(id).orElse(null);
-        model.addAttribute("running", etlBatchService.isRunning(id) || progress != null);
+        model.addAttribute("running", etlBatchService.isRunning(id) || progress != null
+                || anyMemberRunning);
         List<EtlBatchRun> runs = etlBatchService.recentRuns(id, EtlTrendChart.since(range));
         model.addAttribute("progress", progress);
         model.addAttribute("nextRun", etlScheduler == null ? null : etlScheduler.nextBatchRun(id));
         model.addAttribute("totalRows", etlBatchService.totalRowsWritten(id));
+        model.addAttribute("summary", etlBatchService.summarySince(id,
+                java.time.Instant.now().minus(24, java.time.temporal.ChronoUnit.HOURS)));
         model.addAttribute("runs", runs);
         model.addAttribute("range", range);
         addLastRun(model, runs);

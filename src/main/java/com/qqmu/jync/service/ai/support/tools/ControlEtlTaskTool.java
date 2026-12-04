@@ -28,7 +28,7 @@ public class ControlEtlTaskTool implements SupportTool {
 
     private static final Set<SupportActionStore.Action> ALLOWED = Set.of(
             SupportActionStore.Action.START, SupportActionStore.Action.STOP,
-            SupportActionStore.Action.RUN_NOW);
+            SupportActionStore.Action.RUN_NOW, SupportActionStore.Action.CANCEL);
 
     private final EtlTaskService tasks;
     private final SupportActionStore actions;
@@ -43,9 +43,11 @@ public class ControlEtlTaskTool implements SupportTool {
     }
 
     public String description() {
-        return "Prepare enable, disable or run-now for one ETL task. Saves nothing and runs "
-                + "nothing: returns a token the user must confirm on a card. Only tasks the "
-                + "caller may edit are accepted; a batch member cannot be enabled or disabled "
+        return "Prepare enable, disable, run-now or cancel for one ETL task. Saves nothing and "
+                + "runs nothing: returns a token the user must confirm on a card. Cancel stops "
+                + "the current run, including one still queued behind other work; if the run "
+                + "already finished the card fails with 'not running'. Only tasks the caller "
+                + "may edit are accepted; a batch member cannot be enabled or disabled "
                 + "individually. taskId comes from etl_status.";
     }
 
@@ -54,7 +56,7 @@ public class ControlEtlTaskTool implements SupportTool {
                 "properties", Map.of(
                         "taskId", Map.of("type", "integer"),
                         "action", Map.of("type", "string",
-                                "enum", List.of("START", "STOP", "RUN_NOW"))),
+                                "enum", List.of("START", "STOP", "RUN_NOW", "CANCEL"))),
                 "required", List.of("taskId", "action"));
     }
 

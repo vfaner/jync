@@ -23,6 +23,8 @@ import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.auth.AccessGuard;
 import com.qqmu.jync.service.etl.EtlCheckpointStore;
 import com.qqmu.jync.service.etl.EtlCheckpointValue;
+import com.qqmu.jync.service.etl.EtlProgressStore;
+import com.qqmu.jync.service.etl.EtlResultText;
 import com.qqmu.jync.service.etl.EtlTaskService;
 
 import tools.jackson.databind.JsonNode;
@@ -46,9 +48,12 @@ class DiagnoseEtlTaskToolTest {
     private final DatabaseConfigService configs = mock(DatabaseConfigService.class);
     private final EtlTaskService etlTasks = mock(EtlTaskService.class);
     private final EtlCheckpointStore checkpoints = mock(EtlCheckpointStore.class);
+    private final EtlProgressStore progressStore = mock(EtlProgressStore.class);
+    private final EtlResultText resultText = mock(EtlResultText.class);
 
     private DiagnoseEtlTaskTool tool() {
-        return new DiagnoseEtlTaskTool(tasks, runs, configs, etlTasks, checkpoints);
+        return new DiagnoseEtlTaskTool(tasks, runs, configs, etlTasks, checkpoints,
+                progressStore, resultText);
     }
 
     private static EtlTask task() {

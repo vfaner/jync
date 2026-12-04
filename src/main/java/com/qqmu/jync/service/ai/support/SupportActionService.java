@@ -204,6 +204,13 @@ public class SupportActionService {
                     throw new IllegalStateException("error.etl.running");
                 }
             }
+            case CANCEL -> {
+                // A queued run now has its handle at submit time, so this reaches it too.
+                etlTasks.requireEditable(pending.resourceId(), actor);
+                if (!etlTasks.cancel(pending.resourceId())) {
+                    throw new IllegalStateException("error.etl.notRunning");
+                }
+            }
             default -> throw new IllegalStateException("support.action.failed");
         }
     }
