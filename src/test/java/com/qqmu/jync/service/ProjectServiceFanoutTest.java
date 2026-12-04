@@ -296,6 +296,28 @@ class ProjectServiceFanoutTest {
     }
 
     @Test
+    void kafkaFanoutTargetsAreSavedEvenWithoutAnExtraJdbcTarget() {
+        project(DatabaseType.MYSQL);
+        givenConfig(CaptureStrategy.BINLOG_CDC);
+        com.qqmu.jync.repository.KafkaTargetRepository kafkaRepository =
+                mock(com.qqmu.jync.repository.KafkaTargetRepository.class);
+        com.qqmu.jync.model.KafkaTarget kafka = new com.qqmu.jync.model.KafkaTarget();
+        kafka.setId(8L);
+        kafka.setName("events");
+        when(kafkaRepository.findById(8L)).thenReturn(Optional.of(kafka));
+        org.springframework.test.util.ReflectionTestUtils.setField(service,
+                "kafkaTargetRepository", kafkaRepository);
+
+        service.configureFanout(1L, List.of(), List.of(8L), "SPOOL", null);
+
+        SyncConfig saved = savedConfig();
+        assertThat(saved.getFanoutKafkaTargetIds()).containsExactly(8L);
+        assertThat(saved.getFanoutTargetDbIds()).isEmpty();
+        assertThat(saved.getFanoutTransport()).isEqualTo("SPOOL");
+        verify(positionStore).delete(1L);
+    }
+
+    @Test
     void anUnchangedTargetListDoesNotResetTheAnchor() {
         Project project = project(DatabaseType.MYSQL);
         project.setSyncConfig("{}");

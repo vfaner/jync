@@ -112,13 +112,22 @@ public class KafkaCdcTargetTransaction implements CdcTargetTransaction {
                 continue;
             }
             Map<String, Object> row = cleanser.apply(source);
-            String key = codec.key(binding, row);
-            String value = KafkaEventCodec.OP_DELETE.equals(op)
-                    ? codec.delete(binding, row, projectId(), null)
-                    : codec.upsert(binding, row, projectId(), null);
-            if (key == null || value == null) {
+            String key = codec.key(binding, row, target.getKeyMode());
+            if (key == null) {
                 skipped++;
                 continue;
+            }
+            boolean delete = KafkaEventCodec.OP_DELETE.equals(op);
+            // A tombstone is intentionally a null value: compacted topics only drop the key
+            // on null, and the headers still carry the operation and source table.
+            String value = delete && target.isTombstoneDeletes() ? null
+                    : (delete ? codec.delete(binding, row, projectId(), null)
+                              : codec.upsert(binding, row, projectId(), null));
+            if (!delete || !target.isTombstoneDeletes()) {
+                if (value == null) {
+                    skipped++;
+                    continue;
+                }
             }
             ProducerRecord<String, String> record = new ProducerRecord<>(topic, key, value);
             record.headers().add("jync-op", op.getBytes(StandardCharsets.UTF_8));

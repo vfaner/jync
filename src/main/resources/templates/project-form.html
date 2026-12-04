@@ -82,7 +82,7 @@
                 </div>
             </div>
 
-            <!--/* 右卡：目标与事件中转 */-->
+            <!--/* 右卡：目标与内部事件队列 */-->
             <div class="card project-card">
                 <div class="card-head">
                     <h2>
@@ -175,7 +175,7 @@
                         </div>
                         <div class="help" th:text="#{project.targets.help}">help</div>
                     </div>
-                    <!--/* 事件中转：一源多目标才需要（第二枚标签出现时由脚本露出），
+                    <!--/* 内部事件队列：一源多目标才需要（第二枚标签出现时由脚本露出），
                            默认本地队列；选 Redis Stream 时再出现已配置的单机 Redis 目标。
                            中转方式在创建/编辑时定死，详情页只读展示，不再二次选择。 */-->
                     <div class="field" id="fanout-target-field"
@@ -223,6 +223,31 @@
                             </div>
                         </div>
                         <div class="help" th:text="#{option.fanoutTransportHelp}">help</div>
+                    </div>
+                    <!--/* Kafka 事件目标是 fan-out 的附加 sink，不能当主目标；勾选后
+                           Capture 仍走 JDBC 主目标的日志 CDC，每个勾选项收到同一批事件。 */-->
+                    <div class="field" id="fanout-kafka-field"
+                         th:if="${fanoutKafkaTargets != null and !#lists.isEmpty(fanoutKafkaTargets)}"
+                         th:classappend="${project.targetKindOrDefault.name() == 'JDBC'} ? '' : 'is-hidden'">
+                        <label>
+                            <svg class="ico"><use href="#send"/></svg>
+                            <span th:text="#{option.fanoutKafka}">Kafka targets</span>
+                        </label>
+                        <div class="check-grid">
+                            <label class="check-inline" th:each="kt : ${fanoutKafkaTargets}">
+                                <input type="checkbox" name="fanoutKafkaTargetIds"
+                                       th:value="${kt.id}"
+                                       th:checked="${fanoutKafkaSelected != null
+                                                    and fanoutKafkaSelected.contains(kt.id)}"
+                                       th:attr="disabled=${topologyLocked} ? 'disabled' : null">
+                                <span th:text="|${kt.name} · ${kt.bootstrapServers}|">kafka</span>
+                            </label>
+                        </div>
+                        <div class="help" th:text="#{option.fanoutKafkaHelp}">help</div>
+                        <th:block th:if="${topologyLocked}">
+                            <input type="hidden" name="fanoutKafkaTargetIds"
+                                   th:each="id : ${fanoutKafkaSelected}" th:value="${id}">
+                        </th:block>
                     </div>
                     <div class="field" id="redis-target-field"
                          th:classappend="${project.targetKindOrDefault.name() == 'REDIS'} ? '' : 'is-hidden'">
@@ -291,18 +316,26 @@
             return;
         }
         var fanoutField = document.getElementById('fanout-target-field');
+        var fanoutKafkaField = document.getElementById('fanout-kafka-field');
         var transportSelect = document.getElementById('fanoutTransport');
         var transportRedisRow = document.getElementById('fanout-redis-target-field');
         var transportRedisSelect = document.getElementById('fanoutRedisTargetId');
         var picker = document.querySelector('[data-role="target-picker"]');
         var form = document.getElementById('project-form');
         var kind = 'JDBC';
+        var kafkaFanoutBoxes = Array.prototype.slice.call(
+                document.querySelectorAll('input[name="fanoutKafkaTargetIds"]'));
+        kafkaFanoutBoxes.forEach(function (box) {
+            box.setAttribute('data-locked', box.disabled ? '1' : '0');
+        });
 
-        // 事件中转只在真正的一源多目标（第二枚目标标签）且目标为数据库时出现；
-        // 详情页不再提供选择，所以这里是唯一的入口。
+        // 内部事件队列只在真正的一源多目标（第二枚目标标签，或勾选了 Kafka 附加目标）
+        // 且主目标为数据库时出现；详情页不再提供选择，所以这里是唯一的入口。
         function applyTransport() {
             if (!fanoutField) { return; }
             var count = picker ? picker.querySelectorAll('.tag-chip').length : 0;
+            count += document.querySelectorAll(
+                    'input[name="fanoutKafkaTargetIds"]:checked').length;
             var show = kind === 'JDBC' && count >= 2;
             fanoutField.classList.toggle('is-hidden', !show);
             if (!transportSelect) { return; }
@@ -322,6 +355,14 @@
             jdbcField.classList.toggle('is-hidden', kind !== 'JDBC');
             redisField.classList.toggle('is-hidden', kind !== 'REDIS');
             kafkaField.classList.toggle('is-hidden', kind !== 'KAFKA');
+            if (fanoutKafkaField) {
+                fanoutKafkaField.classList.toggle('is-hidden', kind !== 'JDBC');
+            }
+            // An event/cache primary target has no fan-out runner; disabled inputs are not
+            // submitted, so a stale checked box cannot turn the save into a rejected request.
+            kafkaFanoutBoxes.forEach(function (box) {
+                box.disabled = kind !== 'JDBC' || box.getAttribute('data-locked') === '1';
+            });
             // The JDBC proxy select is visually hidden; validating it in the submit
             // handler avoids a native bubble anchored to a 1px box.
             jdbcSelect.required = false;
@@ -345,6 +386,9 @@
         if (picker) {
             picker.addEventListener('jync:targets-changed', applyTransport);
         }
+        kafkaFanoutBoxes.forEach(function (box) {
+            box.addEventListener('change', applyTransport);
+        });
         if (form) {
             form.addEventListener('submit', function (event) {
                 var reason = null;

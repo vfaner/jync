@@ -429,8 +429,8 @@ public class CdcConsumerManager {
                                            CdcRuntimeStats stats) {
         boolean fanout = fanoutFactory != null
                 && project.getTargetKindOrDefault() == SyncTargetKind.JDBC
-                && ctx.getConfig().getFanoutTargetDbIds() != null
-                && !ctx.getConfig().getFanoutTargetDbIds().isEmpty();
+                && (hasItems(ctx.getConfig().getFanoutTargetDbIds())
+                    || hasItems(ctx.getConfig().getFanoutKafkaTargetIds()));
         if (strategy == CaptureStrategy.BINLOG_CDC && fanout) {
             return fanoutFactory.create(project, lock, ctx, stats);
         }
@@ -449,6 +449,10 @@ public class CdcConsumerManager {
             return fanoutFactory.wrapEngine(project, lock, ctx, stats, engine);
         }
         return engine;
+    }
+
+    private static boolean hasItems(java.util.List<Long> ids) {
+        return ids != null && !ids.isEmpty();
     }
 
     /** The unmodified engine instance for the strategy (constructors only wire fields). */

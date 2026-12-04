@@ -54,6 +54,24 @@ class KafkaCdcTargetTransactionTest {
     }
 
     @Test
+    void aTombstoneDeleteSendsANullValueButKeepsTheKeyAndOperationHeader() throws Exception {
+        Producer<String, String> producer = mock(Producer.class);
+        KafkaCdcTargetTransaction tx = transaction(producer, new CdcRuntimeStats(), true);
+
+        tx.applyDeletes(binding(), List.of(row(2L, "two")));
+        tx.commit();
+
+        ArgumentCaptor<ProducerRecord<String, String>> records =
+                ArgumentCaptor.forClass(ProducerRecord.class);
+        verify(producer).send(records.capture(), any(Callback.class));
+        ProducerRecord<String, String> record = records.getValue();
+        assertThat(record.value()).isNull();
+        assertThat(record.key()).contains("\"ID\":2");
+        assertThat(record.headers().lastHeader("jync-op").value())
+                .isEqualTo("DELETE".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    @Test
     void aSynchronousProduceFailureDoesNotAdvanceThePosition() {
         Producer<String, String> producer = mock(Producer.class);
         doThrow(new KafkaException("broker down")).when(producer)
@@ -71,6 +89,12 @@ class KafkaCdcTargetTransactionTest {
 
     private static KafkaCdcTargetTransaction transaction(Producer<String, String> producer,
                                                         CdcRuntimeStats stats) {
+        return transaction(producer, stats, false);
+    }
+
+    private static KafkaCdcTargetTransaction transaction(Producer<String, String> producer,
+                                                        CdcRuntimeStats stats,
+                                                        boolean tombstoneDeletes) {
         Project project = new Project();
         project.setId(7L);
         SyncContext ctx = SyncContext.builder()
@@ -81,6 +105,7 @@ class KafkaCdcTargetTransactionTest {
         target.setId(3L);
         target.setName("events");
         target.setTopicTemplate("jync-{table}");
+        target.setTombstoneDeletes(tombstoneDeletes);
         return new KafkaCdcTargetTransaction(ctx, target, producer, stats);
     }
 

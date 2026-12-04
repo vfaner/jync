@@ -425,6 +425,8 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
   .inline-form { flex-wrap: wrap; margin-bottom: -9px; }
   .inline-form > * { margin-bottom: 9px; }
 }
+.check-grid { display: grid; gap: 8px 18px; margin-top: 6px;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
 .check-inline { display: inline-flex; align-items: center; font-size: 13px; white-space: nowrap; cursor: pointer; }
 .check-inline input { width: 15px; height: 15px; margin-right: 7px; accent-color: var(--brand); cursor: pointer; }
 /* 长确认文案（外部基线接入）必须换行，否则 nowrap 会把后半句裁掉并撑出横向滚动条 */

@@ -12,6 +12,7 @@ import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.common.config.SslConfigs;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.springframework.stereotype.Component;
 
@@ -79,7 +80,7 @@ public class KafkaClients {
         }
     }
 
-    private static Properties adminProperties(KafkaTarget target, String rawPassword) {
+    private Properties adminProperties(KafkaTarget target, String rawPassword) {
         Properties props = new Properties();
         props.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, target.getBootstrapServers());
         props.put(AdminClientConfig.CLIENT_ID_CONFIG,
@@ -108,7 +109,8 @@ public class KafkaClients {
         producers.clear();
     }
 
-    private Properties properties(KafkaTarget target, String password) {
+    /** Package-private for the property-shape test; production goes through producer(). */
+    Properties properties(KafkaTarget target, String password) {
         Properties props = new Properties();
         props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, target.getBootstrapServers());
         props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
@@ -136,11 +138,14 @@ public class KafkaClients {
         return props;
     }
 
-    private static void applySecurity(Properties props, KafkaTarget target, String password) {
+    private void applySecurity(Properties props, KafkaTarget target, String password) {
         String protocol = target.getSecurityProtocol() == null
                 || target.getSecurityProtocol().isBlank()
                 ? "PLAINTEXT" : target.getSecurityProtocol().toUpperCase(java.util.Locale.ROOT);
         props.put("security.protocol", protocol);
+        if (protocol.contains("SSL")) {
+            applySslStores(props, target);
+        }
         if (!protocol.startsWith("SASL")) {
             return;
         }
@@ -155,6 +160,40 @@ public class KafkaClients {
         String pass = password == null ? "" : password;
         props.put("sasl.jaas.config", module + " required username=\""
                 + escape(user) + "\" password=\"" + escape(pass) + "\";");
+    }
+
+    /**
+     * Custom truststore/keystore. Both are optional: without them the client keeps the JVM
+     * defaults, which is what a public CA or a JVM-wide truststore expects.
+     */
+    private void applySslStores(Properties props, KafkaTarget target) {
+        String type = target.getSslStoreType() == null || target.getSslStoreType().isBlank()
+                ? "JKS" : target.getSslStoreType().trim().toUpperCase(java.util.Locale.ROOT);
+        String truststore = trimToNull(target.getSslTruststoreLocation());
+        if (truststore != null) {
+            props.put(SslConfigs.SSL_TRUSTSTORE_LOCATION_CONFIG, truststore);
+            props.put(SslConfigs.SSL_TRUSTSTORE_TYPE_CONFIG, type);
+            putSecret(props, SslConfigs.SSL_TRUSTSTORE_PASSWORD_CONFIG,
+                    target.getSslTruststorePasswordEnc());
+        }
+        String keystore = trimToNull(target.getSslKeystoreLocation());
+        if (keystore != null) {
+            props.put(SslConfigs.SSL_KEYSTORE_LOCATION_CONFIG, keystore);
+            props.put(SslConfigs.SSL_KEYSTORE_TYPE_CONFIG, type);
+            putSecret(props, SslConfigs.SSL_KEYSTORE_PASSWORD_CONFIG,
+                    target.getSslKeystorePasswordEnc());
+            putSecret(props, SslConfigs.SSL_KEY_PASSWORD_CONFIG, target.getSslKeyPasswordEnc());
+        }
+    }
+
+    private void putSecret(Properties props, String key, String encrypted) {
+        if (encrypted != null && !encrypted.isBlank()) {
+            props.put(key, crypto.decrypt(encrypted));
+        }
+    }
+
+    private static String trimToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     private String plainPassword(KafkaTarget target) {

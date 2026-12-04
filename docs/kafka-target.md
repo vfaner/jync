@@ -6,6 +6,7 @@ Jync 可以把日志 CDC 捕获的变更直接发布到 Kafka，业务应用按�
 
 - 只支持日志 CDC：MySQL binlog、Oracle / 达梦 LogMiner、PostgreSQL 逻辑复制、SQL Server CDC、崖山 YStream。
 - 没有轮询、全量比对、目标表 DDL、同步前结构检查等 JDBC 目标概念。
+- 可以作为**一源多目标**项目的附加目标：主目标仍是 JDBC，日志 CDC 捕获一次后同时写 JDBC 和 Kafka；Kafka 不能当主目标。
 - 没有主键的表无法生成稳定的记录 key，基线会跳过并告警；CDC 本身也不会为无主键表生成行事件。
 
 ## 连接配置
@@ -17,20 +18,29 @@ Jync 可以把日志 CDC 捕获的变更直接发布到 Kafka，业务应用按�
 | Broker 地址 | `host1:9092,host2:9092` |
 | Topic 模板 | 单 topic 直接填 `jync-changes`；也可用 `{table}`、`{schema}`、`{projectId}`，例如 `jync-{table}` |
 | 跳过初始快照 | 关闭（默认）：首次启动先发送存量行的 `SNAPSHOT`，再发送变更；开启：只发送启用后的变更 |
+| 记录 key | `schema + 表名 + 主键`（默认，适合多表共用 topic）或 `仅主键`（适合按表分 topic） |
+| DELETE 格式 | 关闭（默认）：发送 JSON `DELETE` 事件；开启：发送 tombstone（value 为 `null`），供 compacted topic 删除 key |
 | 安全协议 | `PLAINTEXT` / `SSL` / `SASL_PLAINTEXT` / `SASL_SSL` |
 | SASL 机制 | `PLAIN` / `SCRAM-SHA-256` / `SCRAM-SHA-512` |
+| SSL 存储 | 可选自定义 truststore / keystore 路径与密码，类型支持 `JKS` / `PKCS12` / `PEM`；留空使用 JVM 默认信任库 |
 | 压缩 | `none` / `lz4` / `snappy` / `gzip` / `zstd`，默认 `lz4` |
 | Linger | 毫秒，默认 5；让 producer 形成小批次而不明显增加延迟 |
 | 最大请求 | 默认 1 MB；仍受 Broker `message.max.bytes` 限制 |
 
-SASL 密码只保存加密后的值，编辑页留空表示保留原密码。SSL 使用 JVM 默认 truststore；需要自定义 CA 时通过启动参数的 truststore 配置提供。
+SASL 密码与 SSL 存储密码都只保存加密后的值，编辑页留空表示保留原密码。SSL 默认使用 JVM 默认 truststore；自签 CA 或双向 TLS 可在目标里填写自定义 truststore / keystore 路径、密码与类型。
 
 ## 事件格式
 
-记录 key 是 JSON，包含源 schema、表名与主键；同一行始终进入同一分区：
+记录 key 是 JSON；默认包含源 schema、表名与主键，同一行始终进入同一分区：
 
 ```json
 {"schema":"shop","table":"orders","pk":{"ID":42}}
+```
+
+选择「仅主键」时 key 省略 schema 与表名，建议配合 `{table}` 这类按表分 topic 的模板使用：
+
+```json
+{"pk":{"ID":42}}
 ```
 
 记录 value 是 UTF-8 JSON：
@@ -49,7 +59,7 @@ SASL 密码只保存加密后的值，编辑页留空表示保留原密码。SSL
 ```
 
 - `op=UPSERT`：新增或更新，`after` 是清洗后的完整新行。
-- `op=DELETE`：删除，只带 `pk`，不带旧行（即使源引擎的日志镜像包含完整旧行）。
+- `op=DELETE`：删除，只带 `pk`，不带旧行（即使源引擎的日志镜像包含完整旧行）。开启 tombstone 后 value 为 `null`，只保留 key 与消息头；compacted topic 会据此删除该 key。
 - `op=SNAPSHOT`：初始全量快照行。
 - 消息头另带 `jync-op`、`jync-schema`、`jync-table`、`jync-project`。当前版本不把源位点写进事件；需要位点时请以源表主键和 `at` 为准，后续版本再加。
 - 二进制列按 Base64 字符串、`DECIMAL` 按普通十进制字符串输出，避免浮点丢精度。
@@ -61,6 +71,10 @@ SASL 密码只保存加密后的值，编辑页留空表示保留原密码。SSL
 - 初始快照先记录源位点再读表，随后从该位点回放；快照期间发生的变更会以 `UPSERT` / `DELETE` 重放。
 - 未配置 topic 自动创建时，请先由运维创建目标 topic；Jync 不会主动创建业务 topic。
 
+## 一源多目标
+
+在「同步任务」表单勾选 Kafka 目标即可把它加入一源多目标：主目标仍是 JDBC，捕获侧只读一次源库日志，JDBC 目标和每个 Kafka 目标各自消费同一批事件。Kafka 目标收到的事件契约、初始快照和删除语义与单目标 Kafka 项目完全一致；每个 Kafka 目标有独立的位点和积压，可在任务详情的「一源多目标」卡片里查看。切换 Kafka 目标的 broker / topic / key 模式 / 快照开关时，使用它的任务会被要求停止，并在下次启动时重建基线。
+
 ## 状态与排查
 
 - 「Kafka 目标」列表的状态点是页面加载/点击「检测全部」时对 Broker 做的实时健康检查，不需要手工先测试；对不含占位符的单 topic 还会检查 topic 是否存在，带 `{table}` 等占位符的模板只检查 Broker。表单里的「测试连接」采用同一套检查。
@@ -71,6 +85,6 @@ SASL 密码只保存加密后的值，编辑页留空表示保留原密码。SSL
 
 ## 当前边界
 
-- 不支持 Kafka 作为源，也不支持把 Kafka 目标加入一源多目标 fan-out。
+- 不支持 Kafka 作为源。Kafka 只能作为一源多目标里的**附加**目标，主目标必须是 JDBC 数据库；事件中转仍沿用项目的本地队列 / Redis Stream。
 - PostgreSQL 逻辑解码中无法还原的未变化 TOAST 列会按既有规则跳过，不发送不完整的行事件。
 - 没有 Schema Registry / Avro 集成；事件格式按本文的 JSON 契约演进。

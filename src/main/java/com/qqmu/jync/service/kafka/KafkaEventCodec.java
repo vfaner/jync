@@ -19,6 +19,7 @@ import java.util.Map;
 import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.dto.meta.ColumnMeta;
+import com.qqmu.jync.model.KafkaKeyMode;
 import com.qqmu.jync.service.cdc.CdcTableBinding;
 
 /**
@@ -42,8 +43,13 @@ public final class KafkaEventCodec {
 
     /** Null when the binding or row has no complete primary key, so there is nothing to key on. */
     public String key(CdcTableBinding binding, Map<String, Object> row) {
+        return key(binding, row, KafkaKeyMode.TABLE_AND_PK);
+    }
+
+    /** @param mode null behaves like {@link KafkaKeyMode#TABLE_AND_PK} (legacy rows) */
+    public String key(CdcTableBinding binding, Map<String, Object> row, KafkaKeyMode mode) {
         Map<String, Object> pk = primaryKey(binding, row);
-        return pk == null ? null : keyJson(binding, pk);
+        return pk == null ? null : keyJson(binding, pk, mode);
     }
 
     public String upsert(CdcTableBinding binding, Map<String, Object> row, Long projectId,
@@ -87,12 +93,16 @@ public final class KafkaEventCodec {
         return json.toString();
     }
 
-    private static String keyJson(CdcTableBinding binding, Map<String, Object> pk) {
+    private static String keyJson(CdcTableBinding binding, Map<String, Object> pk,
+                                  KafkaKeyMode mode) {
         StringBuilder json = new StringBuilder(64);
         json.append('{');
-        field(json, "schema", binding.getDatabase(), true);
-        field(json, "table", binding.getTable(), false);
-        json.append(",\"pk\":");
+        if (mode != KafkaKeyMode.PK_ONLY) {
+            field(json, "schema", binding.getDatabase(), true);
+            field(json, "table", binding.getTable(), false);
+            json.append(',');
+        }
+        json.append("\"pk\":");
         appendObject(json, canonicalMap(binding, pk));
         json.append('}');
         return json.toString();

@@ -44,8 +44,10 @@ one-source-many-target fan-out, with an optional AI operations assistant.
 - **Redis cache projection**: project selected tables into Redis (key prefix, TTL and value
   format), with CDC updates and deletes applied.
 - **Kafka event target**: publish log CDC changes as per-row JSON events (UPSERT / DELETE /
-  SNAPSHOT), with a single topic or `{table}` / `{schema}` / `{projectId}` templates, an initial
-  snapshot switch, and compression/batching tuning.
+  SNAPSHOT), with a single topic or `{table}` / `{schema}` / `{projectId}` templates, pk-only
+  keys, tombstones for DELETE, an initial snapshot switch, SASL/SSL (custom truststore or
+  keystore) and producer tuning. It can also be an additional sink of a one-source-many-target
+  project, so one capture lands in a database and publishes to Kafka at the same time.
 - **Dedicated migrations**: Elasticsearch / OpenSearch → Easysearch, MongoDB → MongoDB and
   MongoDB → KingbaseES, with their own connection model, precheck, progress/cancel and run history.
 - **Security and HTTPS**: admin / operator / viewer with ownership isolation; BCrypt passwords,
@@ -249,7 +251,7 @@ com.qqmu.jync
 - **Verification matrix**: [docs/verification-matrix.md](docs/verification-matrix.md)
 - **Release notes**: [docs/release-notes/](docs/release-notes/)
 
-`mvn test` runs 7457 unit tests (7456 pass; 1 Linux-only case is skipped on macOS) covering
+`mvn test` runs 7480 unit tests (7479 pass; 1 Linux-only case is skipped on macOS) covering
 dialect and SQL rewriting, full loads and resume, the six CDC engines, Redis projection, Kafka
 event targets, dedicated migration, ETL, alerts, ownership, the AI assistant and security.
 Real-database `*IT` suites need Docker; commands are in the verification matrix.

@@ -105,6 +105,29 @@
                         </div>
                     </div>
 
+                    <div class="grid-2">
+                        <div class="field">
+                            <label for="keyMode" th:text="#{kafka.target.form.keyMode}">Record key</label>
+                            <select class="select" id="keyMode" th:field="*{keyMode}">
+                                <option value="TABLE_AND_PK"
+                                        th:text="#{kafka.target.form.keyMode.tableAndPk}">schema + table + pk</option>
+                                <option value="PK_ONLY"
+                                        th:text="#{kafka.target.form.keyMode.pkOnly}">pk only</option>
+                            </select>
+                            <div class="help" th:text="#{kafka.target.form.keyModeHelp}">Use pk only with a per-table topic.</div>
+                        </div>
+                        <div class="field">
+                            <label class="switch">
+                                <input type="checkbox" th:field="*{tombstoneDeletes}">
+                                <span class="track"></span>
+                                <span class="switch-text"><strong th:text="#{kafka.target.form.tombstone}">DELETE sends a tombstone</strong></span>
+                            </label>
+                            <div class="help" th:text="#{kafka.target.form.tombstoneHelp}">
+                                Send a null value so a compacted topic drops the key.
+                            </div>
+                        </div>
+                    </div>
+
                     <div class="field">
                         <label for="description" th:text="#{common.description}">Description</label>
                         <input type="text" class="input" id="description" th:field="*{description}"
@@ -153,6 +176,54 @@
                             <div class="help" th:if="${form.id != null}"
                                  th:text="#{kafka.target.form.passwordKeep}">Leave blank to keep the stored password.</div>
                         </div>
+                    </div>
+
+                    <div id="ssl-store-fields">
+                        <div class="grid-2">
+                            <div class="field">
+                                <label for="sslStoreType" th:text="#{kafka.target.form.sslStoreType}">Store type</label>
+                                <select class="select" id="sslStoreType" th:field="*{sslStoreType}">
+                                    <option value="JKS">JKS</option>
+                                    <option value="PKCS12">PKCS12</option>
+                                    <option value="PEM">PEM</option>
+                                </select>
+                                <div class="help" th:text="#{kafka.target.form.sslStoreTypeHelp}">Used for both stores.</div>
+                            </div>
+                            <div class="field">
+                                <label for="sslTruststoreLocation" th:text="#{kafka.target.form.sslTruststore}">Truststore path</label>
+                                <input type="text" class="input mono" id="sslTruststoreLocation"
+                                       th:field="*{sslTruststoreLocation}" maxlength="512"
+                                       placeholder="/etc/jync/kafka.truststore.jks" autocomplete="off">
+                            </div>
+                        </div>
+                        <div class="grid-2">
+                            <div class="field">
+                                <label for="sslTruststorePassword" th:text="#{kafka.target.form.sslTruststorePassword}">Truststore password</label>
+                                <input type="password" class="input" id="sslTruststorePassword"
+                                       name="sslTruststorePassword" autocomplete="new-password">
+                                <div class="help" th:if="${form.id != null}"
+                                     th:text="#{kafka.target.form.passwordKeep}">Leave blank to keep the stored password.</div>
+                            </div>
+                            <div class="field">
+                                <label for="sslKeystoreLocation" th:text="#{kafka.target.form.sslKeystore}">Keystore path</label>
+                                <input type="text" class="input mono" id="sslKeystoreLocation"
+                                       th:field="*{sslKeystoreLocation}" maxlength="512"
+                                       placeholder="/etc/jync/kafka.keystore.p12" autocomplete="off">
+                            </div>
+                        </div>
+                        <div class="grid-2">
+                            <div class="field">
+                                <label for="sslKeystorePassword" th:text="#{kafka.target.form.sslKeystorePassword}">Keystore password</label>
+                                <input type="password" class="input" id="sslKeystorePassword"
+                                       name="sslKeystorePassword" autocomplete="new-password">
+                            </div>
+                            <div class="field">
+                                <label for="sslKeyPassword" th:text="#{kafka.target.form.sslKeyPassword}">Key password</label>
+                                <input type="password" class="input" id="sslKeyPassword"
+                                       name="sslKeyPassword" autocomplete="new-password">
+                            </div>
+                        </div>
+                        <div class="help" th:text="#{kafka.target.form.sslHelp}">Leave blank to use the JVM defaults.</div>
                     </div>
                 </div>
             </div>
@@ -210,11 +281,13 @@
     var protocol = document.getElementById('securityProtocol');
     var mechanism = document.getElementById('sasl-mechanism-field');
     var credentials = document.getElementById('sasl-credentials');
-    if (!protocol || !mechanism || !credentials) { return; }
+    var sslStores = document.getElementById('ssl-store-fields');
+    if (!protocol || !mechanism || !credentials || !sslStores) { return; }
     function apply() {
         var sasl = protocol.value.indexOf('SASL') === 0;
         mechanism.classList.toggle('is-hidden', !sasl);
         credentials.classList.toggle('is-hidden', !sasl);
+        sslStores.classList.toggle('is-hidden', protocol.value.indexOf('SSL') === -1);
     }
     protocol.addEventListener('change', apply);
     apply();

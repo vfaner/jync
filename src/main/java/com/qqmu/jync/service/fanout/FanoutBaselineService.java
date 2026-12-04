@@ -60,8 +60,22 @@ public final class FanoutBaselineService {
     public record TableLoad(String table, long rows) {
     }
 
-    /** One target's id + context; the context resolves that target's dialect and schema. */
-    public record Target(Long targetDbId, SyncContext context) {
+    /**
+     * One target. A JDBC target has a context that resolves its dialect and schema; a Kafka
+     * target has no JDBC endpoint, carries the configured target, and uses a synthetic
+     * negative id (the Kafka target's id negated) so per-target positions and spools stay in
+     * the same key space without colliding with database connection ids.
+     */
+    public record Target(Long targetDbId, SyncContext context,
+                         com.qqmu.jync.model.KafkaTarget kafkaTarget) {
+
+        public Target(Long targetDbId, SyncContext context) {
+            this(targetDbId, context, null);
+        }
+
+        public boolean isKafka() {
+            return kafkaTarget != null;
+        }
     }
 
     public List<TableLoad> baseline(SyncContext sourceCtx, Connection sourceConn,
@@ -114,6 +128,11 @@ public final class FanoutBaselineService {
     }
 
     private void ensureTargetTables(Target target, List<TableMeta> tables) throws SQLException {
+        if (target.isKafka()) {
+            // A Kafka topic has no table structure to create; the target worker publishes
+            // the same snapshot rows as every other target.
+            return;
+        }
         SyncContext ctx = target.context();
         try (Connection conn = ctx.getConnectionProvider().open(ctx.getTargetConfig())) {
             Set<String> existing = new HashSet<>();

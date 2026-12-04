@@ -139,6 +139,13 @@ public class SyncConfig {
     private List<Long> fanoutTargetDbIds = new ArrayList<>();
 
     /**
+     * Kafka event targets that receive the same captured changes as the JDBC targets. They
+     * are additional sinks, never the project's primary target; an empty list keeps the
+     * project on the ordinary fan-out behaviour.
+     */
+    private List<Long> fanoutKafkaTargetIds = new ArrayList<>();
+
+    /**
      * Where this project buffers fan-out events: {@code SPOOL} (default when blank),
      * {@code REDIS}, or blank to follow {@code sync.fanout.transport}. Chosen per project so
      * an HA deployment can use Redis while a single-node one keeps the local spool.

@@ -386,7 +386,7 @@ class ProjectFormViewTest {
 
         mvc.perform(request).andExpect(status().is3xxRedirection());
 
-        verify(projectService, never()).saveWithFanout(any(), anyList(), any(), any(), any());
+        verify(projectService, never()).saveWithFanout(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -404,7 +404,7 @@ class ProjectFormViewTest {
                         .param("fanoutTargetIds", "3"))
                 .andExpect(status().is3xxRedirection());
 
-        verify(projectService, never()).saveWithFanout(any(), anyList(), any(), any(), any());
+        verify(projectService, never()).saveWithFanout(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -424,7 +424,7 @@ class ProjectFormViewTest {
                         .param("fanoutTransport", "REDIS"))
                 .andExpect(status().is3xxRedirection());
 
-        verify(projectService, never()).saveWithFanout(any(), anyList(), any(), any(), any());
+        verify(projectService, never()).saveWithFanout(any(), any(), any(), any(), any(), any());
     }
 
     private static RedisTarget redisTarget(long id, String name) {

@@ -81,6 +81,17 @@ class KafkaEventCodecTest {
     }
 
     @Test
+    void pkOnlyModeDropsTheSchemaAndTableFromTheKey() {
+        CdcTableBinding binding = binding("orders", "ID");
+        Map<String, Object> row = row(1L, "widget", new BigDecimal("12.50"));
+
+        assertThat(codec.key(binding, row, com.qqmu.jync.model.KafkaKeyMode.PK_ONLY))
+                .isEqualTo("{\"pk\":{\"ID\":1}}");
+        assertThat(codec.key(binding, row, null))
+                .isEqualTo("{\"schema\":\"shop\",\"table\":\"orders\",\"pk\":{\"ID\":1}}");
+    }
+
+    @Test
     void aRowWithoutACompletePrimaryKeyHasNoKey() {
         CdcTableBinding binding = binding("orders", "ID");
         Map<String, Object> row = row(null, "widget", new BigDecimal("1"));

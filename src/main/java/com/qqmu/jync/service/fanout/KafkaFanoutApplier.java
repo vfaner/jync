@@ -1,0 +1,174 @@
+package com.qqmu.jync.service.fanout;
+
+import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.apache.kafka.clients.producer.Producer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+
+import com.qqmu.jync.model.KafkaTarget;
+import com.qqmu.jync.service.cdc.CdcRuntimeStats;
+import com.qqmu.jync.service.cdc.CdcTableBinding;
+import com.qqmu.jync.service.kafka.KafkaEventCodec;
+import com.qqmu.jync.service.kafka.KafkaTopics;
+import com.qqmu.jync.service.sync.ColumnCleanser;
+import com.qqmu.jync.service.sync.SyncContext;
+
+/**
+ * Publishes a fan-out project's captured changes to one Kafka target.
+ *
+ * <p>The capture side publishes every row once to the shared transport; this applier turns
+ * each target's copy into the same JSON contract as a single-target Kafka project. A
+ * baseline transaction ({@code baseline:...}) becomes SNAPSHOT events, streamed transactions
+ * become UPSERT/DELETE. Delivery is at-least-once: the worker only acknowledges after flush
+ * and every send callback succeeded.
+ */
+public final class KafkaFanoutApplier implements EventApplier {
+
+    private final SyncContext sourceCtx;
+    private final KafkaTarget target;
+    private final Producer<String, String> producer;
+    private final CdcBindingResolver bindings;
+    private final CdcRuntimeStats stats;
+    private final KafkaEventCodec codec = new KafkaEventCodec();
+    private final Map<String, ColumnCleanser> cleansers = new HashMap<>();
+
+    public KafkaFanoutApplier(SyncContext sourceCtx, KafkaTarget target,
+                              Producer<String, String> producer, CdcBindingResolver bindings,
+                              CdcRuntimeStats stats) {
+        this.sourceCtx = sourceCtx;
+        this.target = target;
+        this.producer = producer;
+        this.bindings = bindings;
+        this.stats = stats;
+    }
+
+    @Override
+    public void applyTransaction(String transactionId, String commitPosition,
+                                 List<ChangeEvent> rows) throws Exception {
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        boolean snapshot = transactionId != null && transactionId.startsWith("baseline");
+        AtomicReference<Exception> failure = new AtomicReference<>();
+        Map<String, Long> upserts = new HashMap<>();
+        Map<String, Long> deletes = new HashMap<>();
+        for (ChangeEvent event : rows) {
+            if (event == null || event.kind() != ChangeEvent.EventKind.ROW) {
+                continue;
+            }
+            CdcTableBinding binding = bindings.resolve(event.schema(), event.table());
+            if (binding == null || !binding.isApplicable()) {
+                continue;
+            }
+            Map<String, Object> source = event.operation() == ChangeEvent.ChangeOperation.DELETE
+                    && event.oldRow() != null ? event.oldRow() : event.row();
+            if (source == null) {
+                continue;
+            }
+            ColumnCleanser cleanser = cleansers.computeIfAbsent(binding.getTable(),
+                    table -> ColumnCleanser.forTable(sourceCtx.getConfig(), table));
+            Map<String, Object> row = cleanser.apply(new java.util.LinkedHashMap<>(source));
+            boolean delete = event.operation() == ChangeEvent.ChangeOperation.DELETE;
+            String key;
+            String value;
+            String op;
+            String topic;
+            try {
+                key = codec.key(binding, row, target.getKeyMode());
+                if (key == null) {
+                    continue;
+                }
+                op = snapshot ? KafkaEventCodec.OP_SNAPSHOT
+                        : (delete ? KafkaEventCodec.OP_DELETE : KafkaEventCodec.OP_UPSERT);
+                if (delete && !snapshot && target.isTombstoneDeletes()) {
+                    value = null;
+                } else if (snapshot) {
+                    value = codec.snapshot(binding, row, sourceCtx.projectId());
+                } else if (delete) {
+                    value = codec.delete(binding, row, sourceCtx.projectId(), null);
+                } else {
+                    value = codec.upsert(binding, row, sourceCtx.projectId(), null);
+                }
+                if (!(delete && !snapshot && target.isTombstoneDeletes()) && value == null) {
+                    continue;
+                }
+                topic = KafkaTopics.resolve(target.getTopicTemplate(),
+                        sourceCtx.projectId(), event.schema(), event.table());
+            } catch (IllegalArgumentException e) {
+                // The same row/encoding/topic fails on every retry: parking the target is
+                // the only safe outcome, matching the single-target Kafka classifier.
+                throw new FanoutFatalTargetException("Kafka fan-out target " + target.getName()
+                        + " cannot encode a row: " + e.getMessage(), e);
+            }
+            ProducerRecord<String, String> record = new ProducerRecord<>(topic, key, value);
+            record.headers().add("jync-op", op.getBytes(StandardCharsets.UTF_8));
+            record.headers().add("jync-table",
+                    nullSafe(event.table()).getBytes(StandardCharsets.UTF_8));
+            record.headers().add("jync-schema",
+                    nullSafe(event.schema()).getBytes(StandardCharsets.UTF_8));
+            record.headers().add("jync-project",
+                    String.valueOf(sourceCtx.projectId()).getBytes(StandardCharsets.UTF_8));
+            try {
+                producer.send(record, (metadata, exception) -> {
+                    if (exception != null) {
+                        failure.compareAndSet(null, exception);
+                    }
+                });
+            } catch (RuntimeException e) {
+                throw failure("Kafka send failed for table " + event.table(), e);
+            }
+            Map<String, Long> tally = snapshot || !delete ? upserts : deletes;
+            tally.merge(binding.getTable(), 1L, Long::sum);
+        }
+        try {
+            producer.flush();
+        } catch (RuntimeException e) {
+            throw failure("Kafka flush failed", e);
+        }
+        Exception error = failure.get();
+        if (error != null) {
+            if (error instanceof org.apache.kafka.common.errors.RecordTooLargeException) {
+                throw new FanoutFatalTargetException("Kafka fan-out target " + target.getName()
+                        + " rejected an oversized record: " + error.getMessage(), error);
+            }
+            throw failure("Kafka delivery failed", error);
+        }
+        countOnce(transactionId == null ? commitPosition : transactionId, upserts, deletes);
+    }
+
+    @Override
+    public void applyDdl(ChangeEvent event) {
+        // Topics have no schema to migrate; the JSON contract is versioned by the docs.
+    }
+
+    private void countOnce(String transactionId, Map<String, Long> upserts,
+                           Map<String, Long> deletes) {
+        if (stats == null) {
+            return;
+        }
+        for (Map.Entry<String, Long> entry : upserts.entrySet()) {
+            if (stats.claimFanoutTableMetric(transactionId, entry.getKey(), true)) {
+                stats.addTableUpserts(entry.getKey(), entry.getValue());
+            }
+        }
+        for (Map.Entry<String, Long> entry : deletes.entrySet()) {
+            if (stats.claimFanoutTableMetric(transactionId, entry.getKey(), false)) {
+                stats.addTableDeletes(entry.getKey(), entry.getValue());
+            }
+        }
+    }
+
+    private static String nullSafe(String value) {
+        return value == null ? "" : value;
+    }
+
+    private static SQLException failure(String message, Exception cause) {
+        return new SQLException(message + (cause.getMessage() == null
+                ? "" : ": " + cause.getMessage()), cause);
+    }
+}

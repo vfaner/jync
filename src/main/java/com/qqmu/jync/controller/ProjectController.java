@@ -204,6 +204,9 @@ public class ProjectController {
             project.setTargetDbId(source.getTargetDbId());
         }
         model.addAttribute("fanoutSelected", clonedExtras);
+        model.addAttribute("fanoutKafkaSelected", sourceConfig == null
+                || sourceConfig.getFanoutKafkaTargetIds() == null
+                        ? java.util.List.of() : sourceConfig.getFanoutKafkaTargetIds());
         model.addAttribute("fanoutTransport", normalizedTransport(sourceConfig));
         model.addAttribute("fanoutRedisTargetId", sourceConfig == null
                 ? null : sourceConfig.getFanoutRedisTargetId());
@@ -212,29 +215,51 @@ public class ProjectController {
         addDatabaseOptions(model, project);
         addRedisOptions(model, project);
         addKafkaOptions(model, project);
+        addFanoutKafkaOptions(model, project);
         return "project-form";
     }
 
-    private void validateFanoutTargets(Project project, List<Long> ids) {
-        if (ids == null || ids.isEmpty()) {
+    private void validateFanoutTargets(Project project, List<Long> ids,
+                                       List<Long> kafkaIds) {
+        boolean any = (ids != null && !ids.isEmpty())
+                || (kafkaIds != null && !kafkaIds.isEmpty());
+        if (!any) {
             return;
         }
         if (project.getTargetKindOrDefault() != SyncTargetKind.JDBC) {
             throw new IllegalArgumentException("error.project.fanout.requires.binlog");
         }
-        if (ids.size() > properties.getFanout().getMaxTargets() - 1) {
+        int extras = (ids == null ? 0 : ids.size())
+                + (kafkaIds == null ? 0 : kafkaIds.size());
+        if (extras > properties.getFanout().getMaxTargets() - 1) {
             throw new IllegalArgumentException("error.project.fanout.tooMany");
         }
         Set<Long> seen = new java.util.HashSet<>();
-        for (Long targetId : ids) {
-            if (targetId == null || !seen.add(targetId)) {
-                throw new IllegalArgumentException("error.project.fanout.invalid");
+        if (ids != null) {
+            for (Long targetId : ids) {
+                if (targetId == null || !seen.add(targetId)) {
+                    throw new IllegalArgumentException("error.project.fanout.invalid");
+                }
+                DatabaseConfig target = databaseConfigService.findById(targetId).orElse(null);
+                if (target == null || target.getRole() != ConnectionRole.TARGET
+                        || java.util.Objects.equals(targetId, project.getSourceDbId())
+                        || java.util.Objects.equals(targetId, project.getTargetDbId())) {
+                    throw new IllegalArgumentException("error.project.fanout.invalid");
+                }
             }
-            DatabaseConfig target = databaseConfigService.findById(targetId).orElse(null);
-            if (target == null || target.getRole() != ConnectionRole.TARGET
-                    || java.util.Objects.equals(targetId, project.getSourceDbId())
-                    || java.util.Objects.equals(targetId, project.getTargetDbId())) {
-                throw new IllegalArgumentException("error.project.fanout.invalid");
+        }
+        if (kafkaIds != null) {
+            Set<Long> kafkaSeen = new java.util.HashSet<>();
+            for (Long kafkaId : kafkaIds) {
+                if (kafkaId == null || !kafkaSeen.add(kafkaId)) {
+                    throw new IllegalArgumentException("error.project.fanout.invalid");
+                }
+                com.qqmu.jync.model.KafkaTarget kafka = kafkaTargetService == null
+                        ? null : kafkaTargetService.find(kafkaId).orElse(null);
+                if (kafka == null
+                        || !AccessGuard.current().canEdit(kafka.getOwnerUsername())) {
+                    throw new IllegalArgumentException("error.project.fanout.invalid");
+                }
             }
         }
         // Fail BEFORE anything is saved: configureFanout runs after the save and refuses a
@@ -273,10 +298,9 @@ public class ProjectController {
      * Fail before the save when the form picked Redis Stream without a usable relay, so a
      * rejected create does not leave a rolled-back transaction and a consumed id behind.
      */
-    private void validateFanoutTransport(Project project, List<Long> extraTargets,
+    private void validateFanoutTransport(Project project, boolean fanout,
                                          String transport, Long redisTargetId) {
-        if (extraTargets == null || extraTargets.isEmpty()
-                || transport == null || transport.isBlank()
+        if (!fanout || transport == null || transport.isBlank()
                 || !"REDIS".equalsIgnoreCase(transport.trim())) {
             return;
         }
@@ -391,6 +415,10 @@ public class ProjectController {
                     editConfig == null || editConfig.getFanoutTargetDbIds() == null
                             ? java.util.List.of()
                             : editConfig.getFanoutTargetDbIds());
+            model.addAttribute("fanoutKafkaSelected",
+                    editConfig == null || editConfig.getFanoutKafkaTargetIds() == null
+                            ? java.util.List.of()
+                            : editConfig.getFanoutKafkaTargetIds());
             model.addAttribute("fanoutTransport", normalizedTransport(editConfig));
             model.addAttribute("fanoutRedisTargetId",
                     editConfig == null ? null : editConfig.getFanoutRedisTargetId());
@@ -399,6 +427,7 @@ public class ProjectController {
             addDatabaseOptions(model, project);
             addRedisOptions(model, project);
             addKafkaOptions(model, project);
+            addFanoutKafkaOptions(model, project);
             return "project-form";
         }).orElseGet(() -> {
             flash.addFlashAttribute("error", "error.project.not.found");
@@ -436,6 +465,17 @@ public class ProjectController {
         }
         String scope = optionScope(project.getOwnerUsername(), AccessGuard.current());
         model.addAttribute("kafkaTargets", scoped(kafkaTargetService.findAll(), scope,
+                com.qqmu.jync.model.KafkaTarget::getOwnerUsername));
+    }
+
+    /** Additional Kafka sinks for a JDBC fan-out project (never the primary target). */
+    private void addFanoutKafkaOptions(Model model, Project project) {
+        if (kafkaTargetService == null) {
+            model.addAttribute("fanoutKafkaTargets", List.of());
+            return;
+        }
+        String scope = optionScope(project.getOwnerUsername(), AccessGuard.current());
+        model.addAttribute("fanoutKafkaTargets", scoped(kafkaTargetService.findAll(), scope,
                 com.qqmu.jync.model.KafkaTarget::getOwnerUsername));
     }
 
@@ -482,22 +522,27 @@ public class ProjectController {
                        @RequestParam(name = "copyFrom", required = false) Long copyFrom,
                        @RequestParam(name = "fanoutTargetIds", required = false)
                        List<Long> fanoutTargetIds,
+                       @RequestParam(name = "fanoutKafkaTargetIds", required = false)
+                       List<Long> fanoutKafkaTargetIds,
                        @RequestParam(name = "fanoutTransport", required = false)
                        String fanoutTransport,
                        @RequestParam(name = "fanoutRedisTargetId", required = false)
                        Long fanoutRedisTargetId,
                        RedirectAttributes flash) {
         try {
-            validateFanoutTargets(project, fanoutTargetIds);
-            validateFanoutTransport(project, fanoutTargetIds, fanoutTransport,
-                    fanoutRedisTargetId);
+            validateFanoutTargets(project, fanoutTargetIds, fanoutKafkaTargetIds);
+            boolean fanout = (fanoutTargetIds != null && !fanoutTargetIds.isEmpty())
+                    || (fanoutKafkaTargetIds != null && !fanoutKafkaTargetIds.isEmpty());
+            validateFanoutTransport(project, fanout, fanoutTransport, fanoutRedisTargetId);
             // The clone is created and its settings copied in one transaction; a failure
             // leaves neither an empty project nor a half-initialized one behind.
             Project saved = copyFrom != null
                     ? projectService.saveCloneWithFanout(project, copyFrom, fanoutTargetIds,
-                            fanoutTransport, fanoutRedisTargetId, AccessGuard.current())
+                            fanoutKafkaTargetIds, fanoutTransport, fanoutRedisTargetId,
+                            AccessGuard.current())
                     : projectService.saveWithFanout(project, fanoutTargetIds,
-                            fanoutTransport, fanoutRedisTargetId, AccessGuard.current());
+                            fanoutKafkaTargetIds, fanoutTransport, fanoutRedisTargetId,
+                            AccessGuard.current());
             flash.addFlashAttribute("message", "msg.project.saved");
             return "redirect:/projects/" + saved.getId();
         } catch (IllegalArgumentException | IllegalStateException e) {
@@ -794,8 +839,11 @@ public class ProjectController {
                 && project.getTargetKindOrDefault() == SyncTargetKind.JDBC
                 && !Boolean.TRUE.equals(project.getEnabled())
                 && AccessGuard.current().isAdmin()
-                && (config == null || config.getFanoutTargetDbIds() == null
-                        || config.getFanoutTargetDbIds().isEmpty());
+                && (config == null
+                    || ((config.getFanoutTargetDbIds() == null
+                         || config.getFanoutTargetDbIds().isEmpty())
+                        && (config.getFanoutKafkaTargetIds() == null
+                            || config.getFanoutKafkaTargetIds().isEmpty())));
         model.addAttribute("externalBaselineEligible", externalBaselineEligible);
         model.addAttribute("externalBaselineMode", current.name());
         // Cursor priority is meaningful only for an incremental polling cycle. Full compare
@@ -1018,16 +1066,28 @@ public class ProjectController {
 
     private List<Map<String, Object>> buildFanoutStatuses(Long projectId, Project project,
                                                           SyncConfig config) {
-        if (fanoutPositionStore == null || config == null
-                || config.getFanoutTargetDbIds() == null
-                || config.getFanoutTargetDbIds().isEmpty()) {
+        boolean hasDb = config != null && config.getFanoutTargetDbIds() != null
+                && !config.getFanoutTargetDbIds().isEmpty();
+        boolean hasKafka = config != null && config.getFanoutKafkaTargetIds() != null
+                && !config.getFanoutKafkaTargetIds().isEmpty();
+        if (fanoutPositionStore == null || !(hasDb || hasKafka)) {
             return List.of();
         }
         List<Long> ids = new ArrayList<>();
         if (project.getTargetDbId() != null) {
             ids.add(project.getTargetDbId());
         }
-        ids.addAll(config.getFanoutTargetDbIds());
+        if (hasDb) {
+            ids.addAll(config.getFanoutTargetDbIds());
+        }
+        if (hasKafka) {
+            for (Long kafkaId : config.getFanoutKafkaTargetIds()) {
+                if (kafkaId != null) {
+                    // Negative key, matching FanoutRuntimeFactory / the position rows.
+                    ids.add(-kafkaId);
+                }
+            }
+        }
         String transport = config.getFanoutTransport();
         if (transport == null || transport.isBlank()) {
             transport = properties.getFanout().getTransport().name();
@@ -1047,13 +1107,18 @@ public class ProjectController {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("targetId", targetId);
             row.put("transport", transport);
-            DatabaseConfig target = configs.get(targetId);
-            row.put("name", target == null ? "#" + targetId : target.getName());
-            row.put("type", target == null || target.getType() == null
-                    ? null : target.getType().name());
-            row.put("endpoint", target == null ? null
-                    : target.getHost() + ":" + target.getPort());
-            row.put("primary", java.util.Objects.equals(targetId, project.getTargetDbId()));
+            DatabaseConfig target = targetId < 0 ? null : configs.get(targetId);
+            com.qqmu.jync.model.KafkaTarget kafka = targetId < 0 && kafkaTargetService != null
+                    ? kafkaTargetService.find(-targetId).orElse(null) : null;
+            row.put("name", kafka != null ? kafka.getName()
+                    : (target == null ? "#" + targetId : target.getName()));
+            row.put("type", kafka != null ? "KAFKA"
+                    : (target == null || target.getType() == null
+                            ? null : target.getType().name()));
+            row.put("endpoint", kafka != null ? kafka.getBootstrapServers()
+                    : (target == null ? null : target.getHost() + ":" + target.getPort()));
+            row.put("primary", targetId > 0
+                    && java.util.Objects.equals(targetId, project.getTargetDbId()));
             row.put("ageSeconds", null);
             row.put("lsn", null);
             row.put("scn", null);
@@ -1375,9 +1440,13 @@ public class ProjectController {
                 CaptureStrategy effectiveForFanout = strategyParam != null
                         ? CaptureStrategy.valueOf(strategyParam)
                         : config.getCaptureStrategyOrDefault();
-                if (!effectiveForFanout.isLogCdc()
-                        && config.getFanoutTargetDbIds() != null) {
-                    config.setFanoutTargetDbIds(new ArrayList<>());
+                if (!effectiveForFanout.isLogCdc()) {
+                    if (config.getFanoutTargetDbIds() != null) {
+                        config.setFanoutTargetDbIds(new ArrayList<>());
+                    }
+                    if (config.getFanoutKafkaTargetIds() != null) {
+                        config.setFanoutKafkaTargetIds(new ArrayList<>());
+                    }
                 }
                 // 自定义调度开关:关闭时清空调度的两个字段,让引擎回退到全局默认值。
                 // 开启时透传表单值(空字符串 → null,保持"留空=默认"语义)。

@@ -4,6 +4,8 @@ import java.time.Instant;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
@@ -14,6 +16,8 @@ import jakarta.persistence.UniqueConstraint;
 import jakarta.persistence.Version;
 
 import org.hibernate.annotations.JdbcType;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import lombok.Getter;
 import lombok.Setter;
@@ -78,6 +82,50 @@ public class KafkaTarget {
     @Column(name = "skip_full_load", nullable = false)
     private boolean skipFullLoad;
 
+    /**
+     * DELETE 事件是否发送 tombstone（value 为 null，key 仍保留）。compacted topic 只有看到
+     * null value 才会删除该 key；JSON DELETE 只是又一条普通记录。
+     *
+     * <p>Nullable on purpose: an older metadata store already has {@code kafka_target} rows,
+     * and {@code ddl-auto=update} cannot add a NOT NULL column without a default there.
+     * Null (a row created before this option existed) means false.
+     */
+    @Column(name = "tombstone_deletes")
+    private Boolean tombstoneDeletes = Boolean.FALSE;
+
+    /** Null-safe accessor for the option above; legacy rows carry null. */
+    public boolean isTombstoneDeletes() {
+        return Boolean.TRUE.equals(tombstoneDeletes);
+    }
+
+    /** Record key shape; PK_ONLY is meant for a per-table topic template. */
+    @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "key_mode", length = 32)
+    private KafkaKeyMode keyMode = KafkaKeyMode.TABLE_AND_PK;
+
+    /** JKS / PKCS12 / PEM; used for both truststore and keystore when configured. */
+    @Column(name = "ssl_store_type", length = 16)
+    private String sslStoreType = "JKS";
+
+    @Column(name = "ssl_truststore_location", length = 512)
+    private String sslTruststoreLocation;
+
+    @JdbcType(LongTextJdbcType.class)
+    @Column(name = "ssl_truststore_password_enc", length = Integer.MAX_VALUE)
+    private String sslTruststorePasswordEnc;
+
+    @Column(name = "ssl_keystore_location", length = 512)
+    private String sslKeystoreLocation;
+
+    @JdbcType(LongTextJdbcType.class)
+    @Column(name = "ssl_keystore_password_enc", length = Integer.MAX_VALUE)
+    private String sslKeystorePasswordEnc;
+
+    @JdbcType(LongTextJdbcType.class)
+    @Column(name = "ssl_key_password_enc", length = Integer.MAX_VALUE)
+    private String sslKeyPasswordEnc;
+
     /** none / lz4 / snappy / gzip / zstd; lz4 is a low-CPU throughput default. */
     @Column(name = "compression_type", length = 16)
     private String compressionType = "lz4";
@@ -123,6 +171,15 @@ public class KafkaTarget {
         }
         if (this.compressionType == null || this.compressionType.isBlank()) {
             this.compressionType = "lz4";
+        }
+        if (this.tombstoneDeletes == null) {
+            this.tombstoneDeletes = Boolean.FALSE;
+        }
+        if (this.keyMode == null) {
+            this.keyMode = KafkaKeyMode.TABLE_AND_PK;
+        }
+        if (this.sslStoreType == null || this.sslStoreType.isBlank()) {
+            this.sslStoreType = "JKS";
         }
         if (this.lingerMs == null || this.lingerMs < 0) {
             this.lingerMs = 5;

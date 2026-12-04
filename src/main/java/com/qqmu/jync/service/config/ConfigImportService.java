@@ -272,9 +272,17 @@ public class ConfigImportService {
             target.setSaslUsername(dto.saslUsername());
             target.setSaslPasswordEnc(secrets.kafkaPassword.get(dto.id()));
             target.setSkipFullLoad(dto.skipFullLoad());
+            target.setTombstoneDeletes(dto.tombstoneDeletes());
+            target.setKeyMode(dto.keyMode());
             target.setCompressionType(dto.compressionType());
             target.setLingerMs(dto.lingerMs());
             target.setMaxRequestBytes(dto.maxRequestBytes());
+            target.setSslStoreType(dto.sslStoreType());
+            target.setSslTruststoreLocation(dto.sslTruststoreLocation());
+            target.setSslTruststorePasswordEnc(secrets.kafkaTruststorePassword.get(dto.id()));
+            target.setSslKeystoreLocation(dto.sslKeystoreLocation());
+            target.setSslKeystorePasswordEnc(secrets.kafkaKeystorePassword.get(dto.id()));
+            target.setSslKeyPasswordEnc(secrets.kafkaKeyPassword.get(dto.id()));
             target.setDescription(dto.description());
             target.setOwnerUsername(dto.ownerUsername());
             kafkaIds.put(dto.id(), kafkaTargets.save(target).getId());
@@ -328,7 +336,7 @@ public class ConfigImportService {
                 project.setTargetKafkaId(null);
             }
             project.setSyncConfig(remapFanoutTargets(dto.syncConfig(), databaseIds,
-                    redisIds));
+                    redisIds, kafkaIds));
             project.setEnabled(dto.enabled());
             project.setOwnerUsername(dto.ownerUsername());
             projectIds.put(dto.id(), projects.save(project).getId());
@@ -519,7 +527,7 @@ public class ConfigImportService {
      * missing) targets.
      */
     private String remapFanoutTargets(String syncConfig, Map<Long, Long> databaseIds,
-                                     Map<Long, Long> redisIds) {
+                                     Map<Long, Long> redisIds, Map<Long, Long> kafkaIds) {
         if (syncConfig == null || syncConfig.isBlank()) {
             return syncConfig;
         }
@@ -537,6 +545,16 @@ public class ConfigImportService {
                     mapped.add(map(databaseIds, id.asLong()));
                 }
                 object.set("fanoutTargetDbIds", mapped);
+                changed = true;
+            }
+            tools.jackson.databind.JsonNode kafkaFanout = root.get("fanoutKafkaTargetIds");
+            if (kafkaFanout != null && kafkaFanout.isArray() && !kafkaFanout.isEmpty()) {
+                tools.jackson.databind.node.ArrayNode mapped =
+                        objectMapper.createArrayNode();
+                for (tools.jackson.databind.JsonNode id : kafkaFanout) {
+                    mapped.add(map(kafkaIds, id.asLong()));
+                }
+                object.set("fanoutKafkaTargetIds", mapped);
                 changed = true;
             }
             // The Redis event transport stores a Redis *target* id, a different id space
@@ -584,6 +602,15 @@ public class ConfigImportService {
         for (ConfigPackageDtos.KafkaTargetDto dto : content.kafkaTargets()) {
             secrets.kafkaPassword.put(dto.id(),
                     translator.toTargetKey(dto.passwordEnc(), sourcePassword, sourceSalt));
+            secrets.kafkaTruststorePassword.put(dto.id(),
+                    translator.toTargetKey(dto.sslTruststorePasswordEnc(),
+                            sourcePassword, sourceSalt));
+            secrets.kafkaKeystorePassword.put(dto.id(),
+                    translator.toTargetKey(dto.sslKeystorePasswordEnc(),
+                            sourcePassword, sourceSalt));
+            secrets.kafkaKeyPassword.put(dto.id(),
+                    translator.toTargetKey(dto.sslKeyPasswordEnc(),
+                            sourcePassword, sourceSalt));
         }
         for (ConfigPackageDtos.MigrationConnectionDto dto : content.migrationConnections()) {
             secrets.migrationPassword.put(dto.id(),
@@ -880,6 +907,9 @@ public class ConfigImportService {
         private final Map<Long, String> databaseMinerPassword = new HashMap<>();
         private final Map<Long, String> redisPassword = new HashMap<>();
         private final Map<Long, String> kafkaPassword = new HashMap<>();
+        private final Map<Long, String> kafkaTruststorePassword = new HashMap<>();
+        private final Map<Long, String> kafkaKeystorePassword = new HashMap<>();
+        private final Map<Long, String> kafkaKeyPassword = new HashMap<>();
         private final Map<Long, String> migrationPassword = new HashMap<>();
         private final Map<Long, String> migrationApiKey = new HashMap<>();
         private final Map<Long, String> aiApiKey = new HashMap<>();

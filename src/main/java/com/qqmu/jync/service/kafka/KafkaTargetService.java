@@ -21,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.dto.KafkaTargetForm;
 import com.qqmu.jync.model.AuditAction;
+import com.qqmu.jync.model.KafkaKeyMode;
 import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.repository.KafkaTargetRepository;
@@ -29,8 +30,14 @@ import com.qqmu.jync.service.AdminAuditService;
 import com.qqmu.jync.service.cdc.CdcPositionStore;
 import com.qqmu.jync.service.audit.AuditDetail;
 import com.qqmu.jync.service.auth.AccessGuard;
+import com.qqmu.jync.service.fanout.FanoutPositionStore;
+import com.qqmu.jync.service.fanout.FanoutProgressStore;
+import com.qqmu.jync.service.fanout.FanoutStreamCleanup;
 import com.qqmu.jync.service.task.SyncTaskStore;
 import com.qqmu.jync.util.CryptoUtil;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -45,6 +52,7 @@ public class KafkaTargetService {
             Set.of("PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512");
     private static final Set<String> COMPRESSIONS =
             Set.of("none", "lz4", "snappy", "gzip", "zstd");
+    private static final Set<String> STORE_TYPES = Set.of("JKS", "PKCS12", "PEM");
     private static final long HEALTH_TTL_MS = 60_000;
     /** Shared page budget: one unreachable broker must not hold up every other row. */
     private static final long HEALTH_BUDGET_MS = 10_000;
@@ -58,11 +66,18 @@ public class KafkaTargetService {
     private final KafkaClients clients;
     private final CdcPositionStore positions;
     private final SyncTaskStore taskStore;
+    private final ObjectMapper objectMapper;
+    private final FanoutPositionStore fanoutPositions;
+    private final FanoutProgressStore fanoutProgress;
+    private final FanoutStreamCleanup fanoutStreamCleanup;
 
     public KafkaTargetService(KafkaTargetRepository targets, ProjectRepository projects,
                               CryptoUtil cryptoUtil, AdminAuditService auditService,
                               KafkaClients clients, CdcPositionStore positions,
-                              SyncTaskStore taskStore) {
+                              SyncTaskStore taskStore, ObjectMapper objectMapper,
+                              FanoutPositionStore fanoutPositions,
+                              FanoutProgressStore fanoutProgress,
+                              FanoutStreamCleanup fanoutStreamCleanup) {
         this.targets = targets;
         this.projects = projects;
         this.cryptoUtil = cryptoUtil;
@@ -70,6 +85,10 @@ public class KafkaTargetService {
         this.clients = clients;
         this.positions = positions;
         this.taskStore = taskStore;
+        this.objectMapper = objectMapper;
+        this.fanoutPositions = fanoutPositions;
+        this.fanoutProgress = fanoutProgress;
+        this.fanoutStreamCleanup = fanoutStreamCleanup;
     }
 
     public List<KafkaTarget> findAll() {
@@ -97,6 +116,8 @@ public class KafkaTargetService {
         String previousBootstrap = null;
         String previousTopic = null;
         boolean previousSkip = false;
+        KafkaKeyMode previousKeyMode = null;
+        List<Project> inUse = List.of();
         if (isNew) {
             targets.findByName(name).ifPresent(found -> {
                 throw new IllegalArgumentException("error.kafka.target.name.duplicate");
@@ -116,10 +137,10 @@ public class KafkaTargetService {
             previousBootstrap = entity.getBootstrapServers();
             previousTopic = entity.getTopicTemplate();
             previousSkip = entity.isSkipFullLoad();
+            previousKeyMode = normalizeKeyMode(entity.getKeyMode());
             actor.requireEditable(entity.getOwnerUsername());
-            List<Project> running = projects.findByTargetKafkaId(id).stream()
-                    .filter(this::isRunning)
-                    .toList();
+            inUse = projectsUsing(id);
+            List<Project> running = inUse.stream().filter(this::isRunning).toList();
             if (!running.isEmpty()) {
                 // "Stop the project" is actionable only when one is actually enabled; a
                 // stopped project that still holds its lease ends on its own.
@@ -139,6 +160,12 @@ public class KafkaTargetService {
         entity.setSaslMechanism(normalizeMechanism(form.getSaslMechanism()));
         entity.setSaslUsername(blankToNull(form.getSaslUsername()));
         entity.setSkipFullLoad(form.isSkipFullLoad());
+        entity.setTombstoneDeletes(form.isTombstoneDeletes());
+        entity.setKeyMode(normalizeKeyMode(form.getKeyMode()));
+        entity.setSslStoreType(normalizeStoreType(form.getSslStoreType()));
+        entity.setSslTruststoreLocation(blankToNull(form.getSslTruststoreLocation()));
+        entity.setSslKeystoreLocation(blankToNull(form.getSslKeystoreLocation()));
+        applySslSecrets(entity, form, entity);
         entity.setCompressionType(normalizeCompression(form.getCompressionType()));
         entity.setLingerMs(form.getLingerMs() == null ? 5 : form.getLingerMs());
         entity.setMaxRequestBytes(form.getMaxRequestBytes() == null
@@ -151,15 +178,21 @@ public class KafkaTargetService {
         deliveryChanged = !isNew && (!java.util.Objects.equals(previousBootstrap,
                 entity.getBootstrapServers())
                 || !java.util.Objects.equals(previousTopic, entity.getTopicTemplate())
-                || previousSkip != entity.isSkipFullLoad());
+                || previousSkip != entity.isSkipFullLoad()
+                || previousKeyMode != entity.getKeyMode());
         boolean resetBaseline = deliveryChanged;
         KafkaTarget saved = targets.save(entity);
         if (resetBaseline) {
-            // A stopped project whose broker/topic/snapshot contract changed must not
+            // A stopped project whose broker/topic/snapshot/key contract changed must not
             // resume at the old position: the new topic never received the old snapshot.
-            // Clearing the position makes the next start run a fresh baseline.
-            for (Project project : projects.findByTargetKafkaId(saved.getId())) {
+            // Clearing the position makes the next start run a fresh baseline. A fan-out
+            // reference also needs its per-target progress and spool dropped, or the next
+            // baseline would replay events produced for the old endpoint.
+            for (Project project : inUse) {
                 positions.delete(project.getId());
+                if (!java.util.Objects.equals(project.getTargetKafkaId(), saved.getId())) {
+                    resetFanoutTargetState(project);
+                }
             }
         }
         healthCache.remove(saved.getId());
@@ -175,7 +208,7 @@ public class KafkaTargetService {
         KafkaTarget victim = targets.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("error.kafka.target.not.found"));
         actor.requireEditable(victim.getOwnerUsername());
-        if (projects.existsByTargetKafkaId(id)) {
+        if (!projectsUsing(id).isEmpty()) {
             throw new IllegalStateException("error.kafka.target.inUse");
         }
         targets.deleteById(id);
@@ -335,8 +368,9 @@ public class KafkaTargetService {
     /** Probes the broker; a blank password on edit reuses the stored credential. */
     public VerifyResult verify(KafkaTargetForm form, String rawPassword, AccessGuard actor) {
         String password = rawPassword;
+        KafkaTarget existing = null;
         if (form.getId() != null) {
-            KafkaTarget existing = targets.findById(form.getId()).orElse(null);
+            existing = targets.findById(form.getId()).orElse(null);
             if (existing != null) {
                 actor.requireEditable(existing.getOwnerUsername());
                 if ((password == null || password.isEmpty())
@@ -351,6 +385,7 @@ public class KafkaTargetService {
             }
         }
         KafkaTarget target = form.toEntity();
+        applySslSecrets(target, form, existing);
         VerifyResult result;
         try {
             validate(form, password, form.getId() == null);
@@ -385,6 +420,17 @@ public class KafkaTargetService {
         }
         if (form.getDescription() != null && form.getDescription().trim().length() > 512) {
             throw new IllegalArgumentException("error.kafka.target.description.too.long");
+        }
+        if (form.getSslTruststoreLocation() != null
+                && form.getSslTruststoreLocation().trim().length() > 512) {
+            throw new IllegalArgumentException("error.kafka.target.ssl.path.too.long");
+        }
+        if (form.getSslKeystoreLocation() != null
+                && form.getSslKeystoreLocation().trim().length() > 512) {
+            throw new IllegalArgumentException("error.kafka.target.ssl.path.too.long");
+        }
+        if (!STORE_TYPES.contains(normalizeStoreType(form.getSslStoreType()))) {
+            throw new IllegalArgumentException("error.kafka.target.ssl.storeType.invalid");
         }
         if (form.getTopicTemplate() == null || form.getTopicTemplate().isBlank()) {
             throw new IllegalArgumentException("error.kafka.topic.required");
@@ -442,6 +488,32 @@ public class KafkaTargetService {
         return value == null || value.isBlank() ? null : value.trim().toUpperCase(Locale.ROOT);
     }
 
+    private static KafkaKeyMode normalizeKeyMode(KafkaKeyMode value) {
+        return value == null ? KafkaKeyMode.TABLE_AND_PK : value;
+    }
+
+    private static String normalizeStoreType(String value) {
+        return value == null || value.isBlank()
+                ? "JKS" : value.trim().toUpperCase(Locale.ROOT);
+    }
+
+    /**
+     * Keeps a blank form field as the stored encrypted secret (edit) and encrypts a newly
+     * typed one. The raw values never leave the form object or reach the template again.
+     */
+    private void applySslSecrets(KafkaTarget target, KafkaTargetForm form, KafkaTarget stored) {
+        target.setSslTruststorePasswordEnc(resolveSecret(form.getSslTruststorePassword(),
+                stored == null ? null : stored.getSslTruststorePasswordEnc()));
+        target.setSslKeystorePasswordEnc(resolveSecret(form.getSslKeystorePassword(),
+                stored == null ? null : stored.getSslKeystorePasswordEnc()));
+        target.setSslKeyPasswordEnc(resolveSecret(form.getSslKeyPassword(),
+                stored == null ? null : stored.getSslKeyPasswordEnc()));
+    }
+
+    private String resolveSecret(String raw, String storedEnc) {
+        return raw != null && !raw.isEmpty() ? cryptoUtil.encrypt(raw) : storedEnc;
+    }
+
     private static String blankToNull(String value) {
         return value == null || value.isBlank() ? null : value.trim();
     }
@@ -461,6 +533,91 @@ public class KafkaTargetService {
                         && (task.getLockExpiresAt() == null
                         || task.getLockExpiresAt().isAfter(Instant.now())))
                 .orElse(false);
+    }
+
+    /**
+     * Projects that reference this target either as their primary Kafka target or as one of
+     * the additional Kafka sinks in a fan-out project. The second reference lives inside the
+     * project's sync-config JSON, not in a column, so a scan is the only way to honour the
+     * edit/delete guard there. Target administration is rare enough for that scan.
+     */
+    private List<Project> projectsUsing(Long targetId) {
+        java.util.LinkedHashMap<Long, Project> found = new java.util.LinkedHashMap<>();
+        for (Project project : projects.findByTargetKafkaId(targetId)) {
+            found.put(project.getId(), project);
+        }
+        if (objectMapper != null) {
+            for (Project project : projects.findAll()) {
+                if (found.containsKey(project.getId()) || project.getSyncConfig() == null
+                        || !project.getSyncConfig().contains("fanoutKafkaTargetIds")) {
+                    continue;
+                }
+                try {
+                    JsonNode ids = objectMapper.readTree(project.getSyncConfig())
+                            .get("fanoutKafkaTargetIds");
+                    if (ids == null || !ids.isArray()) {
+                        continue;
+                    }
+                    for (JsonNode id : ids) {
+                        if (id.asLong() == targetId) {
+                            found.put(project.getId(), project);
+                            break;
+                        }
+                    }
+                } catch (RuntimeException ignored) {
+                    // An unreadable project config is not a reason to allow the edit; the
+                    // start path will surface it. Keep scanning the other projects.
+                }
+            }
+        }
+        return new java.util.ArrayList<>(found.values());
+    }
+
+    /** Drops fan-out per-target progress and queued events after the target contract changes. */
+    private void resetFanoutTargetState(Project project) {
+        Long projectId = project.getId();
+        if (fanoutPositions != null) {
+            fanoutPositions.deleteByProjectId(projectId);
+        }
+        if (fanoutProgress != null) {
+            fanoutProgress.deleteByProjectId(projectId);
+        }
+        // The local spool is dropped below; a Redis Stream would otherwise replay events
+        // produced for the old broker/topic into the new endpoint before the fresh baseline.
+        if (fanoutStreamCleanup != null && project.getSyncConfig() != null) {
+            try {
+                JsonNode root = objectMapper.readTree(project.getSyncConfig());
+                JsonNode transport = root.get("fanoutTransport");
+                JsonNode redisTarget = root.get("fanoutRedisTargetId");
+                fanoutStreamCleanup.deleteStream(projectId,
+                        transport != null && transport.isString()
+                                ? transport.asString() : null,
+                        redisTarget != null && !redisTarget.isNull()
+                                ? redisTarget.asLong() : null);
+            } catch (RuntimeException e) {
+                log.warn("Could not clear the fan-out Redis stream of project {} after a"
+                        + " Kafka target change: {}", projectId, e.toString());
+            }
+        }
+        java.nio.file.Path dir = java.nio.file.Path.of("data", "fanout",
+                String.valueOf(projectId));
+        if (!java.nio.file.Files.isDirectory(dir)) {
+            return;
+        }
+        try (java.util.stream.Stream<java.nio.file.Path> files =
+                     java.nio.file.Files.list(dir)) {
+            files.forEach(file -> {
+                try {
+                    java.nio.file.Files.deleteIfExists(file);
+                } catch (java.io.IOException e) {
+                    log.warn("Could not remove fan-out queue file {} of project {}: {}",
+                            file, projectId, e.toString());
+                }
+            });
+        } catch (java.io.IOException e) {
+            log.warn("Could not clear the fan-out queue directory of project {}: {}",
+                    projectId, e.toString());
+        }
     }
 
     private static String joinNames(List<Project> projects) {

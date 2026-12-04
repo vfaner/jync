@@ -232,9 +232,13 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 == com.qqmu.jync.model.SyncTargetKind.JDBC;
         List<Long> fanoutTargets = ctx.getConfig() == null
                 ? null : ctx.getConfig().getFanoutTargetDbIds();
+        List<Long> fanoutKafka = ctx.getConfig() == null
+                ? null : ctx.getConfig().getFanoutKafkaTargetIds();
+        boolean anyFanout = (fanoutTargets != null && !fanoutTargets.isEmpty())
+                || (fanoutKafka != null && !fanoutKafka.isEmpty());
         this.partialLobUpdates = properties.getCdc().getPg().isPartialLobUpdate()
                 && directJdbcTarget
-                && (fanoutTargets == null || fanoutTargets.isEmpty());
+                && !anyFanout;
     }
 
     @Override

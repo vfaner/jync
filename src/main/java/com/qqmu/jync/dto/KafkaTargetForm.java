@@ -1,5 +1,6 @@
 package com.qqmu.jync.dto;
 
+import com.qqmu.jync.model.KafkaKeyMode;
 import com.qqmu.jync.model.KafkaTarget;
 
 import lombok.Getter;
@@ -19,9 +20,18 @@ public class KafkaTargetForm {
     private String saslMechanism;
     private String saslUsername;
     private boolean skipFullLoad;
+    private boolean tombstoneDeletes;
+    private KafkaKeyMode keyMode = KafkaKeyMode.TABLE_AND_PK;
     private String compressionType = "lz4";
     private Integer lingerMs = 5;
     private Integer maxRequestBytes = 1_048_576;
+    private String sslStoreType = "JKS";
+    private String sslTruststoreLocation;
+    /** Raw value from the form only; the entity stores the encrypted form. */
+    private String sslTruststorePassword;
+    private String sslKeystoreLocation;
+    private String sslKeystorePassword;
+    private String sslKeyPassword;
     private String description;
 
     public static KafkaTargetForm from(KafkaTarget target) {
@@ -35,6 +45,13 @@ public class KafkaTargetForm {
         form.setSaslMechanism(target.getSaslMechanism());
         form.setSaslUsername(target.getSaslUsername());
         form.setSkipFullLoad(target.isSkipFullLoad());
+        form.setTombstoneDeletes(target.isTombstoneDeletes());
+        form.setKeyMode(target.getKeyMode() == null
+                ? KafkaKeyMode.TABLE_AND_PK : target.getKeyMode());
+        form.setSslStoreType(target.getSslStoreType() == null
+                || target.getSslStoreType().isBlank() ? "JKS" : target.getSslStoreType());
+        form.setSslTruststoreLocation(target.getSslTruststoreLocation());
+        form.setSslKeystoreLocation(target.getSslKeystoreLocation());
         form.setCompressionType(target.getCompressionType() == null
                 ? "lz4" : target.getCompressionType());
         form.setLingerMs(target.getLingerMs() == null ? 5 : target.getLingerMs());
@@ -55,6 +72,11 @@ public class KafkaTargetForm {
         target.setSaslMechanism(saslMechanism);
         target.setSaslUsername(saslUsername);
         target.setSkipFullLoad(skipFullLoad);
+        target.setTombstoneDeletes(tombstoneDeletes);
+        target.setKeyMode(keyMode == null ? KafkaKeyMode.TABLE_AND_PK : keyMode);
+        target.setSslStoreType(sslStoreType);
+        target.setSslTruststoreLocation(sslTruststoreLocation);
+        target.setSslKeystoreLocation(sslKeystoreLocation);
         target.setCompressionType(compressionType);
         target.setLingerMs(lingerMs);
         target.setMaxRequestBytes(maxRequestBytes);

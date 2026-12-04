@@ -95,6 +95,11 @@ class KafkaTargetViewTest {
                 .contains("name=\"securityProtocol\"")
                 .contains("name=\"saslMechanism\"")
                 .contains("name=\"skipFullLoad\"")
+                .contains("name=\"keyMode\"")
+                .contains("name=\"tombstoneDeletes\"")
+                .contains("name=\"sslStoreType\"")
+                .contains("name=\"sslTruststoreLocation\"")
+                .contains("name=\"sslTruststorePassword\"")
                 .contains("kafka-form-layout")
                 .contains("Message example")
                 .contains("\"op\": \"UPSERT\"");

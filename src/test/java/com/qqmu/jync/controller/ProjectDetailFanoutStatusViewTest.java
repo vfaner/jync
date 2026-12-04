@@ -56,6 +56,7 @@ class ProjectDetailFanoutStatusViewTest {
     @MockitoBean private RedisTargetService redisTargetService;
     @MockitoBean private FanoutPositionStore fanoutPositionStore;
     @MockitoBean private FanoutRuntimeRegistry fanoutRuntimes;
+    @MockitoBean private com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargetService;
 
     private static RequestPostProcessor asAdmin() {
         AppUser user = new AppUser();
@@ -101,6 +102,25 @@ class ProjectDetailFanoutStatusViewTest {
         assertThat(html).contains("data-role=\"fanout-rows\"");
         // Size is rendered in human units and styled apart from the muted notes.
         assertThat(html).contains("fanout-spool-metric");
+    }
+
+    @Test
+    void aKafkaFanoutTargetRendersUnderItsNegativeSyntheticId() throws Exception {
+        SyncConfig config = projectWithFanout();
+        config.setFanoutKafkaTargetIds(List.of(8L));
+        com.qqmu.jync.model.KafkaTarget kafka = new com.qqmu.jync.model.KafkaTarget();
+        kafka.setId(8L);
+        kafka.setName("events");
+        kafka.setBootstrapServers("kafka1:9092");
+        when(kafkaTargetService.find(8L)).thenReturn(Optional.of(kafka));
+        when(fanoutPositionStore.list(1L)).thenReturn(List.of());
+
+        String html = mvc.perform(get("/projects/1/fanout-status").with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(html).contains("events").contains("kafka1:9092")
+                .contains(">Kafka<");
     }
 
     @Test

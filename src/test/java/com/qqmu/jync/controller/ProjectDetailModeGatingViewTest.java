@@ -140,7 +140,7 @@ class ProjectDetailModeGatingViewTest {
 
         // The relay is fixed at create/edit time; the detail card only reports it.
         assertThat(page).contains("fanout-transport-badge");
-        assertThat(page).contains("Local spool");
+        assertThat(page).contains("Local queue (spool)");
         assertThat(page).doesNotContain("name=\"fanoutTransport\"",
                 "name=\"fanoutRedisTargetId\"", "value=\"REDIS\"");
     }

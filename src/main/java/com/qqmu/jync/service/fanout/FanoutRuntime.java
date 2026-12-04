@@ -45,6 +45,8 @@ public final class FanoutRuntime implements AutoCloseable {
     /** Live sync.batch-size for every target worker of this run. */
     private final IntSupplier batchSize;
     private final CdcRuntimeStats stats;
+    /** Producers for Kafka targets; null in hand-built runtimes that have none. */
+    private final com.qqmu.jync.service.kafka.KafkaClients kafkaClients;
     private final Map<Long, Integer> restartAttempts = new ConcurrentHashMap<>();
     /**
      * Last acknowledged position per target, written to the metadata store at most once a
@@ -85,6 +87,18 @@ public final class FanoutRuntime implements AutoCloseable {
                          int queryTimeoutSeconds, EventTransport transport,
                          IntSupplier batchSize)
             throws Exception {
+        this(sourceCtx, targets, stats, structureSync, progressStore, positionStore,
+                targetRepair, queryTimeoutSeconds, transport, batchSize, null);
+    }
+
+    public FanoutRuntime(SyncContext sourceCtx, List<FanoutBaselineService.Target> targets,
+                         CdcRuntimeStats stats, StructureSyncService structureSync,
+                         FanoutProgressStore progressStore, FanoutPositionStore positionStore,
+                         com.qqmu.jync.service.cdc.CdcTargetRepairService targetRepair,
+                         int queryTimeoutSeconds, EventTransport transport,
+                         IntSupplier batchSize,
+                         com.qqmu.jync.service.kafka.KafkaClients kafkaClients)
+            throws Exception {
         this.sourceCtx = sourceCtx;
         this.targets = List.copyOf(targets);
         this.bindings = new FanoutBindingResolver(sourceCtx);
@@ -95,11 +109,20 @@ public final class FanoutRuntime implements AutoCloseable {
         this.targetRepair = targetRepair;
         this.queryTimeoutSeconds = queryTimeoutSeconds;
         this.batchSize = batchSize;
+        this.kafkaClients = kafkaClients;
         this.baselineService = new FanoutBaselineService(structureSync);
     }
 
     /** One target's write path, with the missing-table repair shared by every target. */
     private EventApplier applierFor(FanoutBaselineService.Target target) {
+        if (target.isKafka()) {
+            if (kafkaClients == null) {
+                throw new IllegalStateException("Kafka fan-out target " + target.targetDbId()
+                        + " needs the Kafka client bean");
+            }
+            return new KafkaFanoutApplier(sourceCtx, target.kafkaTarget(),
+                    kafkaClients.producer(target.kafkaTarget()), bindings, stats);
+        }
         EventApplier applier = new JdbcFanoutApplier(target.context(), stats, bindings,
                 queryTimeoutSeconds, batchSize);
         return targetRepair == null ? applier

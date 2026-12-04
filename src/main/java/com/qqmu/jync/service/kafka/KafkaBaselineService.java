@@ -197,7 +197,7 @@ public class KafkaBaselineService {
                         rowsRead++;
                         lastRawKey = keyValues(pkColumns, row);
                         Map<String, Object> cleansed = cleanser.apply(row);
-                        String key = codec.key(binding, cleansed);
+                        String key = codec.key(binding, cleansed, target.getKeyMode());
                         String value = codec.snapshot(binding, cleansed,
                                 ctx.getProject().getId());
                         if (key == null || value == null) {

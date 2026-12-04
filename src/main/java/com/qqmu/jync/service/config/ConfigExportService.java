@@ -320,7 +320,11 @@ public class ConfigExportService {
                 target.getBootstrapServers(), target.getTopicTemplate(), target.getClientId(),
                 target.getSecurityProtocol(), target.getSaslMechanism(), target.getSaslUsername(),
                 target.getSaslPasswordEnc(), target.isSkipFullLoad(),
+                target.isTombstoneDeletes(), target.getKeyMode(),
                 target.getCompressionType(), target.getLingerMs(), target.getMaxRequestBytes(),
+                target.getSslStoreType(), target.getSslTruststoreLocation(),
+                target.getSslTruststorePasswordEnc(), target.getSslKeystoreLocation(),
+                target.getSslKeystorePasswordEnc(), target.getSslKeyPasswordEnc(),
                 target.getDescription(), target.getOwnerUsername());
     }
 

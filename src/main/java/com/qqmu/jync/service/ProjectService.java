@@ -758,8 +758,16 @@ public class ProjectService {
     @Transactional
     public Project saveWithFanout(Project project, java.util.List<Long> extraTargets,
                                   String transport, Long redisTargetId, AccessGuard actor) {
+        return saveWithFanout(project, extraTargets, java.util.List.of(), transport,
+                redisTargetId, actor);
+    }
+
+    @Transactional
+    public Project saveWithFanout(Project project, java.util.List<Long> extraTargets,
+                                  java.util.List<Long> kafkaTargets, String transport,
+                                  Long redisTargetId, AccessGuard actor) {
         Project saved = save(project, actor);
-        configureFanout(saved.getId(), extraTargets, transport, redisTargetId);
+        configureFanout(saved.getId(), extraTargets, kafkaTargets, transport, redisTargetId);
         return saved;
     }
 
@@ -773,8 +781,17 @@ public class ProjectService {
     public Project saveCloneWithFanout(Project clone, Long sourceProjectId,
                                        java.util.List<Long> extraTargets, String transport,
                                        Long redisTargetId, AccessGuard actor) {
+        return saveCloneWithFanout(clone, sourceProjectId, extraTargets,
+                java.util.List.of(), transport, redisTargetId, actor);
+    }
+
+    @Transactional
+    public Project saveCloneWithFanout(Project clone, Long sourceProjectId,
+                                       java.util.List<Long> extraTargets,
+                                       java.util.List<Long> kafkaTargets, String transport,
+                                       Long redisTargetId, AccessGuard actor) {
         Project saved = saveAsClone(clone, sourceProjectId, actor);
-        configureFanout(saved.getId(), extraTargets, transport, redisTargetId);
+        configureFanout(saved.getId(), extraTargets, kafkaTargets, transport, redisTargetId);
         return saved;
     }
 
@@ -814,14 +831,31 @@ public class ProjectService {
     @Transactional
     public Project configureFanout(Long projectId, java.util.List<Long> extraTargets,
                                    String transport, Long redisTargetId) {
+        return configureFanout(projectId, extraTargets, java.util.List.of(), transport,
+                redisTargetId);
+    }
+
+    @Transactional
+    public Project configureFanout(Long projectId, java.util.List<Long> extraTargets,
+                                   java.util.List<Long> kafkaTargets, String transport,
+                                   Long redisTargetId) {
         Project project = require(projectId);
         SyncConfig config = loadConfig(project);
         java.util.List<Long> old = config.getFanoutTargetDbIds() == null
                 ? java.util.List.of() : config.getFanoutTargetDbIds();
         java.util.List<Long> clean = extraTargets == null
                 ? new java.util.ArrayList<>() : new java.util.ArrayList<>(extraTargets);
-        boolean targetsChanged = !new java.util.HashSet<>(old)
-                .equals(new java.util.HashSet<>(clean));
+        java.util.List<Long> oldKafka = config.getFanoutKafkaTargetIds() == null
+                ? java.util.List.of() : config.getFanoutKafkaTargetIds();
+        java.util.List<Long> cleanKafka = kafkaTargets == null
+                ? new java.util.ArrayList<>() : new java.util.ArrayList<>(kafkaTargets);
+        // The fan-out keys used by the stores/spools: database ids stay positive, Kafka
+        // targets use the negated id (see FanoutBaselineService.Target).
+        java.util.List<Long> oldKeys = fanoutKeys(old, oldKafka);
+        java.util.List<Long> newKeys = fanoutKeys(clean, cleanKafka);
+        boolean targetsChanged = !new java.util.HashSet<>(oldKeys)
+                .equals(new java.util.HashSet<>(newKeys));
+        boolean fanout = !clean.isEmpty() || !cleanKafka.isEmpty();
         String existingTransport = config.getFanoutTransport() == null
                 || config.getFanoutTransport().isBlank()
                         ? "SPOOL"
@@ -830,7 +864,7 @@ public class ProjectService {
                 ? config.getFanoutRedisTargetId() : null;
         String cleanTransport = null;
         Long cleanRedisTarget = null;
-        if (!clean.isEmpty()) {
+        if (fanout) {
             if (transport == null || transport.isBlank()) {
                 // No value means "keep what the project already uses"; a freshly created
                 // project has nothing stored and therefore defaults to the local spool.
@@ -857,7 +891,7 @@ public class ProjectService {
                 }
             }
         }
-        boolean transportChanged = !clean.isEmpty()
+        boolean transportChanged = fanout
                 && (!java.util.Objects.equals(existingTransport, cleanTransport)
                 || !java.util.Objects.equals(existingRedisTarget, cleanRedisTarget));
         boolean changed = targetsChanged;
@@ -867,7 +901,7 @@ public class ProjectService {
             // split the targets' positions from the capture anchor.
             throw new IllegalStateException("error.project.stop.before.config");
         }
-        if (!clean.isEmpty()) {
+        if (fanout) {
             if (project.getTargetKindOrDefault() != SyncTargetKind.JDBC) {
                 // A cache target has no fan-out runner; accept it here and start would
                 // refuse later, leaving a task that can never run.
@@ -883,6 +917,14 @@ public class ProjectService {
                 }
                 config.setCaptureStrategy(preferred);
             }
+            java.util.Set<Long> kafkaSeen = new java.util.HashSet<>();
+            for (Long kafkaId : cleanKafka) {
+                if (kafkaId == null || !kafkaSeen.add(kafkaId)
+                        || kafkaTargetRepository == null
+                        || kafkaTargetRepository.findById(kafkaId).isEmpty()) {
+                    throw new IllegalStateException("error.project.fanout.invalid");
+                }
+            }
         }
         if (changed || transportChanged) {
             // Adding a target has no baseline yet; shrinking (including down to zero)
@@ -891,15 +933,16 @@ public class ProjectService {
             positionStore.delete(projectId);
         }
         config.setFanoutTargetDbIds(clean);
-        if (!clean.isEmpty()) {
+        config.setFanoutKafkaTargetIds(cleanKafka);
+        if (fanout) {
             config.setFanoutTransport(cleanTransport);
             config.setFanoutRedisTargetId(cleanRedisTarget);
         }
         project.setSyncConfig(contextFactory.serializeConfig(config));
         Project saved = projectRepository.save(project);
-        cleanupRemovedFanoutTargets(projectId, old, clean);
+        cleanupRemovedFanoutTargets(projectId, oldKeys, newKeys);
         cleanupRedisAfterFanoutChange(projectId, existingTransport, existingRedisTarget,
-                cleanTransport, cleanRedisTarget, old, clean);
+                cleanTransport, cleanRedisTarget, oldKeys, newKeys);
         return saved;
     }
 
@@ -911,6 +954,27 @@ public class ProjectService {
      * the configuration; spool cleanup stays best-effort so a file-system error cannot undo a
      * saved configuration.
      */
+    /** Store/spool key space: database ids as-is, Kafka targets negated (never colliding). */
+    private static java.util.List<Long> fanoutKeys(java.util.List<Long> dbIds,
+                                                   java.util.List<Long> kafkaIds) {
+        java.util.LinkedHashSet<Long> keys = new java.util.LinkedHashSet<>();
+        if (dbIds != null) {
+            for (Long id : dbIds) {
+                if (id != null) {
+                    keys.add(id);
+                }
+            }
+        }
+        if (kafkaIds != null) {
+            for (Long id : kafkaIds) {
+                if (id != null) {
+                    keys.add(-id);
+                }
+            }
+        }
+        return new java.util.ArrayList<>(keys);
+    }
+
     private void cleanupRemovedFanoutTargets(Long projectId, java.util.List<Long> oldTargets,
                                              java.util.List<Long> newTargets) {
         java.util.Set<Long> removed = new java.util.LinkedHashSet<>(oldTargets);
@@ -1521,7 +1585,12 @@ public class ProjectService {
         // button; this is the server-side backstop for a stale page or a direct API call.
         // Bare keys: ApiExceptionHandler returns them as-is and the browser localizes them.
         SyncConfig config = loadConfig(project);
-        if (config.getFanoutTargetDbIds() != null && !config.getFanoutTargetDbIds().isEmpty()) {
+        java.util.List<Long> dbExtras = config.getFanoutTargetDbIds() == null
+                ? java.util.List.of() : config.getFanoutTargetDbIds();
+        java.util.List<Long> kafkaExtras = config.getFanoutKafkaTargetIds() == null
+                ? java.util.List.of() : config.getFanoutKafkaTargetIds();
+        boolean fanout = !dbExtras.isEmpty() || !kafkaExtras.isEmpty();
+        if (fanout) {
             // Fan-out rides a log-based stream; starting polling with extra targets would
             // silently write only the primary target. A cache target has no fan-out path.
             if (!config.getCaptureStrategyOrDefault().isLogCdc()
@@ -1529,7 +1598,7 @@ public class ProjectService {
                 throw new IllegalStateException("error.project.fanout.requires.binlog");
             }
             java.util.Set<Long> seen = new java.util.HashSet<>();
-            for (Long targetId : config.getFanoutTargetDbIds()) {
+            for (Long targetId : dbExtras) {
                 if (targetId == null || !seen.add(targetId)
                         || java.util.Objects.equals(targetId, project.getSourceDbId())
                         || java.util.Objects.equals(targetId, project.getTargetDbId())) {
@@ -1538,6 +1607,16 @@ public class ProjectService {
                 DatabaseConfig target = databaseConfigRepository.findById(targetId)
                         .orElse(null);
                 if (target == null || target.getRole() != ConnectionRole.TARGET) {
+                    throw new IllegalStateException("error.project.fanout.invalid");
+                }
+            }
+            java.util.Set<Long> kafkaSeen = new java.util.HashSet<>();
+            for (Long kafkaId : kafkaExtras) {
+                if (kafkaId == null || !kafkaSeen.add(kafkaId)) {
+                    throw new IllegalStateException("error.project.fanout.invalid");
+                }
+                if (kafkaTargetRepository == null
+                        || kafkaTargetRepository.findById(kafkaId).isEmpty()) {
                     throw new IllegalStateException("error.project.fanout.invalid");
                 }
             }
@@ -2541,10 +2620,22 @@ public class ProjectService {
         // single-target row.
         Map<String, FanoutTableAgg> fanoutByTable = new LinkedHashMap<>();
         int fanoutTargets = 0;
-        if (config.getFanoutTargetDbIds() != null
-                && !config.getFanoutTargetDbIds().isEmpty() && fanoutProgress != null) {
-            java.util.Set<Long> targetIds = new java.util.LinkedHashSet<>(
-                    config.getFanoutTargetDbIds());
+        boolean hasDbFanout = config.getFanoutTargetDbIds() != null
+                && !config.getFanoutTargetDbIds().isEmpty();
+        boolean hasKafkaFanout = config.getFanoutKafkaTargetIds() != null
+                && !config.getFanoutKafkaTargetIds().isEmpty();
+        if ((hasDbFanout || hasKafkaFanout) && fanoutProgress != null) {
+            java.util.Set<Long> targetIds = new java.util.LinkedHashSet<>();
+            if (hasDbFanout) {
+                targetIds.addAll(config.getFanoutTargetDbIds());
+            }
+            if (hasKafkaFanout) {
+                for (Long kafkaId : config.getFanoutKafkaTargetIds()) {
+                    if (kafkaId != null) {
+                        targetIds.add(-kafkaId);
+                    }
+                }
+            }
             if (project != null && project.getTargetDbId() != null) {
                 targetIds.add(project.getTargetDbId());
             }

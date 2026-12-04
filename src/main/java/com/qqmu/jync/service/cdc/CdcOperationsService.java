@@ -297,8 +297,10 @@ public class CdcOperationsService {
             throw new IllegalArgumentException("error.cdc.external.jdbcOnly");
         }
         SyncConfig config = contextFactory.parseConfig(project);
-        if (config != null && config.getFanoutTargetDbIds() != null
-                && !config.getFanoutTargetDbIds().isEmpty()) {
+        if (config != null && ((config.getFanoutTargetDbIds() != null
+                && !config.getFanoutTargetDbIds().isEmpty())
+                || (config.getFanoutKafkaTargetIds() != null
+                && !config.getFanoutKafkaTargetIds().isEmpty()))) {
             throw new IllegalArgumentException("error.cdc.external.fanout");
         }
         if (Boolean.TRUE.equals(project.getEnabled())

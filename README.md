@@ -28,7 +28,7 @@ Jync 是面向**信创迁移与异构数据集成**的开源同步工具：单�
 - **结构与数据一起走**：缺表自动建表、索引、视图与存储过程，内置各方言类型映射与函数转换。
 - **ETL 取数**：按一条 SQL 从源库取数写入 JDBC 目标；OVERWRITE / APPEND / RANGE_OVERWRITE / UPSERT 四种写入模式，支持变量、断点续跑、预检与运行历史。
 - **Redis 缓存投影**：把选中的表投影到 Redis（键前缀、TTL、值格式可选），CDC 变更同步更新或删除。
-- **Kafka 事件目标**：把日志 CDC 变更按行发布为 JSON（UPSERT / DELETE / SNAPSHOT），支持单 topic 或 `{table}` / `{schema}` / `{projectId}` 模板、初始快照开关、压缩与批量参数调优。
+- **Kafka 事件目标**：把日志 CDC 变更按行发布为 JSON（UPSERT / DELETE / SNAPSHOT），支持单 topic 或 `{table}` / `{schema}` / `{projectId}` 模板、仅主键 key、DELETE tombstone、初始快照开关、SASL/SSL（含自定义 truststore/keystore）与 producer 调优；也可作为一源多目标项目的附加出口，一份捕获同时落库并发 Kafka。
 - **专属迁移**：Elasticsearch / OpenSearch → Easysearch、MongoDB → MongoDB、MongoDB → KingbaseES；独立连接模型，带预检、进度 / 取消与运行记录。
 - **安全与 HTTPS**：管理员 / 运维 / 访客三角色与资源归属；BCrypt 口令、连接密码与 Webhook 加密存储、CSRF 防护；支持应用内 TLS 1.2/1.3 或前置代理 HTTPS；元数据库可换 MySQL / PostgreSQL / Oracle / 达梦 DM8 / GaussDB（含 openGauss），内网离线运行。
 - **断点续传**：停机、断网、进程被杀都能从检查点继续；写入幂等，停机期间的变更自动补齐。

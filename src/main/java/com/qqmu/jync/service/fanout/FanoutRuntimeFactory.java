@@ -37,6 +37,8 @@ public class FanoutRuntimeFactory {
     private final SyncProperties properties;
     private final com.qqmu.jync.service.projection.redis.RedisTargetService redisTargets;
     private final com.qqmu.jync.util.CryptoUtil cryptoUtil;
+    private final com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargets;
+    private final com.qqmu.jync.service.kafka.KafkaClients kafkaClients;
 
     public FanoutRuntimeFactory(FanoutTargetContextFactory targetContexts,
                                 StructureSyncService structureSync,
@@ -46,7 +48,9 @@ public class FanoutRuntimeFactory {
                                 ObjectMapper mapper, SyncProperties properties,
                                 com.qqmu.jync.service.projection.redis.RedisTargetService
                                         redisTargets,
-                                com.qqmu.jync.util.CryptoUtil cryptoUtil) {
+                                com.qqmu.jync.util.CryptoUtil cryptoUtil,
+                                com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargets,
+                                com.qqmu.jync.service.kafka.KafkaClients kafkaClients) {
         this.targetContexts = targetContexts;
         this.structureSync = structureSync;
         this.progressStore = progressStore;
@@ -56,6 +60,8 @@ public class FanoutRuntimeFactory {
         this.properties = properties;
         this.redisTargets = redisTargets;
         this.cryptoUtil = cryptoUtil;
+        this.kafkaTargets = kafkaTargets;
+        this.kafkaClients = kafkaClients;
     }
 
     public FanoutRuntime create(Project project, SyncContext sourceCtx, String lockOwner,
@@ -73,6 +79,22 @@ public class FanoutRuntimeFactory {
         for (Long targetId : targetIds) {
             targets.add(new FanoutBaselineService.Target(targetId,
                     targetContexts.build(project, targetId, lockOwner, lockRenewer)));
+        }
+        if (sourceCtx.getConfig() != null
+                && sourceCtx.getConfig().getFanoutKafkaTargetIds() != null) {
+            for (Long kafkaId : new LinkedHashSet<>(
+                    sourceCtx.getConfig().getFanoutKafkaTargetIds())) {
+                com.qqmu.jync.model.KafkaTarget kafka = kafkaId == null || kafkaTargets == null
+                        ? null : kafkaTargets.find(kafkaId).orElse(null);
+                if (kafka == null) {
+                    throw new IllegalStateException("Fan-out Kafka target " + kafkaId
+                            + " for project " + project.getId()
+                            + " no longer exists; pick another target or remove it");
+                }
+                // Negative id: fan-out positions/spools use the database connection id
+                // space, and a Kafka target id may collide with one.
+                targets.add(new FanoutBaselineService.Target(-kafka.getId(), null, kafka));
+            }
         }
         EventTransport transport;
         SyncProperties.Fanout.Transport kind = properties.getFanout().getTransport();
@@ -124,6 +146,6 @@ public class FanoutRuntimeFactory {
         // service's attempt budget is per project, which is shared by all targets.
         return new FanoutRuntime(sourceCtx, targets, stats, structureSync, progressStore,
                 positionStore, targetRepair, properties.getQueryTimeoutSeconds(), transport,
-                properties::getBatchSize);
+                properties::getBatchSize, kafkaClients);
     }
 }

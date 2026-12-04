@@ -10,6 +10,7 @@ import com.qqmu.jync.model.AlertWebhookFormat;
 import com.qqmu.jync.model.ConnectionRole;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlWriteMode;
+import com.qqmu.jync.model.KafkaKeyMode;
 import com.qqmu.jync.model.MigrationConnectionAuthType;
 import com.qqmu.jync.model.MigrationConnectionKind;
 import com.qqmu.jync.model.MigrationType;
@@ -114,9 +115,17 @@ public final class ConfigPackageDtos {
                                  String saslUsername,
                                  String passwordEnc,
                                  boolean skipFullLoad,
+                                 boolean tombstoneDeletes,
+                                 KafkaKeyMode keyMode,
                                  String compressionType,
                                  Integer lingerMs,
                                  Integer maxRequestBytes,
+                                 String sslStoreType,
+                                 String sslTruststoreLocation,
+                                 String sslTruststorePasswordEnc,
+                                 String sslKeystoreLocation,
+                                 String sslKeystorePasswordEnc,
+                                 String sslKeyPasswordEnc,
                                  String description,
                                  String ownerUsername) {
     }

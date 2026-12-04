@@ -50,7 +50,11 @@ class KafkaTargetServiceTest {
     @BeforeEach
     void setUp() {
         service = new KafkaTargetService(targets, projects, crypto,
-                mock(AdminAuditService.class), clients, positions, taskStore);
+                mock(AdminAuditService.class), clients, positions, taskStore,
+                new tools.jackson.databind.ObjectMapper(),
+                mock(com.qqmu.jync.service.fanout.FanoutPositionStore.class),
+                mock(com.qqmu.jync.service.fanout.FanoutProgressStore.class),
+                mock(com.qqmu.jync.service.fanout.FanoutStreamCleanup.class));
         when(actor.username()).thenReturn("ops");
         when(actor.canEdit("ops")).thenReturn(true);
         when(clients.verify(any(KafkaTarget.class), any())).thenReturn("cluster-1");
@@ -87,6 +91,47 @@ class KafkaTargetServiceTest {
         service.save(form, null, actor);
 
         verify(positions).delete(11L);
+    }
+
+    @Test
+    void changingTheKeyModeClearsPositionsButChangingDeleteFormatDoesNot() {
+        KafkaTarget stored = target();
+        when(targets.findByName("events")).thenReturn(Optional.of(stored));
+        when(targets.findById(TARGET_ID)).thenReturn(Optional.of(stored));
+        when(targets.save(any(KafkaTarget.class))).thenAnswer(call -> call.getArgument(0));
+        when(projects.findByTargetKafkaId(TARGET_ID)).thenReturn(List.of(project(11L, false)));
+
+        KafkaTargetForm form = form(stored);
+        form.setKeyMode(com.qqmu.jync.model.KafkaKeyMode.PK_ONLY);
+        service.save(form, null, actor);
+        verify(positions).delete(11L);
+
+        org.mockito.Mockito.clearInvocations(positions);
+        KafkaTargetForm tombstone = form(stored);
+        tombstone.setTombstoneDeletes(true);
+        service.save(tombstone, null, actor);
+        verify(positions, never()).delete(any(Long.class));
+    }
+
+    @Test
+    void aBlankSslPasswordKeepsTheStoredSecretAndANewOneIsEncrypted() {
+        KafkaTarget stored = target();
+        stored.setSslTruststorePasswordEnc("enc:old");
+        when(targets.findByName("events")).thenReturn(Optional.of(stored));
+        when(targets.findById(TARGET_ID)).thenReturn(Optional.of(stored));
+        when(targets.save(any(KafkaTarget.class))).thenAnswer(call -> call.getArgument(0));
+        when(projects.findByTargetKafkaId(TARGET_ID)).thenReturn(List.of());
+        when(crypto.encrypt("new-secret")).thenReturn("enc:new");
+
+        KafkaTargetForm keep = form(stored);
+        keep.setSslTruststorePassword("");
+        service.save(keep, null, actor);
+        assertThat(stored.getSslTruststorePasswordEnc()).isEqualTo("enc:old");
+
+        KafkaTargetForm replace = form(stored);
+        replace.setSslTruststorePassword("new-secret");
+        service.save(replace, null, actor);
+        assertThat(stored.getSslTruststorePasswordEnc()).isEqualTo("enc:new");
     }
 
     @Test
@@ -149,6 +194,32 @@ class KafkaTargetServiceTest {
                 .hasMessageContaining("error.project.stillStopping");
         verify(targets, never()).save(any(KafkaTarget.class));
         verify(positions, never()).delete(any(Long.class));
+    }
+
+    @Test
+    void aKafkaTargetUsedByFanoutIsGuardedLikeAPrimaryTarget() {
+        KafkaTarget stored = target();
+        Project fanout = project(11L, false);
+        fanout.setSyncConfig("{\"fanoutKafkaTargetIds\":[7]}");
+        when(targets.findByName("events")).thenReturn(Optional.of(stored));
+        when(targets.findById(TARGET_ID)).thenReturn(Optional.of(stored));
+        when(targets.save(any(KafkaTarget.class))).thenAnswer(call -> call.getArgument(0));
+        when(projects.findAll()).thenReturn(List.of(fanout));
+
+        KafkaTargetForm form = form(stored);
+        form.setBootstrapServers("kafka-new:9092");
+        service.save(form, null, actor);
+        // The fan-out reference is a delivery contract too: its progress and queue are
+        // dropped so the next start republishes a snapshot to the new endpoint.
+        verify(positions).delete(11L);
+
+        fanout.setEnabled(true);
+        assertThatThrownBy(() -> service.save(form(stored), null, actor))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("error.kafka.target.edit.running");
+        assertThatThrownBy(() -> service.delete(TARGET_ID, actor))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("error.kafka.target.inUse");
     }
 
     @Test
