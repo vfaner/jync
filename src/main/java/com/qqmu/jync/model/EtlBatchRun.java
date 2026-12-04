@@ -90,7 +90,8 @@ public class EtlBatchRun {
         return !Boolean.TRUE.equals(skipped)
                 && !Boolean.TRUE.equals(canceled)
                 && !Boolean.TRUE.equals(success)
-                && failedCount != null && failedCount > 0
-                && (okCount == null || okCount == 0);
+                && (okCount == null || okCount == 0)
+                && ((failedCount != null && failedCount > 0)
+                    || (skippedCount != null && skippedCount > 0));
     }
 }
