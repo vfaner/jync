@@ -15,14 +15,15 @@ import lombok.Setter;
  * One finished execution of an ETL batch.
  *
  * <p>{@link EtlRun} keeps one row per member task; this row is the batch-level history the
- * monitor page needs (overall start/end, member counts and aggregate throughput). The id is
+ * batch detail and change-log views need (start/end, member counts and aggregate rows). The id is
  * generated when the batch starts and copied to every member run, so the two views join even
  * when a member fails before the batch summary is written.
  */
 @Entity
 @Table(name = "etl_batch_run", indexes = {
         @Index(name = "idx_etl_batch_run_batch_time", columnList = "batch_id, started_at"),
-        @Index(name = "idx_etl_batch_run_time", columnList = "started_at")
+        @Index(name = "idx_etl_batch_run_time", columnList = "started_at"),
+        @Index(name = "idx_etl_batch_run_finished", columnList = "finished_at")
 })
 @Getter
 @Setter

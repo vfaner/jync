@@ -242,6 +242,11 @@ public class DiagnoseEtlTaskTool implements SupportTool {
         }
         int count = 0;
         for (EtlRun run : history) {
+            // A skipped trigger never started, and an operator cancel is not a task failure;
+            // neither should turn a healthy task into "failing all night".
+            if (Boolean.TRUE.equals(run.getSkipped()) || Boolean.TRUE.equals(run.getCanceled())) {
+                continue;
+            }
             if (Boolean.FALSE.equals(run.getSuccess())) {
                 count++;
             } else {

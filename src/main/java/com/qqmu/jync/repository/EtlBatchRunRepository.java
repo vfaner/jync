@@ -5,7 +5,6 @@ import java.util.List;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Page;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
@@ -15,11 +14,12 @@ import com.qqmu.jync.model.EtlBatchRun;
 @Transactional(readOnly = true)
 public interface EtlBatchRunRepository extends JpaRepository<EtlBatchRun, String> {
 
+    /** A List, not a Page: the caller already counted for the pager. */
     @Query("select r from EtlBatchRun r "
             + "where (:batchId is null or r.batchId = :batchId) "
             + "and (:success is null or r.success = :success) "
             + "order by r.startedAt desc")
-    Page<EtlBatchRun> search(@Param("batchId") Long batchId,
+    List<EtlBatchRun> search(@Param("batchId") Long batchId,
                              @Param("success") Boolean success, Pageable pageable);
 
     /** Same predicate as {@link #search}; the pager needs the count before the page query. */

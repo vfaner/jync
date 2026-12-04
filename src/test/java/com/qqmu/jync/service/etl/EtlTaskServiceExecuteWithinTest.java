@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -224,7 +225,8 @@ class EtlTaskServiceExecuteWithinTest {
 
         assertThat(result.canceled()).isTrue();
         verifyNoInteractions(runner);
-        verifyNoInteractions(progressStore);
+        verify(progressStore).finishTask(7L);
+        verify(progressStore, never()).startTask(any(), any(), any(), any(), any(), any());
         assertThat(task.getLastRunResult()).contains("CANCELED");
     }
 

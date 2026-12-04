@@ -96,11 +96,6 @@ public class EtlBatchService {
         this.events = events;
     }
 
-    @Transactional(readOnly = true)
-    public List<EtlBatch> findAll() {
-        return batchRepository.findAllByOrderByIdDesc();
-    }
-
     /** Assistant list: newest ten, and the ten newest matching a name, without loading all. */
     public List<EtlBatch> findTop10() {
         return batchRepository.findTop10ByOrderByIdDesc();
@@ -141,18 +136,13 @@ public class EtlBatchService {
         return taskRepository.countByBatchId(batchId);
     }
 
-    /** One expanded batch's member page, oldest first (counted separately by the pager). */
-    public List<EtlTask> membersPage(Long batchId, org.springframework.data.domain.Pageable pageable) {
-        return taskRepository.findByBatchIdOrderByIdAsc(batchId, pageable);
-    }
-
     public long countMembers(Long batchId, String query) {
         return taskRepository.countMembers(batchId, blankToNull(query));
     }
 
     /** Filtered/sorted member page; the caller supplies the Pageable sort. */
-    public List<EtlTask> membersPage(Long batchId, String query,
-                                     org.springframework.data.domain.Pageable pageable) {
+    public List<com.qqmu.jync.repository.EtlTaskListRow> membersPage(
+            Long batchId, String query, org.springframework.data.domain.Pageable pageable) {
         return taskRepository.searchMembers(batchId, blankToNull(query), pageable);
     }
 
@@ -738,11 +728,16 @@ public class EtlBatchService {
         }
         EtlRunControl.Handle control = null;
         try {
-            if (taskRepository.findByBatchIdOrderByIdAsc(batchId).isEmpty()) {
+            List<EtlTask> members = taskRepository.findByBatchIdOrderByIdAsc(batchId);
+            if (members.isEmpty()) {
                 throw new IllegalStateException("error.etl.batch.empty");
             }
             // Registered before queueing, so "running" and "cancelable" become true together.
             control = runControl.registerBatch(batchId);
+            // Shared row from submit time: a queued batch is visible and cancelable on
+            // another node before a worker picks it up.
+            progressStore.queueBatch(batchId, trigger, members.size(), Instant.now(),
+                    control.runToken());
             EtlRunControl.Handle queued = control;
             executor.execute(() -> {
                 try {
@@ -750,7 +745,7 @@ public class EtlBatchService {
                 } catch (RuntimeException e) {
                     log.warn("ETL batch {} crashed outside the member loop: {}", batchId, e.getMessage());
                     // Otherwise the page keeps showing the previous run as if nothing ran.
-                    recordCrash(batchId, "crashed outside the member loop: " + e);
+                    recordCrash(batchId, "crashed outside the member loop: " + e, trigger);
                 } finally {
                     runControl.release(queued);
                     guard.release(batchKey(batchId));
@@ -762,6 +757,7 @@ public class EtlBatchService {
             if (control != null) {
                 runControl.release(control);
             }
+            progressStore.finishBatch(batchId);
             recordSkipped(batchId, trigger, "queue full");
             guard.release(batchKey(batchId));
             throw new IllegalStateException("error.etl.queue.full");
@@ -769,6 +765,7 @@ public class EtlBatchService {
             if (control != null) {
                 runControl.release(control);
             }
+            progressStore.finishBatch(batchId);
             guard.release(batchKey(batchId));
             throw e;
         }
@@ -871,8 +868,6 @@ public class EtlBatchService {
                             guard.release(memberId);
                         }
                     }
-                } finally {
-                    progressStore.finishBatch(batchId);
                 }
             }
 
@@ -881,6 +876,7 @@ public class EtlBatchService {
                     canceled ? control.cancelReason() : null, members.size(), ok, failed,
                     skipped, rowsRead, rowsWritten);
         } finally {
+            progressStore.finishBatch(batchId);
             runControl.release(control);
         }
     }
@@ -1148,12 +1144,49 @@ public class EtlBatchService {
      * not turn it into a second one.
      */
     void recordCrash(Long batchId, String detail) {
+        recordCrash(batchId, detail, EtlRunTrigger.MANUAL);
+    }
+
+    void recordCrash(Long batchId, String detail, EtlRunTrigger trigger) {
         try {
             batchRepository.findById(batchId).ifPresent(batch -> {
-                batch.setLastRunTime(Instant.now());
+                Instant now = Instant.now();
+                batch.setLastRunTime(now);
                 batch.setLastRunSuccess(false);
                 batch.setLastRunResult("FAILED error=" + detail);
                 batchRepository.save(batch);
+
+                // A crash before the member loop still has to appear in history and in the
+                // failure views; the batch row alone is not a run.
+                EtlBatchRun run = new EtlBatchRun();
+                run.setRunId(UUID.randomUUID().toString());
+                run.setBatchId(batchId);
+                run.setStartedAt(now);
+                run.setFinishedAt(now);
+                run.setDurationMs(0L);
+                run.setTriggerType((trigger == null ? EtlRunTrigger.MANUAL : trigger).name());
+                run.setSuccess(false);
+                run.setCanceled(false);
+                run.setSkipped(false);
+                int members;
+                try {
+                    members = taskRepository.findByBatchIdOrderByIdAsc(batchId).size();
+                } catch (RuntimeException e) {
+                    // The crash may be the metadata store itself; still leave the run row.
+                    members = 0;
+                }
+                run.setMembers(members);
+                run.setOkCount(0);
+                run.setFailedCount(members);
+                run.setSkippedCount(0);
+                run.setRowsRead(0L);
+                run.setRowsWritten(0L);
+                try {
+                    batchRunRepository.save(run);
+                } catch (RuntimeException e) {
+                    log.debug("Could not record the ETL batch {} crash history: {}",
+                            batchId, e.getMessage());
+                }
             });
         } catch (RuntimeException e) {
             log.warn("Could not record the ETL batch {} failure: {}", batchId, e.getMessage());

@@ -104,7 +104,7 @@ public class EtlBatchStatusTool implements SupportTool {
             row.put("cron", batch.getCronExpression());
             row.put("scheduleMode", scheduleMode(batch));
             row.put("memberCount", counts.getOrDefault(batch.getId(), 0L));
-            row.put("running", running(batch.getId())
+            row.put("running", batches.isRunning(batch.getId())
                     || activeBatches.contains(batch.getId()));
             row.put("lastRunTime", instant(batch.getLastRunTime()));
             row.put("lastRunSuccess", batch.getLastRunSuccess());
@@ -212,14 +212,6 @@ public class EtlBatchStatusTool implements SupportTool {
             return ids;
         } catch (RuntimeException e) {
             return Set.of();
-        }
-    }
-
-    private boolean running(Long batchId) {
-        try {
-            return batches.isRunning(batchId) || progress(batchId) != null;
-        } catch (RuntimeException e) {
-            return false;
         }
     }
 

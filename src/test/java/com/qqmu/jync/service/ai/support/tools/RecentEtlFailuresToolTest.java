@@ -11,13 +11,13 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
-import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlBatchRun;
 import com.qqmu.jync.model.EtlRun;
-import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.repository.EtlBatchFailureOwner;
 import com.qqmu.jync.repository.EtlBatchRepository;
 import com.qqmu.jync.repository.EtlBatchRunRepository;
 import com.qqmu.jync.repository.EtlRunRepository;
+import com.qqmu.jync.repository.EtlTaskFailureOwner;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.service.ai.support.SupportArgs;
 import com.qqmu.jync.service.ai.support.ToolContext;
@@ -69,21 +69,15 @@ class RecentEtlFailuresToolTest {
         batchRun.setSkippedCount(0);
         batchRun.setRowsRead(10L);
         batchRun.setRowsWritten(9L);
-        EtlTask task = new EtlTask();
-        task.setId(7L);
-        task.setName("orders");
-        task.setLastRunTime(taskAt);
-        task.setLastRunResult("FAILED side=TARGET error=boom");
-        EtlBatch batch = new EtlBatch();
-        batch.setId(5L);
-        batch.setName("nightly");
-        batch.setLastRunTime(batchAt);
-        batch.setLastRunResult("CANCELED members=2 ok=1 failed=1");
+        EtlTaskFailureOwner task = new EtlTaskFailureOwner(7L, "orders", null, taskAt,
+                "FAILED side=TARGET error=boom");
+        EtlBatchFailureOwner batch = new EtlBatchFailureOwner(5L, "nightly", batchAt,
+                "CANCELED members=2 ok=1 failed=1");
 
         when(runs.recentFailures(any(), any())).thenReturn(List.of(taskRun));
         when(batchRuns.recentFailures(any(), any())).thenReturn(List.of(batchRun));
-        when(tasks.findAllById(any())).thenReturn(List.of(task));
-        when(batches.findAllById(any())).thenReturn(List.of(batch));
+        when(tasks.findFailureOwners(any())).thenReturn(List.of(task));
+        when(batches.findFailureOwners(any())).thenReturn(List.of(batch));
         when(resultText.display("FAILED side=TARGET error=boom",
                 java.util.Locale.SIMPLIFIED_CHINESE)).thenReturn("失败 · 端：目标 · 错误：boom");
 
@@ -109,15 +103,12 @@ class RecentEtlFailuresToolTest {
         run.setEtlTaskId(7L);
         run.setOccurredAt(at);
         run.setSuccess(false);
-        EtlTask task = new EtlTask();
-        task.setId(7L);
-        task.setName("orders");
-        task.setLastRunTime(at.plusSeconds(60));
-        task.setLastRunResult("FAILED error=newer");
+        EtlTaskFailureOwner task = new EtlTaskFailureOwner(7L, "orders", null,
+                at.plusSeconds(60), "FAILED error=newer");
         when(runs.recentFailures(any(), any())).thenReturn(List.of(run));
         when(batchRuns.recentFailures(any(), any())).thenReturn(List.of());
-        when(tasks.findAllById(any())).thenReturn(List.of(task));
-        when(batches.findAllById(any())).thenReturn(List.of());
+        when(tasks.findFailureOwners(any())).thenReturn(List.of(task));
+        when(batches.findFailureOwners(any())).thenReturn(List.of());
 
         ObjectNode args = mapper.createObjectNode();
         JsonNode out = mapper.readTree(mapper.writeValueAsString(tool.execute(args, ctx)));

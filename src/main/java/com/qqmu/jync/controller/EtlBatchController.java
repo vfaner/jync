@@ -21,8 +21,10 @@ import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlProgress;
 import com.qqmu.jync.model.EtlBatchRun;
+import com.qqmu.jync.model.EtlRun;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlWriteMode;
+import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.service.etl.EtlBatchService;
 import com.qqmu.jync.service.etl.EtlBatchTableException;
 import com.qqmu.jync.service.etl.EtlProgressStore;
@@ -171,13 +173,21 @@ public class EtlBatchController {
             flash.addFlashAttribute("error", "error.etl.batch.run.notFound");
             return "redirect:/etl/batches/" + id;
         }
+        List<EtlRun> memberRuns = etlTaskService.runsForBatchRun(runId);
+        List<Long> taskIds = new ArrayList<>();
+        for (EtlRun memberRun : memberRuns) {
+            if (memberRun.getEtlTaskId() != null
+                    && !taskIds.contains(memberRun.getEtlTaskId())) {
+                taskIds.add(memberRun.getEtlTaskId());
+            }
+        }
         Map<Long, String> taskNames = new HashMap<>();
-        for (EtlTask task : etlTaskService.findAll()) {
-            taskNames.put(task.getId(), task.getName());
+        for (EtlTaskRepository.NameOption option : etlTaskService.namesByIds(taskIds)) {
+            taskNames.put(option.getId(), option.getName());
         }
         model.addAttribute("batch", batch);
         model.addAttribute("run", run);
-        model.addAttribute("runs", etlTaskService.runsForBatchRun(runId));
+        model.addAttribute("runs", memberRuns);
         model.addAttribute("taskNames", taskNames);
         return "etl-batch-run-detail";
     }

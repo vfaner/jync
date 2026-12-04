@@ -95,10 +95,8 @@ class ChangeLogTaskViewTest {
         when(etlBatchRepository.findNameOptions()).thenReturn(List.of(nightlyOption));
         when(etlRunRepository.countSearch(any(), any())).thenReturn(1L);
         when(etlBatchRunRepository.countSearch(any(), any())).thenReturn(1L);
-        when(etlRunRepository.search(any(), any(), any()))
-                .thenReturn(new PageImpl<>(List.of(run), PageRequest.of(0, 20), 1));
-        when(etlBatchRunRepository.search(any(), any(), any()))
-                .thenReturn(new PageImpl<>(List.of(batchRun), PageRequest.of(0, 20), 1));
+        when(etlRunRepository.search(any(), any(), any())).thenReturn(List.of(run));
+        when(etlBatchRunRepository.search(any(), any(), any())).thenReturn(List.of(batchRun));
 
         String tasksPage = mvc.perform(get("/change-logs?type=ETL&etlView=TASKS")
                         .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))

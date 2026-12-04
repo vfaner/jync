@@ -6,7 +6,6 @@ import java.util.List;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Page;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
@@ -59,12 +58,15 @@ public interface EtlRunRepository extends JpaRepository<EtlRun, Long> {
     List<EtlRun> findTop100ByEtlTaskIdAndOccurredAtAfterOrderByOccurredAtDesc(
             Long etlTaskId, Instant since);
 
-    /** The monitor page's cross-task history with optional task/status filters. */
+    /**
+     * Cross-task history with optional task/status filters. A List, not a Page: the caller
+     * already counted the rows for the pager, and a Page would run the same count again.
+     */
     @Query("select r from EtlRun r "
             + "where (:taskId is null or r.etlTaskId = :taskId) "
             + "and (:success is null or r.success = :success) "
             + "order by r.occurredAt desc")
-    Page<EtlRun> search(@Param("taskId") Long taskId, @Param("success") Boolean success,
+    List<EtlRun> search(@Param("taskId") Long taskId, @Param("success") Boolean success,
                         Pageable pageable);
 
     /** Same predicate as {@link #search}; the pager needs the count before the page query. */

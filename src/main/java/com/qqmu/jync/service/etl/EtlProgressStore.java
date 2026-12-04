@@ -2,6 +2,7 @@ package com.qqmu.jync.service.etl;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 import org.slf4j.Logger;
@@ -33,6 +34,33 @@ public class EtlProgressStore {
 
     public void startTask(Long taskId, Long batchId, EtlRunTrigger trigger,
                           String batchRunId, Instant startedAt, String runToken) {
+        String key = "task:" + taskId;
+        try {
+            EtlProgress existing = repository.findById(key).orElse(null);
+            if (existing != null && Objects.equals(existing.getRunToken(), runToken)) {
+                // A queued row of this run: only advance the phase so a cancel request
+                // written meanwhile is not overwritten.
+                repository.markStarted(key, "COPY", startedAt, batchRunId);
+                return;
+            }
+        } catch (RuntimeException e) {
+            warn("start task " + taskId, e);
+            return;
+        }
+        saveTask(taskId, batchId, trigger, batchRunId, startedAt, runToken, "COPY");
+    }
+
+    /**
+     * A submit-time row so a queued run is visible to other nodes (and cancelable there)
+     * before a worker picks it up. Starting the run overwrites it with phase COPY.
+     */
+    public void queueTask(Long taskId, Long batchId, EtlRunTrigger trigger,
+                          Instant startedAt, String runToken) {
+        saveTask(taskId, batchId, trigger, null, startedAt, runToken, "QUEUED");
+    }
+
+    private void saveTask(Long taskId, Long batchId, EtlRunTrigger trigger, String batchRunId,
+                          Instant startedAt, String runToken, String phase) {
         cleanupStale();
         try {
             EtlProgress progress = new EtlProgress();
@@ -44,7 +72,7 @@ public class EtlProgressStore {
             progress.setTriggerType((trigger == null ? EtlRunTrigger.MANUAL : trigger).name());
             progress.setStartedAt(startedAt);
             progress.setHeartbeatAt(startedAt);
-            progress.setPhase("COPY");
+            progress.setPhase(phase);
             progress.setRowsRead(0L);
             progress.setRowsWritten(0L);
             save(progress);
@@ -112,6 +140,28 @@ public class EtlProgressStore {
 
     public void startBatch(Long batchId, EtlRunTrigger trigger, int members, Instant startedAt,
                            String runToken) {
+        String key = "batch:" + batchId;
+        try {
+            EtlProgress existing = repository.findById(key).orElse(null);
+            if (existing != null && Objects.equals(existing.getRunToken(), runToken)) {
+                repository.markStarted(key, "RUNNING", startedAt, null);
+                return;
+            }
+        } catch (RuntimeException e) {
+            warn("start batch " + batchId, e);
+            return;
+        }
+        saveBatch(batchId, trigger, members, startedAt, runToken, "RUNNING");
+    }
+
+    /** Submit-time row for a queued batch, so another node can see and cancel it. */
+    public void queueBatch(Long batchId, EtlRunTrigger trigger, int members, Instant startedAt,
+                           String runToken) {
+        saveBatch(batchId, trigger, members, startedAt, runToken, "QUEUED");
+    }
+
+    private void saveBatch(Long batchId, EtlRunTrigger trigger, int members, Instant startedAt,
+                           String runToken, String phase) {
         cleanupStale();
         try {
             EtlProgress progress = new EtlProgress();
@@ -121,7 +171,7 @@ public class EtlProgressStore {
             progress.setTriggerType((trigger == null ? EtlRunTrigger.MANUAL : trigger).name());
             progress.setStartedAt(startedAt);
             progress.setHeartbeatAt(startedAt);
-            progress.setPhase("RUNNING");
+            progress.setPhase(phase);
             progress.setRowsRead(0L);
             progress.setRowsWritten(0L);
             progress.setTotalMembers(members);

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -27,6 +28,7 @@ import com.qqmu.jync.service.auth.AccessGuard;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlRun;
+import com.qqmu.jync.model.EtlRunTrigger;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.repository.EtlRunRepository;
@@ -536,5 +538,24 @@ class EtlTaskServiceTest {
         task.setId(id);
         task.setSourceSql(sql);
         return task;
+    }
+
+    @Test
+    void submitWritesTheQueuedProgressRowBeforeTheWorkerStarts() {
+        EtlTask task = existing(7L, "SELECT id FROM src");
+        when(taskRepository.findById(7L)).thenReturn(Optional.of(task));
+        stubConnections(1L, 2L);
+        when(runner.run(eq(task), any(), any(), any(), any(), any()))
+                .thenReturn(EtlRunResult.success(1, 1));
+        when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        EtlProgressStore progress = mock(EtlProgressStore.class);
+        EtlTaskService queued = new EtlTaskService(taskRepository, runRepository, progress,
+                new EtlRunControl(0), databaseConfigService, runner, checkpointStore,
+                dataSourceManager, guard, Runnable::run, events);
+
+        assertThat(queued.submit(7L)).isTrue();
+
+        // The shared row exists before the worker can start, so another node can cancel it.
+        verify(progress).queueTask(eq(7L), isNull(), eq(EtlRunTrigger.MANUAL), any(), any());
     }
 }

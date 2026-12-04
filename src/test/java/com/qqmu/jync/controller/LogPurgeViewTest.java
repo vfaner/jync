@@ -86,8 +86,8 @@ class LogPurgeViewTest {
         when(logService.query(any(), any(), any())).thenReturn(
                 new com.qqmu.jync.service.log.SystemLogService.LogQueryResult(
                         List.of(), 0, false, null));
-        when(etlRunRepository.search(any(), any(), any())).thenReturn(Page.empty());
-        when(etlBatchRunRepository.search(any(), any(), any())).thenReturn(Page.empty());
+        when(etlRunRepository.search(any(), any(), any())).thenReturn(List.of());
+        when(etlBatchRunRepository.search(any(), any(), any())).thenReturn(List.of());
     }
 
     @Test

@@ -67,5 +67,19 @@ public interface EtlProgressRepository extends JpaRepository<EtlProgress, String
     @Query("update EtlProgress p set p.heartbeatAt = :at where p.progressKey = :key")
     int touchHeartbeat(@Param("key") String key, @Param("at") Instant at);
 
+    /**
+     * Moves a queued row into its running phase without touching the cancel columns: a
+     * cancel request written while the worker was being scheduled must survive the start.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update EtlProgress p set p.phase = :phase, p.startedAt = :startedAt, "
+            + "p.heartbeatAt = :startedAt, p.batchRunId = :batchRunId, "
+            + "p.rowsRead = 0, p.rowsWritten = 0, p.baseRowsRead = 0, p.baseRowsWritten = 0, "
+            + "p.currentTaskId = null, p.completedMembers = 0 where p.progressKey = :key")
+    int markStarted(@Param("key") String key, @Param("phase") String phase,
+                    @Param("startedAt") Instant startedAt,
+                    @Param("batchRunId") String batchRunId);
+
     boolean existsByBatchId(Long batchId);
 }

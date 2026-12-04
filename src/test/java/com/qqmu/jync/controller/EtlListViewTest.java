@@ -32,6 +32,8 @@ import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlProgress;
 import com.qqmu.jync.model.EtlRun;
 import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.EtlWriteMode;
+import com.qqmu.jync.repository.EtlTaskListRow;
 import com.qqmu.jync.model.UserRole;
 import com.qqmu.jync.service.auth.SyncUserDetails;
 import com.qqmu.jync.service.etl.EtlBatchService;
@@ -64,8 +66,8 @@ class EtlListViewTest {
 
     @Test
     void theTaskAndBatchTabsKeepTheirResourcesApart() throws Exception {
-        EtlTask member = task(7L, "orders-member", 5L, "orders");
-        EtlTask lone = task(9L, "lone-task", null, "people");
+        EtlTaskListRow member = row(7L, "orders-member", 5L, "orders");
+        EtlTaskListRow lone = row(9L, "lone-task", null, "people");
         EtlBatch batch = batch(5L, "nightly");
         when(etlTaskService.countStandalone(any(), any(), any())).thenReturn(1L);
         when(etlTaskService.searchStandalone(any(), any(), any(), any())).thenReturn(List.of(lone));
@@ -115,9 +117,9 @@ class EtlListViewTest {
      */
     @Test
     void aFailedSummaryShowsTheTranslatedReason() throws Exception {
-        EtlTask lone = task(9L, "lone-task", null, "people");
-        lone.setLastRunSuccess(false);
-        lone.setLastRunResult("FAILED side=PROGRAM error=error.etl.resumeKey.null:id");
+        EtlTaskListRow lone = new EtlTaskListRow(9L, "lone-task", null, null, 1L, 2L,
+                "people", EtlWriteMode.OVERWRITE, null, false, null, false,
+                "FAILED side=PROGRAM error=error.etl.resumeKey.null:id", "admin");
         when(etlTaskService.countStandalone(any(), any(), any())).thenReturn(1L);
         when(etlTaskService.searchStandalone(any(), any(), any(), any())).thenReturn(List.of(lone));
         when(etlTaskService.connections()).thenReturn(List.of());
@@ -152,9 +154,7 @@ class EtlListViewTest {
 
     @Test
     void aManualTaskShowsOneStatusAndNeverLooksDisabled() throws Exception {
-        EtlTask lone = task(9L, "lone-task", null, "people");
-        lone.setCronExpression(null);
-        lone.setEnabled(false);
+        EtlTaskListRow lone = row(9L, "lone-task", null, "people");
         when(etlTaskService.countStandalone(any(), any(), any())).thenReturn(1L);
         when(etlTaskService.searchStandalone(any(), any(), any(), any())).thenReturn(List.of(lone));
         when(etlTaskService.connections()).thenReturn(List.of());
@@ -246,6 +246,11 @@ class EtlListViewTest {
                 .doesNotContain("SUCCESS read=0");
     }
 
+    private static EtlTaskListRow row(Long id, String name, Long batchId, String targetTable) {
+        return new EtlTaskListRow(id, name, null, batchId, 1L, 2L, targetTable,
+                EtlWriteMode.OVERWRITE, null, false, null, null, null, "admin");
+    }
+
     private static EtlTask task(Long id, String name, Long batchId, String targetTable) {
         EtlTask task = new EtlTask();
         task.setId(id);
@@ -287,7 +292,7 @@ class EtlListViewTest {
 
     @Test
     void anExpandedBatchPagesItsMembersPastTen() throws Exception {
-        EtlTask member = task(21L, "orders-21", 5L, "orders");
+        EtlTaskListRow member = row(21L, "orders-21", 5L, "orders");
         when(etlTaskService.countStandalone(any(), any(), any())).thenReturn(0L);
         when(etlTaskService.connections()).thenReturn(List.of());
         when(etlBatchService.countBatches(any(), any(), any())).thenReturn(1L);
@@ -312,7 +317,7 @@ class EtlListViewTest {
 
     @Test
     void theSearchBoxFiltersTheVisibleTabAndKeepsTheQueryInLinks() throws Exception {
-        EtlTask lone = task(9L, "nightly-orders", null, "orders");
+        EtlTaskListRow lone = row(9L, "nightly-orders", null, "orders");
         when(etlTaskService.countStandalone(eq("night"), any(), any())).thenReturn(1L);
         when(etlBatchService.countBatches(eq("night"), any(), any())).thenReturn(0L);
         when(etlTaskService.searchStandalone(eq("night"), any(), any(), any()))
@@ -333,7 +338,7 @@ class EtlListViewTest {
 
     @Test
     void theMemberFilterAndSortReachThePageQuery() throws Exception {
-        EtlTask member = task(21L, "orders-21", 5L, "orders");
+        EtlTaskListRow member = row(21L, "orders-21", 5L, "orders");
         when(etlTaskService.countStandalone(any(), any(), any())).thenReturn(0L);
         when(etlTaskService.connections()).thenReturn(List.of());
         when(etlBatchService.countBatches(any(), any(), any())).thenReturn(1L);
@@ -356,7 +361,7 @@ class EtlListViewTest {
 
     @Test
     void theStatusFilterUsesLocallyRunningIds() throws Exception {
-        EtlTask lone = task(9L, "nightly-orders", null, "orders");
+        EtlTaskListRow lone = row(9L, "nightly-orders", null, "orders");
         when(etlTaskService.countStandalone(any(), any(), any())).thenReturn(1L);
         when(etlBatchService.countBatches(any(), any(), any())).thenReturn(0L);
         when(etlTaskService.locallyRunningTaskIds()).thenReturn(java.util.Set.of(9L));

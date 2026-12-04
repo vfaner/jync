@@ -274,4 +274,24 @@ class DiagnoseEtlTaskToolTest {
         assertThat(tool().allowedKeys()).containsExactly("taskId");
         assertThat(tool().parameters()).containsKey("required");
     }
+
+    @Test
+    void skippedTriggersDoNotBreakTheFailureStreakButAreNotCounted() throws Exception {
+        EtlTask task = task();
+        when(tasks.findById(TASK_ID)).thenReturn(Optional.of(task));
+        Instant now = Instant.now();
+        EtlRun skipped = run(false, 0, now.minusSeconds(300));
+        skipped.setSkipped(true);
+        when(runs.findTop20ByEtlTaskIdOrderByOccurredAtDesc(TASK_ID)).thenReturn(List.of(
+                run(false, 0, now.minusSeconds(60)),
+                skipped,
+                run(false, 0, now.minusSeconds(600)),
+                run(true, 10, now.minusSeconds(900))));
+
+        ObjectNode args = mapper.createObjectNode();
+        args.put("taskId", TASK_ID);
+        JsonNode out = run(args);
+
+        assertThat(out.path("consecutiveFailures").asInt()).isEqualTo(2);
+    }
 }

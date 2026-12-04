@@ -26,6 +26,9 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
     @Query("select t.id as id, t.name as name from EtlTask t order by t.name")
     List<NameOption> findNameOptions();
 
+    @Query("select t.id as id, t.name as name from EtlTask t where t.id in :ids")
+    List<NameOption> findNameOptionsByIdIn(@Param("ids") List<Long> ids);
+
     List<EtlTask> findAllByOrderByIdDesc();
 
     /** The assistant lists at most ten; filter and limit in the query, not after loading all. */
@@ -38,47 +41,44 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
      * {@code status} is ALL / MANUAL / ENABLED / DISABLED / RUNNING; RUNNING matches the ids
      * this node or another node currently holds.
      */
-    @Query("select t from EtlTask t where t.batchId is null "
-            + "and (:q is null or lower(t.name) like lower(concat('%', :q, '%'))) "
+    @Query("select new com.qqmu.jync.repository.EtlTaskListRow(t.id, t.name, t.description, t.batchId, t.sourceDbId, t.targetDbId, t.targetTable, t.writeMode, t.cronExpression, t.enabled, t.lastRunTime, t.lastRunSuccess, t.lastRunResult, t.ownerUsername) from EtlTask t where t.batchId is null "
+            + "and (:q is null or lower(t.name) like lower(concat(concat('%', :q), '%'))) "
             + "and (:status = 'ALL' "
-            + " or (:status = 'MANUAL' and (t.cronExpression is null or t.cronExpression = '')) "
+            + " or (:status = 'MANUAL' and (t.cronExpression is null or coalesce(length(trim(t.cronExpression)), 0) = 0)) "
             + " or (:status = 'ENABLED' and t.enabled = true "
-            + "     and t.cronExpression is not null and t.cronExpression <> '') "
+            + "     and t.cronExpression is not null and coalesce(length(trim(t.cronExpression)), 0) > 0) "
             + " or (:status = 'DISABLED' and t.enabled = false "
-            + "     and t.cronExpression is not null and t.cronExpression <> '') "
+            + "     and t.cronExpression is not null and coalesce(length(trim(t.cronExpression)), 0) > 0) "
             + " or (:status = 'RUNNING' and t.id in :runningIds)) "
             + "order by t.id desc")
-    List<EtlTask> searchStandalone(@Param("q") String q, @Param("status") String status,
-                                   @Param("runningIds") List<Long> runningIds,
-                                   Pageable pageable);
+    List<EtlTaskListRow> searchStandalone(@Param("q") String q, @Param("status") String status,
+                                          @Param("runningIds") List<Long> runningIds,
+                                          Pageable pageable);
 
     @Query("select count(t) from EtlTask t where t.batchId is null "
-            + "and (:q is null or lower(t.name) like lower(concat('%', :q, '%'))) "
+            + "and (:q is null or lower(t.name) like lower(concat(concat('%', :q), '%'))) "
             + "and (:status = 'ALL' "
-            + " or (:status = 'MANUAL' and (t.cronExpression is null or t.cronExpression = '')) "
+            + " or (:status = 'MANUAL' and (t.cronExpression is null or coalesce(length(trim(t.cronExpression)), 0) = 0)) "
             + " or (:status = 'ENABLED' and t.enabled = true "
-            + "     and t.cronExpression is not null and t.cronExpression <> '') "
+            + "     and t.cronExpression is not null and coalesce(length(trim(t.cronExpression)), 0) > 0) "
             + " or (:status = 'DISABLED' and t.enabled = false "
-            + "     and t.cronExpression is not null and t.cronExpression <> '') "
+            + "     and t.cronExpression is not null and coalesce(length(trim(t.cronExpression)), 0) > 0) "
             + " or (:status = 'RUNNING' and t.id in :runningIds))")
     long countStandalone(@Param("q") String q, @Param("status") String status,
                          @Param("runningIds") List<Long> runningIds);
 
-    /** One expanded batch's members, ordered oldest first. */
-    List<EtlTask> findByBatchIdOrderByIdAsc(Long batchId, Pageable pageable);
-
     long countByBatchId(Long batchId);
 
     /** Expanded members filtered by name or target table; sorting is applied through Pageable. */
-    @Query("select t from EtlTask t where t.batchId = :batchId and (:q is null "
-            + "or lower(t.name) like lower(concat('%', :q, '%')) "
-            + "or lower(t.targetTable) like lower(concat('%', :q, '%')))")
-    List<EtlTask> searchMembers(@Param("batchId") Long batchId, @Param("q") String q,
-                                Pageable pageable);
+    @Query("select new com.qqmu.jync.repository.EtlTaskListRow(t.id, t.name, t.description, t.batchId, t.sourceDbId, t.targetDbId, t.targetTable, t.writeMode, t.cronExpression, t.enabled, t.lastRunTime, t.lastRunSuccess, t.lastRunResult, t.ownerUsername) from EtlTask t where t.batchId = :batchId and (:q is null "
+            + "or lower(t.name) like lower(concat(concat('%', :q), '%')) "
+            + "or lower(t.targetTable) like lower(concat(concat('%', :q), '%')))")
+    List<EtlTaskListRow> searchMembers(@Param("batchId") Long batchId, @Param("q") String q,
+                                       Pageable pageable);
 
     @Query("select count(t) from EtlTask t where t.batchId = :batchId and (:q is null "
-            + "or lower(t.name) like lower(concat('%', :q, '%')) "
-            + "or lower(t.targetTable) like lower(concat('%', :q, '%')))")
+            + "or lower(t.name) like lower(concat(concat('%', :q), '%')) "
+            + "or lower(t.targetTable) like lower(concat(concat('%', :q), '%')))")
     long countMembers(@Param("batchId") Long batchId, @Param("q") String q);
 
     /** The "N tables" badge for the visible batch cards, in one grouped query. */
@@ -98,6 +98,11 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
     List<EtlTask> findByBatchIdOrderByIdAsc(Long batchId);
 
     long countByEnabledTrue();
+
+    @Query("select new com.qqmu.jync.repository.EtlTaskFailureOwner("
+            + "t.id, t.name, t.batchId, t.lastRunTime, t.lastRunResult) from EtlTask t "
+            + "where t.id in :ids")
+    List<EtlTaskFailureOwner> findFailureOwners(@Param("ids") List<Long> ids);
 
     /** Moves every resource this account owns to its new sign-in name (see UserAdminService). */
     @Transactional

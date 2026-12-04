@@ -59,6 +59,9 @@ class EtlRunDetailViewTest {
         run.setAffectedRows(1);
         run.setSuccess(true);
         run.setTriggerType("MANUAL");
+        // Pre-2.6 rows have NULL in the columns added later; the page must not 500 on them.
+        run.setSkipped(null);
+        run.setCanceled(null);
         EtlTask task = new EtlTask();
         task.setId(7L);
         task.setName("orders");

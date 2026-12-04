@@ -30,9 +30,9 @@
                 <span th:text="#{etl.lastRun}">Last run</span></h2>
             <span class="badge" th:if="${run.skipped}" th:classappend="'badge-mute'"
                   th:text="#{etl.result.status.SKIPPED}">Skipped</span>
-            <span class="badge" th:if="${!run.skipped and run.canceled}" th:classappend="'badge-mute'"
+            <span class="badge" th:if="${run.skipped != true and run.canceled == true}" th:classappend="'badge-mute'"
                   th:text="#{etl.result.status.CANCELED}">Canceled</span>
-            <span class="badge" th:if="${!run.skipped and !run.canceled}"
+            <span class="badge" th:if="${run.skipped != true and run.canceled != true}"
                   th:classappend="${run.success} ? 'badge-ok' : 'badge-danger'"
                   th:text="${run.success} ? #{etl.result.status.SUCCESS}
                            : #{etl.result.status.FAILED}">Status</span>

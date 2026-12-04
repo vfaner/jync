@@ -1,6 +1,7 @@
 package com.qqmu.jync.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -25,7 +26,7 @@ import com.qqmu.jync.model.AppUser;
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlBatchRun;
 import com.qqmu.jync.model.EtlRun;
-import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.model.UserRole;
 import com.qqmu.jync.service.auth.SyncUserDetails;
 import com.qqmu.jync.service.etl.EtlBatchService;
@@ -65,9 +66,6 @@ class EtlBatchRunDetailViewTest {
         run.setSkippedCount(0);
         run.setRowsRead(5L);
         run.setRowsWritten(2L);
-        EtlTask task = new EtlTask();
-        task.setId(7L);
-        task.setName("orders");
         EtlRun member = new EtlRun();
         member.setEtlTaskId(7L);
         member.setSuccess(false);
@@ -80,7 +78,10 @@ class EtlBatchRunDetailViewTest {
 
         when(etlBatchService.findById(5L)).thenReturn(Optional.of(batch));
         when(etlBatchService.batchRun("run-1")).thenReturn(Optional.of(run));
-        when(etlTaskService.findAll()).thenReturn(List.of(task));
+        EtlTaskRepository.NameOption orderOption = mock(EtlTaskRepository.NameOption.class);
+        when(orderOption.getId()).thenReturn(7L);
+        when(orderOption.getName()).thenReturn("orders");
+        when(etlTaskService.namesByIds(List.of(7L))).thenReturn(List.of(orderOption));
         when(etlTaskService.runsForBatchRun("run-1")).thenReturn(List.of(member));
 
         String page = mvc.perform(get("/etl/batches/5/runs/run-1")

@@ -12,13 +12,13 @@ import java.util.Set;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
 
-import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlBatchRun;
 import com.qqmu.jync.model.EtlRun;
-import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.repository.EtlBatchFailureOwner;
 import com.qqmu.jync.repository.EtlBatchRepository;
 import com.qqmu.jync.repository.EtlBatchRunRepository;
 import com.qqmu.jync.repository.EtlRunRepository;
+import com.qqmu.jync.repository.EtlTaskFailureOwner;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.service.ai.support.SupportArgs;
 import com.qqmu.jync.service.ai.support.SupportTool;
@@ -38,9 +38,10 @@ public class RecentEtlFailuresTool implements SupportTool {
 
     static final int DEFAULT_HOURS = 24;
     static final int MAX_HOURS = 168;
-    private static final int MAX_ROWS = 20;
-    private static final int FETCH = 20;
-    private static final int MAX_MESSAGE = 200;
+    private static final int MAX_ROWS = 15;
+    private static final int FETCH = 15;
+    private static final int MAX_NAME = 80;
+    private static final int MAX_MESSAGE = 120;
 
     private final EtlRunRepository runs;
     private final EtlBatchRunRepository batchRuns;
@@ -64,7 +65,7 @@ public class RecentEtlFailuresTool implements SupportTool {
 
     public String description() {
         return "List failed or canceled ETL task and batch runs from the last N hours (default "
-                + "24, max 168), newest first, at most 20. Skipped triggers are excluded; "
+                + "24, max 168), newest first, at most 15. Skipped triggers are excluded; "
                 + "canceled runs are marked. A localized error summary is present only for a "
                 + "task's or batch's newest run (older rows store no error text). Cheap.";
     }
@@ -100,8 +101,8 @@ public class RecentEtlFailuresTool implements SupportTool {
             rows = rows.subList(0, MAX_ROWS);
         }
 
-        Map<Long, EtlTask> taskById = new LinkedHashMap<>();
-        Map<Long, EtlBatch> batchById = new LinkedHashMap<>();
+        Map<Long, EtlTaskFailureOwner> taskById = new LinkedHashMap<>();
+        Map<Long, EtlBatchFailureOwner> batchById = new LinkedHashMap<>();
         List<Long> taskIds = new ArrayList<>();
         List<Long> batchIds = new ArrayList<>();
         for (Row row : rows) {
@@ -113,11 +114,15 @@ public class RecentEtlFailuresTool implements SupportTool {
                 batchIds.add(row.batchRun().getBatchId());
             }
         }
-        for (EtlTask task : tasks.findAllById(taskIds)) {
-            taskById.put(task.getId(), task);
+        if (!taskIds.isEmpty()) {
+            for (EtlTaskFailureOwner task : tasks.findFailureOwners(taskIds)) {
+                taskById.put(task.id(), task);
+            }
         }
-        for (EtlBatch batch : batches.findAllById(batchIds)) {
-            batchById.put(batch.getId(), batch);
+        if (!batchIds.isEmpty()) {
+            for (EtlBatchFailureOwner batch : batches.findFailureOwners(batchIds)) {
+                batchById.put(batch.id(), batch);
+            }
         }
 
         List<Map<String, Object>> out = new ArrayList<>();
@@ -129,14 +134,14 @@ public class RecentEtlFailuresTool implements SupportTool {
         return out;
     }
 
-    private Map<String, Object> taskRow(EtlRun run, Map<Long, EtlTask> tasksById,
+    private Map<String, Object> taskRow(EtlRun run, Map<Long, EtlTaskFailureOwner> tasksById,
                                         ToolContext ctx) {
-        EtlTask task = tasksById.get(run.getEtlTaskId());
+        EtlTaskFailureOwner task = tasksById.get(run.getEtlTaskId());
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("kind", "TASK");
         out.put("taskId", run.getEtlTaskId());
-        out.put("name", task == null ? null : task.getName());
-        out.put("batchId", task == null ? null : task.getBatchId());
+        out.put("name", task == null ? null : ToolText.safe(task.name(), MAX_NAME));
+        out.put("batchId", task == null ? null : task.batchId());
         out.put("batchRunId", run.getBatchRunId());
         out.put("at", instant(run.getOccurredAt()));
         out.put("trigger", run.getTriggerType());
@@ -144,18 +149,18 @@ public class RecentEtlFailuresTool implements SupportTool {
         out.put("durationMs", run.getDurationMs());
         out.put("rowsRead", run.getRowsRead());
         out.put("rowsWritten", run.getAffectedRows());
-        out.put("message", newestSummary(task == null ? null : task.getLastRunTime(),
-                run.getOccurredAt(), task == null ? null : task.getLastRunResult(), ctx));
+        out.put("message", newestSummary(task == null ? null : task.lastRunTime(),
+                run.getOccurredAt(), task == null ? null : task.lastRunResult(), ctx));
         return out;
     }
 
-    private Map<String, Object> batchRow(EtlBatchRun run, Map<Long, EtlBatch> batchesById,
+    private Map<String, Object> batchRow(EtlBatchRun run, Map<Long, EtlBatchFailureOwner> batchesById,
                                          ToolContext ctx) {
-        EtlBatch batch = batchesById.get(run.getBatchId());
+        EtlBatchFailureOwner batch = batchesById.get(run.getBatchId());
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("kind", "BATCH");
         out.put("batchId", run.getBatchId());
-        out.put("name", batch == null ? null : batch.getName());
+        out.put("name", batch == null ? null : ToolText.safe(batch.name(), MAX_NAME));
         out.put("at", instant(run.getFinishedAt()));
         out.put("trigger", run.getTriggerType());
         out.put("canceled", run.getCanceled());
@@ -166,8 +171,8 @@ public class RecentEtlFailuresTool implements SupportTool {
         out.put("skippedCount", run.getSkippedCount());
         out.put("rowsRead", run.getRowsRead());
         out.put("rowsWritten", run.getRowsWritten());
-        out.put("message", newestSummary(batch == null ? null : batch.getLastRunTime(),
-                run.getFinishedAt(), batch == null ? null : batch.getLastRunResult(), ctx));
+        out.put("message", newestSummary(batch == null ? null : batch.lastRunTime(),
+                run.getFinishedAt(), batch == null ? null : batch.lastRunResult(), ctx));
         return out;
     }
 

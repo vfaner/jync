@@ -82,12 +82,9 @@ class EtlRunWindowDataTest {
     void taskHistorySearchSupportsNullAndSpecificFilters() {
         run(Instant.parse("2026-01-01T10:30:00Z"), 5, true);
 
-        assertThat(repository.search(null, null, PageRequest.of(0, 20)).getTotalElements())
-                .isEqualTo(1);
-        assertThat(repository.search(1L, true, PageRequest.of(0, 20)).getTotalElements())
-                .isEqualTo(1);
-        assertThat(repository.search(1L, false, PageRequest.of(0, 20)).getTotalElements())
-                .isZero();
+        assertThat(repository.search(null, null, PageRequest.of(0, 20))).hasSize(1);
+        assertThat(repository.search(1L, true, PageRequest.of(0, 20))).hasSize(1);
+        assertThat(repository.search(1L, false, PageRequest.of(0, 20))).isEmpty();
     }
 
     @Test
@@ -108,12 +105,9 @@ class EtlRunWindowDataTest {
         run.setRowsWritten(1L);
         batchRunRepository.save(run);
 
-        assertThat(batchRunRepository.search(null, null, PageRequest.of(0, 20)).getTotalElements())
-                .isEqualTo(1);
-        assertThat(batchRunRepository.search(5L, true, PageRequest.of(0, 20)).getTotalElements())
-                .isEqualTo(1);
-        assertThat(batchRunRepository.search(5L, false, PageRequest.of(0, 20)).getTotalElements())
-                .isZero();
+        assertThat(batchRunRepository.search(null, null, PageRequest.of(0, 20))).hasSize(1);
+        assertThat(batchRunRepository.search(5L, true, PageRequest.of(0, 20))).hasSize(1);
+        assertThat(batchRunRepository.search(5L, false, PageRequest.of(0, 20))).isEmpty();
     }
 
     @Test
@@ -207,10 +201,10 @@ class EtlRunWindowDataTest {
         assertThat(taskRepository.countStandalone(null, "ALL", List.of(-1L))).isEqualTo(1L);
         assertThat(taskRepository.searchStandalone(null, "ALL", List.of(-1L),
                         org.springframework.data.domain.PageRequest.of(0, 10)))
-                .extracting(EtlTask::getName).containsExactly("lone");
-        assertThat(taskRepository.findByBatchIdOrderByIdAsc(
-                        5L, org.springframework.data.domain.PageRequest.of(0, 10)))
-                .extracting(EtlTask::getId)
+                .extracting(EtlTaskListRow::name).containsExactly("lone");
+        assertThat(taskRepository.searchMembers(5L, null,
+                        org.springframework.data.domain.PageRequest.of(0, 10, Sort.by("id"))))
+                .extracting(EtlTaskListRow::id)
                 .containsExactly(first.getId(), second.getId());
         assertThat(taskRepository.countByBatchId(5L)).isEqualTo(2L);
 
@@ -246,10 +240,10 @@ class EtlRunWindowDataTest {
 
         assertThat(taskRepository.searchMembers(5L, null,
                         org.springframework.data.domain.PageRequest.of(0, 10, Sort.by("name"))))
-                .extracting(EtlTask::getName).containsExactly("alpha", "beta");
+                .extracting(EtlTaskListRow::name).containsExactly("alpha", "beta");
         assertThat(taskRepository.searchMembers(5L, "z_target",
                         org.springframework.data.domain.PageRequest.of(0, 10)))
-                .extracting(EtlTask::getName).containsExactly("beta");
+                .extracting(EtlTaskListRow::name).containsExactly("beta");
         assertThat(taskRepository.countMembers(5L, null)).isEqualTo(2L);
         assertThat(taskRepository.countMembers(5L, "alpha")).isEqualTo(1L);
     }
@@ -280,17 +274,21 @@ class EtlRunWindowDataTest {
         disabled.setCronExpression("0 0 2 * * ?");
         disabled.setEnabled(false);
         taskRepository.save(disabled);
+        EtlTask blank = etlTask("blank", null);
+        blank.setCronExpression("   ");
+        taskRepository.save(blank);
         List<Long> none = List.of(-1L);
 
-        assertThat(taskRepository.countStandalone(null, "ALL", none)).isEqualTo(3L);
-        assertThat(taskRepository.countStandalone(null, "MANUAL", none)).isEqualTo(1L);
+        assertThat(taskRepository.countStandalone(null, "ALL", none)).isEqualTo(4L);
+        // A whitespace-only cron is manual on every store; TRIM may yield NULL on Oracle, so coalesce.
+        assertThat(taskRepository.countStandalone(null, "MANUAL", none)).isEqualTo(2L);
         assertThat(taskRepository.countStandalone(null, "ENABLED", none)).isEqualTo(1L);
         assertThat(taskRepository.countStandalone(null, "DISABLED", none)).isEqualTo(1L);
         assertThat(taskRepository.countStandalone(null, "RUNNING", List.of(enabled.getId())))
                 .isEqualTo(1L);
         assertThat(taskRepository.searchStandalone(null, "RUNNING", List.of(manual.getId()),
                         org.springframework.data.domain.PageRequest.of(0, 10)))
-                .extracting(EtlTask::getName).containsExactly("manual");
+                .extracting(EtlTaskListRow::name).containsExactly("manual");
     }
 
     @Test

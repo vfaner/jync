@@ -23,8 +23,6 @@ public interface EtlBatchRepository extends JpaRepository<EtlBatch, Long> {
     @Query("select b.id as id, b.name as name from EtlBatch b order by b.name")
     List<NameOption> findNameOptions();
 
-    List<EtlBatch> findAllByOrderByIdDesc();
-
     /** The assistant lists at most ten; filter and limit in the query, not after loading all. */
     List<EtlBatch> findTop10ByOrderByIdDesc();
 
@@ -32,13 +30,13 @@ public interface EtlBatchRepository extends JpaRepository<EtlBatch, Long> {
 
     /** The ETL list's batch tab: optional name search and status filter, one page at a time. */
     @Query("select b from EtlBatch b where "
-            + "(:q is null or lower(b.name) like lower(concat('%', :q, '%'))) "
+            + "(:q is null or lower(b.name) like lower(concat(concat('%', :q), '%'))) "
             + "and (:status = 'ALL' "
-            + " or (:status = 'MANUAL' and (b.cronExpression is null or b.cronExpression = '')) "
+            + " or (:status = 'MANUAL' and (b.cronExpression is null or coalesce(length(trim(b.cronExpression)), 0) = 0)) "
             + " or (:status = 'ENABLED' and b.enabled = true "
-            + "     and b.cronExpression is not null and b.cronExpression <> '') "
+            + "     and b.cronExpression is not null and coalesce(length(trim(b.cronExpression)), 0) > 0) "
             + " or (:status = 'DISABLED' and b.enabled = false "
-            + "     and b.cronExpression is not null and b.cronExpression <> '') "
+            + "     and b.cronExpression is not null and coalesce(length(trim(b.cronExpression)), 0) > 0) "
             + " or (:status = 'RUNNING' and b.id in :runningIds)) "
             + "order by b.id desc")
     List<EtlBatch> searchBatches(@Param("q") String q, @Param("status") String status,
@@ -46,13 +44,13 @@ public interface EtlBatchRepository extends JpaRepository<EtlBatch, Long> {
                                  Pageable pageable);
 
     @Query("select count(b) from EtlBatch b where "
-            + "(:q is null or lower(b.name) like lower(concat('%', :q, '%'))) "
+            + "(:q is null or lower(b.name) like lower(concat(concat('%', :q), '%'))) "
             + "and (:status = 'ALL' "
-            + " or (:status = 'MANUAL' and (b.cronExpression is null or b.cronExpression = '')) "
+            + " or (:status = 'MANUAL' and (b.cronExpression is null or coalesce(length(trim(b.cronExpression)), 0) = 0)) "
             + " or (:status = 'ENABLED' and b.enabled = true "
-            + "     and b.cronExpression is not null and b.cronExpression <> '') "
+            + "     and b.cronExpression is not null and coalesce(length(trim(b.cronExpression)), 0) > 0) "
             + " or (:status = 'DISABLED' and b.enabled = false "
-            + "     and b.cronExpression is not null and b.cronExpression <> '') "
+            + "     and b.cronExpression is not null and coalesce(length(trim(b.cronExpression)), 0) > 0) "
             + " or (:status = 'RUNNING' and b.id in :runningIds))")
     long countBatches(@Param("q") String q, @Param("status") String status,
                       @Param("runningIds") List<Long> runningIds);
@@ -60,6 +58,10 @@ public interface EtlBatchRepository extends JpaRepository<EtlBatch, Long> {
     List<EtlBatch> findByEnabledTrue();
 
     long countByEnabledTrue();
+
+    @Query("select new com.qqmu.jync.repository.EtlBatchFailureOwner("
+            + "b.id, b.name, b.lastRunTime, b.lastRunResult) from EtlBatch b where b.id in :ids")
+    List<EtlBatchFailureOwner> findFailureOwners(@Param("ids") List<Long> ids);
 
     /** Moves every resource this account owns to its new sign-in name (see UserAdminService). */
     @Transactional

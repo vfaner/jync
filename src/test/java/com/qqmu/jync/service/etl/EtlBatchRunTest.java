@@ -299,6 +299,10 @@ class EtlBatchRunTest {
         assertThat(saved.getValue().getLastRunResult())
                 .startsWith("FAILED").contains("metadata unavailable");
         assertThat(saved.getValue().getLastRunTime()).isNotNull();
+        ArgumentCaptor<EtlBatchRun> history = ArgumentCaptor.forClass(EtlBatchRun.class);
+        verify(batchRunRepository).save(history.capture());
+        assertThat(history.getValue().getSuccess()).isFalse();
+        assertThat(history.getValue().getTriggerType()).isEqualTo("MANUAL");
         assertThat(service.isRunning(5L)).isFalse();
     }
 

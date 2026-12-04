@@ -76,8 +76,9 @@ public class EtlTaskService {
 
     /** The ETL list's task tab: optional name search and status filter, one page at a time. */
     @Transactional(readOnly = true)
-    public List<EtlTask> searchStandalone(String query, String status, List<Long> runningIds,
-                                          org.springframework.data.domain.Pageable pageable) {
+    public List<com.qqmu.jync.repository.EtlTaskListRow> searchStandalone(
+            String query, String status, List<Long> runningIds,
+            org.springframework.data.domain.Pageable pageable) {
         return taskRepository.searchStandalone(query, status, runningIds, pageable);
     }
 
@@ -95,6 +96,13 @@ public class EtlTaskService {
     @Transactional(readOnly = true)
     public java.util.Optional<EtlRun> run(Long runId) {
         return runRepository.findById(runId);
+    }
+
+    /** Name-only lookup for a batch run's member list; never loads the task SQL bodies. */
+    @Transactional(readOnly = true)
+    public List<com.qqmu.jync.repository.EtlTaskRepository.NameOption> namesByIds(
+            List<Long> ids) {
+        return ids.isEmpty() ? List.of() : taskRepository.findNameOptionsByIdIn(ids);
     }
 
     @Transactional(readOnly = true)
@@ -355,7 +363,11 @@ public class EtlTaskService {
             // Register before queueing, not inside the worker: the list reads "running" from
             // the guard the moment submit succeeds, so a queued run must already have a handle
             // for the cancel button to reach. (The worker may wait behind two long runs.)
-            control = runControl.registerTask(id, batchIdOf(id));
+            Long batchId = batchIdOf(id);
+            control = runControl.registerTask(id, batchId);
+            // A shared row from submit time makes the queued run visible (and cancelable)
+            // on other nodes before a worker picks it up.
+            progressStore.queueTask(id, batchId, trigger, Instant.now(), control.runToken());
             EtlRunControl.Handle queued = control;
             executor.execute(() -> {
                 try {
@@ -378,6 +390,7 @@ public class EtlTaskService {
             if (control != null) {
                 runControl.release(control);
             }
+            progressStore.finishTask(id);
             recordSkipped(id, trigger, "queue full");
             guard.release(id);
             throw new IllegalStateException("error.etl.queue.full");
@@ -385,6 +398,7 @@ public class EtlTaskService {
             if (control != null) {
                 runControl.release(control);
             }
+            progressStore.finishTask(id);
             guard.release(id);
             throw e;
         }
@@ -484,11 +498,10 @@ public class EtlTaskService {
                             control);
                 } catch (IllegalArgumentException e) {
                     result = EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM, e.getMessage());
-                } finally {
-                    progressStore.finishTask(id);
                 }
             }
         } finally {
+            progressStore.finishTask(id);
             runControl.release(control);
         }
 

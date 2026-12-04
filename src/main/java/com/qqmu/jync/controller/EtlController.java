@@ -135,19 +135,19 @@ public class EtlController {
         Map<Long, Boolean> batchRunning = new HashMap<>();
         Map<Long, java.time.Instant> nextRuns = new HashMap<>();
         Map<Long, java.time.Instant> nextBatchRuns = new HashMap<>();
-        List<EtlTask> standaloneTasks = List.of();
+        List<com.qqmu.jync.repository.EtlTaskListRow> standaloneTasks = List.of();
         List<EtlBatch> batches = List.of();
         Map<Long, Long> memberCounts = Map.of();
-        List<EtlTask> expandedMembers = List.of();
+        List<com.qqmu.jync.repository.EtlTaskListRow> expandedMembers = List.of();
         Pager memberPager = null;
 
         if (!batchesView) {
             standaloneTasks = etlTaskService.searchStandalone(
                     query, statusKey, taskFilterIds, request);
-            for (EtlTask task : standaloneTasks) {
-                running.put(task.getId(), etlTaskService.isRunning(task.getId()));
+            for (com.qqmu.jync.repository.EtlTaskListRow task : standaloneTasks) {
+                running.put(task.id(), etlTaskService.isRunning(task.id()));
                 if (etlScheduler != null) {
-                    nextRuns.put(task.getId(), etlScheduler.nextRun(task.getId()));
+                    nextRuns.put(task.id(), etlScheduler.nextRun(task.id()));
                 }
             }
         } else {
@@ -173,8 +173,8 @@ public class EtlController {
                 };
                 expandedMembers = etlBatchService.membersPage(expandedBatchId, memberNeedle,
                         PageRequest.of(memberPager.getPage() - 1, 10, sort));
-                for (EtlTask member : expandedMembers) {
-                    running.put(member.getId(), etlTaskService.isRunning(member.getId()));
+                for (com.qqmu.jync.repository.EtlTaskListRow member : expandedMembers) {
+                    running.put(member.id(), etlTaskService.isRunning(member.id()));
                 }
             } else {
                 expandedBatchId = null;
