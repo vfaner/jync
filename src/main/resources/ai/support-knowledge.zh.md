@@ -473,6 +473,14 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 - 目标 schema/表名按目标方言加引号：MySQL 反引号、PostgreSQL/Oracle/DM 双引号、SQL Server 方括号；Oracle 系按大写折叠，PostgreSQL 保留配置大小写。ETL 任务不读取实时同步里的「保持源端大小写」开关，Oracle / 达梦目标仍按大写建表写入。
 - MongoDB 原生源按采样文档推断目标列；运行中遇到采样未覆盖的字段会中止并报错，不会静默丢字段。Oracle 预检中的 ORA-00942 只给警告：既可能是表不存在，也可能是账号看不到。
 
+## ETL 写入 Kafka
+
+- ETL 任务和批次都可以把取数结果发布到 Kafka 目标：新建任务时「目标类型」选 Kafka 再选目标；批次整体选 Kafka 后只支持主键更新（UPSERT），成员仍可逐表改取数 SQL。
+- Kafka 目标只接受追加与主键更新两种模式，两者都按键发布 `op=UPSERT` 事件；主键列必填且必须出现在取数结果里。不支持覆盖/范围覆盖、前后置 SQL、断点续跑与范围条件：Kafka 没有目标表可删，也不保存消费位点。
+- 任务里的「事件表名」用于事件头 `jync-table` 和 topic 模板的 `{table}`；实际 topic 由 Kafka 目标上的模板、批次 id / 任务 id 与源 schema 解析。消息头另带 `jync-etl-task`。
+- 预检会探测源查询、主键列、topic 模板解析与 Broker 可达性。写入是 at-least-once：失败重跑会重复投递，业务按 key 幂等。
+- 删除仍被 ETL 任务或批次引用的 Kafka 目标会被拒绝；要停用相关任务或批次并删除后再删目标。
+
 ## 结构同步
 
 结构同步对比源与目标的表、索引、视图、存储过程/函数，生成可审阅的 DDL 后执行。跨数据库
@@ -523,7 +531,7 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 
 ## Kafka 业务出口
 
-- 目标类型选 Kafka；Kafka **只作业务出口**，不作源，也不是 Jync 内部事件中转。只支持日志 CDC（MySQL binlog、PG 逻辑解码、Oracle/达梦 LogMiner、SQL Server CDC、崖山 YStream）；轮询 / 全表比对、Redis 缓存目标与专属迁移都不适用。
+- 目标类型选 Kafka；Kafka **只作业务出口**（CDC 与 ETL 都可以发布），不作源，也不是 Jync 内部事件中转。只支持日志 CDC（MySQL binlog、PG 逻辑解码、Oracle/达梦 LogMiner、SQL Server CDC、崖山 YStream）；轮询 / 全表比对、Redis 缓存目标与专属迁移都不适用。
 - 每个目标可配：broker 地址、topic 模板（单 topic 或 `{table}` / `{schema}` / `{projectId}`）、记录 key（schema+表+主键，或仅主键；仅主键适合按表分 topic）、DELETE 格式（JSON 或 tombstone）、初始快照开关、压缩 / linger / max request，以及 SASL/SSL（PLAIN、SCRAM-SHA-256/512，可自定义 truststore/keystore，密码加密保存）。
 - 事件是 UTF-8 JSON：key 为 `{"schema","table","pk"}` 或 `{"pk":...}`；value 的 `event=jync.change`，`op` 为 `SNAPSHOT` / `UPSERT` / `DELETE`，带 `pk`、`after`、`at`；消息头另有 `jync-op` / `jync-schema` / `jync-table` / `jync-project`。投递语义是 **at-least-once**，业务按 `(table, pk)` 幂等消费；不启用 Kafka 事务，不承诺 exactly-once。
 - 初始快照：目标关闭「跳过全量」时，首次启动先发存量行的 `SNAPSHOT`，再发之后的变更；开启则只发启动后的变更。重建基线会重新发快照。开启 tombstone 后 DELETE 的 value 为 `null`，compacted topic 才会真正删除 key；JSON 模式则发普通 DELETE 事件。
@@ -841,15 +849,16 @@ sync.audit-retention-days，每小时自动清理，设 0 关闭）；ETL 运行
 - 可查当前生效的告警（同步失败、轮询卡死、CDC 停摆、数据漂移、连接不健康、PG slot 积压、
   DDL 被跳过）。
 - 可查 ETL 任务状态（etl_status）：启用、调度方式（手动/定时）、是否批次成员（batchId）、
-  是否运行/排队/其他节点执行、实时进度、最近结果与跳过列、下次触发时间；可按名称找任务，
-  不传参数时列出最新 10 个，列表同样带 batchId。
+  目标类型与名称（数据库连接 / Kafka 目标）、是否运行/排队/其他节点执行、实时进度、最近结果
+  与跳过列、下次触发时间；可按名称找任务，不传参数时列出最新 10 个，列表同样带 batchId。
 - 可诊断单个 ETL 任务（diagnose_etl_task）：启用、调度方式、Cron 是否有效、是否在运行
-  （含排队中与其他节点执行）、实时进度、两端连接名、最近结果与跳过列，以及最近 20 次运行
+  （含排队中与其他节点执行）、实时进度、源连接与目标（数据库或 Kafka）名称、最近结果
+  与跳过列，以及最近 20 次运行
   的触发方式、耗时、读取/写入行数、取消/跳过标记和时间，用于区分「运行正常但没有新数据」
   与「一直失败」。结果里 batchId 非空表示它是批次成员，与同批次任务共享连接与调度。
 - 可查最近 1–168 小时内失败或取消的 ETL 任务/批次运行（recent_etl_failures）：任务与批次
   按时间合并，跳过触发不计，取消会标注；错误摘要只对最新一次运行存在，并按对话语言显示。
-- 可查 ETL 批次状态（etl_batch_status）：启用、Cron/手动、两端连接名、成员数、是否在运行
+- 可查 ETL 批次状态（etl_batch_status）：启用、Cron/手动、两端连接名与目标类型、成员数、是否在运行
   （含排队与其他节点）、成员完成数与实时行数、最近结果，以及最近 10 次批次运行的触发方式、
   耗时、成员成功/失败/跳过数与读写行数；用于回答「这个批次为什么没跑/跑到哪一张表」。
 - 可列出专属迁移任务（list_migrations），并诊断单个任务（diagnose_migration）：迁移类型、

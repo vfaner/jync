@@ -41,7 +41,8 @@ class EtlBatchStatusToolTest {
     private final DatabaseConfigService configs = mock(DatabaseConfigService.class);
     private final EtlProgressStore progressStore = mock(EtlProgressStore.class);
     private final EtlBatchStatusTool tool =
-            new EtlBatchStatusTool(batches, configs, progressStore, mock(EtlResultText.class));
+            new EtlBatchStatusTool(batches, configs, progressStore, mock(EtlResultText.class),
+                    mock(com.qqmu.jync.service.kafka.KafkaTargetService.class));
 
     private String run(ObjectNode args) {
         return mapper.writeValueAsString(tool.execute(args, ctx));

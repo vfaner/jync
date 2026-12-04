@@ -223,6 +223,23 @@ class KafkaTargetServiceTest {
     }
 
     @Test
+    void anEtlBatchOrTaskReferencingTheTargetBlocksDeletion() {
+        KafkaTarget stored = target();
+        when(targets.findById(TARGET_ID)).thenReturn(Optional.of(stored));
+        com.qqmu.jync.repository.EtlBatchRepository batches =
+                mock(com.qqmu.jync.repository.EtlBatchRepository.class);
+        when(batches.existsByTargetKindAndTargetDbId(
+                com.qqmu.jync.model.EtlTargetKind.KAFKA, TARGET_ID)).thenReturn(true);
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                service, "etlBatches", batches);
+
+        assertThatThrownBy(() -> service.delete(TARGET_ID, actor))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("error.kafka.target.inUse");
+        verify(targets, never()).deleteById(TARGET_ID);
+    }
+
+    @Test
     void aRunningProjectRefusesTheEditBeforeAnythingIsCleared() {
         KafkaTarget stored = target();
         when(targets.findByName("events")).thenReturn(Optional.of(stored));

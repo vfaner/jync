@@ -65,7 +65,7 @@
                     <tbody>
                     <tr>
                         <td class="muted" th:text="#{etl.route}">Source → target</td>
-                        <td th:text="|${connectionNames.get(batch.sourceDbId)} → ${connectionNames.get(batch.targetDbId)}|">
+                        <td th:text="|${connectionNames.get(batch.sourceDbId)} → ${batch.targetKindOrDefault.name() == 'KAFKA' ? (kafkaTargetNames.get(batch.targetDbId) ?: batch.targetDbId) : connectionNames.get(batch.targetDbId)}|">
                             src → dst
                         </td>
                     </tr>

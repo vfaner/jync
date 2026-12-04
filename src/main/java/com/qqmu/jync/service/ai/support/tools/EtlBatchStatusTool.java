@@ -14,6 +14,8 @@ import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlBatchRun;
 import com.qqmu.jync.model.EtlProgress;
+import com.qqmu.jync.model.EtlTargetKind;
+import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.ai.support.SupportArgs;
 import com.qqmu.jync.service.ai.support.SupportTool;
@@ -21,6 +23,7 @@ import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.etl.EtlBatchService;
 import com.qqmu.jync.service.etl.EtlProgressStore;
 import com.qqmu.jync.service.etl.EtlResultText;
+import com.qqmu.jync.service.kafka.KafkaTargetService;
 
 import tools.jackson.databind.JsonNode;
 
@@ -42,13 +45,16 @@ public class EtlBatchStatusTool implements SupportTool {
     private final DatabaseConfigService configs;
     private final EtlProgressStore progressStore;
     private final EtlResultText resultText;
+    private final KafkaTargetService kafkaTargets;
 
     public EtlBatchStatusTool(EtlBatchService batches, DatabaseConfigService configs,
-                              EtlProgressStore progressStore, EtlResultText resultText) {
+                              EtlProgressStore progressStore, EtlResultText resultText,
+                              KafkaTargetService kafkaTargets) {
         this.batches = batches;
         this.configs = configs;
         this.progressStore = progressStore;
         this.resultText = resultText;
+        this.kafkaTargets = kafkaTargets;
     }
 
     public String name() {
@@ -56,7 +62,7 @@ public class EtlBatchStatusTool implements SupportTool {
     }
 
     public String description() {
-        return "Read ETL batch state: enabled, cron (manual when empty), source/target names, "
+        return "Read ETL batch state: enabled, cron (manual when empty), source/target names and target kind, "
                 + "member count, whether it is running (including a queued run on another "
                 + "node), live member/row progress, the latest result, and the last 10 runs "
                 + "with trigger, duration, member/count and row stats. Pass batchId for one "
@@ -101,6 +107,8 @@ public class EtlBatchStatusTool implements SupportTool {
             row.put("id", batch.getId());
             row.put("name", batch.getName());
             row.put("enabled", batch.getEnabled());
+            row.put("targetKind", batch.getTargetKindOrDefault().name());
+            row.put("target", target(batch));
             row.put("cron", batch.getCronExpression());
             row.put("scheduleMode", scheduleMode(batch));
             row.put("memberCount", counts.getOrDefault(batch.getId(), 0L));
@@ -124,7 +132,8 @@ public class EtlBatchStatusTool implements SupportTool {
         out.put("cron", batch.getCronExpression());
         out.put("scheduleMode", scheduleMode(batch));
         out.put("source", connection(batch.getSourceDbId()));
-        out.put("target", connection(batch.getTargetDbId()));
+        out.put("targetKind", batch.getTargetKindOrDefault().name());
+        out.put("target", target(batch));
         out.put("memberCount", batches.countMembers(batch.getId()));
         out.put("totalRowsWritten", batches.totalRowsWritten(batch.getId()));
         out.put("lastRunTime", instant(batch.getLastRunTime()));
@@ -239,6 +248,30 @@ public class EtlBatchStatusTool implements SupportTool {
         out.put("rowsPerSecond", progress.getRowsPerSecond());
         out.put("cancelRequestedAt", instant(progress.getCancelRequestedAt()));
         out.put("cancelReason", progress.getCancelReason());
+        return out;
+    }
+
+    private Map<String, Object> target(EtlBatch batch) {
+        Long id = batch.getTargetDbId();
+        if (batch.getTargetKindOrDefault() != EtlTargetKind.KAFKA) {
+            return connection(id);
+        }
+        if (id == null || kafkaTargets == null) {
+            return null;
+        }
+        KafkaTarget kafka;
+        try {
+            kafka = kafkaTargets.find(id).orElse(null);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (kafka == null) {
+            return null;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", kafka.getId());
+        out.put("name", kafka.getName());
+        out.put("type", "KAFKA");
         return out;
     }
 

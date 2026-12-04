@@ -13,6 +13,9 @@ import com.qqmu.jync.model.EtlTask;
 @Transactional(readOnly = true)
 public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
 
+    boolean existsByTargetKindAndTargetDbId(com.qqmu.jync.model.EtlTargetKind targetKind,
+                                            Long targetDbId);
+
     /**
      * Label-only projection for pickers and name maps. A full {@code findAll()} drags every
      * task's SQL body and variables along; these screens only print the name.
@@ -41,7 +44,7 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
      * {@code status} is ALL / MANUAL / ENABLED / DISABLED / RUNNING; RUNNING matches the ids
      * this node or another node currently holds.
      */
-    @Query("select new com.qqmu.jync.repository.EtlTaskListRow(t.id, t.name, t.description, t.batchId, t.sourceDbId, t.targetDbId, t.targetTable, t.writeMode, t.cronExpression, t.enabled, t.lastRunTime, t.lastRunSuccess, t.lastRunResult, t.ownerUsername) from EtlTask t where t.batchId is null "
+    @Query("select new com.qqmu.jync.repository.EtlTaskListRow(t.id, t.name, t.description, t.batchId, t.sourceDbId, t.targetDbId, t.targetKind, t.targetTable, t.writeMode, t.cronExpression, t.enabled, t.lastRunTime, t.lastRunSuccess, t.lastRunResult, t.ownerUsername) from EtlTask t where t.batchId is null "
             + "and (:q is null or lower(t.name) like lower(concat(concat('%', :q), '%'))) "
             + "and (:status = 'ALL' "
             + " or (:status = 'MANUAL' and (t.cronExpression is null or coalesce(length(trim(t.cronExpression)), 0) = 0)) "
@@ -70,7 +73,7 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
     long countByBatchId(Long batchId);
 
     /** Expanded members filtered by name or target table; sorting is applied through Pageable. */
-    @Query("select new com.qqmu.jync.repository.EtlTaskListRow(t.id, t.name, t.description, t.batchId, t.sourceDbId, t.targetDbId, t.targetTable, t.writeMode, t.cronExpression, t.enabled, t.lastRunTime, t.lastRunSuccess, t.lastRunResult, t.ownerUsername) from EtlTask t where t.batchId = :batchId and (:q is null "
+    @Query("select new com.qqmu.jync.repository.EtlTaskListRow(t.id, t.name, t.description, t.batchId, t.sourceDbId, t.targetDbId, t.targetKind, t.targetTable, t.writeMode, t.cronExpression, t.enabled, t.lastRunTime, t.lastRunSuccess, t.lastRunResult, t.ownerUsername) from EtlTask t where t.batchId = :batchId and (:q is null "
             + "or lower(t.name) like lower(concat(concat('%', :q), '%')) "
             + "or lower(t.targetTable) like lower(concat(concat('%', :q), '%')))")
     List<EtlTaskListRow> searchMembers(@Param("batchId") Long batchId, @Param("q") String q,

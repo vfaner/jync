@@ -18,13 +18,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import com.qqmu.jync.service.auth.AccessGuard;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlBatch;
+import com.qqmu.jync.model.EtlTargetKind;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlWriteMode;
+import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.repository.EtlBatchRepository;
 import com.qqmu.jync.repository.EtlBatchRunRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
@@ -487,6 +490,46 @@ class EtlBatchServiceTest {
     }
 
     @Test
+    void cloningAKafkaBatchKeepsTheKafkaTargetKindAndId() {
+        EtlBatch original = batch(5L);
+        original.setTargetKind(EtlTargetKind.KAFKA);
+        original.setTargetDbId(11L);
+        EtlTask member = member(7L, 5L);
+        member.setTargetTable("orders");
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(original));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(member));
+        when(batchRepository.save(any())).thenAnswer(invocation -> {
+            EtlBatch saved = invocation.getArgument(0);
+            saved.setId(9L);
+            return saved;
+        });
+        when(databaseConfigService.findById(1L))
+                .thenReturn(Optional.of(config(1L, DatabaseType.MYSQL)));
+        KafkaTarget target = new KafkaTarget();
+        target.setId(11L);
+        target.setName("events");
+        com.qqmu.jync.service.kafka.KafkaTargetService kafka =
+                mock(com.qqmu.jync.service.kafka.KafkaTargetService.class);
+        when(kafka.find(11L)).thenReturn(Optional.of(target));
+        ReflectionTestUtils.setField(service, "kafkaTargets", kafka);
+
+        service.clone(5L, "nightly copy", null, null, AccessGuard.system());
+
+        ArgumentCaptor<EtlBatch> savedBatch = ArgumentCaptor.forClass(EtlBatch.class);
+        verify(batchRepository).save(savedBatch.capture());
+        assertThat(savedBatch.getValue().getTargetKindOrDefault())
+                .isEqualTo(EtlTargetKind.KAFKA);
+        assertThat(savedBatch.getValue().getTargetDbId()).isEqualTo(11L);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<EtlTask>> savedTasks = ArgumentCaptor.forClass(List.class);
+        verify(taskRepository).saveAll(savedTasks.capture());
+        assertThat(savedTasks.getValue()).singleElement().satisfies(task -> {
+            assertThat(task.getTargetKindOrDefault()).isEqualTo(EtlTargetKind.KAFKA);
+            assertThat(task.getTargetDbId()).isEqualTo(11L);
+        });
+    }
+
+    @Test
     void cloningRequiresAName() {
         when(batchRepository.findById(5L)).thenReturn(Optional.of(batch(5L)));
 
@@ -827,6 +870,110 @@ class EtlBatchServiceTest {
 
         assertThat(member.getWriteMode()).isEqualTo(EtlWriteMode.UPSERT);
         assertThat(member.getUpsertKeyColumns()).isEqualTo("id");
+    }
+
+    @Test
+    void creatingAKafkaBatchBuildsKeyedUpsertMembers() {
+        EtlBatch form = form();
+        form.setTargetKind(EtlTargetKind.KAFKA);
+        form.setTargetDbId(11L);
+        when(databaseConfigService.findById(1L))
+                .thenReturn(Optional.of(config(1L, DatabaseType.MYSQL)));
+        stubCatalog("t1");
+        KafkaTarget target = new KafkaTarget();
+        target.setId(11L);
+        target.setName("events");
+        com.qqmu.jync.service.kafka.KafkaTargetService kafka =
+                mock(com.qqmu.jync.service.kafka.KafkaTargetService.class);
+        when(kafka.find(11L)).thenReturn(Optional.of(target));
+        ReflectionTestUtils.setField(service, "kafkaTargets", kafka);
+        when(batchRepository.save(any())).thenAnswer(invocation -> {
+            EtlBatch saved = invocation.getArgument(0);
+            saved.setId(9L);
+            return saved;
+        });
+
+        service.createWithTables(form, List.of("t1"), EtlWriteMode.UPSERT, "id",
+                AccessGuard.system());
+
+        ArgumentCaptor<EtlBatch> savedBatch = ArgumentCaptor.forClass(EtlBatch.class);
+        verify(batchRepository).save(savedBatch.capture());
+        assertThat(savedBatch.getValue().getTargetKindOrDefault())
+                .isEqualTo(EtlTargetKind.KAFKA);
+        assertThat(savedBatch.getValue().getTargetDbId()).isEqualTo(11L);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<EtlTask>> savedTasks = ArgumentCaptor.forClass(List.class);
+        verify(taskRepository).saveAll(savedTasks.capture());
+        assertThat(savedTasks.getValue()).singleElement().satisfies(task -> {
+            assertThat(task.getTargetKindOrDefault()).isEqualTo(EtlTargetKind.KAFKA);
+            assertThat(task.getTargetDbId()).isEqualTo(11L);
+            assertThat(task.getTargetTable()).isEqualTo("t1");
+            assertThat(task.getWriteMode()).isEqualTo(EtlWriteMode.UPSERT);
+            assertThat(task.getUpsertKeyColumns()).isEqualTo("id");
+        });
+    }
+
+    @Test
+    void aKafkaBatchOnlyAcceptsUpsert() {
+        EtlBatch form = form();
+        form.setTargetKind(EtlTargetKind.KAFKA);
+        form.setTargetDbId(11L);
+
+        assertThatThrownBy(() -> service.createWithTables(form, List.of("t1"),
+                EtlWriteMode.APPEND, null, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.kafka.batchMode");
+        verify(batchRepository, never()).save(any());
+    }
+
+    @Test
+    void addingTablesToAKafkaBatchKeepsTheKafkaTargetKind() {
+        EtlBatch batch = batch(5L);
+        batch.setTargetKind(EtlTargetKind.KAFKA);
+        batch.setTargetDbId(11L);
+        EtlTask existing = member(7L, 5L);
+        existing.setTargetKind(EtlTargetKind.KAFKA);
+        existing.setTargetTable("t1");
+        existing.setWriteMode(EtlWriteMode.UPSERT);
+        existing.setUpsertKeyColumns("id");
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(existing));
+        when(databaseConfigService.findById(1L))
+                .thenReturn(Optional.of(config(1L, DatabaseType.MYSQL)));
+        stubCatalog("t1", "t2");
+        KafkaTarget target = new KafkaTarget();
+        target.setId(11L);
+        target.setName("events");
+        com.qqmu.jync.service.kafka.KafkaTargetService kafka =
+                mock(com.qqmu.jync.service.kafka.KafkaTargetService.class);
+        when(kafka.find(11L)).thenReturn(Optional.of(target));
+        ReflectionTestUtils.setField(service, "kafkaTargets", kafka);
+
+        service.addTables(5L, List.of("t2"), AccessGuard.system());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<EtlTask>> saved = ArgumentCaptor.forClass(List.class);
+        verify(taskRepository).saveAll(saved.capture());
+        assertThat(saved.getValue()).singleElement().satisfies(task -> {
+            assertThat(task.getTargetKindOrDefault()).isEqualTo(EtlTargetKind.KAFKA);
+            assertThat(task.getTargetDbId()).isEqualTo(11L);
+            assertThat(task.getWriteMode()).isEqualTo(EtlWriteMode.UPSERT);
+            assertThat(task.getUpsertKeyColumns()).isEqualTo("id");
+        });
+    }
+
+    @Test
+    void aKafkaBatchRefusesADatabaseWriteMode() {
+        EtlBatch batch = batch(5L);
+        batch.setTargetKind(EtlTargetKind.KAFKA);
+        batch.setTargetDbId(11L);
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+
+        assertThatThrownBy(() -> service.setMembersWriteMode(5L, EtlWriteMode.APPEND, null,
+                AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.kafka.batchMode");
+        verify(taskRepository, never()).saveAll(any());
     }
 
     private void stubCatalog(String... tables) {

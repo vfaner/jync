@@ -4,6 +4,8 @@ import java.time.Instant;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
@@ -13,6 +15,8 @@ import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 
 import org.hibernate.annotations.JdbcType;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import lombok.Getter;
 import lombok.Setter;
@@ -46,8 +50,22 @@ public class EtlBatch {
     @Column(name = "source_db_id", nullable = false)
     private Long sourceDbId;
 
+    /**
+     * The target id in the namespace selected by {@link #targetKind}: a database connection id
+     * for JDBC, a Kafka target id for KAFKA.
+     */
     @Column(name = "target_db_id", nullable = false)
     private Long targetDbId;
+
+    @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "target_kind", length = 16)
+    private EtlTargetKind targetKind = EtlTargetKind.JDBC;
+
+    /** Null (old rows) means JDBC. */
+    public EtlTargetKind getTargetKindOrDefault() {
+        return targetKind == null ? EtlTargetKind.JDBC : targetKind;
+    }
 
     /** Cron for the whole group; members carry no schedule of their own. */
     @Column(name = "cron_expression", length = 128)
@@ -94,6 +112,9 @@ public class EtlBatch {
         this.updatedAt = now;
         if (this.enabled == null) {
             this.enabled = false;
+        }
+        if (this.targetKind == null) {
+            this.targetKind = EtlTargetKind.JDBC;
         }
     }
 

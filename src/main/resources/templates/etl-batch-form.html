@@ -62,7 +62,23 @@
                             </div>
                         </div>
 
-                        <div class="grid-2">
+                        <div class="field" id="etl-batch-target-kind-field">
+                            <label th:text="#{etl.targetKind}">Target type</label>
+                            <div class="radio-row">
+                                <label class="radio-inline">
+                                    <input type="radio" name="targetKind" value="JDBC"
+                                           th:checked="${batch.targetKindOrDefault.name() == 'JDBC'}">
+                                    <span th:text="#{etl.targetKind.jdbc}">Database</span>
+                                </label>
+                                <label class="radio-inline">
+                                    <input type="radio" name="targetKind" value="KAFKA"
+                                           th:checked="${batch.targetKindOrDefault.name() == 'KAFKA'}">
+                                    <span th:text="#{etl.targetKind.kafka}">Kafka</span>
+                                </label>
+                            </div>
+                            <div class="help" th:text="#{etl.batch.targetKind.help}">Kafka batches publish each table's query result as keyed UPSERT events.</div>
+                        </div>
+                        <div class="grid-2" id="etl-batch-target-fields">
                             <div class="field">
                                 <label for="sourceDbId">
                                     <svg class="ico"><use href="#box-arrow-up-right"/></svg>
@@ -76,7 +92,7 @@
                                             th:text="|${db.name} · #{${'db.type.' + db.type.name()}}|">db</option>
                                 </select>
                             </div>
-                            <div class="field">
+                            <div class="field" id="etl-batch-target-db-field">
                                 <label for="targetDbId">
                                     <svg class="ico"><use href="#box-arrow-in-down-left"/></svg>
                                     <span th:text="#{etl.batch.target}">Target connection</span><span class="req">*</span>
@@ -84,10 +100,25 @@
                                 <select class="select" id="targetDbId" name="targetDbId" required>
                                     <option value="" th:text="#{project.selectDatabase}">-- select --</option>
                                     <option th:each="db : ${targetConnections}" th:value="${db.id}"
-                                            th:selected="${batch.targetDbId != null and db.id == batch.targetDbId}"
+                                            th:selected="${batch.targetKindOrDefault.name() == 'JDBC'
+                                                          and batch.targetDbId != null and db.id == batch.targetDbId}"
                                             th:text="|${db.name} · #{${'db.type.' + db.type.name()}}|">db</option>
                                 </select>
                                 <div class="help" th:text="#{etl.batch.lockedHint}">Source and target cannot change after the batch is created.</div>
+                            </div>
+                            <div class="field is-hidden" id="etl-batch-target-kafka-field">
+                                <label for="targetKafkaId">
+                                    <svg class="ico"><use href="#send"/></svg>
+                                    <span th:text="#{etl.targetKafka}">Kafka target</span><span class="req">*</span>
+                                </label>
+                                <select class="select" id="targetKafkaId" name="targetDbId">
+                                    <option value="" th:text="#{project.selectDatabase}">-- select --</option>
+                                    <option th:each="kt : ${kafkaTargets}" th:value="${kt.id}"
+                                            th:selected="${batch.targetKindOrDefault.name() == 'KAFKA'
+                                                          and batch.targetDbId != null and kt.id == batch.targetDbId}"
+                                            th:text="|${kt.name} · ${kt.topicTemplate}|">kafka</option>
+                                </select>
+                                <div class="help" th:text="#{etl.batch.targetKafkaHint}">Each member publishes its query result as keyed UPSERT events.</div>
                             </div>
                         </div>
 
@@ -155,6 +186,7 @@
                 <input type="hidden" name="returnTo" th:value="${returnTo}">
                 <input type="hidden" name="sourceDbId" th:value="${batch.sourceDbId}">
                 <input type="hidden" name="targetDbId" th:value="${batch.targetDbId}">
+                <input type="hidden" name="targetKind" th:value="${batch.targetKindOrDefault.name()}">
 
                 <div class="card">
                     <div class="card-head">
@@ -183,7 +215,10 @@
                             </div>
                             <div class="field">
                                 <label th:text="#{etl.batch.target}">Target connection</label>
-                                <div class="input" th:text="${connectionNames.get(batch.targetDbId)} ?: '—'">—</div>
+                                <div class="input"
+                                     th:text="${batch.targetKindOrDefault.name() == 'KAFKA'
+                                              ? (kafkaTargetNames.get(batch.targetDbId) ?: '—')
+                                              : (connectionNames.get(batch.targetDbId) ?: '—')}">—</div>
                             </div>
                         </div>
 
@@ -296,8 +331,10 @@
                                 <label for="bulk-mode" th:text="#{etl.writeMode}">Write mode</label>
                                 <select class="select" id="bulk-mode" name="mode"
                                         style="max-width:320px" data-role="batch-write-mode">
-                                    <option value="OVERWRITE" th:text="#{etl.mode.OVERWRITE}">Overwrite</option>
-                                    <option value="APPEND" th:text="#{etl.mode.APPEND}">Append</option>
+                                    <option value="OVERWRITE" th:if="${batch.targetKindOrDefault.name() != 'KAFKA'}"
+                                            th:text="#{etl.mode.OVERWRITE}">Overwrite</option>
+                                    <option value="APPEND" th:if="${batch.targetKindOrDefault.name() != 'KAFKA'}"
+                                            th:text="#{etl.mode.APPEND}">Append</option>
                                     <option value="UPSERT" th:text="#{etl.mode.UPSERT}">Upsert by key</option>
                                 </select>
                             </div>
@@ -367,10 +404,17 @@
                         </div>
                         <div class="field">
                             <label for="clone-target" th:text="#{etl.batch.target}">Target connection</label>
-                            <select class="select" id="clone-target" name="targetDbId" required>
+                            <select class="select" id="clone-target" name="targetDbId" required
+                                    th:if="${batch.targetKindOrDefault.name() != 'KAFKA'}">
                                 <option th:each="db : ${targetConnections}" th:value="${db.id}"
                                         th:selected="${batch.targetDbId != null and db.id == batch.targetDbId}"
                                         th:text="|${db.name} · #{${'db.type.' + db.type.name()}}|">db</option>
+                            </select>
+                            <select class="select" id="clone-target-kafka" name="targetDbId" required
+                                    th:if="${batch.targetKindOrDefault.name() == 'KAFKA'}">
+                                <option th:each="kt : ${kafkaTargets}" th:value="${kt.id}"
+                                        th:selected="${batch.targetDbId != null and kt.id == batch.targetDbId}"
+                                        th:text="${kt.name}">kafka</option>
                             </select>
                         </div>
                     </div>
@@ -414,5 +458,39 @@
 </div>
 
 <th:block th:fragment="scripts" th:remove="tag"></th:block>
+<script>
+(function () {
+    var field = document.getElementById('etl-batch-target-kind-field');
+    var db = document.getElementById('etl-batch-target-db-field');
+    var kafka = document.getElementById('etl-batch-target-kafka-field');
+    if (!field || !db || !kafka) { return; }
+    var dbSelect = db.querySelector('select');
+    var kafkaSelect = kafka.querySelector('select');
+    function apply() {
+        var checked = field.querySelector('input[name="targetKind"]:checked');
+        var kafkaMode = checked && checked.value === 'KAFKA';
+        db.classList.toggle('is-hidden', kafkaMode);
+        kafka.classList.toggle('is-hidden', !kafkaMode);
+        dbSelect.disabled = kafkaMode;
+        kafkaSelect.disabled = !kafkaMode;
+        dbSelect.required = !kafkaMode;
+        kafkaSelect.required = kafkaMode;
+        var mode = document.getElementById('writeMode');
+        if (mode) {
+            for (var i = 0; i < mode.options.length; i++) {
+                var option = mode.options[i];
+                option.disabled = kafkaMode && option.value !== 'UPSERT';
+            }
+            if (kafkaMode && mode.value !== 'UPSERT') {
+                mode.value = 'UPSERT';
+                mode.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+        }
+    }
+    field.querySelectorAll('input[name="targetKind"]').forEach(
+            function (radio) { radio.addEventListener('change', apply); });
+    apply();
+})();
+</script>
 </body>
 </html>

@@ -30,6 +30,7 @@ import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlProgress;
 import com.qqmu.jync.model.EtlRun;
+import com.qqmu.jync.model.EtlTargetKind;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.service.etl.EtlBatchService;
@@ -60,6 +61,8 @@ public class EtlController {
     private EtlProgressStore progressStore;
     private final EtlPrecheckService precheckService;
     private final EtlBatchService etlBatchService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargets;
 
     public EtlController(EtlTaskService etlTaskService, EtlPrecheckService precheckService,
                          EtlBatchService etlBatchService) {
@@ -236,6 +239,7 @@ public class EtlController {
         model.addAttribute("nextRuns", nextRuns);
         model.addAttribute("nextBatchRuns", nextBatchRuns);
         model.addAttribute("connectionNames", connectionNames());
+        model.addAttribute("kafkaTargetNames", kafkaTargetNames());
         return "etl-list";
     }
 
@@ -275,6 +279,7 @@ public class EtlController {
         addLastRun(model, runs);
         addTrend(model, runs);
         model.addAttribute("connectionNames", connectionNames());
+        model.addAttribute("kafkaTargetNames", kafkaTargetNames());
         return "etl-detail";
     }
 
@@ -469,6 +474,17 @@ public class EtlController {
         model.addAttribute("connections", sources);
         model.addAttribute("targetConnections", EtlConnectionOptions.targets(connections,
                 task == null ? null : task.getTargetDbId(), scope));
+        List<com.qqmu.jync.model.KafkaTarget> kafkaOptions = kafkaTargets == null
+                ? List.of() : kafkaTargets.findAll().stream()
+                        .filter(target -> scope == null
+                                || scope.equals(target.getOwnerUsername()))
+                        .toList();
+        model.addAttribute("kafkaTargets", kafkaOptions);
+        Map<Long, String> kafkaNames = new HashMap<>();
+        for (com.qqmu.jync.model.KafkaTarget target : kafkaOptions) {
+            kafkaNames.put(target.getId(), target.getName());
+        }
+        model.addAttribute("kafkaTargetNames", kafkaNames);
         model.addAttribute("writeModes", EtlWriteMode.values());
         // The form shows the SQL box or the Mongo fields, never both. Render the half the
         // task actually uses on the first paint rather than letting app.js correct it, which
@@ -482,9 +498,15 @@ public class EtlController {
         // modes back and forth keeps what was typed.
         EtlWriteMode mode = task == null ? null : task.getWriteMode();
         model.addAttribute("rangeApplicable", mode == EtlWriteMode.RANGE_OVERWRITE);
+        // Kafka events always need a key, even in append mode, and Kafka rejects a resume key
+        // or range condition (there is no target table and no persisted consumer position).
+        boolean kafkaTarget = task != null
+                && task.getTargetKindOrDefault() == EtlTargetKind.KAFKA;
         // Same rule the runner and the save use, so a mode cannot show a field it never reads.
-        model.addAttribute("resumeApplicable", mode != null && mode.supportsResume());
-        model.addAttribute("upsertApplicable", mode == EtlWriteMode.UPSERT);
+        model.addAttribute("resumeApplicable",
+                !kafkaTarget && mode != null && mode.supportsResume());
+        model.addAttribute("upsertApplicable", mode == EtlWriteMode.UPSERT
+                || (kafkaTarget && mode == EtlWriteMode.APPEND));
     }
 
     /** True when the chosen source is a native MongoDB connection (collection + filter). */
@@ -548,6 +570,17 @@ public class EtlController {
         Map<Long, String> names = new HashMap<>();
         for (DatabaseConfig config : etlTaskService.connections()) {
             names.put(config.getId(), config.getName());
+        }
+        return names;
+    }
+
+    /** Kafka ids live in their own space; merging them into connectionNames would collide. */
+    private Map<Long, String> kafkaTargetNames() {
+        Map<Long, String> names = new HashMap<>();
+        if (kafkaTargets != null) {
+            for (com.qqmu.jync.model.KafkaTarget target : kafkaTargets.findAll()) {
+                names.put(target.getId(), target.getName());
+            }
         }
         return names;
     }

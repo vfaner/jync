@@ -2,6 +2,7 @@ package com.qqmu.jync.repository;
 
 import java.time.Instant;
 
+import com.qqmu.jync.model.EtlTargetKind;
 import com.qqmu.jync.model.EtlWriteMode;
 
 /**
@@ -13,8 +14,13 @@ import com.qqmu.jync.model.EtlWriteMode;
  * a name, route, schedule and last-run badge.
  */
 public record EtlTaskListRow(Long id, String name, String description, Long batchId,
-                             Long sourceDbId, Long targetDbId, String targetTable,
-                             EtlWriteMode writeMode, String cronExpression, Boolean enabled,
+                             Long sourceDbId, Long targetDbId, EtlTargetKind targetKind,
+                             String targetTable, EtlWriteMode writeMode, String cronExpression, Boolean enabled,
                              Instant lastRunTime, Boolean lastRunSuccess, String lastRunResult,
                              String ownerUsername) {
+
+    /** Nullable column on rows written before Kafka targets existed. */
+    public EtlTargetKind getTargetKindOrDefault() {
+        return targetKind == null ? EtlTargetKind.JDBC : targetKind;
+    }
 }

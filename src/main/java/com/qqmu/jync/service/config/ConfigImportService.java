@@ -27,6 +27,7 @@ import com.qqmu.jync.model.CdcPosition;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlCheckpoint;
+import com.qqmu.jync.model.EtlTargetKind;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.MetadataSnapshot;
 import com.qqmu.jync.model.MigrationConnection;
@@ -348,8 +349,12 @@ public class ConfigImportService {
             EtlBatch batch = new EtlBatch();
             batch.setName(dto.name());
             batch.setDescription(dto.description());
+            EtlTargetKind batchKind = dto.targetKind() == null
+                    ? EtlTargetKind.JDBC : dto.targetKind();
             batch.setSourceDbId(map(databaseIds, dto.sourceDbId()));
-            batch.setTargetDbId(map(databaseIds, dto.targetDbId()));
+            batch.setTargetDbId(batchKind == EtlTargetKind.KAFKA
+                    ? map(kafkaIds, dto.targetDbId()) : map(databaseIds, dto.targetDbId()));
+            batch.setTargetKind(batchKind);
             batch.setCronExpression(dto.cronExpression());
             batch.setEnabled(dto.enabled());
             batch.setTimeoutSeconds(dto.timeoutSeconds());
@@ -362,8 +367,12 @@ public class ConfigImportService {
             EtlTask task = new EtlTask();
             task.setName(dto.name());
             task.setDescription(dto.description());
+            EtlTargetKind taskKind = dto.targetKind() == null
+                    ? EtlTargetKind.JDBC : dto.targetKind();
             task.setSourceDbId(map(databaseIds, dto.sourceDbId()));
-            task.setTargetDbId(map(databaseIds, dto.targetDbId()));
+            task.setTargetDbId(taskKind == EtlTargetKind.KAFKA
+                    ? map(kafkaIds, dto.targetDbId()) : map(databaseIds, dto.targetDbId()));
+            task.setTargetKind(taskKind);
             task.setBatchId(map(batchIds, dto.batchId()));
             task.setSourceSql(dto.sourceSql());
             task.setSourceCollection(dto.sourceCollection());
@@ -493,17 +502,22 @@ public class ConfigImportService {
         }
         for (ConfigPackageDtos.EtlBatchDto batch : content.etlBatches()) {
             require(databaseIds, batch.sourceDbId());
-            require(databaseIds, batch.targetDbId());
+            requireTarget(batch.targetKind(), batch.targetDbId(), databaseIds, kafkaIds);
         }
         for (ConfigPackageDtos.EtlTaskDto task : content.etlTasks()) {
             require(databaseIds, task.sourceDbId());
-            require(databaseIds, task.targetDbId());
+            requireTarget(task.targetKind(), task.targetDbId(), databaseIds, kafkaIds);
             require(batchIds, task.batchId());
         }
         for (ConfigPackageDtos.MigrationTaskDto task : content.migrationTasks()) {
             require(migrationIds, task.sourceConnectionId());
             require(migrationIds, task.targetConnectionId());
         }
+    }
+
+    private static void requireTarget(EtlTargetKind kind, Long id,
+                                      Set<Long> databaseIds, Set<Long> kafkaIds) {
+        require(kind == EtlTargetKind.KAFKA ? kafkaIds : databaseIds, id);
     }
 
     private static void require(Set<Long> known, Long id) {

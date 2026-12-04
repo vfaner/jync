@@ -27,8 +27,11 @@ import com.qqmu.jync.model.ChangeLog;
 import com.qqmu.jync.model.ChangeType;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlCheckpoint;
+import com.qqmu.jync.model.EtlTargetKind;
 import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.OaAuthConfig;
 import com.qqmu.jync.model.Project;
@@ -47,6 +50,7 @@ import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.EtlBatchRepository;
 import com.qqmu.jync.repository.EtlCheckpointRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
+import com.qqmu.jync.repository.KafkaTargetRepository;
 import com.qqmu.jync.repository.MetadataSnapshotRepository;
 import com.qqmu.jync.repository.MigrationConnectionRepository;
 import com.qqmu.jync.repository.MigrationTaskRepository;
@@ -98,6 +102,8 @@ class ConfigImportServiceTest {
     @Autowired
     private RedisTargetRepository redisTargets;
     @Autowired
+    private KafkaTargetRepository kafkaTargets;
+    @Autowired
     private MigrationConnectionRepository migrationConnections;
     @Autowired
     private ProjectRepository projects;
@@ -147,6 +153,7 @@ class ConfigImportServiceTest {
         etlBatches.deleteAll();
         projects.deleteAll();
         redisTargets.deleteAll();
+        kafkaTargets.deleteAll();
         migrationConnections.deleteAll();
         databaseConfigs.deleteAll();
         aiProviders.deleteAll();
@@ -370,6 +377,52 @@ class ConfigImportServiceTest {
             assertThat(restored.getTargetKind()).isEqualTo(SyncTargetKind.REDIS);
             assertThat(restored.getTargetDbId()).isNull();
             assertThat(restored.getTargetRedisId()).isNotNull();
+        });
+    }
+
+    @Test
+    @DisplayName("Kafka ETL batches and tasks keep their target kind and remapped target id")
+    void kafkaEtlTargetsRoundTrip() {
+        DatabaseConfig source = databaseConfigs.save(database("src"));
+        KafkaTarget kafka = new KafkaTarget();
+        kafka.setName("events");
+        kafka.setBootstrapServers("localhost:9092");
+        kafka = kafkaTargets.save(kafka);
+
+        EtlBatch batch = new EtlBatch();
+        batch.setName("kafka batch");
+        batch.setSourceDbId(source.getId());
+        batch.setTargetKind(EtlTargetKind.KAFKA);
+        batch.setTargetDbId(kafka.getId());
+        batch.setEnabled(false);
+        batch = etlBatches.save(batch);
+
+        EtlTask task = new EtlTask();
+        task.setName("orders");
+        task.setSourceDbId(source.getId());
+        task.setTargetKind(EtlTargetKind.KAFKA);
+        task.setTargetDbId(kafka.getId());
+        task.setBatchId(batch.getId());
+        task.setSourceSql("select 1");
+        task.setTargetTable("jync.orders");
+        task.setWriteMode(com.qqmu.jync.model.EtlWriteMode.UPSERT);
+        task.setUpsertKeyColumns("id");
+        task.setEnabled(false);
+        etlTasks.save(task);
+        users.save(user("admin", "hash", UserRole.ADMIN));
+
+        byte[] pkg = export(false).bytes();
+        wipeConfiguration();
+        importService.importPackage(pkg, PASSPHRASE, true);
+
+        Long restoredKafkaId = kafkaTargets.findAll().get(0).getId();
+        assertThat(etlBatches.findAll()).singleElement().satisfies(restored -> {
+            assertThat(restored.getTargetKindOrDefault()).isEqualTo(EtlTargetKind.KAFKA);
+            assertThat(restored.getTargetDbId()).isEqualTo(restoredKafkaId);
+        });
+        assertThat(etlTasks.findAll()).singleElement().satisfies(restored -> {
+            assertThat(restored.getTargetKindOrDefault()).isEqualTo(EtlTargetKind.KAFKA);
+            assertThat(restored.getTargetDbId()).isEqualTo(restoredKafkaId);
         });
     }
 

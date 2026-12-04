@@ -2,7 +2,24 @@
 <html xmlns:th="http://www.thymeleaf.org">
 <body>
 <th:block th:fragment="block" th:remove="tag">
-<div class="grid-2" th:if="${task.batchId == null}">
+<div class="field" th:if="${task.batchId == null}" id="etl-target-kind-field"
+     th:attr="data-topic-label=#{etl.targetTable.kafka},data-topic-hint=#{etl.targetTable.kafka.hint}">
+    <label th:text="#{etl.targetKind}">Target type</label>
+    <div class="radio-row">
+        <label class="radio-inline">
+            <input type="radio" name="targetKind" value="JDBC"
+                   th:checked="${task.targetKindOrDefault.name() == 'JDBC'}">
+            <span th:text="#{etl.targetKind.jdbc}">Database</span>
+        </label>
+        <label class="radio-inline">
+            <input type="radio" name="targetKind" value="KAFKA"
+                   th:checked="${task.targetKindOrDefault.name() == 'KAFKA'}">
+            <span th:text="#{etl.targetKind.kafka}">Kafka</span>
+        </label>
+    </div>
+    <div class="help" th:text="#{etl.targetKind.help}">Kafka publishes the query result as keyed UPSERT events.</div>
+</div>
+<div class="grid-2" th:if="${task.batchId == null}" id="etl-target-connection-fields">
     <div class="field">
         <label for="sourceDbId">
             <svg class="ico"><use href="#box-arrow-up-right"/></svg>
@@ -17,7 +34,7 @@
         </select>
         <div class="help" th:text="#{etl.source.readOnlyHint}">Read-only SQL interfaces can only be a source.</div>
     </div>
-    <div class="field">
+    <div class="field" id="etl-target-db-field">
         <label for="targetDbId">
             <svg class="ico"><use href="#box-arrow-in-down-left"/></svg>
             <span th:text="#{etl.target}">Target connection</span><span class="req">*</span>
@@ -25,9 +42,24 @@
         <select class="select" id="targetDbId" name="targetDbId" required>
             <option value="" th:text="#{project.selectDatabase}">-- select --</option>
             <option th:each="db : ${targetConnections}" th:value="${db.id}"
-                    th:selected="${task.targetDbId != null and db.id == task.targetDbId}"
+                    th:selected="${task.targetKindOrDefault.name() == 'JDBC'
+                                  and task.targetDbId != null and db.id == task.targetDbId}"
                     th:text="|${db.name} · #{${'db.type.' + db.type.name()}}|">db</option>
         </select>
+    </div>
+    <div class="field is-hidden" id="etl-target-kafka-field">
+        <label for="targetKafkaId">
+            <svg class="ico"><use href="#send"/></svg>
+            <span th:text="#{etl.targetKafka}">Kafka target</span><span class="req">*</span>
+        </label>
+        <select class="select" id="targetKafkaId" name="targetDbId">
+            <option value="" th:text="#{project.selectDatabase}">-- select --</option>
+            <option th:each="kt : ${kafkaTargets}" th:value="${kt.id}"
+                    th:selected="${task.targetKindOrDefault.name() == 'KAFKA'
+                                  and task.targetDbId != null and kt.id == task.targetDbId}"
+                    th:text="|${kt.name} · ${kt.topicTemplate}|">kafka</option>
+        </select>
+        <div class="help" th:text="#{etl.targetKafka.hint}">The task publishes keyed UPSERT events to this target.</div>
     </div>
 </div>
 
@@ -35,6 +67,7 @@
 <div class="grid-2" th:if="${task.batchId != null}">
     <input type="hidden" name="sourceDbId" th:value="${task.sourceDbId}">
     <input type="hidden" name="targetDbId" th:value="${task.targetDbId}">
+    <input type="hidden" name="targetKind" th:value="${task.targetKindOrDefault.name()}">
     <div class="field">
         <label>
             <svg class="ico"><use href="#box-arrow-up-right"/></svg>
@@ -48,9 +81,73 @@
             <svg class="ico"><use href="#box-arrow-in-down-left"/></svg>
             <span th:text="#{etl.target}">Target connection</span>
         </label>
-        <div class="input" th:text="${connectionNames.get(task.targetDbId)} ?: '—'">—</div>
+        <div class="input"
+             th:text="${task.targetKindOrDefault.name() == 'KAFKA'
+                      ? (kafkaTargetNames.get(task.targetDbId) ?: '—')
+                      : (connectionNames.get(task.targetDbId) ?: '—')}">—</div>
     </div>
 </div>
+<script>
+(function () {
+    function init() {
+        var field = document.getElementById('etl-target-kind-field');
+        var db = document.getElementById('etl-target-db-field');
+        var kafka = document.getElementById('etl-target-kafka-field');
+        if (!field || !db || !kafka) { return; }
+        var dbSelect = db.querySelector('select');
+        var kafkaSelect = kafka.querySelector('select');
+        function apply() {
+            var checked = field.querySelector('input[name="targetKind"]:checked');
+            var kafkaMode = checked && checked.value === 'KAFKA';
+            db.classList.toggle('is-hidden', kafkaMode);
+            kafka.classList.toggle('is-hidden', !kafkaMode);
+            dbSelect.disabled = kafkaMode;
+            kafkaSelect.disabled = !kafkaMode;
+            dbSelect.required = !kafkaMode;
+            kafkaSelect.required = kafkaMode;
+            var panel = document.getElementById('targetTablePanel');
+            var pickerStatus = document.querySelector('[data-role="target-table-status"]');
+            if (kafkaMode && panel) { panel.hidden = true; }
+            if (kafkaMode && pickerStatus) { pickerStatus.hidden = true; }
+            var tableLabel = document.getElementById('target-table-label');
+            var tableHint = document.getElementById('target-table-hint');
+            if (tableLabel) {
+                tableLabel.textContent = kafkaMode
+                        ? tableLabel.getAttribute('data-topic-label')
+                        : tableLabel.getAttribute('data-db-label');
+            }
+            if (tableHint) {
+                tableHint.textContent = kafkaMode
+                        ? tableHint.getAttribute('data-topic-hint')
+                        : tableHint.getAttribute('data-db-hint');
+            }
+            var mode = document.getElementById('writeMode');
+            if (mode) {
+                for (var i = 0; i < mode.options.length; i++) {
+                    var option = mode.options[i];
+                    option.disabled = kafkaMode
+                            && option.getAttribute('data-kafka-allowed') !== 'true';
+                }
+                if (kafkaMode && mode.value !== 'APPEND' && mode.value !== 'UPSERT') {
+                    mode.value = 'UPSERT';
+                }
+                // Re-evaluate the mode-dependent fields: Kafka hides resume and shows keys
+                // for append, so a target-kind switch changes what the mode needs.
+                mode.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+        }
+        field.querySelectorAll('input[name="targetKind"]').forEach(
+                function (radio) { radio.addEventListener('change', apply); });
+        apply();
+    }
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+    } else {
+        init();
+    }
+})();
+</script>
 </th:block>
+
 </body>
 </html>

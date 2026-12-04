@@ -121,7 +121,7 @@ class EtlListViewTest {
     @Test
     void aFailedSummaryShowsTheTranslatedReason() throws Exception {
         EtlTaskListRow lone = new EtlTaskListRow(9L, "lone-task", null, null, 1L, 2L,
-                "people", EtlWriteMode.OVERWRITE, null, false, null, false,
+                null, "people", EtlWriteMode.OVERWRITE, null, false, null, false,
                 "FAILED side=PROGRAM error=error.etl.resumeKey.null:id", "admin");
         when(etlTaskService.countStandalone(any(), any(), any())).thenReturn(1L);
         when(etlTaskService.searchStandalone(any(), any(), any(), any())).thenReturn(List.of(lone));
@@ -268,7 +268,7 @@ class EtlListViewTest {
     }
 
     private static EtlTaskListRow row(Long id, String name, Long batchId, String targetTable) {
-        return new EtlTaskListRow(id, name, null, batchId, 1L, 2L, targetTable,
+        return new EtlTaskListRow(id, name, null, batchId, 1L, 2L, null, targetTable,
                 EtlWriteMode.OVERWRITE, null, false, null, null, null, "admin");
     }
 

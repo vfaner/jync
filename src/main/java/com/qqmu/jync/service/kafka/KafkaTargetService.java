@@ -71,6 +71,12 @@ public class KafkaTargetService {
     private final FanoutProgressStore fanoutProgress;
     private final FanoutStreamCleanup fanoutStreamCleanup;
 
+    /** Optional so a unit-built service (tests, tools) still works without the ETL repositories. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.EtlBatchRepository etlBatches;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.EtlTaskRepository etlTasks;
+
     public KafkaTargetService(KafkaTargetRepository targets, ProjectRepository projects,
                               CryptoUtil cryptoUtil, AdminAuditService auditService,
                               KafkaClients clients, CdcPositionStore positions,
@@ -209,6 +215,12 @@ public class KafkaTargetService {
                 .orElseThrow(() -> new IllegalArgumentException("error.kafka.target.not.found"));
         actor.requireEditable(victim.getOwnerUsername());
         if (!projectsUsing(id).isEmpty()) {
+            throw new IllegalStateException("error.kafka.target.inUse");
+        }
+        if (etlBatches != null && (etlBatches.existsByTargetKindAndTargetDbId(
+                com.qqmu.jync.model.EtlTargetKind.KAFKA, id)
+                || (etlTasks != null && etlTasks.existsByTargetKindAndTargetDbId(
+                        com.qqmu.jync.model.EtlTargetKind.KAFKA, id)))) {
             throw new IllegalStateException("error.kafka.target.inUse");
         }
         targets.deleteById(id);

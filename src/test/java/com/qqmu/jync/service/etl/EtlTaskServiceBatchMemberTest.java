@@ -150,6 +150,76 @@ class EtlTaskServiceBatchMemberTest {
     }
 
     @Test
+    void editingAKafkaMemberNeverLooksUpItsKafkaIdAsADatabase() {
+        EtlTask existing = member(5L);
+        existing.setTargetKind(com.qqmu.jync.model.EtlTargetKind.KAFKA);
+        existing.setTargetTable("orders");
+        EtlTask sibling = member(6L);
+        sibling.setTargetTable("customers");
+        when(taskRepository.findById(5L)).thenReturn(Optional.of(existing));
+        when(taskRepository.findByBatchIdOrderByIdAsc(9L))
+                .thenReturn(java.util.List.of(existing, sibling));
+        when(databaseConfigService.findById(1L)).thenReturn(Optional.of(source()));
+        when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        com.qqmu.jync.model.KafkaTarget kafka = new com.qqmu.jync.model.KafkaTarget();
+        kafka.setId(2L);
+        kafka.setName("events");
+        com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargets =
+                mock(com.qqmu.jync.service.kafka.KafkaTargetService.class);
+        when(kafkaTargets.find(2L)).thenReturn(Optional.of(kafka));
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                service, "kafkaTargets", kafkaTargets);
+
+        EtlTask edit = form(1L, 2L);
+        edit.setId(5L);
+        edit.setTargetKind(com.qqmu.jync.model.EtlTargetKind.KAFKA);
+        edit.setWriteMode(EtlWriteMode.UPSERT);
+        edit.setUpsertKeyColumns("id");
+
+        service.save(edit, AccessGuard.system());
+
+        verify(databaseConfigService, never()).findById(2L);
+        ArgumentCaptor<EtlTask> saved = ArgumentCaptor.forClass(EtlTask.class);
+        verify(taskRepository).save(saved.capture());
+        assertThat(saved.getValue().getTargetKindOrDefault())
+                .isEqualTo(com.qqmu.jync.model.EtlTargetKind.KAFKA);
+    }
+
+    @Test
+    void aKafkaMemberCannotShareASiblingsTopic() {
+        EtlTask existing = member(5L);
+        existing.setTargetKind(com.qqmu.jync.model.EtlTargetKind.KAFKA);
+        existing.setTargetTable("orders");
+        EtlTask sibling = member(6L);
+        sibling.setTargetKind(com.qqmu.jync.model.EtlTargetKind.KAFKA);
+        sibling.setTargetTable("orders");
+        when(taskRepository.findById(5L)).thenReturn(Optional.of(existing));
+        when(taskRepository.findByBatchIdOrderByIdAsc(9L))
+                .thenReturn(java.util.List.of(existing, sibling));
+        when(databaseConfigService.findById(1L)).thenReturn(Optional.of(source()));
+
+        EtlTask edit = form(1L, 2L);
+        edit.setId(5L);
+        edit.setTargetKind(com.qqmu.jync.model.EtlTargetKind.KAFKA);
+        edit.setTargetTable("orders");
+        edit.setWriteMode(EtlWriteMode.UPSERT);
+        edit.setUpsertKeyColumns("id");
+
+        assertThatThrownBy(() -> service.save(edit, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.batch.duplicateTarget");
+        verify(taskRepository, never()).save(any());
+    }
+
+    private static DatabaseConfig source() {
+        DatabaseConfig config = new DatabaseConfig();
+        config.setId(1L);
+        config.setType(DatabaseType.MYSQL);
+        return config;
+    }
+
+    @Test
     void aFormCannotHijackABatchMembership() {
         stubConnections(1L);
         stubConnections(2L);

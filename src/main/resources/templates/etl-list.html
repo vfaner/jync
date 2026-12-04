@@ -116,7 +116,7 @@
                                      th:text="${task.description}">description</div>
                             </td>
                             <td class="small"
-                                th:text="|${connectionNames.get(task.sourceDbId)} → ${connectionNames.get(task.targetDbId)} · ${task.targetTable}|">
+                                th:text="|${connectionNames.get(task.sourceDbId)} → ${task.targetKindOrDefault.name() == 'KAFKA' ? (kafkaTargetNames.get(task.targetDbId) ?: task.targetDbId) : connectionNames.get(task.targetDbId)} · ${task.targetTable}|">
                                 src → dst
                             </td>
                             <td>
@@ -262,6 +262,8 @@
                                    th:text="${batch.name}">batch</a>
                                 <span class="badge badge-mute"
                                       th:text="#{etl.batch.memberCount(${members})}">0 tables</span>
+                                <span class="chip small" th:if="${batch.targetKindOrDefault.name() == 'KAFKA'}"
+                                      th:text="#{etl.targetKind.kafka}">Kafka</span>
                                 <span class="chip small"
                                       th:text="${batch.cronExpression != null and !#strings.isEmpty(batch.cronExpression)
                                                ? batch.cronExpression : #messages.msg('etl.schedule.manual')}">Manual</span>
@@ -403,7 +405,7 @@
                                    th:text="${member.name}">table</a>
                             </td>
                             <td class="small"
-                                th:text="|${connectionNames.get(member.sourceDbId)} → ${connectionNames.get(member.targetDbId)} · ${member.targetTable}|">
+                                th:text="|${connectionNames.get(member.sourceDbId)} → ${member.targetKindOrDefault.name() == 'KAFKA' ? (kafkaTargetNames.get(member.targetDbId) ?: member.targetDbId) : connectionNames.get(member.targetDbId)} · ${member.targetTable}|">
                                 src → dst
                             </td>
                             <td>

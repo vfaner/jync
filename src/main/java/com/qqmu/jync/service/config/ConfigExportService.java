@@ -349,13 +349,14 @@ public class ConfigExportService {
     private static ConfigPackageDtos.EtlBatchDto toDto(EtlBatch batch) {
         return new ConfigPackageDtos.EtlBatchDto(batch.getId(), batch.getName(),
                 batch.getDescription(), batch.getSourceDbId(), batch.getTargetDbId(),
-                batch.getCronExpression(), batch.getEnabled(), batch.getTimeoutSeconds(),
+                batch.getTargetKindOrDefault(), batch.getCronExpression(), batch.getEnabled(), batch.getTimeoutSeconds(),
                 batch.getOwnerUsername());
     }
 
     private static ConfigPackageDtos.EtlTaskDto toDto(EtlTask task) {
         return new ConfigPackageDtos.EtlTaskDto(task.getId(), task.getName(), task.getDescription(),
-                task.getSourceDbId(), task.getTargetDbId(), task.getBatchId(), task.getSourceSql(),
+                task.getSourceDbId(), task.getTargetDbId(), task.getTargetKindOrDefault(),
+                task.getBatchId(), task.getSourceSql(),
                 task.getSourceCollection(), task.getSourceFilter(), task.getVariables(),
                 task.getPreSql(),
                 task.getPostSql(), task.getTargetTable(), task.getWriteMode(),

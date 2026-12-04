@@ -76,12 +76,12 @@
                     <tbody>
                     <tr>
                         <td class="muted" th:text="#{etl.route}">Source → target</td>
-                        <td th:text="|${connectionNames.get(task.sourceDbId)} → ${connectionNames.get(task.targetDbId)}|">
+                        <td th:text="|${connectionNames.get(task.sourceDbId)} → ${task.targetKindOrDefault.name() == 'KAFKA' ? (kafkaTargetNames.get(task.targetDbId) ?: task.targetDbId) : connectionNames.get(task.targetDbId)}|">
                             src → dst
                         </td>
                     </tr>
                     <tr>
-                        <td class="muted" th:text="#{etl.targetTable}">Target table</td>
+                        <td class="muted" th:text="${task.targetKindOrDefault.name() == 'KAFKA' ? #messages.msg('etl.targetTable.kafka') : #messages.msg('etl.targetTable')}">Target table</td>
                         <td class="mono" th:text="${task.targetTable}">orders</td>
                     </tr>
                     <tr>

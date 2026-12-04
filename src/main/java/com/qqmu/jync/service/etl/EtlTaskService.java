@@ -21,6 +21,8 @@ import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.EtlRun;
 import com.qqmu.jync.model.EtlRunTrigger;
 import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.EtlTargetKind;
+import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.repository.EtlRunRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
@@ -39,6 +41,11 @@ public class EtlTaskService {
     private final EtlRunControl runControl;
     private final DatabaseConfigService databaseConfigService;
     private final EtlRunner runner;
+    /** Optional for hand-built service tests; Spring injects it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private KafkaEtlRunner kafkaEtlRunner;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargets;
     private final EtlCheckpointStore checkpointStore;
     private final DataSourceManager dataSourceManager;
     private final EtlExecutionGuard guard;
@@ -161,6 +168,15 @@ public class EtlTaskService {
 
     @Transactional
     public EtlTask save(EtlTask form, AccessGuard actor) {
+        if (form.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
+            // These fields belong to a database target. A form that switched target kind still
+            // submits their old values (they stay in the DOM while hidden), and validating them
+            // would reject a Kafka task over settings it cannot use.
+            form.setPreSql(null);
+            form.setPostSql(null);
+            form.setResumeKeyColumn(null);
+            form.setRangeCondition(null);
+        }
         validate(form);
 
         EtlTask entity;
@@ -199,23 +215,35 @@ public class EtlTaskService {
         }
         if (member) {
             if (!Objects.equals(entity.getSourceDbId(), form.getSourceDbId())
-                    || !Objects.equals(entity.getTargetDbId(), form.getTargetDbId())) {
+                    || !Objects.equals(entity.getTargetDbId(), form.getTargetDbId())
+                    || entity.getTargetKindOrDefault() != form.getTargetKindOrDefault()) {
                 throw new IllegalArgumentException("error.etl.batch.connectionsLocked");
             }
             if (form.getTargetTable() != null) {
-                // Compare the resolved target, not the typed text: a member may have been
-                // saved as "SCHEMA.dst" while this one says "dst", and both write the same
-                // physical table. Case is folded the same way in the batch service.
-                DatabaseConfig memberTarget = databaseConfigService
-                        .findById(entity.getTargetDbId())
-                        .orElseThrow(() -> new IllegalArgumentException("error.etl.target.missing"));
-                String requested = EtlSqlSupport.targetKey(memberTarget, form.getTargetTable());
+                // A Kafka member's "target table" is its topic: compare the exact text, since
+                // topic names are case-sensitive and there is no schema to fold. A database
+                // member compares the resolved target, not the typed text: a member may have
+                // been saved as "SCHEMA.dst" while this one says "dst", and both write the
+                // same physical table.
+                String requested;
+                java.util.function.Function<String, String> key;
+                if (entity.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
+                    requested = form.getTargetTable().trim();
+                    key = String::trim;
+                } else {
+                    DatabaseConfig memberTarget = databaseConfigService
+                            .findById(entity.getTargetDbId())
+                            .orElseThrow(() -> new IllegalArgumentException(
+                                    "error.etl.target.missing"));
+                    requested = EtlSqlSupport.targetKey(memberTarget, form.getTargetTable());
+                    key = sibling -> EtlSqlSupport.targetKey(memberTarget, sibling);
+                }
+                String wanted = requested;
                 boolean duplicate = taskRepository.findByBatchIdOrderByIdAsc(entity.getBatchId())
                         .stream()
                         .filter(sibling -> !Objects.equals(sibling.getId(), entity.getId()))
                         .anyMatch(sibling -> sibling.getTargetTable() != null
-                                && requested.equals(EtlSqlSupport.targetKey(
-                                        memberTarget, sibling.getTargetTable())));
+                                && wanted.equals(key.apply(sibling.getTargetTable())));
                 if (duplicate) {
                     throw new IllegalArgumentException("error.etl.batch.duplicateTarget");
                 }
@@ -227,14 +255,24 @@ public class EtlTaskService {
         databaseConfigService.findById(form.getSourceDbId())
                 .ifPresent(db -> Ownership.requireReferenceable(
                         db.getOwnerUsername(), db.getName(), actor));
-        databaseConfigService.findById(form.getTargetDbId())
-                .ifPresent(db -> Ownership.requireReferenceable(
-                        db.getOwnerUsername(), db.getName(), actor));
+        if (form.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
+            KafkaTarget kafka = kafkaTargets == null || form.getTargetDbId() == null
+                    ? null : kafkaTargets.find(form.getTargetDbId()).orElse(null);
+            if (kafka == null) {
+                throw new IllegalArgumentException("error.etl.kafka.target.missing");
+            }
+            Ownership.requireReferenceable(kafka.getOwnerUsername(), kafka.getName(), actor);
+        } else {
+            databaseConfigService.findById(form.getTargetDbId())
+                    .ifPresent(db -> Ownership.requireReferenceable(
+                            db.getOwnerUsername(), db.getName(), actor));
+        }
 
         entity.setName(form.getName().trim());
         entity.setDescription(trimToNull(form.getDescription()));
         entity.setSourceDbId(form.getSourceDbId());
         entity.setTargetDbId(form.getTargetDbId());
+        entity.setTargetKind(form.getTargetKindOrDefault());
         if (nativeMongo(form.getSourceDbId())) {
             // A native Mongo task has no extraction SQL, but the column is NOT NULL in
             // existing installations, so it stores the empty string instead.
@@ -489,13 +527,25 @@ public class EtlTaskService {
                     DatabaseConfig source = databaseConfigService.findById(task.getSourceDbId())
                             .orElseThrow(() ->
                                     new IllegalArgumentException("error.etl.source.missing"));
-                    DatabaseConfig target = databaseConfigService.findById(task.getTargetDbId())
-                            .orElseThrow(() ->
-                                    new IllegalArgumentException("error.etl.target.missing"));
-                    result = runner.run(task, source, target, connections,
-                            (rowsRead, rowsWritten) ->
-                                    progressStore.updateTask(id, rowsRead, rowsWritten),
-                            control);
+                    if (task.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
+                        if (kafkaEtlRunner == null) {
+                            throw new IllegalStateException("Kafka ETL runner is not wired");
+                        }
+                        result = kafkaEtlRunner.run(task, source, task.getTargetDbId(),
+                                connections,
+                                (rowsRead, rowsWritten) ->
+                                        progressStore.updateTask(id, rowsRead, rowsWritten),
+                                control);
+                    } else {
+                        DatabaseConfig target = databaseConfigService.findById(
+                                        task.getTargetDbId())
+                                .orElseThrow(() ->
+                                        new IllegalArgumentException("error.etl.target.missing"));
+                        result = runner.run(task, source, target, connections,
+                                (rowsRead, rowsWritten) ->
+                                        progressStore.updateTask(id, rowsRead, rowsWritten),
+                                control);
+                    }
                 } catch (IllegalArgumentException e) {
                     result = EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM, e.getMessage());
                 }
@@ -596,7 +646,11 @@ public class EtlTaskService {
         if (task.getName().trim().length() > 128) {
             throw new IllegalArgumentException("error.etl.name.tooLong");
         }
-        EtlTaskValidation.validateExtraction(task, databaseConfigService);
+        if (task.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
+            EtlTaskValidation.validateKafkaExtraction(task, databaseConfigService);
+        } else {
+            EtlTaskValidation.validateExtraction(task, databaseConfigService);
+        }
         if (task.getCronExpression() != null && !task.getCronExpression().isBlank()
                 && !CronExpression.isValidExpression(task.getCronExpression().trim())) {
             throw new IllegalArgumentException("error.etl.cron.invalid");
@@ -619,6 +673,7 @@ public class EtlTaskService {
                 // discard a resume checkpoint or block a running task.
                 || !Objects.equals(before.getSourceDbId(), after.getSourceDbId())
                 || !Objects.equals(before.getTargetDbId(), after.getTargetDbId())
+                || before.getTargetKindOrDefault() != after.getTargetKindOrDefault()
                 // A blank SQL and a missing one are the same absence: a Mongo task stores ""
                 // and its edit form sends null, which must not read as an extraction change.
                 || !Objects.equals(trimToNull(before.getSourceSql()), trimToNull(after.getSourceSql()))

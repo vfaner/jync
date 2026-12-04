@@ -9,6 +9,7 @@ import com.qqmu.jync.model.AlertCategory;
 import com.qqmu.jync.model.AlertWebhookFormat;
 import com.qqmu.jync.model.ConnectionRole;
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.model.EtlTargetKind;
 import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.model.KafkaKeyMode;
 import com.qqmu.jync.model.MigrationConnectionAuthType;
@@ -166,6 +167,7 @@ public final class ConfigPackageDtos {
                               String description,
                               Long sourceDbId,
                               Long targetDbId,
+                              EtlTargetKind targetKind,
                               String cronExpression,
                               Boolean enabled,
                               Integer timeoutSeconds,
@@ -177,6 +179,7 @@ public final class ConfigPackageDtos {
                              String description,
                              Long sourceDbId,
                              Long targetDbId,
+                             EtlTargetKind targetKind,
                              Long batchId,
                              String sourceSql,
                              String sourceCollection,

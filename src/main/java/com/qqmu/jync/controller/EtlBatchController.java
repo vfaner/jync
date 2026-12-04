@@ -52,6 +52,8 @@ public class EtlBatchController {
     private EtlScheduler etlScheduler;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private EtlProgressStore progressStore;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargets;
 
     public EtlBatchController(EtlBatchService etlBatchService, EtlTaskService etlTaskService) {
         this.etlBatchService = etlBatchService;
@@ -164,6 +166,7 @@ public class EtlBatchController {
         addLastRun(model, runs);
         addTrend(model, runs);
         model.addAttribute("connectionNames", connectionNames());
+        model.addAttribute("kafkaTargetNames", kafkaTargetNames());
         return "etl-batch-detail";
     }
 
@@ -446,6 +449,16 @@ public class EtlBatchController {
         return names;
     }
 
+    private Map<Long, String> kafkaTargetNames() {
+        Map<Long, String> names = new HashMap<>();
+        if (kafkaTargets != null) {
+            for (com.qqmu.jync.model.KafkaTarget target : kafkaTargets.findAll()) {
+                names.put(target.getId(), target.getName());
+            }
+        }
+        return names;
+    }
+
     private void addFormOptions(Model model, EtlBatch batch) {
         List<DatabaseConfig> connections = etlTaskService.connections();
         // A new batch belongs to its creator; an edit keeps the stored owner's scope.
@@ -455,6 +468,17 @@ public class EtlBatchController {
                 batch == null ? null : batch.getSourceDbId(), scope));
         model.addAttribute("targetConnections", EtlConnectionOptions.targets(connections,
                 batch == null ? null : batch.getTargetDbId(), scope));
+        List<com.qqmu.jync.model.KafkaTarget> kafkaOptions = kafkaTargets == null
+                ? List.of() : kafkaTargets.findAll().stream()
+                        .filter(target -> scope == null
+                                || scope.equals(target.getOwnerUsername()))
+                        .toList();
+        model.addAttribute("kafkaTargets", kafkaOptions);
+        Map<Long, String> kafkaNames = new HashMap<>();
+        for (com.qqmu.jync.model.KafkaTarget target : kafkaOptions) {
+            kafkaNames.put(target.getId(), target.getName());
+        }
+        model.addAttribute("kafkaTargetNames", kafkaNames);
         // The edit form shows the locked pair by name; the selects are gone there.
         Map<Long, String> names = new HashMap<>();
         for (DatabaseConfig config : connections) {

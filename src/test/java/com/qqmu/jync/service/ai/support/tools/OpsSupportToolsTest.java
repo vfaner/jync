@@ -296,7 +296,8 @@ class OpsSupportToolsTest {
                 .thenReturn(List.of(etlTask(2L, "daily-orders", true, "rows=120")));
 
         var tool = new EtlStatusTool(repo, mock(EtlTaskService.class),
-                mock(EtlProgressStore.class), mock(EtlResultText.class), mock(EtlScheduler.class));
+                mock(EtlProgressStore.class), mock(EtlResultText.class), mock(EtlScheduler.class),
+                mock(com.qqmu.jync.service.kafka.KafkaTargetService.class));
         var args = mapper.createObjectNode();
         args.put("query", "order");
         String json = run(tool, args);
@@ -312,7 +313,8 @@ class OpsSupportToolsTest {
                 etlTask(9L, "daily-orders", false, longResult)));
 
         var tool = new EtlStatusTool(repo, mock(EtlTaskService.class),
-                mock(EtlProgressStore.class), mock(EtlResultText.class), mock(EtlScheduler.class));
+                mock(EtlProgressStore.class), mock(EtlResultText.class), mock(EtlScheduler.class),
+                mock(com.qqmu.jync.service.kafka.KafkaTargetService.class));
         var args = mapper.createObjectNode();
         args.put("taskId", 9);
 
@@ -327,7 +329,8 @@ class OpsSupportToolsTest {
         when(repo.findById(9L)).thenReturn(Optional.empty());
 
         var tool = new EtlStatusTool(repo, mock(EtlTaskService.class),
-                mock(EtlProgressStore.class), mock(EtlResultText.class), mock(EtlScheduler.class));
+                mock(EtlProgressStore.class), mock(EtlResultText.class), mock(EtlScheduler.class),
+                mock(com.qqmu.jync.service.kafka.KafkaTargetService.class));
         var args = mapper.createObjectNode();
         args.put("taskId", 9);
 

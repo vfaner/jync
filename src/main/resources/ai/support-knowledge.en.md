@@ -647,6 +647,24 @@ shows each table's write mode and last result.
 - Target schema/table names are quoted by target dialect: backticks for MySQL, double quotes for PostgreSQL/Oracle/DM, brackets for SQL Server; Oracle family folds to upper case, PostgreSQL preserves the configured case.
 - A native MongoDB source infers target columns from a sample; a later unseen field aborts the run instead of being dropped. Oracle precheck ORA-00942 is only a warning: it can mean missing or invisible to the account.
 
+## ETL publishing to Kafka
+
+- An ETL task or batch can publish its extraction rows to a Kafka target: choose KAFKA as the
+  target kind on a new task. A Kafka batch supports only upsert members; each member can still
+  edit its extraction SQL.
+- Only append and upsert are accepted; both emit keyed `op=UPSERT` events. Key columns are
+  required and must appear in the query result. Overwrite/range overwrite, pre/post SQL, resume
+  keys and range conditions are rejected: Kafka has no target table to delete and no consumer
+  position to persist.
+- The task's "event table" feeds the `jync-table` header and the `{table}` placeholder of the
+  target's topic template; the concrete topic comes from the template, batch id / task id and
+  source schema. Headers also carry `jync-etl-task`.
+- Precheck probes the source query, key columns, topic-template resolution and the broker.
+  Delivery is at-least-once: a rerun after a failure republishes rows, so consumers key on the
+  record key.
+- Deleting a Kafka target still referenced by an ETL task or batch is refused; remove or stop
+  those references first.
+
 ## Schema sync
 
 Schema sync compares tables, indexes, views and routines, then shows the generated DDL for review
@@ -705,8 +723,8 @@ consume the JDBC pool.
 
 ## Kafka business sink
 
-- Choose KAFKA as the target kind; Kafka is a **business sink only**, never a source and never
-  Jync's internal event queue. Only log CDC is supported (MySQL binlog, PostgreSQL logical
+- Choose KAFKA as the target kind; Kafka is a **business sink only** (CDC and ETL can both
+  publish), never a source and never Jync's internal event queue. Only log CDC is supported (MySQL binlog, PostgreSQL logical
   decoding, Oracle/Dameng LogMiner, SQL Server CDC, YashanDB YStream); polling/full-compare,
   Redis cache targets and dedicated migrations do not apply.
 - Each target configures: bootstrap servers, a topic template (one topic or `{table}` /
@@ -1141,13 +1159,15 @@ Conversion review lists a task's views, procedures and functions with a mechanic
 - It lists the alert conditions active right now (sync failure, stuck polling, CDC stopped or
   lagging, drift, unhealthy connection, PG slot backlog, skipped DDL).
 - It reads ETL task state (etl_status): enabled, schedule mode (manual/scheduled), batchId (a
-  non-null value means a batch member), running/queued/other-node state, live progress, the last
-  result and skipped columns, and the next scheduled time; filter by name or list the newest 10.
-  The list rows carry batchId too.
+  non-null value means a batch member), target kind and name (database connection or Kafka
+  target), running/queued/other-node state, live progress, the last result and skipped columns,
+  and the next scheduled time; filter by name or list the newest 10. The list rows carry batchId
+  too.
 
 - It diagnoses one ETL task (diagnose_etl_task): enabled, schedule mode, cron validity, in-flight
-  state (including queued or owned by another node) with live counters, both connections, the
-  latest result and skipped columns, and the last 20 runs with trigger, duration, read/written
+  state (including queued or owned by another node) with live counters, the source connection and
+  the target (database or Kafka) name, the latest result and skipped columns, and the last 20 runs
+  with trigger, duration, read/written
   rows, cancel/skip flags and timestamps - separating "running fine with no new data" from
   "failing all night". A non-null batchId marks a batch member sharing connections and scheduling.
 - It lists failed or canceled ETL task and batch runs from the last 1-168 hours

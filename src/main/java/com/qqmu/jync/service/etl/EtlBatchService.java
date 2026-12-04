@@ -26,9 +26,11 @@ import com.qqmu.jync.service.auth.Ownership;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlBatch;
+import com.qqmu.jync.model.EtlTargetKind;
 import com.qqmu.jync.model.EtlRunTrigger;
 import com.qqmu.jync.model.EtlBatchRun;
 import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.repository.EtlBatchRepository;
 import com.qqmu.jync.repository.EtlBatchRunRepository;
@@ -61,6 +63,9 @@ public class EtlBatchService {
     private final EtlCheckpointStore checkpointStore;
     private final DataSourceManager dataSourceManager;
     private final EtlExecutionGuard guard;
+    /** Optional for hand-built service tests; Spring injects it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargets;
     private final ConnectionCatalogService catalogService;
     private final SqlDialectFactory dialectFactory;
     private final Executor executor;
@@ -221,6 +226,9 @@ public class EtlBatchService {
                                 String upsertKeyColumns, AccessGuard actor) {
         validateSettings(form);
         EtlWriteMode writeMode = mode == null ? EtlWriteMode.OVERWRITE : mode;
+        if (form.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
+            return createKafkaBatch(form, tables, writeMode, upsertKeyColumns, actor);
+        }
         if (writeMode == EtlWriteMode.RANGE_OVERWRITE) {
             throw new IllegalArgumentException("error.etl.batch.rangeMode");
         }
@@ -256,6 +264,7 @@ public class EtlBatchService {
         batch.setEnabled(false);
         batch.setSourceDbId(form.getSourceDbId());
         batch.setTargetDbId(form.getTargetDbId());
+        batch.setTargetKind(form.getTargetKindOrDefault());
         batch.setOwnerUsername(actor.username());
         batch = batchRepository.save(batch);
 
@@ -264,6 +273,72 @@ public class EtlBatchService {
         taskRepository.saveAll(created);
         events.publishEvent(new EtlBatchChangedEvent(batch.getId(), false));
         return created.size();
+    }
+
+    /** A Kafka batch is a set of keyed UPSERT publishers; database write modes do not apply. */
+    private int createKafkaBatch(EtlBatch form, List<String> tables, EtlWriteMode mode,
+                                 String upsertKeyColumns, AccessGuard actor) {
+        if (mode != EtlWriteMode.UPSERT) {
+            throw new IllegalArgumentException("error.etl.kafka.batchMode");
+        }
+        if (form.getSourceDbId() == null) {
+            throw new IllegalArgumentException("error.etl.source.missing");
+        }
+        DatabaseConfig source = databaseConfigService.findById(form.getSourceDbId())
+                .orElseThrow(() -> new IllegalArgumentException("error.etl.source.missing"));
+        KafkaTarget kafka = kafkaTargets == null || form.getTargetDbId() == null
+                ? null : kafkaTargets.find(form.getTargetDbId()).orElse(null);
+        if (kafka == null) {
+            throw new IllegalArgumentException("error.etl.kafka.target.missing");
+        }
+        Ownership.requireReferenceable(source.getOwnerUsername(), source.getName(), actor);
+        Ownership.requireReferenceable(kafka.getOwnerUsername(), kafka.getName(), actor);
+        List<String> chosen = requireSelection(tables);
+        List<String> sharedKeys = EtlUpsertSql.parse(upsertKeyColumns);
+        requireValidUpsertKeys(sharedKeys);
+        ConnectionCatalogService.Tables catalog = catalogService.listTables(form.getSourceDbId());
+        List<String> ordered = validateSourceTables(chosen, catalog);
+        Map<String, List<String>> derivedKeys = requireDerivedUpsertKeys(
+                form.getSourceDbId(), ordered, sharedKeys);
+
+        EtlBatch batch = new EtlBatch();
+        batch.setName(form.getName().trim());
+        batch.setDescription(trimToNull(form.getDescription()));
+        batch.setCronExpression(trimToNull(form.getCronExpression()));
+        batch.setTimeoutSeconds(form.getTimeoutSeconds());
+        batch.setEnabled(false);
+        batch.setSourceDbId(form.getSourceDbId());
+        batch.setTargetDbId(form.getTargetDbId());
+        batch.setTargetKind(EtlTargetKind.KAFKA);
+        batch.setOwnerUsername(actor.username());
+        batch = batchRepository.save(batch);
+        List<EtlTask> created = buildMembers(batch, ordered, catalog.schema(), source,
+                EtlWriteMode.UPSERT, sharedKeys, derivedKeys);
+        taskRepository.saveAll(created);
+        events.publishEvent(new EtlBatchChangedEvent(batch.getId(), false));
+        return created.size();
+    }
+
+    /** Table selection for a target without tables: only the source catalog and duplicates. */
+    private static List<String> validateSourceTables(List<String> chosen,
+                                                     ConnectionCatalogService.Tables catalog) {
+        Set<String> known = catalog.tables() == null
+                ? new LinkedHashSet<>() : new LinkedHashSet<>(catalog.tables());
+        List<String> unknown = chosen.stream().filter(name -> !known.contains(name)).toList();
+        if (!unknown.isEmpty()) {
+            throw new EtlBatchTableException("error.etl.batch.tables.unknown", unknown);
+        }
+        List<String> invalid = chosen.stream().filter(name -> !isUsableTargetTable(name)).toList();
+        if (!invalid.isEmpty()) {
+            throw new EtlBatchTableException("error.etl.batch.tables.invalid", invalid);
+        }
+        Set<String> seen = new LinkedHashSet<>();
+        List<String> duplicate = chosen.stream()
+                .filter(name -> !seen.add(name.toUpperCase(java.util.Locale.ROOT))).toList();
+        if (!duplicate.isEmpty()) {
+            throw new EtlBatchTableException("error.etl.batch.tables.exists", duplicate);
+        }
+        return known.stream().filter(chosen::contains).toList();
     }
 
     /**
@@ -281,6 +356,9 @@ public class EtlBatchService {
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
         actor.requireEditable(batch.getOwnerUsername());
         List<String> chosen = requireSelection(tables);
+        if (batch.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
+            return addKafkaTables(batch, chosen, actor);
+        }
         DatabaseConfig source = EtlTaskValidation.validateConnections(databaseConfigService,
                 batch.getSourceDbId(), batch.getTargetDbId());
         DatabaseConfig target = targetConfig(batch.getTargetDbId());
@@ -328,6 +406,98 @@ public class EtlBatchService {
         taskRepository.saveAll(created);
         events.publishEvent(new EtlBatchChangedEvent(batchId, false));
         return new AddedTables(created.size(), overwriteTables);
+    }
+
+    private AddedTables addKafkaTables(EtlBatch batch, List<String> chosen, AccessGuard actor) {
+        if (batch.getSourceDbId() == null) {
+            throw new IllegalArgumentException("error.etl.source.missing");
+        }
+        DatabaseConfig source = databaseConfigService.findById(batch.getSourceDbId())
+                .orElseThrow(() -> new IllegalArgumentException("error.etl.source.missing"));
+        KafkaTarget kafka = kafkaTargets == null || batch.getTargetDbId() == null
+                ? null : kafkaTargets.find(batch.getTargetDbId()).orElse(null);
+        if (kafka == null) {
+            throw new IllegalArgumentException("error.etl.kafka.target.missing");
+        }
+        Ownership.requireReferenceable(source.getOwnerUsername(), source.getName(), actor);
+        Ownership.requireReferenceable(kafka.getOwnerUsername(), kafka.getName(), actor);
+        ConnectionCatalogService.Tables catalog = catalogService.listTables(batch.getSourceDbId());
+        List<EtlTask> existing = taskRepository.findByBatchIdOrderByIdAsc(batch.getId());
+        Set<String> taken = new LinkedHashSet<>();
+        for (EtlTask member : existing) {
+            if (member.getTargetTable() != null) {
+                taken.add(member.getTargetTable().toUpperCase(java.util.Locale.ROOT));
+            }
+        }
+        List<String> duplicate = chosen.stream()
+                .filter(name -> taken.contains(name.toUpperCase(java.util.Locale.ROOT))).toList();
+        if (!duplicate.isEmpty()) {
+            throw new EtlBatchTableException("error.etl.batch.tables.exists", duplicate);
+        }
+        List<String> ordered = validateSourceTables(chosen, catalog);
+        List<String> sharedKeys = sharedUpsertKeys(existing);
+        Map<String, List<String>> derivedKeys = requireDerivedUpsertKeys(
+                batch.getSourceDbId(), ordered, sharedKeys);
+        List<EtlTask> created = buildMembers(batch, ordered, catalog.schema(), source,
+                EtlWriteMode.UPSERT, sharedKeys, derivedKeys);
+        taskRepository.saveAll(created);
+        events.publishEvent(new EtlBatchChangedEvent(batch.getId(), false));
+        return new AddedTables(created.size(), List.of());
+    }
+
+    private int setKafkaMembersWriteMode(EtlBatch batch, EtlWriteMode mode,
+                                        String upsertKeyColumns) {
+        if (mode != EtlWriteMode.UPSERT) {
+            throw new IllegalArgumentException("error.etl.kafka.batchMode");
+        }
+        List<EtlTask> members = taskRepository.findByBatchIdOrderByIdAsc(batch.getId());
+        if (members.isEmpty()) {
+            throw new IllegalStateException("error.etl.batch.empty");
+        }
+        List<String> sharedKeys = EtlUpsertSql.parse(upsertKeyColumns);
+        requireValidUpsertKeys(sharedKeys);
+        List<String> tables = new ArrayList<>(members.size());
+        Map<String, String> fallbackNames = new LinkedHashMap<>();
+        for (EtlTask member : members) {
+            String table = sourceTableOf(member);
+            tables.add(table);
+            String label = trimToNull(member.getName());
+            if (label != null && !label.equals(table)) {
+                fallbackNames.put(table, label);
+            }
+        }
+        Map<String, List<String>> derivedKeys = requireDerivedUpsertKeys(
+                batch.getSourceDbId(), tables, fallbackNames, sharedKeys);
+        int changed = 0;
+        try (EtlExecutionGuard.MutationLease batchLease = guard.lockForMutation(batchKey(batch.getId()))) {
+            if (!batchLease.acquired()) {
+                throw new IllegalStateException("error.etl.batch.running");
+            }
+            for (EtlTask member : members) {
+                String keys = upsertKeysFor(sourceTableOf(member), sharedKeys, derivedKeys);
+                if (member.getWriteMode() == EtlWriteMode.UPSERT
+                        && sameKeys(EtlUpsertSql.parse(member.getUpsertKeyColumns()),
+                                EtlUpsertSql.parse(keys))) {
+                    continue;
+                }
+                EtlExecutionGuard.MutationLease lease = guard.lockForMutation(member.getId());
+                if (!lease.acquired()) {
+                    throw new IllegalStateException("error.etl.batch.memberRunning");
+                }
+                try {
+                    member.setWriteMode(EtlWriteMode.UPSERT);
+                    member.setUpsertKeyColumns(keys);
+                    member.setRunIndex(0);
+                    taskRepository.save(member);
+                    checkpointStore.clear(member.getId());
+                    changed++;
+                    events.publishEvent(new EtlTaskChangedEvent(member.getId(), false));
+                } finally {
+                    lease.close();
+                }
+            }
+        }
+        return changed;
     }
 
     /**
@@ -407,6 +577,9 @@ public class EtlBatchService {
         }
         if (mode == EtlWriteMode.RANGE_OVERWRITE) {
             throw new IllegalArgumentException("error.etl.batch.rangeMode");
+        }
+        if (batch.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
+            return setKafkaMembersWriteMode(batch, mode, upsertKeyColumns);
         }
         DatabaseConfig target = targetConfig(batch.getTargetDbId());
         if (mode == EtlWriteMode.UPSERT && target.effectiveType() == DatabaseType.TDENGINE) {
@@ -612,13 +785,27 @@ public class EtlBatchService {
         }
         Long sourceId = sourceDbId != null ? sourceDbId : original.getSourceDbId();
         Long targetId = targetDbId != null ? targetDbId : original.getTargetDbId();
-        DatabaseConfig source = EtlTaskValidation.validateConnections(databaseConfigService,
-                sourceId, targetId);
-        DatabaseConfig target = targetConfig(targetId);
-        // A clone is a standing instruction exactly like the original; the new pair must be
-        // referenceable by whoever is making the copy.
-        Ownership.requireReferenceable(source.getOwnerUsername(), source.getName(), actor);
-        Ownership.requireReferenceable(target.getOwnerUsername(), target.getName(), actor);
+        EtlTargetKind kind = original.getTargetKindOrDefault();
+        if (sourceId == null) {
+            throw new IllegalArgumentException("error.etl.source.missing");
+        }
+        DatabaseConfig source = databaseConfigService.findById(sourceId)
+                .orElseThrow(() -> new IllegalArgumentException("error.etl.source.missing"));
+        if (kind == EtlTargetKind.KAFKA) {
+            KafkaTarget kafka = kafkaTargets == null || targetId == null ? null
+                    : kafkaTargets.find(targetId).orElse(null);
+            if (kafka == null) {
+                throw new IllegalArgumentException("error.etl.kafka.target.missing");
+            }
+            Ownership.requireReferenceable(source.getOwnerUsername(), source.getName(), actor);
+            Ownership.requireReferenceable(kafka.getOwnerUsername(), kafka.getName(), actor);
+        } else {
+            DatabaseConfig target = targetConfig(targetId);
+            // A clone is a standing instruction exactly like the original; the new pair must be
+            // referenceable by whoever is making the copy.
+            Ownership.requireReferenceable(source.getOwnerUsername(), source.getName(), actor);
+            Ownership.requireReferenceable(target.getOwnerUsername(), target.getName(), actor);
+        }
 
         EtlBatch copy = new EtlBatch();
         copy.setName(name);
@@ -628,6 +815,7 @@ public class EtlBatchService {
         copy.setEnabled(false);
         copy.setSourceDbId(sourceId);
         copy.setTargetDbId(targetId);
+        copy.setTargetKind(original.getTargetKindOrDefault());
         copy.setOwnerUsername(actor.username());
         copy = batchRepository.save(copy);
 
@@ -639,6 +827,7 @@ public class EtlBatchService {
             task.setBatchId(copy.getId());
             task.setSourceDbId(sourceId);
             task.setTargetDbId(targetId);
+            task.setTargetKind(original.getTargetKindOrDefault());
             task.setSourceSql(member.getSourceSql());
             task.setSourceCollection(member.getSourceCollection());
             task.setSourceFilter(member.getSourceFilter());
@@ -886,19 +1075,38 @@ public class EtlBatchService {
         validateSettings(form);
         EtlBatch entity;
         if (form.getId() == null) {
-            DatabaseConfig source = EtlTaskValidation.validateConnections(databaseConfigService,
-                    form.getSourceDbId(), form.getTargetDbId());
-            DatabaseConfig target = targetConfig(form.getTargetDbId());
-            // The create branch is a second way into a new batch. A batch is a standing
-            // instruction to read one side and write the other with the stored credentials,
-            // so it obeys the same reference rule as createWithTables.
-            Ownership.requireReferenceable(source.getOwnerUsername(), source.getName(), actor);
-            Ownership.requireReferenceable(target.getOwnerUsername(), target.getName(), actor);
             entity = new EtlBatch();
             entity.setEnabled(false);
             entity.setSourceDbId(form.getSourceDbId());
             entity.setTargetDbId(form.getTargetDbId());
+            entity.setTargetKind(form.getTargetKindOrDefault());
             entity.setOwnerUsername(actor.username());
+            if (form.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
+                if (form.getSourceDbId() == null) {
+                    throw new IllegalArgumentException("error.etl.source.missing");
+                }
+                DatabaseConfig source = databaseConfigService.findById(form.getSourceDbId())
+                        .orElseThrow(() -> new IllegalArgumentException(
+                                "error.etl.source.missing"));
+                KafkaTarget kafka = kafkaTargets == null ? null
+                        : kafkaTargets.find(form.getTargetDbId()).orElse(null);
+                if (kafka == null) {
+                    throw new IllegalArgumentException("error.etl.kafka.target.missing");
+                }
+                Ownership.requireReferenceable(source.getOwnerUsername(), source.getName(),
+                        actor);
+                Ownership.requireReferenceable(kafka.getOwnerUsername(), kafka.getName(),
+                        actor);
+            } else {
+                DatabaseConfig source = EtlTaskValidation.validateConnections(
+                        databaseConfigService, form.getSourceDbId(), form.getTargetDbId());
+                DatabaseConfig target = targetConfig(form.getTargetDbId());
+                // The create branch is a second way into a new batch. A batch is a standing
+                // instruction to read one side and write the other with the stored credentials,
+                // so it obeys the same reference rule as createWithTables.
+                Ownership.requireReferenceable(source.getOwnerUsername(), source.getName(), actor);
+                Ownership.requireReferenceable(target.getOwnerUsername(), target.getName(), actor);
+            }
         } else {
             entity = batchRepository.findById(form.getId())
                     .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
@@ -1214,10 +1422,12 @@ public class EtlBatchService {
             task.setBatchId(batch.getId());
             task.setSourceDbId(batch.getSourceDbId());
             task.setTargetDbId(batch.getTargetDbId());
+            task.setTargetKind(batch.getTargetKindOrDefault());
             task.setSourceSql(EtlBatchTableSql.selectAll(dialect, schema, table));
             task.setTargetTable(table);
             task.setWriteMode(mode);
-            if (mode == EtlWriteMode.UPSERT) {
+            if (mode == EtlWriteMode.UPSERT
+                    || batch.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
                 task.setUpsertKeyColumns(upsertKeysFor(table, sharedKeys, derivedKeys));
             }
             task.setEnabled(false);

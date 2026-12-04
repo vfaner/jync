@@ -11,7 +11,9 @@ import java.util.Set;
 import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.model.EtlProgress;
+import com.qqmu.jync.model.EtlTargetKind;
 import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.service.ai.support.SupportArgs;
 import com.qqmu.jync.service.ai.support.SupportTool;
@@ -20,6 +22,7 @@ import com.qqmu.jync.service.etl.EtlProgressStore;
 import com.qqmu.jync.service.etl.EtlResultText;
 import com.qqmu.jync.service.etl.EtlScheduler;
 import com.qqmu.jync.service.etl.EtlTaskService;
+import com.qqmu.jync.service.kafka.KafkaTargetService;
 
 import tools.jackson.databind.JsonNode;
 
@@ -42,15 +45,17 @@ public class EtlStatusTool implements SupportTool {
     private final EtlProgressStore progressStore;
     private final EtlResultText resultText;
     private final EtlScheduler scheduler;
+    private final KafkaTargetService kafkaTargets;
 
     public EtlStatusTool(EtlTaskRepository tasks, EtlTaskService etlTasks,
                          EtlProgressStore progressStore, EtlResultText resultText,
-                         EtlScheduler scheduler) {
+                         EtlScheduler scheduler, KafkaTargetService kafkaTargets) {
         this.tasks = tasks;
         this.etlTasks = etlTasks;
         this.progressStore = progressStore;
         this.resultText = resultText;
         this.scheduler = scheduler;
+        this.kafkaTargets = kafkaTargets;
     }
 
     public String name() {
@@ -59,7 +64,7 @@ public class EtlStatusTool implements SupportTool {
 
     public String description() {
         return "Read ETL task state: enabled, cron (MANUAL when empty), batchId (non-null means "
-                + "a batch member), write mode, whether it is running (including a queued run or "
+                + "a batch member), write mode, target kind (JDBC or Kafka), whether it is running (including a queued run or "
                 + "one owned by another node), the live progress counters, last run time/success/"
                 + "result, the skipped columns of the last run, and the next scheduled time. Pass "
                 + "taskId for one task, query to match task names, or neither to list the newest "
@@ -99,6 +104,8 @@ public class EtlStatusTool implements SupportTool {
             row.put("id", task.getId());
             row.put("name", task.getName());
             row.put("batchId", task.getBatchId());
+            row.put("targetKind", targetKind(task));
+            row.put("target", targetName(task));
             row.put("enabled", task.getEnabled());
             row.put("scheduleMode", scheduleMode(task));
             row.put("running", running(task.getId()) || activeTasks.contains(task.getId()));
@@ -121,6 +128,8 @@ public class EtlStatusTool implements SupportTool {
         out.put("scheduleMode", scheduleMode(task));
         out.put("batchId", task.getBatchId());
         out.put("writeMode", task.getWriteMode() == null ? null : task.getWriteMode().name());
+        out.put("targetKind", targetKind(task));
+        out.put("target", targetName(task));
         out.put("targetTable", task.getTargetTable());
         out.put("timeoutSeconds", task.getTimeoutSeconds());
         EtlProgress progress = progress(task.getId());
@@ -135,6 +144,24 @@ public class EtlStatusTool implements SupportTool {
         out.put("lastRunSkippedColumns", skippedColumns(task.getLastRunResult()));
         out.put("runIndex", task.getRunIndex());
         return out;
+    }
+
+    private String targetKind(EtlTask task) {
+        return task.getTargetKindOrDefault().name();
+    }
+
+    /** Null when an old row or a deleted target leaves the name unknowable; the id stays in the
+     *  task itself, and a missing name must not fail a status call. */
+    private String targetName(EtlTask task) {
+        if (task.getTargetKindOrDefault() != EtlTargetKind.KAFKA || kafkaTargets == null) {
+            return null;
+        }
+        try {
+            return kafkaTargets.find(task.getTargetDbId())
+                    .map(KafkaTarget::getName).orElse(null);
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     private String scheduleMode(EtlTask task) {

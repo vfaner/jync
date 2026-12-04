@@ -6035,7 +6035,19 @@
     var form = root.closest ? root.closest('form') : null;
     var fixedTarget = form ? form.querySelector('input[type="hidden"][name="targetDbId"]') : null;
     if (!input || !panel || !status || (!select && !fixedTarget)) { return; }
+    // A Kafka target has no table catalogue: the field holds the event table used by the
+    // topic template, so the picker must neither fetch "tables for a Kafka id" nor open.
+    var kindField = document.getElementById('etl-target-kind-field');
+    var fixedKind = form ? form.querySelector('input[type="hidden"][name="targetKind"]') : null;
+    function kafkaSelected() {
+      if (kindField) {
+        var checked = kindField.querySelector('input[name="targetKind"]:checked');
+        return !!checked && checked.value === 'KAFKA';
+      }
+      return !!fixedKind && fixedKind.value === 'KAFKA';
+    }
     function currentTargetId() {
+      if (kafkaSelected()) { return ''; }
       return select ? select.value : (fixedTarget ? fixedTarget.value : '');
     }
 
@@ -6151,7 +6163,7 @@
     }
 
     input.addEventListener('focus', function () {
-      if (tables) { paint(); }
+      if (!kafkaSelected() && tables) { paint(); }
     });
     input.addEventListener('input', function () {
       if (tables) { paint(); }
@@ -6223,12 +6235,24 @@
     var resumeGroup = document.querySelector('[data-role="resume-group"]');
     var upsertGroup = document.querySelector('[data-role="upsert-group"]');
     if (!select || !rangeGroup || !resumeGroup || !upsertGroup) { return; }
+    var kindField = document.getElementById('etl-target-kind-field');
+    var form = select.closest ? select.closest('form') : null;
+    var fixedKind = form ? form.querySelector('input[type="hidden"][name="targetKind"]') : null;
+    function kafkaTarget() {
+      if (kindField) {
+        var checked = kindField.querySelector('input[name="targetKind"]:checked');
+        return !!checked && checked.value === 'KAFKA';
+      }
+      return !!fixedKind && fixedKind.value === 'KAFKA';
+    }
 
     function apply() {
       var mode = select.value;
+      var kafka = kafkaTarget();
       rangeGroup.hidden = mode !== 'RANGE_OVERWRITE';
-      resumeGroup.hidden = mode !== 'APPEND' && mode !== 'RANGE_OVERWRITE';
-      upsertGroup.hidden = mode !== 'UPSERT';
+      // A Kafka event is keyed in both append and upsert; it has no resume checkpoint.
+      resumeGroup.hidden = kafka || (mode !== 'APPEND' && mode !== 'RANGE_OVERWRITE');
+      upsertGroup.hidden = mode !== 'UPSERT' && !(kafka && mode === 'APPEND');
     }
 
     select.addEventListener('change', apply);

@@ -515,6 +515,39 @@ class EtlTaskServiceTest {
         }
     }
 
+    @Test
+    void switchingToKafkaDropsDatabaseOnlyFieldsInsteadOfRejectingThem() {
+        when(databaseConfigService.findById(1L)).thenReturn(Optional.of(config(1L)));
+        com.qqmu.jync.model.KafkaTarget target = new com.qqmu.jync.model.KafkaTarget();
+        target.setId(2L);
+        target.setName("events");
+        com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargets =
+                mock(com.qqmu.jync.service.kafka.KafkaTargetService.class);
+        when(kafkaTargets.find(2L)).thenReturn(Optional.of(target));
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                service, "kafkaTargets", kafkaTargets);
+        when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        EtlTask form = form(1L, 2L);
+        form.setTargetKind(com.qqmu.jync.model.EtlTargetKind.KAFKA);
+        form.setTargetTable("orders");
+        form.setWriteMode(EtlWriteMode.UPSERT);
+        form.setUpsertKeyColumns("id");
+        form.setPreSql("DELETE FROM dst");
+        form.setPostSql("ANALYZE dst");
+        form.setResumeKeyColumn("id");
+        form.setRangeCondition("dt >= '2026-01-01'");
+
+        service.save(form, AccessGuard.system());
+
+        ArgumentCaptor<EtlTask> saved = ArgumentCaptor.forClass(EtlTask.class);
+        verify(taskRepository).save(saved.capture());
+        assertThat(saved.getValue().getPreSql()).isNull();
+        assertThat(saved.getValue().getPostSql()).isNull();
+        assertThat(saved.getValue().getResumeKeyColumn()).isNull();
+        assertThat(saved.getValue().getRangeCondition()).isNull();
+    }
+
     private static DatabaseConfig config(Long id) {
         DatabaseConfig config = new DatabaseConfig();
         config.setId(id);

@@ -198,6 +198,57 @@ final class EtlTaskValidation {
     }
 
     /**
+     * The same extraction checks as {@link #validateExtraction}, but the target is a Kafka
+     * business sink: there is no target database, schema, DDL or resume checkpoint.
+     */
+    static void validateKafkaExtraction(EtlTask task, DatabaseConfigService configs) {
+        DatabaseConfig source = task.getSourceDbId() == null ? null
+                : configs.findById(task.getSourceDbId()).orElse(null);
+        if (source == null) {
+            throw new IllegalArgumentException("error.etl.source.missing");
+        }
+        EtlSqlVariables.validateReferences(task, !isNativeMongo(source));
+        if (isNativeMongo(source)) {
+            validateMongoExtraction(task);
+        } else {
+            if (task.getSourceSql() == null || task.getSourceSql().isBlank()) {
+                throw new IllegalArgumentException("error.etl.sql.required");
+            }
+            EtlSqlScript.validate(task.getSourceSql(), source.resolvedFamily());
+        }
+        if (task.getTargetTable() == null || task.getTargetTable().isBlank()) {
+            throw new IllegalArgumentException("error.etl.kafka.tableRequired");
+        }
+        for (String part : task.getTargetTable().trim().split("\\.")) {
+            if (!EtlSqlSupport.PLAIN_IDENTIFIER.matcher(part).matches()) {
+                throw new IllegalArgumentException("error.etl.targetTable.invalid");
+            }
+        }
+        EtlWriteMode mode = task.getWriteMode() == null
+                ? EtlWriteMode.OVERWRITE : task.getWriteMode();
+        if (mode != EtlWriteMode.UPSERT && mode != EtlWriteMode.APPEND) {
+            throw new IllegalArgumentException("error.etl.kafka.writeMode");
+        }
+        if (task.getPreSql() != null && !task.getPreSql().isBlank()
+                || task.getPostSql() != null && !task.getPostSql().isBlank()) {
+            throw new IllegalArgumentException("error.etl.kafka.customSql");
+        }
+        if (task.getResumeKeyColumn() != null && !task.getResumeKeyColumn().isBlank()
+                || task.getRangeCondition() != null && !task.getRangeCondition().isBlank()) {
+            throw new IllegalArgumentException("error.etl.kafka.resumeUnsupported");
+        }
+        List<String> keys = EtlUpsertSql.parse(task.getUpsertKeyColumns());
+        if (keys.isEmpty()) {
+            throw new IllegalArgumentException("error.etl.upsertKey.required");
+        }
+        for (String key : keys) {
+            if (!EtlSqlSupport.RESUME_KEY.matcher(key).matches()) {
+                throw new IllegalArgumentException("error.etl.upsertKey.invalid");
+            }
+        }
+    }
+
+    /**
      * SQL Server and DB2 refuse a top-level {@code WITH} once the extraction sits inside the
      * resume wrapper. Refusing it here keeps the form from saving a task that can only fail at
      * run time, and gives the operator a message that names the cause.

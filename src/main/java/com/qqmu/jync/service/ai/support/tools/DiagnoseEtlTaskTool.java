@@ -13,8 +13,10 @@ import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.EtlProgress;
+import com.qqmu.jync.model.EtlTargetKind;
 import com.qqmu.jync.model.EtlRun;
 import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.repository.EtlRunRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.service.DatabaseConfigService;
@@ -25,6 +27,7 @@ import com.qqmu.jync.service.etl.EtlCheckpointStore;
 import com.qqmu.jync.service.etl.EtlProgressStore;
 import com.qqmu.jync.service.etl.EtlResultText;
 import com.qqmu.jync.service.etl.EtlTaskService;
+import com.qqmu.jync.service.kafka.KafkaTargetService;
 
 import tools.jackson.databind.JsonNode;
 
@@ -51,11 +54,12 @@ public class DiagnoseEtlTaskTool implements SupportTool {
     private final EtlCheckpointStore checkpoints;
     private final EtlProgressStore progressStore;
     private final EtlResultText resultText;
+    private final KafkaTargetService kafkaTargets;
 
     public DiagnoseEtlTaskTool(EtlTaskRepository tasks, EtlRunRepository runs,
                                DatabaseConfigService configs, EtlTaskService etlTasks,
                                EtlCheckpointStore checkpoints, EtlProgressStore progressStore,
-                               EtlResultText resultText) {
+                               EtlResultText resultText, KafkaTargetService kafkaTargets) {
         this.tasks = tasks;
         this.runs = runs;
         this.configs = configs;
@@ -63,6 +67,7 @@ public class DiagnoseEtlTaskTool implements SupportTool {
         this.checkpoints = checkpoints;
         this.progressStore = progressStore;
         this.resultText = resultText;
+        this.kafkaTargets = kafkaTargets;
     }
 
     public String name() {
@@ -71,7 +76,7 @@ public class DiagnoseEtlTaskTool implements SupportTool {
 
     public String description() {
         return "One-call diagnosis for an ETL task that is not bringing new data: enabled state, "
-                + "cron and whether it is valid, source/target connection names, whether a run "
+                + "cron and whether it is valid, source connection and target (database or Kafka) names, whether a run "
                 + "is in flight or queued (local guard or shared progress row) with its live "
                 + "counters, the latest result and skipped columns, and the last 20 runs with "
                 + "trigger, duration, read/written rows, cancel/skip flags and timestamps (so "
@@ -113,9 +118,10 @@ public class DiagnoseEtlTaskTool implements SupportTool {
         out.put("cronValid", cronValid(task.getCronExpression()));
         out.put("batchId", task.getBatchId());
         out.put("writeMode", task.getWriteMode() == null ? null : task.getWriteMode().name());
+        out.put("targetKind", task.getTargetKindOrDefault().name());
         out.put("targetTable", task.getTargetTable());
         out.put("source", connection(task.getSourceDbId()));
-        out.put("target", connection(task.getTargetDbId()));
+        out.put("target", target(task));
         EtlProgress progress = progress(taskId);
         out.put("running", isRunning(taskId) || progress != null);
         out.put("progress", progress(progress));
@@ -156,6 +162,30 @@ public class DiagnoseEtlTaskTool implements SupportTool {
         out.put("hasRangeCondition", task.getRangeCondition() != null);
         out.put("hasResumeKey", task.getResumeKeyColumn() != null);
         out.put("hasUpsertKeys", task.getUpsertKeyColumns() != null);
+        return out;
+    }
+
+    private Map<String, Object> target(EtlTask task) {
+        if (task.getTargetKindOrDefault() != EtlTargetKind.KAFKA) {
+            return connection(task.getTargetDbId());
+        }
+        Long id = task.getTargetDbId();
+        if (id == null || kafkaTargets == null) {
+            return null;
+        }
+        KafkaTarget kafka;
+        try {
+            kafka = kafkaTargets.find(id).orElse(null);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (kafka == null) {
+            return null;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", kafka.getId());
+        out.put("name", kafka.getName());
+        out.put("type", "KAFKA");
         return out;
     }
 

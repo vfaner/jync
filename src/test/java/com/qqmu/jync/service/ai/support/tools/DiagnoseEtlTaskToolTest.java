@@ -53,7 +53,8 @@ class DiagnoseEtlTaskToolTest {
 
     private DiagnoseEtlTaskTool tool() {
         return new DiagnoseEtlTaskTool(tasks, runs, configs, etlTasks, checkpoints,
-                progressStore, resultText);
+                progressStore, resultText,
+                mock(com.qqmu.jync.service.kafka.KafkaTargetService.class));
     }
 
     private static EtlTask task() {

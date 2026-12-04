@@ -17,7 +17,9 @@ import org.springframework.stereotype.Service;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.EtlTargetKind;
 import com.qqmu.jync.model.EtlWriteMode;
+import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.auth.AccessGuard;
 import com.qqmu.jync.service.auth.Ownership;
@@ -44,6 +46,8 @@ public class EtlPrecheckService {
     private final DataSourceManager dataSourceManager;
     private final EtlSourceFactory sourceFactory;
     private final Clock clock;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargets;
 
     /** Test-friendly constructor: every source is probed through JDBC, as before. */
     public EtlPrecheckService(DatabaseConfigService databaseConfigService,
@@ -70,6 +74,9 @@ public class EtlPrecheckService {
 
     /** Prechecks a form that has not been saved yet. */
     public EtlPrecheckResult check(EtlTask form, AccessGuard actor) {
+        if (form.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
+            return checkKafka(form, actor);
+        }
         EtlTaskValidation.validateExtraction(form, databaseConfigService);
         DatabaseConfig source = databaseConfigService.findById(form.getSourceDbId())
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.source.missing"));
@@ -82,6 +89,77 @@ public class EtlPrecheckService {
         try (EtlConnections connections = new EtlConnections(dataSourceManager)) {
             return check(form, source, target, connections);
         }
+    }
+
+    /** Kafka target: no target database or table; probe the source query and the broker. */
+    private EtlPrecheckResult checkKafka(EtlTask form, AccessGuard actor) {
+        // Hidden database-only fields still submit their old values; a Kafka task does not
+        // read them, and rejecting the precheck over them would be misleading.
+        form.setPreSql(null);
+        form.setPostSql(null);
+        form.setResumeKeyColumn(null);
+        form.setRangeCondition(null);
+        EtlTaskValidation.validateKafkaExtraction(form, databaseConfigService);
+        DatabaseConfig source = databaseConfigService.findById(form.getSourceDbId())
+                .orElseThrow(() -> new IllegalArgumentException("error.etl.source.missing"));
+        KafkaTarget target = kafkaTargets == null || form.getTargetDbId() == null
+                ? null : kafkaTargets.find(form.getTargetDbId()).orElse(null);
+        if (target == null) {
+            throw new IllegalArgumentException("error.etl.kafka.target.missing");
+        }
+        Ownership.requireReferenceable(source.getOwnerUsername(), source.getName(), actor);
+        Ownership.requireReferenceable(target.getOwnerUsername(), target.getName(), actor);
+        List<EtlPrecheckResult.Check> checks = new ArrayList<>();
+        List<EtlPrecheckResult.ColumnInfo> columns = new ArrayList<>();
+        EtlTask task = EtlSqlVariables.resolve(form,
+                !EtlTaskValidation.isNativeMongo(source), clock, null);
+        try {
+            com.qqmu.jync.service.kafka.KafkaTopics.resolve(target.getTopicTemplate(),
+                    task.getBatchId() != null ? task.getBatchId() : task.getId(),
+                    source.getSchemaName(), task.getTargetTable());
+            checks.add(ok("precheck.kafka.topicOk",
+                    target.getTopicTemplate()));
+        } catch (RuntimeException e) {
+            checks.add(error("precheck.kafka.topicFailed", message(e)));
+        }
+        try (EtlConnections connections = new EtlConnections(dataSourceManager)) {
+            Map<String, String> resultColumns = null;
+            try (EtlSource probeSource = sourceFactory.open(source, connections)) {
+                EtlSourceProbe probe = probeSource.probe(task, timeout(task.getTimeoutSeconds()));
+                resultColumns = new LinkedHashMap<>();
+                for (EtlSourceColumn column : probe.columns()) {
+                    resultColumns.putIfAbsent(column.name().toLowerCase(Locale.ROOT),
+                            column.name());
+                    columns.add(new EtlPrecheckResult.ColumnInfo(column.name(),
+                            column.typeName() == null ? "" : column.typeName()));
+                }
+                for (EtlSourceIssue issue : probe.issues()) {
+                    checks.add(new EtlPrecheckResult.Check(issue.level(), issue.code(),
+                            issue.detail()));
+                }
+            } catch (EtlSourceException e) {
+                checks.add(error(e.messageKey(), e.detail()));
+            } catch (SQLException e) {
+                checks.add(error("etl.precheck.source.error", message(e)));
+            }
+            if (resultColumns != null) {
+                List<String> keys = EtlUpsertSql.parse(task.getUpsertKeyColumns());
+                List<String> missing = EtlUpsertSql.unresolved(
+                        List.copyOf(resultColumns.values()), keys);
+                checks.add(missing.isEmpty()
+                        ? ok("etl.precheck.upsert.ok", String.join(", ", keys))
+                        : error("etl.precheck.upsert.keys.missing", String.join(", ", missing)));
+            }
+        } catch (RuntimeException e) {
+            checks.add(error("etl.precheck.connection.error", message(e)));
+        }
+        try {
+            kafkaTargets.probe(target);
+            checks.add(ok("precheck.kafka.clusterOk", target.getName()));
+        } catch (RuntimeException e) {
+            checks.add(error("precheck.kafka.clusterFailed", message(e)));
+        }
+        return new EtlPrecheckResult(checks, columns);
     }
 
     EtlPrecheckResult check(EtlTask task, DatabaseConfig sourceConfig,
@@ -342,7 +420,7 @@ public class EtlPrecheckService {
         return Math.min(configured, MAX_TIMEOUT_SECONDS);
     }
 
-    private static String message(SQLException e) {
+    private static String message(Throwable e) {
         String message = e.getMessage();
         return message == null || message.isBlank() ? e.getClass().getSimpleName() : message;
     }

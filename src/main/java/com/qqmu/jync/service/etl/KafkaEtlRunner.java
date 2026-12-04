@@ -1,0 +1,214 @@
+package com.qqmu.jync.service.etl;
+
+import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.apache.kafka.clients.producer.Producer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+import com.qqmu.jync.config.SyncProperties;
+import com.qqmu.jync.dto.meta.ColumnMeta;
+import com.qqmu.jync.dto.meta.TableMeta;
+import com.qqmu.jync.model.DatabaseConfig;
+import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.EtlWriteMode;
+import com.qqmu.jync.model.KafkaTarget;
+import com.qqmu.jync.service.cdc.CdcTableBinding;
+import com.qqmu.jync.service.kafka.KafkaClients;
+import com.qqmu.jync.service.kafka.KafkaEventCodec;
+import com.qqmu.jync.service.kafka.KafkaTopics;
+import com.qqmu.jync.service.kafka.KafkaTargetService;
+
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * Publishes one ETL extraction's result rows to a Kafka business sink.
+ *
+ * <p>The ETL query is the source of truth; there is no target table, DDL, pre/post SQL or
+ * resume checkpoint. Only UPSERT/APPEND are meaningful: both publish keyed UPSERT events, and
+ * the operator supplies key columns from the query result. Target DB write modes are rejected
+ * before the source is opened.
+ */
+@Slf4j
+@Service
+public class KafkaEtlRunner {
+
+    private static final int MAX_KEY_LENGTH = 300;
+
+    private final EtlSourceFactory sourceFactory;
+    private final KafkaTargetService kafkaTargets;
+    private final KafkaClients kafkaClients;
+    private final SyncProperties properties;
+    private final KafkaEventCodec codec = new KafkaEventCodec();
+
+    @Autowired
+    public KafkaEtlRunner(EtlSourceFactory sourceFactory, KafkaTargetService kafkaTargets,
+                          KafkaClients kafkaClients, SyncProperties properties) {
+        this.sourceFactory = sourceFactory;
+        this.kafkaTargets = kafkaTargets;
+        this.kafkaClients = kafkaClients;
+        this.properties = properties;
+    }
+
+    public EtlRunResult run(EtlTask task, DatabaseConfig sourceConfig, Long kafkaTargetId,
+                            EtlConnectionProvider connections,
+                            EtlRunner.ProgressListener progress,
+                            EtlRunControl.Handle control) {
+        long rowsRead = 0;
+        long rowsWritten = 0;
+        EtlRunResult.Side stage = EtlRunResult.Side.PROGRAM;
+        KafkaTarget target = kafkaTargetId == null ? null
+                : kafkaTargets.find(kafkaTargetId).orElse(null);
+        try {
+            if (target == null) {
+                throw new EtlProgramException("error.etl.kafka.target.missing");
+            }
+            validate(task, target);
+            // Variables are resolved before opening the source, exactly like the JDBC runner.
+            EtlTask resolved = EtlSqlVariables.resolve(task,
+                    !EtlTaskValidation.isNativeMongo(sourceConfig), java.time.Clock.systemDefaultZone(),
+                    null);
+            List<String> keys = EtlUpsertSql.parse(resolved.getUpsertKeyColumns());
+            String topic = KafkaTopics.resolve(target.getTopicTemplate(),
+                    resolved.getBatchId() != null ? resolved.getBatchId() : resolved.getId(),
+                    sourceConfig.getSchemaName(), resolved.getTargetTable());
+            stage = EtlRunResult.Side.SOURCE;
+            try (EtlSource source = sourceFactory.open(sourceConfig, connections);
+                 EtlSourceCursor cursor = source.query(resolved, null)) {
+                if (control != null) {
+                    control.attach(cursor);
+                }
+                List<EtlSourceColumn> columns = cursor.columns();
+                List<String> names = columns.stream().map(EtlSourceColumn::name).toList();
+                List<String> resolvedKeys = EtlUpsertSql.resolve(names, keys);
+                if (resolvedKeys.isEmpty()) {
+                    throw new EtlProgramException("error.etl.upsertKey.required");
+                }
+                CdcTableBinding binding = binding(sourceConfig, resolved, columns, resolvedKeys);
+                Producer<String, String> producer = kafkaClients.producer(target);
+                AtomicReference<Exception> failure = new AtomicReference<>();
+                stage = EtlRunResult.Side.TARGET;
+                while (cursor.next()) {
+                    if (control != null && control.isCancelled()) {
+                        return EtlRunResult.canceled(rowsRead, rowsWritten,
+                                control.cancelReason());
+                    }
+                    rowsRead++;
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    for (int i = 0; i < columns.size(); i++) {
+                        row.put(columns.get(i).name(), cursor.getObject(i + 1));
+                    }
+                    String key = codec.key(binding, row, target.getKeyMode());
+                    if (key == null || key.length() > MAX_KEY_LENGTH) {
+                        throw new EtlProgramException("error.etl.kafka.keyInvalid");
+                    }
+                    String value = codec.upsert(binding, row, taskId(resolved), null);
+                    if (value == null) {
+                        throw new EtlProgramException("error.etl.kafka.encode.failed");
+                    }
+                    ProducerRecord<String, String> record = new ProducerRecord<>(topic, key, value);
+                    record.headers().add("jync-op",
+                            KafkaEventCodec.OP_UPSERT.getBytes(StandardCharsets.UTF_8));
+                    record.headers().add("jync-table", nullSafe(resolved.getTargetTable())
+                            .getBytes(StandardCharsets.UTF_8));
+                    record.headers().add("jync-schema", nullSafe(sourceConfig.getSchemaName())
+                            .getBytes(StandardCharsets.UTF_8));
+                    record.headers().add("jync-etl-task",
+                            String.valueOf(taskId(resolved)).getBytes(StandardCharsets.UTF_8));
+                    try {
+                        producer.send(record, (metadata, exception) -> {
+                            if (exception != null) {
+                                failure.compareAndSet(null, exception);
+                            }
+                        });
+                    } catch (RuntimeException e) {
+                        throw e;
+                    }
+                    rowsWritten++;
+                    if (progress != null && rowsRead % properties.getBatchSize() == 0) {
+                        progress.onProgress(rowsRead, rowsWritten);
+                    }
+                }
+                producer.flush();
+                Exception error = failure.get();
+                if (error != null) {
+                    throw error;
+                }
+                if (progress != null) {
+                    progress.onProgress(rowsRead, rowsWritten);
+                }
+                return EtlRunResult.success(rowsRead, rowsWritten);
+            }
+        } catch (EtlProgramException e) {
+            return EtlRunResult.failure(rowsRead, rowsWritten, EtlRunResult.Side.PROGRAM,
+                    e.getMessage());
+        } catch (SQLException e) {
+            return EtlRunResult.failure(rowsRead, rowsWritten, stage,
+                    e.getMessage() == null ? e.toString() : e.getMessage());
+        } catch (Exception e) {
+            return EtlRunResult.failure(rowsRead, rowsWritten, stage,
+                    e.getMessage() == null ? e.toString() : e.getMessage());
+        }
+    }
+
+    private void validate(EtlTask task, KafkaTarget target) {
+        EtlWriteMode mode = task.getWriteMode() == null
+                ? EtlWriteMode.OVERWRITE : task.getWriteMode();
+        if (mode != EtlWriteMode.UPSERT && mode != EtlWriteMode.APPEND) {
+            throw new EtlProgramException("error.etl.kafka.writeMode");
+        }
+        if (!notBlank(task.getUpsertKeyColumns())) {
+            throw new EtlProgramException("error.etl.upsertKey.required");
+        }
+        if (notBlank(task.getPreSql()) || notBlank(task.getPostSql())) {
+            throw new EtlProgramException("error.etl.kafka.customSql");
+        }
+        if (notBlank(task.getResumeKeyColumn()) || notBlank(task.getRangeCondition())) {
+            throw new EtlProgramException("error.etl.kafka.resumeUnsupported");
+        }
+        if (!notBlank(task.getTargetTable())) {
+            throw new EtlProgramException("error.etl.kafka.tableRequired");
+        }
+        // One bad template must fail before the query reads a single row.
+        KafkaTopics.resolve(target.getTopicTemplate(),
+                task.getBatchId() != null ? task.getBatchId() : task.getId(),
+                null, task.getTargetTable());
+    }
+
+    private static CdcTableBinding binding(DatabaseConfig source, EtlTask task,
+                                           List<EtlSourceColumn> columns, List<String> keys) {
+        TableMeta meta = new TableMeta();
+        meta.setName(task.getTargetTable());
+        List<ColumnMeta> cols = new ArrayList<>(columns.size());
+        for (EtlSourceColumn column : columns) {
+            ColumnMeta cm = new ColumnMeta();
+            cm.setName(column.name());
+            cm.setJdbcType(column.jdbcType());
+            cm.setTypeName(column.typeName());
+            cols.add(cm);
+        }
+        meta.setColumns(cols);
+        meta.setPrimaryKeys(keys);
+        return CdcTableBinding.of(source.getSchemaName(), task.getTargetTable(), meta,
+                task.getTargetTable(), null);
+    }
+
+    private static long taskId(EtlTask task) {
+        return task.getId() == null ? 0L : task.getId();
+    }
+
+    private static boolean notBlank(String value) {
+        return value != null && !value.isBlank();
+    }
+
+    private static String nullSafe(String value) {
+        return value == null ? "" : value;
+    }
+}

@@ -1,11 +1,11 @@
 # Kafka 事件目标
 
-Jync 可以把日志 CDC 捕获的变更直接发布到 Kafka，业务应用按主键消费、通知或驱动下游处理。Kafka 只是一种**目标**（`targetKind=KAFKA`），不会作为 Jync 的源。
+Jync 可以把日志 CDC 捕获的变更、或 ETL 取数结果直接发布到 Kafka，业务应用按主键消费、通知或驱动下游处理。Kafka 在当前版本只是一种**目标**（`targetKind=KAFKA`），不会作为 Jync 的源。
 
 ## 适用范围
 
-- 只支持日志 CDC：MySQL binlog、Oracle / 达梦 LogMiner、PostgreSQL 逻辑复制、SQL Server CDC、崖山 YStream。
-- 没有轮询、全量比对、目标表 DDL、同步前结构检查等 JDBC 目标概念。
+- 实时同步侧只支持日志 CDC：MySQL binlog、Oracle / 达梦 LogMiner、PostgreSQL 逻辑复制、SQL Server CDC、崖山 YStream；ETL 任务与批次也可以把取数结果发布到 Kafka（见下文「ETL 写入 Kafka」）。
+- 没有轮询、全量比对、目标表 DDL、同步前结构检查等 JDBC 目标概念；ETL 的 Kafka 目标同样没有目标表，只按键发布 UPSERT 事件。
 - 可以作为**一源多目标**项目的附加目标：主目标仍是 JDBC，日志 CDC 捕获一次后同时写 JDBC 和 Kafka；Kafka 不能当主目标。
 - 没有主键的表无法生成稳定的记录 key，基线会跳过并告警；CDC 本身也不会为无主键表生成行事件。
 
@@ -70,6 +70,15 @@ SASL 密码与 SSL 存储密码都只保存加密后的值，编辑页留空表�
 - producer 开启 `acks=all` 与幂等发送；不启用 Kafka 事务，也不承诺 exactly-once。
 - 初始快照先记录源位点再读表，随后从该位点回放；快照期间发生的变更会以 `UPSERT` / `DELETE` 重放。
 - 未配置 topic 自动创建时，请先由运维创建目标 topic；Jync 不会主动创建业务 topic。
+
+## ETL 写入 Kafka
+
+ETL 任务与批次也可以选 Kafka 作为目标：新建单任务时「目标类型」选 Kafka 并选择目标；批次整体选 Kafka 后，每个成员都是一个按键发布的 UPSERT 任务。
+
+- 只支持「追加」与「主键更新」，两者都发布 `op=UPSERT` 事件；主键列必填，并且必须出现在取数结果里。Kafka 侧没有可删除的目标表，因此不支持覆盖 / 范围覆盖、前置 / 后置 SQL、断点续跑与范围条件。
+- 任务里的「事件表名」用于事件头 `jync-table` 和 topic 模板的 `{table}`；实际 topic 仍由 Kafka 目标上的模板、批次 id / 任务 id、源 schema 解析。
+- 事件 value 与 CDC 相同，`projectId` 字段对 ETL 事件填的是 ETL 任务 id；消息头额外带 `jync-etl-task`。投递同样是 at-least-once，失败重跑会重复投递。
+- 仍被 ETL 任务或批次引用的 Kafka 目标不能删除；先停用并删除相关任务或批次。
 
 ## 一源多目标
 

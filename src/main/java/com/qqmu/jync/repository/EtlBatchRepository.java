@@ -13,6 +13,9 @@ import com.qqmu.jync.model.EtlBatch;
 @Transactional(readOnly = true)
 public interface EtlBatchRepository extends JpaRepository<EtlBatch, Long> {
 
+    boolean existsByTargetKindAndTargetDbId(com.qqmu.jync.model.EtlTargetKind targetKind,
+                                            Long targetDbId);
+
     /** Label-only projection; see {@link EtlTaskRepository.NameOption}. */
     interface NameOption {
         Long getId();

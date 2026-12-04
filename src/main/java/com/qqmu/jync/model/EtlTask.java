@@ -50,8 +50,22 @@ public class EtlTask {
     @Column(name = "source_db_id", nullable = false)
     private Long sourceDbId;
 
+    /**
+     * The target id in the namespace selected by {@link #targetKind}: a database connection id
+     * for JDBC, a Kafka target id for KAFKA.
+     */
     @Column(name = "target_db_id", nullable = false)
     private Long targetDbId;
+
+    @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "target_kind", length = 16)
+    private EtlTargetKind targetKind = EtlTargetKind.JDBC;
+
+    /** Null (old rows) means JDBC. */
+    public EtlTargetKind getTargetKindOrDefault() {
+        return targetKind == null ? EtlTargetKind.JDBC : targetKind;
+    }
 
     /**
      * Non-null when this task is a member of a batch. The batch owns the source/target
@@ -176,6 +190,9 @@ public class EtlTask {
         this.updatedAt = now;
         if (this.enabled == null) {
             this.enabled = false;
+        }
+        if (this.targetKind == null) {
+            this.targetKind = EtlTargetKind.JDBC;
         }
         if (this.writeMode == null) {
             this.writeMode = EtlWriteMode.OVERWRITE;
