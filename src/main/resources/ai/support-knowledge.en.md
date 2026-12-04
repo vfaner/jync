@@ -703,6 +703,42 @@ consume the JDBC pool.
 - Semantics are baseline + replay + prefix sweep rebuild; oversized rows are skipped and counted,
   never truncated and never stopping the task.
 
+## Kafka business sink
+
+- Choose KAFKA as the target kind; Kafka is a **business sink only**, never a source and never
+  Jync's internal event queue. Only log CDC is supported (MySQL binlog, PostgreSQL logical
+  decoding, Oracle/Dameng LogMiner, SQL Server CDC, YashanDB YStream); polling/full-compare,
+  Redis cache targets and dedicated migrations do not apply.
+- Each target configures: bootstrap servers, a topic template (one topic or `{table}` /
+  `{schema}` / `{projectId}`), the record key (schema + table + primary key, or primary key
+  only for per-table topics), delete format (JSON or tombstone), the initial-snapshot switch,
+  compression / linger / max request, and SASL/SSL (PLAIN, SCRAM-SHA-256/512, optional custom
+  truststore/keystore; passwords are stored encrypted).
+- Events are UTF-8 JSON: the key is `{"schema","table","pk"}` or `{"pk":...}`; the value has
+  `event=jync.change`, `op` = `SNAPSHOT` / `UPSERT` / `DELETE`, plus `pk`, `after` and `at`;
+  headers carry `jync-op`, `jync-schema`, `jync-table` and `jync-project`. Delivery is
+  **at-least-once**; consumers must be idempotent on `(table, pk)`. Kafka transactions are not
+  used and exactly-once is not promised.
+- Initial snapshot: with "skip full load" off, the first start publishes existing rows as
+  `SNAPSHOT` and then streams later changes; with it on, only changes after start are sent.
+  Rebuilding the baseline republishes the snapshot. With tombstones enabled a DELETE has a
+  `null` value so a compacted topic removes the key; JSON mode sends a normal DELETE event.
+- Fan-out: Kafka can be checked as an **additional business sink** on a JDBC-primary project;
+  the primary target must still be a JDBC database, and Kafka cannot be the fan-out primary.
+  Each Kafka target has its own worker, position and backlog. Editing its broker / topic / key
+  mode / snapshot switch requires stopping the project; the next start re-baselines and clears
+  stale transport events.
+- Limits: Jync does not create business topics (create them first when broker auto-create is
+  off); keyless tables are skipped by the baseline; no Schema Registry / Avro / Protobuf
+  integration; Kafka is not a source; the internal fan-out transport (local queue or Redis
+  Stream) and the Kafka business sink are separate layers.
+- Troubleshooting: the target list's status dot probes the broker and, for a literal topic,
+  checks that the topic exists; templates with placeholders probe only the broker. With broker
+  auto-create enabled, a literal topic can report `Topic not found` until the first event. The
+  project's "source CDC connection" means the source consumer is connected, not that Kafka is
+  reachable; Kafka health is shown separately. Check broker reachability, SASL/SSL settings,
+  topic permissions and `message.max.bytes` first.
+
 ## Column cleaning rules
 
 - Runs before writing to the target; the source is untouched. Rules are per table and column and
@@ -1062,7 +1098,12 @@ Conversion review lists a task's views, procedures and functions with a mechanic
   lease stay on System management → Cluster or the drain endpoint, and the assistant offers no
   card for them.
 - It reads one task's details (project_status): both connection names and types, capture strategy,
-  selected-table count, sync data/structure/delete switches and next scheduled run.
+  selected-table count, sync data/structure/delete switches and next scheduled run. For a Kafka
+  target it also reports topic template, key mode, delete format, snapshot switch and security
+  protocol; a fan-out project lists its JDBC and Kafka targets and marks the primary.
+- It lists Kafka business sinks (list_kafka_targets): id, name, topic template, key mode, delete
+  format, skip-initial-snapshot, security protocol and owner; broker hosts, SASL/SSL passwords
+  and certificate paths are never returned.
 - It reads per-table sync state inside a task (project_table_status), including tables that never
   started (see below).
 - Answers follow "conclusion → evidence → recommendations → executable items"; a runtime action
@@ -1088,7 +1129,9 @@ Conversion review lists a task's views, procedures and functions with a mechanic
   table, status (PENDING/FAILED), executed/replayed flags, target SQL, error and affected tables —
   use it when the target is missing a column or a replay is still outstanding.
 - It reads change-log (CDC) runtime state: connection, position, last error, skipped DDL and
-  pruned-column counters, and whether the consumer runs on this node or elsewhere.
+  pruned-column counters, and whether the consumer runs on this node or elsewhere. For a fan-out
+  project it also returns each JDBC/Kafka target's position, backlog, worker state and last error;
+  Kafka rows include topic template, key mode and delete format.
 - It can run the change-log prerequisite self-check for one project (archivelog, binlog format and
   retention, supplemental logging, replication or mining privileges, server-id collisions) and list
   every failing item. It opens the source database, runs at most twice per conversation, and needs
@@ -1200,6 +1243,9 @@ Conversion review lists a task's views, procedures and functions with a mechanic
   ages and lease ownership; host names, ports, registry keys and raw lease-owner ids never leave
   the process. The node list and the lease list share the same aliases, so "which instance runs
   this project" is answered by joining them.
+- Kafka tools return only the target name, topic template, key/delete format, snapshot switch,
+  security protocol and owner; broker hosts, SASL/SSL passwords and certificate paths never reach
+  the model.
 
 ## Task and table status questions
 
@@ -1383,20 +1429,20 @@ When the source and target sit in two networks that cannot reach each other, two
 
 ## One source, many targets (fan-out)
 
-- **Supported sources**: log-based capture only (MySQL binlog, PostgreSQL logical decoding, Oracle / Dameng LogMiner, SQL Server CDC, YashanDB YStream). Polling and full-compare have no fan-out runner; a Redis cache target cannot be the primary target.
-- **How to configure**: on the project form, pick several targets in the single target box — the first chip is the primary, the rest are extras. Changing the list requires the project to be stopped; adding a target clears the shared anchor so the next start re-runs the baseline for every target.
-- **How many**: 20 by default (1 primary + 19 extras); `sync.fanout.max-targets` (2–100) raises it, and an administrator can change it through the AI assistant. Later saves only; running projects are not stopped.
-- **Baseline**: the source is read once and rows are fanned out; keyless tables are skipped; each target creates its own tables. The baseline waits up to 5 minutes for each target to acknowledge the snapshot; after the timeout capture starts anyway, only acknowledged targets get the "baseline done" progress mark, and the lagging target's spool retains the snapshot and later events until it catches up. A 2 GB spool or a corrupt record stops that target and requires a re-baseline on the next start.
-- **DDL**: not applied automatically by default (same as single-target; it opens a change-log task). A single-target project may enable "Auto-add nullable CDC columns"; fan-out still requires manual execution. When an administrator runs the statement from the change log, it is rewritten for each target (schema, quoting, table mapping) and executed on **every** target; a failing target is named on the task and the task stays retryable. "Replay missing rows" also replays into every target. Cross-engine syntax differences must be adjusted by hand.
+- **Supported sources**: log-based capture only (MySQL binlog, PostgreSQL logical decoding, Oracle / Dameng LogMiner, SQL Server CDC, YashanDB YStream). Polling and full-compare have no fan-out runner; a Redis cache target cannot be the primary target, and Kafka can only be an additional business sink, never the primary.
+- **How to configure**: on the project form, pick several targets in the single target box — the first chip is the primary, the rest are extras; the Kafka business-sink checkboxes add Kafka targets. Changing the list requires the project to be stopped; adding a target clears the shared anchor so the next start re-runs the baseline for every target.
+- **How many**: 20 by default (1 primary + extra JDBC targets + Kafka targets); `sync.fanout.max-targets` (2–100) raises it, and an administrator can change it through the AI assistant. Later saves only; running projects are not stopped.
+- **Baseline**: the source is read once and rows are fanned out; keyless tables are skipped; each JDBC target creates its own tables and each Kafka target receives `SNAPSHOT` events. The baseline waits up to 5 minutes for each target to acknowledge the snapshot; after the timeout capture starts anyway, only acknowledged targets get the "baseline done" progress mark, and the lagging target's spool retains the snapshot and later events until it catches up. A 2 GB spool or a corrupt record stops that target and requires a re-baseline on the next start.
+- **DDL**: not applied automatically by default (same as single-target; it opens a change-log task). A single-target project may enable "Auto-add nullable CDC columns"; fan-out still requires manual execution. When an administrator runs the statement from the change log, it is rewritten for each JDBC target (schema, quoting, table mapping) and executed there; Kafka has no table structure and does not participate, and a failing JDBC target is named on the task and the task stays retryable. "Replay missing rows" also replays into every JDBC target. Cross-engine syntax differences must be adjusted by hand.
 - **Auto-sync new tables**: with the switch on, tables created while running join per engine — MySQL binlog at start/reconnect; PG, LogMiner, SQL Server and YStream scan every minute. Oracle tables get ALL COLUMN LOGGING automatically (needs ALTER privilege); Dameng is covered by its system parameter; SQL Server creates a capture instance reusing the role of an existing one; YStream adds the table to the running service after enabling supplemental logging. An extra target creates and reloads the table on its first change.
-- **Target self-heal**: a missing **table** on an extra target is recreated from the source structure, reloaded and the buffered transaction replayed; a missing **column** is not repaired automatically — that worker stops, the backlog grows, and a replay happens after the column is aligned manually. Hitting the spool cap or an undecodable record is fatal for the run and requires a re-baseline next start.
-- **Event transport**: task detail → sync options → event transport:
+- **Target self-heal**: a missing **table** on an extra JDBC target is recreated from the source structure, reloaded and the buffered transaction replayed; Kafka has no table structure and needs no repair; a missing **column** is not repaired automatically — that worker stops, the backlog grows, and a replay happens after the column is aligned manually. Hitting the spool cap or an undecodable record is fatal for the run and requires a re-baseline next start.
+- **Event transport**: task detail → sync options → internal event queue. It is only for Jync capture → target workers and is not the Kafka business sink:
   - Local queue (default): `data/fanout/<project id>/<target id>.log`, 2 GB cap per target, no external dependency; a full spool or an undecodable record stops that target for the run, writes a `.failed` marker, and requires a re-baseline on the next start;
   - Redis Stream: pick a configured **single-node** Redis target (the same connection and encrypted password the cache projection uses). One stream `jync:fanout:<project id>:events` per project, one consumer group per target, transaction-level ACK, pending entries re-read after a worker restart; a failed XACK stops the worker and replays from the PEL instead of pretending success. A group created for a run that will publish a baseline starts at the stream tail (the baseline republishes what the target needs); a normal resume still creates groups at the head and replays the backlog. Cluster targets are not supported; the stream is not trimmed by default — monitor with `XINFO STREAM`. `sync.fanout.redis-max-len` (0 = off) enables an approximate MAXLEN; trimming only runs when every active target has acknowledged the last published event, so unread events are never trimmed away.
   - Deleting a project, switching back to the local queue, or changing the Redis target deletes the whole stream; removing some targets runs XGROUP DESTROY for their groups. Cleanup is best-effort. Trimming is group-ack aware, so it cannot drop unread events; still size the cap for the slowest target and monitor XINFO.
   - Multi-instance / cross-node deployments must use Redis (or a shared data directory); otherwise undelivered events in a node-local spool are invisible after a failover.
 ## Fan-out delivery, positions and troubleshooting
 
-- **Performance**: one source log stream, one baseline read, one catalog scan a minute and one metadata read per table — independent of target count; target writes run in parallel. Costs sit on Jync and the targets: one worker, one pool seat and one queue/consumer group per target. For 20 targets check each target's `max_connections` and the spool disk cap (2 GB per target). Change-log and per-table change counts are claimed once per source transaction, so they do not multiply by target count.
-- **Positions**: the detail page shows each target's file:offset / LSN / SCN, applied transactions, the worker's last error and spool backlog. Positions are display/diagnostic state, written at most once a second per target; recovery uses the transport's acknowledged offset. A backlog that only grows with a worker error means that target cannot accept writes — read the table/column named in the error.
-- **Troubleshooting**: one target behind — backlog and worker error; all targets behind — source log/network and capture error; no data after adding a target — the project must have been stopped so the baseline re-ran; Redis transport won't start — the selected Redis target must be reachable and not a cluster.
+- **Performance**: one source log stream, one baseline read, one catalog scan a minute and one metadata read per table — independent of target count; target writes run in parallel. Costs sit on Jync and the targets: one worker, one pool seat and one queue/consumer group per JDBC target, and one worker plus producer per Kafka target. For 20 targets check each JDBC target's `max_connections` and the spool disk cap (2 GB per JDBC target). Change-log and per-table change counts are claimed once per source transaction, so they do not multiply by target count.
+- **Positions**: the detail page shows each JDBC/Kafka target's name, file:offset / LSN / SCN, applied transactions, the worker's last error and spool backlog. Positions are display/diagnostic state, written at most once a second per target; recovery uses the transport's acknowledged offset. A backlog that only grows with a worker error means that target cannot accept writes — read the table/column named in the error.
+- **Troubleshooting**: one target behind — backlog and worker error (for Kafka also topic existence, SASL/SSL and broker limits); all targets behind — source log/network and capture error; no data after adding a target — the project must have been stopped so the baseline re-ran; Redis transport won't start — the selected Redis target must be reachable and not a cluster.

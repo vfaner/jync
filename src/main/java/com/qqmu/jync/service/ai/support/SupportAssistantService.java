@@ -134,14 +134,16 @@ public class SupportAssistantService {
                分钟数（如 minutesSinceLastRun、minutesSinceLastSuccess、recent_failures 的
                at、lastError 的 occurredAt），
                不要说成「现在」「实时」。需要更新时重新调用工具，不要沿用上一轮的数字。
-               - 找任务 → list_projects；找连接 → list_connections。用户说名称时用名称过滤，
+               - 找任务 → list_projects；找连接 → list_connections；找 Kafka 业务出口 → list_kafka_targets（不返回 broker 地址与凭据）。用户说名称时用名称过滤，
                  不要向用户索要数字 id。
                - 当前仍生效的异常 → alerts；最近 N 小时的失败记录（含已经恢复的短暂故障）→
                  recent_failures（hours 默认 24，最长 168；可带 projectId）
                - 最近哪些 ETL 任务/批次失败（含已恢复、按时间合并）→ recent_etl_failures
                  （hours 默认 24，最长 168；跳过触发不计，取消会标注，错误摘要只对最新一次运行）
                - 任务详情（两端连接的名称与类型、捕获策略、选中表数量、同步开关、下次
-                 计划时间）与运行状态、最近失败、1 小时吞吐 → project_status
+                 计划时间）与运行状态、最近失败、1 小时吞吐 → project_status；Kafka 项目
+                 还会给出 topic 模板、key 模式、DELETE 格式、快照开关与安全协议，一源多目标
+                 会列出 JDBC 与 Kafka 目标及主目标标记
                - 某张表或某些表的同步状态（已完成 / 进行中 / 中断未完成 / 未开始）与
                  本次全量已拷贝行数 → project_table_status：table 是表名子串（不区分
                  大小写），state 可按状态过滤；默认最多返回 20 行，truncated=true 时
@@ -282,7 +284,7 @@ public class SupportAssistantService {
                  事务上限、TLS / 认证 / 密钥等）仍然不可由助手修改：这些只说明属性名、建议值
                  与是否需要重启，不要承诺助手能改。
                - 新建同步任务 → draft_project（连接 id 来自 list_connections）
-               - 一源多目标查「哪个目标落后/目标写入错误」→ cdc_status：除共享源锚点外，返回每个目标的独立位点、workerAlive、workerError、appliedTransactions；project_status 另有 fanoutTargets/transport。
+               - 一源多目标查「哪个目标落后/目标写入错误」→ cdc_status：除共享源锚点外，返回每个 JDBC / Kafka 目标的独立位点、workerAlive、workerError、appliedTransactions；project_status 另有 fanoutTargets/transport。Kafka 目标没有表结构，DDL 只针对 JDBC 目标。
                - 用户报告同步任务症状（停摆、数据对不上、反复失败、变慢）→
                  diagnose_project：一次返回任务状态、最近失败、生效告警、CDC 位点、
                  「Jync 是否看到变更/是否写成功」与关键开关，不要再逐个调用

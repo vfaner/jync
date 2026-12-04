@@ -48,6 +48,9 @@ public class CdcStatusTool implements SupportTool {
     private final FanoutPositionStore fanoutPositions;
     private final FanoutRuntimeRegistry fanoutRuntimes;
     private final DatabaseConfigService databases;
+    /** Optional for hand-built tool tests; Spring injects it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargets;
 
     public CdcStatusTool(ProjectService projects, CdcConsumerManager consumers,
                          CdcPositionStore positions) {
@@ -136,9 +139,11 @@ public class CdcStatusTool implements SupportTool {
     /** Per-target fan-out positions and live worker errors; the project anchor is shared. */
     private void addFanout(Project project, com.qqmu.jync.dto.SyncConfig config,
                            Map<String, Object> out) {
-        if (fanoutPositions == null || config == null
-                || config.getFanoutTargetDbIds() == null
-                || config.getFanoutTargetDbIds().isEmpty()) {
+        boolean hasDb = config != null && config.getFanoutTargetDbIds() != null
+                && !config.getFanoutTargetDbIds().isEmpty();
+        boolean hasKafka = config != null && config.getFanoutKafkaTargetIds() != null
+                && !config.getFanoutKafkaTargetIds().isEmpty();
+        if (fanoutPositions == null || config == null || !(hasDb || hasKafka)) {
             return;
         }
         Map<Long, com.qqmu.jync.model.FanoutPosition> byTarget = new LinkedHashMap<>();
@@ -162,13 +167,36 @@ public class CdcStatusTool implements SupportTool {
         if (project.getTargetDbId() != null) {
             ids.add(project.getTargetDbId());
         }
-        ids.addAll(config.getFanoutTargetDbIds());
+        if (hasDb) {
+            ids.addAll(config.getFanoutTargetDbIds());
+        }
+        if (hasKafka) {
+            for (Long kafkaId : config.getFanoutKafkaTargetIds()) {
+                if (kafkaId != null) {
+                    // Negative key, matching FanoutRuntimeFactory / the position rows.
+                    ids.add(-kafkaId);
+                }
+            }
+        }
         java.util.List<Map<String, Object>> targets = new java.util.ArrayList<>();
         for (Long id : ids) {
             Map<String, Object> target = new LinkedHashMap<>();
             target.put("targetDbId", id);
             target.put("primary", id.equals(project.getTargetDbId()));
-            if (databases != null) {
+            if (id < 0) {
+                com.qqmu.jync.model.KafkaTarget kafka = kafkaTargets == null
+                        ? null : kafkaTargets.find(-id).orElse(null);
+                target.put("kind", "KAFKA");
+                if (kafka != null) {
+                    target.put("name", kafka.getName());
+                    target.put("type", "KAFKA");
+                    target.put("topicTemplate", kafka.getTopicTemplate());
+                    target.put("keyMode", kafka.getKeyMode() == null
+                            ? "TABLE_AND_PK" : kafka.getKeyMode().name());
+                    target.put("deleteFormat", kafka.isTombstoneDeletes()
+                            ? "TOMBSTONE" : "JSON");
+                }
+            } else if (databases != null) {
                 databases.findById(id).ifPresent(db -> {
                     target.put("name", db.getName());
                     target.put("type", db.effectiveType().name());

@@ -251,7 +251,7 @@ com.qqmu.jync
 - **Verification matrix**: [docs/verification-matrix.md](docs/verification-matrix.md)
 - **Release notes**: [docs/release-notes/](docs/release-notes/)
 
-`mvn test` runs 7480 unit tests (7479 pass; 1 Linux-only case is skipped on macOS) covering
+`mvn test` runs 7482 unit tests (7481 pass; 1 Linux-only case is skipped on macOS) covering
 dialect and SQL rewriting, full loads and resume, the six CDC engines, Redis projection, Kafka
 event targets, dedicated migration, ETL, alerts, ownership, the AI assistant and security.
 Real-database `*IT` suites need Docker; commands are in the verification matrix.

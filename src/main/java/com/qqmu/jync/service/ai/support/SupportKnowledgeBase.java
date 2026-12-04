@@ -39,12 +39,12 @@ public class SupportKnowledgeBase {
      * baseline section reaches its "does a rebuild delete rows?" answer past character 600,
      * so the model received the setup and none of the conclusion. 1000 fixed that section
      * but not the assistant section, whose English text puts its later bullets past 1000.
-     * 4500 covers the longest surviving section ("What the AI operations assistant can do",
-     * which now includes the log and instance-code tools); the Chinese variant was split
-     * into shorter sections instead. The total across sections is still bounded by
-     * {@link #TOTAL_EXCERPT_BUDGET}, well under the registry's 8 KB result cap.
+     * 5200 covers the longest surviving section (the English fan-out guide, including the
+     * Kafka sink notes); the Chinese variant was split into shorter sections instead. The
+     * total across sections is still bounded by {@link #TOTAL_EXCERPT_BUDGET}, well under
+     * the registry's 8 KB result cap.
      */
-    private static final int MAX_EXCERPT = 4500;
+    private static final int MAX_EXCERPT = 5200;
 
     /**
      * Total body characters across one search result. Three maximal sections would be 9 KB,

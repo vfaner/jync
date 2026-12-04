@@ -104,6 +104,82 @@ class SupportToolsTest {
     }
 
     @Test
+    void listKafkaTargetsNeverLeaksBrokerOrCredentials() throws Exception {
+        com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargets =
+                mock(com.qqmu.jync.service.kafka.KafkaTargetService.class);
+        com.qqmu.jync.model.KafkaTarget target = new com.qqmu.jync.model.KafkaTarget();
+        target.setId(8L);
+        target.setName("events");
+        target.setBootstrapServers("kafka-secret:9092");
+        target.setTopicTemplate("jync-{table}");
+        target.setKeyMode(com.qqmu.jync.model.KafkaKeyMode.PK_ONLY);
+        target.setTombstoneDeletes(true);
+        target.setSecurityProtocol("SASL_SSL");
+        target.setSaslUsername("secret-user");
+        target.setSaslPasswordEnc("enc:secret");
+        target.setOwnerUsername("admin");
+        when(kafkaTargets.findAll()).thenReturn(List.of(target));
+
+        var tool = new ListKafkaTargetsTool(kafkaTargets);
+        String json = mapper.writeValueAsString(
+                tool.execute(mapper.createObjectNode(), ctx));
+
+        assertThat(json).contains("events").contains("jync-{table}")
+                .contains("PK_ONLY").contains("TOMBSTONE").contains("SASL_SSL");
+        assertThat(json).doesNotContain("kafka-secret").doesNotContain("secret-user")
+                .doesNotContain("enc:secret");
+    }
+
+    @Test
+    void projectStatusListsKafkaFanoutTargetsWithoutSecrets() throws Exception {
+        ProjectService projects = mock(ProjectService.class);
+        SyncProgressRepository progressRows = mock(SyncProgressRepository.class);
+        ChangeLogRepository changes = mock(ChangeLogRepository.class);
+        MetricsQueryService metrics = mock(MetricsQueryService.class);
+        DatabaseConfigService databases = mock(DatabaseConfigService.class);
+        com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargets =
+                mock(com.qqmu.jync.service.kafka.KafkaTargetService.class);
+
+        Project project = project(7L, "orders");
+        project.setSourceDbId(1L);
+        project.setTargetDbId(2L);
+        when(projects.findById(7L)).thenReturn(Optional.of(project));
+        when(projects.isRunning(any())).thenReturn(false);
+        when(databases.findById(1L)).thenReturn(Optional.of(
+                db(1L, "src", ConnectionRole.SOURCE, DatabaseType.MYSQL)));
+        when(databases.findById(2L)).thenReturn(Optional.of(
+                db(2L, "dst", ConnectionRole.TARGET, DatabaseType.MYSQL)));
+        when(databases.findById(3L)).thenReturn(Optional.of(
+                db(3L, "dst2", ConnectionRole.TARGET, DatabaseType.MYSQL)));
+        com.qqmu.jync.model.KafkaTarget kafka = new com.qqmu.jync.model.KafkaTarget();
+        kafka.setId(8L);
+        kafka.setName("events");
+        kafka.setBootstrapServers("kafka-secret:9092");
+        kafka.setTopicTemplate("jync-{table}");
+        kafka.setKeyMode(com.qqmu.jync.model.KafkaKeyMode.PK_ONLY);
+        kafka.setTombstoneDeletes(true);
+        when(kafkaTargets.find(8L)).thenReturn(Optional.of(kafka));
+        var config = new com.qqmu.jync.dto.SyncConfig();
+        config.setFanoutTargetDbIds(new java.util.ArrayList<>(List.of(3L)));
+        config.setFanoutKafkaTargetIds(new java.util.ArrayList<>(List.of(8L)));
+        when(projects.loadConfig(any())).thenReturn(config);
+
+        var tool = new ProjectStatusTool(projects, progressRows, changes, metrics,
+                databases, new com.qqmu.jync.config.SyncProperties());
+        org.springframework.test.util.ReflectionTestUtils.setField(tool, "kafkaTargets",
+                kafkaTargets);
+        var args = mapper.createObjectNode();
+        args.put("projectId", 7);
+        String json = mapper.writeValueAsString(tool.execute(args, ctx));
+
+        assertThat(json).contains("\"fanoutTargetCount\":3")
+                .contains("\"type\":\"KAFKA\"")
+                .contains("\"topicTemplate\":\"jync-{table}\"")
+                .contains("\"deleteFormat\":\"TOMBSTONE\"");
+        assertThat(json).doesNotContain("kafka-secret");
+    }
+
+    @Test
     void rowCountScansAreCappedAndRepeatsComeFromCache() throws Exception {
         TablePreviewService preview = mock(TablePreviewService.class);
         ProjectRepository repo = mock(ProjectRepository.class);

@@ -12,6 +12,7 @@ import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.model.ChangeLog;
 import com.qqmu.jync.model.DatabaseConfig;
+import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.model.SyncProgress;
 import com.qqmu.jync.repository.ChangeLogRepository;
@@ -38,6 +39,9 @@ public class ProjectStatusTool implements SupportTool {
     private final MetricsQueryService metrics;
     private final DatabaseConfigService databases;
     private final SyncProperties properties;
+    /** Optional for hand-built tool tests; Spring injects it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargets;
 
     public ProjectStatusTool(ProjectService projects, SyncProgressRepository progressRows,
                              ChangeLogRepository changes, MetricsQueryService metrics,
@@ -86,7 +90,14 @@ public class ProjectStatusTool implements SupportTool {
         out.put("owner", project.getOwnerUsername());
         out.put("targetKind", project.getTargetKindOrDefault().name());
         out.put("source", connection(project.getSourceDbId()));
-        out.put("target", connection(project.getTargetDbId()));
+        KafkaTarget primaryKafka = project.getTargetKindOrDefault()
+                == com.qqmu.jync.model.SyncTargetKind.KAFKA
+                        ? kafkaTarget(project.getTargetKafkaId()) : null;
+        out.put("target", primaryKafka == null
+                ? connection(project.getTargetDbId()) : kafkaConnection(primaryKafka));
+        if (primaryKafka != null) {
+            out.put("kafkaTarget", kafkaView(primaryKafka));
+        }
 
         // The task's "detail" is partly configuration, which lives in a JSON column: a corrupt
         // or mid-migration row must not turn a status question into a 500. The state, cycle
@@ -102,16 +113,21 @@ public class ProjectStatusTool implements SupportTool {
             out.put("disableTargetConstraints", config.isDisableTargetConstraints());
             List<Long> extras = config.getFanoutTargetDbIds() == null
                     ? List.of() : config.getFanoutTargetDbIds();
-            out.put("fanoutTargetCount", extras.size() + 1);
+            List<Long> kafkaExtras = config.getFanoutKafkaTargetIds() == null
+                    ? List.of() : config.getFanoutKafkaTargetIds();
+            out.put("fanoutTargetCount", extras.size() + kafkaExtras.size() + 1);
             out.put("fanoutTransport", config.getFanoutTransport() == null
                     || config.getFanoutTransport().isBlank()
                             ? properties.getFanout().getTransport().name()
                             : config.getFanoutTransport());
             List<Map<String, Object>> fanoutTargets = new ArrayList<>();
-            Map<String, Object> primary = connection(project.getTargetDbId());
+            Map<String, Object> primary = primaryKafka == null
+                    ? connection(project.getTargetDbId())
+                    : kafkaConnection(primaryKafka);
             if (primary != null) {
                 Map<String, Object> row = new LinkedHashMap<>(primary);
-                row.put("id", project.getTargetDbId());
+                row.put("id", primaryKafka == null
+                        ? project.getTargetDbId() : project.getTargetKafkaId());
                 row.put("primary", true);
                 fanoutTargets.add(row);
             }
@@ -119,6 +135,15 @@ public class ProjectStatusTool implements SupportTool {
                 Map<String, Object> target = connection(id);
                 if (target != null) {
                     Map<String, Object> row = new LinkedHashMap<>(target);
+                    row.put("id", id);
+                    row.put("primary", false);
+                    fanoutTargets.add(row);
+                }
+            }
+            for (Long id : kafkaExtras) {
+                KafkaTarget kafka = kafkaTarget(id);
+                if (kafka != null) {
+                    Map<String, Object> row = new LinkedHashMap<>(kafkaView(kafka));
                     row.put("id", id);
                     row.put("primary", false);
                     fanoutTargets.add(row);
@@ -212,6 +237,29 @@ public class ProjectStatusTool implements SupportTool {
         // 只取最新三个数字，不构建曲线/变更聚合（诊断高频调用，省两条 change_log 全扫描）。
         Map<String, Double> current = metrics.projectCurrent(projectId);
         out.put("metrics", Map.of("window", "1h", "current", current));
+        return out;
+    }
+
+    private KafkaTarget kafkaTarget(Long id) {
+        return id == null || kafkaTargets == null ? null
+                : kafkaTargets.find(id).orElse(null);
+    }
+
+    private static Map<String, Object> kafkaConnection(KafkaTarget target) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("name", target.getName());
+        out.put("type", "KAFKA");
+        return out;
+    }
+
+    private static Map<String, Object> kafkaView(KafkaTarget target) {
+        Map<String, Object> out = new LinkedHashMap<>(kafkaConnection(target));
+        out.put("topicTemplate", target.getTopicTemplate());
+        out.put("keyMode", target.getKeyMode() == null
+                ? "TABLE_AND_PK" : target.getKeyMode().name());
+        out.put("deleteFormat", target.isTombstoneDeletes() ? "TOMBSTONE" : "JSON");
+        out.put("skipFullLoad", target.isSkipFullLoad());
+        out.put("securityProtocol", target.getSecurityProtocol());
         return out;
     }
 
