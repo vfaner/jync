@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<body>
+<!--/*
+  ETL 最近一次运行结果徽章。失败详情可能很长，徽章通过 .etl-result-badge 限宽省略，
+  完整内容挂在 data-error-tip 上，由 app.js 的悬浮气泡展示（可停留、可选中复制）。
+  成功摘要通常很短，仍挂 data-tip 以便省略后也能看到全文。
+*/-->
+<span th:fragment="badge(result, success)"
+      th:if="${result != null}"
+      th:with="text=${result == null ? '' : @etlResultText.display(result)}"
+      class="badge etl-result-badge"
+      th:classappend="${success == true} ? 'badge-ok' : 'badge-danger is-error'"
+      th:attr="data-error-tip=${success == true ? null : text},
+               data-tip=${success == true ? text : null},
+               data-tip-style=${success == true ? 'plain' : null}"
+      th:text="${text}">result</span>
+</body>
+</html>

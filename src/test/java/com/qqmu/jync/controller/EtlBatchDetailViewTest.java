@@ -113,6 +113,7 @@ class EtlBatchDetailViewTest {
                 .contains("orders")
                 .contains("定时")
                 .contains("href=\"/etl/7\"")
+                .contains("etl-result-badge")
                 .contains("查看全部历史")
                 .contains("etlBatchId=5")
                 .doesNotContain("PARTIAL members=2");

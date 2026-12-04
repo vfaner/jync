@@ -296,10 +296,7 @@
                                  th:text="${member.lastRunTime != null}
                                           ? ${#temporals.format(member.lastRunTime, 'yyyy-MM-dd HH:mm:ss')}
                                           : #{common.never}">Never</div>
-                            <span class="badge" th:if="${member.lastRunResult != null}"
-                                  th:classappend="${member.lastRunSuccess} ? 'badge-ok' : 'badge-danger'"
-                                  th:title="${@etlResultText.display(member.lastRunResult)}"
-                                  th:text="${#strings.abbreviate(@etlResultText.display(member.lastRunResult), 80)}">result</span>
+                            <span th:replace="~{fragments/etl-result :: badge(${member.lastRunResult}, ${member.lastRunSuccess})}"></span>
                         </td>
                     </tr>
                     </tbody>

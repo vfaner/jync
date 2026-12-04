@@ -131,7 +131,9 @@ class EtlListViewTest {
                 .andReturn().getResponse().getContentAsString();
 
         assertThat(page).contains("取数结果中的续传键值为 NULL，续跑永远读不到该行。")
-                .doesNotContain("error.etl.resumeKey.null");
+                .doesNotContain("error.etl.resumeKey.null")
+                // The long reason is clipped by CSS; the full text rides the error bubble.
+                .contains("etl-result-badge").contains("data-error-tip");
     }
 
     @Test

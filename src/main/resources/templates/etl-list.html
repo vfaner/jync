@@ -147,11 +147,7 @@
                                      th:text="${task.lastRunTime != null}
                                               ? ${#temporals.format(task.lastRunTime, 'yyyy-MM-dd HH:mm:ss')}
                                               : #{common.never}">Never</div>
-                                <span class="badge"
-                                      th:if="${task.lastRunResult != null}"
-                                      th:classappend="${task.lastRunSuccess} ? 'badge-ok' : 'badge-danger'"
-                                      th:title="${@etlResultText.display(task.lastRunResult)}"
-                                      th:text="${#strings.abbreviate(@etlResultText.display(task.lastRunResult), 60)}">result</span>
+                                <span th:replace="~{fragments/etl-result :: badge(${task.lastRunResult}, ${task.lastRunSuccess})}"></span>
                                 <svg class="ico" style="width:13px;height:13px;color:var(--ink-mute);vertical-align:-2px"
                                      th:if="${task.lastRunResult != null
                                               and !#lists.isEmpty(@etlResultText.skippedColumns(task.lastRunResult))}"
@@ -415,11 +411,7 @@
                                      th:text="${member.lastRunTime != null}
                                               ? ${#temporals.format(member.lastRunTime, 'yyyy-MM-dd HH:mm:ss')}
                                               : #{common.never}">Never</div>
-                                <span class="badge"
-                                      th:if="${member.lastRunResult != null}"
-                                      th:classappend="${member.lastRunSuccess} ? 'badge-ok' : 'badge-danger'"
-                                      th:title="${@etlResultText.display(member.lastRunResult)}"
-                                      th:text="${#strings.abbreviate(@etlResultText.display(member.lastRunResult), 60)}">result</span>
+                                <span th:replace="~{fragments/etl-result :: badge(${member.lastRunResult}, ${member.lastRunSuccess})}"></span>
                                 <svg class="ico" style="width:13px;height:13px;color:var(--ink-mute);vertical-align:-2px"
                                      th:if="${member.lastRunResult != null
                                               and !#lists.isEmpty(@etlResultText.skippedColumns(member.lastRunResult))}"

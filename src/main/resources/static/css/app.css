@@ -713,6 +713,15 @@ table.tbl th.num { text-align: right; }
 .badge-info   { background: var(--fb-info-13);   background: color-mix(in srgb, var(--info) 13%, transparent);   color: var(--info); }
 .badge-mute   { background: var(--bg-tint); color: var(--ink-mute); }
 [data-theme="dark"] .badge-warn { color: #fbbf24; }
+/* ETL 最近一次运行的结果：错误详情可能很长，徽章必须自己限宽并省略，否则会把
+   所在表格列（以及右侧操作按钮）整体撑开。完整内容走 data-error-tip 气泡，可停留、
+   可选中复制，与变更日志的错误提示同一套实现；不再用原生 title。 */
+.badge.etl-result-badge {
+  display: inline-block; max-width: 280px; vertical-align: middle;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.badge.etl-result-badge.is-error { cursor: help; }
+@media (max-width: 760px) { .badge.etl-result-badge { max-width: 180px; } }
 
 /* 运行中的状态点：呼吸动画，一眼看出是活的 */
 .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
