@@ -1,6 +1,6 @@
 # Kafka 事件目标
 
-Jync 可以把日志 CDC 捕获的变更、或 ETL 取数结果直接发布到 Kafka，业务应用按主键消费、通知或驱动下游处理。Kafka 在当前版本只是一种**目标**（`targetKind=KAFKA`），不会作为 Jync 的源。
+Jync 可以把日志 CDC 捕获的变更、或 ETL 取数结果直接发布到 Kafka，业务应用按主键消费、通知或驱动下游处理。这里描述 Kafka 作为**目标**（`targetKind=KAFKA`）；把 Kafka 主题重放进数据库/Redis 见 [Kafka 源](kafka-source.md)。
 
 ## 适用范围
 
@@ -94,6 +94,6 @@ ETL 任务与批次也可以选 Kafka 作为目标：新建单任务时「目标
 
 ## 当前边界
 
-- 不支持 Kafka 作为源。Kafka 只能作为一源多目标里的**附加**目标，主目标必须是 JDBC 数据库；事件中转仍沿用项目的本地队列 / Redis Stream。
+- 作为一源多目标里的**附加**目标时，主目标必须是 JDBC 数据库；事件中转仍沿用项目的本地队列 / Redis Stream。Kafka 也可以作为独立项目的源，见 [Kafka 源](kafka-source.md)。
 - PostgreSQL 逻辑解码中无法还原的未变化 TOAST 列会按既有规则跳过，不发送不完整的行事件。
 - 没有 Schema Registry / Avro 集成；事件格式按本文的 JSON 契约演进。

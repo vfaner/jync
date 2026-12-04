@@ -184,6 +184,16 @@ public class SyncConfig {
      */
     private CaptureStrategy captureStrategy;
 
+    // --- Kafka source (rendered only when the project's source kind is KAFKA) ---------------
+    /** Literal topic name to consume; null/blank means the project is not configured yet. */
+    private String kafkaSourceTopic;
+
+    /** Consumer group; null/blank falls back to {@code jync-project-<id>}. */
+    private String kafkaSourceConsumerGroup;
+
+    /** EARLIEST or LATEST, applied only when the group has no committed offset. */
+    private String kafkaSourceOffsetReset;
+
     /**
      * Idle poll interval in milliseconds for the polling log-CDC engines
      * (Oracle LogMiner / PostgreSQL logical slot / SQL Server CDC). Null falls back to
@@ -198,6 +208,12 @@ public class SyncConfig {
      * Legacy and database configs leave it null; the Redis save path fills the defaults.
      */
     private RedisProjectionConfig redisProjection;
+
+    /** EARLIEST unless explicitly LATEST; only consulted when the group has no offset. */
+    @JsonIgnore
+    public String getKafkaSourceOffsetResetOrDefault() {
+        return "LATEST".equalsIgnoreCase(kafkaSourceOffsetReset) ? "LATEST" : "EARLIEST";
+    }
 
     /** Null-safe accessor: legacy configs (field absent) behave exactly like v1.4.0. */
     @JsonIgnore // derived value: keep it out of the persisted JSON, which stores captureStrategy only

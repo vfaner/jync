@@ -381,6 +381,37 @@ class ConfigImportServiceTest {
     }
 
     @Test
+    @DisplayName("a Kafka source project keeps its source kind and remapped Kafka id")
+    void kafkaSourceProjectRoundTrips() {
+        DatabaseConfig target = databaseConfigs.save(database("dst"));
+        KafkaTarget kafka = new KafkaTarget();
+        kafka.setName("source-events");
+        kafka.setBootstrapServers("localhost:9092");
+        kafka = kafkaTargets.save(kafka);
+        Project project = new Project();
+        project.setName("kafka source");
+        project.setSourceKind(com.qqmu.jync.model.SyncSourceKind.KAFKA);
+        project.setSourceKafkaId(kafka.getId());
+        project.setTargetKind(com.qqmu.jync.model.SyncTargetKind.JDBC);
+        project.setTargetDbId(target.getId());
+        project.setSyncConfig("{\"kafkaSourceTopic\":\"events\"}");
+        projects.save(project);
+        users.save(user("admin", "hash", UserRole.ADMIN));
+
+        byte[] pkg = export(false).bytes();
+        wipeConfiguration();
+        importService.importPackage(pkg, PASSPHRASE, true);
+
+        Long restoredKafkaId = kafkaTargets.findAll().get(0).getId();
+        assertThat(projects.findAll()).singleElement().satisfies(restored -> {
+            assertThat(restored.getSourceKindOrDefault())
+                    .isEqualTo(com.qqmu.jync.model.SyncSourceKind.KAFKA);
+            assertThat(restored.getSourceKafkaId()).isEqualTo(restoredKafkaId);
+            assertThat(restored.getSourceDbId()).isNull();
+        });
+    }
+
+    @Test
     @DisplayName("Kafka ETL batches and tasks keep their target kind and remapped target id")
     void kafkaEtlTargetsRoundTrip() {
         DatabaseConfig source = databaseConfigs.save(database("src"));

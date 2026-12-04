@@ -55,6 +55,7 @@ import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.model.RedisTarget;
 import com.qqmu.jync.model.SyncProgress;
+import com.qqmu.jync.model.SyncSourceKind;
 import com.qqmu.jync.model.SyncTargetKind;
 import com.qqmu.jync.model.SyncTask;
 import com.qqmu.jync.model.TaskStatus;
@@ -143,6 +144,11 @@ public class ProjectService {
     /** Optional so hand-built service tests keep their constructor; Spring injects it. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.repository.KafkaTargetRepository kafkaTargetRepository;
+    /** Optional so hand-built service tests keep their constructor; Spring injects it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.KafkaSourceManager kafkaSourceManager;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.KafkaSourceOffsetRepository kafkaSourceOffsets;
 
     /**
      * Lenient reader for the persisted sync_config JSON, used only to recover the CURRENT
@@ -382,14 +388,34 @@ public class ProjectService {
                 throw new IllegalArgumentException("error.project.name.duplicate");
             }
         });
-        if (project.getSourceDbId() != null && project.getSourceDbId().equals(project.getTargetDbId())) {
+        boolean kafkaSource = project.getSourceKindOrDefault() == SyncSourceKind.KAFKA;
+        if (!kafkaSource && project.getSourceDbId() != null
+                && project.getSourceDbId().equals(project.getTargetDbId())) {
             // Syncing a database onto itself would loop changes back onto the source.
             throw new IllegalArgumentException("error.project.same.database");
         }
-        if (project.getSourceDbId() != null) {
-            databaseConfigRepository.findById(project.getSourceDbId())
-                    .ifPresent(db -> Ownership.requireReferenceable(
-                            db.getOwnerUsername(), db.getName(), actor));
+        if (kafkaSource) {
+            if (project.getSourceKafkaId() == null) {
+                throw new IllegalArgumentException("error.project.kafkaSource.target.required");
+            }
+            if (kafkaTargetRepository == null) {
+                throw new IllegalStateException("Kafka target repository is not wired");
+            }
+            com.qqmu.jync.model.KafkaTarget source = kafkaTargetRepository
+                    .findById(project.getSourceKafkaId())
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "error.project.kafkaSource.target.required"));
+            Ownership.requireReferenceable(source.getOwnerUsername(), source.getName(), actor);
+            // The source id lives in its own namespace; a stale database id from a form the
+            // user switched away from must not survive into the row.
+            project.setSourceDbId(null);
+        } else {
+            project.setSourceKafkaId(null);
+            if (project.getSourceDbId() != null) {
+                databaseConfigRepository.findById(project.getSourceDbId())
+                        .ifPresent(db -> Ownership.requireReferenceable(
+                                db.getOwnerUsername(), db.getName(), actor));
+            }
         }
         if (project.getTargetKindOrDefault() == SyncTargetKind.REDIS) {
             if (project.getTargetRedisId() == null) {
@@ -401,8 +427,10 @@ public class ProjectService {
             RedisTarget redisTarget = redisPolicy.requireTarget(project);
             Ownership.requireReferenceable(
                     redisTarget.getOwnerUsername(), redisTarget.getName(), actor);
-            redisPolicy.requireCdcCapableSource(project.getSourceDbId() == null ? null
-                    : databaseConfigRepository.findById(project.getSourceDbId()).orElse(null));
+            if (!kafkaSource) {
+                redisPolicy.requireCdcCapableSource(project.getSourceDbId() == null ? null
+                        : databaseConfigRepository.findById(project.getSourceDbId()).orElse(null));
+            }
             // A Redis target replaces the JDBC one. The target dropdown is hidden but still
             // submitted, so a JDBC→Redis switch carries the old id; left in the row it lets
             // target-only actions (preview, AI assist) read a database this project no longer
@@ -410,6 +438,10 @@ public class ProjectService {
             project.setTargetDbId(null);
             project.setTargetKafkaId(null);
         } else if (project.getTargetKindOrDefault() == SyncTargetKind.KAFKA) {
+            if (kafkaSource) {
+                // Kafka -> Kafka would build a replay loop with no database/cache in between.
+                throw new IllegalArgumentException("error.project.kafkaSource.targetLoop");
+            }
             if (project.getTargetKafkaId() == null) {
                 throw new IllegalArgumentException("error.project.kafka.target.required");
             }
@@ -470,7 +502,9 @@ public class ProjectService {
                 // nudging the polling cadence. Report success by returning the stored row.
                 return existing;
             }
-            sourceChanged = !Objects.equals(project.getSourceDbId(), existing.getSourceDbId());
+            sourceChanged = !Objects.equals(project.getSourceDbId(), existing.getSourceDbId())
+                    || existing.getSourceKindOrDefault() != project.getSourceKindOrDefault()
+                    || !Objects.equals(project.getSourceKafkaId(), existing.getSourceKafkaId());
             targetKindChanged = existing.getTargetKindOrDefault() != project.getTargetKindOrDefault();
             previousSourceDbId = existing.getSourceDbId();
             previousStrategy = CaptureStrategyParser.parse(existing.getSyncConfig());
@@ -492,7 +526,7 @@ public class ProjectService {
             project.setSyncConfig(existing.getSyncConfig());
             project.setCreatedAt(existing.getCreatedAt());
         }
-        if (isNew && project.getTargetKindOrDefault() == SyncTargetKind.KAFKA
+        if (!kafkaSource && isNew && project.getTargetKindOrDefault() == SyncTargetKind.KAFKA
                 && (project.getSyncConfig() == null || project.getSyncConfig().isBlank())
                 && project.getSourceDbId() != null) {
             DatabaseConfig source = databaseConfigRepository
@@ -516,6 +550,9 @@ public class ProjectService {
             // endpoint change instead of requested explicitly.
             syncEngine.resetProject(saved.getId());
             checkpointRepository.deleteByProjectId(saved.getId());
+            if (kafkaSourceOffsets != null && sourceChanged) {
+                kafkaSourceOffsets.deleteByProjectId(saved.getId());
+            }
             if (targetKindChanged && !sourceChanged) {
                 // A kind switch replaces the destination, so the anchor and the layouts are
                 // stale — but the row also carries the contract of the keys this project
@@ -726,6 +763,9 @@ public class ProjectService {
     public void updateSchedule(Long projectId, String cronExpression, AccessGuard actor) {
         Project project = require(projectId);
         actor.requireEditable(project.getOwnerUsername());
+        if (project.getSourceKindOrDefault() == SyncSourceKind.KAFKA) {
+            throw new IllegalStateException("error.project.kafkaSource.continuous");
+        }
         if (isRunning(project)) {
             throw new IllegalStateException(stoppedButRunningKey(project,
                     "error.project.stop.before.config"));
@@ -840,6 +880,12 @@ public class ProjectService {
                                    java.util.List<Long> kafkaTargets, String transport,
                                    Long redisTargetId) {
         Project project = require(projectId);
+        if (project.getSourceKindOrDefault() == SyncSourceKind.KAFKA
+                && (extraTargets != null && !extraTargets.isEmpty()
+                    || kafkaTargets != null && !kafkaTargets.isEmpty())) {
+            // Fan-out is fed by one log-CDC source transaction; a Kafka source has none.
+            throw new IllegalArgumentException("error.project.fanout.requires.binlog");
+        }
         SyncConfig config = loadConfig(project);
         java.util.List<Long> old = config.getFanoutTargetDbIds() == null
                 ? java.util.List.of() : config.getFanoutTargetDbIds();
@@ -1118,10 +1164,22 @@ public class ProjectService {
         }
         try {
             JsonNode node = STRATEGY_JSON.readTree(json);
-            if (node instanceof ObjectNode object
-                    && object.path("truncateBeforeInitialLoad").asBoolean(false)) {
-                object.put("truncateBeforeInitialLoad", false);
-                return STRATEGY_JSON.writeValueAsString(object);
+            if (node instanceof ObjectNode object) {
+                boolean changed = false;
+                if (object.path("truncateBeforeInitialLoad").asBoolean(false)) {
+                    object.put("truncateBeforeInitialLoad", false);
+                    changed = true;
+                }
+                if (source.getSourceKindOrDefault() == SyncSourceKind.KAFKA
+                        && object.hasNonNull("kafkaSourceConsumerGroup")) {
+                    // Two projects must not join one consumer group: Kafka would split the
+                    // partitions between them and each would see half the events.
+                    object.remove("kafkaSourceConsumerGroup");
+                    changed = true;
+                }
+                if (changed) {
+                    return STRATEGY_JSON.writeValueAsString(object);
+                }
             }
             return json;
         } catch (JacksonException e) {
@@ -1174,6 +1232,17 @@ public class ProjectService {
                               AccessGuard actor) {
         Project project = require(projectId);
         actor.requireEditable(project.getOwnerUsername());
+        if (project.getSourceKindOrDefault() == SyncSourceKind.KAFKA) {
+            // A Kafka source has no capture strategy, cursors or object selection; only its
+            // topic/group/offset contract is configurable. Writing it here keeps every
+            // database-specific branch below (strategy gate, baseline rules) out of the way.
+            validateKafkaSourceConfig(config);
+            if (isRunning(project)) {
+                throw new IllegalStateException("error.project.stop.before.config");
+            }
+            project.setSyncConfig(contextFactory.serializeConfig(config));
+            return projectRepository.save(project);
+        }
         // 表名映射落库前统一规范化:目标表名是数据库标识符,空格不可能属于它。表单边输入
         // 边去掉空格,但直连 POST 也必须被兜住;留空或改成与源表同名都表示"不映射"。
         config.setTableNameMapping(normalizeTableNameMapping(config.getTableNameMapping()));
@@ -1432,6 +1501,8 @@ public class ProjectService {
         return form.getName().equals(stored.getName())
                 && normalizeBlank(form.getDescription()).equals(normalizeBlank(stored.getDescription()))
                 && Objects.equals(form.getSourceDbId(), stored.getSourceDbId())
+                && form.getSourceKindOrDefault() == stored.getSourceKindOrDefault()
+                && Objects.equals(form.getSourceKafkaId(), stored.getSourceKafkaId())
                 && Objects.equals(form.getTargetDbId(), stored.getTargetDbId())
                 // A legacy row stores null; the edit form posts JDBC. Both mean JDBC, so the
                 // comparison goes through the defaulting accessor or opening and saving an
@@ -1564,6 +1635,10 @@ public class ProjectService {
     public void start(Long projectId, AccessGuard actor) {
         Project project = require(projectId);
         actor.requireEditable(project.getOwnerUsername());
+        if (project.getSourceKindOrDefault() == SyncSourceKind.KAFKA) {
+            startKafkaSource(project);
+            return;
+        }
         // A Redis target replaces the JDBC one, so its projects have no targetDbId at all.
         // Requiring it here made a fresh cache project unstartable before its consumer ran.
         if (project.getSourceDbId() == null) {
@@ -1687,6 +1762,71 @@ public class ProjectService {
         log.info("Started sync for project '{}'", saved.getName());
     }
 
+    /** Kafka source: a continuous consumer, not a Quartz schedule. */
+    private void startKafkaSource(Project project) {
+        if (project.getSourceKafkaId() == null) {
+            throw new IllegalStateException("error.project.kafkaSource.target.required");
+        }
+        if (kafkaTargetRepository == null || kafkaTargetRepository
+                .findById(project.getSourceKafkaId()).isEmpty()) {
+            throw new IllegalStateException("error.project.kafkaSource.target.required");
+        }
+        if (project.getTargetKindOrDefault() == SyncTargetKind.KAFKA) {
+            throw new IllegalStateException("error.project.kafkaSource.targetLoop");
+        }
+        if (project.getTargetKindOrDefault() == SyncTargetKind.REDIS) {
+            if (project.getTargetRedisId() == null) {
+                throw new IllegalStateException("error.project.redis.target.required");
+            }
+        } else if (project.getTargetDbId() == null) {
+            throw new IllegalStateException("error.project.endpoints.required");
+        }
+        SyncConfig config = loadConfig(project);
+        validateKafkaSourceConfig(config);
+        java.util.List<Long> dbExtras = config.getFanoutTargetDbIds() == null
+                ? java.util.List.of() : config.getFanoutTargetDbIds();
+        java.util.List<Long> kafkaExtras = config.getFanoutKafkaTargetIds() == null
+                ? java.util.List.of() : config.getFanoutKafkaTargetIds();
+        if (!dbExtras.isEmpty() || !kafkaExtras.isEmpty()) {
+            // Fan-out rides a log-CDC source stream; a Kafka source has no CDC transaction
+            // and no fan-out applier, so extra targets would silently never receive rows.
+            throw new IllegalStateException("error.project.fanout.requires.binlog");
+        }
+        if (kafkaSourceManager == null) {
+            throw new IllegalStateException("Kafka source manager is not wired");
+        }
+        project.setEnabled(true);
+        Project saved = projectRepository.save(project);
+        taskStore.ensureTask(saved);
+        afterCommit(project.getId(), "start-kafka-source",
+                () -> kafkaSourceManager.ensureStarted(saved));
+        log.info("Started Kafka source consumer for project '{}'", saved.getName());
+    }
+
+    /** Shared by the save and start paths; keeps an invalid contract out of the row. */
+    private static void validateKafkaSourceConfig(SyncConfig config) {
+        String topic = config.getKafkaSourceTopic();
+        if (topic == null || topic.isBlank()) {
+            throw new IllegalArgumentException("error.project.kafkaSource.topic.required");
+        }
+        try {
+            com.qqmu.jync.service.kafka.KafkaTopics.validate(topic.trim());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("error.project.kafkaSource.topic.invalid");
+        }
+        String group = config.getKafkaSourceConsumerGroup();
+        if (group != null && !group.isBlank()
+                && !java.util.regex.Pattern.matches("[A-Za-z0-9._-]{1,249}", group.trim())) {
+            throw new IllegalArgumentException("error.project.kafkaSource.group.invalid");
+        }
+        String offset = config.getKafkaSourceOffsetReset();
+        if (offset != null && !offset.isBlank()
+                && !"EARLIEST".equalsIgnoreCase(offset.trim())
+                && !"LATEST".equalsIgnoreCase(offset.trim())) {
+            throw new IllegalArgumentException("error.project.kafkaSource.offset.invalid");
+        }
+    }
+
     /**
      * Makes sure a Redis project starts with a projection contract and that the contract still
      * matches the keys already in the cache.
@@ -1763,6 +1903,13 @@ public class ProjectService {
         project.setEnabled(false);
         projectRepository.save(project);
         afterCommit(projectId, "stop", () -> {
+            if (project.getSourceKindOrDefault() == SyncSourceKind.KAFKA) {
+                if (kafkaSourceManager != null) {
+                    kafkaSourceManager.ensureStopped(projectId);
+                }
+                taskStore.markStopped(projectId);
+                return;
+            }
             if (cdcManager.strategyOf(project).isLogCdc()) {
                 // CDC:停消费者并同步 join(返回后旧流绝不再写)。轮询分支的状态回落藏在
                 // unschedule 里,CDC 分支必须在这里自己补:消费者管理器只会把状态抬到
@@ -1785,6 +1932,9 @@ public class ProjectService {
     public SyncTaskRunner.Outcome syncNow(Long projectId, AccessGuard actor) {
         Project project = require(projectId);
         actor.requireEditable(project.getOwnerUsername());
+        if (project.getSourceKindOrDefault() == SyncSourceKind.KAFKA) {
+            throw new IllegalStateException("error.project.kafkaSource.continuous");
+        }
         if (cdcManager.strategyOf(project).isLogCdc()) {
             // 「立即同步」对 CDC 无意义:流一直在跑。正确的重放入口是「重建基线」(T17)。
             // 裸 i18n 键:ApiExceptionHandler 原样返回,浏览器端 JyncMessages 本地化。
@@ -1823,6 +1973,11 @@ public class ProjectService {
     public void resetProgress(Long projectId, AccessGuard actor) {
         Project project = require(projectId);
         actor.requireEditable(project.getOwnerUsername());
+        if (project.getSourceKindOrDefault() == SyncSourceKind.KAFKA) {
+            // Resetting would have to move the Kafka consumer group's committed offsets, not
+            // just delete metadata rows; that is a group-level admin operation, not this button.
+            throw new IllegalStateException("error.project.kafkaSource.reset.unsupported");
+        }
         // Progress rows play no part in CDC: the baseline wipes them itself before its full
         // load (CdcBaselineService → SyncEngine.resetProject), and streaming afterwards
         // follows the position row only. Clearing them would report success and change
@@ -1937,6 +2092,12 @@ public class ProjectService {
             // holds its replication slot (drop fails while the slot is active), and a
             // live cycle of any kind would re-create state rows right after the purge.
             cdcManager.ensureStopped(projectId);
+            if (kafkaSourceManager != null) {
+                kafkaSourceManager.ensureStopped(projectId);
+            }
+            if (kafkaSourceOffsets != null) {
+                kafkaSourceOffsets.deleteByProjectId(projectId);
+            }
             releasePgSlotIfAny(project);
             releaseYStreamIfAny(project);
             // The sync_task row carries the lease acquired above and is deleted by this

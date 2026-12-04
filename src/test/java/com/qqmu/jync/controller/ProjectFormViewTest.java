@@ -60,6 +60,7 @@ class ProjectFormViewTest {
     @MockitoBean private CdcConsumerManager cdcConsumerManager;
     @MockitoBean private CdcPositionStore cdcPositionStore;
     @MockitoBean private RedisTargetService redisTargetService;
+    @MockitoBean private com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargetService;
 
     private static org.springframework.test.web.servlet.request.RequestPostProcessor asAdmin() {
         AppUser user = new AppUser();
@@ -89,6 +90,49 @@ class ProjectFormViewTest {
         Matcher m = Pattern.compile("(?s)<select[^>]*id=\"" + selectId + "\".*?</select>").matcher(html);
         assertThat(m.find()).as("select#%s must be rendered", selectId).isTrue();
         return m.group();
+    }
+
+    @Test
+    void aNewProjectOffersKafkaAsASourceKind() throws Exception {
+        String page = mvc.perform(get("/projects/new").with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("name=\"sourceKind\" value=\"KAFKA\"");
+        assertThat(selectBlock(page, "sourceKafkaId")).isNotNull();
+        assertThat(page).doesNotContain("??project.");
+    }
+
+    @Test
+    void aKafkaSourceProjectRendersItsOwnPage() throws Exception {
+        Project project = new Project();
+        project.setId(1L);
+        project.setName("kafka source");
+        project.setSourceKind(com.qqmu.jync.model.SyncSourceKind.KAFKA);
+        project.setSourceKafkaId(5L);
+        project.setTargetKind(SyncTargetKind.JDBC);
+        project.setTargetDbId(2L);
+        com.qqmu.jync.model.KafkaTarget source = new com.qqmu.jync.model.KafkaTarget();
+        source.setId(5L);
+        source.setName("events");
+        source.setBootstrapServers("localhost:9092");
+        com.qqmu.jync.dto.SyncConfig config = new com.qqmu.jync.dto.SyncConfig();
+        config.setKafkaSourceTopic("jync-changes");
+        config.setKafkaSourceConsumerGroup("orders-group");
+        when(projectService.findById(1L)).thenReturn(Optional.of(project));
+        when(projectService.loadConfig(project)).thenReturn(config);
+        when(projectService.findTask(1L)).thenReturn(Optional.empty());
+        when(projectService.isRunning(project)).thenReturn(false);
+        when(kafkaTargetService.find(5L)).thenReturn(Optional.of(source));
+        when(databaseConfigService.findById(2L)).thenReturn(Optional.of(
+                config(2L, "dst", ConnectionRole.TARGET)));
+
+        String page = mvc.perform(get("/projects/1").with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("jync-changes").contains("orders-group")
+                .contains("events").doesNotContain("??project.", "??common.");
     }
 
     @Test

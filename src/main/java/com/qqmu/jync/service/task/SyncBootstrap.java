@@ -40,6 +40,9 @@ public class SyncBootstrap {
     private final SyncTaskStore taskStore;
     private final SyncLockService lockService;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.KafkaSourceManager kafkaSourceManager;
+
     public SyncBootstrap(ProjectRepository projectRepository, SyncScheduler scheduler,
                          CdcConsumerManager cdcManager, SyncTaskStore taskStore,
                          SyncLockService lockService) {
@@ -81,6 +84,19 @@ public class SyncBootstrap {
         // 让重启后的续流快一拍;ensureStarted 幂等,三方重叠无副作用。
         int consumers = 0;
         for (Project project : enabled) {
+            if (project.getSourceKindOrDefault() == com.qqmu.jync.model.SyncSourceKind.KAFKA) {
+                if (kafkaSourceManager == null) {
+                    continue;
+                }
+                try {
+                    kafkaSourceManager.ensureStarted(project);
+                    consumers++;
+                } catch (RuntimeException e) {
+                    log.error("Could not start the Kafka source consumer for project '{}': {}",
+                            project.getName(), e.getMessage());
+                }
+                continue;
+            }
             if (!cdcManager.strategyOf(project).isLogCdc()) {
                 continue;
             }

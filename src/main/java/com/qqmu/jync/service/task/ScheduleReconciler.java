@@ -41,6 +41,9 @@ public class ScheduleReconciler {
     private final CdcConsumerManager cdcManager;
     private final SyncTaskRunner taskRunner;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.KafkaSourceManager kafkaSourceManager;
+
     public ScheduleReconciler(ProjectRepository projectRepository, SyncScheduler scheduler,
                               CdcConsumerManager cdcManager, SyncTaskRunner taskRunner) {
         this.projectRepository = projectRepository;
@@ -73,6 +76,16 @@ public class ScheduleReconciler {
     }
 
     private void reconcileOne(Project project) {
+        if (project.getSourceKindOrDefault() == com.qqmu.jync.model.SyncSourceKind.KAFKA) {
+            scheduler.removePollingJob(project.getId());
+            cdcManager.ensureStopped(project.getId());
+            if (Boolean.TRUE.equals(project.getEnabled()) && kafkaSourceManager != null) {
+                kafkaSourceManager.ensureStarted(project);
+            } else if (kafkaSourceManager != null) {
+                kafkaSourceManager.ensureStopped(project.getId());
+            }
+            return;
+        }
         CaptureStrategy strategy = cdcManager.strategyOf(project);   // syncConfig JSON 解析归口 manager
         if (strategy != null && strategy.isLogCdc()) {
             // CDC 项目归 CdcConsumerManager 管,永不建 Quartz job;残留的轮询 job(例如

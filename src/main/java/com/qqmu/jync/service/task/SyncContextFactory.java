@@ -241,6 +241,76 @@ public class SyncContextFactory {
                 .build();
     }
 
+    /**
+     * A target-only context for a Kafka source: the topic is the source, so there is no
+     * DatabaseConfig or reader on that side. A JDBC target is resolved exactly as in
+     * {@link #build}; a Redis target needs only the project/config pair, like
+     * {@link #buildForRedis}.
+     *
+     * @throws IllegalStateException when the target is Kafka (unsupported loop) or the JDBC
+     *                               target is missing/unreachable
+     */
+    public SyncContext buildForKafkaSource(Project project, String lockOwner,
+                                           java.util.function.BooleanSupplier lockRenewer,
+                                           java.util.function.BooleanSupplier stopRequested) {
+        SyncConfig config = parseConfig(project);
+        if (project.getTargetKindOrDefault() == com.qqmu.jync.model.SyncTargetKind.REDIS) {
+            if (config.getRedisProjection() == null && project.getId() != null) {
+                config.setRedisProjection(com.qqmu.jync.dto.RedisProjectionConfig
+                        .defaultFor(project.getId()));
+            }
+            return SyncContext.builder()
+                    .project(project)
+                    .config(config)
+                    .batchSize(properties.getBatchSize())
+                    .lockOwner(lockOwner)
+                    .lockRenewer(lockRenewer)
+                    .stopRequested(stopRequested)
+                    .build();
+        }
+        if (project.getTargetKindOrDefault() == com.qqmu.jync.model.SyncTargetKind.KAFKA) {
+            throw new IllegalStateException("error.project.kafkaSource.targetLoop");
+        }
+        if (project.getTargetDbId() == null) {
+            throw new IllegalStateException("Project '" + project.getName()
+                    + "' has no JDBC target configured");
+        }
+        DatabaseConfig target = databaseConfigRepository.findById(project.getTargetDbId())
+                .orElseThrow(() -> new IllegalStateException("Target database config "
+                        + project.getTargetDbId() + " no longer exists"));
+        DatabaseType.DialectFamily targetFamily = target.resolvedFamily();
+        MetadataReader targetReader = readerFactory.forType(target.getType(), targetFamily);
+        Integer targetMajorVersion = targetFamily == DatabaseType.DialectFamily.ORACLE
+                ? resolveDialectVersion(target) : serverVersionResolver.majorVersion(target);
+        return SyncContext.builder()
+                .project(project)
+                .config(config)
+                .targetConfig(target)
+                .targetType(target.getType())
+                .targetFamily(targetFamily)
+                .targetSchema(resolveSchema(target, targetReader))
+                .targetReader(targetReader)
+                .targetDialect(applyTargetDialectOptions(
+                        dialectFactory.forType(target.getType(), targetMajorVersion,
+                                targetFamily), config))
+                .batchSize(properties.getBatchSize())
+                .lockOwner(lockOwner)
+                .lockRenewer(lockRenewer)
+                .stopRequested(stopRequested)
+                .connectionProvider(new ConnectionProvider() {
+                    @Override
+                    public Connection open(DatabaseConfig config) throws SQLException {
+                        return dataSourceManager.getConnection(config);
+                    }
+
+                    @Override
+                    public Connection openWaiting(DatabaseConfig config) throws SQLException {
+                        return dataSourceManager.getConnectionOrDefer(config);
+                    }
+                })
+                .build();
+    }
+
     /** Hard ceiling on a full-load batch: a statement must stay small whatever is configured. */
     private static final int MAX_FULL_LOAD_BATCH = 20_000;
 

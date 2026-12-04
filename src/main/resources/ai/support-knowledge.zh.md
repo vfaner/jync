@@ -536,8 +536,19 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 - 事件是 UTF-8 JSON：key 为 `{"schema","table","pk"}` 或 `{"pk":...}`；value 的 `event=jync.change`，`op` 为 `SNAPSHOT` / `UPSERT` / `DELETE`，带 `pk`、`after`、`at`；消息头另有 `jync-op` / `jync-schema` / `jync-table` / `jync-project`。投递语义是 **at-least-once**，业务按 `(table, pk)` 幂等消费；不启用 Kafka 事务，不承诺 exactly-once。
 - 初始快照：目标关闭「跳过全量」时，首次启动先发存量行的 `SNAPSHOT`，再发之后的变更；开启则只发启动后的变更。重建基线会重新发快照。开启 tombstone 后 DELETE 的 value 为 `null`，compacted topic 才会真正删除 key；JSON 模式则发普通 DELETE 事件。
 - 一源多目标：Kafka 可以作为 JDBC 主目标项目的**附加业务出口**勾选；主目标仍必须是 JDBC 数据库，Kafka 不能当 fan-out 主目标。每个 Kafka 目标有独立 worker、位点和积压；修改目标的 broker / topic / key 模式 / 快照开关要求先停止任务，下次启动会重建基线并清掉旧中转事件。
-- 限制：不自动创建业务 topic（Broker 关闭自动创建时需先由运维建 topic）；无主键表无法生成稳定 key，基线跳过；没有 Schema Registry / Avro / Protobuf 集成；不支持 Kafka 作为源；一源多目标的内部事件中转（本地队列或 Redis Stream）与 Kafka 业务出口是两层，不要混用。
+- 限制：不自动创建业务 topic（Broker 关闭自动创建时需先由运维建 topic）；无主键表无法生成稳定 key，基线跳过；没有 Schema Registry / Avro / Protobuf 集成；Kafka 作为**源**见下一节（不是 Jync 内部事件中转）；一源多目标的内部事件中转（本地队列或 Redis Stream）与 Kafka 业务出口是两层，不要混用。
 - 排查：目标列表的状态点会做实时 Broker 健康检查，并对不含占位符的单 topic 检查 topic 是否存在；带占位符的模板只检查 Broker。若 Broker 开启自动建 topic，首条事件发送前可能报 `Topic not found`。任务详情里「源端 CDC 连接」只表示源库消费者已连接，不代表 Kafka 可用；Kafka 连接状态单独显示。校验失败先看 Broker 可达性、SASL/SSL 配置、topic 权限与 `message.max.bytes`。
+
+## Kafka 源（Kafka → 数据库/Redis）
+
+- 新建项目时「源类型」选 Kafka，再选择 Kafka 源（与 Kafka 目标共用 Broker、SASL/SSL 配置）。目标只能是数据库或 Redis；Kafka → Kafka 会被拒绝，避免回环。
+- 源设置在项目详情页：主题必须是具体名称（不支持占位符）；消费组留空时默认 `jync-project-<项目 id>`；初始位点只在该组没有已提交位点时生效（最早/最新）。表选择为空表示接收主题内全部表，非空时按事件里的 `table` 过滤。
+- 事件格式沿用 Jync 的 JSON：`op` 为 `UPSERT` / `SNAPSHOT` / `DELETE`，`table` 是表名，`pk` 是主键对象，`after` 是完整行。tombstone（value 为 null）的 key 必须带 `table` 与 `pk`，因此 record key 不能使用「仅主键」模式。
+- 数据库目标的表已存在时按其列和主键写入；表不存在时用首条事件推断列（数字→BIGINT/DOUBLE/DECIMAL、布尔→BOOLEAN、字符串→VARCHAR(4000)）并按 `pk` 建主键。之后的事件必须带完整 `after`；缺列会报错重试而不是写 null。
+- 位点是消费组：目标事务提交成功后才 `commitSync`，进程崩溃会重放这一批，目标 upsert/delete 幂等，语义为 at-least-once。每个分区已提交的位点显示在项目详情页。
+- 多实例部署时同一项目由租约选出一个节点消费，其余节点不启动；消费组本身仍负责分区分配。预检会检查 Broker、主题分区、抽样事件格式与目标连通性。
+- Kafka 源是持续消费：没有 Cron、没有「立即同步一轮」，也不支持页面重置进度；要重置请在 Kafka 侧重置消费组位点。
+- 这仍然不是 Jync 内部事件中转：它用于把业务主题重放进数据库/缓存，与同步任务内部队列、Redis Stream 无关。
 
 ## 列清洗规则
 

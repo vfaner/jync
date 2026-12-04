@@ -26,6 +26,8 @@ import com.qqmu.jync.model.CaptureStrategy;
 import com.qqmu.jync.model.CdcPosition;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.model.RedisTarget;
+import com.qqmu.jync.model.KafkaTarget;
+import com.qqmu.jync.model.SyncSourceKind;
 import com.qqmu.jync.model.SyncTargetKind;
 import com.qqmu.jync.service.projection.redis.RedisValueFormat;
 import com.qqmu.jync.repository.AlertStateRepository;
@@ -447,6 +449,84 @@ class ProjectServiceTargetKindTest {
 
         assertThat(saved.getTargetRedisId()).isNull();
         verify(syncEngine).resetProject(1L);
+    }
+
+    @Test
+    void aKafkaSourceClearsAStaleDatabaseSourceId() {
+        com.qqmu.jync.repository.KafkaTargetRepository kafkaTargets =
+                org.mockito.Mockito.mock(com.qqmu.jync.repository.KafkaTargetRepository.class);
+        KafkaTarget source = new KafkaTarget();
+        source.setId(7L);
+        source.setName("events");
+        when(kafkaTargets.findById(7L)).thenReturn(Optional.of(source));
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                service, "kafkaTargetRepository", kafkaTargets);
+
+        Project form = new Project();
+        form.setName("kafka source");
+        form.setSourceKind(SyncSourceKind.KAFKA);
+        form.setSourceKafkaId(7L);
+        form.setSourceDbId(1L);          // stale value from the database branch
+        form.setTargetKind(SyncTargetKind.JDBC);
+        form.setTargetDbId(2L);
+
+        Project saved = service.save(form, AccessGuard.system());
+
+        assertThat(saved.getSourceKindOrDefault()).isEqualTo(SyncSourceKind.KAFKA);
+        assertThat(saved.getSourceKafkaId()).isEqualTo(7L);
+        assertThat(saved.getSourceDbId()).isNull();
+    }
+
+    @Test
+    void aKafkaSourceCannotWriteToAKafkaTarget() {
+        com.qqmu.jync.repository.KafkaTargetRepository kafkaTargets =
+                org.mockito.Mockito.mock(com.qqmu.jync.repository.KafkaTargetRepository.class);
+        KafkaTarget source = new KafkaTarget();
+        source.setId(7L);
+        source.setName("events");
+        when(kafkaTargets.findById(7L)).thenReturn(Optional.of(source));
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                service, "kafkaTargetRepository", kafkaTargets);
+
+        Project form = new Project();
+        form.setName("loop");
+        form.setSourceKind(SyncSourceKind.KAFKA);
+        form.setSourceKafkaId(7L);
+        form.setTargetKind(SyncTargetKind.KAFKA);
+        form.setTargetKafkaId(9L);
+
+        assertThatThrownBy(() -> service.save(form, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.project.kafkaSource.targetLoop");
+    }
+
+    @Test
+    void startingAKafkaSourceRequiresATopic() {
+        com.qqmu.jync.repository.KafkaTargetRepository kafkaTargets =
+                org.mockito.Mockito.mock(com.qqmu.jync.repository.KafkaTargetRepository.class);
+        KafkaTarget source = new KafkaTarget();
+        source.setId(7L);
+        source.setName("events");
+        when(kafkaTargets.findById(7L)).thenReturn(Optional.of(source));
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                service, "kafkaTargetRepository", kafkaTargets);
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(kafkaSourceProject()));
+        when(contextFactory.parseConfig(any())).thenReturn(new SyncConfig());
+
+        assertThatThrownBy(() -> service.start(1L, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.project.kafkaSource.topic.required");
+    }
+
+    private static Project kafkaSourceProject() {
+        Project project = new Project();
+        project.setId(1L);
+        project.setName("kafka source");
+        project.setSourceKind(SyncSourceKind.KAFKA);
+        project.setSourceKafkaId(7L);
+        project.setTargetKind(SyncTargetKind.JDBC);
+        project.setTargetDbId(2L);
+        return project;
     }
 
     private static Project jdbcProject() {

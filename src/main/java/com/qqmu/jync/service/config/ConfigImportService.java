@@ -26,6 +26,7 @@ import com.qqmu.jync.model.CaptureStrategy;
 import com.qqmu.jync.model.CdcPosition;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.EtlBatch;
+import com.qqmu.jync.model.SyncSourceKind;
 import com.qqmu.jync.model.EtlCheckpoint;
 import com.qqmu.jync.model.EtlTargetKind;
 import com.qqmu.jync.model.EtlTask;
@@ -318,7 +319,16 @@ public class ConfigImportService {
             Project project = new Project();
             project.setName(dto.name());
             project.setDescription(dto.description());
-            project.setSourceDbId(map(databaseIds, dto.sourceDbId()));
+            SyncSourceKind sourceKind = dto.sourceKind() == null
+                    ? SyncSourceKind.JDBC : dto.sourceKind();
+            project.setSourceKind(sourceKind);
+            if (sourceKind == SyncSourceKind.KAFKA) {
+                project.setSourceDbId(null);
+                project.setSourceKafkaId(map(kafkaIds, dto.sourceKafkaId()));
+            } else {
+                project.setSourceDbId(map(databaseIds, dto.sourceDbId()));
+                project.setSourceKafkaId(null);
+            }
             project.setTargetKind(dto.targetKind());
             // Only one target kind may survive, exactly as ProjectService.save normalizes it:
             // a package exported from a directly edited row can carry both ids, and the stale
@@ -475,7 +485,17 @@ public class ConfigImportService {
         Set<Long> batchIds = ids(content.etlBatches(), ConfigPackageDtos.EtlBatchDto::id);
 
         for (ConfigPackageDtos.ProjectDto project : content.projects()) {
-            require(databaseIds, project.sourceDbId());
+            SyncSourceKind sourceKind = project.sourceKind() == null
+                    ? SyncSourceKind.JDBC : project.sourceKind();
+            if (sourceKind == SyncSourceKind.KAFKA) {
+                if (project.sourceKafkaId() == null) {
+                    throw new ConfigPackageException(
+                            "error.config.import.sourceKindInvalid");
+                }
+                require(kafkaIds, project.sourceKafkaId());
+            } else {
+                require(databaseIds, project.sourceDbId());
+            }
             require(databaseIds, project.targetDbId());
             require(redisIds, project.targetRedisId());
             require(kafkaIds, project.targetKafkaId());

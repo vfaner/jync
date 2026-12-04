@@ -10,6 +10,7 @@ import com.qqmu.jync.model.AlertWebhookFormat;
 import com.qqmu.jync.model.ConnectionRole;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlTargetKind;
+import com.qqmu.jync.model.SyncSourceKind;
 import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.model.KafkaKeyMode;
 import com.qqmu.jync.model.MigrationConnectionAuthType;
@@ -153,6 +154,8 @@ public final class ConfigPackageDtos {
                              String name,
                              String description,
                              Long sourceDbId,
+                             SyncSourceKind sourceKind,
+                             Long sourceKafkaId,
                              Long targetDbId,
                              SyncTargetKind targetKind,
                              Long targetRedisId,

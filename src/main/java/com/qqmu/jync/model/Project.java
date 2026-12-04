@@ -42,6 +42,19 @@ public class Project {
     @Column(name = "source_db_id")
     private Long sourceDbId;
 
+    /**
+     * Null on every row written before Kafka sources existed; those are JDBC. Read through
+     * {@link #getSourceKindOrDefault()} so a legacy row never reaches a null branch.
+     */
+    @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "source_kind", length = 16)
+    private SyncSourceKind sourceKind;
+
+    /** Set only when {@link #sourceKind} is {@code KAFKA}; the broker/security config. */
+    @Column(name = "source_kafka_id")
+    private Long sourceKafkaId;
+
     @Column(name = "target_db_id")
     private Long targetDbId;
 
@@ -92,6 +105,11 @@ public class Project {
      */
     public SyncTargetKind getTargetKindOrDefault() {
         return targetKind == null ? SyncTargetKind.JDBC : targetKind;
+    }
+
+    /** Null (old rows) means JDBC. */
+    public SyncSourceKind getSourceKindOrDefault() {
+        return sourceKind == null ? SyncSourceKind.JDBC : sourceKind;
     }
 
     @PrePersist

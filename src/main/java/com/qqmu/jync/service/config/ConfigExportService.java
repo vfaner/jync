@@ -340,7 +340,9 @@ public class ConfigExportService {
 
     private static ConfigPackageDtos.ProjectDto toDto(Project project) {
         return new ConfigPackageDtos.ProjectDto(project.getId(), project.getName(),
-                project.getDescription(), project.getSourceDbId(), project.getTargetDbId(),
+                project.getDescription(), project.getSourceDbId(),
+                project.getSourceKindOrDefault(), project.getSourceKafkaId(),
+                project.getTargetDbId(),
                 project.getTargetKind(), project.getTargetRedisId(), project.getTargetKafkaId(),
                 project.getSyncConfig(),
                 project.getEnabled(), project.getOwnerUsername());

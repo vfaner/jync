@@ -1,0 +1,94 @@
+package com.qqmu.jync.service.kafka;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.util.LinkedHashSet;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.junit.jupiter.api.Test;
+
+import com.qqmu.jync.dto.SyncConfig;
+
+import tools.jackson.databind.json.JsonMapper;
+
+class KafkaSourceDecoderTest {
+
+    private final KafkaSourceDecoder decoder =
+            new KafkaSourceDecoder(JsonMapper.builderWithJackson2Defaults().build());
+
+    @Test
+    void decodesAnUpsertWithItsFullAfterImage() {
+        KafkaSourceEvent event = decoder.decode(record(null,
+                "{\"event\":\"jync.change\",\"op\":\"UPSERT\",\"table\":\"orders\","
+                        + "\"pk\":{\"id\":7},\"after\":{\"id\":7,\"name\":\"widget\"}}"),
+                new SyncConfig()).orElseThrow();
+
+        assertThat(event.table()).isEqualTo("orders");
+        assertThat(event.op()).isEqualTo(KafkaSourceEvent.Op.UPSERT);
+        assertThat(event.row()).containsEntry("id", 7L).containsEntry("name", "widget");
+        assertThat(event.pk()).containsEntry("id", 7L);
+    }
+
+    @Test
+    void aSnapshotIsAnUpsertForTheTarget() {
+        KafkaSourceEvent event = decoder.decode(record(null,
+                "{\"op\":\"SNAPSHOT\",\"table\":\"orders\",\"pk\":{\"id\":1},"
+                        + "\"after\":{\"id\":1,\"name\":\"seed\"}}"),
+                new SyncConfig()).orElseThrow();
+
+        assertThat(event.op()).isEqualTo(KafkaSourceEvent.Op.UPSERT);
+        assertThat(event.row()).containsEntry("name", "seed");
+    }
+
+    @Test
+    void aTombstoneUsesTheKeyTableAndPk() {
+        KafkaSourceEvent event = decoder.decode(record(
+                "{\"schema\":\"shop\",\"table\":\"orders\",\"pk\":{\"id\":9}}", null),
+                new SyncConfig()).orElseThrow();
+
+        assertThat(event.table()).isEqualTo("orders");
+        assertThat(event.op()).isEqualTo(KafkaSourceEvent.Op.DELETE);
+        assertThat(event.row()).containsEntry("id", 9L);
+    }
+
+    @Test
+    void aJsonDeleteUsesItsPkObject() {
+        KafkaSourceEvent event = decoder.decode(record(null,
+                "{\"op\":\"DELETE\",\"table\":\"orders\",\"pk\":{\"id\":3}}"),
+                new SyncConfig()).orElseThrow();
+
+        assertThat(event.op()).isEqualTo(KafkaSourceEvent.Op.DELETE);
+        assertThat(event.row()).containsEntry("id", 3L);
+    }
+
+    @Test
+    void theProjectTableSelectionFiltersOtherTables() {
+        SyncConfig config = new SyncConfig();
+        config.setTables(new LinkedHashSet<>(java.util.List.of("orders")));
+
+        assertThat(decoder.decode(record(null,
+                "{\"op\":\"UPSERT\",\"table\":\"customers\",\"pk\":{\"id\":1},"
+                        + "\"after\":{\"id\":1}}"), config)).isEmpty();
+    }
+
+    @Test
+    void aTombstoneWithoutAKeyTableIsRefused() {
+        assertThatThrownBy(() -> decoder.decode(record("{\"pk\":{\"id\":1}}", null),
+                new SyncConfig()))
+                .isInstanceOf(KafkaSourceFormatException.class)
+                .hasMessageContaining("table");
+    }
+
+    @Test
+    void anUpsertWithoutAfterIsRefused() {
+        assertThatThrownBy(() -> decoder.decode(record(null,
+                "{\"op\":\"UPSERT\",\"table\":\"orders\",\"pk\":{\"id\":1}}"),
+                new SyncConfig()))
+                .isInstanceOf(KafkaSourceFormatException.class)
+                .hasMessageContaining("after");
+    }
+
+    private static ConsumerRecord<String, String> record(String key, String value) {
+        return new ConsumerRecord<>("jync-changes", 0, 1L, key, value);
+    }
+}

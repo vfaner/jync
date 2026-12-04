@@ -1,0 +1,179 @@
+package com.qqmu.jync.service.kafka;
+
+import java.sql.Connection;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.ConsumerRecords;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.PartitionInfo;
+import org.apache.kafka.common.TopicPartition;
+import org.springframework.stereotype.Service;
+
+import com.qqmu.jync.dto.SyncConfig;
+import com.qqmu.jync.model.DatabaseConfig;
+import com.qqmu.jync.model.KafkaTarget;
+import com.qqmu.jync.model.Project;
+import com.qqmu.jync.model.SyncTargetKind;
+import com.qqmu.jync.repository.DatabaseConfigRepository;
+import com.qqmu.jync.service.connection.DataSourceManager;
+import com.qqmu.jync.service.projection.redis.RedisTargetService;
+
+import lombok.extern.slf4j.Slf4j;
+
+/** Non-destructive checks for a Kafka source: broker/topic/format and the target endpoint. */
+@Slf4j
+@Service
+public class KafkaSourcePrecheckService {
+
+    private final KafkaTargetService kafkaTargets;
+    private final KafkaClients clients;
+    private final KafkaSourceDecoder decoder;
+    private final DatabaseConfigRepository databaseConfigs;
+    private final DataSourceManager dataSourceManager;
+    private final RedisTargetService redisTargets;
+
+    public KafkaSourcePrecheckService(KafkaTargetService kafkaTargets, KafkaClients clients,
+                                      KafkaSourceDecoder decoder,
+                                      DatabaseConfigRepository databaseConfigs,
+                                      DataSourceManager dataSourceManager,
+                                      RedisTargetService redisTargets) {
+        this.kafkaTargets = kafkaTargets;
+        this.clients = clients;
+        this.decoder = decoder;
+        this.databaseConfigs = databaseConfigs;
+        this.dataSourceManager = dataSourceManager;
+        this.redisTargets = redisTargets;
+    }
+
+    public Result check(Project project, SyncConfig config) {
+        List<Check> checks = new ArrayList<>();
+        String topic = config.getKafkaSourceTopic();
+        if (topic == null || topic.isBlank()) {
+            checks.add(new Check(Level.ERROR, "error.project.kafkaSource.topic.required", null));
+            return new Result(checks);
+        }
+        topic = topic.trim();
+        KafkaTarget source = project.getSourceKafkaId() == null ? null
+                : kafkaTargets.find(project.getSourceKafkaId()).orElse(null);
+        if (source == null) {
+            checks.add(new Check(Level.ERROR, "error.project.kafkaSource.target.required", null));
+            return new Result(checks);
+        }
+        checks.add(new Check(Level.OK, "precheck.kafkaSource.broker", source.getName()));
+        checkTopicAndFormat(source, topic, config, checks);
+        checkTarget(project, checks);
+        return new Result(checks);
+    }
+
+    private void checkTopicAndFormat(KafkaTarget source, String topic, SyncConfig config,
+                                     List<Check> checks) {
+        String group = config.getKafkaSourceConsumerGroup() == null
+                || config.getKafkaSourceConsumerGroup().isBlank()
+                ? "jync-precheck-" + UUID.randomUUID()
+                : config.getKafkaSourceConsumerGroup().trim();
+        try (KafkaConsumer<String, String> consumer = clients.consumer(source, group,
+                config.getKafkaSourceOffsetResetOrDefault())) {
+            List<PartitionInfo> partitions = consumer.partitionsFor(topic,
+                    Duration.ofSeconds(10));
+            if (partitions == null || partitions.isEmpty()) {
+                checks.add(new Check(Level.ERROR, "precheck.kafkaSource.topicMissing", topic));
+                return;
+            }
+            checks.add(new Check(Level.OK, "precheck.kafkaSource.partitions",
+                    topic + " (" + partitions.size() + ")"));
+        } catch (RuntimeException e) {
+            checks.add(new Check(Level.ERROR, "precheck.kafkaSource.brokerFailed",
+                    message(e)));
+            return;
+        }
+        // Sample with a throwaway group so an empty topic, a permission error and a malformed
+        // event are reported before the project is started; nothing is committed.
+        try (KafkaConsumer<String, String> consumer = clients.consumer(source,
+                "jync-precheck-" + UUID.randomUUID(), "earliest")) {
+            List<TopicPartition> assignments = new ArrayList<>();
+            for (PartitionInfo partition : consumer.partitionsFor(topic,
+                    Duration.ofSeconds(10))) {
+                assignments.add(new TopicPartition(partition.topic(), partition.partition()));
+            }
+            consumer.assign(assignments);
+            consumer.seekToBeginning(assignments);
+            ConsumerRecords<String, String> records = consumer.poll(Duration.ofSeconds(3));
+            Set<String> tables = new LinkedHashSet<>();
+            int count = 0;
+            for (ConsumerRecord<String, String> record : records) {
+                count++;
+                try {
+                    decoder.decode(record, config)
+                            .ifPresent(event -> tables.add(event.table()));
+                } catch (KafkaSourceFormatException e) {
+                    checks.add(new Check(Level.ERROR, e.messageKey(), e.getMessage()));
+                    return;
+                }
+            }
+            if (count == 0) {
+                checks.add(new Check(Level.WARN, "precheck.kafkaSource.empty", topic));
+            } else {
+                checks.add(new Check(Level.OK, "precheck.kafkaSource.sample",
+                        count + " / " + String.join(", ", tables)));
+            }
+        } catch (RuntimeException e) {
+            checks.add(new Check(Level.ERROR, "precheck.kafkaSource.sampleFailed",
+                    message(e)));
+        }
+    }
+
+    private void checkTarget(Project project, List<Check> checks) {
+        if (project.getTargetKindOrDefault() == SyncTargetKind.KAFKA) {
+            checks.add(new Check(Level.ERROR, "error.project.kafkaSource.targetLoop", null));
+            return;
+        }
+        if (project.getTargetKindOrDefault() == SyncTargetKind.REDIS) {
+            boolean exists = project.getTargetRedisId() != null
+                    && redisTargets.find(project.getTargetRedisId()).isPresent();
+            checks.add(exists
+                    ? new Check(Level.OK, "precheck.kafkaSource.redisOk",
+                            String.valueOf(project.getTargetRedisId()))
+                    : new Check(Level.ERROR, "error.project.redis.target.required", null));
+            return;
+        }
+        DatabaseConfig target = project.getTargetDbId() == null ? null
+                : databaseConfigs.findById(project.getTargetDbId()).orElse(null);
+        if (target == null) {
+            checks.add(new Check(Level.ERROR, "error.project.endpoints.required", null));
+            return;
+        }
+        try (Connection ignored = dataSourceManager.getConnection(target)) {
+            checks.add(new Check(Level.OK, "precheck.kafkaSource.targetDb", target.getName()));
+        } catch (Exception e) {
+            checks.add(new Check(Level.ERROR, "precheck.kafkaSource.targetDbFailed",
+                    message(e)));
+        }
+    }
+
+    private static String message(Throwable error) {
+        return error.getMessage() == null ? error.toString() : error.getMessage();
+    }
+
+    public record Result(List<Check> checks) {
+        public Result {
+            checks = List.copyOf(checks);
+        }
+
+        public boolean passed() {
+            return checks.stream().noneMatch(check -> check.level() == Level.ERROR);
+        }
+    }
+
+    public enum Level {
+        OK, WARN, ERROR
+    }
+
+    public record Check(Level level, String code, String detail) {
+    }
+}

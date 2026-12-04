@@ -723,8 +723,8 @@ consume the JDBC pool.
 
 ## Kafka business sink
 
-- Choose KAFKA as the target kind; Kafka is a **business sink only** (CDC and ETL can both
-  publish), never a source and never Jync's internal event queue. Only log CDC is supported (MySQL binlog, PostgreSQL logical
+- Choose KAFKA as the target kind for a business sink (CDC and ETL can both publish); a Kafka
+  *source* is a separate project shape, and neither is Jync's internal event queue. Only log CDC is supported (MySQL binlog, PostgreSQL logical
   decoding, Oracle/Dameng LogMiner, SQL Server CDC, YashanDB YStream); polling/full-compare,
   Redis cache targets and dedicated migrations do not apply.
 - Each target configures: bootstrap servers, a topic template (one topic or `{table}` /
@@ -756,6 +756,32 @@ consume the JDBC pool.
   project's "source CDC connection" means the source consumer is connected, not that Kafka is
   reachable; Kafka health is shown separately. Check broker reachability, SASL/SSL settings,
   topic permissions and `message.max.bytes` first.
+
+## Kafka source (Kafka -> database/Redis)
+
+- Choose Kafka as the project source type, then pick a Kafka source row (it reuses the Kafka
+  target's broker and SASL/SSL settings). The target must be a database or Redis; Kafka -> Kafka
+  is refused to avoid a replay loop.
+- Source settings live on the project page: the topic must be a literal name (no placeholders);
+  an empty consumer group defaults to `jync-project-<id>`; the initial offset applies only when
+  the group has no committed offset (earliest/latest). An empty table selection accepts every
+  table in the topic; a non-empty one filters by the event's `table` field.
+- The event contract is Jync's JSON: `op` is UPSERT / SNAPSHOT / DELETE, `table` names the table,
+  `pk` is the key object and `after` is the full row. A tombstone (null value) needs `table` and
+  `pk` in its key, so the record key cannot use the PK-only mode.
+- For a database target, an existing table supplies its columns and primary key. A missing table
+  is created from the first event (numbers -> BIGINT/DOUBLE/DECIMAL, boolean -> BOOLEAN, strings
+  -> VARCHAR(4000), key from `pk`). Later events must carry the full `after` image; a missing
+  column fails and retries instead of writing NULL.
+- The consumer group is the position: offsets are committed only after the target transaction
+  committed. A crash replays that poll; target upserts/deletes are idempotent, so delivery is
+  at-least-once. Per-partition committed offsets are shown on the project page.
+- In a cluster, a lease lets one node consume the project while the consumer group still assigns
+  partitions. Precheck checks the broker, topic partitions, a sampled event and the target.
+- A Kafka source is continuous: no cron, no "sync now", and no page-level reset; reset the
+  consumer group offsets in Kafka instead.
+- This is still not Jync's internal event transport: it replays business topics into a
+  database/cache, unrelated to the sync task's internal queue or Redis Stream.
 
 ## Column cleaning rules
 

@@ -214,7 +214,9 @@ public class KafkaTargetService {
         KafkaTarget victim = targets.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("error.kafka.target.not.found"));
         actor.requireEditable(victim.getOwnerUsername());
-        if (!projectsUsing(id).isEmpty()) {
+        if (!projectsUsing(id).isEmpty() || projects.existsBySourceKafkaId(id)) {
+            // A source reference has no position row to inspect: the project page would keep
+            // a dangling broker id and never start again after this row was deleted.
             throw new IllegalStateException("error.kafka.target.inUse");
         }
         if (etlBatches != null && (etlBatches.existsByTargetKindAndTargetDbId(

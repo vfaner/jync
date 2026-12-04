@@ -83,6 +83,11 @@ public class SyncScheduler {
      * the monitor a race ends in ObjectAlreadyExistsException or a silently missing job.
      */
     public synchronized void schedule(Project project) {
+        if (project.getSourceKindOrDefault() == com.qqmu.jync.model.SyncSourceKind.KAFKA) {
+            // A Kafka source is a long-lived consumer owned by KafkaSourceManager; a Quartz
+            // cycle would try to read a database that this project does not have.
+            return;
+        }
         SyncConfig config = contextFactory.parseConfig(project);
         if (config.getCaptureStrategyOrDefault().isLogCdc()) {
             // CDC 项目永不进 Quartz:长驻消费者由 CdcConsumerManager 独占(B6)。

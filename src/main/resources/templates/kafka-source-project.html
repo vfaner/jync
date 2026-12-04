@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: page(~{::content}, ~{::scripts}, 'projects', 'project.detail')}">
+<body>
+<th:block th:fragment="content" th:remove="tag">
+<div class="page-head">
+    <div>
+        <h1 th:text="${project.name}">Project</h1>
+        <p class="sub" th:if="${project.description}" th:text="${project.description}">description</p>
+    </div>
+    <div class="page-actions">
+        <a class="btn btn-ghost btn-sm" th:if="${access.canEdit(project.ownerUsername)}"
+           th:href="@{/projects/{id}/edit(id=${project.id})}">
+            <svg class="ico"><use href="#pencil"/></svg><span th:text="#{common.edit}">Edit</span>
+        </a>
+        <a class="btn btn-ghost btn-sm" th:href="@{/projects}">
+            <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{common.back}">Back</span>
+        </a>
+    </div>
+</div>
+
+<div th:if="${error}" class="alert alert-danger">
+    <div class="alert-body" th:text="${#messages.msgOrNull(error) ?: error}">error</div>
+</div>
+<div th:if="${message}" class="alert alert-ok">
+    <div class="alert-body" th:text="${#messages.msgOrNull(message) ?: message}">message</div>
+</div>
+<div th:if="${precheckError != null}" class="alert alert-danger">
+    <div class="alert-body" th:text="${precheckError}">precheck error</div>
+</div>
+
+<div class="grid-2">
+    <div class="card">
+        <div class="card-head"><h2><svg class="ico"><use href="#box-arrow-up-right"/></svg>
+            <span th:text="#{project.kafkaSource.route}">Kafka source</span></h2></div>
+        <div class="card-body">
+            <table class="tbl"><tbody>
+            <tr>
+                <td class="muted" th:text="#{project.kafkaSource.broker}">Broker</td>
+                <td class="mono" th:text="${sourceKafka != null ? sourceKafka.name + ' · ' + sourceKafka.bootstrapServers : '—'}">—</td>
+            </tr>
+            <tr>
+                <td class="muted" th:text="#{project.kafkaSource.topic}">Topic</td>
+                <td class="mono" th:text="${config.kafkaSourceTopic} ?: '—'">—</td>
+            </tr>
+            <tr>
+                <td class="muted" th:text="#{project.kafkaSource.group}">Consumer group</td>
+                <td class="mono" th:text="${config.kafkaSourceConsumerGroup != null ? config.kafkaSourceConsumerGroup : 'jync-project-' + project.id}">—</td>
+            </tr>
+            <tr>
+                <td class="muted" th:text="#{project.kafkaSource.offset}">Initial offset</td>
+                <td class="mono" th:text="${config.kafkaSourceOffsetResetOrDefault}">EARLIEST</td>
+            </tr>
+            <tr>
+                <td class="muted" th:text="#{project.kafkaSource.target}">Target</td>
+                <td th:text="${targetName + ' · ' + (targetKindLabel == 'REDIS'
+                        ? #messages.msg('project.targetKind.redis')
+                        : #messages.msg('project.targetKind.jdbc'))}">—</td>
+            </tr>
+            <tr>
+                <td class="muted" th:text="#{common.status}">Status</td>
+                <td>
+                    <span class="badge" th:classappend="${project.enabled} ? 'badge-ok' : 'badge-mute'"
+                          th:text="${project.enabled} ? #{etl.status.enabled} : #{etl.status.disabled}">—</span>
+                    <span class="small muted" th:if="${managerStatus != null and managerStatus.lastPollAt != null}"
+                          th:text="| · ${#temporals.format(managerStatus.lastPollAt, 'yyyy-MM-dd HH:mm:ss')}|">—</span>
+                </td>
+            </tr>
+            </tbody></table>
+            <div class="alert alert-warn" th:if="${managerStatus != null and managerStatus.lastError != null}">
+                <div class="alert-body mono" th:text="${managerStatus.lastError}">error</div>
+            </div>
+            <div class="btn-row" style="margin-top:12px"
+                 th:if="${access.canEdit(project.ownerUsername)}">
+                <button type="button" class="btn btn-ok btn-sm" th:unless="${project.enabled}"
+                        th:disabled="${startBlockedMessage != null}"
+                        data-role="api-btn" data-reload="true"
+                        th:title="${startBlockedMessage != null} ? ${startBlockedMessage} : #{project.startHelp}"
+                        th:attr="data-action=@{/api/projects/{id}/start(id=${project.id})},
+                                 data-default-title=#{project.startHelp},
+                                 data-busy-text=#{common.loading}">
+                    <svg class="ico"><use href="#play-fill"/></svg><span th:text="#{project.start}">Start</span>
+                </button>
+                <button type="button" class="btn btn-warn btn-sm" th:if="${project.enabled}"
+                        data-role="api-btn" data-reload="true"
+                        th:attr="data-action=@{/api/projects/{id}/stop(id=${project.id})},
+                                 data-busy-text=#{common.loading}">
+                    <svg class="ico"><use href="#pause-fill"/></svg><span th:text="#{project.stop}">Stop</span>
+                </button>
+                <button type="submit" form="kafka-source-precheck" class="btn btn-ghost btn-sm">
+                    <svg class="ico"><use href="#check-lg"/></svg>
+                    <span th:text="#{project.kafkaSource.precheck}">Precheck</span>
+                </button>
+            </div>
+            <p class="help" th:if="${startBlockedMessage != null}" th:text="${startBlockedMessage}">—</p>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-head"><h2><svg class="ico"><use href="#sliders"/></svg>
+            <span th:text="#{project.kafkaSource.settings}">Source settings</span></h2></div>
+        <div class="card-body">
+            <form id="kafka-source-config" method="post"
+                  th:action="@{/projects/{id}/config(id=${project.id})}">
+                <fieldset th:disabled="${project.enabled or !access.canEdit(project.ownerUsername)}">
+                    <div class="field">
+                        <label for="kafkaSourceTopic" th:text="#{project.kafkaSource.topic}">Topic</label>
+                        <input class="input mono" id="kafkaSourceTopic" name="kafkaSourceTopic"
+                               maxlength="249" required th:value="${config.kafkaSourceTopic}">
+                        <div class="help" th:text="#{project.kafkaSource.topicHint}">Literal topic name.</div>
+                    </div>
+                    <div class="field">
+                        <label for="kafkaSourceConsumerGroup" th:text="#{project.kafkaSource.group}">Consumer group</label>
+                        <input class="input mono" id="kafkaSourceConsumerGroup"
+                               name="kafkaSourceConsumerGroup" maxlength="249"
+                               th:placeholder="|jync-project-${project.id}|"
+                               th:value="${config.kafkaSourceConsumerGroup}">
+                    </div>
+                    <div class="field">
+                        <label for="kafkaSourceOffsetReset" th:text="#{project.kafkaSource.offset}">Initial offset</label>
+                        <select class="select" id="kafkaSourceOffsetReset" name="kafkaSourceOffsetReset">
+                            <option value="EARLIEST" th:selected="${config.kafkaSourceOffsetResetOrDefault == 'EARLIEST'}"
+                                    th:text="#{project.kafkaSource.offset.earliest}">Earliest</option>
+                            <option value="LATEST" th:selected="${config.kafkaSourceOffsetResetOrDefault == 'LATEST'}"
+                                    th:text="#{project.kafkaSource.offset.latest}">Latest</option>
+                        </select>
+                        <div class="help" th:text="#{project.kafkaSource.offsetHint}">Used only when the group has no committed offset.</div>
+                    </div>
+                </fieldset>
+                <div class="btn-row">
+                    <button type="submit" class="btn btn-primary btn-sm"
+                            th:disabled="${project.enabled or !access.canEdit(project.ownerUsername)}">
+                        <svg class="ico"><use href="#check-lg"/></svg>
+                        <span th:text="#{project.saveConfig}">Save</span>
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<form id="kafka-source-precheck" method="post" class="is-hidden"
+      th:action="@{/projects/{id}/kafka-source/precheck(id=${project.id})}"></form>
+
+<div class="card" th:if="${precheck != null}">
+    <div class="card-head"><h2><span th:text="#{project.kafkaSource.precheckResult}">Precheck</span></h2></div>
+    <div class="card-body">
+        <table class="tbl"><tbody>
+        <tr th:each="check : ${precheck.checks}">
+            <td style="width:90px">
+                <span class="badge"
+                      th:classappend="${check.level.name() == 'OK'} ? 'badge-ok'
+                                     : (${check.level.name() == 'WARN'} ? 'badge-warn' : 'badge-danger')"
+                      th:text="${check.level.name()}">OK</span>
+            </td>
+            <td th:text="${#messages.msgOrNull(check.code, check.detail) ?: check.code}">check</td>
+            <td class="mono small" th:text="${check.detail}">detail</td>
+        </tr>
+        </tbody></table>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-head"><h2><svg class="ico"><use href="#list-check"/></svg>
+        <span th:text="#{project.kafkaSource.offsets}">Committed offsets</span></h2></div>
+    <div class="card-body">
+        <p class="muted small" th:if="${#lists.isEmpty(sourceOffsets)}"
+           th:text="#{project.kafkaSource.noOffsets}">No offsets committed yet.</p>
+        <table class="tbl" th:unless="${#lists.isEmpty(sourceOffsets)}">
+            <thead><tr>
+                <th th:text="#{project.kafkaSource.topic}">Topic</th>
+                <th th:text="#{project.kafkaSource.partition}">Partition</th>
+                <th th:text="#{project.kafkaSource.offsetValue}">Offset</th>
+                <th th:text="#{project.kafkaSource.updatedAt}">Updated</th>
+            </tr></thead>
+            <tbody>
+            <tr th:each="offset : ${sourceOffsets}">
+                <td class="mono" th:text="${offset.topic}">topic</td>
+                <td class="mono" th:text="${offset.partition}">0</td>
+                <td class="mono" th:text="${offset.offset}">0</td>
+                <td class="muted" th:text="${offset.updatedAt == null ? '—' : #temporals.format(offset.updatedAt, 'yyyy-MM-dd HH:mm:ss')}">—</td>
+            </tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+</div>
+</th:block>
+<th:block th:fragment="scripts" th:remove="tag"></th:block>
+</body>
+</html>

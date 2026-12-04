@@ -9,10 +9,13 @@ import jakarta.annotation.PreDestroy;
 
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.common.config.SslConfigs;
+import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.springframework.stereotype.Component;
 
@@ -107,6 +110,36 @@ public class KafkaClients {
     void close() {
         producers.values().forEach(holder -> holder.producer().close(Duration.ofSeconds(5)));
         producers.clear();
+    }
+
+    /**
+     * Consumer properties for a Kafka source. The same broker/SASL/SSL fields as the producer
+     * are reused, so an operator configures the cluster once. Auto-commit stays off: the
+     * source service commits only after the target transaction succeeded.
+     */
+    public Properties consumerProperties(KafkaTarget target, String groupId,
+                                         String autoOffsetReset) {
+        Properties props = new Properties();
+        props.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, target.getBootstrapServers());
+        props.put(ConsumerConfig.GROUP_ID_CONFIG, groupId);
+        props.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+        props.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG,
+                "LATEST".equalsIgnoreCase(autoOffsetReset) ? "latest" : "earliest");
+        props.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG,
+                StringDeserializer.class.getName());
+        props.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG,
+                StringDeserializer.class.getName());
+        props.put(ConsumerConfig.CLIENT_ID_CONFIG,
+                target.getClientId() == null || target.getClientId().isBlank()
+                        ? "jync-source-" + target.getId() : target.getClientId());
+        applySecurity(props, target, plainPassword(target));
+        return props;
+    }
+
+    /** A consumer built from {@link #consumerProperties}; the caller owns closing it. */
+    public KafkaConsumer<String, String> consumer(KafkaTarget target, String groupId,
+                                                  String autoOffsetReset) {
+        return new KafkaConsumer<>(consumerProperties(target, groupId, autoOffsetReset));
     }
 
     /** Package-private for the property-shape test; production goes through producer(). */

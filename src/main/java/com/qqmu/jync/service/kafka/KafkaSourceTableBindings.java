@@ -1,0 +1,281 @@
+package com.qqmu.jync.service.kafka;
+
+import java.math.BigDecimal;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.sql.Types;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+import com.qqmu.jync.dto.SyncConfig;
+import com.qqmu.jync.dto.meta.ColumnMeta;
+import com.qqmu.jync.dto.meta.TableMeta;
+import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.model.SyncTargetKind;
+import com.qqmu.jync.service.cdc.CdcTableBinding;
+import com.qqmu.jync.service.sync.SyncContext;
+
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * Resolves the target-side table binding for one table seen on a Kafka source topic.
+ *
+ * <p>A database target is read from its own catalog; when the table is missing it is created
+ * from the event's columns, with JSON scalar types mapped to portable SQL types. A Redis
+ * target has no catalog, so the binding is built from the event itself. Bindings are cached
+ * per source table for the life of the consumer thread.
+ */
+@Slf4j
+final class KafkaSourceTableBindings {
+
+    private static final int STRING_SIZE = 4000;
+    private static final int NESTED_SIZE = 1_000_000;
+
+    private final SyncContext ctx;
+    private final SyncConfig config;
+    private final Map<String, CdcTableBinding> cache = new HashMap<>();
+
+    KafkaSourceTableBindings(SyncContext ctx, SyncConfig config) {
+        this.ctx = ctx;
+        this.config = config;
+    }
+
+    CdcTableBinding resolve(String sourceTable, Map<String, Object> sample,
+                            Map<String, Object> pk, boolean allowCreate) throws SQLException {
+        CdcTableBinding cached = cache.get(sourceTable);
+        if (cached != null && covers(cached, sample)) {
+            return cached;
+        }
+        if (cached != null) {
+            // A later event carried a column the earlier binding did not know (the table was
+            // first seen by a DELETE, or the producer added a field). Re-read/alter.
+            cache.remove(sourceTable);
+        }
+        String targetTable = config.targetTableName(sourceTable);
+        CdcTableBinding binding;
+        if (ctx.getProject().getTargetKindOrDefault() == SyncTargetKind.REDIS) {
+            binding = CdcTableBinding.of("kafka", sourceTable,
+                    infer(targetTable, sample, pk), targetTable, null);
+        } else {
+            binding = readOrCreate(sourceTable, targetTable, sample, pk, allowCreate);
+        }
+        cache.put(sourceTable, binding);
+        return binding;
+    }
+
+    private static boolean covers(CdcTableBinding binding, Map<String, Object> sample) {
+        if (sample == null || sample.isEmpty()) {
+            return true;
+        }
+        java.util.Set<String> columns = new java.util.HashSet<>();
+        for (String column : binding.columnNames()) {
+            columns.add(column.toUpperCase(Locale.ROOT));
+        }
+        for (String key : sample.keySet()) {
+            if (!columns.contains(key.toUpperCase(Locale.ROOT))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void invalidate(String sourceTable) {
+        cache.remove(sourceTable);
+    }
+
+    private CdcTableBinding readOrCreate(String sourceTable, String targetTable,
+                                         Map<String, Object> sample, Map<String, Object> pk,
+                                         boolean allowCreate) throws SQLException {
+        try (Connection connection = ctx.getConnectionProvider().open(ctx.getTargetConfig())) {
+            TableMeta meta = ctx.getTargetReader().readTable(connection,
+                    ctx.getTargetSchema(), targetTable);
+            if (meta == null || meta.getColumns() == null || meta.getColumns().isEmpty()) {
+                if (!allowCreate) {
+                    // A DELETE cannot invent a schema; wait for the UPSERT that names the
+                    // columns instead of caching a key-only table for later rows.
+                    throw new KafkaSourceFormatException(
+                            "error.project.kafkaSource.tableMissing",
+                            "target table " + targetTable + " does not exist yet");
+                }
+                meta = infer(targetTable, sample, pk);
+                create(connection, meta, targetTable);
+            } else {
+                addMissingColumns(connection, meta, targetTable, sample);
+            }
+            if (meta.getPrimaryKeys() == null || meta.getPrimaryKeys().isEmpty()) {
+                throw new KafkaSourceFormatException(
+                        "error.project.kafkaSource.keyRequired",
+                        "target table " + targetTable + " has no primary key");
+            }
+            return CdcTableBinding.of(ctx.getTargetSchema(), sourceTable, meta,
+                    targetTable, null);
+        }
+    }
+
+    /** Adds event columns the existing target lacks; an evolved topic must not lose fields. */
+    private void addMissingColumns(Connection connection, TableMeta meta, String targetTable,
+                                   Map<String, Object> sample) throws SQLException {
+        if (sample == null || sample.isEmpty() || ctx.getTargetDialect() == null) {
+            return;
+        }
+        java.util.Set<String> existing = new java.util.HashSet<>();
+        for (ColumnMeta column : meta.getColumns()) {
+            existing.add(column.getName().toUpperCase(Locale.ROOT));
+        }
+        for (Map.Entry<String, Object> entry : sample.entrySet()) {
+            if (existing.contains(entry.getKey().toUpperCase(Locale.ROOT))) {
+                continue;
+            }
+            ColumnMeta column = column(entry.getValue());
+            column.setName(entry.getKey());
+            String ddl = ctx.getTargetDialect().getAddColumnSql(
+                    ctx.getTargetSchema(), targetTable, column, DatabaseType.MYSQL);
+            try (Statement statement = connection.createStatement()) {
+                statement.execute(ddl);
+            }
+            column.setOrdinalPosition(meta.getColumns().size() + 1);
+            meta.getColumns().add(column);
+            log.info("Added column {} to target table {} from a Kafka source event",
+                    entry.getKey(), targetTable);
+        }
+    }
+
+    private void create(Connection connection, TableMeta meta, String targetTable)
+            throws SQLException {
+        if (ctx.getTargetDialect() == null) {
+            throw new SQLException("error.project.kafkaSource.target.unsupported");
+        }
+        String ddl = ctx.getTargetDialect().getCreateTableSql(
+                meta, ctx.getTargetSchema(), targetTable, DatabaseType.MYSQL);
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(ddl);
+        }
+        log.info("Created target table {} from a Kafka source event", targetTable);
+    }
+
+    /**
+     * Builds the column layout from the event. {@code pk} is merged first so a target key
+     * exists even when the after image is ordered differently; nullable stays true because a
+     * JSON event cannot promise a value for every future row.
+     */
+    private static TableMeta infer(String targetTable, Map<String, Object> sample,
+                                   Map<String, Object> pk) {
+        Map<String, Object> columns = new LinkedHashMap<>();
+        if (pk != null) {
+            columns.putAll(pk);
+        }
+        if (sample != null) {
+            columns.putAll(sample);
+        }
+        TableMeta meta = new TableMeta();
+        meta.setName(targetTable);
+        int position = 1;
+        for (Map.Entry<String, Object> entry : columns.entrySet()) {
+            ColumnMeta column = column(entry.getValue());
+            column.setName(entry.getKey());
+            column.setOrdinalPosition(position++);
+            meta.getColumns().add(column);
+        }
+        if (pk != null) {
+            for (String key : pk.keySet()) {
+                meta.getPrimaryKeys().add(key);
+                for (ColumnMeta column : meta.getColumns()) {
+                    if (column.getName().equalsIgnoreCase(key)) {
+                        column.setPrimaryKey(true);
+                    }
+                }
+            }
+        }
+        return meta;
+    }
+
+    private static ColumnMeta column(Object value) {
+        ColumnMeta column = new ColumnMeta();
+        column.setNullable(true);
+        if (value == null) {
+            column.setJdbcType(Types.VARCHAR);
+            column.setTypeName("VARCHAR");
+            column.setSize(STRING_SIZE);
+        } else if (value instanceof Boolean) {
+            column.setJdbcType(Types.BOOLEAN);
+            column.setTypeName("BOOLEAN");
+        } else if (value instanceof Integer || value instanceof Long) {
+            column.setJdbcType(Types.BIGINT);
+            column.setTypeName("BIGINT");
+        } else if (value instanceof Double || value instanceof Float) {
+            column.setJdbcType(Types.DOUBLE);
+            column.setTypeName("DOUBLE");
+        } else if (value instanceof BigDecimal decimal) {
+            column.setJdbcType(Types.DECIMAL);
+            column.setTypeName("DECIMAL");
+            column.setSize(38);
+            column.setDecimalDigits(Math.max(10, decimal.scale()));
+        } else if (value instanceof String text && text.length() <= STRING_SIZE) {
+            column.setJdbcType(Types.VARCHAR);
+            column.setTypeName("VARCHAR");
+            column.setSize(STRING_SIZE);
+        } else {
+            column.setJdbcType(Types.LONGVARCHAR);
+            column.setTypeName("LONGVARCHAR");
+            column.setSize(NESTED_SIZE);
+        }
+        return column;
+    }
+
+    /** Row keyed by the binding's column names, matching the event case-insensitively. */
+    Map<String, Object> normalize(CdcTableBinding binding, Map<String, Object> row)
+            throws KafkaSourceFormatException {
+        Map<String, Object> byUpper = new HashMap<>();
+        for (Map.Entry<String, Object> entry : row.entrySet()) {
+            byUpper.put(entry.getKey().toUpperCase(Locale.ROOT), entry.getValue());
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        List<String> missing = new ArrayList<>();
+        for (String column : binding.columnNames()) {
+            String key = column.toUpperCase(Locale.ROOT);
+            if (byUpper.containsKey(key)) {
+                out.put(column, byUpper.get(key));
+            } else {
+                missing.add(column);
+            }
+        }
+        if (!missing.isEmpty()) {
+            // A partial after image would insert NULL over the omitted columns and silently
+            // destroy the row. The Jync event contract sends the full row; refuse instead.
+            throw new KafkaSourceFormatException("error.project.kafkaSource.event.partial",
+                    "event for table " + binding.getTable() + " is missing columns: "
+                            + String.join(", ", missing));
+        }
+        return out;
+    }
+
+    /** Delete rows only need the key columns; the target applier ignores the rest. */
+    Map<String, Object> normalizeKey(CdcTableBinding binding, Map<String, Object> pk)
+            throws KafkaSourceFormatException {
+        Map<String, Object> byUpper = new HashMap<>();
+        for (Map.Entry<String, Object> entry : pk.entrySet()) {
+            byUpper.put(entry.getKey().toUpperCase(Locale.ROOT), entry.getValue());
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        List<String> missing = new ArrayList<>();
+        for (String column : binding.pkNames()) {
+            Object value = byUpper.get(column.toUpperCase(Locale.ROOT));
+            if (value == null && !byUpper.containsKey(column.toUpperCase(Locale.ROOT))) {
+                missing.add(column);
+            } else {
+                out.put(column, value);
+            }
+        }
+        if (!missing.isEmpty()) {
+            throw new KafkaSourceFormatException("error.project.kafkaSource.event.keyMissing",
+                    "DELETE for table " + binding.getTable() + " is missing key columns: "
+                            + String.join(", ", missing));
+        }
+        return out;
+    }
+}

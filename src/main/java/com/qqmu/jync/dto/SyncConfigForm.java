@@ -52,6 +52,11 @@ public class SyncConfigForm {
     private String captureStrategy;
     private Long cdcIdlePollMs;
 
+    // --- Kafka source (rendered only when the project's source kind is KAFKA) --------------
+    private String kafkaSourceTopic;
+    private String kafkaSourceConsumerGroup;
+    private String kafkaSourceOffsetReset;
+
     // --- Redis cache projection (rendered only when the target kind is REDIS) ---------------
     // Kept flat like the rest of this form: the template submits what it renders, and the
     // controller decides whether these values mean anything for the project's target kind.

@@ -223,6 +223,18 @@ class KafkaTargetServiceTest {
     }
 
     @Test
+    void aProjectUsingTheTargetAsItsKafkaSourceBlocksDeletion() {
+        KafkaTarget stored = target();
+        when(targets.findById(TARGET_ID)).thenReturn(Optional.of(stored));
+        when(projects.existsBySourceKafkaId(TARGET_ID)).thenReturn(true);
+
+        assertThatThrownBy(() -> service.delete(TARGET_ID, actor))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("error.kafka.target.inUse");
+        verify(targets, never()).deleteById(TARGET_ID);
+    }
+
+    @Test
     void anEtlBatchOrTaskReferencingTheTargetBlocksDeletion() {
         KafkaTarget stored = target();
         when(targets.findById(TARGET_ID)).thenReturn(Optional.of(stored));

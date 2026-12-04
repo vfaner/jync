@@ -42,6 +42,8 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
 
     List<Project> findByTargetKafkaId(Long targetKafkaId);
 
+    boolean existsBySourceKafkaId(Long sourceKafkaId);
+
     /** Moves every resource this account owns to its new sign-in name (see UserAdminService). */
     @Transactional
     @org.springframework.data.jpa.repository.Modifying

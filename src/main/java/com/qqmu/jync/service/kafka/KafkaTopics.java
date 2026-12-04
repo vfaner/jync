@@ -40,6 +40,11 @@ public final class KafkaTopics {
         return resolve(template, Long.MAX_VALUE, "s".repeat(128), "t".repeat(128));
     }
 
+    /** Validates a literal topic name (no placeholders) for a source subscription. */
+    public static void validate(String value) {
+        check(value);
+    }
+
     static String check(String value) {
         String topic = value == null || value.isBlank() ? DEFAULT_TEMPLATE : value;
         if (".".equals(topic) || "..".equals(topic)) {

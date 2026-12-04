@@ -92,6 +92,11 @@ public class ProjectController {
     /** Absent in MVC slices that do not import the support assistant. */
     private final ObjectProvider<SupportDraftStore> draftStore;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.KafkaSourceManager kafkaSourceManager;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.KafkaSourcePrecheckService kafkaSourcePrecheck;
+
     public ProjectController(ProjectService projectService,
                             DatabaseConfigService databaseConfigService,
                             CdcOperationsService cdcOperationsService,
@@ -181,6 +186,8 @@ public class ProjectController {
             project.setName(cloneName(source.getName()));
             project.setDescription(source.getDescription());
             project.setSourceDbId(source.getSourceDbId());
+            project.setSourceKind(source.getSourceKind());
+            project.setSourceKafkaId(source.getSourceKafkaId());
             model.addAttribute("copyFrom", source.getId());
         }
         model.addAttribute("project", project);
@@ -367,6 +374,13 @@ public class ProjectController {
 
     private String noSyncWorkMessage(Project project, SyncConfig config,
                                      boolean startFixesKafkaStrategy) {
+        if (project.getSourceKindOrDefault() == com.qqmu.jync.model.SyncSourceKind.KAFKA) {
+            String topic = config.getKafkaSourceTopic();
+            return topic == null || topic.isBlank()
+                    ? messages.get("error.project.kafkaSource.topic.required",
+                            LocaleContextHolder.getLocale())
+                    : null;
+        }
         // A cache target runs only on the log stream; a stored polling strategy on a row that
         // was switched to Redis keeps the start button enabled and makes it fail server-side.
         // Start refuses it with this key, so the page must say the same thing.
@@ -399,6 +413,58 @@ public class ProjectController {
             base = base.substring(0, PROJECT_NAME_MAX_LENGTH - suffix.length());
         }
         return base + suffix;
+    }
+
+    /** Kafka source projects get a focused page: there is no source catalog to render. */
+    private String kafkaSourceDetail(Project project, SyncConfig config, Model model) {
+        model.addAttribute("project", project);
+        model.addAttribute("config", config);
+        model.addAttribute("isKafkaSource", true);
+        com.qqmu.jync.model.KafkaTarget source = project.getSourceKafkaId() == null
+                || kafkaTargetService == null ? null
+                : kafkaTargetService.find(project.getSourceKafkaId()).orElse(null);
+        model.addAttribute("sourceKafka", source);
+        String targetName = null;
+        if (project.getTargetKindOrDefault() == SyncTargetKind.REDIS) {
+            targetName = project.getTargetRedisId() == null ? null
+                    : redisTargetService.find(project.getTargetRedisId())
+                            .map(com.qqmu.jync.model.RedisTarget::getName).orElse(null);
+        } else if (project.getTargetDbId() != null) {
+            targetName = databaseConfigService.findById(project.getTargetDbId())
+                    .map(DatabaseConfig::getName).orElse(null);
+        }
+        model.addAttribute("targetName", targetName);
+        model.addAttribute("targetKindLabel", project.getTargetKindOrDefault().name());
+        model.addAttribute("task", projectService.findTask(project.getId()).orElse(null));
+        model.addAttribute("running", projectService.isRunning(project));
+        model.addAttribute("startBlockedMessage", startBlockedMessage(project, config));
+        model.addAttribute("noSyncWorkMessage", noSyncWorkMessage(project, config));
+        model.addAttribute("managerStatus", kafkaSourceManager == null
+                ? null : kafkaSourceManager.status(project.getId()));
+        model.addAttribute("sourceOffsets", kafkaSourceManager == null
+                ? java.util.List.of() : kafkaSourceManager.offsets(project.getId()));
+        return "kafka-source-project";
+    }
+
+    /** Non-destructive precheck; renders its findings on the same page. */
+    @PostMapping("/{id}/kafka-source/precheck")
+    public String kafkaSourcePrecheck(@PathVariable Long id, Model model,
+                                      RedirectAttributes flash) {
+        Project project = projectService.findById(id).orElse(null);
+        if (project == null) {
+            flash.addFlashAttribute("error", "error.project.not.found");
+            return "redirect:/projects";
+        }
+        AccessGuard.current().requireEditable(project.getOwnerUsername());
+        SyncConfig config = projectService.loadConfig(project);
+        if (kafkaSourcePrecheck != null) {
+            try {
+                model.addAttribute("precheck", kafkaSourcePrecheck.check(project, config));
+            } catch (RuntimeException e) {
+                model.addAttribute("precheckError", e.getMessage());
+            }
+        }
+        return kafkaSourceDetail(project, config, model);
     }
 
     @GetMapping("/{id}/edit")
@@ -601,6 +667,9 @@ public class ProjectController {
         }
         Project project = maybeProject.get();
         SyncConfig config = projectService.loadConfig(project);
+        if (project.getSourceKindOrDefault() == com.qqmu.jync.model.SyncSourceKind.KAFKA) {
+            return kafkaSourceDetail(project, config, model);
+        }
         // The live inspections below dial the production source. The equivalent APIs
         // (/api/projects/*/preview|columns|cursor-candidates|cdc-probe|row-count|precheck)
         // are writer-only AND ownership-checked for exactly that reason; a viewer or a
@@ -1353,6 +1422,20 @@ public class ProjectController {
                 return ConfigSaveOutcome.error("error.project.stop.before.config");
             }
             SyncConfig config = projectService.loadConfig(project);
+            if (project.getSourceKindOrDefault() == com.qqmu.jync.model.SyncSourceKind.KAFKA) {
+                // The focused Kafka-source page submits only its topic/group/offset fields;
+                // passing them through the database/CDC mapping below would re-default
+                // unrelated settings the page never rendered.
+                config.setKafkaSourceTopic(trimToNull(form.getKafkaSourceTopic()));
+                config.setKafkaSourceConsumerGroup(
+                        trimToNull(form.getKafkaSourceConsumerGroup()));
+                String reset = trimToNull(form.getKafkaSourceOffsetReset());
+                config.setKafkaSourceOffsetReset(reset == null ? null
+                        : reset.toUpperCase(java.util.Locale.ROOT));
+                projectService.saveConfig(id, config, null, AccessGuard.current());
+                return new ConfigSaveOutcome(null, "msg.config.saved", false,
+                        noSyncWorkMessage(project, config));
+            }
 
             // The strategy radio is normalized up front: an unknown value is flagged and
             // dropped (the stored strategy stays), but must not fail the rest of the form.

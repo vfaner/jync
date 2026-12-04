@@ -59,8 +59,9 @@ public class ProjectStatusTool implements SupportTool {
     }
 
     public String description() {
-        return "Read one project's details and running state: source/target connection "
-                + "names and types, capture strategy, selected-table count, sync switches, "
+        return "Read one project's details and running state: source kind and name (database "
+                + "connection or Kafka source plus topic/group), target connection/kind, capture "
+                + "strategy, selected-table count, sync switches, "
                 + "next scheduled run, activity cycle, progress rows, last failure, 1h "
                 + "throughput/lag, and the current tuning values with their defaults. For "
                 + "one table's state use project_table_status. projectId comes from "
@@ -89,7 +90,13 @@ public class ProjectStatusTool implements SupportTool {
         out.put("enabled", Boolean.TRUE.equals(project.getEnabled()));
         out.put("owner", project.getOwnerUsername());
         out.put("targetKind", project.getTargetKindOrDefault().name());
-        out.put("source", connection(project.getSourceDbId()));
+        out.put("sourceKind", project.getSourceKindOrDefault().name());
+        KafkaTarget sourceKafka = project.getSourceKindOrDefault()
+                == com.qqmu.jync.model.SyncSourceKind.KAFKA
+                        ? kafkaTarget(project.getSourceKafkaId()) : null;
+        out.put("source", sourceKafka == null
+                ? connection(project.getSourceDbId()) : kafkaConnection(sourceKafka));
+
         KafkaTarget primaryKafka = project.getTargetKindOrDefault()
                 == com.qqmu.jync.model.SyncTargetKind.KAFKA
                         ? kafkaTarget(project.getTargetKafkaId()) : null;
@@ -104,6 +111,12 @@ public class ProjectStatusTool implements SupportTool {
         // and failures above are still valid evidence, so report the gap and keep going.
         try {
             SyncConfig config = projects.loadConfig(project);
+            if (sourceKafka != null) {
+                out.put("kafkaSource", Map.of(
+                        "topic", nullSafe(config.getKafkaSourceTopic()),
+                        "consumerGroup", nullSafe(config.getKafkaSourceConsumerGroup()),
+                        "offsetReset", config.getKafkaSourceOffsetResetOrDefault()));
+            }
             out.put("captureStrategy", config.getCaptureStrategyOrDefault().name());
             out.put("selectedTables",
                     config.getTables() == null ? 0 : config.getTables().size());
@@ -261,6 +274,10 @@ public class ProjectStatusTool implements SupportTool {
         out.put("skipFullLoad", target.isSkipFullLoad());
         out.put("securityProtocol", target.getSecurityProtocol());
         return out;
+    }
+
+    private static String nullSafe(String value) {
+        return value == null ? "" : value;
     }
 
     /** Connection name and product only — never host, URL, user or password. */
