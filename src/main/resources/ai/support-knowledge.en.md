@@ -1444,6 +1444,16 @@ When the source and target schemas differ (for example `public` → `app`), sche
 - A saved DDL override runs verbatim and is not rewritten; its header schema must equal the project's target schema, or schema sync refuses to run it and explains why.
 - When automatic conversion of the view or routine is judged unsafe, Jync refuses it and lists the reasons; the rewrite does not bypass that safety check. Edit the source object or provide an override instead.
 
+## Upgrading to 2.7.0
+
+- A Kafka source is a new project source kind: the target must be JDBC or Redis (Kafka -> Kafka is
+  refused); the consumer group advances only after the target transaction, i.e. at-least-once.
+- ETL tasks/batches can target Kafka; a batch supports upsert members only, while a standalone task
+  supports append/upsert. The "event table" feeds the `jync-table` header and the `{table}` topic
+  placeholder.
+- Existing rows need no manual change: null `source_kind` / `target_kind` mean JDBC, and the
+  `kafka_source_offset` table is created automatically.
+
 ## Upgrading to 2.6.0
 
 - Adds System management → Cluster for multi-instance management (registry switch, nodes and leases, health check, drain, optional shared sessions). With the registry off, behaviour is unchanged; leases always apply.
