@@ -19,6 +19,9 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
+import org.springframework.web.util.UriComponentsBuilder;
+
+import jakarta.servlet.http.HttpServletRequest;
 
 import com.qqmu.jync.dto.Pager;
 import com.qqmu.jync.service.auth.AccessGuard;
@@ -193,6 +196,25 @@ public class EtlController {
                 batchRunning.put(batchId, true);
             }
         }
+        // The edit form carries this back: its own referer is the edit page, so only an
+        // explicit return path can restore the tab, filters and expanded batch.
+        UriComponentsBuilder back = UriComponentsBuilder.fromPath("/etl")
+                .queryParam("view", tab)
+                .queryParam("status", statusKey)
+                .queryParam("page", pager.getPage())
+                .queryParam("size", pager.getSize());
+        if (query != null) {
+            back.queryParam("q", query);
+        }
+        if (batchesView && expandedBatchId != null) {
+            back.queryParam("expandedBatchId", expandedBatchId)
+                    .queryParam("memberPage", memberPage)
+                    .queryParam("memberSort", memberSortKey);
+            if (memberNeedle != null) {
+                back.queryParam("memberQuery", memberNeedle);
+            }
+        }
+        model.addAttribute("returnTo", back.build().toUriString());
         model.addAttribute("view", tab);
         model.addAttribute("taskCount", taskCount);
         model.addAttribute("batchCount", batchCount);
@@ -282,16 +304,19 @@ public class EtlController {
     }
 
     @GetMapping("/new")
-    public String createForm(Model model) {
+    public String createForm(Model model,
+                             @RequestParam(required = false) String returnTo) {
         EtlTask task = new EtlTask();
         task.setWriteMode(EtlWriteMode.OVERWRITE);
         model.addAttribute("task", task);
+        model.addAttribute("returnTo", returnTo);
         addFormOptions(model, task);
         return "etl-form";
     }
 
     @GetMapping("/{id}/edit")
-    public String editForm(@PathVariable Long id, Model model, RedirectAttributes flash) {
+    public String editForm(@PathVariable Long id, Model model, RedirectAttributes flash,
+                           @RequestParam(required = false) String returnTo) {
         EtlTask task = etlTaskService.findById(id).orElse(null);
         if (task == null) {
             flash.addFlashAttribute("error", "error.etl.not.found");
@@ -299,19 +324,25 @@ public class EtlController {
         }
         AccessGuard.current().requireEditable(task.getOwnerUsername());
         model.addAttribute("task", task);
+        model.addAttribute("returnTo", returnTo);
         addFormOptions(model, task);
         return "etl-form";
     }
 
     @PostMapping("/save")
     public String save(@ModelAttribute("task") EtlTask task, Model model,
-                       RedirectAttributes flash) {
+                       RedirectAttributes flash,
+                       @RequestParam(required = false) String returnTo) {
         try {
+            boolean creating = task.getId() == null;
             etlTaskService.save(task, AccessGuard.current());
             flash.addFlashAttribute("message", "msg.etl.saved");
-            return "redirect:/etl";
+            // A new standalone task belongs to the task tab; only editing came from a list
+            // state worth restoring.
+            return EtlNavigation.returnTo(creating ? null : returnTo, "/etl?view=TASKS");
         } catch (IllegalArgumentException | IllegalStateException e) {
             model.addAttribute("error", e.getMessage());
+            model.addAttribute("returnTo", returnTo);
             addFormOptions(model, task);
             return "etl-form";
         }
@@ -336,17 +367,20 @@ public class EtlController {
     }
 
     @PostMapping("/{id}/start")
-    public String start(@PathVariable Long id, RedirectAttributes flash) {
-        return changeEnabled(id, true, flash);
+    public String start(@PathVariable Long id, RedirectAttributes flash,
+                        HttpServletRequest request) {
+        return changeEnabled(id, true, flash, request);
     }
 
     @PostMapping("/{id}/stop")
-    public String stop(@PathVariable Long id, RedirectAttributes flash) {
-        return changeEnabled(id, false, flash);
+    public String stop(@PathVariable Long id, RedirectAttributes flash,
+                       HttpServletRequest request) {
+        return changeEnabled(id, false, flash, request);
     }
 
     @PostMapping("/{id}/run")
-    public String runNow(@PathVariable Long id, RedirectAttributes flash) {
+    public String runNow(@PathVariable Long id, RedirectAttributes flash,
+                         HttpServletRequest request) {
         try {
             // submit() has no actor of its own: the caller must qualify before it runs.
             etlTaskService.requireEditable(id, AccessGuard.current());
@@ -358,11 +392,12 @@ public class EtlController {
         } catch (IllegalArgumentException | IllegalStateException e) {
             flash.addFlashAttribute("error", e.getMessage());
         }
-        return "redirect:/etl";
+        return EtlNavigation.back(request, "/etl");
     }
 
     @PostMapping("/{id}/cancel")
-    public String cancel(@PathVariable Long id, RedirectAttributes flash) {
+    public String cancel(@PathVariable Long id, RedirectAttributes flash,
+                         HttpServletRequest request) {
         try {
             etlTaskService.requireEditable(id, AccessGuard.current());
             if (etlTaskService.cancel(id)) {
@@ -375,21 +410,23 @@ public class EtlController {
         } catch (IllegalArgumentException | IllegalStateException e) {
             flash.addFlashAttribute("error", e.getMessage());
         }
-        return "redirect:/etl/" + id;
+        return EtlNavigation.back(request, "/etl/" + id);
     }
 
     @PostMapping("/{id}/delete")
-    public String delete(@PathVariable Long id, RedirectAttributes flash) {
+    public String delete(@PathVariable Long id, RedirectAttributes flash,
+                         HttpServletRequest request) {
         try {
             etlTaskService.delete(id, AccessGuard.current());
             flash.addFlashAttribute("message", "msg.etl.deleted");
         } catch (IllegalArgumentException | IllegalStateException e) {
             flash.addFlashAttribute("error", e.getMessage());
         }
-        return "redirect:/etl";
+        return EtlNavigation.back(request, "/etl");
     }
 
-    private String changeEnabled(Long id, boolean enabled, RedirectAttributes flash) {
+    private String changeEnabled(Long id, boolean enabled, RedirectAttributes flash,
+                                 HttpServletRequest request) {
         try {
             etlTaskService.setEnabled(id, enabled, AccessGuard.current());
             flash.addFlashAttribute("message",
@@ -397,7 +434,7 @@ public class EtlController {
         } catch (IllegalArgumentException | IllegalStateException e) {
             flash.addFlashAttribute("error", e.getMessage());
         }
-        return "redirect:/etl";
+        return EtlNavigation.back(request, "/etl");
     }
 
     private void addFormOptions(Model model, EtlTask task) {

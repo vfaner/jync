@@ -6650,17 +6650,23 @@
     // 选择器必须精确到 Flash 两种形态：页面自带的静态状态条（AI 配置/转换
     // 列表的能力条、项目详情的源库告警、看板错误计数）也是 main 直接子级的
     // .alert，宽选择器会把它们误弹成弹窗并从页面上摘走。
-    document.querySelectorAll(
-        'main.shell > .alert-ok[data-auto-dismiss], main.shell > .alert-danger'
-    ).forEach(function (el) {
-      var body = el.querySelector('.alert-body');
-      var text = (body ? body.textContent : el.textContent).trim();
-      var isOk = el.className.indexOf('alert-ok') >= 0;
-      if (el.parentNode) { el.parentNode.removeChild(el); }
-      if (!text) { return; }
-      if (isOk) { JyncDialog.auto(text, 'ok'); }
-      else { JyncDialog.alert(text, 'danger'); }
-    });
+    // 片段刷新后也复用同一个函数：ETL 动作的 POST 响应页里带着 flash，客户端
+    // 只替换 #etl-live 时必须把这条提示单独取出来展示。
+    function showFlashAlerts(root) {
+      root.querySelectorAll(
+          'main.shell > .alert-ok[data-auto-dismiss], main.shell > .alert-danger'
+      ).forEach(function (el) {
+        var body = el.querySelector('.alert-body');
+        var text = (body ? body.textContent : el.textContent).trim();
+        var isOk = el.className.indexOf('alert-ok') >= 0;
+        if (el.parentNode) { el.parentNode.removeChild(el); }
+        if (!text) { return; }
+        if (isOk) { JyncDialog.auto(text, 'ok'); }
+        else { JyncDialog.alert(text, 'danger'); }
+      });
+    }
+    window.JyncShowFlashAlerts = showFlashAlerts;
+    showFlashAlerts(document);
 
     // 提交前确认（删除等不可逆操作）。JyncDialog 是异步回调：submit 一律先
     // preventDefault，确认后走 form.submit() 程序化提交 —— 它不会再触发本
@@ -6679,8 +6685,31 @@
       JyncDialog.confirm(form.dataset.confirm, function () {
         if (form.dataset.submitted === '1') { return; }
         form.dataset.submitted = '1';
+        // ETL 列表的动作只刷新列表片段，不整页跳走。其它页面仍走普通提交。
+        if (form.closest && form.closest('#etl-live')
+            && typeof window.JyncSubmitEtlForm === 'function') {
+          window.JyncSubmitEtlForm(form);
+          return;
+        }
         form.submit();
       });
+    });
+
+    // ETL 列表里没有二次确认的动作（启用/停用/运行/取消）走同一个片段刷新入口。
+    // 带 data-confirm 的删除表单由上面的 confirm 监听器处理，避免这里抢先提交。
+    document.addEventListener('submit', function (e) {
+      var form = e.target;
+      if (!form || !form.matches || !form.matches('form[method="post"]')) { return; }
+      if (!form.closest || !form.closest('#etl-live')) { return; }
+      if (form.hasAttribute('data-confirm') || e.defaultPrevented) { return; }
+      if (form.dataset.submitted === '1') { e.preventDefault(); return; }
+      e.preventDefault();
+      form.dataset.submitted = '1';
+      if (typeof window.JyncSubmitEtlForm === 'function') {
+        window.JyncSubmitEtlForm(form);
+      } else {
+        form.submit();
+      }
     });
 
     // role-pick 选中态兜底：CSS 里 .role-pick:has(input:checked) 需 Chromium 105 /

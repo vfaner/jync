@@ -98,7 +98,7 @@ class EtlBatchViewTest {
                         .param("tables", "users")
                         .param("writeMode", "UPSERT")
                         .param("upsertKeys", "id"))
-                .andExpect(redirectedUrl("/etl"))
+                .andExpect(redirectedUrl("/etl?view=BATCHES"))
                 .andExpect(flash().attribute("message", "msg.etl.batch.created"));
 
         verify(etlBatchService).createWithTables(
@@ -278,6 +278,29 @@ class EtlBatchViewTest {
     }
 
     @Test
+    void savingABatchReturnsToTheListStateItWasOpenedFrom() throws Exception {
+        when(etlBatchService.saveSettings(any(), any()))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        mvc.perform(post("/etl/batches/save").with(asAdmin()).with(csrf())
+                        .param("id", "5")
+                        .param("name", "renamed")
+                        .param("returnTo", "/etl?view=BATCHES&page=2&size=10"))
+                .andExpect(redirectedUrl("/etl?view=BATCHES&page=2&size=10"));
+    }
+
+    @Test
+    void creatingABatchFromTheBatchTabReturnsToThatTab() throws Exception {
+        mvc.perform(post("/etl/batches/create").with(asAdmin()).with(csrf())
+                        .param("name", "nightly")
+                        .param("sourceDbId", "1")
+                        .param("targetDbId", "2")
+                        .param("tables", "orders")
+                        .param("returnTo", "/etl?view=BATCHES&page=2&size=10"))
+                .andExpect(redirectedUrl("/etl?view=BATCHES&page=2&size=10"));
+    }
+
+    @Test
     void runFlashesStartedOrTheRunningError() throws Exception {
         when(etlBatchService.submit(5L)).thenReturn(true);
         mvc.perform(post("/etl/batches/5/run").with(asAdmin()).with(csrf()))
@@ -287,6 +310,16 @@ class EtlBatchViewTest {
         when(etlBatchService.submit(6L)).thenReturn(false);
         mvc.perform(post("/etl/batches/6/run").with(asAdmin()).with(csrf()))
                 .andExpect(flash().attribute("error", "error.etl.batch.running"));
+    }
+
+    @Test
+    void aBatchActionReturnsToTheBatchTabItWasClickedOn() throws Exception {
+        when(etlBatchService.submit(5L)).thenReturn(true);
+        mvc.perform(post("/etl/batches/5/run").with(asAdmin()).with(csrf())
+                        .header("Referer",
+                                "http://localhost/etl?view=BATCHES&expandedBatchId=5"))
+                .andExpect(redirectedUrl(
+                        "/etl?view=BATCHES&expandedBatchId=5"));
     }
 
     @Test

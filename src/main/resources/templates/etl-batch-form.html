@@ -42,6 +42,7 @@
 
         <th:block th:if="${batch.id == null}">
             <form method="post" th:action="@{/etl/batches/create}">
+                <input type="hidden" name="returnTo" th:value="${returnTo}">
                 <div class="card">
                     <div class="card-head">
                         <h2><svg class="ico"><use href="#arrow-repeat"/></svg>
@@ -151,6 +152,7 @@
         <th:block th:if="${batch.id != null}">
             <form method="post" th:action="@{/etl/batches/save}">
                 <input type="hidden" name="id" th:value="${batch.id}">
+                <input type="hidden" name="returnTo" th:value="${returnTo}">
                 <input type="hidden" name="sourceDbId" th:value="${batch.sourceDbId}">
                 <input type="hidden" name="targetDbId" th:value="${batch.targetDbId}">
 

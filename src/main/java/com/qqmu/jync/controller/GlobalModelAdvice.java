@@ -34,6 +34,8 @@ public class GlobalModelAdvice {
 
     private static final DateTimeFormatter BUILD_TIME_FORMATTER =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm 'UTC'xxx");
+    /** Stable for one JVM run, different after every IDE restart (no build-info). */
+    private static final long PROCESS_STARTED_AT = System.currentTimeMillis();
 
     private final String githubUrl;
     private final String siteUrl;
@@ -154,7 +156,12 @@ public class GlobalModelAdvice {
         String version = props == null || !StringUtils.hasText(props.getVersion())
                 ? "dev" : props.getVersion().trim();
         Instant time = props == null ? null : props.getTime();
-        return time == null ? version : version + "-" + time.toEpochMilli();
+        // Include the process start even when build-info exists: an IDE restart reuses the
+        // previous Maven build-info timestamp, so a same-version app.js would otherwise stay
+        // cached and silently keep old fragment-refresh behaviour. Static files are small;
+        // one re-download per process start is cheaper than a stale UI.
+        return version + "-" + (time == null ? "dev" : time.toEpochMilli())
+                + "-" + PROCESS_STARTED_AT;
     }
 
     /**

@@ -6,7 +6,10 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.util.List;
@@ -134,6 +137,22 @@ class EtlListViewTest {
                 .doesNotContain("error.etl.resumeKey.null")
                 // The long reason is clipped by CSS; the full text rides the error bubble.
                 .contains("etl-result-badge").contains("data-error-tip");
+    }
+
+    @Test
+    void savingAnEditedTaskReturnsToTheListStateItWasOpenedFrom() throws Exception {
+        mvc.perform(post("/etl/save").with(asAdmin()).with(csrf())
+                        .param("id", "9")
+                        .param("returnTo", "/etl?view=BATCHES&expandedBatchId=5"))
+                .andExpect(redirectedUrl("/etl?view=BATCHES&expandedBatchId=5"));
+    }
+
+    @Test
+    void aNewStandaloneTaskStillLandsOnTheTaskTab() throws Exception {
+        mvc.perform(post("/etl/save").with(asAdmin()).with(csrf())
+                        .param("name", "nightly")
+                        .param("returnTo", "/etl?view=BATCHES"))
+                .andExpect(redirectedUrl("/etl?view=TASKS"));
     }
 
     @Test

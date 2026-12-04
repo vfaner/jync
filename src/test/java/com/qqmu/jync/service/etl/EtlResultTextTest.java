@@ -36,6 +36,13 @@ class EtlResultTextTest {
     }
 
     @Test
+    void aBatchWhereEveryMemberFailedReadsAsFailedWithItsCounts() {
+        assertThat(text.display(
+                "FAILED members=2 ok=0 failed=2 skipped=0 read=5 written=0", ZH))
+                .isEqualTo("失败 · 成员 2 · 成功 0 · 失败 2 · 跳过 0 · 读取 5 · 写入 0");
+    }
+
+    @Test
     void aKeyWithoutAContextSuffixIsTranslated() {
         assertThat(text.display("FAILED error=error.etl.queue.full", ZH))
                 .isEqualTo("失败 · 错误：" + message("error.etl.queue.full"));

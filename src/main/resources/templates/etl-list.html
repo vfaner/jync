@@ -12,10 +12,12 @@
         </div>
         <div class="page-actions">
             <th:block th:if="${canWrite}">
-            <a class="btn btn-ghost btn-sm" th:href="@{/etl/batches/new}">
+            <a class="btn btn-ghost btn-sm"
+               th:href="@{/etl/batches/new(returnTo=${returnTo})}">
                 <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{etl.batch.new}">New batch</span>
             </a>
-            <a class="btn btn-primary btn-sm" th:href="@{/etl/new}">
+            <a class="btn btn-primary btn-sm"
+               th:href="@{/etl/new(returnTo=${returnTo})}">
                 <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{etl.new}">New ETL task</span>
             </a>
             </th:block>
@@ -190,7 +192,8 @@
                                             <svg class="ico"><use href="#pause-fill"/></svg>
                                         </button>
                                     </form>
-                                    <a class="btn-icon" th:href="@{/etl/{id}/edit(id=${task.id})}"
+                                    <a class="btn-icon"
+                                       th:href="@{/etl/{id}/edit(id=${task.id}, returnTo=${returnTo})}"
                                        th:title="#{common.edit}"><svg class="ico"><use href="#pencil"/></svg></a>
                                     <form method="post" style="display:inline"
                                           th:action="@{/etl/{id}/delete(id=${task.id})}"
@@ -333,7 +336,8 @@
                                     <svg class="ico"><use href="#pause-fill"/></svg>
                                 </button>
                             </form>
-                            <a class="btn-icon" th:href="@{/etl/batches/{id}/edit(id=${batch.id})}"
+                            <a class="btn-icon"
+                               th:href="@{/etl/batches/{id}/edit(id=${batch.id}, returnTo=${returnTo})}"
                                th:title="#{common.edit}"><svg class="ico"><use href="#pencil"/></svg></a>
                             <form method="post" style="display:inline"
                                   th:action="@{/etl/batches/{id}/delete(id=${batch.id})}"
@@ -431,7 +435,8 @@
                                             <svg class="ico"><use href="#play-fill"/></svg>
                                         </button>
                                     </form>
-                                    <a class="btn-icon" th:href="@{/etl/{id}/edit(id=${member.id})}"
+                                    <a class="btn-icon"
+                                       th:href="@{/etl/{id}/edit(id=${member.id}, returnTo=${returnTo})}"
                                        th:title="#{common.edit}"><svg class="ico"><use href="#pencil"/></svg></a>
                                     <form method="post" style="display:inline"
                                           th:action="@{/etl/batches/{id}/members/{taskId}/remove(id=${batch.id}, taskId=${member.id})}"
@@ -498,6 +503,23 @@
         clearTimeout(timer);
         timer = setTimeout(refresh, ms);
     }
+    function applyFresh(fresh) {
+        var next = fresh.getElementById('etl-live');
+        if (!next) { return false; }
+        var active = document.activeElement;
+        var editing = active && live.contains(active)
+                && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName);
+        // 弹窗/确认框打开期间不替换：否则用户点“确认”时表单已经被摘掉。
+        var dialogOpen = document.querySelector('.modal.open, .jd-overlay:not(.jd-overlay-msg)');
+        if (!editing && !dialogOpen && next.innerHTML !== live.innerHTML) {
+            live.innerHTML = next.innerHTML;
+            // 分页条是片段的一部分，替换后它的“每页条数/跳页”监听要重新挂上。
+            live.querySelectorAll('[data-role="pager"]').forEach(function (bar) {
+                if (window.JyncBindPager) { window.JyncBindPager(bar); }
+            });
+        }
+        return true;
+    }
     function refresh() {
         if (document.hidden) { schedule(5000); return; }
         fetch(window.location.href, { cache: 'no-store' })
@@ -507,24 +529,57 @@
             })
             .then(function (html) {
                 var fresh = new DOMParser().parseFromString(html, 'text/html');
+                if (!applyFresh(fresh)) { window.location.reload(); return; }
                 var next = fresh.getElementById('etl-live');
-                if (!next) { window.location.reload(); return; }
-                var active = document.activeElement;
-                var editing = active && live.contains(active)
-                        && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName);
-                // 弹窗/确认框打开期间不替换：否则用户点“确认”时表单已经被摘掉。
-                var dialogOpen = document.querySelector('.modal.open, .jd-overlay:not(.jd-overlay-msg)');
-                if (!editing && !dialogOpen && next.innerHTML !== live.innerHTML) {
-                    live.innerHTML = next.innerHTML;
-                    // 分页条是片段的一部分，替换后它的“每页条数/跳页”监听要重新挂上。
-                    live.querySelectorAll('[data-role="pager"]').forEach(function (bar) {
-                        if (window.JyncBindPager) { window.JyncBindPager(bar); }
-                    });
-                }
                 schedule(next.getAttribute('data-running') === 'true' ? 2500 : 8000);
             })
             .catch(function () { schedule(8000); });
     }
+
+    /**
+     * ETL 列表里的启用/停止/运行/删除等 POST 表单：不跳整页，只把服务端重定向后的
+     * #etl-live 片段换进去。服务端把动作重定向回当前批/任务 tab，所以 URL 和页面
+     * 位置不变；成功/失败提示从响应页里取出来照常弹。
+     */
+    function submitForm(form) {
+        var buttons = form.querySelectorAll('button');
+        for (var i = 0; i < buttons.length; i++) { buttons[i].disabled = true; }
+        fetch(form.action, {
+            method: 'POST',
+            body: new FormData(form),
+            credentials: 'same-origin'
+        })
+            .then(function (response) {
+                if (!response.ok) { throw new Error('HTTP ' + response.status); }
+                return response.text().then(function (html) {
+                    return { html: html, url: response.url };
+                });
+            })
+            .then(function (page) {
+                var fresh = new DOMParser().parseFromString(page.html, 'text/html');
+                if (!applyFresh(fresh)) {
+                    window.location.href = page.url || window.location.href;
+                    return;
+                }
+                if (window.JyncShowFlashAlerts) { window.JyncShowFlashAlerts(fresh); }
+                // Keep the address bar on the state the server actually rendered (a page
+                // can clamp, and deleting the expanded batch clears expandedBatchId).
+                if (page.url && page.url !== window.location.href) {
+                    try { window.history.replaceState(null, '', page.url); } catch (e) { /* keep */ }
+                }
+                for (var j = 0; j < buttons.length; j++) { buttons[j].disabled = false; }
+                form.dataset.submitted = '';
+                var next = fresh.getElementById('etl-live');
+                schedule(next.getAttribute('data-running') === 'true' ? 2500 : 8000);
+            })
+            .catch(function () {
+                // 网络失败回退到普通提交，至少让用户看到服务端的错误页/提示。
+                form.submit();
+            });
+    }
+
+    window.JyncRefreshEtlLive = refresh;
+    window.JyncSubmitEtlForm = submitForm;
     schedule(3000);
 })();
 </script>

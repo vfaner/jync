@@ -1100,6 +1100,9 @@ public class EtlBatchService {
         // A skipped member means its table was not refreshed, so the batch is not a clean success
         // even though nothing failed.
         boolean success = failed == 0 && skipped == 0 && !canceled;
+        // Nothing succeeded: the batch failed, not "partially succeeded". Keep the counts in
+        // the FAILED line so the list badge and the run detail still say how much ran.
+        boolean nothingSucceeded = ok == 0 && (failed > 0 || skipped > 0);
         batch.setLastRunTime(Instant.now());
         batch.setLastRunSuccess(success);
         batch.setLastRunResult(canceled
@@ -1108,7 +1111,8 @@ public class EtlBatchService {
                 + " error=" + (cancelReason == null ? "error.etl.cancelled" : cancelReason)
                 : success
                 ? "SUCCESS members=" + members + " read=" + rowsRead + " written=" + rowsWritten
-                : "PARTIAL members=" + members + " ok=" + ok + " failed=" + failed
+                : (nothingSucceeded ? "FAILED" : "PARTIAL") + " members=" + members
+                + " ok=" + ok + " failed=" + failed
                 + " skipped=" + skipped + " read=" + rowsRead + " written=" + rowsWritten);
         batchRepository.save(batch);
 

@@ -40,7 +40,7 @@
                 <div>
                     <span class="badge"
                           th:classappend="${run.skipped} ? 'badge-mute' : (${run.canceled} ? 'badge-mute' : (${run.success} ? 'badge-ok' : 'badge-danger'))"
-                          th:text="${run.skipped} ? #{etl.result.status.SKIPPED} : (${run.canceled} ? #{etl.result.status.CANCELED} : (${run.success} ? #{etl.result.status.SUCCESS} : #{etl.result.status.PARTIAL}))">Status</span>
+                          th:text="${run.skipped} ? #{etl.result.status.SKIPPED} : (${run.canceled} ? #{etl.result.status.CANCELED} : (${run.success} ? #{etl.result.status.SUCCESS} : (${run.allFailed} ? #{etl.result.status.FAILED} : #{etl.result.status.PARTIAL})))">Status</span>
                 </div>
             </div>
         </div>

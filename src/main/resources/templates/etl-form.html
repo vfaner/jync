@@ -16,6 +16,7 @@
 
         <form method="post" th:action="@{/etl/save}">
             <input type="hidden" name="id" th:value="${task.id}">
+            <input type="hidden" name="returnTo" th:value="${returnTo}">
             <th:block th:replace="~{etl-form/basic :: card}"/>
             <th:block th:replace="~{etl-form/schedule :: card}"/>
         </form>

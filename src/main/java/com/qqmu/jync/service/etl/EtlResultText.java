@@ -42,7 +42,8 @@ public class EtlResultText {
             Set.of("members", "read", "written", "skipped");
     private static final Set<String> PARTIAL_KEYS =
             Set.of("members", "ok", "failed", "skipped", "read", "written");
-    private static final Set<String> FAILURE_KEYS = Set.of("side", "skipped");
+    private static final Set<String> FAILURE_KEYS =
+            Set.of("side", "skipped", "members", "ok", "failed", "read", "written");
 
     private final MessageSource messageSource;
 
@@ -155,6 +156,24 @@ public class EtlResultText {
                 add(parts, values, "skipped", "etl.result.label.skippedColumns", locale);
             }
             if ("CANCELED".equals(kind) && error != null) {
+                String errorText = localizeError(error, locale);
+                if (errorText == null) {
+                    return null;
+                }
+                parts.add(message("etl.result.error", locale, errorText));
+            }
+            return String.join(SEP, parts);
+        }
+
+        // A whole batch failed: show the member counts instead of the single-task side/columns.
+        if (values.containsKey("members")) {
+            add(parts, values, "members", "etl.result.label.members", locale);
+            add(parts, values, "ok", "etl.result.label.ok", locale);
+            add(parts, values, "failed", "etl.result.label.failed", locale);
+            add(parts, values, "skipped", "etl.result.label.skipped", locale);
+            add(parts, values, "read", "etl.result.label.read", locale);
+            add(parts, values, "written", "etl.result.label.written", locale);
+            if (error != null) {
                 String errorText = localizeError(error, locale);
                 if (errorText == null) {
                     return null;

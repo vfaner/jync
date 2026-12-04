@@ -81,4 +81,16 @@ public class EtlBatchRun {
 
     @Column(name = "rows_written", nullable = false)
     private Long rowsWritten;
+
+    /**
+     * No member succeeded. The run is a failure, not a partial success; the list and history
+     * badges use this so an all-failed batch never reads as "partial".
+     */
+    public boolean isAllFailed() {
+        return !Boolean.TRUE.equals(skipped)
+                && !Boolean.TRUE.equals(canceled)
+                && !Boolean.TRUE.equals(success)
+                && failedCount != null && failedCount > 0
+                && (okCount == null || okCount == 0);
+    }
 }

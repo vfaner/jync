@@ -190,6 +190,27 @@ class EtlBatchRunTest {
                 .isEqualTo("PARTIAL members=3 ok=1 failed=1 skipped=1 read=5 written=4");
     }
 
+    @Test
+    void aRunWhereEveryMemberFailsIsFailedNotPartial() {
+        stubBatchAndMembers(List.of(member(1L), member(2L)));
+        when(taskService.executeWithin(eq(1L), any(), any(), any()))
+                .thenThrow(new IllegalStateException("boom"));
+        when(taskService.executeWithin(eq(2L), any(), any(), any()))
+                .thenThrow(new IllegalStateException("boom"));
+
+        service.execute(5L);
+
+        ArgumentCaptor<EtlBatch> saved = ArgumentCaptor.forClass(EtlBatch.class);
+        verify(batchRepository).save(saved.capture());
+        assertThat(saved.getValue().getLastRunSuccess()).isFalse();
+        assertThat(saved.getValue().getLastRunResult())
+                .isEqualTo("FAILED members=2 ok=0 failed=2 skipped=0 read=0 written=0");
+
+        ArgumentCaptor<EtlBatchRun> history = ArgumentCaptor.forClass(EtlBatchRun.class);
+        verify(batchRunRepository).save(history.capture());
+        assertThat(history.getValue().isAllFailed()).isTrue();
+    }
+
     /**
      * A deleted batch (a stale tab pressing Run) must not be described as "no tables yet";
      * the operator needs to know the batch itself is gone.

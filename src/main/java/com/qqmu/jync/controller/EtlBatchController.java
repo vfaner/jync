@@ -16,6 +16,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
+import jakarta.servlet.http.HttpServletRequest;
+
 import com.qqmu.jync.service.auth.AccessGuard;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.EtlBatch;
@@ -57,9 +59,11 @@ public class EtlBatchController {
     }
 
     @GetMapping("/new")
-    public String createForm(Model model) {
+    public String createForm(Model model,
+                             @RequestParam(required = false) String returnTo) {
         EtlBatch batch = new EtlBatch();
         model.addAttribute("batch", batch);
+        model.addAttribute("returnTo", returnTo);
         model.addAttribute("selectedTables", List.of());
         model.addAttribute("existingTables", List.of());
         model.addAttribute("writeMode", EtlWriteMode.OVERWRITE.name());
@@ -73,21 +77,28 @@ public class EtlBatchController {
                          @RequestParam(name = "tables", required = false) List<String> tables,
                          @RequestParam(required = false) EtlWriteMode writeMode,
                          @RequestParam(required = false) String upsertKeys,
+                         @RequestParam(required = false) String returnTo,
                          Model model, RedirectAttributes flash) {
         List<String> chosen = tables == null ? List.of() : tables;
         try {
             etlBatchService.createWithTables(batch, chosen, writeMode, upsertKeys,
                     AccessGuard.current());
             flash.addFlashAttribute("message", "msg.etl.batch.created");
-            return "redirect:/etl";
+            // A new batch always lands on the batch tab; only a batch-tab return path adds
+            // its filters/expanded member state. Returning to the task tab would hide it.
+            String backTo = returnTo != null && returnTo.contains("view=BATCHES")
+                    ? returnTo : null;
+            return EtlNavigation.returnTo(backTo, "/etl?view=BATCHES");
         } catch (EtlBatchTableException e) {
             // The names that were refused travel back to the form so the operator can see
             // which tick boxes to drop instead of guessing from a generic message.
             model.addAttribute("error", e.getMessage());
             model.addAttribute("errorDetail", String.join(", ", e.names()));
+            model.addAttribute("returnTo", returnTo);
             return redisplayCreateForm(batch, chosen, writeMode, upsertKeys, model);
         } catch (IllegalArgumentException | IllegalStateException e) {
             model.addAttribute("error", e.getMessage());
+            model.addAttribute("returnTo", returnTo);
             return redisplayCreateForm(batch, chosen, writeMode, upsertKeys, model);
         }
     }
@@ -193,7 +204,8 @@ public class EtlBatchController {
     }
 
     @GetMapping("/{id}/edit")
-    public String editForm(@PathVariable Long id, Model model, RedirectAttributes flash) {
+    public String editForm(@PathVariable Long id, Model model, RedirectAttributes flash,
+                           @RequestParam(required = false) String returnTo) {
         EtlBatch batch = etlBatchService.findById(id).orElse(null);
         if (batch == null) {
             flash.addFlashAttribute("error", "error.etl.batch.not.found");
@@ -216,16 +228,19 @@ public class EtlBatchController {
                 .toList();
         model.addAttribute("existingTables", takenTargets);
         model.addAttribute("selectedTables", List.of());
+        model.addAttribute("returnTo", returnTo);
         addFormOptions(model, batch);
         return "etl-batch-form";
     }
 
     @PostMapping("/save")
-    public String save(@ModelAttribute("batch") EtlBatch batch, RedirectAttributes flash) {
+    public String save(@ModelAttribute("batch") EtlBatch batch, RedirectAttributes flash,
+                       @RequestParam(required = false) String returnTo) {
         try {
             EtlBatch saved = etlBatchService.saveSettings(batch, AccessGuard.current());
             flash.addFlashAttribute("message", "msg.etl.batch.saved");
-            return "redirect:/etl/batches/" + saved.getId() + "/edit";
+            return EtlNavigation.returnTo(returnTo,
+                    "/etl/batches/" + saved.getId() + "/edit");
         } catch (IllegalArgumentException | IllegalStateException e) {
             flash.addFlashAttribute("error", e.getMessage());
             return batch.getId() == null
@@ -310,7 +325,8 @@ public class EtlBatchController {
     }
 
     @PostMapping("/{id}/run")
-    public String runNow(@PathVariable Long id, RedirectAttributes flash) {
+    public String runNow(@PathVariable Long id, RedirectAttributes flash,
+                         HttpServletRequest request) {
         try {
             // submit() has no actor of its own: the caller must qualify before it runs.
             etlBatchService.requireEditable(id, AccessGuard.current());
@@ -322,11 +338,12 @@ public class EtlBatchController {
         } catch (IllegalArgumentException | IllegalStateException e) {
             flash.addFlashAttribute("error", e.getMessage());
         }
-        return "redirect:/etl";
+        return EtlNavigation.back(request, "/etl");
     }
 
     @PostMapping("/{id}/cancel")
-    public String cancel(@PathVariable Long id, RedirectAttributes flash) {
+    public String cancel(@PathVariable Long id, RedirectAttributes flash,
+                         HttpServletRequest request) {
         try {
             etlBatchService.requireEditable(id, AccessGuard.current());
             if (etlBatchService.cancel(id)) {
@@ -339,31 +356,35 @@ public class EtlBatchController {
         } catch (IllegalArgumentException | IllegalStateException e) {
             flash.addFlashAttribute("error", e.getMessage());
         }
-        return "redirect:/etl/batches/" + id;
+        return EtlNavigation.back(request, "/etl/batches/" + id);
     }
 
     @PostMapping("/{id}/start")
-    public String start(@PathVariable Long id, RedirectAttributes flash) {
-        return changeEnabled(id, true, flash);
+    public String start(@PathVariable Long id, RedirectAttributes flash,
+                        HttpServletRequest request) {
+        return changeEnabled(id, true, flash, request);
     }
 
     @PostMapping("/{id}/stop")
-    public String stop(@PathVariable Long id, RedirectAttributes flash) {
-        return changeEnabled(id, false, flash);
+    public String stop(@PathVariable Long id, RedirectAttributes flash,
+                       HttpServletRequest request) {
+        return changeEnabled(id, false, flash, request);
     }
 
     @PostMapping("/{id}/delete")
-    public String delete(@PathVariable Long id, RedirectAttributes flash) {
+    public String delete(@PathVariable Long id, RedirectAttributes flash,
+                         HttpServletRequest request) {
         try {
             etlBatchService.delete(id, AccessGuard.current());
             flash.addFlashAttribute("message", "msg.etl.batch.deleted");
         } catch (IllegalArgumentException | IllegalStateException e) {
             flash.addFlashAttribute("error", e.getMessage());
         }
-        return "redirect:/etl";
+        return EtlNavigation.back(request, "/etl");
     }
 
-    private String changeEnabled(Long id, boolean enabled, RedirectAttributes flash) {
+    private String changeEnabled(Long id, boolean enabled, RedirectAttributes flash,
+                                 HttpServletRequest request) {
         try {
             etlBatchService.setEnabled(id, enabled, AccessGuard.current());
             flash.addFlashAttribute("message",
@@ -371,7 +392,7 @@ public class EtlBatchController {
         } catch (IllegalArgumentException | IllegalStateException e) {
             flash.addFlashAttribute("error", e.getMessage());
         }
-        return "redirect:/etl";
+        return EtlNavigation.back(request, "/etl");
     }
 
     /** Last-run card data plus the bounded history table; skipped triggers are not "last run". */
