@@ -40,6 +40,7 @@ class OpenApiManageViewTest {
 
         assertThat(html).contains("name=\"scopes\"")
                 .contains("value=\"run\"")
+                .contains("Trigger runs")
                 .doesNotContain("??openapi.");
     }
 
@@ -49,6 +50,7 @@ class OpenApiManageViewTest {
 
         assertThat(html).contains("project.run.finished")
                 .contains("workflow.run.finished")
+                .contains("ETL task run finished")
                 .doesNotContain("??openapi.");
     }
 
@@ -61,6 +63,7 @@ class OpenApiManageViewTest {
 
         assertThat(html).contains("/open-api/v1/projects")
                 .contains("/open-api/v1/workflows/runs/{runId}")
+                .contains("title=\"read\"")
                 .doesNotContain("??openapi.");
         assertThat(json).contains("\"/open-api/v1/projects\"")
                 .contains("bearerAuth");

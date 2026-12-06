@@ -85,7 +85,8 @@
                             <td>
                                 <span class="badge badge-brand"
                                       th:each="scope : ${#strings.arraySplit(token.scopes, ',')}"
-                                      th:text="${scope}">read</span>
+                                      th:title="${scope}"
+                                      th:text="#{${'openapi.tokens.scope.' + scope}}">read</span>
                             </td>
                             <td class="muted small"
                                 th:text="${token.lastUsedAt == null ? '—' : #temporals.format(token.lastUsedAt, 'yyyy-MM-dd HH:mm')}">—</td>

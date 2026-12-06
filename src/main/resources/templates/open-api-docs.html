@@ -36,7 +36,9 @@
                                   th:classappend="${ep.method == 'GET'} ? 'badge-brand' : 'badge-ok'"
                                   th:text="${ep.method}">GET</span></td>
                         <td class="mono small" th:text="${ep.path}">/open-api/v1/projects</td>
-                        <td><span class="badge badge-mute" th:text="${ep.scope}">read</span></td>
+                        <td><span class="badge badge-mute"
+                                  th:title="${ep.scope}"
+                                  th:text="#{${'openapi.tokens.scope.' + ep.scope}}">read</span></td>
                         <td class="small" th:text="${ep.summary}">summary</td>
                     </tr>
                     </tbody>
@@ -50,8 +52,11 @@
             <div class="card-head"><h2><svg class="ico"><use href="#send"/></svg>
                 <span th:text="#{openapi.docs.events}">Events</span></h2></div>
             <div class="card-body">
-                <ul class="mono small" style="margin:0;padding-left:18px">
-                    <li th:each="event : ${webhookEvents}" th:text="${event}">event</li>
+                <ul class="small" style="margin:0;padding-left:18px">
+                    <li th:each="event : ${webhookEvents}">
+                        <span th:text="#{${'openapi.event.' + event}}">event</span>
+                        <span class="mono muted" th:text="${event}">event</span>
+                    </li>
                 </ul>
                 <div class="help" th:text="#{openapi.docs.signature}">Signature header.</div>
             </div>

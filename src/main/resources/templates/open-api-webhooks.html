@@ -35,7 +35,9 @@
                         <div class="check-grid">
                             <label class="check-inline" th:each="event : ${eventTypes}">
                                 <input type="checkbox" name="events" th:value="${event}" checked>
-                                <span class="mono small" th:text="${event}">event</span>
+                                <!--/* 显示走当前语言；勾选值与推送体里的线值恒为英文事件名。 */-->
+                                <span th:text="#{${'openapi.event.' + event}}">event</span>
+                                <span class="mono small muted" th:text="${event}">event</span>
                             </label>
                         </div>
                         <div class="help" th:text="#{openapi.webhooks.eventsHint}">All by default.</div>
@@ -68,7 +70,10 @@
                         <tbody>
                         <tr th:each="hook : ${webhooks}">
                             <td class="mono small" style="word-break:break-all" th:text="${hook.url}">url</td>
-                            <td class="mono small" th:text="${hook.events}">*</td>
+                            <td class="small" th:title="${hook.events}">
+                                <span th:each="event, iter : ${#strings.arraySplit(hook.events, ',')}"
+                                      th:text="${iter.first ? '' : ', '} + #{${'openapi.event.' + event}}">event</span>
+                            </td>
                             <td>
                                 <span class="badge" th:if="${hook.lastStatus != null}"
                                       th:classappend="${hook.lastStatus >= 200 and hook.lastStatus < 300}
