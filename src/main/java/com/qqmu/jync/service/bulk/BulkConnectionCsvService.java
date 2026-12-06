@@ -5,6 +5,7 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 import org.springframework.stereotype.Service;
 
@@ -26,6 +27,26 @@ public class BulkConnectionCsvService {
             + "extraParams,customUrl,customDriver,customJarPath,"
             + "minerUsername,minerPassword";
 
+    private static final List<String> COLUMNS = List.of(HEADER.split(","));
+
+    /** Chinese display names; the template follows the UI language. */
+    static final Map<String, String> ZH = Map.ofEntries(
+            Map.entry("name", "名称"), Map.entry("type", "类型"), Map.entry("role", "角色"),
+            Map.entry("host", "主机"), Map.entry("port", "端口"),
+            Map.entry("databaseName", "数据库名"), Map.entry("schemaName", "模式名"),
+            Map.entry("username", "用户名"), Map.entry("password", "密码"),
+            Map.entry("extraParams", "附加参数"), Map.entry("customUrl", "自定义URL"),
+            Map.entry("customDriver", "自定义驱动"), Map.entry("customJarPath", "驱动包路径"),
+            Map.entry("minerUsername", "挖掘账号"), Map.entry("minerPassword", "挖掘密码"));
+
+    /** One commented, valid row; the importer skips rows whose first cell starts with '#'. */
+    public static final String EXAMPLE_ROW =
+            "demo-src,MYSQL,SOURCE,127.0.0.1,3306,demo,,demo_user,demo_pass,,,,,,";
+
+    public static String header(Locale locale) {
+        return CsvTemplate.header(COLUMNS, ZH, locale);
+    }
+
     private static final int MAX_ROWS = 5000;
 
     private final DatabaseConfigService connections;
@@ -35,7 +56,8 @@ public class BulkConnectionCsvService {
     }
 
     public BulkImportResult importCsv(InputStream input, AccessGuard actor) throws IOException {
-        CsvRows csv = CsvRows.parse(input);
+        CsvRows csv = CsvRows.parse(input)
+                .mapHeaders(header -> CsvTemplate.canonical(header, ZH));
         requireHeaders(csv);
         if (csv.rows().size() > MAX_ROWS) {
             throw new IllegalArgumentException("error.csv.tooManyRows");

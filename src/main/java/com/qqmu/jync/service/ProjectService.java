@@ -283,9 +283,16 @@ public class ProjectService {
      * (and the database re-sorted it) on every render.
      */
     public List<Project> findPage(int offset, int size) {
-        return projectRepository
-                .findAll(PageRequest.of(offset / size, size, Sort.by("id")))
-                .getContent();
+        return findPage(offset, size, null);
+    }
+
+    /** Same page, optionally filtered by a case-insensitive name fragment. */
+    public List<Project> findPage(int offset, int size, String query) {
+        PageRequest page = PageRequest.of(offset / size, size, Sort.by("id"));
+        if (query == null || query.isBlank()) {
+            return projectRepository.findAll(page).getContent();
+        }
+        return projectRepository.findByNameContainingIgnoreCase(query.trim(), page);
     }
 
     public Optional<Project> findById(Long id) {
@@ -301,6 +308,12 @@ public class ProjectService {
 
     public long count() {
         return projectRepository.count();
+    }
+
+    public long count(String query) {
+        return query == null || query.isBlank()
+                ? projectRepository.count()
+                : projectRepository.countByNameContainingIgnoreCase(query.trim());
     }
 
     /**

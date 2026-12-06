@@ -4292,7 +4292,18 @@
    * 网络慢也不会把请求越堆越多。
    */
   function bindCdcRefresh() {
-    var card = document.getElementById('cdc-card');
+    bindCardRefresh('cdc-card', null);
+    // 消息队列目标卡只换「消费者 / 已发送」两行：健康徽标的一次性探测绑定在加载时
+    // 的单元格上，整卡替换会把它打回「未检测」。
+    bindCardRefresh('mq-target-card', ['mq-target-consumer', 'mq-target-sent']);
+  }
+
+  /**
+   * swapRowIds 为 null 时整卡替换（CDC 面板）；否则只按 id 替换列出的行，
+   * 卡片里其余节点（按钮、健康徽标）保持原样。
+   */
+  function bindCardRefresh(cardId, swapRowIds) {
+    var card = document.getElementById(cardId);
     if (!card) return;
 
     var timer = null;
@@ -4300,7 +4311,7 @@
     // 片段端点 URL 以服务端渲染的 data-refresh-url 为准（含 context path）；
     // 万一缺失就按详情页路径拼一个（详情页 URL 恒为 /projects/<id>）。
     var refreshUrl = card.getAttribute('data-refresh-url')
-      || (window.location.pathname + '/cdc-card');
+      || (window.location.pathname + '/' + (cardId === 'cdc-card' ? 'cdc-card' : 'mq-card'));
 
     function refresh() {
       if (inFlight) return;
@@ -4314,15 +4325,29 @@
         })
         .then(function (html) {
           var fresh = new DOMParser().parseFromString(html, 'text/html');
-          var freshCard = fresh.getElementById('cdc-card');
-          // 响应里没有 CDC 面板：会话过期被换成登录页，策略已切走或项目已删
-          // （这三种情况片段端点都回不出卡片）。和 log 刷新同款处理——重载
+          var freshCard = fresh.getElementById(cardId);
+          // 响应里没有这张卡：会话过期被换成登录页，目标类型已切走或项目已删
+          // （这几种情况片段端点都回不出卡片）。和 log 刷新同款处理——重载
           // 当前 URL，让安全层/服务端决定新状态。
           if (!freshCard) {
             window.location.reload();
             return;
           }
-          card.innerHTML = freshCard.innerHTML;
+          if (!swapRowIds) {
+            card.innerHTML = freshCard.innerHTML;
+            return;
+          }
+          for (var i = 0; i < swapRowIds.length; i++) {
+            var current = document.getElementById(swapRowIds[i]);
+            var freshRow = freshCard.querySelector('#' + swapRowIds[i]);
+            if (!freshRow) {
+              window.location.reload();
+              return;
+            }
+            if (current) {
+              current.outerHTML = freshRow.outerHTML;
+            }
+          }
         })
         .catch(function () {
           // 网络抖一下不值得清空面板，保留原样，下一轮再试

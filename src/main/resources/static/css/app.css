@@ -361,6 +361,23 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 .conn-tab:hover { color: var(--ink-soft); }
 .conn-tab[aria-current="page"] { color: var(--brand); border-bottom-color: var(--brand); }
 
+/* 源/目标二级标签：分段胶囊样式。顶部主标签是下划线式，两级同款会显得页面没分层。 */
+.role-tabs {
+  display: inline-flex; gap: 4px; padding: 3px; margin: 0 0 14px;
+  background: var(--bg-soft); border: 1px solid var(--line); border-radius: var(--radius-sm);
+}
+.role-tab {
+  padding: 6px 18px; border-radius: 8px;
+  font-size: 13px; font-weight: 600; color: var(--ink-mute); text-decoration: none;
+}
+.role-tab:hover { color: var(--ink-soft); background: var(--bg-tint); }
+.role-tab[aria-current="page"] { color: var(--brand); background: var(--bg); box-shadow: var(--shadow-sm); }
+
+/* 名称搜索：靠右一行，输入框收小；上下都留边距，不贴卡片头。 */
+/* 右边距与卡片头按钮的 20px 内边距对齐，搜索行不贴卡片边。 */
+.csv-search { width: fit-content; margin: 12px 20px 12px auto; }
+.csv-search .input { flex: 0 1 220px; min-width: 150px; }
+
 /* ─── 二选一标签页（TLS 上传方式、配置包导出/导入） ────────── */
 /* radio 保存选择，label 当标签，兄弟选择器切换面板：不依赖 JS，
    禁用脚本时两个面板各自仍是可提交的独立表单。

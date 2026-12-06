@@ -12,7 +12,10 @@ import java.util.TreeSet;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.i18n.LocaleContextHolder;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
@@ -23,8 +26,11 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
+import com.qqmu.jync.service.bulk.BulkImportResult;
+import com.qqmu.jync.service.bulk.BulkProjectCsvService;
 import com.qqmu.jync.service.ai.support.SupportDraftStore;
 import com.qqmu.jync.service.auth.AccessGuard;
 import com.qqmu.jync.service.auth.Ownership;
@@ -97,6 +103,8 @@ public class ProjectController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.kafka.RocketMqSourceManager rocketMqSourceManager;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private BulkProjectCsvService projectCsvImport;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.kafka.KafkaSourcePrecheckService kafkaSourcePrecheck;
 
     public ProjectController(ProjectService projectService,
@@ -121,12 +129,20 @@ public class ProjectController {
 
     @GetMapping
     public String list(@RequestParam(defaultValue = "1") Integer page,
+                       @RequestParam(required = false) String q,
                        @RequestParam(required = false) Integer size,
                        @RequestParam(required = false) Integer spanL,
                        @RequestParam(required = false) Integer spanR,
                        Model model) {
-        Pager pager = Pager.of(page, size, projectService.count(), spanL, spanR);
-        List<Project> projects = projectService.findPage(pager.firstIndex(), pager.getSize());
+        String query = q == null ? "" : q.trim();
+        model.addAttribute("q", query);
+        // The unfiltered page keeps the two-argument calls: every list-level test and tool
+        // stubs exactly those, and a blank search must behave exactly like no search.
+        Pager pager = Pager.of(page, size, query.isEmpty()
+                ? projectService.count() : projectService.count(query), spanL, spanR);
+        List<Project> projects = query.isEmpty()
+                ? projectService.findPage(pager.firstIndex(), pager.getSize())
+                : projectService.findPage(pager.firstIndex(), pager.getSize(), query);
 
         // One IN query for the whole page; a project has no task row until its first save
         // completes, so its key is simply absent and the template renders that as empty.
@@ -157,6 +173,39 @@ public class ProjectController {
      * left blank on purpose: writing the same tables to the same database is exactly what a
      * second project must not do, and the create form already requires a target.
      */
+    @GetMapping("/import/template")
+    public ResponseEntity<byte[]> importTemplate() {
+        byte[] body = ("\uFEFF"
+                + BulkProjectCsvService.header(LocaleContextHolder.getLocale()) + "\n"
+                + "#" + BulkProjectCsvService.EXAMPLE_ROW + "\n")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename("jync-sync-projects.csv",
+                                java.nio.charset.StandardCharsets.UTF_8)
+                        .build().toString())
+                .contentType(MediaType.parseMediaType("text/csv;charset=UTF-8"))
+                .body(body);
+    }
+
+    @PostMapping("/import")
+    public String importCsv(@RequestParam("file") MultipartFile file,
+                            RedirectAttributes flash) {
+        if (!AccessGuard.current().canWrite()) {
+            throw new org.springframework.security.access.AccessDeniedException("error.forbidden");
+        }
+        try {
+            BulkImportResult result = projectCsvImport.importCsv(file.getInputStream(),
+                    AccessGuard.current());
+            flash.addFlashAttribute("importReport", result);
+            flash.addFlashAttribute("message", "msg.csv.imported");
+        } catch (java.io.IOException | RuntimeException e) {
+            flash.addFlashAttribute("error", e.getMessage() == null
+                    ? "error.csv.import" : e.getMessage());
+        }
+        return "redirect:/projects";
+    }
+
     @GetMapping("/new")
     public String createForm(@RequestParam(name = "from", required = false) Long from,
                              @RequestParam(name = "draft", required = false) String draft,
@@ -1355,6 +1404,27 @@ public class ProjectController {
         model.addAttribute("externalScopeBackfillEligible",
                 externalScopeBackfillEligible(maybeProject.orElse(null), cdcPosition));
         return "project-detail/cdc-status :: cdc-card";
+    }
+
+    /**
+     * Live fragment for the message-queue target card. The poller swaps only the consumer and
+     * sent rows (stable ids), so the health badge's one-shot probe — bound to the cells present
+     * at page load — survives every refresh; before this endpoint the card's counters froze at
+     * the last full page render while the CDC card next to it kept ticking.
+     */
+    @GetMapping("/{id}/mq-card")
+    public String mqCardFragment(@PathVariable Long id, Model model) {
+        Project project = projectService.findById(id).orElse(null);
+        boolean isKafkaTarget = project != null
+                && project.getTargetKindOrDefault() == SyncTargetKind.KAFKA;
+        model.addAttribute("project", project);
+        model.addAttribute("isKafkaTarget", isKafkaTarget);
+        model.addAttribute("kafkaTarget", isKafkaTarget && project.getTargetKafkaId() != null
+                && kafkaTargetService != null
+                ? kafkaTargetService.find(project.getTargetKafkaId()).orElse(null) : null);
+        CdcRuntimeStats stats = isKafkaTarget ? cdcConsumerManager.statsFor(id) : null;
+        model.addAttribute("cdcStats", stats == null ? null : stats.snapshot());
+        return "project-detail/mq-target :: mq-card";
     }
 
     /** Header value that routes a save to the JSON answer instead of the PRG redirect. */

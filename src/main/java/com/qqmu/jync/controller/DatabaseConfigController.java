@@ -8,6 +8,7 @@ import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.stereotype.Controller;
 import org.springframework.util.StringUtils;
 import org.springframework.ui.Model;
@@ -70,7 +71,9 @@ public class DatabaseConfigController {
 
     @GetMapping("/import/template")
     public ResponseEntity<byte[]> importTemplate() {
-        byte[] body = ("\uFEFF" + BulkConnectionCsvService.HEADER + "\n")
+        byte[] body = ("\uFEFF"
+                + BulkConnectionCsvService.header(LocaleContextHolder.getLocale()) + "\n"
+                + "#" + BulkConnectionCsvService.EXAMPLE_ROW + "\n")
                 .getBytes(StandardCharsets.UTF_8);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()

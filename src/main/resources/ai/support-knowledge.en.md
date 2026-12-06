@@ -750,6 +750,9 @@ consume the JDBC pool.
   off); keyless tables are skipped by the baseline; no Schema Registry / Avro / Protobuf
   integration; Kafka is not a source; the internal fan-out transport (local queue or Redis
   Stream) and the Kafka business sink are separate layers.
+- On the project detail page the message-queue target card's "sent / consumer" rows refresh
+  every 5 seconds through the lightweight `/projects/<id>/mq-card` fragment endpoint, just like
+  the CDC card; the health badge stays a once-per-page-load probe (server-cached for 60 s).
 - Troubleshooting: the target list's status dot probes the broker and, for a literal topic,
   checks that the topic exists; templates with placeholders probe only the broker. With broker
   auto-create enabled, a literal topic can report `Topic not found` until the first event. The
@@ -802,7 +805,8 @@ consume the JDBC pool.
 
 ## CSV bulk import
 
-- The database-connections and ETL-task pages offer "Download template / Import CSV". The
+- The database-connections, ETL-task and real-time-sync pages offer "Download template /
+  Import CSV". The
   connection template carries name, type, role, host, port, database/schema, user, password,
   extra params, custom URL/driver/jar and Oracle mining credentials. Tasks reference source and
   target by connection name and support target kind JDBC or KAFKA (Kafka target name), write
@@ -810,6 +814,11 @@ consume the JDBC pool.
 - CSV is plain text and may contain passwords, so import is restricted to writers. Rows are
   imported independently and failures are listed with their reasons. ETL batches are not part
   of the task template and must be managed separately.
+- Template headers follow the current UI language (Chinese or English) and both are accepted
+  on import; the template's commented example row (leading `#`) is skipped on import and shown
+  in red on the page. The sync-project template references source/target connections, MQ
+  targets and Redis targets by name; rows with enabled=true are started right after import and
+  a failed start stays stopped and is listed as a row error.
 - Within Database connections, source and target connections are separate tabs with a name
   search and independent pagination.
 

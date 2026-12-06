@@ -32,4 +32,29 @@ class CsvRowsTest {
         assertThat(rows.rows()).singleElement()
                 .satisfies(row -> assertThat(row.get("a")).isEqualTo("1"));
     }
+
+    @Test
+    void skipsCommentedExampleRows() throws Exception {
+        CsvRows rows = CsvRows.parse(new ByteArrayInputStream(
+                ("name,type\n"
+                 + "#demo-src,MYSQL\n"
+                 + "real-src,POSTGRESQL\n").getBytes(StandardCharsets.UTF_8)));
+
+        assertThat(rows.rows()).singleElement()
+                .satisfies(row -> {
+                    assertThat(row.get("name")).isEqualTo("real-src");
+                    assertThat(row.line()).isEqualTo(3);
+                });
+    }
+
+    @Test
+    void mapHeadersRewritesKeysForLocalizedTemplates() throws Exception {
+        CsvRows rows = CsvRows.parse(new ByteArrayInputStream(
+                "名称,类型\ndemo,MYSQL\n".getBytes(StandardCharsets.UTF_8)))
+                .mapHeaders(header -> "名称".equals(header) ? "name"
+                        : "类型".equals(header) ? "type" : header);
+
+        assertThat(rows.headers()).containsExactly("name", "type");
+        assertThat(rows.rows().get(0).get("name")).isEqualTo("demo");
+    }
 }

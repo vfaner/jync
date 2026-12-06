@@ -16,6 +16,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.data.domain.Sort;
+import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -321,7 +322,9 @@ public class EtlController {
 
     @GetMapping("/import/template")
     public ResponseEntity<byte[]> importTemplate() {
-        byte[] body = ("\uFEFF" + BulkEtlCsvService.HEADER + "\n")
+        byte[] body = ("\uFEFF"
+                + BulkEtlCsvService.header(LocaleContextHolder.getLocale()) + "\n"
+                + "#" + BulkEtlCsvService.EXAMPLE_ROW + "\n")
                 .getBytes(StandardCharsets.UTF_8);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()

@@ -80,6 +80,9 @@ public class KafkaTargetService {
     private com.qqmu.jync.service.etl.EtlExecutionGuard etlGuard;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private RocketMqClients rocketMqClients;
+    /** Optional like the ETL repositories above; only the delivery-change reset uses it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.KafkaSourceOffsetRepository sourceOffsets;
 
     public KafkaTargetService(KafkaTargetRepository targets, ProjectRepository projects,
                               CryptoUtil cryptoUtil, AdminAuditService auditService,
@@ -134,6 +137,7 @@ public class KafkaTargetService {
         com.qqmu.jync.model.MqType previousMqType = null;
         String previousTags = null;
         List<Project> inUse = List.of();
+        List<Project> sourceUse = List.of();
         if (isNew) {
             targets.findByName(name).ifPresent(found -> {
                 throw new IllegalArgumentException("error.kafka.target.name.duplicate");
@@ -158,7 +162,7 @@ public class KafkaTargetService {
             previousTags = entity.getTags();
             actor.requireEditable(entity.getOwnerUsername());
             inUse = projectsUsing(id);
-            List<Project> sourceUse = projects.findBySourceKafkaId(id);
+            sourceUse = projects.findBySourceKafkaId(id);
             List<Project> running = new java.util.ArrayList<>(
                     inUse.stream().filter(this::isRunning).toList());
             running.addAll(sourceUse.stream().filter(this::isRunning).toList());
@@ -243,6 +247,15 @@ public class KafkaTargetService {
                 positions.delete(project.getId());
                 if (!java.util.Objects.equals(project.getTargetKafkaId(), saved.getId())) {
                     resetFanoutTargetState(project);
+                }
+            }
+            // Projects consuming this row as their SOURCE keep their resume point on the
+            // broker (Kafka group / RocketMQ group), but the stored offset rows describe the
+            // OLD broker/topic. Left in place the detail page shows stale offsets until the
+            // first new record overwrites them.
+            if (sourceOffsets != null) {
+                for (Project project : sourceUse) {
+                    sourceOffsets.deleteByProjectId(project.getId());
                 }
             }
         }
@@ -577,7 +590,7 @@ public class KafkaTargetService {
                 throw new IllegalArgumentException("error.kafka.target.namespace.tooLong");
             }
             if (form.getTags() != null && !form.getTags().isBlank()
-                    && !form.getTags().trim().matches("[A-Za-z0-9_-]{1,128}")) {
+                    && !form.getTags().trim().matches("[A-Za-z0-9_-]{1,256}")) {
                 throw new IllegalArgumentException("error.mq.rocketmq.tags.invalid");
             }
             boolean hasAccess = form.getAccessKey() != null && !form.getAccessKey().isBlank();

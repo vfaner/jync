@@ -26,6 +26,10 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
 
     List<Project> findByEnabledTrue();
 
+    long countByNameContainingIgnoreCase(String name);
+
+    List<Project> findByNameContainingIgnoreCase(String name, org.springframework.data.domain.Pageable pageable);
+
     long countByEnabledTrue();
 
     List<Project> findBySourceDbIdOrTargetDbId(Long sourceDbId, Long targetDbId);

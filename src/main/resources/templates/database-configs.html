@@ -37,12 +37,12 @@
                   data-invalid=#{db.health.invalid}"></div>
 
     <!--/* 源/目标分开维护：连接多时两张大表混在一页很难找。两个 Tab 各自保留分页。 */-->
-    <nav class="conn-tabs" data-role="database-role-tabs" th:attr="aria-label=#{db.roleTabs.label}">
-        <a class="conn-tab" data-tab="source"
+    <nav class="role-tabs" data-role="database-role-tabs" th:attr="aria-label=#{db.roleTabs.label}">
+        <a class="role-tab" data-tab="source"
            th:href="@{/databases(view='SOURCE', q=${q}, sourcePage=${sourcePage}, targetPage=${targetPage})}"
            th:attr="aria-current=${view == 'SOURCE' ? 'page' : null}"
            th:text="#{db.section.sources}">Source connections</a>
-        <a class="conn-tab" data-tab="target"
+        <a class="role-tab" data-tab="target"
            th:href="@{/databases(view='TARGET', q=${q}, sourcePage=${sourcePage}, targetPage=${targetPage})}"
            th:attr="aria-current=${view == 'TARGET' ? 'page' : null}"
            th:text="#{db.section.targets}">Target connections</a>
@@ -83,7 +83,7 @@
         </div>
 
         <div class="card-body tight">
-            <form method="get" th:action="@{/databases}" class="filters" style="margin-bottom:12px">
+            <form method="get" th:action="@{/databases}" class="input-group csv-search">
                 <input type="hidden" name="view" th:value="${view}">
                 <input type="hidden" name="sourcePage" value="0">
                 <input type="hidden" name="targetPage" value="0">

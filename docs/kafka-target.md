@@ -13,6 +13,8 @@ Jync 可以把日志 CDC 捕获的变更、或 ETL 取数结果直接发布到 K
 
 目标表单顶部的「MQ 类型」选择 Kafka 或 RocketMQ。Kafka 使用 Broker/SASL/SSL、topic 模板、key 模式与 tombstone；RocketMQ 使用 NameServer、生产者组、Namespace、AccessKey/SecretKey、可选 Tag。RocketMQ 的 DELETE 只发 JSON 事件，没有 tombstone / compacted topic 语义，消息大小受 Broker 限制。
 
+项目详情页的「消息队列目标」卡片与 CDC 卡片一样每 5 秒自动刷新：「消费者」连接徽标与「已发送」计数走轻量片段端点 `/projects/<id>/mq-card`，不需要整页刷新；健康徽标仍按页面加载时的一次探测显示（服务端缓存 60 秒，「检测全部」可强制重测）。
+
 ## 连接配置
 
 在「连接管理 → Kafka 目标」新建目标：

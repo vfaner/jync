@@ -11,6 +11,18 @@
             <p class="sub" th:text="#{project.listHint}">Source-to-target synchronization projects</p>
         </div>
         <div class="page-actions" th:if="${canWrite}">
+            <a class="btn btn-ghost btn-sm" th:href="@{/projects/import/template}">
+                <svg class="ico"><use href="#download"/></svg><span th:text="#{csv.template}">Template</span>
+            </a>
+            <form method="post" enctype="multipart/form-data" th:action="@{/projects/import}"
+                  style="display:inline">
+                <label class="btn btn-ghost btn-sm" style="cursor:pointer">
+                    <svg class="ico"><use href="#box-arrow-up-right"/></svg>
+                    <span th:text="#{csv.import}">Import CSV</span>
+                    <input type="file" name="file" accept=".csv,text/csv" hidden
+                           onchange="this.form.submit()">
+                </label>
+            </form>
             <a class="btn btn-ghost btn-sm" th:href="@{/projects/bulk}">
                 <svg class="ico"><use href="#diagram-3"/></svg><span th:text="#{project.bulk.button}">Bulk create</span>
             </a>
@@ -20,12 +32,34 @@
         </div>
     </div>
 
+    <div th:if="${importReport != null}" class="alert alert-info">
+        <div class="alert-body">
+            <div th:text="#{csv.import.summary(${importReport.created}, ${#lists.size(importReport.errors)})}">Imported</div>
+            <ul th:unless="${#lists.isEmpty(importReport.errors)}">
+                <li th:each="err : ${importReport.errors}">
+                    <span th:text="|#${err.line} ${err.name}|">row</span>:
+                    <span th:text="${#messages.msgOrNull(err.message) ?: err.message}">error</span>
+                    <span class="mono small" th:text="${err.detail}"></span>
+                </li>
+            </ul>
+        </div>
+    </div>
     <div class="card">
         <div class="card-body tight">
+            <form method="get" th:action="@{/projects}" class="input-group csv-search">
+                <input type="hidden" name="size" th:value="${pager.size}">
+                <input class="input" type="search" name="q" th:value="${q}"
+                       th:placeholder="#{project.search.placeholder}" autocomplete="off">
+                <button class="btn btn-ghost btn-sm" type="submit">
+                    <svg class="ico"><use href="#search"/></svg>
+                    <span th:text="#{common.search}">Search</span>
+                </button>
+            </form>
             <div th:if="${#lists.isEmpty(projects)}" class="empty">
                 <div class="empty-ico"><svg class="ico"><use href="#diagram-3"/></svg></div>
                 <h3 th:text="#{dashboard.noProjects}">No projects yet.</h3>
-                <p th:text="#{project.createHint}">Create one to begin.</p>
+                <p th:text="${q != null and !q.isEmpty()}
+                            ? #{project.noMatch(${q})} : #{project.createHint}">Create one to begin.</p>
                 <a class="btn btn-primary btn-sm" th:if="${canWrite}" th:href="@{/projects/new}">
                     <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{project.new}">New project</span>
                 </a>
@@ -117,7 +151,7 @@
                 </table>
             </div>
         </div>
-        <div th:replace="~{fragments/pager :: pager(${pager}, @{/projects})}"></div>
+        <div th:replace="~{fragments/pager :: pager(${pager}, @{/projects(q=${q})})}"></div>
     </div>
 
 </div>

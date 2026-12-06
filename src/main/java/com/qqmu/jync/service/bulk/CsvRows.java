@@ -87,6 +87,11 @@ public final class CsvRows {
                 if (values.stream().allMatch(v -> v == null || v.isBlank())) {
                     continue;
                 }
+                // The downloadable templates carry one commented example row; importing the
+                // template unchanged must not create that connection/task/project.
+                if (values.get(0).trim().startsWith("#")) {
+                    continue;
+                }
                 Map<String, String> byHeader = new LinkedHashMap<>();
                 for (int c = 0; c < header.size(); c++) {
                     byHeader.put(header.get(c), c < values.size() ? values.get(c) : "");
@@ -99,6 +104,20 @@ public final class CsvRows {
 
     public List<String> headers() {
         return headers;
+    }
+
+    /**
+     * Rewrites header and row keys through a canonicalizer, so a template downloaded in
+     * another UI language imports through the same column names.
+     */
+    public CsvRows mapHeaders(java.util.function.UnaryOperator<String> mapper) {
+        List<String> mappedHeaders = headers.stream().map(mapper).toList();
+        List<Row> mappedRows = rows.stream().map(row -> {
+            Map<String, String> values = new LinkedHashMap<>();
+            row.values().forEach((key, value) -> values.put(mapper.apply(key), value));
+            return new Row(row.line(), values);
+        }).toList();
+        return new CsvRows(mappedHeaders, mappedRows);
     }
 
     public List<Row> rows() {

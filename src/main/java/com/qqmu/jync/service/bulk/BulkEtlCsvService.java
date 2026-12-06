@@ -5,6 +5,7 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 import org.springframework.stereotype.Service;
 
@@ -36,6 +37,30 @@ public class BulkEtlCsvService {
             + "sourceCollection,sourceFilter,writeMode,upsertKeyColumns,cronExpression,enabled,"
             + "timeoutSeconds,variables,preSql,postSql,rangeCondition,resumeKeyColumn";
 
+    private static final List<String> COLUMNS = List.of(HEADER.split(","));
+
+    /** Chinese display names; the template follows the UI language. */
+    static final Map<String, String> ZH = Map.ofEntries(
+            Map.entry("name", "名称"), Map.entry("description", "描述"),
+            Map.entry("sourceConnection", "源连接"), Map.entry("targetKind", "目标类型"),
+            Map.entry("target", "目标"), Map.entry("targetTable", "目标表"),
+            Map.entry("sourceSql", "取数SQL"), Map.entry("sourceCollection", "集合"),
+            Map.entry("sourceFilter", "过滤条件"), Map.entry("writeMode", "写入方式"),
+            Map.entry("upsertKeyColumns", "主键列"), Map.entry("cronExpression", "Cron"),
+            Map.entry("enabled", "启用"), Map.entry("timeoutSeconds", "超时秒"),
+            Map.entry("variables", "变量"), Map.entry("preSql", "前置SQL"),
+            Map.entry("postSql", "后置SQL"), Map.entry("rangeCondition", "范围条件"),
+            Map.entry("resumeKeyColumn", "游标列"));
+
+    /** One commented, valid row; the importer skips rows whose first cell starts with '#'. */
+    public static final String EXAMPLE_ROW =
+            "demo-etl,,demo-src,JDBC,demo-tgt,demo_table,\"SELECT id, name FROM demo\",,,"
+            + "OVERWRITE,id,,false,,,,,,";
+
+    public static String header(Locale locale) {
+        return CsvTemplate.header(COLUMNS, ZH, locale);
+    }
+
     private static final int MAX_ROWS = 5000;
 
     private final EtlTaskService etlTasks;
@@ -50,7 +75,8 @@ public class BulkEtlCsvService {
     }
 
     public BulkImportResult importCsv(InputStream input, AccessGuard actor) throws IOException {
-        CsvRows csv = CsvRows.parse(input);
+        CsvRows csv = CsvRows.parse(input)
+                .mapHeaders(header -> CsvTemplate.canonical(header, ZH));
         requireHeaders(csv);
         if (csv.rows().size() > MAX_ROWS) {
             throw new IllegalArgumentException("error.csv.tooManyRows");

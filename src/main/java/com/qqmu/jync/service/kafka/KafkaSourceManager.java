@@ -574,7 +574,15 @@ public class KafkaSourceManager {
             stopped.set(true);
             KafkaConsumer<String, String> current = consumer;
             if (current != null) {
-                current.wakeup();
+                try {
+                    current.wakeup();
+                } catch (IllegalStateException e) {
+                    // The worker's try-with-resources may have closed the consumer between the
+                    // field read and this call; a closed consumer is already stopping, and an
+                    // escaping exception would skip ensureStopped's interrupt/join/lock.close.
+                    log.debug("Kafka source consumer already closed during stop: {}",
+                            e.toString());
+                }
             }
         }
 
