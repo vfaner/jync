@@ -474,6 +474,7 @@ public class ProjectService {
         boolean isNew = project.getId() == null;
         boolean endpointsChanged = false;
         boolean targetKindChanged = false;
+        boolean targetChanged = false;
         // Read off the stored row before the merge below overwrites it: these describe the
         // OLD source, and the old source is where a PG logical slot may be left behind.
         boolean sourceChanged = false;
@@ -506,6 +507,9 @@ public class ProjectService {
                     || existing.getSourceKindOrDefault() != project.getSourceKindOrDefault()
                     || !Objects.equals(project.getSourceKafkaId(), existing.getSourceKafkaId());
             targetKindChanged = existing.getTargetKindOrDefault() != project.getTargetKindOrDefault();
+            targetChanged = targetKindChanged
+                    || !Objects.equals(project.getTargetDbId(), existing.getTargetDbId())
+                    || !Objects.equals(project.getTargetRedisId(), existing.getTargetRedisId());
             previousSourceDbId = existing.getSourceDbId();
             previousStrategy = CaptureStrategyParser.parse(existing.getSyncConfig());
             endpointsChanged = sourceChanged
@@ -525,6 +529,19 @@ public class ProjectService {
             project.setEnabled(existing.getEnabled());
             project.setSyncConfig(existing.getSyncConfig());
             project.setCreatedAt(existing.getCreatedAt());
+            if (kafkaSource && existing.getSourceKindOrDefault() != SyncSourceKind.KAFKA) {
+                // A database project carries an object selection the Kafka source page does
+                // not render. Left in place it would silently drop events for every table
+                // outside that old selection. A source-kind switch resets the stream anyway.
+                SyncConfig switched = parseConfigLenient(project.getSyncConfig());
+                if (switched != null) {
+                    switched.setTables(new java.util.LinkedHashSet<>());
+                    switched.setViews(new java.util.LinkedHashSet<>());
+                    switched.setProcedures(new java.util.LinkedHashSet<>());
+                    switched.setObjectSelectionExplicit(false);
+                    project.setSyncConfig(contextFactory.serializeConfig(switched));
+                }
+            }
         }
         if (!kafkaSource && isNew && project.getTargetKindOrDefault() == SyncTargetKind.KAFKA
                 && (project.getSyncConfig() == null || project.getSyncConfig().isBlank())
@@ -587,6 +604,24 @@ public class ProjectService {
                 AuditDetail.of("audit.detail.projectSave",
                         isNew ? "@created" : "@updated", saved.getName()));
 
+        if (kafkaSource && targetChanged) {
+            // The Kafka group is the real resume point; without resetting it the new target
+            // starts at the old target's position and never receives the earlier events.
+            afterCommit(saved.getId(), "kafka-source-target-reset", () -> {
+                if (kafkaSourceOffsets != null) {
+                    kafkaSourceOffsets.deleteByProjectId(saved.getId());
+                }
+                if (kafkaSourceManager != null) {
+                    try {
+                        kafkaSourceManager.resetConsumerGroup(saved);
+                    } catch (RuntimeException e) {
+                        log.warn("Could not reset the Kafka consumer group of project {} after"
+                                + " its target changed; reset the group offsets manually in"
+                                + " Kafka before the next start: {}", saved.getId(), e.getMessage());
+                    }
+                }
+            });
+        }
         // Keep the schedule consistent with the flag on every save, not just on start/stop.
         afterCommit(saved.getId(), "reschedule", () -> scheduler.reschedule(saved));
         log.info("{} project '{}'", isNew ? "Created" : "Updated", saved.getName());
@@ -1170,10 +1205,11 @@ public class ProjectService {
                     object.put("truncateBeforeInitialLoad", false);
                     changed = true;
                 }
-                if (source.getSourceKindOrDefault() == SyncSourceKind.KAFKA
-                        && object.hasNonNull("kafkaSourceConsumerGroup")) {
+                if (object.hasNonNull("kafkaSourceConsumerGroup")) {
                     // Two projects must not join one consumer group: Kafka would split the
-                    // partitions between them and each would see half the events.
+                    // partitions between them and each would see half the events. Remove it
+                    // regardless of the source's CURRENT kind: a Kafka->JDBC->clone round
+                    // trip would otherwise reintroduce the old group.
                     object.remove("kafkaSourceConsumerGroup");
                     changed = true;
                 }
@@ -1236,12 +1272,23 @@ public class ProjectService {
             // A Kafka source has no capture strategy, cursors or object selection; only its
             // topic/group/offset contract is configurable. Writing it here keeps every
             // database-specific branch below (strategy gate, baseline rules) out of the way.
-            validateKafkaSourceConfig(config);
+            validateKafkaSourceConfig(project, config);
             if (isRunning(project)) {
                 throw new IllegalStateException("error.project.stop.before.config");
             }
+            SyncConfig previous = parseConfigLenient(project.getSyncConfig());
+            boolean endpointChanged = previous == null
+                    || !Objects.equals(normalize(previous.getKafkaSourceTopic()),
+                            normalize(config.getKafkaSourceTopic()))
+                    || !Objects.equals(normalize(previous.getKafkaSourceConsumerGroup()),
+                            normalize(config.getKafkaSourceConsumerGroup()));
             project.setSyncConfig(contextFactory.serializeConfig(config));
-            return projectRepository.save(project);
+            Project saved = projectRepository.save(project);
+            if (endpointChanged && kafkaSourceOffsets != null) {
+                // The old partition rows describe a topic/group this project no longer reads.
+                kafkaSourceOffsets.deleteByProjectId(projectId);
+            }
+            return saved;
         }
         // 表名映射落库前统一规范化:目标表名是数据库标识符,空格不可能属于它。表单边输入
         // 边去掉空格,但直连 POST 也必须被兜住;留空或改成与源表同名都表示"不映射"。
@@ -1516,6 +1563,10 @@ public class ProjectService {
         return value == null ? "" : value;
     }
 
+    private static String normalize(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
     /** Full config parse of the persisted JSON; null when absent or unreadable. */
     private static SyncConfig parseConfigLenient(String json) {
         if (json == null || json.isBlank()) {
@@ -1782,7 +1833,7 @@ public class ProjectService {
             throw new IllegalStateException("error.project.endpoints.required");
         }
         SyncConfig config = loadConfig(project);
-        validateKafkaSourceConfig(config);
+        validateKafkaSourceConfig(project, config);
         java.util.List<Long> dbExtras = config.getFanoutTargetDbIds() == null
                 ? java.util.List.of() : config.getFanoutTargetDbIds();
         java.util.List<Long> kafkaExtras = config.getFanoutKafkaTargetIds() == null
@@ -1798,13 +1849,17 @@ public class ProjectService {
         project.setEnabled(true);
         Project saved = projectRepository.save(project);
         taskStore.ensureTask(saved);
-        afterCommit(project.getId(), "start-kafka-source",
-                () -> kafkaSourceManager.ensureStarted(saved));
+        afterCommit(project.getId(), "start-kafka-source", () -> {
+            // A stale polling job left by an endpoint/source edit must not run a database
+            // cycle beside the Kafka consumer.
+            scheduler.unschedule(project.getId());
+            kafkaSourceManager.ensureStarted(saved);
+        });
         log.info("Started Kafka source consumer for project '{}'", saved.getName());
     }
 
     /** Shared by the save and start paths; keeps an invalid contract out of the row. */
-    private static void validateKafkaSourceConfig(SyncConfig config) {
+    private void validateKafkaSourceConfig(Project project, SyncConfig config) {
         String topic = config.getKafkaSourceTopic();
         if (topic == null || topic.isBlank()) {
             throw new IllegalArgumentException("error.project.kafkaSource.topic.required");
@@ -1824,6 +1879,45 @@ public class ProjectService {
                 && !"EARLIEST".equalsIgnoreCase(offset.trim())
                 && !"LATEST".equalsIgnoreCase(offset.trim())) {
             throw new IllegalArgumentException("error.project.kafkaSource.offset.invalid");
+        }
+        String groupName = group == null || group.isBlank()
+                ? "jync-project-" + project.getId() : group.trim();
+        com.qqmu.jync.model.KafkaTarget mine = kafkaTargetRepository == null
+                || project.getSourceKafkaId() == null ? null
+                : kafkaTargetRepository.findById(project.getSourceKafkaId()).orElse(null);
+        for (Project other : projectRepository.findAll()) {
+            if (other.getId() == null || other.getId().equals(project.getId())
+                    || other.getSourceKindOrDefault() != SyncSourceKind.KAFKA) {
+                continue;
+            }
+            // The same broker can be saved as two Kafka target rows; compare endpoints, not
+            // only ids, or two projects could still join one group on that cluster.
+            boolean sameBroker = Objects.equals(other.getSourceKafkaId(),
+                    project.getSourceKafkaId());
+            if (!sameBroker && mine != null && kafkaTargetRepository != null
+                    && other.getSourceKafkaId() != null) {
+                com.qqmu.jync.model.KafkaTarget theirs = kafkaTargetRepository
+                        .findById(other.getSourceKafkaId()).orElse(null);
+                sameBroker = theirs != null && Objects.equals(
+                        mine.getBootstrapServers(), theirs.getBootstrapServers());
+            }
+            if (!sameBroker) {
+                continue;
+            }
+            SyncConfig otherConfig = parseConfigLenient(other.getSyncConfig());
+            if (otherConfig == null
+                    || !Objects.equals(normalize(otherConfig.getKafkaSourceTopic()),
+                            normalize(topic))) {
+                continue;
+            }
+            String otherGroup = otherConfig.getKafkaSourceConsumerGroup();
+            String otherGroupName = otherGroup == null || otherGroup.isBlank()
+                    ? "jync-project-" + other.getId() : otherGroup.trim();
+            if (otherGroupName.equals(groupName)) {
+                // One Kafka group splits a topic's partitions between consumers; two Jync
+                // projects sharing it would each write only their half.
+                throw new IllegalArgumentException("error.project.kafkaSource.group.inUse");
+            }
         }
     }
 
@@ -1907,6 +2001,7 @@ public class ProjectService {
                 if (kafkaSourceManager != null) {
                     kafkaSourceManager.ensureStopped(projectId);
                 }
+                scheduler.unschedule(projectId);
                 taskStore.markStopped(projectId);
                 return;
             }
@@ -2094,6 +2189,7 @@ public class ProjectService {
             cdcManager.ensureStopped(projectId);
             if (kafkaSourceManager != null) {
                 kafkaSourceManager.ensureStopped(projectId);
+                kafkaSourceManager.evictProject(projectId);
             }
             if (kafkaSourceOffsets != null) {
                 kafkaSourceOffsets.deleteByProjectId(projectId);

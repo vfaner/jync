@@ -58,6 +58,7 @@ public class KafkaSourceDecoder {
             if (pk == null || pk.isEmpty()) {
                 throw invalid(where, "the tombstone key has no pk object");
             }
+            requireNonNullKey(where, pk);
             return java.util.Optional.of(new KafkaSourceEvent(table,
                     KafkaSourceEvent.Op.DELETE, pk, pk));
         }
@@ -85,6 +86,7 @@ public class KafkaSourceDecoder {
             if (pk == null || pk.isEmpty()) {
                 throw invalid(where, "a DELETE event has no pk object");
             }
+            requireNonNullKey(where, pk);
             return java.util.Optional.of(new KafkaSourceEvent(table,
                     KafkaSourceEvent.Op.DELETE, pk, pk));
         }
@@ -98,6 +100,7 @@ public class KafkaSourceDecoder {
         if (pk == null || pk.isEmpty()) {
             throw invalid(where, "an UPSERT/SNAPSHOT event has no pk object");
         }
+        requireNonNullKey(where, pk);
         // The key is the authoritative identity even when the after image omits a key
         // column; overlay it so the target binding always finds every key value.
         after.putAll(pk);
@@ -172,6 +175,14 @@ public class KafkaSourceDecoder {
             return node.asDouble();
         }
         return node.toString();
+    }
+
+    private static void requireNonNullKey(String where, Map<String, Object> pk) {
+        for (Map.Entry<String, Object> entry : pk.entrySet()) {
+            if (entry.getValue() == null) {
+                throw invalid(where, "pk column '" + entry.getKey() + "' is null");
+            }
+        }
     }
 
     private static KafkaSourceFormatException invalid(String where, String detail) {

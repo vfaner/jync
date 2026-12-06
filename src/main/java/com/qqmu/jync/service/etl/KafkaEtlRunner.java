@@ -40,8 +40,6 @@ import lombok.extern.slf4j.Slf4j;
 @Service
 public class KafkaEtlRunner {
 
-    private static final int MAX_KEY_LENGTH = 300;
-
     private final EtlSourceFactory sourceFactory;
     private final KafkaTargetService kafkaTargets;
     private final KafkaClients kafkaClients;
@@ -95,6 +93,7 @@ public class KafkaEtlRunner {
                 Producer<String, String> producer = kafkaClients.producer(target);
                 AtomicReference<Exception> failure = new AtomicReference<>();
                 stage = EtlRunResult.Side.TARGET;
+                try {
                 while (cursor.next()) {
                     if (control != null && control.isCancelled()) {
                         return EtlRunResult.canceled(rowsRead, rowsWritten,
@@ -106,7 +105,10 @@ public class KafkaEtlRunner {
                         row.put(columns.get(i).name(), cursor.getObject(i + 1));
                     }
                     String key = codec.key(binding, row, target.getKeyMode());
-                    if (key == null || key.length() > MAX_KEY_LENGTH) {
+                    if (key == null) {
+                        // A row without a complete key cannot be published at all. A longer
+                        // composite key is fine: the broker's max.request.size is the real
+                        // bound, and CDC's Kafka sink has no extra key-length cap either.
                         throw new EtlProgramException("error.etl.kafka.keyInvalid");
                     }
                     String value = codec.upsert(binding, row, taskId(resolved), null);
@@ -136,7 +138,16 @@ public class KafkaEtlRunner {
                         progress.onProgress(rowsRead, rowsWritten);
                     }
                 }
-                producer.flush();
+                } finally {
+                    // Cancel/failure paths must not leave buffered records to arrive later on
+                    // the shared producer without their result being accounted for. A flush
+                    // error must not replace the in-flight exception/return.
+                    try {
+                        producer.flush();
+                    } catch (RuntimeException flushFailure) {
+                        failure.compareAndSet(null, flushFailure);
+                    }
+                }
                 Exception error = failure.get();
                 if (error != null) {
                     throw error;
@@ -147,7 +158,10 @@ public class KafkaEtlRunner {
                 return EtlRunResult.success(rowsRead, rowsWritten);
             }
         } catch (EtlProgramException e) {
-            return EtlRunResult.failure(rowsRead, rowsWritten, EtlRunResult.Side.PROGRAM,
+            // Key/encode failures happen after earlier rows were already published; blame
+            // the target contract then, not the extraction SQL.
+            return EtlRunResult.failure(rowsRead, rowsWritten,
+                    rowsWritten > 0 ? EtlRunResult.Side.TARGET : EtlRunResult.Side.PROGRAM,
                     e.getMessage());
         } catch (SQLException e) {
             return EtlRunResult.failure(rowsRead, rowsWritten, stage,

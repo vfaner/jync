@@ -18,6 +18,8 @@ import com.qqmu.jync.service.kafka.KafkaTopics;
 import com.qqmu.jync.service.sync.ColumnCleanser;
 import com.qqmu.jync.service.sync.SyncContext;
 
+import lombok.extern.slf4j.Slf4j;
+
 /**
  * Publishes a fan-out project's captured changes to one Kafka target.
  *
@@ -27,6 +29,7 @@ import com.qqmu.jync.service.sync.SyncContext;
  * become UPSERT/DELETE. Delivery is at-least-once: the worker only acknowledges after flush
  * and every send callback succeeded.
  */
+@Slf4j
 public final class KafkaFanoutApplier implements EventApplier {
 
     private final SyncContext sourceCtx;
@@ -54,9 +57,15 @@ public final class KafkaFanoutApplier implements EventApplier {
             return;
         }
         boolean snapshot = transactionId != null && transactionId.startsWith("baseline");
+        if (snapshot && target.isSkipFullLoad()) {
+            // The target asked for changes only; the shared baseline still produces SNAPSHOT
+            // events for the primary target, but this sink must not publish them.
+            return;
+        }
         AtomicReference<Exception> failure = new AtomicReference<>();
         Map<String, Long> upserts = new HashMap<>();
         Map<String, Long> deletes = new HashMap<>();
+        int skipped = 0;
         for (ChangeEvent event : rows) {
             if (event == null || event.kind() != ChangeEvent.EventKind.ROW) {
                 continue;
@@ -81,6 +90,7 @@ public final class KafkaFanoutApplier implements EventApplier {
             try {
                 key = codec.key(binding, row, target.getKeyMode());
                 if (key == null) {
+                    skipped++;
                     continue;
                 }
                 op = snapshot ? KafkaEventCodec.OP_SNAPSHOT
@@ -120,6 +130,11 @@ public final class KafkaFanoutApplier implements EventApplier {
                     }
                 });
             } catch (RuntimeException e) {
+                if (e instanceof org.apache.kafka.common.errors.RecordTooLargeException) {
+                    throw new FanoutFatalTargetException("Kafka fan-out target "
+                            + target.getName() + " rejected an oversized record: "
+                            + e.getMessage(), e);
+                }
                 throw failure("Kafka send failed for table " + event.table(), e);
             }
             Map<String, Long> tally = snapshot || !delete ? upserts : deletes;
@@ -137,6 +152,12 @@ public final class KafkaFanoutApplier implements EventApplier {
                         + " rejected an oversized record: " + error.getMessage(), error);
             }
             throw failure("Kafka delivery failed", error);
+        }
+        if (skipped > 0) {
+            // Keep parity with the single-target Kafka sink: a row without a complete key
+            // is skipped, but the loss is visible instead of silent.
+            log.warn("Kafka fan-out target {} skipped {} row(s) without a complete primary key",
+                    target.getName(), skipped);
         }
         countOnce(transactionId == null ? commitPosition : transactionId, upserts, deletes);
     }

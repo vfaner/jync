@@ -381,6 +381,32 @@ class ConfigImportServiceTest {
     }
 
     @Test
+    @DisplayName("a package with a Kafka source writing to a Kafka target is refused")
+    void kafkaSourceToKafkaTargetIsRefusedOnImport() {
+        KafkaTarget kafka = new KafkaTarget();
+        kafka.setName("loop-events");
+        kafka.setBootstrapServers("localhost:9092");
+        kafka = kafkaTargets.save(kafka);
+        Project project = new Project();
+        project.setName("loop");
+        project.setSourceKind(com.qqmu.jync.model.SyncSourceKind.KAFKA);
+        project.setSourceKafkaId(kafka.getId());
+        project.setTargetKind(com.qqmu.jync.model.SyncTargetKind.KAFKA);
+        project.setTargetKafkaId(kafka.getId());
+        project.setSyncConfig("{\"kafkaSourceTopic\":\"events\"}");
+        projects.save(project);
+        users.save(user("admin", "hash", UserRole.ADMIN));
+
+        byte[] pkg = export(false).bytes();
+        wipeConfiguration();
+
+        assertThatThrownBy(() -> importService.importPackage(pkg, PASSPHRASE, true))
+                .isInstanceOf(ConfigPackageException.class)
+                .hasFieldOrPropertyWithValue("messageKey",
+                        "error.config.import.kafkaSourceLoop");
+    }
+
+    @Test
     @DisplayName("a Kafka source project keeps its source kind and remapped Kafka id")
     void kafkaSourceProjectRoundTrips() {
         DatabaseConfig target = databaseConfigs.save(database("dst"));
@@ -394,7 +420,8 @@ class ConfigImportServiceTest {
         project.setSourceKafkaId(kafka.getId());
         project.setTargetKind(com.qqmu.jync.model.SyncTargetKind.JDBC);
         project.setTargetDbId(target.getId());
-        project.setSyncConfig("{\"kafkaSourceTopic\":\"events\"}");
+        project.setSyncConfig("{\"kafkaSourceTopic\":\"events\","
+                + "\"kafkaSourceConsumerGroup\":\"shared-group\"}");
         projects.save(project);
         users.save(user("admin", "hash", UserRole.ADMIN));
 
@@ -408,6 +435,8 @@ class ConfigImportServiceTest {
                     .isEqualTo(com.qqmu.jync.model.SyncSourceKind.KAFKA);
             assertThat(restored.getSourceKafkaId()).isEqualTo(restoredKafkaId);
             assertThat(restored.getSourceDbId()).isNull();
+            // An imported installation must not join the source installation's group.
+            assertThat(restored.getSyncConfig()).doesNotContain("shared-group");
         });
     }
 

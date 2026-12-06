@@ -518,6 +518,28 @@ class ProjectServiceTargetKindTest {
                 .hasMessage("error.project.kafkaSource.topic.required");
     }
 
+    @Test
+    void twoKafkaSourcesCannotShareAConsumerGroup() {
+        Project self = kafkaSourceProject();
+        self.setSyncConfig("{\"kafkaSourceTopic\":\"events\","
+                + "\"kafkaSourceConsumerGroup\":\"shared\"}");
+        Project other = kafkaSourceProject();
+        other.setId(2L);
+        other.setName("other");
+        other.setSyncConfig("{\"kafkaSourceTopic\":\"events\","
+                + "\"kafkaSourceConsumerGroup\":\"shared\"}");
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(self));
+        when(projectRepository.findAll()).thenReturn(java.util.List.of(self, other));
+
+        SyncConfig config = new SyncConfig();
+        config.setKafkaSourceTopic("events");
+        config.setKafkaSourceConsumerGroup("shared");
+
+        assertThatThrownBy(() -> service.saveConfig(1L, config, null, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.project.kafkaSource.group.inUse");
+    }
+
     private static Project kafkaSourceProject() {
         Project project = new Project();
         project.setId(1L);

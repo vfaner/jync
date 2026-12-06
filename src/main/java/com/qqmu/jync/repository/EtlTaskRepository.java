@@ -16,6 +16,9 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
     boolean existsByTargetKindAndTargetDbId(com.qqmu.jync.model.EtlTargetKind targetKind,
                                             Long targetDbId);
 
+    List<EtlTask> findByTargetKindAndTargetDbId(
+            com.qqmu.jync.model.EtlTargetKind targetKind, Long targetDbId);
+
     /**
      * Label-only projection for pickers and name maps. A full {@code findAll()} drags every
      * task's SQL body and variables along; these screens only print the name.

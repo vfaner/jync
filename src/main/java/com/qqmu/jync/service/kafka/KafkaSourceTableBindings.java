@@ -68,7 +68,7 @@ final class KafkaSourceTableBindings {
         return binding;
     }
 
-    private static boolean covers(CdcTableBinding binding, Map<String, Object> sample) {
+    static boolean covers(CdcTableBinding binding, Map<String, Object> sample) {
         if (sample == null || sample.isEmpty()) {
             return true;
         }
@@ -166,12 +166,11 @@ final class KafkaSourceTableBindings {
     private static TableMeta infer(String targetTable, Map<String, Object> sample,
                                    Map<String, Object> pk) {
         Map<String, Object> columns = new LinkedHashMap<>();
-        if (pk != null) {
-            columns.putAll(pk);
-        }
-        if (sample != null) {
-            columns.putAll(sample);
-        }
+        Map<String, String> seen = new HashMap<>();
+        // JSON keys can differ only by case between the key object and the after image
+        // (PK "ID" vs column "id"). One physical column must not be declared twice.
+        putColumns(columns, seen, pk);
+        putColumns(columns, seen, sample);
         TableMeta meta = new TableMeta();
         meta.setName(targetTable);
         int position = 1;
@@ -182,16 +181,50 @@ final class KafkaSourceTableBindings {
             meta.getColumns().add(column);
         }
         if (pk != null) {
+            java.util.Set<String> keys = new java.util.HashSet<>();
             for (String key : pk.keySet()) {
+                if (!keys.add(key.toUpperCase(Locale.ROOT))) {
+                    continue;
+                }
                 meta.getPrimaryKeys().add(key);
                 for (ColumnMeta column : meta.getColumns()) {
                     if (column.getName().equalsIgnoreCase(key)) {
                         column.setPrimaryKey(true);
+                        keySafe(column);
                     }
                 }
             }
         }
         return meta;
+    }
+
+    private static void putColumns(Map<String, Object> columns, Map<String, String> seen,
+                                   Map<String, Object> values) {
+        if (values == null) {
+            return;
+        }
+        for (Map.Entry<String, Object> entry : values.entrySet()) {
+            String key = entry.getKey().toUpperCase(Locale.ROOT);
+            if (seen.putIfAbsent(key, entry.getKey()) == null) {
+                columns.put(entry.getKey(), entry.getValue());
+            }
+        }
+    }
+
+    /**
+     * A textual key must fit every supported target's index budget: MySQL's 3072-byte
+     * InnoDB key (utf8mb4 => 768 chars), SQL Server's 900 bytes, and Oracle's rejection of
+     * a CLOB primary key. 255 leaves room on all three. The same value is still accepted
+     * when the table already exists and the target declares its own (shorter) key type.
+     */
+    private static void keySafe(ColumnMeta column) {
+        if (column.getJdbcType() == Types.VARCHAR || column.getJdbcType() == Types.CHAR
+                || column.getJdbcType() == Types.LONGVARCHAR) {
+            column.setJdbcType(Types.VARCHAR);
+            column.setTypeName("VARCHAR");
+            column.setSize(255);
+            column.setDecimalDigits(null);
+        }
     }
 
     private static ColumnMeta column(Object value) {

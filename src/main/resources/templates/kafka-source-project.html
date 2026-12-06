@@ -19,12 +19,6 @@
     </div>
 </div>
 
-<div th:if="${error}" class="alert alert-danger">
-    <div class="alert-body" th:text="${#messages.msgOrNull(error) ?: error}">error</div>
-</div>
-<div th:if="${message}" class="alert alert-ok">
-    <div class="alert-body" th:text="${#messages.msgOrNull(message) ?: message}">message</div>
-</div>
 <div th:if="${precheckError != null}" class="alert alert-danger">
     <div class="alert-body" th:text="${precheckError}">precheck error</div>
 </div>
@@ -53,7 +47,7 @@
             </tr>
             <tr>
                 <td class="muted" th:text="#{project.kafkaSource.target}">Target</td>
-                <td th:text="${targetName + ' · ' + (targetKindLabel == 'REDIS'
+                <td th:text="${(targetName ?: '—') + ' · ' + (targetKindLabel == 'REDIS'
                         ? #messages.msg('project.targetKind.redis')
                         : #messages.msg('project.targetKind.jdbc'))}">—</td>
             </tr>
@@ -62,6 +56,9 @@
                 <td>
                     <span class="badge" th:classappend="${project.enabled} ? 'badge-ok' : 'badge-mute'"
                           th:text="${project.enabled} ? #{etl.status.enabled} : #{etl.status.disabled}">—</span>
+                    <span class="badge badge-danger"
+                          th:if="${managerStatus != null and !managerStatus.running}"
+                          th:text="#{project.kafkaSource.notRunning}">Not running</span>
                     <span class="small muted" th:if="${managerStatus != null and managerStatus.lastPollAt != null}"
                           th:text="| · ${#temporals.format(managerStatus.lastPollAt, 'yyyy-MM-dd HH:mm:ss')}|">—</span>
                 </td>
@@ -75,9 +72,9 @@
                 <button type="button" class="btn btn-ok btn-sm" th:unless="${project.enabled}"
                         th:disabled="${startBlockedMessage != null}"
                         data-role="api-btn" data-reload="true"
-                        th:title="${startBlockedMessage != null} ? ${startBlockedMessage} : #{project.startHelp}"
+                        th:title="${startBlockedMessage != null} ? ${startBlockedMessage} : #{project.kafkaSource.startHelp}"
                         th:attr="data-action=@{/api/projects/{id}/start(id=${project.id})},
-                                 data-default-title=#{project.startHelp},
+                                 data-default-title=#{project.kafkaSource.startHelp},
                                  data-busy-text=#{common.loading}">
                     <svg class="ico"><use href="#play-fill"/></svg><span th:text="#{project.start}">Start</span>
                 </button>
@@ -87,7 +84,9 @@
                                  data-busy-text=#{common.loading}">
                     <svg class="ico"><use href="#pause-fill"/></svg><span th:text="#{project.stop}">Stop</span>
                 </button>
-                <button type="submit" form="kafka-source-precheck" class="btn btn-ghost btn-sm">
+                <button type="submit" form="config-form"
+                        th:formaction="@{/projects/{id}/kafka-source/precheck(id=${project.id})}"
+                        class="btn btn-ghost btn-sm">
                     <svg class="ico"><use href="#check-lg"/></svg>
                     <span th:text="#{project.kafkaSource.precheck}">Precheck</span>
                 </button>
@@ -100,7 +99,7 @@
         <div class="card-head"><h2><svg class="ico"><use href="#sliders"/></svg>
             <span th:text="#{project.kafkaSource.settings}">Source settings</span></h2></div>
         <div class="card-body">
-            <form id="kafka-source-config" method="post"
+            <form id="config-form" method="post"
                   th:action="@{/projects/{id}/config(id=${project.id})}">
                 <fieldset th:disabled="${project.enabled or !access.canEdit(project.ownerUsername)}">
                     <div class="field">
@@ -128,7 +127,7 @@
                     </div>
                 </fieldset>
                 <div class="btn-row">
-                    <button type="submit" class="btn btn-primary btn-sm"
+                    <button type="submit" form="config-form" class="btn btn-primary btn-sm"
                             th:disabled="${project.enabled or !access.canEdit(project.ownerUsername)}">
                         <svg class="ico"><use href="#check-lg"/></svg>
                         <span th:text="#{project.saveConfig}">Save</span>
@@ -138,9 +137,6 @@
         </div>
     </div>
 </div>
-
-<form id="kafka-source-precheck" method="post" class="is-hidden"
-      th:action="@{/projects/{id}/kafka-source/precheck(id=${project.id})}"></form>
 
 <div class="card" th:if="${precheck != null}">
     <div class="card-head"><h2><span th:text="#{project.kafkaSource.precheckResult}">Precheck</span></h2></div>

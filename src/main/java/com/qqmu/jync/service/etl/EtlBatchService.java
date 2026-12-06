@@ -298,6 +298,7 @@ public class EtlBatchService {
         requireValidUpsertKeys(sharedKeys);
         ConnectionCatalogService.Tables catalog = catalogService.listTables(form.getSourceDbId());
         List<String> ordered = validateSourceTables(chosen, catalog);
+        requireDistinctKafkaTopics(kafka, null, catalog.schema(), ordered);
         Map<String, List<String>> derivedKeys = requireDerivedUpsertKeys(
                 form.getSourceDbId(), ordered, sharedKeys);
 
@@ -431,6 +432,24 @@ public class EtlBatchService {
         }
         List<String> duplicate = chosen.stream()
                 .filter(name -> taken.contains(name.toUpperCase(java.util.Locale.ROOT))).toList();
+        java.util.LinkedHashSet<String> duplicates = new java.util.LinkedHashSet<>(duplicate);
+        if (kafka.getTopicTemplate() != null
+                && kafka.getTopicTemplate().contains("{table}")) {
+            Set<String> takenTopics = new LinkedHashSet<>();
+            for (EtlTask member : existing) {
+                if (member.getTargetTable() != null) {
+                    takenTopics.add(kafkaTopic(kafka, batch.getId(), catalog.schema(),
+                            member.getTargetTable()));
+                }
+            }
+            for (String name : chosen) {
+                if (takenTopics.contains(kafkaTopic(kafka, batch.getId(), catalog.schema(),
+                        name))) {
+                    duplicates.add(name);
+                }
+            }
+        }
+        duplicate = new ArrayList<>(duplicates);
         if (!duplicate.isEmpty()) {
             throw new EtlBatchTableException("error.etl.batch.tables.exists", duplicate);
         }
@@ -800,6 +819,9 @@ public class EtlBatchService {
             Ownership.requireReferenceable(source.getOwnerUsername(), source.getName(), actor);
             Ownership.requireReferenceable(kafka.getOwnerUsername(), kafka.getName(), actor);
         } else {
+            // Restore the same connection validation create() uses: a same-database or
+            // read-only/unsupported target clone would otherwise save an un-runnable batch.
+            EtlTaskValidation.validateConnections(databaseConfigService, sourceId, targetId);
             DatabaseConfig target = targetConfig(targetId);
             // A clone is a standing instruction exactly like the original; the new pair must be
             // referenceable by whoever is making the copy.
@@ -1088,8 +1110,8 @@ public class EtlBatchService {
                 DatabaseConfig source = databaseConfigService.findById(form.getSourceDbId())
                         .orElseThrow(() -> new IllegalArgumentException(
                                 "error.etl.source.missing"));
-                KafkaTarget kafka = kafkaTargets == null ? null
-                        : kafkaTargets.find(form.getTargetDbId()).orElse(null);
+                KafkaTarget kafka = kafkaTargets == null || form.getTargetDbId() == null
+                        ? null : kafkaTargets.find(form.getTargetDbId()).orElse(null);
                 if (kafka == null) {
                     throw new IllegalArgumentException("error.etl.kafka.target.missing");
                 }
@@ -1402,6 +1424,37 @@ public class EtlBatchService {
             });
         } catch (RuntimeException e) {
             log.warn("Could not record the ETL batch {} failure: {}", batchId, e.getMessage());
+        }
+    }
+
+    /** Resolved topic for duplicate detection; an invalid template is left to the precheck. */
+    private static String kafkaTopic(KafkaTarget target, Long batchId, String schema,
+                                     String table) {
+        try {
+            return com.qqmu.jync.service.kafka.KafkaTopics.resolve(
+                    target.getTopicTemplate(), batchId, schema, table);
+        } catch (RuntimeException e) {
+            return table.toUpperCase(java.util.Locale.ROOT);
+        }
+    }
+
+    private static void requireDistinctKafkaTopics(KafkaTarget target, Long batchId,
+                                                   String schema, List<String> tables) {
+        if (target.getTopicTemplate() == null
+                || !target.getTopicTemplate().contains("{table}")) {
+            // One shared topic is a legitimate batch shape (key includes the table).
+            return;
+        }
+        Map<String, String> seen = new LinkedHashMap<>();
+        List<String> duplicate = new ArrayList<>();
+        for (String table : tables) {
+            String topic = kafkaTopic(target, batchId, schema, table);
+            if (seen.putIfAbsent(topic, table) != null) {
+                duplicate.add(table);
+            }
+        }
+        if (!duplicate.isEmpty()) {
+            throw new EtlBatchTableException("error.etl.batch.tables.exists", duplicate);
         }
     }
 

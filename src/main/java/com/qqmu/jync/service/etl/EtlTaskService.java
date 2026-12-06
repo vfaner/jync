@@ -220,30 +220,55 @@ public class EtlTaskService {
                 throw new IllegalArgumentException("error.etl.batch.connectionsLocked");
             }
             if (form.getTargetTable() != null) {
-                // A Kafka member's "target table" is its topic: compare the exact text, since
-                // topic names are case-sensitive and there is no schema to fold. A database
-                // member compares the resolved target, not the typed text: a member may have
-                // been saved as "SCHEMA.dst" while this one says "dst", and both write the
-                // same physical table.
-                String requested;
-                java.util.function.Function<String, String> key;
+                java.util.List<EtlTask> siblings = taskRepository
+                        .findByBatchIdOrderByIdAsc(entity.getBatchId()).stream()
+                        .filter(sibling -> !Objects.equals(sibling.getId(), entity.getId()))
+                        .filter(sibling -> sibling.getTargetTable() != null)
+                        .toList();
+                boolean duplicate;
                 if (entity.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
-                    requested = form.getTargetTable().trim();
-                    key = String::trim;
+                    // Compare the RESOLVED topic, not the event-table text: {table} is
+                    // sanitized/lower-cased, so "Orders", "orders" and two Chinese table
+                    // names can collapse onto one topic without the raw names matching.
+                    KafkaTarget kafka = kafkaTargets == null || entity.getTargetDbId() == null
+                            ? null : kafkaTargets.find(entity.getTargetDbId()).orElse(null);
+                    String schema = databaseConfigService.findById(entity.getSourceDbId())
+                            .map(DatabaseConfig::getSchemaName).orElse(null);
+                    // A template without {table} intentionally puts every table in one
+                    // topic; only a per-table template can collide after sanitizing.
+                    boolean perTable = kafka != null
+                            && kafka.getTopicTemplate() != null
+                            && kafka.getTopicTemplate().contains("{table}");
+                    String wantedTopic = kafka == null || !perTable ? null
+                            : com.qqmu.jync.service.kafka.KafkaTopics.resolve(
+                                    kafka.getTopicTemplate(), entity.getBatchId(), schema,
+                                    form.getTargetTable());
+                    duplicate = siblings.stream().anyMatch(sibling -> {
+                        if (wantedTopic != null) {
+                            try {
+                                return wantedTopic.equals(
+                                        com.qqmu.jync.service.kafka.KafkaTopics.resolve(
+                                                kafka.getTopicTemplate(), entity.getBatchId(),
+                                                schema, sibling.getTargetTable()));
+                            } catch (RuntimeException ignored) {
+                                // An invalid template is reported by validation below.
+                            }
+                        }
+                        return form.getTargetTable().trim().equalsIgnoreCase(
+                                sibling.getTargetTable().trim());
+                    });
                 } else {
+                    // A database member compares the resolved target, not the typed text: a
+                    // member may have been saved as "SCHEMA.dst" while this one says "dst".
                     DatabaseConfig memberTarget = databaseConfigService
                             .findById(entity.getTargetDbId())
                             .orElseThrow(() -> new IllegalArgumentException(
                                     "error.etl.target.missing"));
-                    requested = EtlSqlSupport.targetKey(memberTarget, form.getTargetTable());
-                    key = sibling -> EtlSqlSupport.targetKey(memberTarget, sibling);
+                    String wanted = EtlSqlSupport.targetKey(memberTarget,
+                            form.getTargetTable());
+                    duplicate = siblings.stream().anyMatch(sibling -> wanted.equals(
+                            EtlSqlSupport.targetKey(memberTarget, sibling.getTargetTable())));
                 }
-                String wanted = requested;
-                boolean duplicate = taskRepository.findByBatchIdOrderByIdAsc(entity.getBatchId())
-                        .stream()
-                        .filter(sibling -> !Objects.equals(sibling.getId(), entity.getId()))
-                        .anyMatch(sibling -> sibling.getTargetTable() != null
-                                && wanted.equals(key.apply(sibling.getTargetTable())));
                 if (duplicate) {
                     throw new IllegalArgumentException("error.etl.batch.duplicateTarget");
                 }

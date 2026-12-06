@@ -448,15 +448,31 @@ public class ProjectController {
 
     /** Non-destructive precheck; renders its findings on the same page. */
     @PostMapping("/{id}/kafka-source/precheck")
-    public String kafkaSourcePrecheck(@PathVariable Long id, Model model,
-                                      RedirectAttributes flash) {
+    public String kafkaSourcePrecheck(@PathVariable Long id,
+                                      @ModelAttribute SyncConfigForm form,
+                                      Model model, RedirectAttributes flash) {
         Project project = projectService.findById(id).orElse(null);
         if (project == null) {
             flash.addFlashAttribute("error", "error.project.not.found");
             return "redirect:/projects";
         }
         AccessGuard.current().requireEditable(project.getOwnerUsername());
+        if (project.getSourceKindOrDefault()
+                != com.qqmu.jync.model.SyncSourceKind.KAFKA) {
+            return "redirect:/projects/" + id;
+        }
         SyncConfig config = projectService.loadConfig(project);
+        // Precheck the values the user is looking at, not the last saved row. Nothing is
+        // persisted. A running project's fieldset is disabled and submits no values, so keep
+        // its stored contract instead of turning every precheck into "topic required".
+        if (!Boolean.TRUE.equals(project.getEnabled())) {
+            config.setKafkaSourceTopic(trimToNull(form.getKafkaSourceTopic()));
+            config.setKafkaSourceConsumerGroup(
+                    trimToNull(form.getKafkaSourceConsumerGroup()));
+            String reset = trimToNull(form.getKafkaSourceOffsetReset());
+            config.setKafkaSourceOffsetReset(reset == null ? null
+                    : reset.toUpperCase(java.util.Locale.ROOT));
+        }
         if (kafkaSourcePrecheck != null) {
             try {
                 model.addAttribute("precheck", kafkaSourcePrecheck.check(project, config));

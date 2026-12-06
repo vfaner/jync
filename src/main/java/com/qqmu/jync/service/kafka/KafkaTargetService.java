@@ -76,6 +76,8 @@ public class KafkaTargetService {
     private com.qqmu.jync.repository.EtlBatchRepository etlBatches;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.repository.EtlTaskRepository etlTasks;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.etl.EtlExecutionGuard etlGuard;
 
     public KafkaTargetService(KafkaTargetRepository targets, ProjectRepository projects,
                               CryptoUtil cryptoUtil, AdminAuditService auditService,
@@ -146,7 +148,23 @@ public class KafkaTargetService {
             previousKeyMode = normalizeKeyMode(entity.getKeyMode());
             actor.requireEditable(entity.getOwnerUsername());
             inUse = projectsUsing(id);
-            List<Project> running = inUse.stream().filter(this::isRunning).toList();
+            List<Project> sourceUse = projects.findBySourceKafkaId(id);
+            List<Project> running = new java.util.ArrayList<>(
+                    inUse.stream().filter(this::isRunning).toList());
+            running.addAll(sourceUse.stream().filter(this::isRunning).toList());
+            running = running.stream().distinct().toList();
+            if (etlTasks != null && etlGuard != null) {
+                for (com.qqmu.jync.model.EtlTask task : etlTasks
+                        .findByTargetKindAndTargetDbId(
+                                com.qqmu.jync.model.EtlTargetKind.KAFKA, id)) {
+                    if (etlGuard.isRunning(task.getId())
+                            || (task.getBatchId() != null
+                                && etlGuard.isRunning("batch:" + task.getBatchId()))) {
+                        throw new IllegalStateException(
+                                "error.kafka.target.edit.etlRunning:" + task.getName());
+                    }
+                }
+            }
             if (!running.isEmpty()) {
                 // "Stop the project" is actionable only when one is actually enabled; a
                 // stopped project that still holds its lease ends on its own.
@@ -231,6 +249,11 @@ public class KafkaTargetService {
         auditService.record(AuditAction.KAFKA_TARGET_DELETE,
                 AuditDetail.of("audit.detail.kafkaTargetDelete", victim.getName()));
         log.info("Deleted Kafka target {}", id);
+    }
+
+    /** Whether a concrete topic already exists; does not let metadata requests create it. */
+    public boolean topicExists(KafkaTarget target, String topic) {
+        return clients.topicExists(target, topic);
     }
 
     public KafkaTarget requireEditable(Long id, AccessGuard actor) {
@@ -450,6 +473,13 @@ public class KafkaTargetService {
             throw new IllegalArgumentException("error.kafka.topic.required");
         }
         KafkaTopics.check(KafkaTopics.sample(form.getTopicTemplate()));
+        if (normalizeKeyMode(form.getKeyMode()) == com.qqmu.jync.model.KafkaKeyMode.PK_ONLY
+                && !form.getTopicTemplate().contains("{table}")) {
+            // With keys such as {"pk":{"id":42}}, rows from different tables share a key in a
+            // shared topic and a tombstone deletes the wrong row. PK_ONLY needs a per-table
+            // topic (at least {table} in the template).
+            throw new IllegalArgumentException("error.kafka.target.keyMode.topic");
+        }
         if (!COMPRESSIONS.contains(normalizeCompression(form.getCompressionType()))) {
             throw new IllegalArgumentException("error.kafka.target.compression.invalid");
         }

@@ -56,6 +56,9 @@ public class ClusterNodeService {
     private final SyncProperties properties;
     private final CdcConsumerManager cdcConsumers;
     private final EtlScheduler etlScheduler;
+    /** Optional so service unit tests keep the constructor; Spring injects it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.KafkaSourceManager kafkaSources;
 
     private ScheduledExecutorService heartbeat;
 
@@ -223,6 +226,13 @@ public class ClusterNodeService {
             cdcConsumers.stopAll();
         } catch (RuntimeException e) {
             log.warn("Stopping CDC consumers during drain failed: {}", e.toString());
+        }
+        if (kafkaSources != null) {
+            try {
+                kafkaSources.drain();
+            } catch (RuntimeException e) {
+                log.warn("Stopping Kafka source consumers during drain failed: {}", e.toString());
+            }
         }
         try {
             etlScheduler.shutdown();

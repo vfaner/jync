@@ -74,6 +74,11 @@ public class KafkaClients {
     }
 
     /** Whether the broker already knows the concrete topic; does not create it. */
+    public boolean topicExists(KafkaTarget target, String topic) {
+        return topicExists(target, plainPassword(target), topic);
+    }
+
+    /** Whether the broker already knows the concrete topic; does not create it. */
     public boolean topicExists(KafkaTarget target, String rawPassword, String topic) {
         try (AdminClient admin = AdminClient.create(adminProperties(target, rawPassword))) {
             return admin.listTopics().names().get(ADMIN_TIMEOUT.toMillis(),
@@ -93,6 +98,32 @@ public class KafkaClients {
         props.put(AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, (int) ADMIN_TIMEOUT.toMillis());
         applySecurity(props, target, rawPassword);
         return props;
+    }
+
+    /**
+     * Removes a consumer group's committed offsets for one topic, so the next start applies
+     * the project's initial-offset policy. Used when a Kafka source project's target changes:
+     * otherwise the new target would only receive events after the old target's position.
+     *
+     * @throws IllegalStateException when the group is still active or the broker refuses
+     */
+    public void deleteConsumerGroupOffsets(KafkaTarget target, String group, String topic) {
+        String password = plainPassword(target);
+        try (AdminClient admin = AdminClient.create(adminProperties(target, password))) {
+            org.apache.kafka.clients.admin.TopicDescription description = admin
+                    .describeTopics(java.util.List.of(topic)).allTopicNames()
+                    .get(ADMIN_TIMEOUT.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .get(topic);
+            java.util.Set<org.apache.kafka.common.TopicPartition> partitions =
+                    description.partitions().stream()
+                            .map(partition -> new org.apache.kafka.common.TopicPartition(
+                                    topic, partition.partition()))
+                            .collect(java.util.stream.Collectors.toSet());
+            admin.deleteConsumerGroupOffsets(group, partitions).all()
+                    .get(ADMIN_TIMEOUT.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (Exception e) {
+            throw new IllegalStateException(clean(e, password), e);
+        }
     }
 
     /** Drops the cached producer for a target that is being deleted or repointed. */

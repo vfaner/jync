@@ -114,11 +114,17 @@ public class EtlPrecheckService {
         EtlTask task = EtlSqlVariables.resolve(form,
                 !EtlTaskValidation.isNativeMongo(source), clock, null);
         try {
-            com.qqmu.jync.service.kafka.KafkaTopics.resolve(target.getTopicTemplate(),
+            String topic = com.qqmu.jync.service.kafka.KafkaTopics.resolve(
+                    target.getTopicTemplate(),
                     task.getBatchId() != null ? task.getBatchId() : task.getId(),
                     source.getSchemaName(), task.getTargetTable());
-            checks.add(ok("precheck.kafka.topicOk",
-                    target.getTopicTemplate()));
+            if (!kafkaTargets.topicExists(target, topic)) {
+                // The run deletes/inserts into a missing topic only when the broker's
+                // auto-create policy allows it; say so before reading the source.
+                checks.add(warn("precheck.kafka.topicMissing", topic));
+            } else {
+                checks.add(ok("precheck.kafka.topicOk", topic));
+            }
         } catch (RuntimeException e) {
             checks.add(error("precheck.kafka.topicFailed", message(e)));
         }

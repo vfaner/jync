@@ -346,8 +346,15 @@ public class ConfigImportService {
                 project.setTargetRedisId(null);
                 project.setTargetKafkaId(null);
             }
-            project.setSyncConfig(remapFanoutTargets(dto.syncConfig(), databaseIds,
-                    redisIds, kafkaIds));
+            String importedConfig = remapFanoutTargets(dto.syncConfig(), databaseIds,
+                    redisIds, kafkaIds);
+            if (sourceKind == SyncSourceKind.KAFKA) {
+                // A consumer group is shared state on the source broker. Importing an
+                // explicit group onto another installation would split partitions between
+                // the two targets; let the new project fall back to its own default group.
+                importedConfig = stripKafkaSourceGroup(importedConfig);
+            }
+            project.setSyncConfig(importedConfig);
             project.setEnabled(dto.enabled());
             project.setOwnerUsername(dto.ownerUsername());
             projectIds.put(dto.id(), projects.save(project).getId());
@@ -507,6 +514,11 @@ public class ConfigImportService {
             // exportable and must round-trip; it reports a warning instead.
             SyncTargetKind kind = project.targetKind() == null
                     ? SyncTargetKind.JDBC : project.targetKind();
+            if (sourceKind == SyncSourceKind.KAFKA && kind == SyncTargetKind.KAFKA) {
+                // Runtime refuses Kafka -> Kafka; importing such a row would create a
+                // project that looks configured but can never start.
+                throw new ConfigPackageException("error.config.import.kafkaSourceLoop");
+            }
             if (kind == SyncTargetKind.REDIS) {
                 if (project.targetRedisId() == null) {
                     throw new ConfigPackageException("error.config.import.targetKindInvalid");
@@ -560,6 +572,23 @@ public class ConfigImportService {
      * an installation with different connection ids would otherwise point at unrelated (or
      * missing) targets.
      */
+    private String stripKafkaSourceGroup(String syncConfig) {
+        if (syncConfig == null || syncConfig.isBlank()) {
+            return syncConfig;
+        }
+        try {
+            tools.jackson.databind.JsonNode root = objectMapper.readTree(syncConfig);
+            if (root instanceof tools.jackson.databind.node.ObjectNode object
+                    && object.hasNonNull("kafkaSourceConsumerGroup")) {
+                object.remove("kafkaSourceConsumerGroup");
+                return objectMapper.writeValueAsString(object);
+            }
+            return syncConfig;
+        } catch (RuntimeException e) {
+            return syncConfig;
+        }
+    }
+
     private String remapFanoutTargets(String syncConfig, Map<Long, Long> databaseIds,
                                      Map<Long, Long> redisIds, Map<Long, Long> kafkaIds) {
         if (syncConfig == null || syncConfig.isBlank()) {

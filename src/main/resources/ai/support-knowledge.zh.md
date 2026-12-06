@@ -531,8 +531,8 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 
 ## Kafka 业务出口
 
-- 目标类型选 Kafka；Kafka **只作业务出口**（CDC 与 ETL 都可以发布），不作源，也不是 Jync 内部事件中转。只支持日志 CDC（MySQL binlog、PG 逻辑解码、Oracle/达梦 LogMiner、SQL Server CDC、崖山 YStream）；轮询 / 全表比对、Redis 缓存目标与专属迁移都不适用。
-- 每个目标可配：broker 地址、topic 模板（单 topic 或 `{table}` / `{schema}` / `{projectId}`）、记录 key（schema+表+主键，或仅主键；仅主键适合按表分 topic）、DELETE 格式（JSON 或 tombstone）、初始快照开关、压缩 / linger / max request，以及 SASL/SSL（PLAIN、SCRAM-SHA-256/512，可自定义 truststore/keystore，密码加密保存）。
+- 目标类型选 Kafka；Kafka 可作为**业务出口**（CDC 与 ETL 都可以发布），也可作为**源**（见下一节），但不是 Jync 内部事件中转。作为出口时只支持日志 CDC（MySQL binlog、PG 逻辑解码、Oracle/达梦 LogMiner、SQL Server CDC、崖山 YStream）；轮询 / 全表比对、Redis 缓存目标与专属迁移都不适用。
+- 每个目标可配：broker 地址、topic 模板（单 topic 或 `{table}` / `{schema}` / `{projectId}`）、记录 key（schema+表+主键，或仅主键；仅主键必须配 `{table}` 按表分 topic，否则不同表同主键会冲突）、DELETE 格式（JSON 或 tombstone）、初始快照开关、压缩 / linger / max request，以及 SASL/SSL（PLAIN、SCRAM-SHA-256/512，可自定义 truststore/keystore，密码加密保存）。
 - 事件是 UTF-8 JSON：key 为 `{"schema","table","pk"}` 或 `{"pk":...}`；value 的 `event=jync.change`，`op` 为 `SNAPSHOT` / `UPSERT` / `DELETE`，带 `pk`、`after`、`at`；消息头另有 `jync-op` / `jync-schema` / `jync-table` / `jync-project`。投递语义是 **at-least-once**，业务按 `(table, pk)` 幂等消费；不启用 Kafka 事务，不承诺 exactly-once。
 - 初始快照：目标关闭「跳过全量」时，首次启动先发存量行的 `SNAPSHOT`，再发之后的变更；开启则只发启动后的变更。重建基线会重新发快照。开启 tombstone 后 DELETE 的 value 为 `null`，compacted topic 才会真正删除 key；JSON 模式则发普通 DELETE 事件。
 - 一源多目标：Kafka 可以作为 JDBC 主目标项目的**附加业务出口**勾选；主目标仍必须是 JDBC 数据库，Kafka 不能当 fan-out 主目标。每个 Kafka 目标有独立 worker、位点和积压；修改目标的 broker / topic / key 模式 / 快照开关要求先停止任务，下次启动会重建基线并清掉旧中转事件。
@@ -544,9 +544,10 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 - 新建项目时「源类型」选 Kafka，再选择 Kafka 源（与 Kafka 目标共用 Broker、SASL/SSL 配置）。目标只能是数据库或 Redis；Kafka → Kafka 会被拒绝，避免回环。
 - 源设置在项目详情页：主题必须是具体名称（不支持占位符）；消费组留空时默认 `jync-project-<项目 id>`；初始位点只在该组没有已提交位点时生效（最早/最新）。表选择为空表示接收主题内全部表，非空时按事件里的 `table` 过滤。
 - 事件格式沿用 Jync 的 JSON：`op` 为 `UPSERT` / `SNAPSHOT` / `DELETE`，`table` 是表名，`pk` 是主键对象，`after` 是完整行。tombstone（value 为 null）的 key 必须带 `table` 与 `pk`，因此 record key 不能使用「仅主键」模式。
-- 数据库目标的表已存在时按其列和主键写入；表不存在时用首条事件推断列（数字→BIGINT/DOUBLE/DECIMAL、布尔→BOOLEAN、字符串→VARCHAR(4000)）并按 `pk` 建主键。之后的事件必须带完整 `after`；缺列会报错重试而不是写 null。
+- 数据库目标的表已存在时按其列和主键写入；表不存在时用首条事件推断列（JSON 数字→BIGINT/DOUBLE、布尔→BOOLEAN、字符串→VARCHAR(4000)，字符串主键收敛到 255）并按 `pk` 建主键。Jync 的 DECIMAL / 时间 / 二进制在事件里是 JSON 字符串，自建表会落为文本；需要原生类型请先建表。之后的事件必须带完整 `after`；缺列会报错重试而不是写 null。
 - 位点是消费组：目标事务提交成功后才 `commitSync`，进程崩溃会重放这一批，目标 upsert/delete 幂等，语义为 at-least-once。每个分区已提交的位点显示在项目详情页。
 - 多实例部署时同一项目由租约选出一个节点消费，其余节点不启动；消费组本身仍负责分区分配。预检会检查 Broker、主题分区、抽样事件格式与目标连通性。
+- 停止状态下更换目标会尝试清空该消费组在此主题上的位点，让新目标按初始位点重放；Broker 拒绝时需手工重置。
 - Kafka 源是持续消费：没有 Cron、没有「立即同步一轮」，也不支持页面重置进度；要重置请在 Kafka 侧重置消费组位点。
 - 这仍然不是 Jync 内部事件中转：它用于把业务主题重放进数据库/缓存，与同步任务内部队列、Redis Stream 无关。
 

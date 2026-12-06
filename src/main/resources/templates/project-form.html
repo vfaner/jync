@@ -106,6 +106,10 @@
                         </select>
                         <input type="hidden" name="sourceKafkaId" th:if="${topologyLocked}"
                                th:value="${project.sourceKafkaId}">
+                        <div class="help" th:if="${#lists.isEmpty(kafkaTargets)}">
+                            <span th:text="#{project.kafkaSource.noTargets}">No Kafka target yet.</span>
+                            <a th:href="@{/kafka/targets/new}" th:text="#{kafka.targets.new}">New</a>
+                        </div>
                     </div>
                     <div class="help" id="source-only-hint"
                          th:text="#{project.sourceOnlyHint}">Doris, ClickHouse, Hive, Impala, Elasticsearch and MongoDB can be sync sources only.</div>
@@ -415,11 +419,18 @@
         var sourceKafkaField = document.getElementById('project-source-kafka-field');
         var sourceDbSelect = document.getElementById('sourceDbId');
         var sourceKafkaSelect = document.getElementById('sourceKafkaId');
+        var sourceKindHidden = document.querySelector(
+                '#project-form input[type="hidden"][name="sourceKind"]');
+        var fanoutInputs = document.querySelectorAll(
+                '#project-form input[name="fanoutTargetIds"],' +
+                '#project-form input[name="fanoutKafkaTargetIds"]');
         var topologyLocked = form
                 && form.getAttribute('data-topology-locked') === 'true';
         function applySourceKind() {
             var checkedSource = document.querySelector('input[name="sourceKind"]:checked');
-            var kafkaSource = !!checkedSource && checkedSource.value === 'KAFKA';
+            var sourceValue = checkedSource ? checkedSource.value
+                    : (sourceKindHidden ? sourceKindHidden.value : 'JDBC');
+            var kafkaSource = sourceValue === 'KAFKA';
             if (sourceDbField) { sourceDbField.classList.toggle('is-hidden', kafkaSource); }
             if (sourceKafkaField) {
                 sourceKafkaField.classList.toggle('is-hidden', !kafkaSource);
@@ -432,6 +443,12 @@
                 sourceKafkaSelect.disabled = !kafkaSource || topologyLocked;
                 sourceKafkaSelect.required = kafkaSource;
             }
+            // Fan-out is fed by a log-CDC source transaction; a Kafka source has none. Disable
+            // the hidden target ids so Save clears them instead of bouncing with a generic
+            // "fanout requires binlog" error.
+            fanoutInputs.forEach(function (input) {
+                input.disabled = kafkaSource || topologyLocked;
+            });
             var kafkaTargetRadio = document.querySelector(
                     'input[name="targetKind"][value="KAFKA"]');
             if (!kafkaTargetRadio || topologyLocked) { return; }

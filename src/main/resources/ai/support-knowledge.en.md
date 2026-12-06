@@ -729,7 +729,7 @@ consume the JDBC pool.
   Redis cache targets and dedicated migrations do not apply.
 - Each target configures: bootstrap servers, a topic template (one topic or `{table}` /
   `{schema}` / `{projectId}`), the record key (schema + table + primary key, or primary key
-  only for per-table topics), delete format (JSON or tombstone), the initial-snapshot switch,
+  only, which requires a `{table}` per-table topic), delete format (JSON or tombstone), the initial-snapshot switch,
   compression / linger / max request, and SASL/SSL (PLAIN, SCRAM-SHA-256/512, optional custom
   truststore/keystore; passwords are stored encrypted).
 - Events are UTF-8 JSON: the key is `{"schema","table","pk"}` or `{"pk":...}`; the value has
@@ -770,14 +770,19 @@ consume the JDBC pool.
   `pk` is the key object and `after` is the full row. A tombstone (null value) needs `table` and
   `pk` in its key, so the record key cannot use the PK-only mode.
 - For a database target, an existing table supplies its columns and primary key. A missing table
-  is created from the first event (numbers -> BIGINT/DOUBLE/DECIMAL, boolean -> BOOLEAN, strings
-  -> VARCHAR(4000), key from `pk`). Later events must carry the full `after` image; a missing
-  column fails and retries instead of writing NULL.
+  is created from the first event (JSON numbers -> BIGINT/DOUBLE, boolean -> BOOLEAN, strings ->
+  VARCHAR(4000), textual keys capped at 255 so every target can index them; key from `pk`). Jync
+  encodes DECIMAL/temporal/binary values as JSON strings, so an auto-created table stores those
+  as text; pre-create the table for native types. Later events must carry the full `after` image;
+  a missing column fails and retries instead of writing NULL.
 - The consumer group is the position: offsets are committed only after the target transaction
   committed. A crash replays that poll; target upserts/deletes are idempotent, so delivery is
   at-least-once. Per-partition committed offsets are shown on the project page.
 - In a cluster, a lease lets one node consume the project while the consumer group still assigns
   partitions. Precheck checks the broker, topic partitions, a sampled event and the target.
+- Changing the target while stopped tries to clear this group's offsets for the topic so the new
+  target replays from the configured initial offset; if the broker refuses, reset the group
+  manually before starting.
 - A Kafka source is continuous: no cron, no "sync now", and no page-level reset; reset the
   consumer group offsets in Kafka instead.
 - This is still not Jync's internal event transport: it replays business topics into a

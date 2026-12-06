@@ -18,7 +18,7 @@ Jync 可以把日志 CDC 捕获的变更、或 ETL 取数结果直接发布到 K
 | Broker 地址 | `host1:9092,host2:9092` |
 | Topic 模板 | 单 topic 直接填 `jync-changes`；也可用 `{table}`、`{schema}`、`{projectId}`，例如 `jync-{table}` |
 | 跳过初始快照 | 关闭（默认）：首次启动先发送存量行的 `SNAPSHOT`，再发送变更；开启：只发送启用后的变更 |
-| 记录 key | `schema + 表名 + 主键`（默认，适合多表共用 topic）或 `仅主键`（适合按表分 topic） |
+| 记录 key | `schema + 表名 + 主键`（默认，适合多表共用 topic）或 `仅主键`（必须配 `{table}` 按表分 topic，否则不同表的同主键会冲突） |
 | DELETE 格式 | 关闭（默认）：发送 JSON `DELETE` 事件；开启：发送 tombstone（value 为 `null`），供 compacted topic 删除 key |
 | 安全协议 | `PLAINTEXT` / `SSL` / `SASL_PLAINTEXT` / `SASL_SSL` |
 | SASL 机制 | `PLAIN` / `SCRAM-SHA-256` / `SCRAM-SHA-512` |

@@ -177,6 +177,14 @@ public class KafkaSourceManager {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+        if (registration.thread().isAlive()) {
+            // The worker may still be inside a target commit. Releasing the lease here would
+            // let another node start a second consumer while this one writes; the worker's
+            // own finally block closes it when the statement returns.
+            log.warn("Kafka source consumer for project {} did not stop within 10s; keeping its"
+                    + " lease until the in-flight statement returns", projectId);
+            return;
+        }
         registration.lock().close();
         log.info("Kafka source consumer for project {} stopped", projectId);
     }
@@ -198,12 +206,37 @@ public class KafkaSourceManager {
         return offsets.findByProjectIdOrderByTopicAscPartitionAsc(projectId);
     }
 
-    @EventListener(ContextClosedEvent.class)
-    public void onShutdown() {
+    /** Drops per-project bookkeeping when the project is deleted; ids are not reused often,
+     *  but a long-lived instance should not keep one stale generation per historical id. */
+    public void evictProject(Long projectId) {
+        stopGenerations.remove(projectId);
+    }
+
+    /** Cluster drain: stop consumers and refuse new starts until the process exits. */
+    public void drain() {
         shuttingDown.set(true);
         for (Long projectId : new ArrayList<>(registry.keySet())) {
             ensureStopped(projectId);
         }
+    }
+
+    /**
+     * Clears the consumer group's offsets for a Kafka source whose target changed, so the
+     * next start replays the topic into the new target according to the initial-offset policy.
+     * Best-effort: a broker refusal (e.g. another node still consuming) is logged by the
+     * caller; the page-visible offset rows are removed regardless.
+     */
+    public void resetConsumerGroup(Project project) {
+        SyncConfig config = contextFactory.parseConfig(project);
+        String topic = requireTopic(config);
+        String group = resolveGroupId(config, project.getId());
+        clients.deleteConsumerGroupOffsets(sourceTarget(project), group, topic);
+        offsets.deleteByProjectId(project.getId());
+    }
+
+    @EventListener(ContextClosedEvent.class)
+    public void onShutdown() {
+        drain();
     }
 
     private KafkaTarget sourceTarget(Project project) {
@@ -231,6 +264,10 @@ public class KafkaSourceManager {
     private record Item(KafkaSourceEvent event, ItemOp op) {
     }
 
+    private record Group(CdcTableBinding binding, List<Map<String, Object>> rows,
+                         boolean delete) {
+    }
+
     /** One consumer thread; failures seek back to the committed group position and retry. */
     private final class ConsumerWorker implements Runnable {
 
@@ -247,6 +284,8 @@ public class KafkaSourceManager {
         private volatile KafkaConsumer<String, String> consumer;
         private volatile Instant lastPollAt;
         private volatile String lastError;
+        /** First offset of each partition in the latest poll, used to retry without loss. */
+        private volatile Map<TopicPartition, Long> pollStartOffsets = Map.of();
 
         private ConsumerWorker(Project project, SyncConfig config, KafkaTarget source,
                                SyncContext ctx, SyncLockService.LockHandle lock) {
@@ -258,7 +297,8 @@ public class KafkaSourceManager {
             this.topic = requireTopic(config);
             this.groupId = resolveGroupId(config, project.getId());
             CdcRuntimeStats stats = new CdcRuntimeStats();
-            this.targets = new CdcTargetTransactionFactory(stats, 0,
+            this.targets = new CdcTargetTransactionFactory(stats,
+                    properties.getQueryTimeoutSeconds(),
                     redisTargets, redisWriter, null, properties::getBatchSize, null, null);
             this.bindings = new KafkaSourceTableBindings(ctx, config);
         }
@@ -323,6 +363,11 @@ public class KafkaSourceManager {
             if (records.isEmpty()) {
                 return;
             }
+            Map<TopicPartition, Long> starts = new LinkedHashMap<>();
+            for (TopicPartition partition : records.partitions()) {
+                starts.put(partition, records.records(partition).get(0).offset());
+            }
+            pollStartOffsets = starts;
             List<Item> items = new ArrayList<>();
             for (ConsumerRecord<String, String> record : records) {
                 Optional<KafkaSourceEvent> decoded = decoder.decode(record, config);
@@ -337,63 +382,100 @@ public class KafkaSourceManager {
                 return;
             }
             long started = System.currentTimeMillis();
+            // Resolve bindings and normalize every group BEFORE opening the target
+            // transaction. Binding resolution may CREATE/ALTER the target table on its own
+            // connection; doing that while a target transaction is already open can block on
+            // that transaction's metadata lock (and on MySQL deadlock until timeout).
+            List<Group> groups = new ArrayList<>();
+            int index = 0;
+            while (index < items.size()) {
+                if (stopped.get()) {
+                    return;
+                }
+                Item first = items.get(index);
+                int runEnd = index + 1;
+                while (runEnd < items.size()) {
+                    Item next = items.get(runEnd);
+                    if (!next.op().equals(first.op())
+                            || !next.event().table().equalsIgnoreCase(first.event().table())) {
+                        break;
+                    }
+                    runEnd++;
+                }
+                boolean delete = first.op() == ItemOp.DELETE;
+                CdcTableBinding binding;
+                try {
+                    binding = binding(first);
+                } catch (KafkaSourceFormatException e) {
+                    if (delete && "error.project.kafkaSource.tableMissing"
+                            .equals(e.messageKey())) {
+                        // The table does not exist yet, so there is no row to delete; a later
+                        // UPSERT in the same topic creates it. Skipping here keeps a
+                        // delete-before-insert sequence from blocking the topic forever.
+                        log.info("Skipping a Kafka DELETE for table {} on project {}:"
+                                + " the target table does not exist yet", first.event().table(),
+                                project.getId());
+                        index = runEnd;
+                        continue;
+                    }
+                    throw e;
+                } catch (SQLException e) {
+                    bindings.invalidate(first.event().table());
+                    throw e;
+                }
+                // A producer rolling out a new column must not lose it just because the first
+                // record of this run was written with the old layout: split the run where the
+                // layout changes, so the new records get a re-read/extended binding.
+                int end = index + 1;
+                while (end < runEnd
+                        && KafkaSourceTableBindings.covers(binding,
+                                items.get(end).event().row())) {
+                    end++;
+                }
+                List<Map<String, Object>> rows = new ArrayList<>(end - index);
+                try {
+                    for (int i = index; i < end; i++) {
+                        KafkaSourceEvent event = items.get(i).event();
+                        rows.add(delete ? bindings.normalizeKey(binding, event.row())
+                                : bindings.normalize(binding, event.row()));
+                    }
+                } catch (KafkaSourceFormatException e) {
+                    // The event disagreed with the cached/read layout; rebuild it on retry.
+                    bindings.invalidate(first.event().table());
+                    throw e;
+                }
+                groups.add(new Group(binding, rows, delete));
+                index = end;
+            }
+            if (stopped.get()) {
+                return;
+            }
+            if (groups.isEmpty()) {
+                // Every group was a DELETE for a table that does not exist yet.
+                commitOffsets(opened, records);
+                return;
+            }
             long upserts = 0;
             long deletes = 0;
             try (CdcTargetTransaction target = targets.open(project, ctx)) {
-                int index = 0;
-                while (index < items.size()) {
-                    Item first = items.get(index);
-                    int end = index + 1;
-                    while (end < items.size()) {
-                        Item next = items.get(end);
-                        if (!next.op().equals(first.op())
-                                || !next.event().table().equalsIgnoreCase(
-                                        first.event().table())) {
-                            break;
-                        }
-                        end++;
+                for (Group group : groups) {
+                    if (group.delete()) {
+                        target.applyDeletes(group.binding(), group.rows());
+                        deletes += group.rows().size();
+                    } else {
+                        target.applyUpserts(group.binding(), group.rows());
+                        upserts += group.rows().size();
                     }
-                    boolean delete = first.op() == ItemOp.DELETE;
-                    CdcTableBinding binding;
-                    try {
-                        binding = binding(first);
-                    } catch (KafkaSourceFormatException e) {
-                        if (delete && "error.project.kafkaSource.tableMissing"
-                                .equals(e.messageKey())) {
-                            // The table does not exist yet, so there is no row to delete; a
-                            // later UPSERT in the same topic creates it. Skipping here keeps
-                            // a delete-before-insert sequence from blocking the topic forever.
-                            log.info("Skipping a Kafka DELETE for table {} on project {}:"
-                                    + " the target table does not exist yet", first.event().table(),
-                                    project.getId());
-                            index = end;
-                            continue;
-                        }
-                        throw e;
-                    }
-                    List<Map<String, Object>> rows = new ArrayList<>(end - index);
-                    try {
-                        for (int i = index; i < end; i++) {
-                            KafkaSourceEvent event = items.get(i).event();
-                            rows.add(delete ? bindings.normalizeKey(binding, event.row())
-                                    : bindings.normalize(binding, event.row()));
-                        }
-                        if (delete) {
-                            target.applyDeletes(binding, rows);
-                            deletes += rows.size();
-                        } else {
-                            target.applyUpserts(binding, rows);
-                            upserts += rows.size();
-                        }
-                    } catch (SQLException | KafkaSourceFormatException e) {
-                        // A dropped target table is rebuilt on the retry; do not keep applying
-                        // later groups against the stale binding.
-                        bindings.invalidate(first.event().table());
-                        throw e;
-                    }
-                    index = end;
                 }
                 target.commit();
+            } catch (SQLException | RuntimeException e) {
+                // The target may have been dropped/changed under a cached binding. Rebuild
+                // every binding on the retry so a missing table can be recreated instead of
+                // failing against the same stale layout forever.
+                for (Group group : groups) {
+                    bindings.invalidate(group.binding().getTable());
+                }
+                throw e;
             }
             // The target transaction is committed: only now may the consumer group advance.
             // A crash in between replays this poll against idempotent upserts/deletes.
@@ -443,6 +525,13 @@ public class KafkaSourceManager {
                     OffsetAndMetadata committed = opened.committed(partition);
                     if (committed != null) {
                         opened.seek(partition, committed.offset());
+                        continue;
+                    }
+                    Long pollStart = pollStartOffsets.get(partition);
+                    if (pollStart != null) {
+                        // No committed offset yet: retry the exact records this poll read.
+                        // Seeking to the log end here (LATEST) would discard a whole batch.
+                        opened.seek(partition, pollStart);
                     } else if ("LATEST".equals(config.getKafkaSourceOffsetResetOrDefault())) {
                         opened.seekToEnd(List.of(partition));
                     } else {
@@ -450,8 +539,14 @@ public class KafkaSourceManager {
                     }
                 }
             } catch (RuntimeException e) {
-                log.debug("Could not seek the Kafka source consumer of project {}: {}",
+                // Without a successful seek the consumer would resume after the failed
+                // records and silently skip them. Stop; the reconciler restarts from the
+                // group's committed offsets.
+                lastError = "could not seek to the committed offset: " + e.getMessage();
+                log.warn("Could not seek the Kafka source consumer of project {}; stopping"
+                        + " this consumer so a restart resumes from committed offsets: {}",
                         project.getId(), e.toString());
+                stopped.set(true);
             }
         }
 

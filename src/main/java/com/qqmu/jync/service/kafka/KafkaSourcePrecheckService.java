@@ -59,6 +59,20 @@ public class KafkaSourcePrecheckService {
             return new Result(checks);
         }
         topic = topic.trim();
+        String groupValue = config.getKafkaSourceConsumerGroup();
+        if (groupValue != null && !groupValue.isBlank()
+                && !java.util.regex.Pattern.matches("[A-Za-z0-9._-]{1,249}",
+                        groupValue.trim())) {
+            checks.add(new Check(Level.ERROR, "error.project.kafkaSource.group.invalid", null));
+            return new Result(checks);
+        }
+        String offsetValue = config.getKafkaSourceOffsetReset();
+        if (offsetValue != null && !offsetValue.isBlank()
+                && !"EARLIEST".equalsIgnoreCase(offsetValue.trim())
+                && !"LATEST".equalsIgnoreCase(offsetValue.trim())) {
+            checks.add(new Check(Level.ERROR, "error.project.kafkaSource.offset.invalid", null));
+            return new Result(checks);
+        }
         KafkaTarget source = project.getSourceKafkaId() == null ? null
                 : kafkaTargets.find(project.getSourceKafkaId()).orElse(null);
         if (source == null) {
@@ -73,6 +87,19 @@ public class KafkaSourcePrecheckService {
 
     private void checkTopicAndFormat(KafkaTarget source, String topic, SyncConfig config,
                                      List<Check> checks) {
+        try {
+            // Ask the admin API instead of letting the consumer's metadata request trigger
+            // auto-creation for a typo'd topic. A source cannot consume a topic that does not
+            // exist yet; the operator creates it (or fixes the name) before starting.
+            if (!clients.topicExists(source, topic)) {
+                checks.add(new Check(Level.ERROR, "precheck.kafkaSource.topicMissing", topic));
+                return;
+            }
+        } catch (RuntimeException e) {
+            checks.add(new Check(Level.ERROR, "precheck.kafkaSource.brokerFailed",
+                    message(e)));
+            return;
+        }
         String group = config.getKafkaSourceConsumerGroup() == null
                 || config.getKafkaSourceConsumerGroup().isBlank()
                 ? "jync-precheck-" + UUID.randomUUID()
@@ -134,11 +161,11 @@ public class KafkaSourcePrecheckService {
             return;
         }
         if (project.getTargetKindOrDefault() == SyncTargetKind.REDIS) {
-            boolean exists = project.getTargetRedisId() != null
-                    && redisTargets.find(project.getTargetRedisId()).isPresent();
-            checks.add(exists
-                    ? new Check(Level.OK, "precheck.kafkaSource.redisOk",
-                            String.valueOf(project.getTargetRedisId()))
+            String redisName = project.getTargetRedisId() == null ? null
+                    : redisTargets.find(project.getTargetRedisId())
+                            .map(com.qqmu.jync.model.RedisTarget::getName).orElse(null);
+            checks.add(redisName != null
+                    ? new Check(Level.OK, "precheck.kafkaSource.redisOk", redisName)
                     : new Check(Level.ERROR, "error.project.redis.target.required", null));
             return;
         }

@@ -106,17 +106,40 @@ class KafkaToMysqlIT extends CdcMySqlContainerHarnessIT {
 
             Project started = project;
             await(() -> "second".equals(targetName(started, table, 2)));
-            assertThat(manager.offsets(started.getId())).isNotEmpty();
+            await(() -> !manager.offsets(started.getId()).isEmpty());
 
             // A table that does not exist yet is created from the event's columns and key.
             String created = "kafka_created_" + UUID.randomUUID().toString().replace("-", "");
             send(producer, topic, keyFor(created, 4), upsertFor(created, 4, "made"));
             await(() -> "made".equals(targetName(started, created, 4)));
 
+            // A textual primary key must produce a key-safe VARCHAR, and a column introduced
+            // by a later record must be added rather than silently dropped.
+            String textTable = "kafka_text_" + UUID.randomUUID().toString().replace("-", "");
+            send(producer, topic, textKey(textTable, "CN"),
+                    textUpsert(textTable, "CN", "China", null));
+            await(() -> "China".equals(cell(textTable, "code", "CN", "name")));
+            send(producer, topic, textKey(textTable, "CN"),
+                    textUpsert(textTable, "CN", "China", "expanded"));
+            await(() -> "expanded".equals(cell(textTable, "code", "CN", "extra")));
+
             send(producer, topic, key(1), null);
             await(() -> targetName(started, table, 1) == null);
         } finally {
             manager.ensureStopped(project.getId());
+        }
+    }
+
+    private String cell(String table, String keyColumn, String key, String column) {
+        try (Connection target = targetJdbc();
+             var st = target.prepareStatement(
+                     "SELECT " + column + " FROM " + table + " WHERE " + keyColumn + " = ?")) {
+            st.setString(1, key);
+            try (ResultSet rs = st.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        } catch (Exception e) {
+            return null;
         }
     }
 
@@ -154,6 +177,18 @@ class KafkaToMysqlIT extends CdcMySqlContainerHarnessIT {
 
     private static String upsert(long id, String name) {
         return upsertFor("kafka_source_orders", id, name);
+    }
+
+    private static String textKey(String table, String code) {
+        return "{\"schema\":\"shop\",\"table\":\"" + table + "\",\"pk\":{\"code\":\""
+                + code + "\"}}";
+    }
+
+    private static String textUpsert(String table, String code, String name, String extra) {
+        return "{\"event\":\"jync.change\",\"op\":\"UPSERT\",\"table\":\"" + table
+                + "\",\"pk\":{\"code\":\"" + code + "\"},\"after\":{\"code\":\""
+                + code + "\",\"name\":\"" + name + "\""
+                + (extra == null ? "" : ",\"extra\":\"" + extra + "\"") + "}}";
     }
 
     private static String upsertFor(String table, long id, String name) {

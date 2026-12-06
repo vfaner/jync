@@ -102,6 +102,7 @@ class KafkaTargetServiceTest {
         when(projects.findByTargetKafkaId(TARGET_ID)).thenReturn(List.of(project(11L, false)));
 
         KafkaTargetForm form = form(stored);
+        form.setTopicTemplate("jync-{table}");
         form.setKeyMode(com.qqmu.jync.model.KafkaKeyMode.PK_ONLY);
         service.save(form, null, actor);
         verify(positions).delete(11L);
@@ -220,6 +221,17 @@ class KafkaTargetServiceTest {
         assertThatThrownBy(() -> service.delete(TARGET_ID, actor))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("error.kafka.target.inUse");
+    }
+
+    @Test
+    void primaryKeyOnlyKeysRequireAPerTableTopic() {
+        KafkaTargetForm form = form(null);
+        form.setTopicTemplate("jync-changes");
+        form.setKeyMode(com.qqmu.jync.model.KafkaKeyMode.PK_ONLY);
+
+        assertThatThrownBy(() -> service.save(form, null, actor))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.kafka.target.keyMode.topic");
     }
 
     @Test

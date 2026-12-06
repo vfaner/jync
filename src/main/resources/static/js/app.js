@@ -988,6 +988,11 @@
   function bindConfigSave() {
     if (!configForm) { return; }
     configForm.addEventListener('submit', function (e) {
+      // A submitter with its own formAction (the Kafka source Precheck button) is a
+      // deliberate POST to another endpoint; leave the native submission alone.
+      if (e.submitter && e.submitter.formAction) {
+        return;
+      }
       e.preventDefault();
       var picked = configForm.querySelector('input[name=captureStrategy]:checked');
       var original = configForm.getAttribute('data-original-strategy');
@@ -6166,12 +6171,12 @@
       if (!kafkaSelected() && tables) { paint(); }
     });
     input.addEventListener('input', function () {
-      if (tables) { paint(); }
+      if (!kafkaSelected() && tables) { paint(); }
     });
     input.addEventListener('blur', function () { hidePanel(); });
     input.addEventListener('keydown', function (event) {
       if (panel.hidden) {
-        if (event.key === 'ArrowDown' && tables) {
+        if (event.key === 'ArrowDown' && !kafkaSelected() && tables) {
           event.preventDefault();
           paint();
         }
