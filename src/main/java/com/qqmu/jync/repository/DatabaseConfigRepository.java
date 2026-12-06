@@ -31,6 +31,11 @@ public interface DatabaseConfigRepository extends JpaRepository<DatabaseConfig, 
 
     Page<DatabaseConfig> findByRoleOrderByNameAsc(ConnectionRole role, Pageable pageable);
 
+    Page<DatabaseConfig> findByRoleAndNameContainingIgnoreCaseOrderByNameAsc(
+            ConnectionRole role, String name, Pageable pageable);
+
+    long countByRole(ConnectionRole role);
+
     List<DatabaseConfig> findByRoleOrderByNameAsc(ConnectionRole role);
 
     /** Moves every resource this account owns to its new sign-in name (see UserAdminService). */

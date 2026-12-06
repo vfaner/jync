@@ -62,24 +62,33 @@ class DatabaseHealthViewTest {
     }
 
     private String render(Locale locale, UserRole role) throws Exception {
+        return render(locale, role, "SOURCE");
+    }
+
+    private String render(Locale locale, UserRole role, String view) throws Exception {
         Page<DatabaseConfig> sources = new PageImpl<>(
                 java.util.List.of(config(1L, "MySQL源", ConnectionRole.SOURCE)));
         Page<DatabaseConfig> targets = new PageImpl<>(
                 java.util.List.of(config(2L, "H2目标", ConnectionRole.TARGET)));
-        when(service.findPageByRole(any(), anyInt(), anyInt()))
-                .thenReturn(sources).thenReturn(targets);
+        when(service.findPageByRole(any(ConnectionRole.class), any(),
+                anyInt(), anyInt())).thenAnswer(inv ->
+                inv.getArgument(0) == ConnectionRole.TARGET ? targets : sources);
+        when(service.countByRole(any(ConnectionRole.class))).thenReturn(1L);
 
-        return mvc.perform(get("/databases").locale(locale).with(as(role)))
+        return mvc.perform(get("/databases").param("view", view).locale(locale)
+                        .with(as(role)))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
     }
 
     @Test
     void everyRowCarriesItsConnectionIdForTheHealthCall() throws Exception {
-        String html = render(Locale.SIMPLIFIED_CHINESE, UserRole.ADMIN);
+        String source = render(Locale.SIMPLIFIED_CHINESE, UserRole.ADMIN);
+        String target = render(Locale.SIMPLIFIED_CHINESE, UserRole.ADMIN, "TARGET");
 
-        assertThat(html).contains("data-health-id=\"1\"").contains("data-health-id=\"2\"");
-        assertThat(html).contains("data-health-url=\"/api/databases/health\"");
+        assertThat(source).contains("data-health-id=\"1\"");
+        assertThat(target).contains("data-health-id=\"2\"");
+        assertThat(source).contains("data-health-url=\"/api/databases/health\"");
     }
 
     @Test
@@ -94,7 +103,7 @@ class DatabaseHealthViewTest {
     void eachSectionHasItsOwnRecheckButton() throws Exception {
         String html = render(Locale.SIMPLIFIED_CHINESE, UserRole.ADMIN);
 
-        assertThat(count(html, "data-health-refresh")).isEqualTo(2);
+        assertThat(count(html, "data-health-refresh")).isEqualTo(1);
         assertThat(html).contains("检测全部");
     }
 

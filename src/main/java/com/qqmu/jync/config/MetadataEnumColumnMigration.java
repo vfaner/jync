@@ -80,6 +80,7 @@ public class MetadataEnumColumnMigration implements ApplicationRunner {
             new Column("etl_task", "target_kind"),
             new Column("etl_batch", "target_kind"),
             new Column("kafka_target", "key_mode"),
+            new Column("kafka_target", "mq_type"),
             new Column("metadata_snapshot", "object_type"),
             new Column("migration_connection", "auth_type"),
             new Column("migration_connection", "kind"),

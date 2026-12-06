@@ -1,10 +1,10 @@
-# Kafka 源
+# 消息队列源（Kafka / RocketMQ）
 
-Jync 可以把一个 Kafka 主题里的 Jync 变更事件重放进数据库或 Redis。与 [Kafka 目标](kafka-target.md) 相反，这里 Kafka 是**源**：项目选择一个 Kafka 源（Broker 与 SASL/SSL 配置与 Kafka 目标共用），持续消费，按事件里的表名写入 JDBC 表或 Redis 缓存。
+Jync 可以把一个 Kafka / RocketMQ 主题里的 Jync 变更事件重放进数据库或 Redis。与 [Kafka 目标](kafka-target.md) 相反，这里 Kafka 是**源**：项目选择一个 Kafka 源（Broker 与 SASL/SSL 配置与 Kafka 目标共用），持续消费，按事件里的表名写入 JDBC 表或 Redis 缓存。
 
 ## 适用范围
 
-- 源类型选 Kafka；目标只能是 **JDBC 数据库**或 **Redis 缓存**，Kafka → Kafka 会被拒绝，避免事件回环。
+- 源类型选 Kafka 或 RocketMQ；目标只能是 **JDBC 数据库**或 **Redis 缓存**，MQ → Kafka 目标会被拒绝，避免事件回环。Kafka 与 RocketMQ 共用 Broker/NameServer 与 SASL/AK-SK 配置。
 - 消费的是 Jync 事件格式，不是任意二进制/JSON 业务消息；不支持 Schema Registry、Avro、Protobuf，也不做消息转换。
 - 这不是 Jync 的内部事件中转：同步任务的内部队列 / Redis Stream 与 Kafka 源无关。
 
@@ -29,6 +29,10 @@ Jync 可以把一个 Kafka 主题里的 Jync 变更事件重放进数据库或 R
 - `pk`：UPSERT / SNAPSHOT / DELETE 都必须有；数据库目标表也必须有主键，Jync 按 `pk` 匹配行。
 - `DELETE`：可以用 JSON 值（带 `pk`），也可以是 tombstone（value 为 `null`）。tombstone 的 key 必须包含 `table` 与 `pk`，因此 record key 不能用「仅主键」模式。
 - 表选择为空时接收主题内全部表；非空时按 `table` 过滤（不区分大小写）。
+
+## RocketMQ 源
+
+源类型选 RocketMQ 时，源行填 NameServer、topic、消费组、Tag、初始位点；`DefaultMQPushConsumer` 在目标事务提交后才向 Broker 提交消费组位点，语义仍是 at-least-once。RocketMQ 没有 Kafka 的分区位点页面，位点由 Broker 消费组管理；更换目标后需在 RocketMQ 侧重置消费组位点。
 
 ## 项目设置
 

@@ -2,6 +2,7 @@ package com.qqmu.jync.dto;
 
 import com.qqmu.jync.model.KafkaKeyMode;
 import com.qqmu.jync.model.KafkaTarget;
+import com.qqmu.jync.model.MqType;
 
 import lombok.Getter;
 import lombok.Setter;
@@ -13,6 +14,13 @@ public class KafkaTargetForm {
 
     private Long id;
     private String name;
+    private MqType mqType = MqType.KAFKA;
+    private String producerGroup;
+    private String accessKey;
+    /** Raw value from the form only; the entity stores the encrypted form. */
+    private String secretKey;
+    private String namespace;
+    private String tags;
     private String bootstrapServers;
     private String topicTemplate = "jync-changes";
     private String clientId;
@@ -38,6 +46,11 @@ public class KafkaTargetForm {
         KafkaTargetForm form = new KafkaTargetForm();
         form.setId(target.getId());
         form.setName(target.getName());
+        form.setMqType(target.getMqTypeOrDefault());
+        form.setProducerGroup(target.getProducerGroup());
+        form.setAccessKey(target.getAccessKey());
+        form.setNamespace(target.getNamespace());
+        form.setTags(target.getTags());
         form.setBootstrapServers(target.getBootstrapServers());
         form.setTopicTemplate(target.getTopicTemplate());
         form.setClientId(target.getClientId());
@@ -65,6 +78,11 @@ public class KafkaTargetForm {
         KafkaTarget target = new KafkaTarget();
         target.setId(id);
         target.setName(name);
+        target.setMqType(mqType == null ? MqType.KAFKA : mqType);
+        target.setProducerGroup(producerGroup);
+        target.setAccessKey(accessKey);
+        target.setNamespace(namespace);
+        target.setTags(tags);
         target.setBootstrapServers(bootstrapServers);
         target.setTopicTemplate(topicTemplate);
         target.setClientId(clientId);

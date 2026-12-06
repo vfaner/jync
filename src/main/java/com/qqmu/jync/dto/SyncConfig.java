@@ -194,6 +194,9 @@ public class SyncConfig {
     /** EARLIEST or LATEST, applied only when the group has no committed offset. */
     private String kafkaSourceOffsetReset;
 
+    /** Optional RocketMQ tag expression (blank = all tags). */
+    private String kafkaSourceTags;
+
     /**
      * Idle poll interval in milliseconds for the polling log-CDC engines
      * (Oracle LogMiner / PostgreSQL logical slot / SQL Server CDC). Null falls back to

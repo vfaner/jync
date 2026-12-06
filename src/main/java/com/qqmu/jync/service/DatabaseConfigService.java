@@ -78,6 +78,25 @@ public class DatabaseConfigService {
         return repository.findByRoleOrderByNameAsc(role, pageable);
     }
 
+    /** Connection tab page, optionally filtered by a case-insensitive name fragment. */
+    public Page<DatabaseConfig> findPageByRole(ConnectionRole role, String query, int page,
+                                               int size) {
+        Pageable pageable = PageRequest.of(Math.max(0, page), size);
+        String name = query == null ? "" : query.trim();
+        return name.isEmpty()
+                ? repository.findByRoleOrderByNameAsc(role, pageable)
+                : repository.findByRoleAndNameContainingIgnoreCaseOrderByNameAsc(
+                        role, name, pageable);
+    }
+
+    public long countByRole(ConnectionRole role) {
+        return repository.countByRole(role);
+    }
+
+    public Optional<DatabaseConfig> findByName(String name) {
+        return repository.findByName(name);
+    }
+
     public Optional<DatabaseConfig> findById(Long id) {
         return repository.findById(id);
     }

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -354,6 +355,19 @@ class SecurityConfigTest {
      * <p>Read out of the dispatcher for the same reason as the viewer sweep: a new endpoint is
      * a new case without anyone remembering to add it.
      */
+    /**
+     * Multipart endpoints reject a plain form post before the security outcome is decided, so
+     * the authorization matrix has to speak multipart to them. Both request shapes return a
+     * {@code MvcResult}; only the builder classes differ.
+     */
+    private org.springframework.test.web.servlet.MvcResult performWrite(String path)
+            throws Exception {
+        if (path.endsWith("/import")) {
+            return mvc.perform(multipart(path).with(asOps()).with(csrf())).andReturn();
+        }
+        return mvc.perform(post(path).with(asOps()).with(csrf())).andReturn();
+    }
+
     @Test
     void everyWriteEndpointIsEitherSystemOnlyOrWriterAllowed() throws Exception {
         org.springframework.util.AntPathMatcher matcher =
@@ -369,8 +383,7 @@ class SecurityConfigTest {
                     .findFirst().orElse(null);
             if (systemPattern != null) {
                 matchedSystemPatterns.add(systemPattern);
-                org.springframework.test.web.servlet.MvcResult result = mvc.perform(
-                        post(path).with(asOps()).with(csrf())).andReturn();
+                org.springframework.test.web.servlet.MvcResult result = performWrite(path);
                 int status = result.getResponse().getStatus();
                 if (pattern.startsWith("/api/")) {
                     assertThat(status).as(pattern).isEqualTo(403);
@@ -379,8 +392,7 @@ class SecurityConfigTest {
                             .as(pattern).isEqualTo("/?denied");
                 }
             } else {
-                org.springframework.test.web.servlet.MvcResult result = mvc.perform(
-                        post(path).with(asOps()).with(csrf())).andReturn();
+                org.springframework.test.web.servlet.MvcResult result = performWrite(path);
                 assertThat(result.getResponse().getRedirectedUrl())
                         .as(pattern).isNotEqualTo("/?denied");
                 assertThat(result.getResponse().getStatus()).as(pattern).isNotEqualTo(403);

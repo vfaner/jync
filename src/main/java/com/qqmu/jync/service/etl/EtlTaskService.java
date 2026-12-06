@@ -240,16 +240,14 @@ public class EtlTaskService {
                             && kafka.getTopicTemplate() != null
                             && kafka.getTopicTemplate().contains("{table}");
                     String wantedTopic = kafka == null || !perTable ? null
-                            : com.qqmu.jync.service.kafka.KafkaTopics.resolve(
-                                    kafka.getTopicTemplate(), entity.getBatchId(), schema,
+                            : resolveTopic(kafka, entity.getBatchId(), schema,
                                     form.getTargetTable());
                     duplicate = siblings.stream().anyMatch(sibling -> {
                         if (wantedTopic != null) {
                             try {
-                                return wantedTopic.equals(
-                                        com.qqmu.jync.service.kafka.KafkaTopics.resolve(
-                                                kafka.getTopicTemplate(), entity.getBatchId(),
-                                                schema, sibling.getTargetTable()));
+                                return wantedTopic.equals(resolveTopic(kafka,
+                                        entity.getBatchId(), schema,
+                                        sibling.getTargetTable()));
                             } catch (RuntimeException ignored) {
                                 // An invalid template is reported by validation below.
                             }
@@ -733,5 +731,15 @@ public class EtlTaskService {
     private static String trimToNull(String value) {
         String trimmed = trim(value);
         return trimmed == null || trimmed.isEmpty() ? null : trimmed;
+    }
+
+    /** Duplicate detection must use the alphabet of the target's MQ type. */
+    private static String resolveTopic(KafkaTarget target, Long projectId, String schema,
+                                       String table) {
+        return target.getMqTypeOrDefault() == com.qqmu.jync.model.MqType.ROCKETMQ
+                ? com.qqmu.jync.service.kafka.RocketMqTopics.resolve(
+                        target.getTopicTemplate(), projectId, schema, table)
+                : com.qqmu.jync.service.kafka.KafkaTopics.resolve(
+                        target.getTopicTemplate(), projectId, schema, table);
     }
 }

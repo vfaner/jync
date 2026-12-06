@@ -127,6 +127,8 @@ public class CdcConsumerManager {
     private KafkaTargetService kafkaTargets;
     @Autowired(required = false)
     private KafkaClients kafkaClients;
+    @Autowired(required = false)
+    private com.qqmu.jync.service.kafka.RocketMqClients rocketMqClients;
     /**
      * Target-table repair handed to every engine it supports; null in hand-built managers
      * (tests), where a missing target table parks instead of looping.
@@ -441,6 +443,7 @@ public class CdcConsumerManager {
         CdcTargetTransactionFactory targetTransactions = new CdcTargetTransactionFactory(
                 stats, properties.getQueryTimeoutSeconds(), redisTargets, redisProjectionWriter,
                 fanoutRuntimes, properties::getBatchSize, kafkaTargets, kafkaClients);
+        targetTransactions.setRocketMqClients(rocketMqClients);
         ManagedCdcConsumer engine = engineConsumer(project, lock, ctx, strategy, stats,
                 targetTransactions);
         if (fanout && strategy.isLogCdc()) {

@@ -266,6 +266,13 @@ public class ConfigImportService {
         for (ConfigPackageDtos.KafkaTargetDto dto : content.kafkaTargets()) {
             KafkaTarget target = new KafkaTarget();
             target.setName(dto.name());
+            target.setMqType(dto.mqType() == null
+                    ? com.qqmu.jync.model.MqType.KAFKA : dto.mqType());
+            target.setProducerGroup(dto.producerGroup());
+            target.setAccessKey(dto.accessKey());
+            target.setSecretKeyEnc(secrets.kafkaSecretKey.get(dto.id()));
+            target.setNamespace(dto.namespace());
+            target.setTags(dto.tags());
             target.setBootstrapServers(dto.bootstrapServers());
             target.setTopicTemplate(dto.topicTemplate());
             target.setClientId(dto.clientId());
@@ -322,7 +329,7 @@ public class ConfigImportService {
             SyncSourceKind sourceKind = dto.sourceKind() == null
                     ? SyncSourceKind.JDBC : dto.sourceKind();
             project.setSourceKind(sourceKind);
-            if (sourceKind == SyncSourceKind.KAFKA) {
+            if (sourceKind != SyncSourceKind.JDBC) {
                 project.setSourceDbId(null);
                 project.setSourceKafkaId(map(kafkaIds, dto.sourceKafkaId()));
             } else {
@@ -348,7 +355,7 @@ public class ConfigImportService {
             }
             String importedConfig = remapFanoutTargets(dto.syncConfig(), databaseIds,
                     redisIds, kafkaIds);
-            if (sourceKind == SyncSourceKind.KAFKA) {
+            if (sourceKind != SyncSourceKind.JDBC) {
                 // A consumer group is shared state on the source broker. Importing an
                 // explicit group onto another installation would split partitions between
                 // the two targets; let the new project fall back to its own default group.
@@ -487,6 +494,11 @@ public class ConfigImportService {
                 ConfigPackageDtos.DatabaseConfigDto::id);
         Set<Long> redisIds = ids(content.redisTargets(), ConfigPackageDtos.RedisTargetDto::id);
         Set<Long> kafkaIds = ids(content.kafkaTargets(), ConfigPackageDtos.KafkaTargetDto::id);
+        java.util.Map<Long, com.qqmu.jync.model.MqType> kafkaTypes = new java.util.HashMap<>();
+        for (ConfigPackageDtos.KafkaTargetDto dto : content.kafkaTargets()) {
+            kafkaTypes.put(dto.id(), dto.mqType() == null
+                    ? com.qqmu.jync.model.MqType.KAFKA : dto.mqType());
+        }
         Set<Long> migrationIds = ids(content.migrationConnections(),
                 ConfigPackageDtos.MigrationConnectionDto::id);
         Set<Long> batchIds = ids(content.etlBatches(), ConfigPackageDtos.EtlBatchDto::id);
@@ -494,12 +506,18 @@ public class ConfigImportService {
         for (ConfigPackageDtos.ProjectDto project : content.projects()) {
             SyncSourceKind sourceKind = project.sourceKind() == null
                     ? SyncSourceKind.JDBC : project.sourceKind();
-            if (sourceKind == SyncSourceKind.KAFKA) {
+            if (sourceKind != SyncSourceKind.JDBC) {
                 if (project.sourceKafkaId() == null) {
                     throw new ConfigPackageException(
                             "error.config.import.sourceKindInvalid");
                 }
                 require(kafkaIds, project.sourceKafkaId());
+                com.qqmu.jync.model.MqType expected = sourceKind
+                        == SyncSourceKind.ROCKETMQ ? com.qqmu.jync.model.MqType.ROCKETMQ
+                        : com.qqmu.jync.model.MqType.KAFKA;
+                if (kafkaTypes.get(project.sourceKafkaId()) != expected) {
+                    throw new ConfigPackageException("error.config.import.sourceKindInvalid");
+                }
             } else {
                 require(databaseIds, project.sourceDbId());
             }
@@ -514,7 +532,7 @@ public class ConfigImportService {
             // exportable and must round-trip; it reports a warning instead.
             SyncTargetKind kind = project.targetKind() == null
                     ? SyncTargetKind.JDBC : project.targetKind();
-            if (sourceKind == SyncSourceKind.KAFKA && kind == SyncTargetKind.KAFKA) {
+            if (sourceKind != SyncSourceKind.JDBC && kind == SyncTargetKind.KAFKA) {
                 // Runtime refuses Kafka -> Kafka; importing such a row would create a
                 // project that looks configured but can never start.
                 throw new ConfigPackageException("error.config.import.kafkaSourceLoop");
@@ -665,6 +683,8 @@ public class ConfigImportService {
         for (ConfigPackageDtos.KafkaTargetDto dto : content.kafkaTargets()) {
             secrets.kafkaPassword.put(dto.id(),
                     translator.toTargetKey(dto.passwordEnc(), sourcePassword, sourceSalt));
+            secrets.kafkaSecretKey.put(dto.id(),
+                    translator.toTargetKey(dto.secretKeyEnc(), sourcePassword, sourceSalt));
             secrets.kafkaTruststorePassword.put(dto.id(),
                     translator.toTargetKey(dto.sslTruststorePasswordEnc(),
                             sourcePassword, sourceSalt));
@@ -970,6 +990,7 @@ public class ConfigImportService {
         private final Map<Long, String> databaseMinerPassword = new HashMap<>();
         private final Map<Long, String> redisPassword = new HashMap<>();
         private final Map<Long, String> kafkaPassword = new HashMap<>();
+        private final Map<Long, String> kafkaSecretKey = new HashMap<>();
         private final Map<Long, String> kafkaTruststorePassword = new HashMap<>();
         private final Map<Long, String> kafkaKeystorePassword = new HashMap<>();
         private final Map<Long, String> kafkaKeyPassword = new HashMap<>();

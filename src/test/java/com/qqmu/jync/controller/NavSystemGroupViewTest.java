@@ -58,7 +58,7 @@ class NavSystemGroupViewTest {
     }
 
     private String render(UserRole role) throws Exception {
-        when(databaseConfigService.findPageByRole(any(), anyInt(), anyInt()))
+        when(databaseConfigService.findPageByRole(any(), any(), anyInt(), anyInt()))
                 .thenReturn(Page.empty());
         return mvc.perform(get("/databases").locale(Locale.SIMPLIFIED_CHINESE).with(as(role)))
                 .andExpect(status().isOk())

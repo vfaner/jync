@@ -788,6 +788,31 @@ consume the JDBC pool.
 - This is still not Jync's internal event transport: it replays business topics into a
   database/cache, unrelated to the sync task's internal queue or Redis Stream.
 
+## RocketMQ target and source
+
+- The MQ target form has a type selector: Kafka or RocketMQ. RocketMQ needs NameServer, topic
+  template, producer group, namespace, AccessKey/SecretKey and optional tags. Sends are
+  synchronous; DELETE is always JSON (no tombstone or compacted-topic semantics), and message
+  size is bounded by the broker.
+- A RocketMQ source needs NameServer, topic, consumer group, tags and initial offset. The broker
+  commits the consumer-group offset only after the target transaction, so delivery remains
+  at-least-once. Precheck checks the NameServer, topic and target.
+- One broker + topic + consumer group may belong to one project only; after changing the target,
+  reset the RocketMQ group offsets as prompted. Fan-out currently supports Kafka targets only.
+
+## CSV bulk import
+
+- The database-connections and ETL-task pages offer "Download template / Import CSV". The
+  connection template carries name, type, role, host, port, database/schema, user, password,
+  extra params, custom URL/driver/jar and Oracle mining credentials. Tasks reference source and
+  target by connection name and support target kind JDBC or KAFKA (Kafka target name), write
+  mode, key columns, cron and enabled state.
+- CSV is plain text and may contain passwords, so import is restricted to writers. Rows are
+  imported independently and failures are listed with their reasons. ETL batches are not part
+  of the task template and must be managed separately.
+- Within Database connections, source and target connections are separate tabs with a name
+  search and independent pagination.
+
 ## Column cleaning rules
 
 - Runs before writing to the target; the source is untouched. Rules are per table and column and

@@ -78,10 +78,15 @@
                                        th:checked="${project.sourceKindOrDefault.name() == 'KAFKA'}">
                                 <span th:text="#{project.sourceKind.kafka}">Kafka topic</span>
                             </label>
+                            <label class="radio-inline">
+                                <input type="radio" name="sourceKind" value="ROCKETMQ"
+                                       th:checked="${project.sourceKindOrDefault.name() == 'ROCKETMQ'}">
+                                <span th:text="#{project.sourceKind.rocketmq}">RocketMQ topic</span>
+                            </label>
                         </div>
                         <input type="hidden" name="sourceKind" th:if="${topologyLocked}"
                                th:value="${project.sourceKindOrDefault.name()}">
-                        <div class="help" th:text="#{project.sourceKind.help}">Kafka source consumes Jync change events from one topic; the target must be a database or Redis.</div>
+                        <div class="help" th:text="#{project.sourceKind.help}">Kafka or RocketMQ source consumes Jync change events from one topic; the target must be a database or Redis.</div>
                     </div>
                     <div class="field" id="project-source-db-field"
                          th:classappend="${project.sourceKindOrDefault.name() == 'JDBC'} ? '' : 'is-hidden'">
@@ -96,13 +101,14 @@
                                th:value="${project.sourceDbId}">
                     </div>
                     <div class="field" id="project-source-kafka-field"
-                         th:classappend="${project.sourceKindOrDefault.name() == 'KAFKA'} ? '' : 'is-hidden'">
-                        <label for="sourceKafkaId" th:text="#{project.sourceKafka}">Kafka source</label>
+                         th:classappend="${project.sourceKindOrDefault.name() != 'JDBC'} ? '' : 'is-hidden'">
+                        <label for="sourceKafkaId" th:text="#{project.sourceMq}">MQ source</label>
                         <select class="select" id="sourceKafkaId" name="sourceKafkaId">
                             <option value="" th:text="#{project.selectDatabase}">-- select --</option>
                             <option th:each="kt : ${kafkaTargets}" th:value="${kt.id}"
                                     th:selected="${project.sourceKafkaId != null and kt.id == project.sourceKafkaId}"
-                                    th:text="|${kt.name} · ${kt.bootstrapServers}|">kafka</option>
+                                    th:attr="data-mq-type=${kt.mqTypeOrDefault.name()}"
+                                    th:text="|${kt.name} · ${kt.mqTypeOrDefault.name()} · ${kt.bootstrapServers}|">mq</option>
                         </select>
                         <input type="hidden" name="sourceKafkaId" th:if="${topologyLocked}"
                                th:value="${project.sourceKafkaId}">
@@ -430,7 +436,8 @@
             var checkedSource = document.querySelector('input[name="sourceKind"]:checked');
             var sourceValue = checkedSource ? checkedSource.value
                     : (sourceKindHidden ? sourceKindHidden.value : 'JDBC');
-            var kafkaSource = sourceValue === 'KAFKA';
+            var mqSource = sourceValue !== 'JDBC';
+            var kafkaSource = mqSource;
             if (sourceDbField) { sourceDbField.classList.toggle('is-hidden', kafkaSource); }
             if (sourceKafkaField) {
                 sourceKafkaField.classList.toggle('is-hidden', !kafkaSource);
@@ -442,6 +449,15 @@
             if (sourceKafkaSelect) {
                 sourceKafkaSelect.disabled = !kafkaSource || topologyLocked;
                 sourceKafkaSelect.required = kafkaSource;
+                for (var i = 0; i < sourceKafkaSelect.options.length; i++) {
+                    var option = sourceKafkaSelect.options[i];
+                    var type = option.getAttribute('data-mq-type');
+                    option.hidden = kafkaSource && type && type !== sourceValue;
+                }
+                if (kafkaSource && sourceKafkaSelect.selectedOptions.length > 0
+                        && sourceKafkaSelect.selectedOptions[0].hidden) {
+                    sourceKafkaSelect.value = '';
+                }
             }
             // Fan-out is fed by a log-CDC source transaction; a Kafka source has none. Disable
             // the hidden target ids so Save clears them instead of bouncing with a generic

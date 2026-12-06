@@ -59,6 +59,8 @@ public class CdcTargetTransactionFactory {
     private final com.qqmu.jync.service.fanout.FanoutRuntimeRegistry fanoutRuntimes;
     private final KafkaTargetService kafkaTargets;
     private final KafkaClients kafkaClients;
+    /** Optional; hand-built factories only serve Kafka/JDBC/Redis. */
+    private com.qqmu.jync.service.kafka.RocketMqClients rocketMqClients;
 
     public CdcTargetTransactionFactory(CdcRuntimeStats stats, int queryTimeoutSeconds) {
         this(stats, queryTimeoutSeconds, null, null, null, null, null, null);
@@ -108,6 +110,11 @@ public class CdcTargetTransactionFactory {
         this(stats, queryTimeoutSeconds, null, null, null, null, kafkaTargets, kafkaClients);
     }
 
+    /** Injected by the consumer manager; unit-built factories leave it null. */
+    public void setRocketMqClients(com.qqmu.jync.service.kafka.RocketMqClients rocketMqClients) {
+        this.rocketMqClients = rocketMqClients;
+    }
+
     public CdcTargetTransaction open(Project project, SyncContext ctx) throws SQLException {
         com.qqmu.jync.service.fanout.FanoutRuntime fanout =
                 fanoutRuntimes == null ? null : fanoutRuntimes.get(project.getId());
@@ -124,13 +131,22 @@ public class CdcTargetTransactionFactory {
                     hashColumnsByTable);
         }
         if (project.getTargetKindOrDefault() == SyncTargetKind.KAFKA) {
+            Long targetId = project.getTargetKafkaId();
+            KafkaTarget target = targetId == null ? null
+                    : kafkaTargets == null ? null : kafkaTargets.find(targetId).orElse(null);
+            if (target != null
+                    && target.getMqTypeOrDefault() == com.qqmu.jync.model.MqType.ROCKETMQ) {
+                if (rocketMqClients == null) {
+                    throw new IllegalStateException("RocketMQ CDC targets need the RocketMQ"
+                            + " client bean; this factory was built without it");
+                }
+                return new com.qqmu.jync.service.kafka.RocketMqCdcTargetTransaction(
+                        ctx, target, rocketMqClients.producer(target), stats);
+            }
             if (kafkaTargets == null || kafkaClients == null) {
                 throw new IllegalStateException("Kafka CDC targets need the Kafka target and"
                         + " client beans; this factory was built without them");
             }
-            Long targetId = project.getTargetKafkaId();
-            KafkaTarget target = targetId == null ? null
-                    : kafkaTargets.find(targetId).orElse(null);
             if (target == null) {
                 throw new IllegalStateException("Kafka target is not configured for project "
                         + project.getId());

@@ -212,8 +212,12 @@ public class SyncPrecheckService {
                     "precheck.kafka.clusterFailed", messageOf(e)));
         }
         try {
-            String topic = com.qqmu.jync.service.kafka.KafkaTopics.resolve(
-                    target.getTopicTemplate(), project.getId(), null, "sample");
+            String topic = target.getMqTypeOrDefault()
+                    == com.qqmu.jync.model.MqType.ROCKETMQ
+                    ? com.qqmu.jync.service.kafka.RocketMqTopics.resolve(
+                            target.getTopicTemplate(), project.getId(), null, "sample")
+                    : com.qqmu.jync.service.kafka.KafkaTopics.resolve(
+                            target.getTopicTemplate(), project.getId(), null, "sample");
             checks.add(ok("precheck.kafka.topicOk", PROJECT, topic, "precheck.kafka.topicOk",
                     target.getTopicTemplate()));
         } catch (RuntimeException e) {

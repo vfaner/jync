@@ -44,6 +44,8 @@ public class KafkaEtlRunner {
     private final KafkaTargetService kafkaTargets;
     private final KafkaClients kafkaClients;
     private final SyncProperties properties;
+    @Autowired(required = false)
+    private com.qqmu.jync.service.kafka.RocketMqClients rocketMqClients;
     private final KafkaEventCodec codec = new KafkaEventCodec();
 
     @Autowired
@@ -69,6 +71,9 @@ public class KafkaEtlRunner {
                 throw new EtlProgramException("error.etl.kafka.target.missing");
             }
             validate(task, target);
+            if (target.getMqTypeOrDefault() == com.qqmu.jync.model.MqType.ROCKETMQ) {
+                return runRocketMq(task, sourceConfig, target, connections, progress, control);
+            }
             // Variables are resolved before opening the source, exactly like the JDBC runner.
             EtlTask resolved = EtlSqlVariables.resolve(task,
                     !EtlTaskValidation.isNativeMongo(sourceConfig), java.time.Clock.systemDefaultZone(),
@@ -172,6 +177,88 @@ public class KafkaEtlRunner {
         }
     }
 
+    private EtlRunResult runRocketMq(EtlTask task, DatabaseConfig sourceConfig, KafkaTarget target,
+                                     EtlConnectionProvider connections,
+                                     EtlRunner.ProgressListener progress,
+                                     EtlRunControl.Handle control) {
+        long rowsRead = 0;
+        long rowsWritten = 0;
+        if (rocketMqClients == null) {
+            return EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM,
+                    "RocketMQ client is not wired");
+        }
+        try {
+            EtlTask resolved = EtlSqlVariables.resolve(task,
+                    !EtlTaskValidation.isNativeMongo(sourceConfig),
+                    java.time.Clock.systemDefaultZone(), null);
+            List<String> keys = EtlUpsertSql.parse(resolved.getUpsertKeyColumns());
+            String topic = com.qqmu.jync.service.kafka.RocketMqTopics.resolve(
+                    target.getTopicTemplate(),
+                    resolved.getBatchId() != null ? resolved.getBatchId() : resolved.getId(),
+                    sourceConfig.getSchemaName(), resolved.getTargetTable());
+            org.apache.rocketmq.client.producer.DefaultMQProducer producer =
+                    rocketMqClients.producer(target);
+            try (EtlSource source = sourceFactory.open(sourceConfig, connections);
+                 EtlSourceCursor cursor = source.query(resolved, null)) {
+                if (control != null) {
+                    control.attach(cursor);
+                }
+                List<EtlSourceColumn> columns = cursor.columns();
+                List<String> names = columns.stream().map(EtlSourceColumn::name).toList();
+                List<String> resolvedKeys = EtlUpsertSql.resolve(names, keys);
+                if (resolvedKeys.isEmpty()) {
+                    throw new EtlProgramException("error.etl.upsertKey.required");
+                }
+                CdcTableBinding binding = binding(sourceConfig, resolved, columns, resolvedKeys);
+                while (cursor.next()) {
+                    if (control != null && control.isCancelled()) {
+                        return EtlRunResult.canceled(rowsRead, rowsWritten,
+                                control.cancelReason());
+                    }
+                    rowsRead++;
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    for (int i = 0; i < columns.size(); i++) {
+                        row.put(columns.get(i).name(), cursor.getObject(i + 1));
+                    }
+                    String key = codec.key(binding, row, target.getKeyMode());
+                    if (key == null) {
+                        throw new EtlProgramException("error.etl.kafka.keyInvalid");
+                    }
+                    String value = codec.upsert(binding, row, taskId(resolved), null);
+                    if (value == null) {
+                        throw new EtlProgramException("error.etl.kafka.encode.failed");
+                    }
+                    org.apache.rocketmq.common.message.Message message =
+                            new org.apache.rocketmq.common.message.Message(topic,
+                                    target.getTags() == null || target.getTags().isBlank()
+                                            ? null : target.getTags(),
+                                    key, value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    message.putUserProperty("jync-op", KafkaEventCodec.OP_UPSERT);
+                    message.putUserProperty("jync-table", nullSafe(resolved.getTargetTable()));
+                    message.putUserProperty("jync-schema", nullSafe(sourceConfig.getSchemaName()));
+                    message.putUserProperty("jync-etl-task",
+                            String.valueOf(taskId(resolved)));
+                    producer.send(message);
+                    rowsWritten++;
+                    if (progress != null && rowsRead % properties.getBatchSize() == 0) {
+                        progress.onProgress(rowsRead, rowsWritten);
+                    }
+                }
+                if (progress != null) {
+                    progress.onProgress(rowsRead, rowsWritten);
+                }
+                return EtlRunResult.success(rowsRead, rowsWritten);
+            }
+        } catch (EtlProgramException e) {
+            return EtlRunResult.failure(rowsRead, rowsWritten,
+                    rowsWritten > 0 ? EtlRunResult.Side.TARGET : EtlRunResult.Side.PROGRAM,
+                    e.getMessage());
+        } catch (Exception e) {
+            return EtlRunResult.failure(rowsRead, rowsWritten, EtlRunResult.Side.TARGET,
+                    e.getMessage() == null ? e.toString() : e.getMessage());
+        }
+    }
+
     private void validate(EtlTask task, KafkaTarget target) {
         EtlWriteMode mode = task.getWriteMode() == null
                 ? EtlWriteMode.OVERWRITE : task.getWriteMode();
@@ -191,9 +278,16 @@ public class KafkaEtlRunner {
             throw new EtlProgramException("error.etl.kafka.tableRequired");
         }
         // One bad template must fail before the query reads a single row.
-        KafkaTopics.resolve(target.getTopicTemplate(),
-                task.getBatchId() != null ? task.getBatchId() : task.getId(),
-                null, task.getTargetTable());
+        if (target.getMqTypeOrDefault() == com.qqmu.jync.model.MqType.ROCKETMQ) {
+            com.qqmu.jync.service.kafka.RocketMqTopics.resolve(
+                    target.getTopicTemplate(),
+                    task.getBatchId() != null ? task.getBatchId() : task.getId(),
+                    null, task.getTargetTable());
+        } else {
+            KafkaTopics.resolve(target.getTopicTemplate(),
+                    task.getBatchId() != null ? task.getBatchId() : task.getId(),
+                    null, task.getTargetTable());
+        }
     }
 
     private static CdcTableBinding binding(DatabaseConfig source, EtlTask task,

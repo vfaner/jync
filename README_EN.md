@@ -22,10 +22,10 @@ start one jar, open the browser, and build continuous **schema + data** synchron
 Elasticsearch / OpenSearch → Easysearch, MongoDB → MongoDB, and MongoDB → KingbaseES.
 
 No Kafka, Flink or ZooKeeper cluster is required to run Jync, and there is no job code to write.
-When event-driven delivery is useful, log CDC changes can be published straight to Kafka
-(optional target). Apache-2.0 licensed and fully self-hostable, including air-gapped networks.
-It covers full loads, polling, log CDC, ETL, Redis cache projections, Kafka event targets and
-one-source-many-target fan-out, with an optional AI operations assistant.
+When event-driven delivery is useful, log CDC changes can be published straight to Kafka or
+RocketMQ (optional target). Apache-2.0 licensed and fully self-hostable, including air-gapped networks.
+It covers full loads, polling, log CDC, ETL, Redis cache projections, Kafka / RocketMQ event
+targets and sources, and one-source-many-target fan-out, with an optional AI operations assistant.
 
 ## Highlights
 
@@ -43,10 +43,11 @@ one-source-many-target fan-out, with an optional AI operations assistant.
   UPSERT, variables, resumable runs, precheck and run history.
 - **Redis cache projection**: project selected tables into Redis (key prefix, TTL and value
   format), with CDC updates and deletes applied.
-- **Kafka event target**: publish log CDC changes as per-row JSON events (UPSERT / DELETE /
-  SNAPSHOT), with a single topic or `{table}` / `{schema}` / `{projectId}` templates, pk-only
-  keys, tombstones for DELETE, an initial snapshot switch, SASL/SSL (custom truststore or
-  keystore) and producer tuning. It can also be an additional sink of a one-source-many-target
+- **Message-queue event target (Kafka / RocketMQ)**: publish log CDC changes as per-row JSON
+  events (UPSERT / DELETE / SNAPSHOT), with a single topic or `{table}` / `{schema}` /
+  `{projectId}` templates, pk-only keys, tombstones for DELETE (Kafka), an initial snapshot
+  switch, SASL/SSL and producer tuning (Kafka), NameServer / producer group / namespace /
+  AK-SK / tags (RocketMQ). Kafka can also be an additional sink of a one-source-many-target
   project, so one capture lands in a database and publishes to Kafka at the same time.
 - **Dedicated migrations**: Elasticsearch / OpenSearch → Easysearch, MongoDB → MongoDB and
   MongoDB → KingbaseES, with their own connection model, precheck, progress/cancel and run history.
@@ -118,9 +119,10 @@ and the separate dedicated-migration chains.
   have no log CDC — polling or full comparison only.
 - **Redis is a target**: each row is projected to a JSON / HASH entry via CDC, with TTL, prefix
   sweep and baseline rebuild.
-- **Kafka is an event target**: log CDC changes are published as per-row JSON events for
-  idempotent `(table, pk)` consumption, with an initial snapshot switch, topic templates and
-  SASL/SSL.
+- **Kafka / RocketMQ can be an event target or a source**: log CDC changes are published as
+  per-row JSON events for idempotent `(table, pk)` consumption, with an initial snapshot
+  switch, topic templates and SASL/SSL or NameServer/AK-SK; an MQ source replays those events
+  into JDBC or Redis after committing each target transaction.
 - **Custom databases**: JDBC URL + driver class + driver jar, loaded at runtime in an isolated
   class loader.
 - **Driver not bundled**: GBase, ShenTong Oscar, GaussDB, SAP HANA, ClickHouse, Hive, Impala,
@@ -244,7 +246,7 @@ com.qqmu.jync
 ## Docs and tests
 
 - **Configuration and tuning**: [docs/configuration.md](docs/configuration.md)
-- **Kafka event target**: [docs/kafka-target.md](docs/kafka-target.md)
+- **Message-queue event target (Kafka / RocketMQ)**: [docs/kafka-target.md](docs/kafka-target.md)
 - **Container deployment**: [docs/deploy-container.md](docs/deploy-container.md)
 - **Security and data boundary**: [docs/security-data-boundary.md](docs/security-data-boundary.md)
 - **Known limitations**: [docs/known-limitations.md](docs/known-limitations.md)

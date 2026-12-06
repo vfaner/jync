@@ -317,6 +317,8 @@ public class ConfigExportService {
 
     private static ConfigPackageDtos.KafkaTargetDto toDto(KafkaTarget target) {
         return new ConfigPackageDtos.KafkaTargetDto(target.getId(), target.getName(),
+                target.getMqTypeOrDefault(), target.getProducerGroup(), target.getAccessKey(),
+                target.getSecretKeyEnc(), target.getNamespace(), target.getTags(),
                 target.getBootstrapServers(), target.getTopicTemplate(), target.getClientId(),
                 target.getSecurityProtocol(), target.getSaslMechanism(), target.getSaslUsername(),
                 target.getSaslPasswordEnc(), target.isSkipFullLoad(),

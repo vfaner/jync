@@ -1,5 +1,7 @@
 package com.qqmu.jync.controller;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -9,6 +11,10 @@ import java.util.Map;
 import java.util.Set;
 
 import org.springframework.data.domain.PageRequest;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
@@ -18,6 +24,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 import org.springframework.web.util.UriComponentsBuilder;
 
@@ -40,6 +47,8 @@ import com.qqmu.jync.service.etl.EtlProgressStore;
 import com.qqmu.jync.service.etl.EtlScheduler;
 import com.qqmu.jync.service.etl.EtlTaskService;
 import com.qqmu.jync.service.etl.EtlTrendChart;
+import com.qqmu.jync.service.bulk.BulkEtlCsvService;
+import com.qqmu.jync.service.bulk.BulkImportResult;
 
 /**
  * Server-rendered ETL task management.
@@ -55,6 +64,8 @@ import com.qqmu.jync.service.etl.EtlTrendChart;
 public class EtlController {
 
     private final EtlTaskService etlTaskService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private BulkEtlCsvService csvImport;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private EtlScheduler etlScheduler;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -306,6 +317,36 @@ public class EtlController {
         model.addAttribute("latestRunSummary",
                 latest ? task.getLastRunResult() : null);
         return "etl-run-detail";
+    }
+
+    @GetMapping("/import/template")
+    public ResponseEntity<byte[]> importTemplate() {
+        byte[] body = ("\uFEFF" + BulkEtlCsvService.HEADER + "\n")
+                .getBytes(StandardCharsets.UTF_8);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename("jync-etl-tasks.csv", StandardCharsets.UTF_8)
+                        .build().toString())
+                .contentType(MediaType.parseMediaType("text/csv;charset=UTF-8"))
+                .body(body);
+    }
+
+    @PostMapping("/import")
+    public String importCsv(@RequestParam("file") MultipartFile file,
+                            RedirectAttributes flash) {
+        if (!AccessGuard.current().canWrite()) {
+            throw new org.springframework.security.access.AccessDeniedException("error.forbidden");
+        }
+        try {
+            BulkImportResult result = csvImport.importCsv(file.getInputStream(),
+                    AccessGuard.current());
+            flash.addFlashAttribute("importReport", result);
+            flash.addFlashAttribute("message", "msg.csv.imported");
+        } catch (IOException | RuntimeException e) {
+            flash.addFlashAttribute("error", e.getMessage() == null
+                    ? "error.csv.import" : e.getMessage());
+        }
+        return "redirect:/etl?view=TASKS";
     }
 
     @GetMapping("/new")

@@ -59,6 +59,9 @@ public class ClusterNodeService {
     /** Optional so service unit tests keep the constructor; Spring injects it. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.kafka.KafkaSourceManager kafkaSources;
+    /** Optional for the same reason; a RocketMQ source holds its lease the same way. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.RocketMqSourceManager rocketMqSources;
 
     private ScheduledExecutorService heartbeat;
 
@@ -232,6 +235,14 @@ public class ClusterNodeService {
                 kafkaSources.drain();
             } catch (RuntimeException e) {
                 log.warn("Stopping Kafka source consumers during drain failed: {}", e.toString());
+            }
+        }
+        if (rocketMqSources != null) {
+            try {
+                rocketMqSources.drain();
+            } catch (RuntimeException e) {
+                log.warn("Stopping RocketMQ source consumers during drain failed: {}",
+                        e.toString());
             }
         }
         try {

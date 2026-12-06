@@ -6,6 +6,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -362,6 +363,12 @@ public class GenericMetadataReader implements MetadataReader {
         // Product-specific autoincrement detection beyond JDBC IS_AUTOINCREMENT (e.g. the
         // 11g sequence+trigger emulation, or identity views the driver misreports).
         enrichAutoIncrementColumns(conn, schema, table);
+        // PgJDBC reports IS_AUTOINCREMENT=YES for ANY column whose default is nextval(...),
+        // including varchar/uuid/text. PostgreSQL's SERIAL fallback then changed a
+        // varchar(36) source into serial on the target. Identity/serial columns exist only on
+        // integer/exact-numeric types on every supported product, so a non-numeric flag is a
+        // driver artifact and must not reach the DDL planner.
+        normalizeAutoIncrementTypes(table);
 
         if (includeDetail) {
             table.setIndexes(readIndexes(conn, schema, tableName, pkUpper));
@@ -495,6 +502,22 @@ public class GenericMetadataReader implements MetadataReader {
     protected void enrichAutoIncrementColumns(Connection conn, String schema, TableMeta table)
             throws SQLException {
         // no-op by default
+    }
+
+    private static void normalizeAutoIncrementTypes(TableMeta table) {
+        for (ColumnMeta column : table.getColumns()) {
+            if (column.isAutoIncrement() && !isIdentityNumeric(column.getJdbcType())) {
+                log.debug("Ignoring auto-increment on non-numeric column {} ({})",
+                        column.getName(), column.getTypeName());
+                column.setAutoIncrement(false);
+            }
+        }
+    }
+
+    private static boolean isIdentityNumeric(int jdbcType) {
+        return jdbcType == Types.TINYINT || jdbcType == Types.SMALLINT
+                || jdbcType == Types.INTEGER || jdbcType == Types.BIGINT
+                || jdbcType == Types.NUMERIC || jdbcType == Types.DECIMAL;
     }
 
     /** {@code IS_AUTOINCREMENT} is optional in JDBC; absence is not an error. */

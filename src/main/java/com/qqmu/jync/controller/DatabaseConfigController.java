@@ -1,7 +1,13 @@
 package com.qqmu.jync.controller;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
 import org.springframework.util.StringUtils;
 import org.springframework.ui.Model;
@@ -11,6 +17,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
 import com.qqmu.jync.service.auth.AccessGuard;
@@ -20,6 +27,8 @@ import com.qqmu.jync.model.DatabaseCategory;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.service.DatabaseConfigService;
+import com.qqmu.jync.service.bulk.BulkConnectionCsvService;
+import com.qqmu.jync.service.bulk.BulkImportResult;
 import com.qqmu.jync.service.connection.DriverPresence;
 
 import lombok.extern.slf4j.Slf4j;
@@ -33,20 +42,60 @@ public class DatabaseConfigController {
     static final int PAGE_SIZE = 10;
 
     private final DatabaseConfigService service;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private BulkConnectionCsvService csvImport;
 
     public DatabaseConfigController(DatabaseConfigService service) {
         this.service = service;
     }
 
     @GetMapping
-    public String list(@RequestParam(defaultValue = "0") int sourcePage,
+    public String list(@RequestParam(defaultValue = "SOURCE") String view,
+                       @RequestParam(required = false) String q,
+                       @RequestParam(defaultValue = "0") int sourcePage,
                        @RequestParam(defaultValue = "0") int targetPage,
                        Model model) {
-        model.addAttribute("sources",
-                service.findPageByRole(ConnectionRole.SOURCE, sourcePage, PAGE_SIZE));
-        model.addAttribute("targets",
-                service.findPageByRole(ConnectionRole.TARGET, targetPage, PAGE_SIZE));
+        ConnectionRole role = "TARGET".equalsIgnoreCase(view)
+                ? ConnectionRole.TARGET : ConnectionRole.SOURCE;
+        int page = role == ConnectionRole.TARGET ? targetPage : sourcePage;
+        model.addAttribute("view", role.name());
+        model.addAttribute("q", q == null ? "" : q.trim());
+        model.addAttribute("connections", service.findPageByRole(role, q, page, PAGE_SIZE));
+        model.addAttribute("sourceCount", service.countByRole(ConnectionRole.SOURCE));
+        model.addAttribute("targetCount", service.countByRole(ConnectionRole.TARGET));
+        model.addAttribute("sourcePage", sourcePage);
+        model.addAttribute("targetPage", targetPage);
         return "database-configs";
+    }
+
+    @GetMapping("/import/template")
+    public ResponseEntity<byte[]> importTemplate() {
+        byte[] body = ("\uFEFF" + BulkConnectionCsvService.HEADER + "\n")
+                .getBytes(StandardCharsets.UTF_8);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename("jync-database-connections.csv", StandardCharsets.UTF_8)
+                        .build().toString())
+                .contentType(MediaType.parseMediaType("text/csv;charset=UTF-8"))
+                .body(body);
+    }
+
+    @PostMapping("/import")
+    public String importCsv(@RequestParam("file") MultipartFile file,
+                            RedirectAttributes flash) {
+        if (!AccessGuard.current().canWrite()) {
+            throw new org.springframework.security.access.AccessDeniedException("error.forbidden");
+        }
+        try {
+            BulkImportResult result = csvImport.importCsv(file.getInputStream(),
+                    AccessGuard.current());
+            flash.addFlashAttribute("importReport", result);
+            flash.addFlashAttribute("message", "msg.csv.imported");
+        } catch (IOException | RuntimeException e) {
+            flash.addFlashAttribute("error", e.getMessage() == null
+                    ? "error.csv.import" : e.getMessage());
+        }
+        return "redirect:/databases";
     }
 
     @GetMapping("/new")
@@ -159,7 +208,9 @@ public class DatabaseConfigController {
         try {
             service.save(form.toEntity(), rawPassword, rawMinerPassword, AccessGuard.current());
             flash.addFlashAttribute("message", "msg.connection.saved");
-            return "redirect:/databases";
+            // Land on the tab the new/edited row lives in; the list defaults to SOURCE.
+            return form.getRole() == ConnectionRole.TARGET
+                    ? "redirect:/databases?view=TARGET" : "redirect:/databases?view=SOURCE";
         } catch (IllegalArgumentException | IllegalStateException e) {
             flash.addFlashAttribute("error", e.getMessage());
             // Send the user back to the form rather than losing their input to a list page.
@@ -171,12 +222,15 @@ public class DatabaseConfigController {
 
     @PostMapping("/{id}/delete")
     public String delete(@PathVariable Long id, RedirectAttributes flash) {
+        ConnectionRole role = service.findById(id).map(DatabaseConfig::getRole)
+                .orElse(ConnectionRole.SOURCE);
         try {
             service.delete(id, AccessGuard.current());
             flash.addFlashAttribute("message", "msg.connection.deleted");
         } catch (IllegalArgumentException | IllegalStateException e) {
             flash.addFlashAttribute("error", e.getMessage());
         }
-        return "redirect:/databases";
+        return role == ConnectionRole.TARGET
+                ? "redirect:/databases?view=TARGET" : "redirect:/databases?view=SOURCE";
     }
 }

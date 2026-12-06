@@ -1431,8 +1431,11 @@ public class EtlBatchService {
     private static String kafkaTopic(KafkaTarget target, Long batchId, String schema,
                                      String table) {
         try {
-            return com.qqmu.jync.service.kafka.KafkaTopics.resolve(
-                    target.getTopicTemplate(), batchId, schema, table);
+            return target.getMqTypeOrDefault() == com.qqmu.jync.model.MqType.ROCKETMQ
+                    ? com.qqmu.jync.service.kafka.RocketMqTopics.resolve(
+                            target.getTopicTemplate(), batchId, schema, table)
+                    : com.qqmu.jync.service.kafka.KafkaTopics.resolve(
+                            target.getTopicTemplate(), batchId, schema, table);
         } catch (RuntimeException e) {
             return table.toUpperCase(java.util.Locale.ROOT);
         }

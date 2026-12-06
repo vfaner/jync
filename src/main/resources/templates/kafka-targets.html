@@ -71,7 +71,11 @@
                         <td style="font-weight:600" th:text="${target.name}">events</td>
                         <td class="mono small" th:text="${target.bootstrapServers}">localhost:9092</td>
                         <td class="mono small" th:text="${target.topicTemplate}">jync-changes</td>
-                        <td class="small" th:text="${target.securityProtocol}">PLAINTEXT</td>
+                        <td class="small">
+                            <span class="badge badge-brand" th:text="${target.mqTypeOrDefault.name()}">KAFKA</span>
+                            <span th:if="${target.mqTypeOrDefault.name() == 'KAFKA'}"
+                                  th:text="' · ' + ${target.securityProtocol}"> · PLAINTEXT</span>
+                        </td>
                         <td class="small"
                             th:text="${target.skipFullLoad} ? #{kafka.targets.snapshot.skip} : #{kafka.targets.snapshot.send}">Send</td>
                         <td th:if="${canWrite}" class="health-cell"

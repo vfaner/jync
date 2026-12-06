@@ -37,10 +37,10 @@ public class ListKafkaTargetsTool implements SupportTool {
     }
 
     public String description() {
-        return "List Kafka business sinks with id, name, topic template, key mode, delete "
-                + "format, snapshot switch, security protocol and owner. Never returns broker "
-                + "hosts or credentials. Use it to answer which Kafka outputs exist and how "
-                + "they publish events; project_status shows which one a project uses.";
+        return "List Kafka/RocketMQ message endpoints with id, name, MQ type, topic template, "
+                + "key mode, delete format, snapshot switch, security protocol and owner. Never "
+                + "returns broker hosts or credentials. Use it to answer which MQ outputs/sources "
+                + "exist; project_status shows which one a project uses.";
     }
 
     public Map<String, Object> parameters() {
@@ -68,11 +68,16 @@ public class ListKafkaTargetsTool implements SupportTool {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", target.getId());
             row.put("name", target.getName());
+            row.put("mqType", target.getMqTypeOrDefault().name());
             row.put("topicTemplate", target.getTopicTemplate());
+            row.put("producerGroup", target.getProducerGroup());
+            row.put("namespace", target.getNamespace());
+            row.put("tags", target.getTags());
             row.put("keyMode", target.getKeyMode() == null
                     ? "TABLE_AND_PK" : target.getKeyMode().name());
-            row.put("deleteFormat", target.isTombstoneDeletes()
-                    ? "TOMBSTONE" : "JSON");
+            row.put("deleteFormat", target.getMqTypeOrDefault()
+                    == com.qqmu.jync.model.MqType.ROCKETMQ ? "JSON"
+                    : (target.isTombstoneDeletes() ? "TOMBSTONE" : "JSON"));
             row.put("skipFullLoad", target.isSkipFullLoad());
             row.put("securityProtocol", target.getSecurityProtocol());
             row.put("owner", target.getOwnerUsername());

@@ -148,6 +148,8 @@ public class ProjectService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.kafka.KafkaSourceManager kafkaSourceManager;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.RocketMqSourceManager rocketMqSourceManager;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.repository.KafkaSourceOffsetRepository kafkaSourceOffsets;
 
     /**
@@ -388,13 +390,13 @@ public class ProjectService {
                 throw new IllegalArgumentException("error.project.name.duplicate");
             }
         });
-        boolean kafkaSource = project.getSourceKindOrDefault() == SyncSourceKind.KAFKA;
-        if (!kafkaSource && project.getSourceDbId() != null
+        boolean mqSource = project.getSourceKindOrDefault() != SyncSourceKind.JDBC;
+        if (!mqSource && project.getSourceDbId() != null
                 && project.getSourceDbId().equals(project.getTargetDbId())) {
             // Syncing a database onto itself would loop changes back onto the source.
             throw new IllegalArgumentException("error.project.same.database");
         }
-        if (kafkaSource) {
+        if (mqSource) {
             if (project.getSourceKafkaId() == null) {
                 throw new IllegalArgumentException("error.project.kafkaSource.target.required");
             }
@@ -405,6 +407,12 @@ public class ProjectService {
                     .findById(project.getSourceKafkaId())
                     .orElseThrow(() -> new IllegalArgumentException(
                             "error.project.kafkaSource.target.required"));
+            com.qqmu.jync.model.MqType expected = project.getSourceKindOrDefault()
+                    == SyncSourceKind.KAFKA ? com.qqmu.jync.model.MqType.KAFKA
+                    : com.qqmu.jync.model.MqType.ROCKETMQ;
+            if (source.getMqTypeOrDefault() != expected) {
+                throw new IllegalArgumentException("error.project.mqSource.typeMismatch");
+            }
             Ownership.requireReferenceable(source.getOwnerUsername(), source.getName(), actor);
             // The source id lives in its own namespace; a stale database id from a form the
             // user switched away from must not survive into the row.
@@ -427,7 +435,7 @@ public class ProjectService {
             RedisTarget redisTarget = redisPolicy.requireTarget(project);
             Ownership.requireReferenceable(
                     redisTarget.getOwnerUsername(), redisTarget.getName(), actor);
-            if (!kafkaSource) {
+            if (!mqSource) {
                 redisPolicy.requireCdcCapableSource(project.getSourceDbId() == null ? null
                         : databaseConfigRepository.findById(project.getSourceDbId()).orElse(null));
             }
@@ -438,8 +446,8 @@ public class ProjectService {
             project.setTargetDbId(null);
             project.setTargetKafkaId(null);
         } else if (project.getTargetKindOrDefault() == SyncTargetKind.KAFKA) {
-            if (kafkaSource) {
-                // Kafka -> Kafka would build a replay loop with no database/cache in between.
+            if (mqSource) {
+                // MQ -> MQ would build a replay loop with no database/cache in between.
                 throw new IllegalArgumentException("error.project.kafkaSource.targetLoop");
             }
             if (project.getTargetKafkaId() == null) {
@@ -529,7 +537,7 @@ public class ProjectService {
             project.setEnabled(existing.getEnabled());
             project.setSyncConfig(existing.getSyncConfig());
             project.setCreatedAt(existing.getCreatedAt());
-            if (kafkaSource && existing.getSourceKindOrDefault() != SyncSourceKind.KAFKA) {
+            if (mqSource && existing.getSourceKindOrDefault() == SyncSourceKind.JDBC) {
                 // A database project carries an object selection the Kafka source page does
                 // not render. Left in place it would silently drop events for every table
                 // outside that old selection. A source-kind switch resets the stream anyway.
@@ -543,7 +551,7 @@ public class ProjectService {
                 }
             }
         }
-        if (!kafkaSource && isNew && project.getTargetKindOrDefault() == SyncTargetKind.KAFKA
+        if (!mqSource && isNew && project.getTargetKindOrDefault() == SyncTargetKind.KAFKA
                 && (project.getSyncConfig() == null || project.getSyncConfig().isBlank())
                 && project.getSourceDbId() != null) {
             DatabaseConfig source = databaseConfigRepository
@@ -604,21 +612,25 @@ public class ProjectService {
                 AuditDetail.of("audit.detail.projectSave",
                         isNew ? "@created" : "@updated", saved.getName()));
 
-        if (kafkaSource && targetChanged) {
+        if (mqSource && targetChanged) {
             // The Kafka group is the real resume point; without resetting it the new target
             // starts at the old target's position and never receives the earlier events.
             afterCommit(saved.getId(), "kafka-source-target-reset", () -> {
                 if (kafkaSourceOffsets != null) {
                     kafkaSourceOffsets.deleteByProjectId(saved.getId());
                 }
-                if (kafkaSourceManager != null) {
-                    try {
+                try {
+                    if (saved.getSourceKindOrDefault() == SyncSourceKind.ROCKETMQ
+                            && rocketMqSourceManager != null) {
+                        rocketMqSourceManager.resetConsumerGroup(saved);
+                    } else if (saved.getSourceKindOrDefault() == SyncSourceKind.KAFKA
+                            && kafkaSourceManager != null) {
                         kafkaSourceManager.resetConsumerGroup(saved);
-                    } catch (RuntimeException e) {
-                        log.warn("Could not reset the Kafka consumer group of project {} after"
-                                + " its target changed; reset the group offsets manually in"
-                                + " Kafka before the next start: {}", saved.getId(), e.getMessage());
                     }
+                } catch (RuntimeException e) {
+                    log.warn("Could not reset the MQ consumer group of project {} after"
+                            + " its target changed; reset the group offsets manually before"
+                            + " the next start: {}", saved.getId(), e.getMessage());
                 }
             });
         }
@@ -798,7 +810,7 @@ public class ProjectService {
     public void updateSchedule(Long projectId, String cronExpression, AccessGuard actor) {
         Project project = require(projectId);
         actor.requireEditable(project.getOwnerUsername());
-        if (project.getSourceKindOrDefault() == SyncSourceKind.KAFKA) {
+        if (project.getSourceKindOrDefault() != SyncSourceKind.JDBC) {
             throw new IllegalStateException("error.project.kafkaSource.continuous");
         }
         if (isRunning(project)) {
@@ -915,10 +927,10 @@ public class ProjectService {
                                    java.util.List<Long> kafkaTargets, String transport,
                                    Long redisTargetId) {
         Project project = require(projectId);
-        if (project.getSourceKindOrDefault() == SyncSourceKind.KAFKA
+        if (project.getSourceKindOrDefault() != SyncSourceKind.JDBC
                 && (extraTargets != null && !extraTargets.isEmpty()
                     || kafkaTargets != null && !kafkaTargets.isEmpty())) {
-            // Fan-out is fed by one log-CDC source transaction; a Kafka source has none.
+            // Fan-out is fed by one log-CDC source transaction; an MQ source has none.
             throw new IllegalArgumentException("error.project.fanout.requires.binlog");
         }
         SyncConfig config = loadConfig(project);
@@ -934,6 +946,16 @@ public class ProjectService {
         // targets use the negated id (see FanoutBaselineService.Target).
         java.util.List<Long> oldKeys = fanoutKeys(old, oldKafka);
         java.util.List<Long> newKeys = fanoutKeys(clean, cleanKafka);
+        if (!cleanKafka.isEmpty() && kafkaTargetRepository != null) {
+            for (Long kafkaId : cleanKafka) {
+                com.qqmu.jync.model.KafkaTarget target = kafkaTargetRepository
+                        .findById(kafkaId).orElse(null);
+                if (target == null
+                        || target.getMqTypeOrDefault() != com.qqmu.jync.model.MqType.KAFKA) {
+                    throw new IllegalArgumentException("error.project.fanout.invalid");
+                }
+            }
+        }
         boolean targetsChanged = !new java.util.HashSet<>(oldKeys)
                 .equals(new java.util.HashSet<>(newKeys));
         boolean fanout = !clean.isEmpty() || !cleanKafka.isEmpty();
@@ -1268,8 +1290,8 @@ public class ProjectService {
                               AccessGuard actor) {
         Project project = require(projectId);
         actor.requireEditable(project.getOwnerUsername());
-        if (project.getSourceKindOrDefault() == SyncSourceKind.KAFKA) {
-            // A Kafka source has no capture strategy, cursors or object selection; only its
+        if (project.getSourceKindOrDefault() != SyncSourceKind.JDBC) {
+            // An MQ source has no capture strategy, cursors or object selection; only its
             // topic/group/offset contract is configurable. Writing it here keeps every
             // database-specific branch below (strategy gate, baseline rules) out of the way.
             validateKafkaSourceConfig(project, config);
@@ -1686,8 +1708,8 @@ public class ProjectService {
     public void start(Long projectId, AccessGuard actor) {
         Project project = require(projectId);
         actor.requireEditable(project.getOwnerUsername());
-        if (project.getSourceKindOrDefault() == SyncSourceKind.KAFKA) {
-            startKafkaSource(project);
+        if (project.getSourceKindOrDefault() != SyncSourceKind.JDBC) {
+            startMqSource(project);
             return;
         }
         // A Redis target replaces the JDBC one, so its projects have no targetDbId at all.
@@ -1741,8 +1763,12 @@ public class ProjectService {
                 if (kafkaId == null || !kafkaSeen.add(kafkaId)) {
                     throw new IllegalStateException("error.project.fanout.invalid");
                 }
-                if (kafkaTargetRepository == null
-                        || kafkaTargetRepository.findById(kafkaId).isEmpty()) {
+                com.qqmu.jync.model.KafkaTarget extra = kafkaTargetRepository == null
+                        ? null : kafkaTargetRepository.findById(kafkaId).orElse(null);
+                if (extra == null
+                        || extra.getMqTypeOrDefault() != com.qqmu.jync.model.MqType.KAFKA) {
+                    // The fan-out applier speaks the Kafka protocol; a RocketMQ extra target
+                    // would silently never receive the shared stream.
                     throw new IllegalStateException("error.project.fanout.invalid");
                 }
             }
@@ -1813,14 +1839,31 @@ public class ProjectService {
         log.info("Started sync for project '{}'", saved.getName());
     }
 
-    /** Kafka source: a continuous consumer, not a Quartz schedule. */
-    private void startKafkaSource(Project project) {
+    private void stopMqSource(Project project) {
+        if (project.getSourceKindOrDefault() == SyncSourceKind.ROCKETMQ) {
+            if (rocketMqSourceManager != null) {
+                rocketMqSourceManager.ensureStopped(project.getId());
+            }
+        } else if (kafkaSourceManager != null) {
+            kafkaSourceManager.ensureStopped(project.getId());
+        }
+    }
+
+    /** MQ source: a continuous consumer, not a Quartz schedule. */
+    private void startMqSource(Project project) {
         if (project.getSourceKafkaId() == null) {
             throw new IllegalStateException("error.project.kafkaSource.target.required");
         }
-        if (kafkaTargetRepository == null || kafkaTargetRepository
-                .findById(project.getSourceKafkaId()).isEmpty()) {
+        com.qqmu.jync.model.KafkaTarget sourceTarget = kafkaTargetRepository == null
+                ? null : kafkaTargetRepository.findById(project.getSourceKafkaId()).orElse(null);
+        if (sourceTarget == null) {
             throw new IllegalStateException("error.project.kafkaSource.target.required");
+        }
+        com.qqmu.jync.model.MqType expected = project.getSourceKindOrDefault()
+                == SyncSourceKind.KAFKA ? com.qqmu.jync.model.MqType.KAFKA
+                : com.qqmu.jync.model.MqType.ROCKETMQ;
+        if (sourceTarget.getMqTypeOrDefault() != expected) {
+            throw new IllegalStateException("error.project.mqSource.typeMismatch");
         }
         if (project.getTargetKindOrDefault() == SyncTargetKind.KAFKA) {
             throw new IllegalStateException("error.project.kafkaSource.targetLoop");
@@ -1843,8 +1886,13 @@ public class ProjectService {
             // and no fan-out applier, so extra targets would silently never receive rows.
             throw new IllegalStateException("error.project.fanout.requires.binlog");
         }
-        if (kafkaSourceManager == null) {
+        if (project.getSourceKindOrDefault() == SyncSourceKind.KAFKA
+                && kafkaSourceManager == null) {
             throw new IllegalStateException("Kafka source manager is not wired");
+        }
+        if (project.getSourceKindOrDefault() == SyncSourceKind.ROCKETMQ
+                && rocketMqSourceManager == null) {
+            throw new IllegalStateException("RocketMQ source manager is not wired");
         }
         project.setEnabled(true);
         Project saved = projectRepository.save(project);
@@ -1853,19 +1901,38 @@ public class ProjectService {
             // A stale polling job left by an endpoint/source edit must not run a database
             // cycle beside the Kafka consumer.
             scheduler.unschedule(project.getId());
-            kafkaSourceManager.ensureStarted(saved);
+            if (saved.getSourceKindOrDefault() == SyncSourceKind.ROCKETMQ) {
+                rocketMqSourceManager.ensureStarted(saved);
+            } else {
+                kafkaSourceManager.ensureStarted(saved);
+            }
         });
         log.info("Started Kafka source consumer for project '{}'", saved.getName());
     }
 
     /** Shared by the save and start paths; keeps an invalid contract out of the row. */
     private void validateKafkaSourceConfig(Project project, SyncConfig config) {
+        if (kafkaTargetRepository != null && project.getSourceKafkaId() != null) {
+            com.qqmu.jync.model.KafkaTarget target = kafkaTargetRepository
+                    .findById(project.getSourceKafkaId()).orElse(null);
+            com.qqmu.jync.model.MqType expected =
+                    project.getSourceKindOrDefault() == SyncSourceKind.ROCKETMQ
+                            ? com.qqmu.jync.model.MqType.ROCKETMQ
+                            : com.qqmu.jync.model.MqType.KAFKA;
+            if (target == null || target.getMqTypeOrDefault() != expected) {
+                throw new IllegalArgumentException("error.project.mqSource.typeMismatch");
+            }
+        }
         String topic = config.getKafkaSourceTopic();
         if (topic == null || topic.isBlank()) {
             throw new IllegalArgumentException("error.project.kafkaSource.topic.required");
         }
         try {
-            com.qqmu.jync.service.kafka.KafkaTopics.validate(topic.trim());
+            if (project.getSourceKindOrDefault() == SyncSourceKind.ROCKETMQ) {
+                com.qqmu.jync.service.kafka.RocketMqTopics.validate(topic.trim());
+            } else {
+                com.qqmu.jync.service.kafka.KafkaTopics.validate(topic.trim());
+            }
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("error.project.kafkaSource.topic.invalid");
         }
@@ -1873,6 +1940,10 @@ public class ProjectService {
         if (group != null && !group.isBlank()
                 && !java.util.regex.Pattern.matches("[A-Za-z0-9._-]{1,249}", group.trim())) {
             throw new IllegalArgumentException("error.project.kafkaSource.group.invalid");
+        }
+        if (config.getKafkaSourceTags() != null
+                && config.getKafkaSourceTags().trim().length() > 256) {
+            throw new IllegalArgumentException("error.project.mqSource.tags.invalid");
         }
         String offset = config.getKafkaSourceOffsetReset();
         if (offset != null && !offset.isBlank()
@@ -1887,7 +1958,8 @@ public class ProjectService {
                 : kafkaTargetRepository.findById(project.getSourceKafkaId()).orElse(null);
         for (Project other : projectRepository.findAll()) {
             if (other.getId() == null || other.getId().equals(project.getId())
-                    || other.getSourceKindOrDefault() != SyncSourceKind.KAFKA) {
+                    || other.getSourceKindOrDefault() == SyncSourceKind.JDBC
+                    || other.getSourceKindOrDefault() != project.getSourceKindOrDefault()) {
                 continue;
             }
             // The same broker can be saved as two Kafka target rows; compare endpoints, not
@@ -1997,10 +2069,8 @@ public class ProjectService {
         project.setEnabled(false);
         projectRepository.save(project);
         afterCommit(projectId, "stop", () -> {
-            if (project.getSourceKindOrDefault() == SyncSourceKind.KAFKA) {
-                if (kafkaSourceManager != null) {
-                    kafkaSourceManager.ensureStopped(projectId);
-                }
+            if (project.getSourceKindOrDefault() != SyncSourceKind.JDBC) {
+                stopMqSource(project);
                 scheduler.unschedule(projectId);
                 taskStore.markStopped(projectId);
                 return;
@@ -2027,7 +2097,7 @@ public class ProjectService {
     public SyncTaskRunner.Outcome syncNow(Long projectId, AccessGuard actor) {
         Project project = require(projectId);
         actor.requireEditable(project.getOwnerUsername());
-        if (project.getSourceKindOrDefault() == SyncSourceKind.KAFKA) {
+        if (project.getSourceKindOrDefault() != SyncSourceKind.JDBC) {
             throw new IllegalStateException("error.project.kafkaSource.continuous");
         }
         if (cdcManager.strategyOf(project).isLogCdc()) {
@@ -2068,8 +2138,8 @@ public class ProjectService {
     public void resetProgress(Long projectId, AccessGuard actor) {
         Project project = require(projectId);
         actor.requireEditable(project.getOwnerUsername());
-        if (project.getSourceKindOrDefault() == SyncSourceKind.KAFKA) {
-            // Resetting would have to move the Kafka consumer group's committed offsets, not
+        if (project.getSourceKindOrDefault() != SyncSourceKind.JDBC) {
+            // Resetting would have to move the MQ consumer group's committed offsets, not
             // just delete metadata rows; that is a group-level admin operation, not this button.
             throw new IllegalStateException("error.project.kafkaSource.reset.unsupported");
         }
@@ -2190,6 +2260,10 @@ public class ProjectService {
             if (kafkaSourceManager != null) {
                 kafkaSourceManager.ensureStopped(projectId);
                 kafkaSourceManager.evictProject(projectId);
+            }
+            if (rocketMqSourceManager != null) {
+                rocketMqSourceManager.ensureStopped(projectId);
+                rocketMqSourceManager.evictProject(projectId);
             }
             if (kafkaSourceOffsets != null) {
                 kafkaSourceOffsets.deleteByProjectId(projectId);

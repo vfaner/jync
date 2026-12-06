@@ -26,6 +26,9 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public abstract class AbstractSqlDialect implements SqlDialect {
 
+    private static final java.util.regex.Pattern SEQ_DEFAULT =
+            java.util.regex.Pattern.compile("(?s).*\\bNEXTVAL\\s*\\(.*");
+
     @Override
     public String quoteIdentifier(String name) {
         if (name == null) {
@@ -823,6 +826,14 @@ public abstract class AbstractSqlDialect implements SqlDialect {
             return null;
         }
         String upper = trimmed.toUpperCase(Locale.ROOT);
+        // A sequence-backed default (PostgreSQL's nextval(...), including a TEXT column whose
+        // auto-increment flag was cleared as a driver artifact) names a sequence on the SOURCE
+        // server. Copying it would make CREATE TABLE fail on the target.
+        if (SEQ_DEFAULT.matcher(upper).matches()) {
+            log.debug("Dropping non-portable sequence default for column {}: {}",
+                    column.getName(), trimmed);
+            return null;
+        }
         if (upper.equals("NULL")) {
             return "NULL";
         }

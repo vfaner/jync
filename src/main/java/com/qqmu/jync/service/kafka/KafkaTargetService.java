@@ -78,6 +78,8 @@ public class KafkaTargetService {
     private com.qqmu.jync.repository.EtlTaskRepository etlTasks;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.etl.EtlExecutionGuard etlGuard;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RocketMqClients rocketMqClients;
 
     public KafkaTargetService(KafkaTargetRepository targets, ProjectRepository projects,
                               CryptoUtil cryptoUtil, AdminAuditService auditService,
@@ -103,6 +105,10 @@ public class KafkaTargetService {
         return targets.findAllByOrderByNameAsc();
     }
 
+    public Optional<KafkaTarget> findByName(String name) {
+        return targets.findByName(name);
+    }
+
     public Optional<KafkaTarget> find(Long id) {
         return targets.findById(id);
     }
@@ -125,6 +131,8 @@ public class KafkaTargetService {
         String previousTopic = null;
         boolean previousSkip = false;
         KafkaKeyMode previousKeyMode = null;
+        com.qqmu.jync.model.MqType previousMqType = null;
+        String previousTags = null;
         List<Project> inUse = List.of();
         if (isNew) {
             targets.findByName(name).ifPresent(found -> {
@@ -146,6 +154,8 @@ public class KafkaTargetService {
             previousTopic = entity.getTopicTemplate();
             previousSkip = entity.isSkipFullLoad();
             previousKeyMode = normalizeKeyMode(entity.getKeyMode());
+            previousMqType = entity.getMqTypeOrDefault();
+            previousTags = entity.getTags();
             actor.requireEditable(entity.getOwnerUsername());
             inUse = projectsUsing(id);
             List<Project> sourceUse = projects.findBySourceKafkaId(id);
@@ -177,6 +187,18 @@ public class KafkaTargetService {
         }
 
         entity.setName(name);
+        entity.setMqType(form.getMqType() == null
+                ? com.qqmu.jync.model.MqType.KAFKA : form.getMqType());
+        entity.setProducerGroup(blankToNull(form.getProducerGroup()));
+        entity.setAccessKey(blankToNull(form.getAccessKey()));
+        if (form.getAccessKey() == null || form.getAccessKey().isBlank()) {
+            entity.setSecretKeyEnc(null);
+        }
+        entity.setNamespace(blankToNull(form.getNamespace()));
+        entity.setTags(blankToNull(form.getTags()));
+        if (form.getSecretKey() != null && !form.getSecretKey().isBlank()) {
+            entity.setSecretKeyEnc(cryptoUtil.encrypt(form.getSecretKey()));
+        }
         entity.setBootstrapServers(form.getBootstrapServers().trim());
         entity.setTopicTemplate(form.getTopicTemplate().trim());
         entity.setClientId(blankToNull(form.getClientId()));
@@ -199,11 +221,16 @@ public class KafkaTargetService {
             entity.setSaslPasswordEnc(cryptoUtil.encrypt(rawPassword));
         }
 
-        deliveryChanged = !isNew && (!java.util.Objects.equals(previousBootstrap,
-                entity.getBootstrapServers())
+        deliveryChanged = !isNew && (entity.getMqTypeOrDefault()
+                != (previousMqType == null ? com.qqmu.jync.model.MqType.KAFKA : previousMqType)
+                || !java.util.Objects.equals(previousBootstrap, entity.getBootstrapServers())
                 || !java.util.Objects.equals(previousTopic, entity.getTopicTemplate())
                 || previousSkip != entity.isSkipFullLoad()
-                || previousKeyMode != entity.getKeyMode());
+                || previousKeyMode != entity.getKeyMode()
+                // For RocketMQ the tag is part of the delivery contract: events already
+                // delivered under the old tag cannot be replayed by resuming the position.
+                || (entity.getMqTypeOrDefault() == com.qqmu.jync.model.MqType.ROCKETMQ
+                    && !java.util.Objects.equals(previousTags, entity.getTags())));
         boolean resetBaseline = deliveryChanged;
         KafkaTarget saved = targets.save(entity);
         if (resetBaseline) {
@@ -246,6 +273,9 @@ public class KafkaTargetService {
         targets.deleteById(id);
         healthCache.remove(id);
         clients.evict(id);
+        if (rocketMqClients != null) {
+            rocketMqClients.evict(id);
+        }
         auditService.record(AuditAction.KAFKA_TARGET_DELETE,
                 AuditDetail.of("audit.detail.kafkaTargetDelete", victim.getName()));
         log.info("Deleted Kafka target {}", id);
@@ -253,6 +283,13 @@ public class KafkaTargetService {
 
     /** Whether a concrete topic already exists; does not let metadata requests create it. */
     public boolean topicExists(KafkaTarget target, String topic) {
+        if (target.getMqTypeOrDefault() == com.qqmu.jync.model.MqType.ROCKETMQ) {
+            if (rocketMqClients == null) {
+                throw new IllegalStateException("RocketMQ client is not wired");
+            }
+            rocketMqClients.topicExists(target, topic);
+            return true;
+        }
         return clients.topicExists(target, topic);
     }
 
@@ -351,6 +388,24 @@ public class KafkaTargetService {
 
     private Health probeOne(KafkaTarget target) {
         long started = System.nanoTime();
+        if (target.getMqTypeOrDefault() == com.qqmu.jync.model.MqType.ROCKETMQ) {
+            try {
+                if (rocketMqClients == null) {
+                    throw new IllegalStateException("RocketMQ client is not wired");
+                }
+                if (target.getTopicTemplate() != null
+                        && !target.getTopicTemplate().contains("{")) {
+                    rocketMqClients.verify(target);
+                } else {
+                    rocketMqClients.verifyCluster(target);
+                }
+                return new Health(target.getId(), true, null,
+                        (System.nanoTime() - started) / 1_000_000L);
+            } catch (RuntimeException e) {
+                return new Health(target.getId(), false, detailOf(e, null),
+                        (System.nanoTime() - started) / 1_000_000L);
+            }
+        }
         String password;
         try {
             password = target.getSaslPasswordEnc() == null
@@ -396,6 +451,17 @@ public class KafkaTargetService {
 
     /** Probes a saved target with its stored credential; used by the project precheck. */
     public String probe(KafkaTarget target) {
+        if (target.getMqTypeOrDefault() == com.qqmu.jync.model.MqType.ROCKETMQ) {
+            if (rocketMqClients == null) {
+                throw new IllegalStateException("RocketMQ client is not wired");
+            }
+            if (KafkaTopics.isLiteral(target.getTopicTemplate())) {
+                rocketMqClients.verify(target);
+            } else {
+                rocketMqClients.verifyCluster(target);
+            }
+            return "RocketMQ " + target.getBootstrapServers();
+        }
         String password = target.getSaslPasswordEnc() == null
                 || target.getSaslPasswordEnc().isBlank()
                 ? null : cryptoUtil.decrypt(target.getSaslPasswordEnc());
@@ -426,7 +492,25 @@ public class KafkaTargetService {
         VerifyResult result;
         try {
             validate(form, password, form.getId() == null);
-            result = probeTarget(target, password);
+            if (target.getMqTypeOrDefault() == com.qqmu.jync.model.MqType.ROCKETMQ) {
+                if (rocketMqClients == null) {
+                    throw new IllegalStateException("RocketMQ client is not wired");
+                }
+                if (form.getSecretKey() != null && !form.getSecretKey().isBlank()) {
+                    target.setSecretKeyEnc(cryptoUtil.encrypt(form.getSecretKey()));
+                } else if (existing != null) {
+                    target.setSecretKeyEnc(existing.getSecretKeyEnc());
+                }
+                if (KafkaTopics.isLiteral(target.getTopicTemplate())) {
+                    rocketMqClients.verify(target);
+                } else {
+                    rocketMqClients.verifyCluster(target);
+                }
+                result = new VerifyResult(true, "kafka.target.verify.ok",
+                        "RocketMQ " + target.getBootstrapServers());
+            } else {
+                result = probeTarget(target, password);
+            }
         } catch (RuntimeException e) {
             result = new VerifyResult(false, "kafka.target.verify.failed",
                     detailOf(e, password));
@@ -471,6 +555,41 @@ public class KafkaTargetService {
         }
         if (form.getTopicTemplate() == null || form.getTopicTemplate().isBlank()) {
             throw new IllegalArgumentException("error.kafka.topic.required");
+        }
+        com.qqmu.jync.model.MqType mqType = form.getMqType() == null
+                ? com.qqmu.jync.model.MqType.KAFKA : form.getMqType();
+        if (mqType == com.qqmu.jync.model.MqType.ROCKETMQ) {
+            RocketMqTopics.sample(form.getTopicTemplate());
+            if (normalizeKeyMode(form.getKeyMode()) == com.qqmu.jync.model.KafkaKeyMode.PK_ONLY
+                    && !form.getTopicTemplate().contains("{table}")) {
+                // A PK-only key without the table name would let two tables collide in a
+                // shared RocketMQ topic and delete each other's rows, exactly as in Kafka.
+                throw new IllegalArgumentException("error.kafka.target.keyMode.topic");
+            }
+            if (form.getProducerGroup() != null
+                    && form.getProducerGroup().trim().length() > 128) {
+                throw new IllegalArgumentException("error.kafka.target.producerGroup.tooLong");
+            }
+            if (form.getAccessKey() != null && form.getAccessKey().trim().length() > 128) {
+                throw new IllegalArgumentException("error.kafka.target.accessKey.tooLong");
+            }
+            if (form.getNamespace() != null && form.getNamespace().trim().length() > 128) {
+                throw new IllegalArgumentException("error.kafka.target.namespace.tooLong");
+            }
+            if (form.getTags() != null && !form.getTags().isBlank()
+                    && !form.getTags().trim().matches("[A-Za-z0-9_-]{1,128}")) {
+                throw new IllegalArgumentException("error.mq.rocketmq.tags.invalid");
+            }
+            boolean hasAccess = form.getAccessKey() != null && !form.getAccessKey().isBlank();
+            boolean hasSecret = form.getSecretKey() != null && !form.getSecretKey().isBlank();
+            boolean storedSecret = !creating && form.getId() != null
+                    && targets.findById(form.getId())
+                            .map(t -> t.getSecretKeyEnc() != null
+                                    && !t.getSecretKeyEnc().isBlank()).orElse(false);
+            if ((hasAccess && !hasSecret && !storedSecret) || (!hasAccess && hasSecret)) {
+                throw new IllegalArgumentException("error.mq.rocketmq.credentials.pair");
+            }
+            return;
         }
         KafkaTopics.check(KafkaTopics.sample(form.getTopicTemplate()));
         if (normalizeKeyMode(form.getKeyMode()) == com.qqmu.jync.model.KafkaKeyMode.PK_ONLY

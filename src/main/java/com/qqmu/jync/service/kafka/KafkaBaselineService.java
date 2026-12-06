@@ -22,6 +22,7 @@ import com.qqmu.jync.dto.meta.DatabaseMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.ChangeType;
 import com.qqmu.jync.model.KafkaTarget;
+import com.qqmu.jync.model.MqType;
 import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.service.cdc.CdcBaselineAnchor;
@@ -61,18 +62,20 @@ public class KafkaBaselineService {
     private final DataSourceManager dataSourceManager;
     private final KafkaTargetService targets;
     private final KafkaClients clients;
+    private final RocketMqClients rocketMqClients;
     private final KafkaEventCodec codec;
     private final CdcPositionStore positionStore;
     private final SyncStateWriter stateWriter;
     private final SyncTaskStore taskStore;
 
     public KafkaBaselineService(DataSourceManager dataSourceManager, KafkaTargetService targets,
-                                KafkaClients clients, KafkaEventCodec codec,
-                                CdcPositionStore positionStore, SyncStateWriter stateWriter,
-                                SyncTaskStore taskStore) {
+                                KafkaClients clients, RocketMqClients rocketMqClients,
+                                KafkaEventCodec codec, CdcPositionStore positionStore,
+                                SyncStateWriter stateWriter, SyncTaskStore taskStore) {
         this.dataSourceManager = dataSourceManager;
         this.targets = targets;
         this.clients = clients;
+        this.rocketMqClients = rocketMqClients;
         this.codec = codec;
         this.positionStore = positionStore;
         this.stateWriter = stateWriter;
@@ -119,8 +122,7 @@ public class KafkaBaselineService {
         }
 
         int pageSize = ctx.getBatchSize() > 0 ? ctx.getBatchSize() : DEFAULT_PAGE_SIZE;
-        Producer<String, String> producer = clients.producer(target);
-        AtomicReference<Exception> failure = new AtomicReference<>();
+        Publisher publisher = publisher(target);
         long written = 0;
         int published = 0;
 
@@ -136,13 +138,9 @@ public class KafkaBaselineService {
                             table.getName(), projectId);
                     continue;
                 }
-                written += publishTable(ctx, conn, target, producer, table, pageSize, lockRenewer,
-                        failure);
+                written += publishTable(ctx, conn, target, publisher, table, pageSize,
+                        lockRenewer);
                 published++;
-                if (failure.get() != null) {
-                    throw new IllegalStateException("Kafka baseline delivery failed: "
-                            + failure.get().getMessage(), failure.get());
-                }
             }
         } catch (SQLException e) {
             throw new IllegalStateException("Kafka baseline read failed: " + e.getMessage(), e);
@@ -163,12 +161,14 @@ public class KafkaBaselineService {
     }
 
     private long publishTable(SyncContext ctx, Connection conn, KafkaTarget target,
-                              Producer<String, String> producer, TableMeta table, int pageSize,
-                              BooleanSupplier lockRenewer,
-                              AtomicReference<Exception> failure) throws SQLException {
+                              Publisher publisher, TableMeta table, int pageSize,
+                              BooleanSupplier lockRenewer) throws SQLException {
         String sourceName = table.getName();
-        String topic = KafkaTopics.resolve(target.getTopicTemplate(), ctx.getProject().getId(),
-                ctx.getSourceSchema(), sourceName);
+        String topic = target.getMqTypeOrDefault() == MqType.ROCKETMQ
+                ? RocketMqTopics.resolve(target.getTopicTemplate(),
+                        ctx.getProject().getId(), ctx.getSourceSchema(), sourceName)
+                : KafkaTopics.resolve(target.getTopicTemplate(), ctx.getProject().getId(),
+                        ctx.getSourceSchema(), sourceName);
         List<String> pkColumns = table.getPrimaryKeys();
         ColumnCleanser cleanser = ColumnCleanser.forTable(ctx.getConfig(), sourceName);
         com.qqmu.jync.service.cdc.CdcTableBinding binding = binding(table, ctx, sourceName);
@@ -203,30 +203,14 @@ public class KafkaBaselineService {
                         if (key == null || value == null) {
                             continue;
                         }
-                        ProducerRecord<String, String> record =
-                                new ProducerRecord<>(topic, key, value);
-                        record.headers().add("jync-op",
-                                KafkaEventCodec.OP_SNAPSHOT.getBytes(StandardCharsets.UTF_8));
-                        record.headers().add("jync-table", sourceName.getBytes(
-                                StandardCharsets.UTF_8));
-                        record.headers().add("jync-schema", nullSafe(ctx.getSourceSchema())
-                                .getBytes(StandardCharsets.UTF_8));
-                        record.headers().add("jync-project",
-                                String.valueOf(ctx.getProject().getId())
-                                        .getBytes(StandardCharsets.UTF_8));
-                        producer.send(record, (metadata, exception) -> {
-                            if (exception != null) {
-                                failure.compareAndSet(null, exception);
-                            }
-                        });
+                        publisher.send(topic, key, value, KafkaEventCodec.OP_SNAPSHOT,
+                                sourceName, ctx.getSourceSchema(),
+                                String.valueOf(ctx.getProject().getId()));
                         written++;
                     }
                 }
             }
-            producer.flush();
-            if (failure.get() != null) {
-                return written;
-            }
+            publisher.flush();
             if (rowsRead < pageSize) {
                 return written;
             }
@@ -307,6 +291,96 @@ public class KafkaBaselineService {
             }
         }
         return null;
+    }
+
+    private Publisher publisher(KafkaTarget target) {
+        if (target.getMqTypeOrDefault() == MqType.ROCKETMQ) {
+            if (rocketMqClients == null) {
+                throw new IllegalStateException("RocketMQ client is not wired");
+            }
+            return new RocketMqPublisher(target, rocketMqClients.producer(target));
+        }
+        return new KafkaPublisher(clients.producer(target));
+    }
+
+    /** One row of the snapshot, independent of the message-queue client under it. */
+    private interface Publisher {
+        void send(String topic, String key, String value, String op, String table,
+                  String schema, String projectId);
+
+        /** Waits for the page to reach the broker and throws if any send failed. */
+        void flush();
+    }
+
+    private static final class KafkaPublisher implements Publisher {
+        private final Producer<String, String> producer;
+        private final AtomicReference<Exception> failure = new AtomicReference<>();
+
+        private KafkaPublisher(Producer<String, String> producer) {
+            this.producer = producer;
+        }
+
+        @Override
+        public void send(String topic, String key, String value, String op, String table,
+                         String schema, String projectId) {
+            ProducerRecord<String, String> record = new ProducerRecord<>(topic, key, value);
+            record.headers().add("jync-op", op.getBytes(StandardCharsets.UTF_8));
+            record.headers().add("jync-table", nullSafe(table).getBytes(StandardCharsets.UTF_8));
+            record.headers().add("jync-schema", nullSafe(schema).getBytes(StandardCharsets.UTF_8));
+            record.headers().add("jync-project",
+                    nullSafe(projectId).getBytes(StandardCharsets.UTF_8));
+            producer.send(record, (metadata, exception) -> {
+                if (exception != null) {
+                    failure.compareAndSet(null, exception);
+                }
+            });
+        }
+
+        @Override
+        public void flush() {
+            producer.flush();
+            Exception error = failure.get();
+            if (error != null) {
+                throw new IllegalStateException("Kafka baseline delivery failed: "
+                        + error.getMessage(), error);
+            }
+        }
+    }
+
+    private static final class RocketMqPublisher implements Publisher {
+        private final KafkaTarget target;
+        private final org.apache.rocketmq.client.producer.DefaultMQProducer producer;
+
+        private RocketMqPublisher(KafkaTarget target,
+                                  org.apache.rocketmq.client.producer.DefaultMQProducer producer) {
+            this.target = target;
+            this.producer = producer;
+        }
+
+        @Override
+        public void send(String topic, String key, String value, String op, String table,
+                         String schema, String projectId) {
+            org.apache.rocketmq.common.message.Message message =
+                    new org.apache.rocketmq.common.message.Message(topic,
+                            target.getTags() == null || target.getTags().isBlank()
+                                    ? null : target.getTags(),
+                            key, value.getBytes(StandardCharsets.UTF_8));
+            message.putUserProperty("jync-op", op);
+            message.putUserProperty("jync-table", nullSafe(table));
+            message.putUserProperty("jync-schema", nullSafe(schema));
+            message.putUserProperty("jync-project", nullSafe(projectId));
+            try {
+                producer.send(message);
+            } catch (Exception e) {
+                throw new IllegalStateException("RocketMQ baseline delivery failed: "
+                        + e.getMessage(), e);
+            }
+        }
+
+        @Override
+        public void flush() {
+            // Sends are synchronous: a returned send is already acknowledged by the broker.
+        }
     }
 
     public record BaselineResult(int tables, long rows) {

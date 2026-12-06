@@ -48,7 +48,7 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
      * this node or another node currently holds.
      */
     @Query("select new com.qqmu.jync.repository.EtlTaskListRow(t.id, t.name, t.description, t.batchId, t.sourceDbId, t.targetDbId, t.targetKind, t.targetTable, t.writeMode, t.cronExpression, t.enabled, t.lastRunTime, t.lastRunSuccess, t.lastRunResult, t.ownerUsername) from EtlTask t where t.batchId is null "
-            + "and (:q is null or lower(t.name) like lower(concat(concat('%', :q), '%'))) "
+            + "and (:q is null or lower(t.name) like lower(concat('%', cast(:q as string), '%'))) "
             + "and (:status = 'ALL' "
             + " or (:status = 'MANUAL' and (t.cronExpression is null or coalesce(length(trim(t.cronExpression)), 0) = 0)) "
             + " or (:status = 'ENABLED' and t.enabled = true "
@@ -62,7 +62,7 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
                                           Pageable pageable);
 
     @Query("select count(t) from EtlTask t where t.batchId is null "
-            + "and (:q is null or lower(t.name) like lower(concat(concat('%', :q), '%'))) "
+            + "and (:q is null or lower(t.name) like lower(concat('%', cast(:q as string), '%'))) "
             + "and (:status = 'ALL' "
             + " or (:status = 'MANUAL' and (t.cronExpression is null or coalesce(length(trim(t.cronExpression)), 0) = 0)) "
             + " or (:status = 'ENABLED' and t.enabled = true "
@@ -77,14 +77,14 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
 
     /** Expanded members filtered by name or target table; sorting is applied through Pageable. */
     @Query("select new com.qqmu.jync.repository.EtlTaskListRow(t.id, t.name, t.description, t.batchId, t.sourceDbId, t.targetDbId, t.targetKind, t.targetTable, t.writeMode, t.cronExpression, t.enabled, t.lastRunTime, t.lastRunSuccess, t.lastRunResult, t.ownerUsername) from EtlTask t where t.batchId = :batchId and (:q is null "
-            + "or lower(t.name) like lower(concat(concat('%', :q), '%')) "
-            + "or lower(t.targetTable) like lower(concat(concat('%', :q), '%')))")
+            + "or lower(t.name) like lower(concat('%', cast(:q as string), '%')) "
+            + "or lower(t.targetTable) like lower(concat('%', cast(:q as string), '%')))")
     List<EtlTaskListRow> searchMembers(@Param("batchId") Long batchId, @Param("q") String q,
                                        Pageable pageable);
 
     @Query("select count(t) from EtlTask t where t.batchId = :batchId and (:q is null "
-            + "or lower(t.name) like lower(concat(concat('%', :q), '%')) "
-            + "or lower(t.targetTable) like lower(concat(concat('%', :q), '%')))")
+            + "or lower(t.name) like lower(concat('%', cast(:q as string), '%')) "
+            + "or lower(t.targetTable) like lower(concat('%', cast(:q as string), '%')))")
     long countMembers(@Param("batchId") Long batchId, @Param("q") String q);
 
     /** The "N tables" badge for the visible batch cards, in one grouped query. */

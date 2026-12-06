@@ -83,7 +83,7 @@ public class SyncScheduler {
      * the monitor a race ends in ObjectAlreadyExistsException or a silently missing job.
      */
     public synchronized void schedule(Project project) {
-        if (project.getSourceKindOrDefault() == com.qqmu.jync.model.SyncSourceKind.KAFKA) {
+        if (project.getSourceKindOrDefault() != com.qqmu.jync.model.SyncSourceKind.JDBC) {
             // A Kafka source is a long-lived consumer owned by KafkaSourceManager; a Quartz
             // cycle would try to read a database that this project does not have.
             return;

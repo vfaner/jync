@@ -1,6 +1,7 @@
 package com.qqmu.jync.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
@@ -572,20 +573,25 @@ class DatabaseConfigFormViewTest {
     }
 
     @Test
-    void listRendersSourceAndTargetSections() throws Exception {
-        when(service.findPageByRole(eq(ConnectionRole.SOURCE), anyInt(), anyInt()))
-                .thenReturn(new PageImpl<>(List.of(config(1L, "src-one", ConnectionRole.SOURCE)),
-                        PageRequest.of(0, 10), 1));
-        when(service.findPageByRole(eq(ConnectionRole.TARGET), anyInt(), anyInt()))
-                .thenReturn(new PageImpl<>(List.of(config(2L, "tgt-one", ConnectionRole.TARGET)),
-                        PageRequest.of(0, 10), 1));
+    void listRendersSourceAndTargetTabs() throws Exception {
+        when(service.findPageByRole(eq(ConnectionRole.SOURCE), any(), anyInt(),
+                anyInt())).thenReturn(new PageImpl<>(
+                List.of(config(1L, "src-one", ConnectionRole.SOURCE)), PageRequest.of(0, 10), 1));
+        when(service.findPageByRole(eq(ConnectionRole.TARGET), any(), anyInt(),
+                anyInt())).thenReturn(new PageImpl<>(
+                List.of(config(2L, "tgt-one", ConnectionRole.TARGET)), PageRequest.of(0, 10), 1));
+        when(service.countByRole(any(ConnectionRole.class))).thenReturn(1L);
 
-        String page = html(mvc.perform(get("/databases").with(as(UserRole.ADMIN)))
+        String source = html(mvc.perform(get("/databases").with(as(UserRole.ADMIN)))
                 .andExpect(status().isOk()));
+        String target = html(mvc.perform(get("/databases").param("view", "TARGET")
+                .with(as(UserRole.ADMIN))).andExpect(status().isOk()));
 
-        assertThat(page).contains("src-one", "tgt-one");
-        assertThat(page).contains("/databases/new?role=SOURCE", "/databases/new?role=TARGET");
-        assertThat(page).doesNotContain("??db.section", "??db.noSources", "??db.noTargets");
+        assertThat(source).contains("src-one").doesNotContain("tgt-one");
+        assertThat(target).contains("tgt-one").doesNotContain("src-one");
+        assertThat(source).contains("/databases/new?role=SOURCE");
+        assertThat(target).contains("/databases/new?role=TARGET");
+        assertThat(source).doesNotContain("??db.section", "??db.noSources", "??db.noTargets");
     }
 
     @Test
@@ -593,33 +599,45 @@ class DatabaseConfigFormViewTest {
         List<DatabaseConfig> eleven = new ArrayList<>();
         IntStream.rangeClosed(1, 11).forEach(i ->
                 eleven.add(config(i, "src-" + i, ConnectionRole.SOURCE)));
-        when(service.findPageByRole(eq(ConnectionRole.SOURCE), anyInt(), anyInt()))
-                .thenReturn(new PageImpl<>(eleven.subList(0, 10), PageRequest.of(0, 10), 11));
-        when(service.findPageByRole(eq(ConnectionRole.TARGET), anyInt(), anyInt()))
-                .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 10), 0));
+        when(service.findPageByRole(eq(ConnectionRole.SOURCE), any(), anyInt(),
+                anyInt())).thenReturn(new PageImpl<>(eleven.subList(0, 10),
+                PageRequest.of(0, 10), 11));
+        when(service.countByRole(any(ConnectionRole.class))).thenReturn(11L);
 
         String page = html(mvc.perform(get("/databases").with(as(UserRole.ADMIN)))
                 .andExpect(status().isOk()));
 
         assertThat(page).contains("sourcePage=1");
         assertThat(page).contains("targetPage=0");
-        // The target section has a single page: no pager there.
-        assertThat(page).doesNotContain("targetPage=1");
+    }
+
+    @Test
+    void listSearchKeepsTheQueryInTheBoxAndTheTabLinks() throws Exception {
+        when(service.findPageByRole(eq(ConnectionRole.SOURCE), eq("ord"), anyInt(),
+                anyInt())).thenReturn(new PageImpl<>(
+                List.of(config(1L, "orders-db", ConnectionRole.SOURCE)),
+                PageRequest.of(0, 10), 1));
+        when(service.countByRole(any(ConnectionRole.class))).thenReturn(1L);
+
+        String page = html(mvc.perform(get("/databases").param("q", "ord")
+                .with(as(UserRole.ADMIN))).andExpect(status().isOk()));
+
+        assertThat(page).contains("orders-db");
+        assertThat(page).contains("value=\"ord\"");
+        assertThat(page).contains("q=ord");
     }
 
     @Test
     void listHidesActionsFromViewer() throws Exception {
-        when(service.findPageByRole(eq(ConnectionRole.SOURCE), anyInt(), anyInt()))
-                .thenReturn(new PageImpl<>(List.of(config(1L, "src-one", ConnectionRole.SOURCE)),
-                        PageRequest.of(0, 10), 1));
-        when(service.findPageByRole(eq(ConnectionRole.TARGET), anyInt(), anyInt()))
-                .thenReturn(new PageImpl<>(List.of(config(2L, "tgt-one", ConnectionRole.TARGET)),
-                        PageRequest.of(0, 10), 1));
+        when(service.findPageByRole(eq(ConnectionRole.SOURCE), any(), anyInt(),
+                anyInt())).thenReturn(new PageImpl<>(
+                List.of(config(1L, "src-one", ConnectionRole.SOURCE)), PageRequest.of(0, 10), 1));
+        when(service.countByRole(any(ConnectionRole.class))).thenReturn(1L);
 
         String page = html(mvc.perform(get("/databases").with(as(UserRole.VIEWER)))
                 .andExpect(status().isOk()));
 
-        assertThat(page).contains("src-one", "tgt-one");
+        assertThat(page).contains("src-one");
         assertThat(page).doesNotContain("/delete", "/databases/new?role=", "data-role=\"api-btn\"");
     }
 

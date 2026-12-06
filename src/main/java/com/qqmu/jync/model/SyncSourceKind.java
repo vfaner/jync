@@ -5,5 +5,7 @@ public enum SyncSourceKind {
     /** A relational database connection ({@link DatabaseConfig}). */
     JDBC,
     /** A Kafka broker ({@link KafkaTarget}) feeding Jync change events. */
-    KAFKA
+    KAFKA,
+    /** A RocketMQ NameServer ({@link KafkaTarget} with {@code mqType=ROCKETMQ}). */
+    ROCKETMQ
 }

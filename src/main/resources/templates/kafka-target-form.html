@@ -33,6 +33,19 @@
                 </div>
                 <div class="card-body">
                     <div class="field">
+                        <label th:text="#{mq.type}">MQ type</label>
+                        <div class="radio-row">
+                            <label class="radio-inline">
+                                <input type="radio" th:field="*{mqType}" value="KAFKA">
+                                <span th:text="#{mq.type.kafka}">Kafka</span>
+                            </label>
+                            <label class="radio-inline">
+                                <input type="radio" th:field="*{mqType}" value="ROCKETMQ">
+                                <span th:text="#{mq.type.rocketmq}">RocketMQ</span>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="field">
                         <label for="name">
                             <span th:text="#{common.name}">Name</span><span class="req">*</span>
                         </label>
@@ -42,12 +55,12 @@
 
                     <div class="field">
                         <label for="bootstrapServers">
-                            <span th:text="#{kafka.target.form.bootstrap}">Bootstrap servers</span><span class="req">*</span>
+                            <span th:text="#{kafka.target.form.bootstrap}">Broker / NameServer</span><span class="req">*</span>
                         </label>
                         <input type="text" class="input mono" id="bootstrapServers"
                                th:field="*{bootstrapServers}" required maxlength="512"
                                placeholder="kafka1:9092,kafka2:9092" autocomplete="off">
-                        <div class="help" th:text="#{kafka.target.form.bootstrapHelp}">Comma-separated host:port list.</div>
+                        <div class="help" th:text="#{mq.bootstrapHelp}">Comma-separated host:port list.</div>
                     </div>
 
                     <div class="grid-2">
@@ -70,7 +83,40 @@
                         </div>
                     </div>
 
-                    <div class="grid-3">
+                    <div id="rocketmq-fields" class="is-hidden">
+                        <div class="grid-2">
+                            <div class="field">
+                                <label for="producerGroup" th:text="#{mq.rocketmq.producerGroup}">Producer group</label>
+                                <input class="input mono" id="producerGroup" th:field="*{producerGroup}"
+                                       maxlength="128" autocomplete="off">
+                            </div>
+                            <div class="field">
+                                <label for="namespace" th:text="#{mq.rocketmq.namespace}">Namespace</label>
+                                <input class="input mono" id="namespace" th:field="*{namespace}"
+                                       maxlength="128" autocomplete="off">
+                            </div>
+                        </div>
+                        <div class="grid-2">
+                            <div class="field">
+                                <label for="accessKey" th:text="#{mq.rocketmq.accessKey}">Access key</label>
+                                <input class="input mono" id="accessKey" th:field="*{accessKey}"
+                                       maxlength="128" autocomplete="off">
+                            </div>
+                            <div class="field">
+                                <label for="secretKey" th:text="#{mq.rocketmq.secretKey}">Secret key</label>
+                                <input type="password" class="input" id="secretKey" th:field="*{secretKey}"
+                                       autocomplete="new-password">
+                                <div class="help" th:if="${form.id != null}"
+                                     th:text="#{kafka.target.form.passwordKeep}">Leave blank to keep the stored password.</div>
+                            </div>
+                        </div>
+                        <div class="field">
+                            <label for="tags" th:text="#{mq.rocketmq.tags}">Tags</label>
+                            <input class="input mono" id="tags" th:field="*{tags}" maxlength="256">
+                        </div>
+                    </div>
+
+                    <div class="grid-3" id="kafka-producer-tuning">
                         <div class="field">
                             <label for="compressionType" th:text="#{kafka.target.form.compression}">Compression</label>
                             <select class="select" id="compressionType" th:field="*{compressionType}">
@@ -105,7 +151,7 @@
                         </div>
                     </div>
 
-                    <div class="grid-2">
+                    <div class="grid-2" id="kafka-key-fields">
                         <div class="field">
                             <label for="keyMode" th:text="#{kafka.target.form.keyMode}">Record key</label>
                             <select class="select" id="keyMode" th:field="*{keyMode}">
@@ -136,7 +182,7 @@
                 </div>
             </div>
 
-            <div class="card">
+            <div class="card" id="kafka-security-card">
                 <div class="card-head">
                     <h2><svg class="ico"><use href="#shield-check"/></svg>
                         <span th:text="#{kafka.target.form.security}">Security</span></h2>
@@ -291,6 +337,23 @@
     }
     protocol.addEventListener('change', apply);
     apply();
+
+    var rocket = document.getElementById('rocketmq-fields');
+    var tuning = document.getElementById('kafka-producer-tuning');
+    var keys = document.getElementById('kafka-key-fields');
+    var security = document.getElementById('kafka-security-card');
+    function applyMqType() {
+        var checked = document.querySelector('input[name="mqType"]:checked');
+        var rocketMode = checked && checked.value === 'ROCKETMQ';
+        if (rocket) { rocket.classList.toggle('is-hidden', !rocketMode); }
+        if (tuning) { tuning.classList.toggle('is-hidden', rocketMode); }
+        if (keys) { keys.classList.toggle('is-hidden', rocketMode); }
+        if (security) { security.classList.toggle('is-hidden', rocketMode); }
+    }
+    document.querySelectorAll('input[name="mqType"]').forEach(function (radio) {
+        radio.addEventListener('change', applyMqType);
+    });
+    applyMqType();
 })();
 </script>
 </th:block>

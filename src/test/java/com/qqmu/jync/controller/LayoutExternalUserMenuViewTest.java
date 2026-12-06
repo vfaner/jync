@@ -59,7 +59,7 @@ class LayoutExternalUserMenuViewTest {
     }
 
     private String render(RequestPostProcessor auth) throws Exception {
-        when(databaseConfigService.findPageByRole(any(), anyInt(), anyInt()))
+        when(databaseConfigService.findPageByRole(any(), any(), anyInt(), anyInt()))
                 .thenReturn(Page.empty());
         return mvc.perform(get("/databases").locale(Locale.SIMPLIFIED_CHINESE).with(auth))
                 .andExpect(status().isOk())

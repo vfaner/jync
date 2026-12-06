@@ -1,6 +1,7 @@
 package com.qqmu.jync.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
@@ -112,9 +113,9 @@ class RedisTargetViewTest {
 
     @Test
     void databaseConnectionsPageShowsBothTabs() throws Exception {
-        when(databaseConfigs.findPageByRole(eq(ConnectionRole.SOURCE), anyInt(), anyInt()))
+        when(databaseConfigs.findPageByRole(eq(ConnectionRole.SOURCE), any(), anyInt(), anyInt()))
                 .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 10), 0));
-        when(databaseConfigs.findPageByRole(eq(ConnectionRole.TARGET), anyInt(), anyInt()))
+        when(databaseConfigs.findPageByRole(eq(ConnectionRole.TARGET), any(), anyInt(), anyInt()))
                 .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 10), 0));
 
         String page = html(mvc.perform(get("/databases").with(as(UserRole.ADMIN)))
@@ -128,9 +129,9 @@ class RedisTargetViewTest {
 
     @Test
     void databaseConnectionsPageDoesNotRenderRedisFields() throws Exception {
-        when(databaseConfigs.findPageByRole(eq(ConnectionRole.SOURCE), anyInt(), anyInt()))
+        when(databaseConfigs.findPageByRole(eq(ConnectionRole.SOURCE), any(), anyInt(), anyInt()))
                 .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 10), 0));
-        when(databaseConfigs.findPageByRole(eq(ConnectionRole.TARGET), anyInt(), anyInt()))
+        when(databaseConfigs.findPageByRole(eq(ConnectionRole.TARGET), any(), anyInt(), anyInt()))
                 .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 10), 0));
 
         String page = html(mvc.perform(get("/databases").with(as(UserRole.ADMIN)))

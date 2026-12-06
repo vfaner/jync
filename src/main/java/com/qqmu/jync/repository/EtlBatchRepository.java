@@ -33,7 +33,7 @@ public interface EtlBatchRepository extends JpaRepository<EtlBatch, Long> {
 
     /** The ETL list's batch tab: optional name search and status filter, one page at a time. */
     @Query("select b from EtlBatch b where "
-            + "(:q is null or lower(b.name) like lower(concat(concat('%', :q), '%'))) "
+            + "(:q is null or lower(b.name) like lower(concat('%', cast(:q as string), '%'))) "
             + "and (:status = 'ALL' "
             + " or (:status = 'MANUAL' and (b.cronExpression is null or coalesce(length(trim(b.cronExpression)), 0) = 0)) "
             + " or (:status = 'ENABLED' and b.enabled = true "
@@ -47,7 +47,7 @@ public interface EtlBatchRepository extends JpaRepository<EtlBatch, Long> {
                                  Pageable pageable);
 
     @Query("select count(b) from EtlBatch b where "
-            + "(:q is null or lower(b.name) like lower(concat(concat('%', :q), '%'))) "
+            + "(:q is null or lower(b.name) like lower(concat('%', cast(:q as string), '%'))) "
             + "and (:status = 'ALL' "
             + " or (:status = 'MANUAL' and (b.cronExpression is null or coalesce(length(trim(b.cronExpression)), 0) = 0)) "
             + " or (:status = 'ENABLED' and b.enabled = true "

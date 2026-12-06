@@ -1,5 +1,6 @@
 package com.qqmu.jync.service.converter;
 
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -271,6 +272,15 @@ public class PostgresDialect extends AbstractSqlDialect {
     /** SERIAL/BIGSERIAL create the sequence and default in one token. */
     @Override
     protected String autoIncrementColumnType(ColumnMeta col, DatabaseType sourceType) {
+        // Only integer/exact-numeric columns can be SERIAL. PgJDBC can report
+        // IS_AUTOINCREMENT for a varchar with a nextval() default; rendering SERIAL there
+        // silently changes the column type.
+        int jdbcType = col.getJdbcType();
+        if (jdbcType != Types.TINYINT && jdbcType != Types.SMALLINT
+                && jdbcType != Types.INTEGER && jdbcType != Types.BIGINT
+                && jdbcType != Types.NUMERIC && jdbcType != Types.DECIMAL) {
+            return null;
+        }
         String base = mapType(col, sourceType);
         if ("BIGINT".equals(base)) {
             return "BIGSERIAL";

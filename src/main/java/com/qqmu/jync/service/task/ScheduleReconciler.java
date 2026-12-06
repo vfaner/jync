@@ -43,6 +43,8 @@ public class ScheduleReconciler {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.kafka.KafkaSourceManager kafkaSourceManager;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.RocketMqSourceManager rocketMqSourceManager;
 
     public ScheduleReconciler(ProjectRepository projectRepository, SyncScheduler scheduler,
                               CdcConsumerManager cdcManager, SyncTaskRunner taskRunner) {
@@ -76,13 +78,24 @@ public class ScheduleReconciler {
     }
 
     private void reconcileOne(Project project) {
-        if (project.getSourceKindOrDefault() == com.qqmu.jync.model.SyncSourceKind.KAFKA) {
+        if (project.getSourceKindOrDefault() != com.qqmu.jync.model.SyncSourceKind.JDBC) {
             scheduler.removePollingJob(project.getId());
             cdcManager.ensureStopped(project.getId());
-            if (Boolean.TRUE.equals(project.getEnabled()) && kafkaSourceManager != null) {
-                kafkaSourceManager.ensureStarted(project);
-            } else if (kafkaSourceManager != null) {
-                kafkaSourceManager.ensureStopped(project.getId());
+            boolean kafka = project.getSourceKindOrDefault()
+                    == com.qqmu.jync.model.SyncSourceKind.KAFKA;
+            if (Boolean.TRUE.equals(project.getEnabled())) {
+                if (kafka && kafkaSourceManager != null) {
+                    kafkaSourceManager.ensureStarted(project);
+                } else if (!kafka && rocketMqSourceManager != null) {
+                    rocketMqSourceManager.ensureStarted(project);
+                }
+            } else {
+                if (kafkaSourceManager != null) {
+                    kafkaSourceManager.ensureStopped(project.getId());
+                }
+                if (rocketMqSourceManager != null) {
+                    rocketMqSourceManager.ensureStopped(project.getId());
+                }
             }
             return;
         }

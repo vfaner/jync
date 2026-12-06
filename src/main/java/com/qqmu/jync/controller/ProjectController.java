@@ -95,6 +95,8 @@ public class ProjectController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.kafka.KafkaSourceManager kafkaSourceManager;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.RocketMqSourceManager rocketMqSourceManager;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.kafka.KafkaSourcePrecheckService kafkaSourcePrecheck;
 
     public ProjectController(ProjectService projectService,
@@ -374,7 +376,7 @@ public class ProjectController {
 
     private String noSyncWorkMessage(Project project, SyncConfig config,
                                      boolean startFixesKafkaStrategy) {
-        if (project.getSourceKindOrDefault() == com.qqmu.jync.model.SyncSourceKind.KAFKA) {
+        if (project.getSourceKindOrDefault() != com.qqmu.jync.model.SyncSourceKind.JDBC) {
             String topic = config.getKafkaSourceTopic();
             return topic == null || topic.isBlank()
                     ? messages.get("error.project.kafkaSource.topic.required",
@@ -424,6 +426,8 @@ public class ProjectController {
                 || kafkaTargetService == null ? null
                 : kafkaTargetService.find(project.getSourceKafkaId()).orElse(null);
         model.addAttribute("sourceKafka", source);
+        model.addAttribute("mqType", project.getSourceKindOrDefault().name()
+                .equals("ROCKETMQ") ? "ROCKETMQ" : "KAFKA");
         String targetName = null;
         if (project.getTargetKindOrDefault() == SyncTargetKind.REDIS) {
             targetName = project.getTargetRedisId() == null ? null
@@ -439,10 +443,14 @@ public class ProjectController {
         model.addAttribute("running", projectService.isRunning(project));
         model.addAttribute("startBlockedMessage", startBlockedMessage(project, config));
         model.addAttribute("noSyncWorkMessage", noSyncWorkMessage(project, config));
-        model.addAttribute("managerStatus", kafkaSourceManager == null
-                ? null : kafkaSourceManager.status(project.getId()));
-        model.addAttribute("sourceOffsets", kafkaSourceManager == null
-                ? java.util.List.of() : kafkaSourceManager.offsets(project.getId()));
+        boolean kafka = project.getSourceKindOrDefault()
+                == com.qqmu.jync.model.SyncSourceKind.KAFKA;
+        model.addAttribute("managerStatus", kafka
+                ? (kafkaSourceManager == null ? null : kafkaSourceManager.status(project.getId()))
+                : (rocketMqSourceManager == null ? null
+                        : rocketMqSourceManager.status(project.getId())));
+        model.addAttribute("sourceOffsets", kafka && kafkaSourceManager != null
+                ? kafkaSourceManager.offsets(project.getId()) : java.util.List.of());
         return "kafka-source-project";
     }
 
@@ -458,7 +466,7 @@ public class ProjectController {
         }
         AccessGuard.current().requireEditable(project.getOwnerUsername());
         if (project.getSourceKindOrDefault()
-                != com.qqmu.jync.model.SyncSourceKind.KAFKA) {
+                == com.qqmu.jync.model.SyncSourceKind.JDBC) {
             return "redirect:/projects/" + id;
         }
         SyncConfig config = projectService.loadConfig(project);
@@ -472,6 +480,7 @@ public class ProjectController {
             String reset = trimToNull(form.getKafkaSourceOffsetReset());
             config.setKafkaSourceOffsetReset(reset == null ? null
                     : reset.toUpperCase(java.util.Locale.ROOT));
+            config.setKafkaSourceTags(trimToNull(form.getKafkaSourceTags()));
         }
         if (kafkaSourcePrecheck != null) {
             try {
@@ -683,7 +692,7 @@ public class ProjectController {
         }
         Project project = maybeProject.get();
         SyncConfig config = projectService.loadConfig(project);
-        if (project.getSourceKindOrDefault() == com.qqmu.jync.model.SyncSourceKind.KAFKA) {
+        if (project.getSourceKindOrDefault() != com.qqmu.jync.model.SyncSourceKind.JDBC) {
             return kafkaSourceDetail(project, config, model);
         }
         // The live inspections below dial the production source. The equivalent APIs
@@ -1438,8 +1447,9 @@ public class ProjectController {
                 return ConfigSaveOutcome.error("error.project.stop.before.config");
             }
             SyncConfig config = projectService.loadConfig(project);
-            if (project.getSourceKindOrDefault() == com.qqmu.jync.model.SyncSourceKind.KAFKA) {
-                // The focused Kafka-source page submits only its topic/group/offset fields;
+            if (project.getSourceKindOrDefault()
+                    != com.qqmu.jync.model.SyncSourceKind.JDBC) {
+                // The focused MQ-source page submits only its topic/group/offset fields;
                 // passing them through the database/CDC mapping below would re-default
                 // unrelated settings the page never rendered.
                 config.setKafkaSourceTopic(trimToNull(form.getKafkaSourceTopic()));
@@ -1448,6 +1458,7 @@ public class ProjectController {
                 String reset = trimToNull(form.getKafkaSourceOffsetReset());
                 config.setKafkaSourceOffsetReset(reset == null ? null
                         : reset.toUpperCase(java.util.Locale.ROOT));
+                config.setKafkaSourceTags(trimToNull(form.getKafkaSourceTags()));
                 projectService.saveConfig(id, config, null, AccessGuard.current());
                 return new ConfigSaveOutcome(null, "msg.config.saved", false,
                         noSyncWorkMessage(project, config));

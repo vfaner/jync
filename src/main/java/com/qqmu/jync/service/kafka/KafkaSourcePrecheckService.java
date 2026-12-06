@@ -37,6 +37,8 @@ public class KafkaSourcePrecheckService {
     private final DatabaseConfigRepository databaseConfigs;
     private final DataSourceManager dataSourceManager;
     private final RedisTargetService redisTargets;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RocketMqClients rocketMqClients;
 
     public KafkaSourcePrecheckService(KafkaTargetService kafkaTargets, KafkaClients clients,
                                       KafkaSourceDecoder decoder,
@@ -79,10 +81,31 @@ public class KafkaSourcePrecheckService {
             checks.add(new Check(Level.ERROR, "error.project.kafkaSource.target.required", null));
             return new Result(checks);
         }
+        if (source.getMqTypeOrDefault() == com.qqmu.jync.model.MqType.ROCKETMQ) {
+            checkRocketMq(source, topic, config, checks, project);
+            return new Result(checks);
+        }
         checks.add(new Check(Level.OK, "precheck.kafkaSource.broker", source.getName()));
         checkTopicAndFormat(source, topic, config, checks);
         checkTarget(project, checks);
         return new Result(checks);
+    }
+
+    private void checkRocketMq(KafkaTarget source, String topic, SyncConfig config,
+                               List<Check> checks, Project project) {
+        try {
+            if (rocketMqClients == null) {
+                checks.add(new Check(Level.ERROR, "precheck.kafkaSource.brokerFailed",
+                        "RocketMQ client is not wired"));
+                return;
+            }
+            rocketMqClients.topicExists(source, topic);
+            checks.add(new Check(Level.OK, "precheck.kafkaSource.partitions",
+                    "RocketMQ topic " + topic));
+        } catch (RuntimeException e) {
+            checks.add(new Check(Level.ERROR, "precheck.kafkaSource.topicMissing", topic));
+        }
+        checkTarget(project, checks);
     }
 
     private void checkTopicAndFormat(KafkaTarget source, String topic, SyncConfig config,

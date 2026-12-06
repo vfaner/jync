@@ -109,6 +109,12 @@ public final class ConfigPackageDtos {
 
     public record KafkaTargetDto(Long id,
                                  String name,
+                                 com.qqmu.jync.model.MqType mqType,
+                                 String producerGroup,
+                                 String accessKey,
+                                 String secretKeyEnc,
+                                 String namespace,
+                                 String tags,
                                  String bootstrapServers,
                                  String topicTemplate,
                                  String clientId,

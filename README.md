@@ -17,7 +17,7 @@
 
 Jync 是面向**信创迁移与异构数据集成**的开源同步工具：单个 jar 启动，浏览器完成建连接、选表、配调度与启动；在 **35 种数据库（另支持自定义 JDBC 类型）** 之间持续同步**结构与数据**，另有三条不走 JDBC 的专属迁移链路（Elasticsearch / OpenSearch → Easysearch、MongoDB → MongoDB、MongoDB → KingbaseES）。
 
-自身不依赖 Kafka、Flink、ZooKeeper，也不需要编写作业代码；如需事件驱动，可把日志 CDC 变更直接发布到 Kafka（可选目标）。Apache-2.0 协议，可完全私有化部署、内网离线运行。覆盖全量、轮询、日志 CDC、ETL、Redis 缓存投影、Kafka 事件目标/源与一源多目标分发，并提供可选 AI 运维助手。
+自身不依赖 Kafka、Flink、ZooKeeper，也不需要编写作业代码；如需事件驱动，可把日志 CDC 变更直接发布到 Kafka / RocketMQ（可选目标）。Apache-2.0 协议，可完全私有化部署、内网离线运行。覆盖全量、轮询、日志 CDC、ETL、Redis 缓存投影、Kafka / RocketMQ 事件目标与源与一源多目标分发，并提供可选 AI 运维助手。
 
 ## 核心亮点
 
@@ -192,15 +192,15 @@ com.qqmu.jync
 ## 文档与测试
 
 - **配置与调优**：[docs/configuration.md](docs/configuration.md)
-- **Kafka 事件目标**：[docs/kafka-target.md](docs/kafka-target.md)
-- **Kafka 源**：[docs/kafka-source.md](docs/kafka-source.md)
+- **消息队列事件目标（Kafka / RocketMQ）**：[docs/kafka-target.md](docs/kafka-target.md)
+- **消息队列源（Kafka / RocketMQ）**：[docs/kafka-source.md](docs/kafka-source.md)
 - **容器部署**：[docs/deploy-container.md](docs/deploy-container.md)
 - **安全与数据边界**：[docs/security-data-boundary.md](docs/security-data-boundary.md)
 - **已知限制**：[docs/known-limitations.md](docs/known-limitations.md)
 - **真库验证矩阵**：[docs/verification-matrix.md](docs/verification-matrix.md)
 - **发布说明**：[docs/release-notes/](docs/release-notes/)
 
-`mvn test` 运行全量单元测试，覆盖方言与 SQL 改写、全量与续传、六类 CDC、Redis 投影、Kafka 事件目标/源、专属迁移、ETL、告警、角色归属、AI 助手与安全。真库集成测试（`*IT`）需 Docker，命令见验证矩阵。
+`mvn test` 运行全量单元测试，覆盖方言与 SQL 改写、全量与续传、六类 CDC、Redis 投影、Kafka / RocketMQ 事件目标与源、专属迁移、ETL、告警、角色归属、AI 助手与安全。真库集成测试（`*IT`）需 Docker，命令见验证矩阵。
 
 ## 参与贡献
 

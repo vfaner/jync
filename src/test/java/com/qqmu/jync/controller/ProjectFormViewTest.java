@@ -98,7 +98,8 @@ class ProjectFormViewTest {
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
 
-        assertThat(page).contains("name=\"sourceKind\" value=\"KAFKA\"");
+        assertThat(page).contains("name=\"sourceKind\" value=\"KAFKA\"",
+                "name=\"sourceKind\" value=\"ROCKETMQ\"");
         assertThat(selectBlock(page, "sourceKafkaId")).isNotNull();
         assertThat(page).doesNotContain("??project.");
     }

@@ -242,7 +242,8 @@ public class KafkaSourceManager {
     private KafkaTarget sourceTarget(Project project) {
         Long id = project.getSourceKafkaId();
         KafkaTarget source = id == null ? null : kafkaTargets.findById(id).orElse(null);
-        if (source == null) {
+        if (source == null
+                || source.getMqTypeOrDefault() != com.qqmu.jync.model.MqType.KAFKA) {
             throw new IllegalStateException("error.project.kafkaSource.target.required");
         }
         return source;

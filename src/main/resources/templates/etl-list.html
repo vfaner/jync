@@ -12,6 +12,18 @@
         </div>
         <div class="page-actions">
             <th:block th:if="${canWrite}">
+            <a class="btn btn-ghost btn-sm" th:href="@{/etl/import/template}">
+                <svg class="ico"><use href="#download"/></svg><span th:text="#{csv.template}">Template</span>
+            </a>
+            <form method="post" enctype="multipart/form-data" th:action="@{/etl/import}"
+                  style="display:inline">
+                <label class="btn btn-ghost btn-sm" style="cursor:pointer">
+                    <svg class="ico"><use href="#box-arrow-up-right"/></svg>
+                    <span th:text="#{csv.import}">Import CSV</span>
+                    <input type="file" name="file" accept=".csv,text/csv" hidden
+                           onchange="this.form.submit()">
+                </label>
+            </form>
             <a class="btn btn-ghost btn-sm"
                th:href="@{/etl/batches/new(returnTo=${returnTo})}">
                 <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{etl.batch.new}">New batch</span>
@@ -21,6 +33,19 @@
                 <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{etl.new}">New ETL task</span>
             </a>
             </th:block>
+        </div>
+    </div>
+
+    <div th:if="${importReport != null}" class="alert alert-info">
+        <div class="alert-body">
+            <div th:text="#{csv.import.summary(${importReport.created}, ${#lists.size(importReport.errors)})}">Imported</div>
+            <ul th:unless="${#lists.isEmpty(importReport.errors)}">
+                <li th:each="err : ${importReport.errors}">
+                    <span th:text="|#${err.line} ${err.name}|">row</span>:
+                    <span th:text="${#messages.msgOrNull(err.message) ?: err.message}">error</span>
+                    <span class="mono small" th:text="${err.detail}"></span>
+                </li>
+            </ul>
         </div>
     </div>
 

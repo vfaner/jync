@@ -92,7 +92,7 @@ public class ProjectStatusTool implements SupportTool {
         out.put("targetKind", project.getTargetKindOrDefault().name());
         out.put("sourceKind", project.getSourceKindOrDefault().name());
         KafkaTarget sourceKafka = project.getSourceKindOrDefault()
-                == com.qqmu.jync.model.SyncSourceKind.KAFKA
+                != com.qqmu.jync.model.SyncSourceKind.JDBC
                         ? kafkaTarget(project.getSourceKafkaId()) : null;
         out.put("source", sourceKafka == null
                 ? connection(project.getSourceDbId()) : kafkaConnection(sourceKafka));
@@ -112,9 +112,11 @@ public class ProjectStatusTool implements SupportTool {
         try {
             SyncConfig config = projects.loadConfig(project);
             if (sourceKafka != null) {
-                out.put("kafkaSource", Map.of(
+                out.put("mqSource", Map.of(
+                        "type", sourceKafka.getMqTypeOrDefault().name(),
                         "topic", nullSafe(config.getKafkaSourceTopic()),
                         "consumerGroup", nullSafe(config.getKafkaSourceConsumerGroup()),
+                        "tags", nullSafe(config.getKafkaSourceTags()),
                         "offsetReset", config.getKafkaSourceOffsetResetOrDefault()));
             }
             out.put("captureStrategy", config.getCaptureStrategyOrDefault().name());
@@ -267,10 +269,12 @@ public class ProjectStatusTool implements SupportTool {
 
     private static Map<String, Object> kafkaView(KafkaTarget target) {
         Map<String, Object> out = new LinkedHashMap<>(kafkaConnection(target));
+        out.put("mqType", target.getMqTypeOrDefault().name());
         out.put("topicTemplate", target.getTopicTemplate());
         out.put("keyMode", target.getKeyMode() == null
                 ? "TABLE_AND_PK" : target.getKeyMode().name());
-        out.put("deleteFormat", target.isTombstoneDeletes() ? "TOMBSTONE" : "JSON");
+        out.put("deleteFormat", target.getMqTypeOrDefault() == com.qqmu.jync.model.MqType.ROCKETMQ
+                ? "JSON" : (target.isTombstoneDeletes() ? "TOMBSTONE" : "JSON"));
         out.put("skipFullLoad", target.isSkipFullLoad());
         out.put("securityProtocol", target.getSecurityProtocol());
         return out;

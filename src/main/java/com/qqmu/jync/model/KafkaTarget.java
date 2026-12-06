@@ -46,6 +46,30 @@ public class KafkaTarget {
     @Column(nullable = false, length = 128)
     private String name;
 
+    /** Which MQ implementation this row drives. Legacy rows are Kafka. */
+    @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "mq_type", length = 16)
+    private MqType mqType = MqType.KAFKA;
+
+    /** RocketMQ producer group; blank falls back to the client id / target name. */
+    @Column(name = "producer_group", length = 128)
+    private String producerGroup;
+
+    @Column(name = "access_key", length = 128)
+    private String accessKey;
+
+    @JdbcType(LongTextJdbcType.class)
+    @Column(name = "secret_key_enc", length = Integer.MAX_VALUE)
+    private String secretKeyEnc;
+
+    @Column(name = "mq_namespace", length = 128)
+    private String namespace;
+
+    /** Optional RocketMQ tags; blank means no tag filter/expression. */
+    @Column(name = "mq_tags", length = 256)
+    private String tags;
+
     @Column(name = "bootstrap_servers", nullable = false, length = 512)
     private String bootstrapServers;
 
@@ -158,8 +182,16 @@ public class KafkaTarget {
     @Column(name = "opt_version")
     private Long optVersion;
 
+    /** Null (legacy rows) means Kafka. */
+    public MqType getMqTypeOrDefault() {
+        return mqType == null ? MqType.KAFKA : mqType;
+    }
+
     @PrePersist
     void onCreate() {
+        if (this.mqType == null) {
+            this.mqType = MqType.KAFKA;
+        }
         Instant now = Instant.now();
         this.createdAt = now;
         this.updatedAt = now;

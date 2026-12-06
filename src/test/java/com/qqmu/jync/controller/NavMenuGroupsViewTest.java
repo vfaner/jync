@@ -56,7 +56,7 @@ class NavMenuGroupsViewTest {
     }
 
     private String render(UserRole role) throws Exception {
-        when(databaseConfigService.findPageByRole(any(), anyInt(), anyInt()))
+        when(databaseConfigService.findPageByRole(any(), any(), anyInt(), anyInt()))
                 .thenReturn(Page.empty());
         return mvc.perform(get("/databases")
                         .locale(Locale.SIMPLIFIED_CHINESE)
@@ -106,7 +106,7 @@ class NavMenuGroupsViewTest {
 
     @Test
     void theSyncGroupHoldsRealTimeSyncAndEtlInEnglishToo() throws Exception {
-        when(databaseConfigService.findPageByRole(any(), anyInt(), anyInt()))
+        when(databaseConfigService.findPageByRole(any(), any(), anyInt(), anyInt()))
                 .thenReturn(Page.empty());
         String page = mvc.perform(get("/databases")
                         .locale(Locale.ENGLISH)

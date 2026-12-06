@@ -42,6 +42,8 @@ public class SyncBootstrap {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.kafka.KafkaSourceManager kafkaSourceManager;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.RocketMqSourceManager rocketMqSourceManager;
 
     public SyncBootstrap(ProjectRepository projectRepository, SyncScheduler scheduler,
                          CdcConsumerManager cdcManager, SyncTaskStore taskStore,
@@ -84,15 +86,22 @@ public class SyncBootstrap {
         // 让重启后的续流快一拍;ensureStarted 幂等,三方重叠无副作用。
         int consumers = 0;
         for (Project project : enabled) {
-            if (project.getSourceKindOrDefault() == com.qqmu.jync.model.SyncSourceKind.KAFKA) {
-                if (kafkaSourceManager == null) {
+            if (project.getSourceKindOrDefault() != com.qqmu.jync.model.SyncSourceKind.JDBC) {
+                boolean kafka = project.getSourceKindOrDefault()
+                        == com.qqmu.jync.model.SyncSourceKind.KAFKA;
+                if ((kafka && kafkaSourceManager == null)
+                        || (!kafka && rocketMqSourceManager == null)) {
                     continue;
                 }
                 try {
-                    kafkaSourceManager.ensureStarted(project);
+                    if (kafka) {
+                        kafkaSourceManager.ensureStarted(project);
+                    } else {
+                        rocketMqSourceManager.ensureStarted(project);
+                    }
                     consumers++;
                 } catch (RuntimeException e) {
-                    log.error("Could not start the Kafka source consumer for project '{}': {}",
+                    log.error("Could not start the MQ source consumer for project '{}': {}",
                             project.getName(), e.getMessage());
                 }
                 continue;

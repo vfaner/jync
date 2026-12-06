@@ -22,4 +22,12 @@ class ProjectSourceKindTest {
 
         assertThat(project.getSourceKindOrDefault()).isEqualTo(SyncSourceKind.KAFKA);
     }
+
+    @Test
+    void aRocketMqSourceKeepsItsDeclaredKind() {
+        Project project = new Project();
+        project.setSourceKind(SyncSourceKind.ROCKETMQ);
+
+        assertThat(project.getSourceKindOrDefault()).isEqualTo(SyncSourceKind.ROCKETMQ);
+    }
 }

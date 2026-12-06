@@ -56,6 +56,7 @@ public class SyncConfigForm {
     private String kafkaSourceTopic;
     private String kafkaSourceConsumerGroup;
     private String kafkaSourceOffsetReset;
+    private String kafkaSourceTags;
 
     // --- Redis cache projection (rendered only when the target kind is REDIS) ---------------
     // Kept flat like the rest of this form: the template submits what it renders, and the

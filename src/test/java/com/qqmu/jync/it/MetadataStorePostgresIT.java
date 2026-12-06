@@ -1,5 +1,16 @@
 package com.qqmu.jync.it;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.PageRequest;
+import javax.sql.DataSource;
+
+import com.qqmu.jync.dto.meta.TableMeta;
+import com.qqmu.jync.service.metadata.PostgresMetadataReader;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -25,6 +36,43 @@ class MetadataStorePostgresIT extends AbstractMetadataStoreIT {
                     .withDatabaseName("jync_meta")
                     .withUsername("jync")
                     .withPassword("jync");
+
+    @Autowired
+    private com.qqmu.jync.repository.EtlTaskRepository etlTasks;
+    @Autowired
+    private DataSource dataSource;
+
+    /**
+     * Hibernate 7 binds the nullable {@code :q} parameter as bytea on PostgreSQL, so the
+     * unguarded {@code lower(concat(... :q ...))} fails with "function lower(bytea) does not
+     * exist". The ETL list's empty search must remain valid on a real PostgreSQL metadata DB.
+     */
+    @Test
+    void etlSearchQueriesWorkOnTheMetadataStore() {
+        assertThat(etlTasks.countStandalone(null, "ALL", List.of())).isZero();
+        assertThat(etlTasks.countStandalone("", "ALL", List.of())).isZero();
+        assertThat(etlTasks.countStandalone("orders", "ALL", List.of())).isZero();
+        assertThat(etlTasks.searchStandalone(null, "ALL", List.of(), PageRequest.of(0, 10))).isEmpty();
+    }
+
+    @Test
+    void nextvalOnATextColumnIsNotAutoIncrement() throws Exception {
+        String table = "pg_seq_text_" + System.nanoTime();
+        String seq = table + "_seq";
+        try (var connection = dataSource.getConnection();
+             var statement = connection.createStatement()) {
+            statement.execute("create sequence " + seq);
+            statement.execute("create table " + table + " (code varchar(36) default nextval('"
+                    + seq + "'::regclass), n int default nextval('" + seq + "'::regclass))");
+        }
+        try (var connection = dataSource.getConnection()) {
+            TableMeta meta = new PostgresMetadataReader().readTable(connection, "public", table);
+            assertThat(meta.column("code")).get().satisfies(column ->
+                    assertThat(column.isAutoIncrement()).isFalse());
+            assertThat(meta.column("n")).get().satisfies(column ->
+                    assertThat(column.isAutoIncrement()).isTrue());
+        }
+    }
 
     @DynamicPropertySource
     static void datasource(DynamicPropertyRegistry registry) {

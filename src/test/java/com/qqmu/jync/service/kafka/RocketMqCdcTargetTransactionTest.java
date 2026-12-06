@@ -1,0 +1,100 @@
+package com.qqmu.jync.service.kafka;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+
+import java.sql.Types;
+import java.util.List;
+import java.util.Map;
+
+import org.apache.rocketmq.client.producer.DefaultMQProducer;
+import org.apache.rocketmq.common.message.Message;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import com.qqmu.jync.dto.SyncConfig;
+import com.qqmu.jync.dto.meta.ColumnMeta;
+import com.qqmu.jync.dto.meta.TableMeta;
+import com.qqmu.jync.model.KafkaTarget;
+import com.qqmu.jync.model.MqType;
+import com.qqmu.jync.model.Project;
+import com.qqmu.jync.service.cdc.CdcRuntimeStats;
+import com.qqmu.jync.service.cdc.CdcTableBinding;
+import com.qqmu.jync.service.sync.SyncContext;
+
+class RocketMqCdcTargetTransactionTest {
+
+    @Test
+    void publishesKeyedJsonWithJyncProperties() throws Exception {
+        DefaultMQProducer producer = mock(DefaultMQProducer.class);
+        RocketMqCdcTargetTransaction transaction =
+                new RocketMqCdcTargetTransaction(context(), target(), producer,
+                        new CdcRuntimeStats());
+
+        transaction.applyUpserts(binding(), List.of(Map.of("id", 7, "name", "widget")));
+        transaction.commit();
+
+        ArgumentCaptor<Message> captor = ArgumentCaptor.forClass(Message.class);
+        verify(producer).send(captor.capture());
+        Message message = captor.getValue();
+        assertThat(message.getTopic()).isEqualTo("jync-orders");
+        assertThat(message.getKeys()).contains("\"id\":7");
+        assertThat(new String(message.getBody(), java.nio.charset.StandardCharsets.UTF_8))
+                .contains("\"op\":\"UPSERT\"").contains("\"table\":\"orders\"");
+        assertThat(message.getUserProperty("jync-op")).isEqualTo("UPSERT");
+        assertThat(message.getUserProperty("jync-table")).isEqualTo("orders");
+        assertThat(message.getUserProperty("jync-project")).isEqualTo("9");
+    }
+
+    @Test
+    void aTombstoneSettingStillUsesJsonDeleteOnRocketMq() throws Exception {
+        DefaultMQProducer producer = mock(DefaultMQProducer.class);
+        KafkaTarget target = target();
+        target.setTombstoneDeletes(true);
+        RocketMqCdcTargetTransaction transaction =
+                new RocketMqCdcTargetTransaction(context(), target, producer,
+                        new CdcRuntimeStats());
+
+        transaction.applyDeletes(binding(), List.of(Map.of("id", 7)));
+        transaction.commit();
+
+        ArgumentCaptor<Message> captor = ArgumentCaptor.forClass(Message.class);
+        verify(producer).send(captor.capture());
+        assertThat(new String(captor.getValue().getBody(),
+                java.nio.charset.StandardCharsets.UTF_8)).contains("\"op\":\"DELETE\"");
+    }
+
+    private static SyncContext context() {
+        Project project = new Project();
+        project.setId(9L);
+        return SyncContext.builder().project(project).config(new SyncConfig()).build();
+    }
+
+    private static KafkaTarget target() {
+        KafkaTarget target = new KafkaTarget();
+        target.setId(10L);
+        target.setName("rocket");
+        target.setMqType(MqType.ROCKETMQ);
+        target.setTopicTemplate("jync-{table}");
+        return target;
+    }
+
+    private static CdcTableBinding binding() {
+        TableMeta meta = new TableMeta();
+        meta.setName("orders");
+        meta.getColumns().add(column("id", Types.BIGINT, true));
+        meta.getColumns().add(column("name", Types.VARCHAR, false));
+        meta.getPrimaryKeys().add("id");
+        return CdcTableBinding.of("shop", "orders", meta, "orders", null);
+    }
+
+    private static ColumnMeta column(String name, int type, boolean pk) {
+        ColumnMeta column = new ColumnMeta();
+        column.setName(name);
+        column.setJdbcType(type);
+        column.setTypeName(type == Types.BIGINT ? "BIGINT" : "VARCHAR");
+        column.setPrimaryKey(pk);
+        return column;
+    }
+}

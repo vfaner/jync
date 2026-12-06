@@ -551,6 +551,18 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 - Kafka 源是持续消费：没有 Cron、没有「立即同步一轮」，也不支持页面重置进度；要重置请在 Kafka 侧重置消费组位点。
 - 这仍然不是 Jync 内部事件中转：它用于把业务主题重放进数据库/缓存，与同步任务内部队列、Redis Stream 无关。
 
+## RocketMQ 目标与源
+
+- 消息队列目标表单的「MQ 类型」可选 Kafka / RocketMQ。RocketMQ 填 NameServer、topic 模板、生产者组、Namespace、AccessKey/SecretKey、可选 Tag；目标同步发送，DELETE 只发 JSON（无 tombstone / compacted topic），消息大小受 Broker 限制。
+- 源类型可选 RocketMQ：填 NameServer、topic、消费组、Tag、初始位点；Broker 在目标事务提交后才提交消费组位点，语义仍是 at-least-once；预检会检查 NameServer、topic 与目标。
+- 同一 Broker + topic + 消费组只能对应一个项目；更换目标后按提示在 RocketMQ 侧重置消费组位点。fan-out 暂只支持 Kafka 目标，RocketMQ 可作为普通 MQ 目标/源。
+
+## CSV 批量导入
+
+- 数据库连接页和 ETL 任务页提供「下载模板 / 导入 CSV」。连接模板列：名称、类型、角色、主机、端口、数据库/schema、账号、密码、额外参数、自定义 URL/驱动/驱动包、Oracle 挖掘账号；任务模板按连接**名称**引用源/目标，支持目标类型 JDBC/KAFKA（Kafka 目标名）、写入方式、主键列、Cron、启停等。
+- CSV 是明文文件（含密码），只允许有写权限的用户导入；逐行导入并把失败行和原因列在页面上。批量任务不包含 ETL 批次定义，批次需单独维护。
+- 数据库连接页内分「源连接 / 目标连接」两个 Tab，各自有名称搜索和分页。
+
 ## 列清洗规则
 
 - 在写入目标库之前处理字符串列，源库数据不受影响；按「表 + 列」配置，大小写不敏感。

@@ -36,12 +36,17 @@ public class KafkaSourceDecoder {
     /** Empty when the record's table is outside the project's selection. */
     public java.util.Optional<KafkaSourceEvent> decode(ConsumerRecord<String, String> record,
                                                        SyncConfig config) {
-        String topic = record.topic();
-        int partition = record.partition();
-        long offset = record.offset();
+        return decode(record.topic(), record.partition(), record.offset(),
+                record.key(), record.value(), config);
+    }
+
+    /** Transport-neutral form, also used by the RocketMQ source. */
+    public java.util.Optional<KafkaSourceEvent> decode(String topic, int partition, long offset,
+                                                       String keyValue, String valueText,
+                                                       SyncConfig config) {
         String where = topic + "-" + partition + "@" + offset;
-        JsonNode key = parse(record.key(), where, true);
-        JsonNode value = parse(record.value(), where, false);
+        JsonNode key = parse(keyValue, where, true);
+        JsonNode value = parse(valueText, where, false);
         if (value == null) {
             if (key == null) {
                 throw invalid(where, "a tombstone has no key to identify its table and row");

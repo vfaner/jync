@@ -12,9 +12,21 @@
         </div>
     </div>
 
+    <div th:if="${importReport != null}" class="alert alert-info">
+        <div class="alert-body">
+            <div th:text="#{csv.import.summary(${importReport.created}, ${#lists.size(importReport.errors)})}">Imported</div>
+            <ul th:unless="${#lists.isEmpty(importReport.errors)}">
+                <li th:each="err : ${importReport.errors}">
+                    <span th:text="|#${err.line} ${err.name}|">row</span>:
+                    <span th:text="${#messages.msgOrNull(err.message) ?: err.message}">error</span>
+                    <span class="mono small" th:text="${err.detail}"></span>
+                </li>
+            </ul>
+        </div>
+    </div>
+
     <div th:replace="~{connections/tabs :: tabs('jdbc')}"></div>
 
-    <!--/* 健康点的接口地址与本地化文案：脚本按这张表取，取不到(查看者)就整列都不存在 */-->
     <div th:if="${canWrite}" id="db-health" hidden
          th:attr="data-health-url=@{/api/databases/health},
                   data-ok=#{db.health.ok},
@@ -24,35 +36,76 @@
                   data-timeout=#{db.health.timeout},
                   data-invalid=#{db.health.invalid}"></div>
 
-    <!--/* 源连接卡片：独立分页，翻页参数 sourcePage；链接同时回传 targetPage，避免另一张表被重置 */-->
+    <!--/* 源/目标分开维护：连接多时两张大表混在一页很难找。两个 Tab 各自保留分页。 */-->
+    <nav class="conn-tabs" data-role="database-role-tabs" th:attr="aria-label=#{db.roleTabs.label}">
+        <a class="conn-tab" data-tab="source"
+           th:href="@{/databases(view='SOURCE', q=${q}, sourcePage=${sourcePage}, targetPage=${targetPage})}"
+           th:attr="aria-current=${view == 'SOURCE' ? 'page' : null}"
+           th:text="#{db.section.sources}">Source connections</a>
+        <a class="conn-tab" data-tab="target"
+           th:href="@{/databases(view='TARGET', q=${q}, sourcePage=${sourcePage}, targetPage=${targetPage})}"
+           th:attr="aria-current=${view == 'TARGET' ? 'page' : null}"
+           th:text="#{db.section.targets}">Target connections</a>
+    </nav>
+
     <div class="card">
         <div class="card-head">
             <h2>
-                <svg class="ico"><use href="#box-arrow-up-right"/></svg>
-                <span th:text="#{db.section.sources}">Source connections</span>
-                <span class="hint" th:text="'(' + ${sources.totalElements} + ')'">(0)</span>
+                <svg class="ico"><use th:attr="href=${view == 'SOURCE' ? '#box-arrow-up-right' : '#box-arrow-in-down-left'}"/></svg>
+                <span th:text="${view == 'SOURCE' ? #messages.msg('db.section.sources') : #messages.msg('db.section.targets')}">Source connections</span>
+                <span class="hint" th:text="'(' + ${connections.totalElements} + ')'">(0)</span>
             </h2>
             <div class="card-head-tools" th:if="${canWrite}">
-                <button type="button" class="btn btn-ghost btn-sm" th:if="${!sources.empty}"
+                <a class="btn btn-ghost btn-sm" th:href="@{/databases/import/template}">
+                    <svg class="ico"><use href="#download"/></svg>
+                    <span th:text="#{csv.template}">Template</span>
+                </a>
+                <form method="post" enctype="multipart/form-data" th:action="@{/databases/import}"
+                      style="display:inline">
+                    <label class="btn btn-ghost btn-sm" style="cursor:pointer">
+                        <svg class="ico"><use href="#box-arrow-up-right"/></svg>
+                        <span th:text="#{csv.import}">Import CSV</span>
+                        <input type="file" name="file" accept=".csv,text/csv" hidden
+                               onchange="this.form.submit()">
+                    </label>
+                </form>
+                <button type="button" class="btn btn-ghost btn-sm" th:if="${!connections.empty}"
                         data-health-refresh>
                     <svg class="ico"><use href="#arrow-clockwise"/></svg>
                     <span th:text="#{db.health.recheck}">Check all</span>
                 </button>
-                <a class="btn btn-primary btn-sm" th:href="@{/databases/new(role='SOURCE')}">
-                    <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{db.newSource}">New source</span>
+                <a class="btn btn-primary btn-sm"
+                   th:href="@{/databases/new(role=${view})}">
+                    <svg class="ico"><use href="#plus-lg"/></svg>
+                    <span th:text="${view == 'SOURCE' ? #messages.msg('db.newSource') : #messages.msg('db.newTarget')}">New</span>
                 </a>
             </div>
         </div>
+
         <div class="card-body tight">
-            <div th:if="${sources.empty}" class="empty">
+            <form method="get" th:action="@{/databases}" class="filters" style="margin-bottom:12px">
+                <input type="hidden" name="view" th:value="${view}">
+                <input type="hidden" name="sourcePage" value="0">
+                <input type="hidden" name="targetPage" value="0">
+                <input class="input" type="search" name="q" th:value="${q}"
+                       th:placeholder="#{db.search.placeholder}" autocomplete="off">
+                <button class="btn btn-ghost btn-sm" type="submit">
+                    <svg class="ico"><use href="#search"/></svg>
+                    <span th:text="#{common.search}">Search</span>
+                </button>
+            </form>
+
+            <div th:if="${connections.empty}" class="empty">
                 <div class="empty-ico"><svg class="ico"><use href="#box-arrow-up-right"/></svg></div>
-                <h3 th:text="#{db.noSources}">No source connections yet.</h3>
-                <a class="btn btn-primary btn-sm" th:if="${canWrite}" th:href="@{/databases/new(role='SOURCE')}">
-                    <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{db.newSource}">New source</span>
+                <h3 th:text="${view == 'SOURCE' ? #messages.msg('db.noSources') : #messages.msg('db.noTargets')}">No connections yet.</h3>
+                <a class="btn btn-primary btn-sm" th:if="${canWrite}"
+                   th:href="@{/databases/new(role=${view})}">
+                    <svg class="ico"><use href="#plus-lg"/></svg>
+                    <span th:text="${view == 'SOURCE' ? #messages.msg('db.newSource') : #messages.msg('db.newTarget')}">New</span>
                 </a>
             </div>
 
-            <div th:unless="${sources.empty}" class="tbl-wrap">
+            <div th:unless="${connections.empty}" class="tbl-wrap">
                 <table class="tbl">
                     <thead>
                     <tr>
@@ -66,15 +119,15 @@
                     </tr>
                     </thead>
                     <tbody>
-                    <tr th:each="config : ${sources.content}">
+                    <tr th:each="config : ${connections.content}">
                         <td style="font-weight:600" th:text="${config.name}">name</td>
                         <td th:if="${canWrite}" class="health-cell"
                             th:attr="data-health-id=${access.canEdit(config.ownerUsername) ? config.id : null}">
                             <th:block th:if="${access.canEdit(config.ownerUsername)}">
-                            <span class="health is-unknown">
-                                <span class="health-dot"></span>
-                                <span class="health-text" th:text="#{db.health.unknown}">Not checked</span>
-                            </span>
+                                <span class="health is-unknown">
+                                    <span class="health-dot"></span>
+                                    <span class="health-text" th:text="#{db.health.unknown}">Not checked</span>
+                                </span>
                             </th:block>
                         </td>
                         <td>
@@ -95,8 +148,6 @@
                                         th:title="#{common.test}">
                                     <svg class="ico"><use href="#plug"/></svg>
                                 </button>
-                                <!--/* 性能页：连接不通也能进，页面顶部标红、曲线停在最后一个
-                                       成功点 —— 想看曲线的时候往往正是它挂了的时候。 */-->
                                 <a class="btn-icon" th:href="@{/databases/{id}/performance(id=${config.id})}"
                                    th:title="#{metrics.openDb}"><svg class="ico"><use href="#graph-up"/></svg></a>
                                 <a class="btn-icon" th:href="@{/databases/{id}/edit(id=${config.id})}"
@@ -115,127 +166,23 @@
                 </table>
             </div>
         </div>
-        <div class="card-foot pager-foot" th:if="${sources.totalPages > 1}">
+
+        <div class="card-foot pager-foot" th:if="${connections.totalPages > 1}">
             <span class="small muted"
-                  th:text="#{log.page(${sources.number + 1}, ${sources.totalPages})}">Page 1 of 1</span>
+                  th:text="#{log.page(${connections.number + 1}, ${connections.totalPages})}">Page 1 of 1</span>
             <div class="pager-btns">
                 <a class="btn btn-ghost btn-sm"
-                   th:if="${!sources.first}"
-                   th:href="@{/databases(sourcePage=${sources.number - 1}, targetPage=${targets.number})}">
+                   th:if="${!connections.first}"
+                   th:href="@{/databases(view=${view}, q=${q},
+                              sourcePage=${view == 'SOURCE' ? connections.number - 1 : sourcePage},
+                              targetPage=${view == 'TARGET' ? connections.number - 1 : targetPage})}">
                     <svg class="ico"><use href="#chevron-left"/></svg><span th:text="#{log.previous}">Previous</span>
                 </a>
                 <a class="btn btn-ghost btn-sm"
-                   th:if="${!sources.last}"
-                   th:href="@{/databases(sourcePage=${sources.number + 1}, targetPage=${targets.number})}">
-                    <span th:text="#{log.next}">Next</span><svg class="ico"><use href="#chevron-right"/></svg>
-                </a>
-            </div>
-        </div>
-    </div>
-
-    <!--/* 目标连接卡片：独立分页，翻页参数 targetPage，链接同时回传 sourcePage */-->
-    <div class="card">
-        <div class="card-head">
-            <h2>
-                <svg class="ico"><use href="#box-arrow-in-down-left"/></svg>
-                <span th:text="#{db.section.targets}">Target connections</span>
-                <span class="hint" th:text="'(' + ${targets.totalElements} + ')'">(0)</span>
-            </h2>
-            <div class="card-head-tools" th:if="${canWrite}">
-                <button type="button" class="btn btn-ghost btn-sm" th:if="${!targets.empty}"
-                        data-health-refresh>
-                    <svg class="ico"><use href="#arrow-clockwise"/></svg>
-                    <span th:text="#{db.health.recheck}">Check all</span>
-                </button>
-                <a class="btn btn-primary btn-sm" th:href="@{/databases/new(role='TARGET')}">
-                    <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{db.newTarget}">New target</span>
-                </a>
-            </div>
-        </div>
-        <div class="card-body tight">
-            <div th:if="${targets.empty}" class="empty">
-                <div class="empty-ico"><svg class="ico"><use href="#box-arrow-in-down-left"/></svg></div>
-                <h3 th:text="#{db.noTargets}">No target connections yet.</h3>
-                <a class="btn btn-primary btn-sm" th:if="${canWrite}" th:href="@{/databases/new(role='TARGET')}">
-                    <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{db.newTarget}">New target</span>
-                </a>
-            </div>
-
-            <div th:unless="${targets.empty}" class="tbl-wrap">
-                <table class="tbl">
-                    <thead>
-                    <tr>
-                        <th th:text="#{common.name}">Name</th>
-                        <th th:if="${canWrite}" th:text="#{db.health}">Status</th>
-                        <th th:text="#{common.type}">Type</th>
-                        <th th:text="#{db.host}">Host</th>
-                        <th th:text="#{db.databaseName}">Database</th>
-                        <th th:text="#{db.username}">User</th>
-                        <th class="num" th:if="${canWrite}" th:text="#{common.actions}">Actions</th>
-                    </tr>
-                    </thead>
-                    <tbody>
-                    <tr th:each="config : ${targets.content}">
-                        <td style="font-weight:600" th:text="${config.name}">name</td>
-                        <td th:if="${canWrite}" class="health-cell"
-                            th:attr="data-health-id=${access.canEdit(config.ownerUsername) ? config.id : null}">
-                            <th:block th:if="${access.canEdit(config.ownerUsername)}">
-                            <span class="health is-unknown">
-                                <span class="health-dot"></span>
-                                <span class="health-text" th:text="#{db.health.unknown}">Not checked</span>
-                            </span>
-                            </th:block>
-                        </td>
-                        <td>
-                            <span class="badge badge-brand"
-                                  th:text="#{${'db.type.' + config.type.name()}}">MySQL</span>
-                        </td>
-                        <td class="mono small"
-                            th:text="${config.host != null and !config.host.isEmpty()}
-                                     ? |${config.host}:${config.port}| : '—'">host</td>
-                        <td class="mono small" th:text="${config.databaseName ?: '—'}">db</td>
-                        <td class="mono small" th:text="${config.username ?: '—'}">user</td>
-                        <td th:if="${canWrite}">
-                            <div class="btn-row" style="justify-content:flex-end"
-                                 th:if="${access.canEdit(config.ownerUsername)}">
-                                <button type="button" class="btn-icon is-ok" data-role="api-btn"
-                                        th:attr="data-action=@{/api/databases/{id}/test(id=${config.id})},
-                                                 data-busy-text=''"
-                                        th:title="#{common.test}">
-                                    <svg class="ico"><use href="#plug"/></svg>
-                                </button>
-                                <!--/* 性能页：连接不通也能进，页面顶部标红、曲线停在最后一个
-                                       成功点 —— 想看曲线的时候往往正是它挂了的时候。 */-->
-                                <a class="btn-icon" th:href="@{/databases/{id}/performance(id=${config.id})}"
-                                   th:title="#{metrics.openDb}"><svg class="ico"><use href="#graph-up"/></svg></a>
-                                <a class="btn-icon" th:href="@{/databases/{id}/edit(id=${config.id})}"
-                                   th:title="#{common.edit}"><svg class="ico"><use href="#pencil"/></svg></a>
-                                <form method="post" style="display:inline"
-                                      th:action="@{/databases/{id}/delete(id=${config.id})}"
-                                      th:attr="data-confirm=#{common.confirm.delete(${config.name})}">
-                                    <button type="submit" class="btn-icon is-danger" th:title="#{common.delete}">
-                                        <svg class="ico"><use href="#trash"/></svg>
-                                    </button>
-                                </form>
-                            </div>
-                        </td>
-                    </tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-        <div class="card-foot pager-foot" th:if="${targets.totalPages > 1}">
-            <span class="small muted"
-                  th:text="#{log.page(${targets.number + 1}, ${targets.totalPages})}">Page 1 of 1</span>
-            <div class="pager-btns">
-                <a class="btn btn-ghost btn-sm"
-                   th:if="${!targets.first}"
-                   th:href="@{/databases(targetPage=${targets.number - 1}, sourcePage=${sources.number})}">
-                    <svg class="ico"><use href="#chevron-left"/></svg><span th:text="#{log.previous}">Previous</span>
-                </a>
-                <a class="btn btn-ghost btn-sm"
-                   th:if="${!targets.last}"
-                   th:href="@{/databases(targetPage=${targets.number + 1}, sourcePage=${sources.number})}">
+                   th:if="${!connections.last}"
+                   th:href="@{/databases(view=${view}, q=${q},
+                              sourcePage=${view == 'SOURCE' ? connections.number + 1 : sourcePage},
+                              targetPage=${view == 'TARGET' ? connections.number + 1 : targetPage})}">
                     <span th:text="#{log.next}">Next</span><svg class="ico"><use href="#chevron-right"/></svg>
                 </a>
             </div>

@@ -1,6 +1,6 @@
-# Kafka 事件目标
+# 消息队列事件目标（Kafka / RocketMQ）
 
-Jync 可以把日志 CDC 捕获的变更、或 ETL 取数结果直接发布到 Kafka，业务应用按主键消费、通知或驱动下游处理。这里描述 Kafka 作为**目标**（`targetKind=KAFKA`）；把 Kafka 主题重放进数据库/Redis 见 [Kafka 源](kafka-source.md)。
+Jync 可以把日志 CDC 捕获的变更、或 ETL 取数结果直接发布到 Kafka，业务应用按主键消费、通知或驱动下游处理。这里描述消息队列作为**目标**（`targetKind=KAFKA`，表单内再选 Kafka 或 RocketMQ）；把 Kafka 主题重放进数据库/Redis 见 [Kafka 源](kafka-source.md)。
 
 ## 适用范围
 
@@ -8,6 +8,10 @@ Jync 可以把日志 CDC 捕获的变更、或 ETL 取数结果直接发布到 K
 - 没有轮询、全量比对、目标表 DDL、同步前结构检查等 JDBC 目标概念；ETL 的 Kafka 目标同样没有目标表，只按键发布 UPSERT 事件。
 - 可以作为**一源多目标**项目的附加目标：主目标仍是 JDBC，日志 CDC 捕获一次后同时写 JDBC 和 Kafka；Kafka 不能当主目标。
 - 没有主键的表无法生成稳定的记录 key，基线会跳过并告警；CDC 本身也不会为无主键表生成行事件。
+
+## MQ 类型
+
+目标表单顶部的「MQ 类型」选择 Kafka 或 RocketMQ。Kafka 使用 Broker/SASL/SSL、topic 模板、key 模式与 tombstone；RocketMQ 使用 NameServer、生产者组、Namespace、AccessKey/SecretKey、可选 Tag。RocketMQ 的 DELETE 只发 JSON 事件，没有 tombstone / compacted topic 语义，消息大小受 Broker 限制。
 
 ## 连接配置
 
