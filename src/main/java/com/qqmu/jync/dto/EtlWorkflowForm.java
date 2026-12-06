@@ -1,0 +1,43 @@
+package com.qqmu.jync.dto;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import lombok.Getter;
+import lombok.Setter;
+
+/**
+ * The canvas editor's save payload, also the shape of the JSON export/import.
+ *
+ * <p>Nodes carry a form-local {@code key} because a brand-new node has no id yet; edges refer
+ * to those keys. Exported JSON replaces task ids with task names so a workflow moves between
+ * instances the same way the CSV templates do.
+ */
+@Getter
+@Setter
+public class EtlWorkflowForm {
+
+    private Long id;
+    private String name;
+    private String description;
+    private String cronExpression;
+    private boolean enabled;
+    private List<Node> nodes = new ArrayList<>();
+    private List<Edge> edges = new ArrayList<>();
+
+    @Getter
+    @Setter
+    public static class Node {
+        private String key;
+        private Long taskId;
+        private Integer x;
+        private Integer y;
+    }
+
+    @Getter
+    @Setter
+    public static class Edge {
+        private String from;
+        private String to;
+    }
+}

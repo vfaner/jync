@@ -24,6 +24,9 @@
                            onchange="this.form.submit()">
                 </label>
             </form>
+            <a class="btn btn-ghost btn-sm" th:href="@{/etl/workflows}">
+                <svg class="ico"><use href="#diagram-3"/></svg><span th:text="#{wf.title}">Workflows</span>
+            </a>
             <a class="btn btn-ghost btn-sm"
                th:href="@{/etl/batches/new(returnTo=${returnTo})}">
                 <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{etl.batch.new}">New batch</span>

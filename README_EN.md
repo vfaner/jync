@@ -246,6 +246,7 @@ com.qqmu.jync
 ## Docs and tests
 
 - **Configuration and tuning**: [docs/configuration.md](docs/configuration.md)
+- **ETL workflows (DAG orchestration, drag canvas, run monitor)**: [docs/etl-workflow.md](docs/etl-workflow.md)
 - **Message-queue event target (Kafka / RocketMQ)**: [docs/kafka-target.md](docs/kafka-target.md)
 - **Container deployment**: [docs/deploy-container.md](docs/deploy-container.md)
 - **Security and data boundary**: [docs/security-data-boundary.md](docs/security-data-boundary.md)

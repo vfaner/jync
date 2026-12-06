@@ -2,6 +2,7 @@ package com.qqmu.jync.repository;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -45,6 +46,9 @@ public interface EtlRunRepository extends JpaRepository<EtlRun, Long> {
      * days, or simply firing on schedule with nothing to copy.
      */
     List<EtlRun> findTop20ByEtlTaskIdOrderByOccurredAtDesc(Long etlTaskId);
+
+    /** The newest run of one task; a workflow node links its node run to it. */
+    Optional<EtlRun> findFirstByEtlTaskIdOrderByIdDesc(Long etlTaskId);
 
     /** Member runs of one batch execution, for the batch drill-down page. */
     List<EtlRun> findByBatchRunIdOrderByIdAsc(String batchRunId);

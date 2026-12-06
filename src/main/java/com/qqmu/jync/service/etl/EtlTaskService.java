@@ -51,6 +51,9 @@ public class EtlTaskService {
     private final EtlExecutionGuard guard;
     private final Executor executor;
     private final ApplicationEventPublisher events;
+    /** Optional so unit-built services keep their constructor; Spring injects it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.EtlWorkflowNodeRepository workflowNodes;
 
     public EtlTaskService(EtlTaskRepository taskRepository,
                           EtlRunRepository runRepository,
@@ -355,6 +358,11 @@ public class EtlTaskService {
         actor.requireEditable(task.getOwnerUsername());
         if (task.getBatchId() != null) {
             throw new IllegalStateException("error.etl.batch.managed");
+        }
+        if (workflowNodes != null && !workflowNodes.findByTaskId(id).isEmpty()) {
+            // A workflow node would keep referencing the task id; remove it from the canvas
+            // first, the same rule a batch member has.
+            throw new IllegalStateException("error.etl.workflow.inUse");
         }
         if (enabled) {
             if (task.getCronExpression() == null || task.getCronExpression().isBlank()) {

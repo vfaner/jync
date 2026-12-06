@@ -1,6 +1,7 @@
 package com.qqmu.jync.repository;
 
 import java.util.List;
+import java.util.Optional;
 
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -36,6 +37,9 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
     List<NameOption> findNameOptionsByIdIn(@Param("ids") List<Long> ids);
 
     List<EtlTask> findAllByOrderByIdDesc();
+
+    /** Workflow JSON import resolves nodes by task name, like the CSV templates do. */
+    Optional<EtlTask> findByName(String name);
 
     /** The assistant lists at most ten; filter and limit in the query, not after loading all. */
     List<EtlTask> findTop10ByOrderByIdDesc();

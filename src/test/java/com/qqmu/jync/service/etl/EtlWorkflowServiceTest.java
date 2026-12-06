@@ -1,0 +1,192 @@
+package com.qqmu.jync.service.etl;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.util.Optional;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.context.ApplicationEventPublisher;
+
+import com.qqmu.jync.dto.EtlWorkflowForm;
+import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.EtlWorkflow;
+import com.qqmu.jync.model.EtlWorkflowEdge;
+import com.qqmu.jync.model.EtlWorkflowNode;
+import com.qqmu.jync.repository.EtlTaskRepository;
+import com.qqmu.jync.repository.EtlWorkflowEdgeRepository;
+import com.qqmu.jync.repository.EtlWorkflowNodeRepository;
+import com.qqmu.jync.repository.EtlWorkflowNodeRunRepository;
+import com.qqmu.jync.repository.EtlWorkflowRepository;
+import com.qqmu.jync.repository.EtlWorkflowRunRepository;
+import com.qqmu.jync.service.auth.AccessGuard;
+
+class EtlWorkflowServiceTest {
+
+    private EtlWorkflowRepository workflows;
+    private EtlWorkflowNodeRepository nodes;
+    private EtlWorkflowEdgeRepository edges;
+    private EtlWorkflowRunRepository runs;
+    private EtlTaskRepository tasks;
+    private EtlWorkflowService service;
+
+    @BeforeEach
+    void setUp() {
+        workflows = mock(EtlWorkflowRepository.class);
+        nodes = mock(EtlWorkflowNodeRepository.class);
+        edges = mock(EtlWorkflowEdgeRepository.class);
+        runs = mock(EtlWorkflowRunRepository.class);
+        EtlWorkflowNodeRunRepository nodeRuns = mock(EtlWorkflowNodeRunRepository.class);
+        tasks = mock(EtlTaskRepository.class);
+        when(runs.countByWorkflowIdAndStatus(any(), any())).thenReturn(0L);
+        when(workflows.save(any())).thenAnswer(invocation -> {
+            EtlWorkflow workflow = invocation.getArgument(0);
+            if (workflow.getId() == null) {
+                workflow.setId(1L);
+            }
+            return workflow;
+        });
+        when(nodes.save(any())).thenAnswer(invocation -> {
+            EtlWorkflowNode node = invocation.getArgument(0);
+            if (node.getId() == null) {
+                node.setId((long) (int) (Math.random() * 1000) + 10);
+            }
+            return node;
+        });
+        service = new EtlWorkflowService(workflows, nodes, edges, runs, nodeRuns, tasks,
+                new tools.jackson.databind.ObjectMapper(),
+                mock(ApplicationEventPublisher.class));
+    }
+
+    private EtlTask task(Long id, String name) {
+        EtlTask task = new EtlTask();
+        task.setId(id);
+        task.setName(name);
+        task.setOwnerUsername("admin");
+        return task;
+    }
+
+    private EtlWorkflowForm form(String first, String second) {
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setName("wf");
+        EtlWorkflowForm.Node a = new EtlWorkflowForm.Node();
+        a.setKey("a");
+        a.setTaskId(1L);
+        EtlWorkflowForm.Node b = new EtlWorkflowForm.Node();
+        b.setKey("b");
+        b.setTaskId(2L);
+        form.getNodes().add(a);
+        form.getNodes().add(b);
+        if (first != null) {
+            EtlWorkflowForm.Edge edge = new EtlWorkflowForm.Edge();
+            edge.setFrom(first);
+            edge.setTo(second);
+            form.getEdges().add(edge);
+        }
+        return form;
+    }
+
+    @Test
+    void aCycleIsRefused() {
+        when(tasks.findById(1L)).thenReturn(Optional.of(task(1L, "one")));
+        when(tasks.findById(2L)).thenReturn(Optional.of(task(2L, "two")));
+        EtlWorkflowForm form = form("a", "b");
+        EtlWorkflowForm.Edge back = new EtlWorkflowForm.Edge();
+        back.setFrom("b");
+        back.setTo("a");
+        form.getEdges().add(back);
+
+        assertThatThrownBy(() -> service.save(form, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.workflow.cycle");
+    }
+
+    @Test
+    void theSameTaskCannotBeTwoNodes() {
+        when(tasks.findById(1L)).thenReturn(Optional.of(task(1L, "one")));
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setName("wf");
+        EtlWorkflowForm.Node a = new EtlWorkflowForm.Node();
+        a.setKey("a");
+        a.setTaskId(1L);
+        EtlWorkflowForm.Node b = new EtlWorkflowForm.Node();
+        b.setKey("b");
+        b.setTaskId(1L);
+        form.getNodes().add(a);
+        form.getNodes().add(b);
+
+        assertThatThrownBy(() -> service.save(form, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.workflow.node.duplicate");
+    }
+
+    @Test
+    void aBatchMemberCannotJoinAWorkflow() {
+        EtlTask member = task(1L, "member");
+        member.setBatchId(9L);
+        when(tasks.findById(1L)).thenReturn(Optional.of(member));
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setName("wf");
+        EtlWorkflowForm.Node a = new EtlWorkflowForm.Node();
+        a.setKey("a");
+        a.setTaskId(1L);
+        form.getNodes().add(a);
+
+        assertThatThrownBy(() -> service.save(form, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("error.etl.workflow.memberTask");
+    }
+
+    @Test
+    void exportAndImportRoundTripKeepsTheGraph() {
+        when(tasks.findById(1L)).thenReturn(Optional.of(task(1L, "one")));
+        when(tasks.findById(2L)).thenReturn(Optional.of(task(2L, "two")));
+        when(tasks.findByName("one")).thenReturn(Optional.of(task(1L, "one")));
+        when(tasks.findByName("two")).thenReturn(Optional.of(task(2L, "two")));
+        EtlWorkflowNode nodeA = new EtlWorkflowNode();
+        nodeA.setId(11L);
+        nodeA.setWorkflowId(1L);
+        nodeA.setTaskId(1L);
+        nodeA.setPosX(10);
+        nodeA.setPosY(20);
+        EtlWorkflowNode nodeB = new EtlWorkflowNode();
+        nodeB.setId(12L);
+        nodeB.setWorkflowId(1L);
+        nodeB.setTaskId(2L);
+        EtlWorkflowEdge edge = new EtlWorkflowEdge();
+        edge.setFromNodeId(11L);
+        edge.setToNodeId(12L);
+        when(nodes.findByWorkflowIdOrderByIdAsc(1L)).thenReturn(java.util.List.of(nodeA, nodeB));
+        when(edges.findByWorkflowIdOrderByIdAsc(1L)).thenReturn(java.util.List.of(edge));
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(1L);
+        workflow.setName("wf");
+        when(workflows.findById(1L)).thenReturn(Optional.of(workflow));
+
+        String json = service.exportJson(1L);
+        assertThat(json).contains("\"task\":\"one\"").contains("\"task\":\"two\"");
+
+        assertThat(json).contains("\"edges\":[[\"n1\",\"n2\"]]");
+
+        EtlWorkflow imported = service.importJson(json, AccessGuard.system());
+        assertThat(imported.getName()).isEqualTo("wf");
+        ArgumentCaptor<EtlWorkflowNode> savedNodes =
+                ArgumentCaptor.forClass(EtlWorkflowNode.class);
+        verify(nodes, times(2)).save(savedNodes.capture());
+        assertThat(savedNodes.getAllValues())
+                .extracting(EtlWorkflowNode::getTaskId).containsExactly(1L, 2L);
+        assertThat(savedNodes.getAllValues().get(0).getPosX()).isEqualTo(10);
+        ArgumentCaptor<EtlWorkflowEdge> savedEdges =
+                ArgumentCaptor.forClass(EtlWorkflowEdge.class);
+        verify(edges).save(savedEdges.capture());
+        assertThat(savedEdges.getValue().getFromNodeId())
+                .isEqualTo(savedNodes.getAllValues().get(0).getId());
+    }
+}

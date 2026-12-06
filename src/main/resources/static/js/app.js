@@ -6947,6 +6947,7 @@
   // 合成的 Response 就能单测，排查「起草不实时」时也用得上。
   window.JyncUI = {
     toast: toast, dialog: JyncDialog, t: t, icon: icon, iconHtml: iconHtml,
-    readSse: readSse, extractSqlPrefix: extractSqlPrefix
+    readSse: readSse, extractSqlPrefix: extractSqlPrefix,
+    bindCardRefresh: bindCardRefresh
   };
 })();

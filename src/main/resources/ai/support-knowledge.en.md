@@ -803,6 +803,21 @@ consume the JDBC pool.
 - One broker + topic + consumer group may belong to one project only; after changing the target,
   reset the RocketMQ group offsets as prompted. Fan-out currently supports Kafka targets only.
 
+## ETL workflows (DAG orchestration)
+
+- ETL tasks -> Workflows composes existing standalone tasks into a DAG: an edge means the
+  successor starts after the predecessor succeeded; independent branches run in parallel
+  (bounded by the global two-thread ETL pool). The editor is a drag canvas (task palette on the
+  left, output-port to input-port connections, wheel zoom); saving posts the whole graph as JSON.
+- The monitor shows per-node badges Waiting / Running / Succeeded / Failed / Skipped, refreshed
+  every 5 s; failed rows carry the reason and link to the task run. Descendants of a failed node
+  are skipped while unrelated branches still run.
+- One run per workflow at a time; cancel skips waiting nodes and cancels running tasks; a restart
+  marks unfinished runs failed. Batch members cannot be nodes; a task appears at most once per
+  workflow.
+- Workflows export/import as JSON (nodes reference tasks by name; a missing task is an error);
+  an enabled cron schedules runs and manual runs are always available.
+
 ## CSV bulk import
 
 - The database-connections, ETL-task and real-time-sync pages offer "Download template /

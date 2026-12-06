@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: page(~{::content}, ~{::scripts}, 'etl', 'wf.title')}">
+<body>
+<th:block th:fragment="content" th:remove="tag">
+<div th:remove="tag">
+
+    <div class="page-head">
+        <div>
+            <h1 th:text="${workflow == null} ? #{wf.new} : #{wf.edit}">Workflow</h1>
+            <p class="sub" th:text="#{wf.palette.hint}">Drag tasks in, connect the dots.</p>
+        </div>
+        <div class="page-actions">
+            <a class="btn btn-ghost btn-sm" th:href="@{/etl/workflows}">
+                <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{wf.back}">Back</span>
+            </a>
+            <button type="button" class="btn btn-primary btn-sm" id="wf-save">
+                <svg class="ico"><use href="#check-lg"/></svg><span th:text="#{wf.save}">Save</span>
+            </button>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-body">
+            <div class="grid-3">
+                <div class="field">
+                    <label for="wf-name" th:text="#{wf.name}">Name</label>
+                    <input class="input" id="wf-name" maxlength="128" required
+                           th:attr="data-required-message=#{error.etl.workflow.name.required}"
+                           th:value="${workflow != null ? workflow.name : ''}">
+                </div>
+                <div class="field">
+                    <label for="wf-cron" th:text="#{wf.cron}">Schedule</label>
+                    <input class="input mono" id="wf-cron" maxlength="128"
+                           placeholder="0 0 2 * * ?"
+                           th:value="${workflow != null ? workflow.cronExpression : ''}">
+                    <div class="help" th:text="#{wf.cronHint}">Blank runs on demand only.</div>
+                </div>
+                <div class="field">
+                    <label class="switch">
+                        <input type="checkbox" id="wf-enabled"
+                               th:checked="${workflow != null and workflow.enabled}">
+                        <span class="track"></span>
+                        <span class="switch-text"><strong th:text="#{wf.enabled}">Enabled</strong></span>
+                    </label>
+                </div>
+            </div>
+            <div class="field">
+                <label for="wf-description" th:text="#{wf.description}">Description</label>
+                <input class="input" id="wf-description" maxlength="512"
+                       th:value="${workflow != null ? workflow.description : ''}">
+            </div>
+        </div>
+    </div>
+
+    <div class="wf-editor">
+        <div class="card wf-palette-card">
+            <div class="card-head"><h2><svg class="ico"><use href="#list-check"/></svg>
+                <span th:text="#{wf.palette}">ETL tasks</span></h2></div>
+            <div class="card-body">
+                <input class="input" id="wf-palette-search" type="search" autocomplete="off"
+                       th:placeholder="#{wf.palette.search}">
+                <ul class="wf-palette" id="wf-palette">
+                    <li th:each="task : ${palette}" draggable="true"
+                        th:attr="data-task-id=${task.id}, data-task-name=${task.name},
+                                 data-task-kind=${task.kind}"
+                        th:title="${task.name}">
+                        <span class="badge badge-brand" th:text="${task.kind}">JDBC</span>
+                        <span class="wf-palette-name" th:text="${task.name}">task</span>
+                    </li>
+                </ul>
+                <p class="help" th:if="${#lists.isEmpty(palette)}" th:text="#{wf.palette.empty}">
+                    No standalone task yet.</p>
+            </div>
+        </div>
+
+        <div class="card wf-canvas-card">
+            <div class="card-head">
+                <h2><svg class="ico"><use href="#diagram-3"/></svg>
+                    <span th:text="#{wf.title}">Canvas</span></h2>
+                <div class="card-head-tools">
+                    <button type="button" class="btn btn-ghost btn-sm" id="wf-zoom-in"
+                            th:title="#{wf.zoomIn}"><svg class="ico"><use href="#arrows-angle-expand"/></svg></button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="wf-zoom-out"
+                            th:title="#{wf.zoomOut}"><svg class="ico"><use href="#arrows-angle-contract"/></svg></button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="wf-zoom-reset"
+                            th:title="#{wf.zoomReset}"><svg class="ico"><use href="#arrow-clockwise"/></svg></button>
+                    <button type="button" class="btn btn-warn btn-sm" id="wf-delete-selected"
+                            th:title="#{wf.deleteSelected}">
+                        <svg class="ico"><use href="#trash"/></svg>
+                        <span th:text="#{wf.deleteSelected}">Delete selected</span>
+                    </button>
+                </div>
+            </div>
+            <div class="wf-canvas" id="wf-canvas">
+                <div class="wf-world" id="wf-world">
+                    <svg class="wf-edges" id="wf-edges"></svg>
+                </div>
+                <p class="wf-canvas-empty" id="wf-canvas-empty" th:text="#{wf.canvas.empty}">
+                    Canvas is empty.</p>
+            </div>
+        </div>
+    </div>
+
+</div>
+</th:block>
+<th:block th:fragment="scripts" th:remove="tag">
+<script th:inline="javascript">
+    window.wfInitial = /*[[${graphJson}]]*/ '{"nodes":[],"edges":[]}';
+    window.wfSaveUrl = /*[[@{/etl/workflows/save}]]*/ '/etl/workflows/save';
+    window.wfWorkflowId = /*[[${workflow != null ? workflow.id : ''}]]*/ '';
+</script>
+<script th:src="@{/js/etl-workflow.js}"></script>
+</th:block>
+</body>
+</html>

@@ -192,6 +192,7 @@ com.qqmu.jync
 ## 文档与测试
 
 - **配置与调优**：[docs/configuration.md](docs/configuration.md)
+- **ETL 工作流（DAG 编排 + 拖拽画布 + 运行监控）**：[docs/etl-workflow.md](docs/etl-workflow.md)
 - **消息队列事件目标（Kafka / RocketMQ）**：[docs/kafka-target.md](docs/kafka-target.md)
 - **消息队列源（Kafka / RocketMQ）**：[docs/kafka-source.md](docs/kafka-source.md)
 - **容器部署**：[docs/deploy-container.md](docs/deploy-container.md)

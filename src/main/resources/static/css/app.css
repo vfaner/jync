@@ -361,6 +361,45 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 .conn-tab:hover { color: var(--ink-soft); }
 .conn-tab[aria-current="page"] { color: var(--brand); border-bottom-color: var(--brand); }
 
+/* 运行历史里选中的那一行：与监控卡对应。 */
+.tbl tr.is-active > td { background: color-mix(in srgb, var(--brand) 6%, transparent); }
+
+/* ─── ETL 工作流画布 ─────────────────────────────────────
+   节点/连线/端口全部走既有设计变量，暗色主题自动跟随。 */
+.wf-editor { display: grid; grid-template-columns: 280px 1fr; gap: 16px; align-items: start; }
+@media (max-width: 900px) { .wf-editor { grid-template-columns: 1fr; } }
+.wf-palette { list-style: none; margin: 10px 0 0; padding: 0; display: flex;
+  flex-direction: column; gap: 6px; max-height: 480px; overflow: auto; }
+.wf-palette li { display: flex; gap: 8px; align-items: center; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
+  cursor: grab; font-size: 13px; }
+.wf-palette li:hover { border-color: var(--brand); }
+.wf-palette-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-canvas { position: relative; height: 560px; overflow: hidden;
+  border-top: 1px solid var(--line);
+  background: radial-gradient(var(--line) 1px, transparent 1px);
+  background-size: 22px 22px; }
+.wf-world { position: absolute; inset: 0; transform-origin: 0 0; }
+.wf-edges { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.wf-edge { fill: none; stroke: var(--ink-mute); stroke-width: 1.6; }
+.wf-edge-hit { fill: none; stroke: transparent; stroke-width: 12; cursor: pointer; }
+.wf-edge-g.is-selected .wf-edge { stroke: var(--brand); stroke-width: 2.4; }
+.wf-node { position: absolute; width: 190px; background: var(--bg); border: 1px solid var(--line);
+  border-radius: 10px; box-shadow: var(--shadow-sm); padding: 8px 12px;
+  cursor: grab; user-select: none; }
+.wf-node.is-selected { border-color: var(--brand);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 18%, transparent); }
+.wf-node-title { font-size: 12.5px; font-weight: 600; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.wf-port { position: absolute; width: 12px; height: 12px; border-radius: 50%;
+  background: var(--bg); border: 2px solid var(--brand); top: 50%; margin-top: -6px;
+  cursor: crosshair; }
+.wf-port.in { left: -7px; }
+.wf-port.out { right: -7px; }
+.wf-port.is-armed { background: var(--brand); }
+.wf-canvas-empty { position: absolute; inset: 0; display: flex; align-items: center;
+  justify-content: center; color: var(--ink-mute); margin: 0; pointer-events: none; }
+
 /* 源/目标二级标签：分段胶囊样式。顶部主标签是下划线式，两级同款会显得页面没分层。 */
 .role-tabs {
   display: inline-flex; gap: 4px; padding: 3px; margin: 0 0 14px;

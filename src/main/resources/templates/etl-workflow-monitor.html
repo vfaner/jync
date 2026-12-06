@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<body>
+<!--/*
+  工作流运行监控卡。详情页每 5 秒拉一次 /etl/workflows/runs/<id>/card 整卡替换
+  （与 CDC 卡同一套片段刷新），节点徽章因此和真实执行同步：等待 / 执行中 /
+  已成功 / 执行失败 / 已跳过。失败行直接给出原因，并链到任务与其运行历史。
+*/-->
+<div th:fragment="card" class="card" id="wf-run-card"
+     th:attr="data-refresh-url=${selectedRun != null}
+               ? @{/etl/workflows/runs/{id}/card(id=${selectedRun.id})} : null">
+    <div class="card-head">
+        <h2><svg class="ico"><use href="#activity"/></svg>
+            <span th:text="#{wf.runs}">Runs</span>
+            <span class="hint" th:if="${selectedRun != null}"
+                  th:text="'#' + ${selectedRun.id}">1</span>
+        </h2>
+        <div class="card-head-tools" th:if="${selectedRun != null}">
+            <span class="badge"
+                  th:classappend="${selectedRun.status.name() == 'SUCCESS'} ? 'badge-ok'
+                                : (${selectedRun.status.name() == 'RUNNING'} ? 'badge-brand'
+                                : (${selectedRun.status.name() == 'CANCELED'} ? 'badge-warn' : 'badge-danger'))"
+                  th:text="#{${'wf.status.' + selectedRun.status.name()}}">—</span>
+            <span class="small muted" th:if="${selectedRun.startedAt != null}"
+                  th:text="${#temporals.format(selectedRun.startedAt, 'yyyy-MM-dd HH:mm:ss')}">—</span>
+        </div>
+    </div>
+    <div class="card-body tight">
+        <div th:if="${#lists.isEmpty(nodeRuns)}" class="empty">
+            <h3 th:text="#{wf.run.none}">No runs yet.</h3>
+        </div>
+        <div th:unless="${#lists.isEmpty(nodeRuns)}" class="tbl-wrap">
+            <table class="tbl">
+                <thead>
+                <tr>
+                    <th th:text="#{wf.node}">Node</th>
+                    <th th:text="#{wf.node.status}">Status</th>
+                    <th th:text="#{wf.node.started}">Started</th>
+                    <th th:text="#{wf.node.finished}">Finished</th>
+                    <th th:text="#{wf.node.error}">Reason</th>
+                    <th class="num" th:text="#{common.actions}">Actions</th>
+                </tr>
+                </thead>
+                <tbody>
+                <tr th:each="nr : ${nodeRuns}">
+                    <td style="font-weight:600" th:text="${taskNames.get(nr.taskId) ?: ('#' + nr.taskId)}">task</td>
+                    <td>
+                        <span class="badge"
+                              th:classappend="${nr.status.name() == 'SUCCESS'} ? 'badge-ok'
+                                            : (${nr.status.name() == 'RUNNING'} ? 'badge-brand'
+                                            : (${nr.status.name() == 'WAITING'} ? 'badge-mute'
+                                            : (${nr.status.name() == 'SKIPPED'} ? 'badge-warn' : 'badge-danger')))"
+                              th:text="#{${'wf.nodeStatus.' + nr.status.name()}}">—</span>
+                    </td>
+                    <td class="muted small"
+                        th:text="${nr.startedAt == null ? '—' : #temporals.format(nr.startedAt, 'HH:mm:ss')}">—</td>
+                    <td class="muted small"
+                        th:text="${nr.finishedAt == null ? '—' : #temporals.format(nr.finishedAt, 'HH:mm:ss')}">—</td>
+                    <!--/* 失败原因在服务端解析（i18n key 或驱动原文），模板只负责展示。 */-->
+                    <td class="mono small" style="max-width:420px;word-break:break-all"
+                        th:text="${nodeErrors.get(nr.id) ?: '—'}">—</td>
+                    <td class="num">
+                        <div class="btn-row" style="justify-content:flex-end">
+                            <a class="btn-icon" th:href="@{/etl/{id}(id=${nr.taskId})}"
+                               th:title="#{wf.node.openTask}"><svg class="ico"><use href="#box-arrow-up-right"/></svg></a>
+                            <a class="btn-icon" th:if="${nr.etlRunId != null}"
+                               th:href="@{/etl/runs/{id}(id=${nr.etlRunId})}"
+                               th:title="#{wf.run.id}"><svg class="ico"><use href="#clock-history"/></svg></a>
+                        </div>
+                    </td>
+                </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+</body>
+</html>

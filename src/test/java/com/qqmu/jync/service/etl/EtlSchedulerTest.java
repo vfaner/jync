@@ -33,11 +33,15 @@ class EtlSchedulerTest {
     private final EtlTaskService taskService = mock(EtlTaskService.class);
     private final EtlBatchRepository batchRepository = mock(EtlBatchRepository.class);
     private final EtlBatchService batchService = mock(EtlBatchService.class);
+    private final com.qqmu.jync.repository.EtlWorkflowRepository workflowRepository =
+            mock(com.qqmu.jync.repository.EtlWorkflowRepository.class);
+    private final EtlWorkflowRunner workflowRunner = mock(EtlWorkflowRunner.class);
     private EtlScheduler scheduler;
 
     @BeforeEach
     void setUp() {
-        scheduler = new EtlScheduler(repository, taskService, batchRepository, batchService);
+        scheduler = new EtlScheduler(repository, taskService, batchRepository, batchService,
+                workflowRepository, workflowRunner);
     }
 
     @AfterEach

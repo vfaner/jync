@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: page(~{::content}, ~{::scripts}, 'etl', 'wf.title')}">
+<body>
+<th:block th:fragment="content" th:remove="tag">
+<div th:remove="tag">
+
+    <div class="page-head">
+        <div>
+            <h1 th:text="#{wf.title}">ETL workflows</h1>
+            <p class="sub" th:text="#{wf.listHint}">Order existing ETL tasks into a DAG.</p>
+        </div>
+        <div class="page-actions" th:if="${canWrite}">
+            <form method="post" enctype="multipart/form-data"
+                  th:action="@{/etl/workflows/import}" style="display:inline">
+                <label class="btn btn-ghost btn-sm" style="cursor:pointer">
+                    <svg class="ico"><use href="#box-arrow-up-right"/></svg>
+                    <span th:text="#{wf.import}">Import JSON</span>
+                    <input type="file" name="file" accept=".json,application/json" hidden
+                           onchange="this.form.submit()">
+                </label>
+            </form>
+            <a class="btn btn-ghost btn-sm" th:href="@{/etl}">
+                <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{wf.back}">Back</span>
+            </a>
+            <a class="btn btn-primary btn-sm" th:href="@{/etl/workflows/new}">
+                <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{wf.new}">New workflow</span>
+            </a>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-body tight">
+            <div th:if="${#lists.isEmpty(workflows)}" class="empty">
+                <div class="empty-ico"><svg class="ico"><use href="#diagram-3"/></svg></div>
+                <h3 th:text="#{wf.none}">No workflows yet.</h3>
+                <a class="btn btn-primary btn-sm" th:if="${canWrite}"
+                   th:href="@{/etl/workflows/new}">
+                    <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{wf.new}">New workflow</span>
+                </a>
+            </div>
+
+            <div th:unless="${#lists.isEmpty(workflows)}" class="tbl-wrap">
+                <table class="tbl">
+                    <thead>
+                    <tr>
+                        <th th:text="#{common.name}">Name</th>
+                        <th class="num" th:text="#{wf.nodes}">Nodes</th>
+                        <th th:text="#{wf.cron}">Schedule</th>
+                        <th th:text="#{common.status}">Status</th>
+                        <th th:text="#{wf.lastRun}">Last run</th>
+                        <th class="num" th:if="${canWrite}" th:text="#{common.actions}">Actions</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    <tr th:each="wf : ${workflows}">
+                        <td style="font-weight:600">
+                            <a th:href="@{/etl/workflows/{id}(id=${wf.id})}" th:text="${wf.name}">name</a>
+                            <div class="small muted" th:if="${wf.description}" th:text="${wf.description}">desc</div>
+                        </td>
+                        <td class="num" th:text="${nodeCounts.get(wf.id)}">0</td>
+                        <td class="mono small" th:text="${wf.cronExpression ?: '—'}">cron</td>
+                        <td>
+                            <span class="badge" th:classappend="${wf.enabled} ? 'badge-ok' : 'badge-mute'"
+                                  th:text="${wf.enabled} ? #{etl.status.enabled} : #{etl.status.disabled}">—</span>
+                            <span class="badge badge-brand" th:if="${runningIds.contains(wf.id)}"
+                                  th:text="#{wf.status.RUNNING}">Running</span>
+                        </td>
+                        <td th:with="run=${lastRuns.get(wf.id)}">
+                            <span th:if="${run == null}" class="muted">—</span>
+                            <span th:if="${run != null}" class="badge"
+                                  th:classappend="${run.status.name() == 'SUCCESS'} ? 'badge-ok'
+                                                : (${run.status.name() == 'RUNNING'} ? 'badge-brand'
+                                                : (${run.status.name() == 'CANCELED'} ? 'badge-warn' : 'badge-danger'))"
+                                  th:text="#{${'wf.status.' + run.status.name()}}">—</span>
+                            <span class="small muted" th:if="${run != null and run.startedAt != null}"
+                                  th:text="${#temporals.format(run.startedAt, 'MM-dd HH:mm:ss')}">—</span>
+                        </td>
+                        <td th:if="${canWrite}">
+                            <div class="btn-row" style="justify-content:flex-end"
+                                 th:if="${access.canEdit(wf.ownerUsername)}">
+                                <button type="button" class="btn-icon is-ok" data-role="api-btn"
+                                        data-reload="true"
+                                        th:attr="data-action=@{/etl/workflows/{id}/run(id=${wf.id})},
+                                                 data-busy-text=''"
+                                        th:title="#{wf.run}">
+                                    <svg class="ico"><use href="#play-fill"/></svg>
+                                </button>
+                                <a class="btn-icon" th:href="@{/etl/workflows/{id}/edit(id=${wf.id})}"
+                                   th:title="#{common.edit}"><svg class="ico"><use href="#pencil"/></svg></a>
+                                <a class="btn-icon" th:href="@{/etl/workflows/{id}/export(id=${wf.id})}"
+                                   th:title="#{wf.export}"><svg class="ico"><use href="#download"/></svg></a>
+                                <form method="post" style="display:inline"
+                                      th:action="@{/etl/workflows/{id}/delete(id=${wf.id})}"
+                                      th:attr="data-confirm=#{common.confirm.delete(${wf.name})}">
+                                    <button type="submit" class="btn-icon is-danger" th:title="#{common.delete}">
+                                        <svg class="ico"><use href="#trash"/></svg>
+                                    </button>
+                                </form>
+                            </div>
+                        </td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+</div>
+</th:block>
+<th:block th:fragment="scripts" th:remove="tag"></th:block>
+</body>
+</html>

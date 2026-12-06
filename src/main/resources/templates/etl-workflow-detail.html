@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: page(~{::content}, ~{::scripts}, 'etl', 'wf.title')}">
+<body>
+<th:block th:fragment="content" th:remove="tag">
+<div th:remove="tag">
+
+    <div class="page-head">
+        <div>
+            <h1 th:text="${workflow.name}">workflow</h1>
+            <p class="sub" th:if="${workflow.description}" th:text="${workflow.description}">desc</p>
+        </div>
+        <div class="page-actions" th:if="${canWrite and access.canEdit(workflow.ownerUsername)}">
+            <button type="button" class="btn btn-ok btn-sm" data-role="api-btn"
+                    th:attr="data-action=@{/etl/workflows/{id}/run(id=${workflow.id})},
+                             data-busy-text=#{common.loading}"
+                    th:disabled="${running}">
+                <svg class="ico"><use href="#play-fill"/></svg><span th:text="#{wf.run}">Run</span>
+            </button>
+            <form method="post" style="display:inline" th:if="${selectedRun != null and running}"
+                  th:action="@{/etl/workflows/runs/{id}/cancel(id=${selectedRun.id})}">
+                <button type="submit" class="btn btn-warn btn-sm">
+                    <svg class="ico"><use href="#pause-fill"/></svg><span th:text="#{wf.run.cancel}">Cancel</span>
+                </button>
+            </form>
+            <a class="btn btn-ghost btn-sm" th:href="@{/etl/workflows/{id}/edit(id=${workflow.id})}">
+                <svg class="ico"><use href="#pencil"/></svg><span th:text="#{wf.edit}">Edit</span>
+            </a>
+            <a class="btn btn-ghost btn-sm" th:href="@{/etl/workflows/{id}/export(id=${workflow.id})}">
+                <svg class="ico"><use href="#download"/></svg><span th:text="#{wf.export}">Export</span>
+            </a>
+            <a class="btn btn-ghost btn-sm" th:href="@{/etl/workflows}">
+                <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{wf.back}">Back</span>
+            </a>
+        </div>
+    </div>
+
+    <div class="grid-2">
+        <div>
+            <th:block th:if="${selectedRun != null}">
+                <th:block th:replace="~{etl-workflow-monitor :: card}"/>
+            </th:block>
+            <div class="card" th:unless="${selectedRun != null}">
+                <div class="card-head"><h2><svg class="ico"><use href="#activity"/></svg>
+                    <span th:text="#{wf.runs}">Runs</span></h2></div>
+                <div class="card-body"><p class="muted" th:text="#{wf.run.none}">No runs yet.</p></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-head"><h2><svg class="ico"><use href="#clock-history"/></svg>
+                <span th:text="#{wf.runs}">Runs</span></h2></div>
+            <div class="card-body tight">
+                <div th:if="${#lists.isEmpty(runs)}" class="empty">
+                    <h3 th:text="#{wf.run.none}">No runs yet.</h3>
+                </div>
+                <table class="tbl" th:unless="${#lists.isEmpty(runs)}">
+                    <thead>
+                    <tr>
+                        <th th:text="#{wf.run.id}">Run</th>
+                        <th th:text="#{wf.run.trigger}">Trigger</th>
+                        <th th:text="#{wf.run.status}">Status</th>
+                        <th th:text="#{wf.run.started}">Started</th>
+                        <th th:text="#{wf.run.finished}">Finished</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    <tr th:each="run : ${runs}"
+                        th:classappend="${selectedRun != null and run.id == selectedRun.id} ? 'is-active' : ''">
+                        <td>
+                            <a th:href="@{/etl/workflows/{id}(id=${workflow.id}, run=${run.id})}"
+                               th:text="'#' + ${run.id}">1</a>
+                        </td>
+                        <td class="small" th:text="#{${'wf.trigger.' + run.triggerType}}">MANUAL</td>
+                        <td>
+                            <span class="badge"
+                                  th:classappend="${run.status.name() == 'SUCCESS'} ? 'badge-ok'
+                                                : (${run.status.name() == 'RUNNING'} ? 'badge-brand'
+                                                : (${run.status.name() == 'CANCELED'} ? 'badge-warn' : 'badge-danger'))"
+                                  th:text="#{${'wf.status.' + run.status.name()}}">—</span>
+                        </td>
+                        <td class="muted small"
+                            th:text="${run.startedAt == null ? '—' : #temporals.format(run.startedAt, 'MM-dd HH:mm:ss')}">—</td>
+                        <td class="muted small"
+                            th:text="${run.finishedAt == null ? '—' : #temporals.format(run.finishedAt, 'MM-dd HH:mm:ss')}">—</td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+</div>
+</th:block>
+<th:block th:fragment="scripts" th:remove="tag">
+<script th:if="${selectedRun != null}">
+    (function () {
+        if (window.JyncUI && window.JyncUI.bindCardRefresh) {
+            window.JyncUI.bindCardRefresh('wf-run-card', null);
+        }
+    })();
+</script>
+</th:block>
+</body>
+</html>

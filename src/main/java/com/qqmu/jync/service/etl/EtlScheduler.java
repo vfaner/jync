@@ -45,15 +45,22 @@ public class EtlScheduler {
     private final EtlTaskService taskService;
     private final EtlBatchRepository batchRepository;
     private final EtlBatchService batchService;
+    private final com.qqmu.jync.repository.EtlWorkflowRepository workflowRepository;
+    private final EtlWorkflowRunner workflowRunner;
     private final Map<Long, ScheduledFuture<?>> scheduled = new ConcurrentHashMap<>();
     private final Map<Long, ScheduledFuture<?>> batchScheduled = new ConcurrentHashMap<>();
+    private final Map<Long, ScheduledFuture<?>> workflowScheduled = new ConcurrentHashMap<>();
 
     public EtlScheduler(EtlTaskRepository taskRepository, EtlTaskService taskService,
-                        EtlBatchRepository batchRepository, EtlBatchService batchService) {
+                        EtlBatchRepository batchRepository, EtlBatchService batchService,
+                        com.qqmu.jync.repository.EtlWorkflowRepository workflowRepository,
+                        EtlWorkflowRunner workflowRunner) {
         this.taskRepository = taskRepository;
         this.taskService = taskService;
         this.batchRepository = batchRepository;
         this.batchService = batchService;
+        this.workflowRepository = workflowRepository;
+        this.workflowRunner = workflowRunner;
     }
 
     private static ThreadPoolTaskScheduler createTriggerPool() {
@@ -81,6 +88,9 @@ public class EtlScheduler {
         for (EtlBatch batch : batchRepository.findByEnabledTrue()) {
             refreshBatch(batch.getId());
         }
+        for (com.qqmu.jync.model.EtlWorkflow workflow : workflowRepository.findByEnabledTrue()) {
+            refreshWorkflow(workflow.getId());
+        }
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT,
@@ -101,6 +111,59 @@ public class EtlScheduler {
         } else {
             refreshBatch(event.batchId());
         }
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT,
+            fallbackExecution = true)
+    public void onWorkflowChanged(EtlWorkflowChangedEvent event) {
+        if (event.deleted()) {
+            cancelWorkflow(event.workflowId());
+        } else {
+            refreshWorkflow(event.workflowId());
+        }
+    }
+
+    /** Converges the registered trigger with the workflow's current enabled flag and cron. */
+    public synchronized void refreshWorkflow(Long workflowId) {
+        cancelWorkflow(workflowId);
+        com.qqmu.jync.model.EtlWorkflow workflow = workflowRepository.findById(workflowId)
+                .orElse(null);
+        if (workflow == null || !Boolean.TRUE.equals(workflow.getEnabled())
+                || !cronPresent(workflow.getCronExpression())) {
+            return;
+        }
+        try {
+            ScheduledFuture<?> future = scheduler.schedule(() -> triggerWorkflow(workflowId),
+                    new CronTrigger(workflow.getCronExpression().trim()));
+            workflowScheduled.put(workflowId, future);
+            log.info("ETL workflow {} scheduled with cron {}", workflowId,
+                    workflow.getCronExpression().trim());
+        } catch (RuntimeException e) {
+            log.warn("ETL workflow {} could not be scheduled: {}", workflowId, e.getMessage());
+        }
+    }
+
+    public synchronized void cancelWorkflow(Long workflowId) {
+        ScheduledFuture<?> future = workflowScheduled.remove(workflowId);
+        if (future != null) {
+            future.cancel(false);
+        }
+    }
+
+    private void triggerWorkflow(Long workflowId) {
+        if (workflowRunner.isRunning(workflowId)) {
+            log.info("ETL workflow {} schedule fired while a run is still active; skipping",
+                    workflowId);
+            return;
+        }
+        workflowRepository.findById(workflowId).ifPresent(workflow -> {
+            try {
+                workflowRunner.start(workflow, com.qqmu.jync.model.EtlRunTrigger.SCHEDULE.name());
+            } catch (RuntimeException e) {
+                log.warn("Scheduled ETL workflow {} could not start: {}", workflowId,
+                        e.getMessage());
+            }
+        });
     }
 
     /** Converges the registered trigger with the task's current enabled flag and cron. */
