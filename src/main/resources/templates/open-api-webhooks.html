@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: page(~{::content}, ~{::scripts}, 'openApiWebhooks', 'openapi.webhooks.title')}">
+<body>
+<th:block th:fragment="content" th:remove="tag">
+<div th:remove="tag">
+
+    <div class="page-head">
+        <div>
+            <h1 th:text="#{openapi.webhooks.title}">Webhook pushes</h1>
+            <p class="sub" th:text="#{openapi.webhooks.hint}">Run lifecycle pushes.</p>
+        </div>
+    </div>
+
+    <div th:if="${openApiSecret != null}" class="alert alert-warn">
+        <div class="alert-body">
+            <div th:text="#{openapi.secret.shownOnce}">Shown once.</div>
+            <div class="mono" style="word-break:break-all" th:text="${openApiSecret}">secret</div>
+        </div>
+    </div>
+
+    <div class="grid-2">
+        <div class="card">
+            <div class="card-head"><h2><svg class="ico"><use href="#send"/></svg>
+                <span th:text="#{openapi.webhooks.new}">New subscription</span></h2></div>
+            <div class="card-body">
+                <form method="post" th:action="@{/system/open-api/webhooks/create}">
+                    <div class="field">
+                        <label for="hook-url" th:text="#{openapi.webhooks.url}">URL</label>
+                        <input class="input mono" id="hook-url" name="url" maxlength="512"
+                               placeholder="https://example.com/jync-events" required>
+                    </div>
+                    <div class="field">
+                        <label th:text="#{openapi.webhooks.events}">Events</label>
+                        <div class="check-grid">
+                            <label class="check-inline" th:each="event : ${eventTypes}">
+                                <input type="checkbox" name="events" th:value="${event}" checked>
+                                <span class="mono small" th:text="${event}">event</span>
+                            </label>
+                        </div>
+                        <div class="help" th:text="#{openapi.webhooks.eventsHint}">All by default.</div>
+                    </div>
+                    <div class="btn-row">
+                        <button type="submit" class="btn btn-primary btn-sm">
+                            <svg class="ico"><use href="#plus-lg"/></svg>
+                            <span th:text="#{openapi.webhooks.new}">Create</span>
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-head"><h2><svg class="ico"><use href="#list-ul"/></svg>
+                <span th:text="#{openapi.webhooks.title}">Subscriptions</span></h2></div>
+            <div class="card-body tight">
+                <div th:if="${#lists.isEmpty(webhooks)}" class="empty">
+                    <h3 th:text="#{openapi.webhooks.none}">No subscriptions yet.</h3>
+                </div>
+                <div th:unless="${#lists.isEmpty(webhooks)}" class="tbl-wrap">
+                    <table class="tbl">
+                        <thead><tr>
+                            <th th:text="#{openapi.webhooks.url}">URL</th>
+                            <th th:text="#{openapi.webhooks.events}">Events</th>
+                            <th th:text="#{openapi.webhooks.last}">Last delivery</th>
+                            <th class="num" th:text="#{common.actions}">Actions</th>
+                        </tr></thead>
+                        <tbody>
+                        <tr th:each="hook : ${webhooks}">
+                            <td class="mono small" style="word-break:break-all" th:text="${hook.url}">url</td>
+                            <td class="mono small" th:text="${hook.events}">*</td>
+                            <td>
+                                <span class="badge" th:if="${hook.lastStatus != null}"
+                                      th:classappend="${hook.lastStatus >= 200 and hook.lastStatus < 300}
+                                                       ? 'badge-ok' : 'badge-danger'"
+                                      th:text="${hook.lastStatus}">200</span>
+                                <span class="muted small"
+                                      th:text="${hook.lastSentAt == null ? '—' : #temporals.format(hook.lastSentAt, 'MM-dd HH:mm:ss')}">—</span>
+                                <div class="mono small" style="color:var(--danger)"
+                                     th:if="${hook.lastError != null}" th:text="${hook.lastError}">err</div>
+                            </td>
+                            <td class="num">
+                                <div class="btn-row" style="justify-content:flex-end">
+                                    <form method="post" style="display:inline"
+                                          th:action="@{/system/open-api/webhooks/{id}/test(id=${hook.id})}">
+                                        <button type="submit" class="btn-icon" th:title="#{openapi.webhooks.test}">
+                                            <svg class="ico"><use href="#send"/></svg>
+                                        </button>
+                                    </form>
+                                    <form method="post" style="display:inline"
+                                          th:action="@{/system/open-api/webhooks/{id}/toggle(id=${hook.id})}">
+                                        <button type="submit" class="btn-icon"
+                                                th:title="${hook.enabled} ? #{etl.status.enabled} : #{etl.status.disabled}">
+                                            <svg class="ico"><use href="#toggles"/></svg>
+                                        </button>
+                                    </form>
+                                    <form method="post" style="display:inline"
+                                          th:action="@{/system/open-api/webhooks/{id}/delete(id=${hook.id})}"
+                                          th:attr="data-confirm=#{common.confirm.delete(${hook.url})}">
+                                        <button type="submit" class="btn-icon is-danger" th:title="#{common.delete}">
+                                            <svg class="ico"><use href="#trash"/></svg>
+                                        </button>
+                                    </form>
+                                </div>
+                            </td>
+                        </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+</div>
+</th:block>
+<th:block th:fragment="scripts" th:remove="tag"></th:block>
+</body>
+</html>

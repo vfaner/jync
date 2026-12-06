@@ -373,6 +373,9 @@ class SecurityConfigTest {
         org.springframework.util.AntPathMatcher matcher =
                 new org.springframework.util.AntPathMatcher();
         Set<String> writes = mappedPaths(RequestMethod.POST);
+        // The Open API is bearer-only by design (401 JSON without a token); its authorization
+        // matrix lives in OpenApiSecurityTest, not in this session-oriented one.
+        writes.removeIf(path -> path.startsWith("/open-api/"));
         assertThat(writes).as("POST endpoints discovered").hasSizeGreaterThan(15);
 
         Set<String> matchedSystemPatterns = new LinkedHashSet<>();
@@ -682,6 +685,9 @@ class SecurityConfigTest {
     @Test
     void everyWriteEndpointInTheAppRefusesAViewer() throws Exception {
         Set<String> writes = mappedPaths(RequestMethod.POST);
+        // Bearer-only surface: viewers (and everyone without a token) get a JSON 401 here;
+        // OpenApiSecurityTest owns that matrix.
+        writes.removeIf(path -> path.startsWith("/open-api/"));
 
         // Guards the enumeration itself: a getHandlerMethods() that came back empty would make
         // every assertion below vacuous and the test green for the wrong reason.

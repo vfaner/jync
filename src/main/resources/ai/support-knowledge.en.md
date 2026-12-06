@@ -822,6 +822,32 @@ consume the JDBC pool.
   badges such tasks ("own schedule"), warns on save, and offers "clear member cron on save" to hand
   scheduling to the workflow (clears the member crons, keeps their enabled flag).
 
+## Same-family type fidelity (auto-created targets)
+
+- Inside one product family the source declaration wins: MySQL family uses information_schema
+  COLUMN_TYPE (ENUM/SET labels, BIT widths, unsigned, spatial, exact fractional precision);
+  SQL Server family keeps MONEY, the DATETIME family and lengthed char/binary types; the PG
+  family (real PG, openGauss, Kingbase, ...) keeps uuid/interval/inet/cidr/macaddr/xml/json/
+  jsonb and common arrays; the Oracle family keeps NUMBER precision, NVARCHAR2, TIMESTAMP
+  (with zone and precision), XMLTYPE and BINARY_FLOAT/DOUBLE.
+- Deliberately portable: user-defined enums/extension types (the target database lacks the
+  TYPE), PG arrays of special elements, Oracle INTERVAL/ROWID/LONG, SQL Server XML/SQL_VARIANT/
+  ROWVERSION, and everything cross-family. Conversion happens only when the target truly lacks
+  the type.
+
+## Open integration (Open API / webhooks)
+
+- System -> Open integration holds three pages: API tokens (Bearer `jync_...`, SHA-256 stored,
+  plaintext shown once, scopes read/run/write, 100 req/10 s cap), webhook pushes (four run
+  lifecycle events or `*`, HMAC-SHA256 X-Jync-Signature header, two retries, no durable outbox)
+  and API docs (with an OpenAPI JSON download).
+- `/open-api/v1/**` is all-JSON: read projects/ETL/batches/workflows/connections/MQ endpoints
+  (never credentials), trigger start/stop/sync-now/run/cancel, create projects/ETL tasks/
+  workflows (field names match the CSV templates and the canvas payload). A token acts as its
+  owner through the ordinary ownership rules; 401/403/404/409/429 all answer JSON error keys.
+- `project.run.finished` fires only for cycles with changes or errors (idle polling is silent);
+  baseline completion fires `project.baseline.done`.
+
 ## CSV bulk import
 
 - The database-connections, ETL-task and real-time-sync pages offer "Download template /

@@ -1,0 +1,195 @@
+package com.qqmu.jync.service.openapi;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
+import jakarta.annotation.PreDestroy;
+
+import org.springframework.context.event.EventListener;
+import org.springframework.stereotype.Component;
+
+import com.qqmu.jync.model.ApiWebhook;
+import com.qqmu.jync.repository.ApiWebhookRepository;
+import com.qqmu.jync.util.CryptoUtil;
+
+import lombok.extern.slf4j.Slf4j;
+import tools.jackson.databind.ObjectMapper;
+
+/**
+ * Fans run-lifecycle events out to the subscribed webhook endpoints.
+ *
+ * <p>Delivery runs on one daemon thread so a slow receiver can never sit on an engine thread;
+ * a full queue drops the event with a warning instead of growing without bound. Each attempt
+ * signs the raw body with the endpoint secret (HMAC-SHA256, hex, header
+ * {@code X-Jync-Signature}) and retries twice with a short backoff. There is deliberately no
+ * durable outbox: receivers that stay down miss the event and reconcile through the read API,
+ * which is the documented contract.
+ */
+@Slf4j
+@Component
+public class OpenApiWebhookDispatcher {
+
+    public static final String SIGNATURE_HEADER = "X-Jync-Signature";
+    public static final String EVENT_HEADER = "X-Jync-Event";
+    public static final String DELIVERY_HEADER = "X-Jync-Delivery";
+    private static final long[] BACKOFF_MS = {500L, 2_000L};
+
+    private final ApiWebhookRepository webhooks;
+    private final CryptoUtil crypto;
+    private final ObjectMapper objectMapper;
+    private final HttpClient http = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5)).build();
+    private final ExecutorService sender = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "jync-webhook");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    public OpenApiWebhookDispatcher(ApiWebhookRepository webhooks, CryptoUtil crypto,
+                                    ObjectMapper objectMapper) {
+        this.webhooks = webhooks;
+        this.crypto = crypto;
+        this.objectMapper = objectMapper;
+    }
+
+    @PreDestroy
+    void shutdown() {
+        sender.shutdownNow();
+    }
+
+    @EventListener
+    public void onEvent(OpenApiEvent event) {
+        try {
+            sender.execute(() -> deliver(event));
+        } catch (RejectedExecutionException e) {
+            log.warn("Webhook queue is full; dropping event {}", event.type());
+        }
+    }
+
+    /** The management page's "send a test" button; bypasses the event subscription. */
+    public void sendTest(ApiWebhook webhook) {
+        sendOne(webhook, new OpenApiEvent("webhook.test", "system", null, null, true,
+                Map.of()));
+    }
+
+    private void deliver(OpenApiEvent event) {
+        for (ApiWebhook webhook : webhooks.findByEnabledTrue()) {
+            if (!subscribed(webhook, event.type())) {
+                continue;
+            }
+            sendOne(webhook, event);
+        }
+    }
+
+    private void sendOne(ApiWebhook webhook, OpenApiEvent event) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("event", event.type());
+        payload.put("at", Instant.now().toString());
+        payload.put("delivery", UUID.randomUUID().toString());
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("entityType", event.entityType());
+        data.put("entityId", event.entityId());
+        data.put("runId", event.runId());
+        data.put("success", event.success());
+        if (event.data() != null) {
+            data.putAll(event.data());
+        }
+        payload.put("data", data);
+        String body = objectMapper.writeValueAsString(payload);
+        String secret = webhook.getSecretEnc() == null ? null
+                : crypto.decrypt(webhook.getSecretEnc());
+        int attempt = 0;
+        while (true) {
+            int status = post(webhook.getUrl(), body, secret, event.type());
+            if (status >= 200 && status < 300) {
+                record(webhook, status, null);
+                return;
+            }
+            if (attempt >= BACKOFF_MS.length) {
+                record(webhook, status, "error.openapi.webhook.failed:" + status);
+                return;
+            }
+            try {
+                Thread.sleep(BACKOFF_MS[attempt]);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                record(webhook, status, "error.openapi.webhook.failed:interrupted");
+                return;
+            }
+            attempt++;
+        }
+    }
+
+    private int post(String url, String body, String secret, String eventType) {
+        try {
+            HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(Duration.ofSeconds(10))
+                    .header("Content-Type", "application/json")
+                    .header(EVENT_HEADER, eventType)
+                    .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+            if (secret != null && !secret.isBlank()) {
+                builder.header(SIGNATURE_HEADER, sign(body, secret));
+            }
+            HttpResponse<Void> response = http.send(builder.build(),
+                    HttpResponse.BodyHandlers.discarding());
+            return response.statusCode();
+        } catch (RuntimeException | java.io.IOException e) {
+            log.debug("Webhook delivery to {} failed: {}", url, e.toString());
+            return -1;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return -1;
+        }
+    }
+
+    public static String sign(String body, String secret) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] raw = mac.doFinal(body.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(raw.length * 2);
+            for (byte b : raw) {
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            throw new IllegalStateException("HMAC-SHA256 is unavailable", e);
+        }
+    }
+
+    private void record(ApiWebhook webhook, int status, String error) {
+        try {
+            webhook.setLastSentAt(Instant.now());
+            webhook.setLastStatus(status);
+            webhook.setLastError(error);
+            webhooks.save(webhook);
+        } catch (RuntimeException e) {
+            log.debug("Could not record the webhook delivery state: {}", e.getMessage());
+        }
+    }
+
+    static boolean subscribed(ApiWebhook webhook, String type) {
+        for (String part : webhook.getEvents().split(",")) {
+            String value = part.trim();
+            if (value.equals("*") || value.equals(type)) {
+                return true;
+            }
+        }
+        return false;
+    }
+}

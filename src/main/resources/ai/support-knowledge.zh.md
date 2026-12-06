@@ -566,6 +566,17 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 - 列表支持导出/导入 JSON（节点按任务**名称**引用，缺任务报错）；cron 启用后按调度触发，手动「运行」随时可触发。
 - 工作流不接管成员任务自身的 cron：自带启用定时的任务仍会独立触发，与工作流交错且共享断点水位。编辑器对这类任务打「自带调度」徽标，保存时弹窗提醒，并可用「保存时清除节点任务的独立 cron」把调度权收归工作流（清空成员 cron、保留启用状态）。
 
+## 同族类型保真（自动建表）
+
+- 同族（含同产品）自动建表优先保留源声明：MySQL 族用 information_schema 的 COLUMN_TYPE（ENUM/SET 标签、BIT 宽度、unsigned、空间类型、精确秒精度）；SQL Server 族保留 MONEY/DATETIME 系/带长度字符二进制；PG 族（真 PG/openGauss/Kingbase 等）保留 uuid/interval/inet/cidr/macaddr/xml/json/jsonb 与常见数组；Oracle 族保留 NUMBER 精度、NVARCHAR2、TIMESTAMP(含时区/精度)、XMLTYPE、BINARY_FLOAT/DOUBLE。
+- 故意走可移植落地的：用户自定义枚举/扩展类型（目标库没有该 TYPE）、PG 特殊元素数组、Oracle INTERVAL/ROWID/LONG、SQL Server XML/SQL_VARIANT/ROWVERSION、跨族的一切特殊类型。跨族或目标真没有时才转换。
+
+## 开放集成（Open API / Webhook）
+
+- 【系统管理 → 开放集成】三页：API 令牌（Bearer `jync_…`，SHA-256 存储、明文仅一次、作用域 read/run/write、限流 100/10s）、Webhook 推送（四类运行生命周期事件或 `*`，HMAC-SHA256 签名头 X-Jync-Signature，10s 未 2xx 重试 2 次、无持久发件箱）、API 文档（含 OpenAPI JSON 下载）。
+- `/open-api/v1/**` 全 JSON：读项目/ETL/批次/工作流/连接/MQ 端点（不含口令），触发 start/stop/sync-now/run/cancel，创建项目/ETL/工作流（字段名与 CSV 模板、画布保存体一致）。令牌等同持有人权限并过 Ownership；401/403/404/409/429 均 JSON 错误体（i18n key）。
+- `project.run.finished` 只推送有变更或失败的周期，空闲秒轮不推送；基线完成推 `project.baseline.done`。
+
 ## CSV 批量导入
 
 - 数据库连接页、ETL 任务页、实时同步任务页都提供「下载模板 / 导入 CSV」。连接模板列：名称、类型、角色、主机、端口、数据库/schema、账号、密码、额外参数、自定义 URL/驱动/驱动包、Oracle 挖掘账号；任务模板按连接**名称**引用源/目标，支持目标类型 JDBC/KAFKA（Kafka 目标名）、写入方式、主键列、Cron、启停等。

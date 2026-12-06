@@ -53,6 +53,9 @@ public class EtlTaskService {
     private final ApplicationEventPublisher events;
     /** Optional so unit-built services keep their constructor; Spring injects it. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ApplicationEventPublisher openApiEvents;
+    /** Optional so unit-built services keep their constructor; Spring injects it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.repository.EtlWorkflowNodeRepository workflowNodes;
 
     public EtlTaskService(EtlTaskRepository taskRepository,
@@ -665,6 +668,16 @@ public class EtlTaskService {
             runRepository.save(run);
         } catch (RuntimeException e) {
             log.warn("Could not record the ETL run history for task {}: {}", task.getId(), e.getMessage());
+        }
+        if (openApiEvents != null) {
+            openApiEvents.publishEvent(new com.qqmu.jync.service.openapi.OpenApiEvent(
+                    com.qqmu.jync.service.openapi.OpenApiEvent.ETL_RUN_FINISHED,
+                    "etl-task", task.getId(), run.getId(), result.success(),
+                    java.util.Map.of(
+                            "rowsRead", result.rowsRead(),
+                            "rowsWritten", result.rowsWritten(),
+                            "trigger", (trigger == null ? EtlRunTrigger.MANUAL : trigger).name(),
+                            "batchRunId", batchRunId == null ? "" : batchRunId)));
         }
     }
 

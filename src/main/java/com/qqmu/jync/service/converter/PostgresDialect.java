@@ -79,6 +79,10 @@ public class PostgresDialect extends AbstractSqlDialect {
                 return supportsMacaddr8() ? "MACADDR8" : null;
             case "xml":
                 return "XML";
+            case "json":
+                return "JSON";
+            case "jsonb":
+                return "JSONB";
             default:
                 return type.startsWith("_") ? arrayType(type.substring(1)) : null;
         }

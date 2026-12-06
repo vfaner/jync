@@ -32,6 +32,9 @@ public class SyncTaskStore {
 
     private final SyncTaskRepository taskRepository;
     private final SyncProperties properties;
+    /** Optional: unit-built stores have no context and simply never publish. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.context.ApplicationEventPublisher openApiEvents;
 
     public SyncTaskStore(SyncTaskRepository taskRepository, SyncProperties properties) {
         this.taskRepository = taskRepository;
@@ -125,7 +128,18 @@ public class SyncTaskStore {
                 }
             }
             taskRepository.save(task);
-        });
+        
+            if (openApiEvents != null
+                    && (result.hasChanges() || !result.getErrors().isEmpty())) {
+                openApiEvents.publishEvent(new com.qqmu.jync.service.openapi.OpenApiEvent(
+                        com.qqmu.jync.service.openapi.OpenApiEvent.PROJECT_RUN_FINISHED,
+                        "project", projectId, null, result.getErrors().isEmpty(),
+                        java.util.Map.of(
+                                "rowsInserted", result.getRowsInserted(),
+                                "rowsDeleted", result.getRowsDeleted(),
+                                "errorCount", result.getErrors().size())));
+            }
+});
     }
 
     /**

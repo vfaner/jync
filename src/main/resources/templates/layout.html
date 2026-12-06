@@ -146,6 +146,34 @@
                    也是 /system-config 的 ADMIN-only 规则在导航上的投影；系统信息对所有登录
                    用户可见。更新提示放两处：折叠状态下挂在「系统管理」触发器角上，展开后
                    「系统信息」项角上仍有一枚，位置与 id 都与旧版一致。 */-->
+            <!--/* 开放集成：令牌 / Webhook / 文档，仅管理员。 */-->
+            <div class="nav-group nav-links-group" th:if="${isAdmin}"
+                 th:classappend="${activeNav == 'openApiTokens' or activeNav == 'openApiWebhooks'
+                                      or activeNav == 'openApiDocs'} ? 'is-active' : ''">
+                <button type="button" class="nav-trigger nav-link-trigger"
+                        aria-haspopup="true" aria-expanded="false">
+                    <svg class="ico"><use href="#plug"/></svg>
+                    <span th:text="#{nav.openApi}">Open integration</span>
+                    <svg class="ico nav-caret"><use href="#chevron-down"/></svg>
+                </button>
+                <div class="nav-menu">
+                    <a class="menu-item" th:href="@{/system/open-api/tokens}"
+                       th:classappend="${activeNav == 'openApiTokens'} ? 'is-active' : ''">
+                        <svg class="ico"><use href="#key"/></svg>
+                        <span th:text="#{nav.openApiTokens}">API tokens</span>
+                    </a>
+                    <a class="menu-item" th:href="@{/system/open-api/webhooks}"
+                       th:classappend="${activeNav == 'openApiWebhooks'} ? 'is-active' : ''">
+                        <svg class="ico"><use href="#send"/></svg>
+                        <span th:text="#{nav.openApiWebhooks}">Webhooks</span>
+                    </a>
+                    <a class="menu-item" th:href="@{/system/open-api/docs}"
+                       th:classappend="${activeNav == 'openApiDocs'} ? 'is-active' : ''">
+                        <svg class="ico"><use href="#code-square"/></svg>
+                        <span th:text="#{nav.openApiDocs}">API docs</span>
+                    </a>
+                </div>
+            </div>
             <div class="nav-group nav-links-group nav-system"
                  th:classappend="${activeNav == 'settings' or activeNav == 'systemConfig' or activeNav == 'users' or activeNav == 'cluster'} ? 'is-active' : ''">
                 <button type="button" class="nav-trigger nav-link-trigger"

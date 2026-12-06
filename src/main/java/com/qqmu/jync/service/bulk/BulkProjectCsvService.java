@@ -118,6 +118,17 @@ public class BulkProjectCsvService {
         return new BulkImportResult(created, errors);
     }
 
+    /**
+     * Shared by the CSV import and the Open API create endpoint: the field names are the
+     * template column names (case-insensitive), so one contract serves both surfaces.
+     */
+    public Project buildFromFields(Map<String, String> fields) {
+        Map<String, String> lowered = new java.util.LinkedHashMap<>();
+        fields.forEach((key, value) ->
+                lowered.put(key == null ? "" : key.toLowerCase(java.util.Locale.ROOT), value));
+        return build(new CsvRows.Row(0, lowered));
+    }
+
     private Project build(CsvRows.Row row) {
         Project project = new Project();
         project.setName(row.trimmed("name"));

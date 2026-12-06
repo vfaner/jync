@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: page(~{::content}, ~{::scripts}, 'openApiDocs', 'openapi.docs.title')}">
+<body>
+<th:block th:fragment="content" th:remove="tag">
+<div th:remove="tag">
+
+    <div class="page-head">
+        <div>
+            <h1 th:text="#{openapi.docs.title}">API docs</h1>
+            <p class="sub" th:text="#{openapi.docs.hint}">Bearer auth.</p>
+        </div>
+        <div class="page-actions">
+            <a class="btn btn-ghost btn-sm" th:href="@{/system/open-api/openapi.json}">
+                <svg class="ico"><use href="#download"/></svg>
+                <span th:text="#{openapi.docs.download}">OpenAPI JSON</span>
+            </a>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-head"><h2><svg class="ico"><use href="#code-square"/></svg>
+            <span th:text="#{openapi.docs.title}">Endpoints</span></h2></div>
+        <div class="card-body tight">
+            <div class="tbl-wrap">
+                <table class="tbl">
+                    <thead><tr>
+                        <th style="width:80px">Method</th>
+                        <th>Path</th>
+                        <th style="width:90px" th:text="#{openapi.tokens.scopes}">Scope</th>
+                        <th th:text="#{common.description}">Description</th>
+                    </tr></thead>
+                    <tbody>
+                    <tr th:each="ep : ${endpoints}">
+                        <td><span class="badge"
+                                  th:classappend="${ep.method == 'GET'} ? 'badge-brand' : 'badge-ok'"
+                                  th:text="${ep.method}">GET</span></td>
+                        <td class="mono small" th:text="${ep.path}">/open-api/v1/projects</td>
+                        <td><span class="badge badge-mute" th:text="${ep.scope}">read</span></td>
+                        <td class="small" th:text="${ep.summary}">summary</td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <div class="grid-2">
+        <div class="card">
+            <div class="card-head"><h2><svg class="ico"><use href="#send"/></svg>
+                <span th:text="#{openapi.docs.events}">Events</span></h2></div>
+            <div class="card-body">
+                <ul class="mono small" style="margin:0;padding-left:18px">
+                    <li th:each="event : ${webhookEvents}" th:text="${event}">event</li>
+                </ul>
+                <div class="help" th:text="#{openapi.docs.signature}">Signature header.</div>
+            </div>
+        </div>
+        <div class="card">
+            <div class="card-head"><h2><svg class="ico"><use href="#key"/></svg>
+                <span th:text="#{openapi.docs.auth}">Authentication</span></h2></div>
+            <div class="card-body">
+                <pre class="code-block">Authorization: Bearer jync_…</pre>
+                <div class="help" th:text="#{openapi.docs.authHint}">Create tokens on the tokens page.</div>
+            </div>
+        </div>
+    </div>
+
+</div>
+</th:block>
+<th:block th:fragment="scripts" th:remove="tag"></th:block>
+</body>
+</html>

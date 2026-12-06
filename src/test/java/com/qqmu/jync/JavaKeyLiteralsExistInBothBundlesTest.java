@@ -57,6 +57,17 @@ class JavaKeyLiteralsExistInBothBundlesTest {
             "app.update-check.enabled",
             "app.security.require-https");
 
+    /**
+     * Webhook wire names, not message keys: they travel in JSON payloads and are shown verbatim
+     * on the subscription page. Their dotted shape collides with the {@code project.*} /
+     * {@code etl.*} UI namespaces the scan keys off.
+     */
+    private static final Set<String> WEBHOOK_EVENT_NAMES = Set.of(
+            "project.run.finished",
+            "etl.run.finished",
+            "workflow.run.finished",
+            "project.baseline.done");
+
     private static final Pattern STRING_LITERAL =
             Pattern.compile("\"([a-z][A-Za-z0-9]*(?:\\.[a-z0-9][A-Za-z0-9_-]*)+)\"");
 
@@ -75,7 +86,8 @@ class JavaKeyLiteralsExistInBothBundlesTest {
                 String source = stripComments(Files.readString(file, StandardCharsets.UTF_8));
                 for (String key : keyLiteralsIn(source, namespaces)) {
                     if (BROWSER_RESOLVED.contains(key) || STORAGE_KEYS.contains(key)
-                            || CONFIG_PROPERTIES.contains(key)) {
+                            || CONFIG_PROPERTIES.contains(key)
+                            || WEBHOOK_EVENT_NAMES.contains(key)) {
                         continue;
                     }
                     if (!en.contains(key)) {

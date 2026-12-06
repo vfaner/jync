@@ -78,6 +78,9 @@ public class EtlWorkflowRunner {
     private final Executor coordinators;
     private final AtomicLong coordinatorIds = new AtomicLong();
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.context.ApplicationEventPublisher openApiEvents;
+
     /** Workflow id -> run id currently coordinated on this node. */
     private final Map<Long, Long> active = new ConcurrentHashMap<>();
     private final Set<Long> cancelRequested = ConcurrentHashMap.newKeySet();
@@ -358,6 +361,13 @@ public class EtlWorkflowRunner {
                 : anyFailed ? EtlWorkflowRunStatus.FAILED : EtlWorkflowRunStatus.SUCCESS);
         run.setFinishedAt(Instant.now());
         runs.save(run);
+        if (openApiEvents != null) {
+            openApiEvents.publishEvent(new com.qqmu.jync.service.openapi.OpenApiEvent(
+                    com.qqmu.jync.service.openapi.OpenApiEvent.WORKFLOW_RUN_FINISHED,
+                    "workflow", run.getWorkflowId(), runId,
+                    run.getStatus() == EtlWorkflowRunStatus.SUCCESS,
+                    java.util.Map.of("status", run.getStatus().name())));
+        }
         log.info("Workflow run {} finished as {}", runId, run.getStatus());
     }
 

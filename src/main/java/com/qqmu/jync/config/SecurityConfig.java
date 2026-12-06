@@ -38,6 +38,7 @@ import org.springframework.security.web.savedrequest.SavedRequest;
 import org.springframework.security.web.util.matcher.AnyRequestMatcher;
 
 import com.qqmu.jync.model.AuditAction;
+import com.qqmu.jync.repository.AppUserRepository;
 import com.qqmu.jync.service.AdminAuditService;
 import com.qqmu.jync.service.audit.AuditDetail;
 import com.qqmu.jync.service.auth.ExternalSessionSignIn;
@@ -94,6 +95,7 @@ public class SecurityConfig {
     static final String[] ADMIN_ONLY_GET = {
             // The cluster page shows every instance, its host name and the leases it holds.
             "/system/cluster",
+            "/system/open-api/**",
             "/ai/new", "/ai/*/edit",
             // The external-authentication page holds the endpoints credentials are sent to and
             // the shared secret's configuration; only an administrator configures SSO. The
@@ -202,6 +204,7 @@ public class SecurityConfig {
             "/system/cluster/**",
             "/ai/**", "/api/ai/**",
             "/api/upgrade/**", "/api/diagnostics/**",
+            "/system/open-api/**",
             "/change-logs/purge", "/audits/purge", "/system-logs/purge",
             "/api/version/ignore", "/api/version/artifact/dismiss"
     };
@@ -301,6 +304,25 @@ public class SecurityConfig {
                 formActionOrigins);
     }
 
+    /** Bearer tokens for the machine-to-machine Open API. */
+    @Bean
+    public com.qqmu.jync.service.auth.OpenApiAuthFilter openApiAuthFilter(
+            com.qqmu.jync.service.auth.ApiTokenService tokenService,
+            AppUserRepository users) {
+        return new com.qqmu.jync.service.auth.OpenApiAuthFilter(tokenService, users);
+    }
+
+    /** Same reason as the lockout filter: in the security chain only, exactly once. */
+    @Bean
+    public FilterRegistrationBean<com.qqmu.jync.service.auth.OpenApiAuthFilter>
+            openApiAuthFilterRegistration(
+                    com.qqmu.jync.service.auth.OpenApiAuthFilter filter) {
+        FilterRegistrationBean<com.qqmu.jync.service.auth.OpenApiAuthFilter> registration =
+                new FilterRegistrationBean<>(filter);
+        registration.setEnabled(false);
+        return registration;
+    }
+
     /** Same reason as the lockout filter: in the security chain only, exactly once. */
     @Bean
     public FilterRegistrationBean<TransportSecurityFilter> transportSecurityFilterRegistration(
@@ -316,6 +338,7 @@ public class SecurityConfig {
                                            LoginAttemptService attemptService,
                                            LoginLockoutFilter loginLockoutFilter,
                                            SsoHeaderAuthenticationFilter ssoHeaderAuthenticationFilter,
+                                           com.qqmu.jync.service.auth.OpenApiAuthFilter openApiAuthFilter,
                                            ForcePasswordChangeFilter forcePasswordChangeFilter,
                                            TransportSecurityFilter transportSecurityFilter,
                                            AdminAuditService auditService,
@@ -327,6 +350,7 @@ public class SecurityConfig {
                 .addFilterBefore(loginLockoutFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(ssoHeaderAuthenticationFilter,
                         UsernamePasswordAuthenticationFilter.class)
+                .addFilterBefore(openApiAuthFilter, UsernamePasswordAuthenticationFilter.class)
                 // After authentication, because it reads the principal. The success handler below
                 // sends the first request of a seeded account straight here as well; this filter
                 // is what covers every request after it.
@@ -336,7 +360,7 @@ public class SecurityConfig {
                 // The drain endpoint is called by a pod hook, which cannot carry a CSRF token.
                 // Its shared secret (X-Jync-Drain-Token) is the replacement: a web page on the
                 // node cannot read the container's environment.
-                .csrf(csrf -> csrf.ignoringRequestMatchers("/api/cluster/drain"))
+                .csrf(csrf -> csrf.ignoringRequestMatchers("/api/cluster/drain", "/open-api/**"))
 
                 .authorizeHttpRequests(reg -> reg
                         .requestMatchers(PUBLIC).permitAll()

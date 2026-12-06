@@ -1,0 +1,188 @@
+package com.qqmu.jync.service.auth;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import com.qqmu.jync.model.ApiToken;
+import com.qqmu.jync.repository.ApiTokenRepository;
+
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * Issues and verifies the bearer tokens of the Open API.
+ *
+ * <p>The secret leaves this service exactly once, at creation; everything persisted is its
+ * SHA-256. Verification is a hash lookup plus a revocation/expiry check, and the "last used"
+ * stamp is throttled to one write per minute per token so a busy integration does not turn
+ * every API call into a metadata-store update.
+ */
+@Slf4j
+@Service
+public class ApiTokenService {
+
+    public static final List<String> ALL_SCOPES = List.of("read", "run", "write");
+    private static final String PREFIX_LITERAL = "jync_";
+    private static final long LAST_USED_THROTTLE_MS = 60_000L;
+
+    private final ApiTokenRepository tokens;
+    private final SecureRandom random = new SecureRandom();
+    private final Map<Long, Long> lastUsedWrite = new ConcurrentHashMap<>();
+
+    public ApiTokenService(ApiTokenRepository tokens) {
+        this.tokens = tokens;
+    }
+
+    public record Issued(ApiToken token, String plaintext) {
+    }
+
+    @Transactional
+    public Issued create(String name, List<String> scopes, Instant expiresAt,
+                         String description, AccessGuard actor) {
+        String cleanName = name == null ? "" : name.trim();
+        if (cleanName.isEmpty() || cleanName.length() > 128) {
+            throw new IllegalArgumentException("error.openapi.token.name");
+        }
+        tokens.findAll().stream()
+                .filter(existing -> existing.getName().equalsIgnoreCase(cleanName))
+                .findFirst()
+                .ifPresent(existing -> {
+                    throw new IllegalArgumentException("error.openapi.token.duplicate");
+                });
+        List<String> cleanScopes = normalizeScopes(scopes);
+        if (cleanScopes.isEmpty()) {
+            throw new IllegalArgumentException("error.openapi.token.scopes");
+        }
+        String plaintext = PREFIX_LITERAL + randomHex(40);
+        ApiToken token = new ApiToken();
+        token.setName(cleanName);
+        token.setPrefix(plaintext.substring(0, 12));
+        token.setTokenHash(sha256(plaintext));
+        token.setScopes(String.join(",", cleanScopes));
+        token.setOwnerUsername(actor.username());
+        token.setCreatedAt(Instant.now());
+        token.setExpiresAt(expiresAt);
+        token.setRevoked(false);
+        token.setDescription(description == null || description.isBlank()
+                ? null : description.trim());
+        return new Issued(tokens.save(token), plaintext);
+    }
+
+    public List<ApiToken> findAll() {
+        return tokens.findAllByOrderByIdDesc();
+    }
+
+    public Optional<ApiToken> findById(Long id) {
+        return tokens.findById(id);
+    }
+
+    @Transactional
+    public void revoke(Long id, AccessGuard actor) {
+        ApiToken token = tokens.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("error.openapi.token.missing"));
+        actor.requireEditable(token.getOwnerUsername());
+        token.setRevoked(true);
+        tokens.save(token);
+    }
+
+    @Transactional
+    public void delete(Long id, AccessGuard actor) {
+        ApiToken token = tokens.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("error.openapi.token.missing"));
+        actor.requireEditable(token.getOwnerUsername());
+        tokens.delete(token);
+    }
+
+    /** The token behind a presented secret, empty when it is unknown, revoked or expired. */
+    public Optional<ApiToken> verify(String plaintext) {
+        if (plaintext == null || !plaintext.startsWith(PREFIX_LITERAL)) {
+            return Optional.empty();
+        }
+        Optional<ApiToken> found = tokens.findByTokenHash(sha256(plaintext));
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        ApiToken token = found.get();
+        if (Boolean.TRUE.equals(token.getRevoked())) {
+            return Optional.empty();
+        }
+        if (token.getExpiresAt() != null && token.getExpiresAt().isBefore(Instant.now())) {
+            return Optional.empty();
+        }
+        touch(token);
+        return Optional.of(token);
+    }
+
+    public static List<String> scopesOf(ApiToken token) {
+        List<String> scopes = new ArrayList<>();
+        for (String part : token.getScopes().split(",")) {
+            if (!part.isBlank()) {
+                scopes.add(part.trim().toLowerCase(Locale.ROOT));
+            }
+        }
+        return scopes;
+    }
+
+    private void touch(ApiToken token) {
+        long now = System.currentTimeMillis();
+        Long previous = lastUsedWrite.get(token.getId());
+        if (previous != null && now - previous < LAST_USED_THROTTLE_MS) {
+            return;
+        }
+        lastUsedWrite.put(token.getId(), now);
+        try {
+            token.setLastUsedAt(Instant.now());
+            tokens.save(token);
+        } catch (RuntimeException e) {
+            log.debug("Could not stamp the last-used time of API token {}: {}",
+                    token.getId(), e.getMessage());
+        }
+    }
+
+    private static List<String> normalizeScopes(List<String> scopes) {
+        List<String> clean = new ArrayList<>();
+        if (scopes != null) {
+            for (String scope : scopes) {
+                String value = scope == null ? "" : scope.trim().toLowerCase(Locale.ROOT);
+                if (ALL_SCOPES.contains(value) && !clean.contains(value)) {
+                    clean.add(value);
+                }
+            }
+        }
+        return clean;
+    }
+
+    private String randomHex(int chars) {
+        byte[] bytes = new byte[chars / 2];
+        random.nextBytes(bytes);
+        return hex(bytes);
+    }
+
+    public static String sha256(String value) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return hex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is unavailable", e);
+        }
+    }
+
+    private static String hex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+            sb.append(Character.forDigit(b & 0xF, 16));
+        }
+        return sb.toString();
+    }
+}

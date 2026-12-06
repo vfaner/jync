@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: page(~{::content}, ~{::scripts}, 'openApiTokens', 'openapi.tokens.title')}">
+<body>
+<th:block th:fragment="content" th:remove="tag">
+<div th:remove="tag">
+
+    <div class="page-head">
+        <div>
+            <h1 th:text="#{openapi.tokens.title}">API tokens</h1>
+            <p class="sub" th:text="#{openapi.tokens.hint}">Bearer credentials.</p>
+        </div>
+    </div>
+
+    <div th:if="${openApiSecret != null}" class="alert alert-warn">
+        <div class="alert-body">
+            <div th:text="#{openapi.secret.shownOnce}">Shown once.</div>
+            <div class="mono" style="word-break:break-all" th:text="${openApiSecret}">secret</div>
+        </div>
+    </div>
+
+    <div class="grid-2">
+        <div class="card">
+            <div class="card-head"><h2><svg class="ico"><use href="#key"/></svg>
+                <span th:text="#{openapi.tokens.new}">New token</span></h2></div>
+            <div class="card-body">
+                <form method="post" th:action="@{/system/open-api/tokens/create}">
+                    <div class="field">
+                        <label for="token-name" th:text="#{openapi.tokens.name}">Name</label>
+                        <input class="input" id="token-name" name="name" maxlength="128" required>
+                    </div>
+                    <div class="field">
+                        <label th:text="#{openapi.tokens.scopes}">Scopes</label>
+                        <div class="check-grid">
+                            <label class="check-inline" th:each="scope : ${allScopes}">
+                                <input type="checkbox" name="scopes" th:value="${scope}"
+                                       th:checked="${scope == 'read'}">
+                                <span th:text="#{${'openapi.tokens.scope.' + scope}}">read</span>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="field">
+                        <label for="token-days" th:text="#{openapi.tokens.expiresDays}">Days</label>
+                        <input class="input" id="token-days" name="expiresDays" type="number" min="1">
+                    </div>
+                    <div class="field">
+                        <label for="token-desc" th:text="#{openapi.tokens.description}">Description</label>
+                        <input class="input" id="token-desc" name="description" maxlength="512">
+                    </div>
+                    <div class="btn-row">
+                        <button type="submit" class="btn btn-primary btn-sm">
+                            <svg class="ico"><use href="#plus-lg"/></svg>
+                            <span th:text="#{openapi.tokens.new}">Create</span>
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-head"><h2><svg class="ico"><use href="#list-ul"/></svg>
+                <span th:text="#{openapi.tokens.title}">Tokens</span></h2></div>
+            <div class="card-body tight">
+                <div th:if="${#lists.isEmpty(apiTokens)}" class="empty">
+                    <h3 th:text="#{openapi.tokens.none}">No tokens yet.</h3>
+                </div>
+                <div th:unless="${#lists.isEmpty(apiTokens)}" class="tbl-wrap">
+                    <table class="tbl">
+                        <thead><tr>
+                            <th th:text="#{openapi.tokens.name}">Name</th>
+                            <th th:text="#{openapi.tokens.prefix}">Token</th>
+                            <th th:text="#{openapi.tokens.scopes}">Scopes</th>
+                            <th th:text="#{openapi.tokens.lastUsed}">Last used</th>
+                            <th th:text="#{openapi.tokens.expires}">Expires</th>
+                            <th class="num" th:text="#{common.actions}">Actions</th>
+                        </tr></thead>
+                        <tbody>
+                        <tr th:each="token : ${apiTokens}">
+                            <td style="font-weight:600">
+                                <span th:text="${token.name}">name</span>
+                                <span class="badge badge-danger" th:if="${token.revoked}"
+                                      th:text="#{openapi.tokens.revoked}">Revoked</span>
+                            </td>
+                            <td class="mono small" th:text="${token.prefix} + '…'">jync_…</td>
+                            <td>
+                                <span class="badge badge-brand"
+                                      th:each="scope : ${#strings.arraySplit(token.scopes, ',')}"
+                                      th:text="${scope}">read</span>
+                            </td>
+                            <td class="muted small"
+                                th:text="${token.lastUsedAt == null ? '—' : #temporals.format(token.lastUsedAt, 'yyyy-MM-dd HH:mm')}">—</td>
+                            <td class="muted small"
+                                th:text="${token.expiresAt == null} ? #{openapi.tokens.never}
+                                          : ${#temporals.format(token.expiresAt, 'yyyy-MM-dd')}">—</td>
+                            <td class="num">
+                                <div class="btn-row" style="justify-content:flex-end">
+                                    <form method="post" style="display:inline" th:unless="${token.revoked}"
+                                          th:action="@{/system/open-api/tokens/{id}/revoke(id=${token.id})}"
+                                          th:attr="data-confirm=#{common.confirm.delete(${token.name})}">
+                                        <button type="submit" class="btn-icon is-warn" th:title="#{openapi.tokens.revoke}">
+                                            <svg class="ico"><use href="#x-circle-fill"/></svg>
+                                        </button>
+                                    </form>
+                                    <form method="post" style="display:inline"
+                                          th:action="@{/system/open-api/tokens/{id}/delete(id=${token.id})}"
+                                          th:attr="data-confirm=#{common.confirm.delete(${token.name})}">
+                                        <button type="submit" class="btn-icon is-danger" th:title="#{common.delete}">
+                                            <svg class="ico"><use href="#trash"/></svg>
+                                        </button>
+                                    </form>
+                                </div>
+                            </td>
+                        </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+</div>
+</th:block>
+<th:block th:fragment="scripts" th:remove="tag"></th:block>
+</body>
+</html>

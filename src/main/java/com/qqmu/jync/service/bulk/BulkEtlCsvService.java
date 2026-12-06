@@ -86,57 +86,75 @@ public class BulkEtlCsvService {
         for (CsvRows.Row row : csv.rows()) {
             String name = row.trimmed("name");
             try {
-                EtlTargetKind kind = parseKind(row.trimmed("targetKind"));
-                DatabaseConfig source = connections.findByName(row.trimmed("sourceConnection"))
-                        .orElseThrow(() -> new IllegalArgumentException(
-                                "error.csv.connection.missing:" +
-                                        row.trimmed("sourceConnection")));
-                Long targetId;
-                if (kind == EtlTargetKind.KAFKA) {
-                    KafkaTarget target = kafkaTargets.findByName(row.trimmed("target"))
-                            .orElseThrow(() -> new IllegalArgumentException(
-                                    "error.csv.kafkaTarget.missing:" + row.trimmed("target")));
-                    targetId = target.getId();
-                } else {
-                    DatabaseConfig target = connections.findByName(row.trimmed("target"))
-                            .orElseThrow(() -> new IllegalArgumentException(
-                                    "error.csv.connection.missing:" + row.trimmed("target")));
-                    targetId = target.getId();
-                }
-                EtlTask task = new EtlTask();
-                task.setName(name);
-                task.setDescription(blankToNull(row.trimmed("description")));
-                task.setSourceDbId(source.getId());
-                task.setTargetKind(kind);
-                task.setTargetDbId(targetId);
-                task.setTargetTable(row.trimmed("targetTable"));
-                task.setSourceSql(row.get("sourceSql").trim());
-                task.setSourceCollection(blankToNull(row.trimmed("sourceCollection")));
-                task.setSourceFilter(blankToNull(row.trimmed("sourceFilter")));
-                task.setWriteMode(parseMode(row.trimmed("writeMode")));
-                task.setUpsertKeyColumns(blankToNull(row.trimmed("upsertKeyColumns")));
-                task.setCronExpression(blankToNull(row.trimmed("cronExpression")));
-                task.setTimeoutSeconds(parseInteger(row.trimmed("timeoutSeconds"), "timeoutSeconds"));
-                task.setVariables(blankToNull(row.get("variables").trim()));
-                task.setPreSql(blankToNull(row.get("preSql").trim()));
-                task.setPostSql(blankToNull(row.get("postSql").trim()));
-                task.setRangeCondition(blankToNull(row.trimmed("rangeCondition")));
-                task.setResumeKeyColumn(blankToNull(row.trimmed("resumeKeyColumn")));
-                boolean enabled = parseBoolean(row.trimmed("enabled"));
-                if (enabled && (task.getCronExpression() == null
-                        || task.getCronExpression().isBlank())) {
-                    throw new IllegalArgumentException("error.etl.cron.required");
-                }
-                EtlTask saved = etlTasks.save(task, actor);
-                if (enabled) {
-                    etlTasks.setEnabled(saved.getId(), true, actor);
-                }
+                buildAndSave(row, actor);
                 created++;
             } catch (RuntimeException e) {
                 errors.add(error(row.line(), name, e));
             }
         }
         return new BulkImportResult(created, errors);
+    }
+
+    /**
+     * Shared by the CSV import and the Open API create endpoint: the field names are the
+     * template column names (case-insensitive), so one contract serves both surfaces.
+     */
+    public EtlTask buildFromFields(Map<String, String> fields) {
+        Map<String, String> lowered = new java.util.LinkedHashMap<>();
+        fields.forEach((key, value) ->
+                lowered.put(key == null ? "" : key.toLowerCase(java.util.Locale.ROOT), value));
+        return buildTask(new CsvRows.Row(0, lowered));
+    }
+
+    private EtlTask buildAndSave(CsvRows.Row row, AccessGuard actor) {
+        EtlTask saved = etlTasks.save(buildTask(row), actor);
+        if (parseBoolean(row.trimmed("enabled"))) {
+            etlTasks.setEnabled(saved.getId(), true, actor);
+        }
+        return saved;
+    }
+
+    private EtlTask buildTask(CsvRows.Row row) {
+        EtlTargetKind kind = parseKind(row.trimmed("targetKind"));
+        DatabaseConfig source = connections.findByName(row.trimmed("sourceConnection"))
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "error.csv.connection.missing:" + row.trimmed("sourceConnection")));
+        Long targetId;
+        if (kind == EtlTargetKind.KAFKA) {
+            KafkaTarget target = kafkaTargets.findByName(row.trimmed("target"))
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "error.csv.kafkaTarget.missing:" + row.trimmed("target")));
+            targetId = target.getId();
+        } else {
+            DatabaseConfig target = connections.findByName(row.trimmed("target"))
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "error.csv.connection.missing:" + row.trimmed("target")));
+            targetId = target.getId();
+        }
+        EtlTask task = new EtlTask();
+        task.setName(row.trimmed("name"));
+        task.setDescription(blankToNull(row.trimmed("description")));
+        task.setSourceDbId(source.getId());
+        task.setTargetKind(kind);
+        task.setTargetDbId(targetId);
+        task.setTargetTable(row.trimmed("targetTable"));
+        task.setSourceSql(row.get("sourceSql").trim());
+        task.setSourceCollection(blankToNull(row.trimmed("sourceCollection")));
+        task.setSourceFilter(blankToNull(row.trimmed("sourceFilter")));
+        task.setWriteMode(parseMode(row.trimmed("writeMode")));
+        task.setUpsertKeyColumns(blankToNull(row.trimmed("upsertKeyColumns")));
+        task.setCronExpression(blankToNull(row.trimmed("cronExpression")));
+        task.setTimeoutSeconds(parseInteger(row.trimmed("timeoutSeconds"), "timeoutSeconds"));
+        task.setVariables(blankToNull(row.get("variables").trim()));
+        task.setPreSql(blankToNull(row.get("preSql").trim()));
+        task.setPostSql(blankToNull(row.get("postSql").trim()));
+        task.setRangeCondition(blankToNull(row.trimmed("rangeCondition")));
+        task.setResumeKeyColumn(blankToNull(row.trimmed("resumeKeyColumn")));
+        if (parseBoolean(row.trimmed("enabled"))
+                && (task.getCronExpression() == null || task.getCronExpression().isBlank())) {
+            throw new IllegalArgumentException("error.etl.cron.required");
+        }
+        return task;
     }
 
     private static void requireHeaders(CsvRows csv) {

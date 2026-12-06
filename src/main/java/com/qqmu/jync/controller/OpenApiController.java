@@ -1,0 +1,635 @@
+package com.qqmu.jync.controller;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.springframework.data.domain.PageRequest;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import com.qqmu.jync.dto.EtlWorkflowForm;
+import com.qqmu.jync.model.CdcPosition;
+import com.qqmu.jync.model.EtlBatch;
+import com.qqmu.jync.model.EtlBatchRun;
+import com.qqmu.jync.model.EtlRun;
+import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.EtlWorkflow;
+import com.qqmu.jync.model.EtlWorkflowNodeRun;
+import com.qqmu.jync.model.EtlWorkflowRun;
+import com.qqmu.jync.model.Project;
+import com.qqmu.jync.model.SyncTask;
+import com.qqmu.jync.repository.EtlBatchRepository;
+import com.qqmu.jync.repository.EtlBatchRunRepository;
+import com.qqmu.jync.repository.EtlRunRepository;
+import com.qqmu.jync.repository.EtlTaskRepository;
+import com.qqmu.jync.repository.EtlWorkflowNodeRunRepository;
+import com.qqmu.jync.repository.EtlWorkflowRunRepository;
+import com.qqmu.jync.service.DatabaseConfigService;
+import com.qqmu.jync.service.ProjectService;
+import com.qqmu.jync.service.auth.AccessGuard;
+import com.qqmu.jync.service.auth.OpenApiAuthFilter;
+import com.qqmu.jync.service.bulk.BulkEtlCsvService;
+import com.qqmu.jync.service.bulk.BulkProjectCsvService;
+import com.qqmu.jync.service.cdc.CdcConsumerManager;
+import com.qqmu.jync.service.cdc.CdcPositionStore;
+import com.qqmu.jync.service.etl.EtlBatchService;
+import com.qqmu.jync.service.etl.EtlTaskService;
+import com.qqmu.jync.service.etl.EtlWorkflowRunner;
+import com.qqmu.jync.service.etl.EtlWorkflowService;
+import com.qqmu.jync.service.kafka.KafkaTargetService;
+
+import tools.jackson.databind.ObjectMapper;
+
+/**
+ * The machine-to-machine surface: bearer-token callers can read run state, trigger runs and
+ * create tasks without a browser session.
+ *
+ * <p>Every answer is JSON with stable field names; failures carry the same i18n keys the UI
+ * shows, so one integration can render them. Authorization is two-layered: the token's owner
+ * decides <em>which rows</em> the call sees (the ordinary ownership rules run unchanged), and
+ * the token's scopes decide <em>which verbs</em> — {@code read} for GET, {@code run} for
+ * triggers, {@code write} for creation.
+ */
+@RestController
+@RequestMapping("/open-api/v1")
+public class OpenApiController {
+
+    private final ProjectService projects;
+    private final EtlTaskService etlTasks;
+    private final EtlTaskRepository etlTaskRepository;
+    private final EtlRunRepository etlRuns;
+    private final EtlBatchRepository batches;
+    private final EtlBatchRunRepository batchRuns;
+    private final EtlWorkflowService workflows;
+    private final EtlWorkflowRunner workflowRunner;
+    private final EtlWorkflowRunRepository workflowRuns;
+    private final EtlWorkflowNodeRunRepository workflowNodeRuns;
+    private final DatabaseConfigService connections;
+    private final KafkaTargetService mqTargets;
+    private final CdcConsumerManager cdcConsumers;
+    private final CdcPositionStore positions;
+    private final BulkProjectCsvService projectBuilder;
+    private final BulkEtlCsvService etlBuilder;
+    private final EtlBatchService batchService;
+    private final ObjectMapper objectMapper;
+
+    public OpenApiController(ProjectService projects, EtlTaskService etlTasks,
+                             EtlTaskRepository etlTaskRepository, EtlRunRepository etlRuns,
+                             EtlBatchRepository batches, EtlBatchRunRepository batchRuns,
+                             EtlWorkflowService workflows, EtlWorkflowRunner workflowRunner,
+                             EtlWorkflowRunRepository workflowRuns,
+                             EtlWorkflowNodeRunRepository workflowNodeRuns,
+                             DatabaseConfigService connections, KafkaTargetService mqTargets,
+                             CdcConsumerManager cdcConsumers, CdcPositionStore positions,
+                             BulkProjectCsvService projectBuilder, BulkEtlCsvService etlBuilder,
+                             EtlBatchService batchService, ObjectMapper objectMapper) {
+        this.projects = projects;
+        this.etlTasks = etlTasks;
+        this.etlTaskRepository = etlTaskRepository;
+        this.etlRuns = etlRuns;
+        this.batches = batches;
+        this.batchRuns = batchRuns;
+        this.workflows = workflows;
+        this.workflowRunner = workflowRunner;
+        this.workflowRuns = workflowRuns;
+        this.workflowNodeRuns = workflowNodeRuns;
+        this.connections = connections;
+        this.mqTargets = mqTargets;
+        this.cdcConsumers = cdcConsumers;
+        this.positions = positions;
+        this.projectBuilder = projectBuilder;
+        this.etlBuilder = etlBuilder;
+        this.batchService = batchService;
+        this.objectMapper = objectMapper;
+    }
+
+    /** 404 body shape; thrown instead of returning empty so callers can tell apart. */
+    static final class NotFound extends RuntimeException {
+        NotFound(String what) {
+            super("error.openapi.notFound:" + what);
+        }
+    }
+
+    // ── read ────────────────────────────────────────────────
+
+    @GetMapping("/projects")
+    public String listProjects(@RequestParam(defaultValue = "0") int page,
+                               @RequestParam(defaultValue = "50") int size,
+                               @RequestParam(required = false) String q) {
+        require("read");
+        int capped = Math.min(Math.max(size, 1), 200);
+        String query = q == null ? "" : q.trim();
+        long total = query.isEmpty() ? projects.count() : projects.count(query);
+        List<Project> rows = query.isEmpty()
+                ? projects.findPage(page * capped, capped)
+                : projects.findPage(page * capped, capped, query);
+        Map<Long, SyncTask> tasks = projects.findTasks(
+                rows.stream().map(Project::getId).toList());
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (Project project : rows) {
+            SyncTask task = tasks.get(project.getId());
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", project.getId());
+            item.put("name", project.getName());
+            item.put("description", project.getDescription());
+            item.put("sourceKind", project.getSourceKindOrDefault().name());
+            item.put("targetKind", project.getTargetKindOrDefault().name());
+            item.put("enabled", Boolean.TRUE.equals(project.getEnabled()));
+            item.put("running", projects.isRunning(project));
+            item.put("lastSync", task == null || task.getLastSyncTime() == null
+                    ? null : task.getLastSyncTime().toString());
+            item.put("lastResult", task == null ? null : task.getLastSyncResult());
+            items.add(item);
+        }
+        return json(Map.of("page", page, "size", capped, "total", total, "items", items));
+    }
+
+    @GetMapping("/projects/{id}")
+    public String project(@PathVariable Long id) {
+        require("read");
+        Project project = projects.findById(id).orElseThrow(() -> new NotFound("project"));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", project.getId());
+        out.put("name", project.getName());
+        out.put("description", project.getDescription());
+        out.put("sourceKind", project.getSourceKindOrDefault().name());
+        out.put("targetKind", project.getTargetKindOrDefault().name());
+        out.put("enabled", Boolean.TRUE.equals(project.getEnabled()));
+        out.put("running", projects.isRunning(project));
+        var config = projects.loadConfig(project);
+        Map<String, Object> configView = new LinkedHashMap<>();
+        configView.put("captureStrategy", config.getCaptureStrategyOrDefault().name());
+        configView.put("cronExpression", config.getCronExpression());
+        configView.put("tables", config.getTables());
+        out.put("config", configView);
+        SyncTask task = projects.findTask(id).orElse(null);
+        if (task != null) {
+            Map<String, Object> taskView = new LinkedHashMap<>();
+            taskView.put("status", task.getStatus() == null ? null : task.getStatus().name());
+            taskView.put("lastSync", task.getLastSyncTime() == null
+                    ? null : task.getLastSyncTime().toString());
+            taskView.put("lastResult", task.getLastSyncResult());
+            out.put("task", taskView);
+        }
+        CdcPosition position = positions.find(id).orElse(null);
+        if (position != null) {
+            Map<String, Object> positionView = new LinkedHashMap<>();
+            positionView.put("updatedAt", position.getUpdatedAt() == null
+                    ? null : position.getUpdatedAt().toString());
+            positionView.put("baselineDone", Boolean.TRUE.equals(position.isBaselineDone()));
+            out.put("position", positionView);
+        }
+        var stats = cdcConsumers.statsFor(id);
+        if (stats != null) {
+            out.put("cdc", stats.snapshot());
+        }
+        return json(out);
+    }
+
+    @GetMapping("/etl/tasks")
+    public String listEtlTasks(@RequestParam(defaultValue = "0") int page,
+                               @RequestParam(defaultValue = "50") int size,
+                               @RequestParam(required = false) String q) {
+        require("read");
+        int capped = Math.min(Math.max(size, 1), 200);
+        var rows = etlTaskRepository.searchStandalone(q, "ALL", List.of(),
+                PageRequest.of(page, capped));
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (var row : rows) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", row.id());
+            item.put("name", row.name());
+            item.put("targetKind", row.getTargetKindOrDefault().name());
+            item.put("targetTable", row.targetTable());
+            item.put("writeMode", row.writeMode() == null ? null : row.writeMode().name());
+            item.put("cronExpression", row.cronExpression());
+            item.put("enabled", Boolean.TRUE.equals(row.enabled()));
+            item.put("lastRun", row.lastRunTime() == null ? null : row.lastRunTime().toString());
+            item.put("lastRunSuccess", row.lastRunSuccess());
+            items.add(item);
+        }
+        long total = etlTaskRepository.countStandalone(q, "ALL", List.of());
+        return json(Map.of("page", page, "size", capped, "total", total, "items", items));
+    }
+
+    @GetMapping("/etl/tasks/{id}")
+    public String etlTask(@PathVariable Long id) {
+        require("read");
+        EtlTask task = etlTaskRepository.findById(id).orElseThrow(() -> new NotFound("etl-task"));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", task.getId());
+        out.put("name", task.getName());
+        out.put("description", task.getDescription());
+        out.put("targetKind", task.getTargetKindOrDefault().name());
+        out.put("targetTable", task.getTargetTable());
+        out.put("writeMode", task.getWriteMode() == null ? null : task.getWriteMode().name());
+        out.put("cronExpression", task.getCronExpression());
+        out.put("enabled", Boolean.TRUE.equals(task.getEnabled()));
+        out.put("running", etlTasks.isRunning(id));
+        return json(out);
+    }
+
+    @GetMapping("/etl/tasks/{id}/runs")
+    public String etlTaskRuns(@PathVariable Long id,
+                              @RequestParam(defaultValue = "20") int limit) {
+        require("read");
+        if (!etlTaskRepository.existsById(id)) {
+            throw new NotFound("etl-task");
+        }
+        return json(Map.of("items", runViews(etlRuns.search(id, null,
+                PageRequest.of(0, Math.min(Math.max(limit, 1), 100))))));
+    }
+
+    @GetMapping("/etl/batches")
+    public String listBatches() {
+        require("read");
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (EtlBatch batch : batches.findAll()) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", batch.getId());
+            item.put("name", batch.getName());
+            item.put("targetKind", batch.getTargetKindOrDefault().name());
+            item.put("cronExpression", batch.getCronExpression());
+            item.put("enabled", Boolean.TRUE.equals(batch.getEnabled()));
+            items.add(item);
+        }
+        return json(Map.of("items", items));
+    }
+
+    @GetMapping("/etl/batches/{id}/runs")
+    public String batchRuns(@PathVariable Long id,
+                            @RequestParam(defaultValue = "20") int limit) {
+        require("read");
+        EtlBatch batch = batches.findById(id).orElseThrow(() -> new NotFound("batch"));
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (EtlBatchRun run : batchRuns.search(id, null,
+                PageRequest.of(0, Math.min(Math.max(limit, 1), 100)))) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("runId", run.getRunId());
+            item.put("success", run.getSuccess());
+            item.put("members", run.getMembers());
+            item.put("okCount", run.getOkCount());
+            item.put("failedCount", run.getFailedCount());
+            item.put("startedAt", run.getStartedAt() == null
+                    ? null : run.getStartedAt().toString());
+            item.put("finishedAt", run.getFinishedAt() == null
+                    ? null : run.getFinishedAt().toString());
+            items.add(item);
+        }
+        return json(Map.of("items", items));
+    }
+
+    @GetMapping("/workflows")
+    public String listWorkflows() {
+        require("read");
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (EtlWorkflow workflow : workflows.findAll()) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", workflow.getId());
+            item.put("name", workflow.getName());
+            item.put("description", workflow.getDescription());
+            item.put("cronExpression", workflow.getCronExpression());
+            item.put("enabled", Boolean.TRUE.equals(workflow.getEnabled()));
+            item.put("running", workflowRunner.isRunning(workflow.getId()));
+            workflows.latestRun(workflow.getId()).ifPresent(run ->
+                    item.put("lastRun", runView(run)));
+            items.add(item);
+        }
+        return json(Map.of("items", items));
+    }
+
+    @GetMapping("/workflows/{id}")
+    public String workflow(@PathVariable Long id) {
+        require("read");
+        EtlWorkflow workflow = workflows.findById(id)
+                .orElseThrow(() -> new NotFound("workflow"));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", workflow.getId());
+        out.put("name", workflow.getName());
+        out.put("description", workflow.getDescription());
+        out.put("cronExpression", workflow.getCronExpression());
+        out.put("enabled", Boolean.TRUE.equals(workflow.getEnabled()));
+        out.put("running", workflowRunner.isRunning(id));
+        List<Map<String, Object>> nodes = new ArrayList<>();
+        for (var node : workflows.nodesOf(id)) {
+            nodes.add(Map.of("id", node.getId(), "taskId", node.getTaskId(),
+                    "x", node.getPosX() == null ? 0 : node.getPosX(),
+                    "y", node.getPosY() == null ? 0 : node.getPosY()));
+        }
+        out.put("nodes", nodes);
+        List<Map<String, Object>> edges = new ArrayList<>();
+        for (var edge : workflows.edgesOf(id)) {
+            edges.add(Map.of("from", edge.getFromNodeId(), "to", edge.getToNodeId()));
+        }
+        out.put("edges", edges);
+        return json(out);
+    }
+
+    @GetMapping("/workflows/{id}/runs")
+    public String workflowRuns(@PathVariable Long id,
+                               @RequestParam(defaultValue = "20") int limit) {
+        require("read");
+        EtlWorkflow workflow = workflows.findById(id)
+                .orElseThrow(() -> new NotFound("workflow"));
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (EtlWorkflowRun run : workflows.runsOf(id,
+                Math.min(Math.max(limit, 1), 100))) {
+            items.add(runView(run));
+        }
+        return json(Map.of("items", items));
+    }
+
+    @GetMapping("/workflows/runs/{runId}")
+    public String workflowRun(@PathVariable Long runId) {
+        require("read");
+        EtlWorkflowRun run = workflowRunner.runOf(runId)
+                .orElseThrow(() -> new NotFound("workflow-run"));
+        Map<String, Object> out = runView(run);
+        List<Map<String, Object>> nodes = new ArrayList<>();
+        for (EtlWorkflowNodeRun nodeRun : workflowNodeRuns
+                .findByRunIdOrderByIdAsc(runId)) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("nodeId", nodeRun.getNodeId());
+            item.put("taskId", nodeRun.getTaskId());
+            item.put("status", nodeRun.getStatus().name());
+            item.put("error", nodeRun.getErrorMessage());
+            item.put("startedAt", nodeRun.getStartedAt() == null
+                    ? null : nodeRun.getStartedAt().toString());
+            item.put("finishedAt", nodeRun.getFinishedAt() == null
+                    ? null : nodeRun.getFinishedAt().toString());
+            item.put("etlRunId", nodeRun.getEtlRunId());
+            nodes.add(item);
+        }
+        out.put("nodes", nodes);
+        return json(out);
+    }
+
+    @GetMapping("/connections")
+    public String listConnections() {
+        require("read");
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (var config : connections.findAll()) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", config.getId());
+            item.put("name", config.getName());
+            item.put("type", config.getType().name());
+            item.put("role", config.getRole() == null ? null : config.getRole().name());
+            item.put("host", config.getHost());
+            item.put("port", config.getPort());
+            item.put("databaseName", config.getDatabaseName());
+            items.add(item);
+        }
+        return json(Map.of("items", items));
+    }
+
+    @GetMapping("/mq-targets")
+    public String listMqTargets() {
+        require("read");
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (var target : mqTargets.findAll()) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", target.getId());
+            item.put("name", target.getName());
+            item.put("mqType", target.getMqTypeOrDefault().name());
+            item.put("bootstrapServers", target.getBootstrapServers());
+            item.put("topicTemplate", target.getTopicTemplate());
+            items.add(item);
+        }
+        return json(Map.of("items", items));
+    }
+
+    // ── run ─────────────────────────────────────────────────
+
+    @PostMapping("/projects/{id}/start")
+    public String startProject(@PathVariable Long id) {
+        require("run");
+        projects.start(id, AccessGuard.current());
+        return json(Map.of("ok", true));
+    }
+
+    @PostMapping("/projects/{id}/stop")
+    public String stopProject(@PathVariable Long id) {
+        require("run");
+        projects.stop(id, AccessGuard.current());
+        return json(Map.of("ok", true));
+    }
+
+    @PostMapping("/projects/{id}/sync-now")
+    public String syncNow(@PathVariable Long id) {
+        require("run");
+        var outcome = projects.syncNow(id, AccessGuard.current());
+        return json(Map.of("ok", true, "outcome", String.valueOf(outcome)));
+    }
+
+    @PostMapping("/etl/tasks/{id}/run")
+    public String runEtlTask(@PathVariable Long id) {
+        require("run");
+        etlTasks.requireEditable(id, AccessGuard.current());
+        boolean queued = etlTasks.submit(id);
+        return json(Map.of("ok", queued, "queued", queued));
+    }
+
+    @PostMapping("/etl/tasks/{id}/cancel")
+    public String cancelEtlTask(@PathVariable Long id) {
+        require("run");
+        etlTasks.requireEditable(id, AccessGuard.current());
+        return json(Map.of("ok", etlTasks.cancel(id)));
+    }
+
+    @PostMapping("/etl/batches/{id}/run")
+    public String runBatch(@PathVariable Long id) {
+        require("run");
+        etlBatchEditable(id);
+        boolean queued = batchServiceSubmit(id);
+        return json(Map.of("ok", queued, "queued", queued));
+    }
+
+    @PostMapping("/workflows/{id}/run")
+    public String runWorkflow(@PathVariable Long id) {
+        require("run");
+        EtlWorkflow workflow = workflows.findById(id)
+                .orElseThrow(() -> new NotFound("workflow"));
+        AccessGuard.current().requireEditable(workflow.getOwnerUsername());
+        EtlWorkflowRun run = workflowRunner.start(workflow, "MANUAL");
+        return json(Map.of("ok", true, "runId", run.getId()));
+    }
+
+    @PostMapping("/workflows/runs/{runId}/cancel")
+    public String cancelWorkflowRun(@PathVariable Long runId) {
+        require("run");
+        EtlWorkflowRun run = workflowRunner.runOf(runId)
+                .orElseThrow(() -> new NotFound("workflow-run"));
+        AccessGuard.current().requireEditable(workflowOwner(run.getWorkflowId()));
+        workflowRunner.cancel(runId);
+        return json(Map.of("ok", true));
+    }
+
+    // ── write ───────────────────────────────────────────────
+
+    @PostMapping("/projects")
+    public String createProject(@RequestBody Map<String, Object> body) {
+        require("write");
+        Project project = projectBuilder.buildFromFields(stringify(body));
+        Project saved = projects.save(project, AccessGuard.current());
+        if (Boolean.parseBoolean(String.valueOf(body.get("enabled")))
+                || "true".equalsIgnoreCase(String.valueOf(body.get("start")))) {
+            projects.start(saved.getId(), AccessGuard.current());
+        }
+        return json(Map.of("id", saved.getId()));
+    }
+
+    @PostMapping("/etl/tasks")
+    public String createEtlTask(@RequestBody Map<String, Object> body) {
+        require("write");
+        EtlTask task = etlBuilder.buildFromFields(stringify(body));
+        EtlTask saved = etlTasks.save(task, AccessGuard.current());
+        if ("true".equalsIgnoreCase(String.valueOf(body.get("enabled")))) {
+            etlTasks.setEnabled(saved.getId(), true, AccessGuard.current());
+        }
+        return json(Map.of("id", saved.getId()));
+    }
+
+    @PostMapping("/workflows")
+    public String createWorkflow(@RequestBody EtlWorkflowForm form) {
+        require("write");
+        EtlWorkflow saved = workflows.save(form, AccessGuard.current());
+        return json(Map.of("id", saved.getId()));
+    }
+
+    // ── plumbing ────────────────────────────────────────────
+
+    private String workflowOwner(Long workflowId) {
+        return workflows.findById(workflowId).map(EtlWorkflow::getOwnerUsername)
+                .orElse(null);
+    }
+
+    private void etlBatchEditable(Long id) {
+        batchService.requireEditable(id, AccessGuard.current());
+    }
+
+    private boolean batchServiceSubmit(Long id) {
+        return batchService.submit(id);
+    }
+
+    private List<Map<String, Object>> runViews(List<EtlRun> runs) {
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (EtlRun run : runs) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", run.getId());
+            item.put("success", run.getSuccess());
+            item.put("skipped", run.getSkipped());
+            item.put("trigger", run.getTriggerType());
+            item.put("rowsRead", run.getRowsRead());
+            item.put("rowsWritten", run.getAffectedRows());
+            item.put("canceled", run.getCanceled());
+            item.put("skipReason", run.getSkipReason());
+            item.put("durationMs", run.getDurationMs());
+            item.put("startedAt", run.getStartedAt() == null
+                    ? null : run.getStartedAt().toString());
+            item.put("occurredAt", run.getOccurredAt() == null
+                    ? null : run.getOccurredAt().toString());
+            items.add(item);
+        }
+        return items;
+    }
+
+    private Map<String, Object> runView(EtlWorkflowRun run) {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("id", run.getId());
+        item.put("workflowId", run.getWorkflowId());
+        item.put("trigger", run.getTriggerType());
+        item.put("status", run.getStatus().name());
+        item.put("startedAt", run.getStartedAt() == null
+                ? null : run.getStartedAt().toString());
+        item.put("finishedAt", run.getFinishedAt() == null
+                ? null : run.getFinishedAt().toString());
+        return item;
+    }
+
+    private static Map<String, String> stringify(Map<String, Object> body) {
+        Map<String, String> row = new LinkedHashMap<>();
+        body.forEach((key, value) -> row.put(key, textOf(value)));
+        return row;
+    }
+
+    /** Lists become the semicolon-separated cell the CSV-shaped builders split on. */
+    private static String textOf(Object value) {
+        if (value == null) {
+            return "";
+        }
+        if (value instanceof List<?> list) {
+            StringBuilder sb = new StringBuilder();
+            for (Object item : list) {
+                if (sb.length() > 0) {
+                    sb.append(';');
+                }
+                sb.append(item);
+            }
+            return sb.toString();
+        }
+        return String.valueOf(value);
+    }
+
+    private static void require(String scope) {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null) {
+            throw new AccessDeniedException(AccessGuard.DENIED_KEY);
+        }
+        for (GrantedAuthority authority : auth.getAuthorities()) {
+            if ((OpenApiAuthFilter.SCOPE_PREFIX + scope).equals(authority.getAuthority())) {
+                return;
+            }
+        }
+        throw new AccessDeniedException("error.openapi.scope:" + scope);
+    }
+
+    private String json(Object value) {
+        return objectMapper.writeValueAsString(value);
+    }
+
+    @ExceptionHandler(NotFound.class)
+    public ResponseEntity<String> notFound(NotFound e) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"error\":\"" + e.getMessage() + "\"}");
+    }
+
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<String> badRequest(IllegalArgumentException e) {
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"error\":\"" + escape(e.getMessage()) + "\"}");
+    }
+
+    @ExceptionHandler(IllegalStateException.class)
+    public ResponseEntity<String> conflict(IllegalStateException e) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"error\":\"" + escape(e.getMessage()) + "\"}");
+    }
+
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<String> denied(AccessDeniedException e) {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"error\":\"" + escape(e.getMessage()) + "\"}");
+    }
+
+    private static String escape(String value) {
+        return value == null ? "error.openapi.failed" : value.replace("\"", "'");
+    }
+}

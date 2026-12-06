@@ -241,8 +241,12 @@ public class OracleDialect extends AbstractSqlDialect {
     /** The native type for the Oracle-family types whose value binding is unchanged. */
     private static String preservedOracleType(ColumnMeta column, boolean keepFloatPrecision) {
         String type = column.getTypeName().trim().toUpperCase(Locale.ROOT);
+        // The driver spells zoned/precise types with the precision inline
+        // ("TIMESTAMP(6) WITH TIME ZONE"); the declaration is rebuilt from the column's
+        // own digits, so strip the parenthesised part before matching the dictionary key.
+        String key = type.replaceAll("\\(\\d+\\)", "").replaceAll("\\s+", " ").trim();
         int size = column.getSize() == null ? 0 : column.getSize();
-        switch (type) {
+        switch (key) {
             case "NUMBER":
             case "NUMERIC":
             case "DECIMAL": {
@@ -276,6 +280,11 @@ public class OracleDialect extends AbstractSqlDialect {
                 return "TIMESTAMP" + timestampPrecision(column) + " WITH TIME ZONE";
             case "TIMESTAMP WITH LOCAL TIME ZONE":
                 return "TIMESTAMP" + timestampPrecision(column) + " WITH LOCAL TIME ZONE";
+            case "BINARY_FLOAT":
+            case "BINARY_DOUBLE":
+                // Same-family only (this list never runs for DM): the IEEE types bind as
+                // Float/Double images, so the native declaration is both valid and faithful.
+                return type;
             case "XMLTYPE":
                 // The reader hands XMLTYPE over as text (getSQLXML), and both Oracle and DM
                 // accept a string on the XMLTYPE write path; the column keeps its XML

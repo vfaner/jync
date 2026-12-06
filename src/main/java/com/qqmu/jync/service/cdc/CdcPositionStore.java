@@ -30,6 +30,10 @@ import lombok.extern.slf4j.Slf4j;
 @Service
 @Slf4j
 public class CdcPositionStore {
+    /** Optional: unit-built stores have no context and simply never publish. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.context.ApplicationEventPublisher openApiEvents;
+
 
     /**
      * How long a committed transaction's position may wait before it reaches the metadata
@@ -245,7 +249,13 @@ public class CdcPositionStore {
             position.clearExternalBaseline();
             position.setUpdatedAt(Instant.now());
             repository.save(position);
-        });
+        
+            if (openApiEvents != null) {
+                openApiEvents.publishEvent(new com.qqmu.jync.service.openapi.OpenApiEvent(
+                        com.qqmu.jync.service.openapi.OpenApiEvent.BASELINE_DONE,
+                        "project", projectId, null, true, java.util.Map.of()));
+            }
+});
     }
 
     /**
