@@ -53,6 +53,9 @@ class EtlWorkflowViewTest {
     @MockitoBean
     private EtlWorkflowRunner workflowRunner;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.qqmu.jync.repository.EtlTaskRepository etlTasks;
+
     @Test
     void theListPageShowsWorkflowsAndTheirLastRun() throws Exception {
         EtlWorkflow workflow = new EtlWorkflow();
@@ -83,6 +86,39 @@ class EtlWorkflowViewTest {
                 .contains("id=\"wf-palette\"")
                 .contains("/js/etl-workflow.js")
                 .doesNotContain("??wf.");
+    }
+
+    @Test
+    void thePaletteFlagsTasksThatKeepTheirOwnSchedule() throws Exception {
+        com.qqmu.jync.model.EtlTask scheduled = new com.qqmu.jync.model.EtlTask();
+        scheduled.setName("nightly");
+        scheduled.setSourceDbId(1L);
+        scheduled.setTargetDbId(2L);
+        scheduled.setTargetTable("t");
+        scheduled.setSourceSql("select 1");
+        scheduled.setEnabled(true);
+        scheduled.setCronExpression("0 0 2 * * ?");
+        scheduled.setOwnerUsername("admin");
+        com.qqmu.jync.model.EtlTask manual = new com.qqmu.jync.model.EtlTask();
+        manual.setName("adhoc");
+        manual.setSourceDbId(1L);
+        manual.setTargetDbId(2L);
+        manual.setTargetTable("t");
+        manual.setSourceSql("select 1");
+        manual.setOwnerUsername("admin");
+        etlTasks.save(scheduled);
+        etlTasks.save(manual);
+
+        String html = page("/etl/workflows/new");
+
+        assertThat(html).contains("data-scheduled=\"true\"")
+                .contains("wf-clear-schedules");
+        int scheduledPos = html.indexOf("title=\"nightly\"");
+        int manualPos = html.indexOf("title=\"adhoc\"");
+        assertThat(html.substring(scheduledPos, scheduledPos + 220))
+                .contains("data-scheduled=\"true\"");
+        assertThat(html.substring(manualPos, manualPos + 220))
+                .doesNotContain("data-scheduled");
     }
 
     @Test

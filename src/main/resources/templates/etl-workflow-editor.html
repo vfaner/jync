@@ -43,6 +43,10 @@
                         <span class="track"></span>
                         <span class="switch-text"><strong th:text="#{wf.enabled}">Enabled</strong></span>
                     </label>
+                    <label class="check-inline" style="margin-top:8px;display:inline-flex">
+                        <input type="checkbox" id="wf-clear-schedules">
+                        <span th:text="#{wf.editor.clearSchedules}">Clear member schedules</span>
+                    </label>
                 </div>
             </div>
             <div class="field">
@@ -63,10 +67,14 @@
                 <ul class="wf-palette" id="wf-palette">
                     <li th:each="task : ${palette}" draggable="true"
                         th:attr="data-task-id=${task.id}, data-task-name=${task.name},
-                                 data-task-kind=${task.kind}"
+                                 data-task-kind=${task.kind},
+                                 data-scheduled=${task.scheduled} ? 'true' : null"
                         th:title="${task.name}">
                         <span class="badge badge-brand" th:text="${task.kind}">JDBC</span>
                         <span class="wf-palette-name" th:text="${task.name}">task</span>
+                        <span class="badge badge-warn" th:if="${task.scheduled}"
+                              th:text="#{wf.palette.scheduled}"
+                              th:title="#{wf.editor.clearSchedules}">own</span>
                     </li>
                 </ul>
                 <p class="help" th:if="${#lists.isEmpty(palette)}" th:text="#{wf.palette.empty}">
@@ -92,6 +100,9 @@
                     </button>
                 </div>
             </div>
+            <!--/* 占位符留给 JS 填数量：消息表达式里带 {0} 的写法在 inline JS 中不好转义。 */-->
+            <span id="wf-sched-warn" hidden
+                  th:text="#{wf.editor.scheduledWarn('__COUNT__')}">warn</span>
             <div class="wf-canvas" id="wf-canvas">
                 <div class="wf-world" id="wf-world">
                     <svg class="wf-edges" id="wf-edges"></svg>
@@ -109,6 +120,9 @@
     window.wfInitial = /*[[${graphJson}]]*/ '{"nodes":[],"edges":[]}';
     window.wfSaveUrl = /*[[@{/etl/workflows/save}]]*/ '/etl/workflows/save';
     window.wfWorkflowId = /*[[${workflow != null ? workflow.id : ''}]]*/ '';
+    window.wfLabels = {
+        scheduled: /*[[#{wf.palette.scheduled}]]*/ 'Own schedule'
+    };
 </script>
 <script th:src="@{/js/etl-workflow.js}"></script>
 </th:block>

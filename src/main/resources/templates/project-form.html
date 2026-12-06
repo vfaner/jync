@@ -116,6 +116,10 @@
                             <span th:text="#{project.kafkaSource.noTargets}">No Kafka target yet.</span>
                             <a th:href="@{/kafka/targets/new}" th:text="#{kafka.targets.new}">New</a>
                         </div>
+                        <div class="help" id="mq-source-empty" hidden>
+                            <span th:text="#{project.mqSource.emptyForType}">No target of this type.</span>
+                            <a th:href="@{/kafka/targets/new}" th:text="#{kafka.targets.new}">New</a>
+                        </div>
                     </div>
                     <div class="help" id="source-only-hint"
                          th:text="#{project.sourceOnlyHint}">Doris, ClickHouse, Hive, Impala, Elasticsearch and MongoDB can be sync sources only.</div>
@@ -318,7 +322,7 @@
                                          disabled=${topologyLocked} ? 'disabled' : null">
                             <option value="" th:text="#{project.kafkaTarget.select}">-- select --</option>
                             <option th:each="kt : ${kafkaTargets}" th:value="${kt.id}"
-                                    th:text="|${kt.name} · ${kt.bootstrapServers}|">kafka</option>
+                                    th:text="|${kt.name} · ${kt.mqTypeOrDefault.name()} · ${kt.bootstrapServers}|">kafka</option>
                         </select>
                         <input type="hidden" name="targetKafkaId" th:if="${topologyLocked}"
                                th:value="${project.targetKafkaId}">
@@ -457,6 +461,17 @@
                 if (kafkaSource && sourceKafkaSelect.selectedOptions.length > 0
                         && sourceKafkaSelect.selectedOptions[0].hidden) {
                     sourceKafkaSelect.value = '';
+                }
+                var mqEmpty = document.getElementById('mq-source-empty');
+                if (mqEmpty) {
+                    var visible = 0;
+                    for (var j = 0; j < sourceKafkaSelect.options.length; j++) {
+                        if (!sourceKafkaSelect.options[j].hidden
+                                && sourceKafkaSelect.options[j].value) {
+                            visible++;
+                        }
+                    }
+                    mqEmpty.hidden = !kafkaSource || visible > 0;
                 }
             }
             // Fan-out is fed by a log-CDC source transaction; a Kafka source has none. Disable

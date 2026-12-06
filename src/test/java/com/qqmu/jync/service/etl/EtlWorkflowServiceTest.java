@@ -94,6 +94,44 @@ class EtlWorkflowServiceTest {
     }
 
     @Test
+    void clearNodeSchedulesHandsTheCronToTheWorkflow() {
+        EtlTask one = task(1L, "one");
+        one.setCronExpression("0 0 2 * * ?");
+        one.setEnabled(true);
+        when(tasks.findById(1L)).thenReturn(Optional.of(one));
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setName("wf");
+        form.setClearNodeSchedules(true);
+        EtlWorkflowForm.Node a = new EtlWorkflowForm.Node();
+        a.setKey("a");
+        a.setTaskId(1L);
+        form.getNodes().add(a);
+
+        service.save(form, AccessGuard.system());
+
+        assertThat(one.getCronExpression()).isNull();
+        verify(tasks).save(one);
+    }
+
+    @Test
+    void withoutTheFlagTheTaskKeepsItsOwnCron() {
+        EtlTask one = task(1L, "one");
+        one.setCronExpression("0 0 2 * * ?");
+        one.setEnabled(true);
+        when(tasks.findById(1L)).thenReturn(Optional.of(one));
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setName("wf");
+        EtlWorkflowForm.Node a = new EtlWorkflowForm.Node();
+        a.setKey("a");
+        a.setTaskId(1L);
+        form.getNodes().add(a);
+
+        service.save(form, AccessGuard.system());
+
+        assertThat(one.getCronExpression()).isEqualTo("0 0 2 * * ?");
+    }
+
+    @Test
     void aCycleIsRefused() {
         when(tasks.findById(1L)).thenReturn(Optional.of(task(1L, "one")));
         when(tasks.findById(2L)).thenReturn(Optional.of(task(2L, "two")));

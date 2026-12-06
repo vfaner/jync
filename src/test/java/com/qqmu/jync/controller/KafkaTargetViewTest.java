@@ -106,6 +106,22 @@ class KafkaTargetViewTest {
     }
 
     @Test
+    void aRocketMqFormShowsTheRocketTransportDetailsInTheExample() throws Exception {
+        KafkaTargetForm form = KafkaTargetForm.from(target());
+        form.setMqType(com.qqmu.jync.model.MqType.ROCKETMQ);
+        when(kafkaTargets.formFor(3L)).thenReturn(form);
+
+        String page = html(mvc.perform(get("/kafka/targets/3/edit").with(as(UserRole.ADMIN)))
+                .andExpect(status().isOk()));
+
+        assertThat(page)
+                .contains("class=\"small muted is-hidden\" id=\"mq-sample-hint-kafka\"")
+                .contains("class=\"small muted\" id=\"mq-sample-hint-rocket\"")
+                .contains("placeholder=\"namesrv1:9876,namesrv2:9876\"")
+                .contains("data-ph-kafka=\"kafka1:9092,kafka2:9092\"");
+    }
+
+    @Test
     void theHealthEndpointCapsHowManyTargetsOneRequestMayProbe() throws Exception {
         when(kafkaTargets.health(any(), any(), eq(false))).thenReturn(List.of());
         String ids = IntStream.rangeClosed(1, 50)

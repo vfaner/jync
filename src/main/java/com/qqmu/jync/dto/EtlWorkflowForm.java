@@ -22,6 +22,11 @@ public class EtlWorkflowForm {
     private String description;
     private String cronExpression;
     private boolean enabled;
+    /**
+     * Editor option: move the schedule ownership to the workflow by clearing the member
+     * tasks' own cron expressions (their enabled flag stays, manual runs unaffected).
+     */
+    private boolean clearNodeSchedules;
     private List<Node> nodes = new ArrayList<>();
     private List<Edge> edges = new ArrayList<>();
 

@@ -118,6 +118,8 @@ public class EtlWorkflowController {
             entry.put("taskId", node.getTaskId());
             entry.put("x", node.getPosX());
             entry.put("y", node.getPosY());
+            entry.put("scheduled", tasks.findById(node.getTaskId())
+                    .map(EtlWorkflowController::hasOwnSchedule).orElse(false));
             nodeJson.add(entry);
         }
         List<Map<String, String>> edgeJson = new ArrayList<>();
@@ -285,6 +287,7 @@ public class EtlWorkflowController {
             entry.put("id", task.getId());
             entry.put("name", task.getName());
             entry.put("kind", task.getTargetKindOrDefault().name());
+            entry.put("scheduled", hasOwnSchedule(task));
             palette.add(entry);
         }
         model.addAttribute("palette", palette);
@@ -300,6 +303,12 @@ public class EtlWorkflowController {
         String suffix = colon > 0 ? key.substring(colon + 1) : "";
         String text = messages.getMessage(head, null, head, LocaleContextHolder.getLocale());
         return suffix.isEmpty() ? text : text + ": " + suffix;
+    }
+
+    /** Same rule the scheduler uses: an enabled task with a cron fires on its own. */
+    private static boolean hasOwnSchedule(com.qqmu.jync.model.EtlTask task) {
+        return Boolean.TRUE.equals(task.getEnabled())
+                && task.getCronExpression() != null && !task.getCronExpression().isBlank();
     }
 
     private String toJson(Map<String, Object> value) {

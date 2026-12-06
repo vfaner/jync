@@ -615,8 +615,13 @@ public class ProjectController {
             return;
         }
         String scope = optionScope(project.getOwnerUsername(), AccessGuard.current());
+        // The fan-out applier speaks the Kafka protocol; offering a RocketMQ row here would
+        // only set the save up for error.project.fanout.invalid.
         model.addAttribute("fanoutKafkaTargets", scoped(kafkaTargetService.findAll(), scope,
-                com.qqmu.jync.model.KafkaTarget::getOwnerUsername));
+                com.qqmu.jync.model.KafkaTarget::getOwnerUsername).stream()
+                .filter(target -> target.getMqTypeOrDefault()
+                        == com.qqmu.jync.model.MqType.KAFKA)
+                .toList());
     }
 
     private List<DatabaseConfig> optionsForRole(ConnectionRole role, Long selectedId,

@@ -141,6 +141,19 @@ public class EtlWorkflowService {
             entity.setToNodeId(nodeIds.get(edge.getTo()));
             edges.save(entity);
         }
+        if (form.isClearNodeSchedules()) {
+            // The workflow owns the schedule from now on: a member task keeping its own cron
+            // would fire interleaved runs that move the shared watermark ahead of the DAG.
+            for (EtlWorkflowForm.Node node : form.getNodes()) {
+                tasks.findById(node.getTaskId()).ifPresent(task -> {
+                    if (task.getCronExpression() != null && !task.getCronExpression().isBlank()) {
+                        task.setCronExpression(null);
+                        tasks.save(task);
+                        events.publishEvent(new EtlTaskChangedEvent(task.getId(), false));
+                    }
+                });
+            }
+        }
         events.publishEvent(new EtlWorkflowChangedEvent(saved.getId(), false));
         return saved;
     }

@@ -817,6 +817,10 @@ consume the JDBC pool.
   workflow.
 - Workflows export/import as JSON (nodes reference tasks by name; a missing task is an error);
   an enabled cron schedules runs and manual runs are always available.
+- A workflow does not take over a member task's own cron: a task with an enabled schedule keeps
+  firing on it, interleaving with workflow runs and sharing the same resume watermark. The editor
+  badges such tasks ("own schedule"), warns on save, and offers "clear member cron on save" to hand
+  scheduling to the workflow (clears the member crons, keeps their enabled flag).
 
 ## CSV bulk import
 

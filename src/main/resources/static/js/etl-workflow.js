@@ -28,12 +28,16 @@
   var taskNames = {};
   var taskKinds = {};
 
+  var taskScheduled = {};
   document.querySelectorAll('#wf-palette li').forEach(function (li) {
     taskNames[li.getAttribute('data-task-id')] = li.getAttribute('data-task-name');
     taskKinds[li.getAttribute('data-task-id')] = li.getAttribute('data-task-kind');
+    taskScheduled[li.getAttribute('data-task-id')] =
+      li.getAttribute('data-scheduled') === 'true';
   });
 
   (initial.nodes || []).forEach(function (node) {
+    if (node.scheduled) taskScheduled[node.taskId] = true;
     nodes.push({
       key: node.key || ('n' + (++seq)),
       taskId: node.taskId,
@@ -106,6 +110,13 @@
       var kind = document.createElement('span');
       kind.className = 'badge badge-brand';
       kind.textContent = taskKinds[node.taskId] || 'ETL';
+      if (taskScheduled[node.taskId]) {
+        var sched = document.createElement('span');
+        sched.className = 'badge badge-warn';
+        sched.style.marginLeft = '6px';
+        sched.textContent = (window.wfLabels && window.wfLabels.scheduled) || '!';
+        kind.appendChild(sched);
+      }
       var title = document.createElement('div');
       title.className = 'wf-node-title';
       title.textContent = nameOf(node);
@@ -308,12 +319,22 @@
       }
       return;
     }
+    var clearSchedules = document.getElementById('wf-clear-schedules').checked;
+    var scheduledCount = nodes.filter(function (node) {
+      return taskScheduled[node.taskId];
+    }).length;
+    if (scheduledCount > 0 && !clearSchedules) {
+      var warnEl = document.getElementById('wf-sched-warn');
+      var warn = warnEl ? warnEl.textContent.replace('__COUNT__', String(scheduledCount)) : '';
+      if (!window.confirm(warn)) return;
+    }
     var payload = {
       id: workflowId ? Number(workflowId) : null,
       name: name,
       description: document.getElementById('wf-description').value,
       cronExpression: document.getElementById('wf-cron').value,
       enabled: document.getElementById('wf-enabled').checked,
+      clearNodeSchedules: clearSchedules,
       nodes: nodes.map(function (node) {
         return { key: node.key, taskId: Number(node.taskId), x: node.x, y: node.y };
       }),

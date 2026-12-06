@@ -57,7 +57,7 @@
             <option th:each="kt : ${kafkaTargets}" th:value="${kt.id}"
                     th:selected="${task.targetKindOrDefault.name() == 'KAFKA'
                                   and task.targetDbId != null and kt.id == task.targetDbId}"
-                    th:text="|${kt.name} · ${kt.topicTemplate}|">kafka</option>
+                    th:text="|${kt.name} · ${kt.mqTypeOrDefault.name()} · ${kt.topicTemplate}|">kafka</option>
         </select>
         <div class="help" th:text="#{etl.targetKafka.hint}">The task publishes keyed UPSERT events to this target.</div>
     </div>

@@ -59,7 +59,12 @@
                         </label>
                         <input type="text" class="input mono" id="bootstrapServers"
                                th:field="*{bootstrapServers}" required maxlength="512"
-                               placeholder="kafka1:9092,kafka2:9092" autocomplete="off">
+                               th:placeholder="*{mqType != null and mqType.name() == 'ROCKETMQ'}
+                                               ? #{mq.bootstrap.placeholder.rocketmq}
+                                               : #{mq.bootstrap.placeholder.kafka}"
+                               th:attr="data-ph-kafka=#{mq.bootstrap.placeholder.kafka},
+                                        data-ph-rocket=#{mq.bootstrap.placeholder.rocketmq}"
+                               autocomplete="off">
                         <div class="help" th:text="#{mq.bootstrapHelp}">Comma-separated host:port list.</div>
                     </div>
 
@@ -299,6 +304,12 @@
             </div>
             <div class="card-body">
                 <p class="small muted" th:text="#{kafka.sample.hint}">Consume by table + primary key.</p>
+                <p class="small muted" id="mq-sample-hint-kafka"
+                   th:classappend="${form.mqType != null and form.mqType.name() == 'ROCKETMQ'} ? 'is-hidden' : ''"
+                   th:text="#{kafka.sample.hint.kafka}">Same partition per row.</p>
+                <p class="small muted" id="mq-sample-hint-rocket"
+                   th:classappend="${form.mqType == null or form.mqType.name() != 'ROCKETMQ'} ? 'is-hidden' : ''"
+                   th:text="#{kafka.sample.hint.rocketmq}">Round-robin queues.</p>
                 <div class="kafka-sample-label" th:text="#{kafka.sample.key}">Record key</div>
                 <pre class="code-block kafka-sample-code">{"schema":"shop","table":"orders","pk":{"ID":42}}</pre>
                 <div class="kafka-sample-label" th:text="#{kafka.sample.value}">Record value</div>
@@ -313,7 +324,12 @@
   "at": "2026-12-04T09:30:00Z"
 }</pre>
                 <p class="small muted" th:text="#{kafka.sample.ops}">UPSERT, DELETE, SNAPSHOT.</p>
-                <p class="small muted" th:text="#{kafka.sample.headers}">Headers.</p>
+                <p class="small muted" id="mq-sample-headers-kafka"
+                   th:classappend="${form.mqType != null and form.mqType.name() == 'ROCKETMQ'} ? 'is-hidden' : ''"
+                   th:text="#{kafka.sample.headers}">Headers.</p>
+                <p class="small muted" id="mq-sample-headers-rocket"
+                   th:classappend="${form.mqType == null or form.mqType.name() != 'ROCKETMQ'} ? 'is-hidden' : ''"
+                   th:text="#{kafka.sample.headers.rocketmq}">User properties.</p>
             </div>
         </aside>
     </div>
@@ -349,6 +365,24 @@
         if (tuning) { tuning.classList.toggle('is-hidden', rocketMode); }
         if (keys) { keys.classList.toggle('is-hidden', rocketMode); }
         if (security) { security.classList.toggle('is-hidden', rocketMode); }
+        // 端点输入框的示例与消息示例的传输细节跟随 MQ 类型。
+        var bootstrap = document.getElementById('bootstrapServers');
+        if (bootstrap) {
+            bootstrap.setAttribute('placeholder', rocketMode
+                ? (bootstrap.getAttribute('data-ph-rocket') || '')
+                : (bootstrap.getAttribute('data-ph-kafka') || ''));
+        }
+        // 注意：不能写成 [[...]] 字面量，Thymeleaf 会把 [[ 当内联表达式解析。
+        var sampleRows = [
+            { id: 'mq-sample-hint-kafka', show: !rocketMode },
+            { id: 'mq-sample-hint-rocket', show: rocketMode },
+            { id: 'mq-sample-headers-kafka', show: !rocketMode },
+            { id: 'mq-sample-headers-rocket', show: rocketMode }
+        ];
+        sampleRows.forEach(function (row) {
+            var el = document.getElementById(row.id);
+            if (el) { el.classList.toggle('is-hidden', !row.show); }
+        });
     }
     document.querySelectorAll('input[name="mqType"]').forEach(function (radio) {
         radio.addEventListener('change', applyMqType);
