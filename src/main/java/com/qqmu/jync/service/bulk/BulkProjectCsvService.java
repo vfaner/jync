@@ -61,7 +61,7 @@ public class BulkProjectCsvService {
             Map.entry("tables", "表"), Map.entry("views", "视图"),
             Map.entry("cronExpression", "Cron"), Map.entry("enabled", "启用"));
 
-    /** One commented, valid row; the importer skips rows whose first cell starts with '#'. */
+    /** One commented, valid row; the importer skips rows whose first cell starts with '# '. */
     public static final String EXAMPLE_ROW =
             "demo-sync,,JDBC,demo-src,,,,,,JDBC,demo-tgt,,,POLLING,,,0 0 2 * * ?,false";
 

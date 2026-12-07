@@ -35,6 +35,7 @@ public class ConfigPackageReader {
                           List<ConfigPackageDtos.ProjectDto> projects,
                           List<ConfigPackageDtos.EtlBatchDto> etlBatches,
                           List<ConfigPackageDtos.EtlTaskDto> etlTasks,
+                          List<ConfigPackageDtos.EtlWorkflowDto> etlWorkflows,
                           List<ConfigPackageDtos.MigrationTaskDto> migrationTasks,
                           List<ConfigPackageDtos.AiProviderDto> aiProviders,
                           ConfigPackageDtos.AlertConfigDto alertConfig,
@@ -110,6 +111,9 @@ public class ConfigPackageReader {
                 parse(entries, "config/etl-tasks.json",
                         new TypeReference<List<ConfigPackageDtos.EtlTaskDto>>() {
                         }),
+                parseOptional(entries, "config/etl-workflows.json",
+                        new TypeReference<List<ConfigPackageDtos.EtlWorkflowDto>>() {
+                        }),
                 parse(entries, "config/migration-tasks.json",
                         new TypeReference<List<ConfigPackageDtos.MigrationTaskDto>>() {
                         }),
@@ -133,6 +137,15 @@ public class ConfigPackageReader {
     private <T> T parseOptional(Map<String, byte[]> entries, String name,
                                 TypeReference<T> type, T absent) {
         return entries.containsKey(name) ? parse(entries, name, type) : absent;
+    }
+
+    /** Optional entry: packages written before workflows existed simply have none. */
+    private <T> T parseOptional(Map<String, byte[]> entries, String name,
+                                TypeReference<T> type) {
+        if (!entries.containsKey(name)) {
+            return null;
+        }
+        return parse(entries, name, type);
     }
 
     private <T> T parse(Map<String, byte[]> entries, String name, TypeReference<T> type) {

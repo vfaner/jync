@@ -26,6 +26,9 @@ import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlCheckpoint;
 import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.EtlWorkflow;
+import com.qqmu.jync.model.EtlWorkflowEdge;
+import com.qqmu.jync.model.EtlWorkflowNode;
 import com.qqmu.jync.model.MetadataSnapshot;
 import com.qqmu.jync.model.MigrationConnection;
 import com.qqmu.jync.model.MigrationTask;
@@ -43,6 +46,9 @@ import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.EtlBatchRepository;
 import com.qqmu.jync.repository.EtlCheckpointRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
+import com.qqmu.jync.repository.EtlWorkflowEdgeRepository;
+import com.qqmu.jync.repository.EtlWorkflowNodeRepository;
+import com.qqmu.jync.repository.EtlWorkflowRepository;
 import com.qqmu.jync.repository.MetadataSnapshotRepository;
 import com.qqmu.jync.repository.MigrationConnectionRepository;
 import com.qqmu.jync.repository.MigrationTaskRepository;
@@ -108,6 +114,9 @@ public class ConfigExportService {
     private final ProjectRepository projects;
     private final EtlBatchRepository etlBatches;
     private final EtlTaskRepository etlTasks;
+    private final EtlWorkflowRepository etlWorkflows;
+    private final EtlWorkflowNodeRepository etlWorkflowNodes;
+    private final EtlWorkflowEdgeRepository etlWorkflowEdges;
     private final MigrationTaskRepository migrationTasks;
     private final AiProviderRepository aiProviders;
     private final AlertConfigRepository alertConfig;
@@ -134,6 +143,9 @@ public class ConfigExportService {
                                ProjectRepository projects,
                                EtlBatchRepository etlBatches,
                                EtlTaskRepository etlTasks,
+                               EtlWorkflowRepository etlWorkflows,
+                               EtlWorkflowNodeRepository etlWorkflowNodes,
+                               EtlWorkflowEdgeRepository etlWorkflowEdges,
                                MigrationTaskRepository migrationTasks,
                                AiProviderRepository aiProviders,
                                AlertConfigRepository alertConfig,
@@ -164,6 +176,9 @@ public class ConfigExportService {
         this.projects = projects;
         this.etlBatches = etlBatches;
         this.etlTasks = etlTasks;
+        this.etlWorkflows = etlWorkflows;
+        this.etlWorkflowNodes = etlWorkflowNodes;
+        this.etlWorkflowEdges = etlWorkflowEdges;
         this.migrationTasks = migrationTasks;
         this.aiProviders = aiProviders;
         this.alertConfig = alertConfig;
@@ -188,6 +203,7 @@ public class ConfigExportService {
         entries.put("config/projects.json", json(snapshot.projects()));
         entries.put("config/etl-batches.json", json(snapshot.etlBatches()));
         entries.put("config/etl-tasks.json", json(snapshot.etlTasks()));
+        entries.put("config/etl-workflows.json", json(snapshot.etlWorkflows()));
         entries.put("config/migration-tasks.json", json(snapshot.migrationTasks()));
         entries.put("config/ai-providers.json", json(snapshot.aiProviders()));
         entries.put("config/alert-config.json", json(snapshot.alertConfig()));
@@ -269,6 +285,7 @@ public class ConfigExportService {
                 projects.findAll().stream().map(ConfigExportService::toDto).toList(),
                 etlBatches.findAll().stream().map(ConfigExportService::toDto).toList(),
                 etlTasks.findAll().stream().map(ConfigExportService::toDto).toList(),
+                workflowDtos(),
                 migrationTasks.findAll().stream().map(ConfigExportService::toDto).toList(),
                 aiProviders.findAll().stream().map(ConfigExportService::toDto).toList(),
                 alertConfig.findById(SINGLETON_ID)
@@ -286,6 +303,29 @@ public class ConfigExportService {
                 metadataSnapshots.findAll().stream().map(ConfigExportService::toDto).toList(),
                 etlCheckpoints.findAll().stream().map(ConfigExportService::toDto).toList(),
                 alertStates.findAll().stream().map(ConfigExportService::toDto).toList());
+    }
+
+    /** Workflows travel with their tasks: node task ids are remapped on import. */
+    private java.util.List<ConfigPackageDtos.EtlWorkflowDto> workflowDtos() {
+        java.util.List<ConfigPackageDtos.EtlWorkflowDto> out = new java.util.ArrayList<>();
+        for (EtlWorkflow workflow : etlWorkflows.findAllByOrderByNameAsc()) {
+            java.util.List<ConfigPackageDtos.EtlWorkflowNodeDto> nodes = new java.util.ArrayList<>();
+            for (EtlWorkflowNode node : etlWorkflowNodes
+                    .findByWorkflowIdOrderByIdAsc(workflow.getId())) {
+                nodes.add(new ConfigPackageDtos.EtlWorkflowNodeDto(node.getId(),
+                        node.getTaskId(), node.getPosX(), node.getPosY()));
+            }
+            java.util.List<ConfigPackageDtos.EtlWorkflowEdgeDto> edges = new java.util.ArrayList<>();
+            for (EtlWorkflowEdge edge : etlWorkflowEdges
+                    .findByWorkflowIdOrderByIdAsc(workflow.getId())) {
+                edges.add(new ConfigPackageDtos.EtlWorkflowEdgeDto(edge.getFromNodeId(),
+                        edge.getToNodeId(), edge.conditionOrDefault()));
+            }
+            out.add(new ConfigPackageDtos.EtlWorkflowDto(workflow.getId(), workflow.getName(),
+                    workflow.getDescription(), workflow.getCronExpression(),
+                    workflow.getEnabled(), workflow.getOwnerUsername(), nodes, edges));
+        }
+        return out;
     }
 
     private byte[] json(Object value) {
@@ -459,6 +499,7 @@ public class ConfigExportService {
                             List<ConfigPackageDtos.ProjectDto> projects,
                             List<ConfigPackageDtos.EtlBatchDto> etlBatches,
                             List<ConfigPackageDtos.EtlTaskDto> etlTasks,
+                            List<ConfigPackageDtos.EtlWorkflowDto> etlWorkflows,
                             List<ConfigPackageDtos.MigrationTaskDto> migrationTasks,
                             List<ConfigPackageDtos.AiProviderDto> aiProviders,
                             ConfigPackageDtos.AlertConfigDto alertConfig,

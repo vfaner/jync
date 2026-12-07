@@ -120,6 +120,10 @@ public class EtlWorkflowService {
 
     @Transactional
     public EtlWorkflow save(EtlWorkflowForm form, AccessGuard actor) {
+        if (form.getEdges() == null) {
+            // A JSON body with "edges": null is an empty graph, not a 500 from the validator.
+            form.setEdges(new ArrayList<>());
+        }
         validate(form, actor);
         EtlWorkflow workflow = form.getId() == null
                 ? new EtlWorkflow() : workflows.findById(form.getId())

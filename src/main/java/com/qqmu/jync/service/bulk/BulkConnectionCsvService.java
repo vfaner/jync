@@ -39,7 +39,7 @@ public class BulkConnectionCsvService {
             Map.entry("customDriver", "自定义驱动"), Map.entry("customJarPath", "驱动包路径"),
             Map.entry("minerUsername", "挖掘账号"), Map.entry("minerPassword", "挖掘密码"));
 
-    /** One commented, valid row; the importer skips rows whose first cell starts with '#'. */
+    /** One commented, valid row; the importer skips rows whose first cell starts with '# '. */
     public static final String EXAMPLE_ROW =
             "demo-src,MYSQL,SOURCE,127.0.0.1,3306,demo,,demo_user,demo_pass,,,,,,";
 

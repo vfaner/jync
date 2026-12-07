@@ -73,7 +73,7 @@ public class DatabaseConfigController {
     public ResponseEntity<byte[]> importTemplate() {
         byte[] body = ("\uFEFF"
                 + BulkConnectionCsvService.header(LocaleContextHolder.getLocale()) + "\n"
-                + "#" + BulkConnectionCsvService.EXAMPLE_ROW + "\n")
+                + "# " + BulkConnectionCsvService.EXAMPLE_ROW + "\n")
                 .getBytes(StandardCharsets.UTF_8);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()

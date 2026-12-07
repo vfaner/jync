@@ -324,7 +324,7 @@ public class EtlController {
     public ResponseEntity<byte[]> importTemplate() {
         byte[] body = ("\uFEFF"
                 + BulkEtlCsvService.header(LocaleContextHolder.getLocale()) + "\n"
-                + "#" + BulkEtlCsvService.EXAMPLE_ROW + "\n")
+                + "# " + BulkEtlCsvService.EXAMPLE_ROW + "\n")
                 .getBytes(StandardCharsets.UTF_8);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()

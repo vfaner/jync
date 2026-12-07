@@ -52,7 +52,7 @@ public class BulkEtlCsvService {
             Map.entry("postSql", "后置SQL"), Map.entry("rangeCondition", "范围条件"),
             Map.entry("resumeKeyColumn", "游标列"));
 
-    /** One commented, valid row; the importer skips rows whose first cell starts with '#'. */
+    /** One commented, valid row; the importer skips rows whose first cell starts with '# '. */
     public static final String EXAMPLE_ROW =
             "demo-etl,,demo-src,JDBC,demo-tgt,demo_table,\"SELECT id, name FROM demo\",,,"
             + "OVERWRITE,id,,false,,,,,,";

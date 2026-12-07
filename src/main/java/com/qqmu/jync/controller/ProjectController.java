@@ -177,7 +177,7 @@ public class ProjectController {
     public ResponseEntity<byte[]> importTemplate() {
         byte[] body = ("\uFEFF"
                 + BulkProjectCsvService.header(LocaleContextHolder.getLocale()) + "\n"
-                + "#" + BulkProjectCsvService.EXAMPLE_ROW + "\n")
+                + "# " + BulkProjectCsvService.EXAMPLE_ROW + "\n")
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()

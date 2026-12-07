@@ -70,7 +70,7 @@ public class KafkaEtlRunner {
             if (target == null) {
                 throw new EtlProgramException("error.etl.kafka.target.missing");
             }
-            validate(task, target);
+            validate(task, target, sourceConfig.getSchemaName());
             if (target.getMqTypeOrDefault() == com.qqmu.jync.model.MqType.ROCKETMQ) {
                 return runRocketMq(task, sourceConfig, target, connections, progress, control);
             }
@@ -259,7 +259,7 @@ public class KafkaEtlRunner {
         }
     }
 
-    private void validate(EtlTask task, KafkaTarget target) {
+    private void validate(EtlTask task, KafkaTarget target, String schema) {
         EtlWriteMode mode = task.getWriteMode() == null
                 ? EtlWriteMode.OVERWRITE : task.getWriteMode();
         if (mode != EtlWriteMode.UPSERT && mode != EtlWriteMode.APPEND) {
@@ -282,11 +282,11 @@ public class KafkaEtlRunner {
             com.qqmu.jync.service.kafka.RocketMqTopics.resolve(
                     target.getTopicTemplate(),
                     task.getBatchId() != null ? task.getBatchId() : task.getId(),
-                    null, task.getTargetTable());
+                    schema, task.getTargetTable());
         } else {
             KafkaTopics.resolve(target.getTopicTemplate(),
                     task.getBatchId() != null ? task.getBatchId() : task.getId(),
-                    null, task.getTargetTable());
+                    schema, task.getTargetTable());
         }
     }
 

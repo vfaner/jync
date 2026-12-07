@@ -163,7 +163,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 
 ## 元数据库迁移
 
-Jync 的元数据（连接、同步任务、ETL、专属迁移、用户、系统设置）默认存在内置 H2 文件里。要换到 MySQL / PostgreSQL / Oracle / 达梦 DM8 / GaussDB（含 openGauss），只改 `SPRING_DATASOURCE_*` 是不够的：新库是空的，而且新部署通常有自己的一套 `sync.crypto-*` 密钥——旧库里的 `enc:` 密文在新密钥下全部解不开。**导出配置包就是补上这一步。**
+Jync 的元数据（连接、同步任务、ETL 任务 / 批次 / 工作流、专属迁移、用户、系统设置）默认存在内置 H2 文件里。要换到 MySQL / PostgreSQL / Oracle / 达梦 DM8 / GaussDB（含 openGauss），只改 `SPRING_DATASOURCE_*` 是不够的：新库是空的，而且新部署通常有自己的一套 `sync.crypto-*` 密钥——旧库里的 `enc:` 密文在新密钥下全部解不开。**导出配置包就是补上这一步。**
 
 GaussDB 商业版没有内置驱动：把 `gaussdbjdbc.jar` 放到服务器，设置 `SYNC_METADATA_DRIVER_JAR=/path/gaussdbjdbc.jar`，必要时再设置 `SYNC_METADATA_DRIVER_CLASS`；达梦与 openGauss 使用随包驱动。达梦/GaussDB 元数据库暂不支持共享会话（保持默认内存会话）。
 
@@ -188,7 +188,7 @@ GaussDB 商业版没有内置驱动：把 `gaussdbjdbc.jar` 放到服务器，�
 
 几条硬性规则：
 
-- **目标库必须是空的**：`database_config`、`redis_target`、`migration_connection`、`project`、`etl_*`、`migration_task` 等配置/状态表必须 0 行。`app_user`、`alert_config`、`oa_auth_config`、`system_setting` 例外：用户按用户名合并（同名保留目标端的口令哈希与角色），单例与设置按覆盖/upsert 处理。导入后必须至少还有一个管理员，否则整次导入回滚。
+- **目标库必须是空的**：`database_config`、`redis_target`、`migration_connection`、`project`、`etl_*`（含 `etl_workflow*`）、`migration_task` 等配置/状态表必须 0 行。`app_user`、`alert_config`、`oa_auth_config`、`system_setting` 例外：用户按用户名合并（同名保留目标端的口令哈希与角色），单例与设置按覆盖/upsert 处理。导入后必须至少还有一个管理员，否则整次导入回滚。
 - **密钥随包走**：包内 `meta.json` 携带导出端的 `sync.crypto-*`（外面还有口令加密），导入时先用它解开 `enc:`，再用新部署的密钥重新加密。所以包里带着旧密钥——导入完成后请销毁包文件。
 - **强制 HTTPS 的例外**：包里的 `security.require-https=true` 只在导入请求本身是 HTTPS 时保留；明文导入会写成 `false` 并在页面提示，否则新实例导入完就把管理员自己锁在 403 里。
 - **不迁移的内容**：变更日志、审计、性能采样、ETL/迁移运行历史、`sync_task` 租约行都不进包，新库从零开始记。TLS 证书与口令存在数据目录（`data/tls`）而不是元数据库，同样不进包；换实例后在「系统配置」重新上传（或填服务器路径——证书文件本来就在挂载点上，只需重存一次地址）并重启，或直接用配置文件模式（`app.tls.keystore-path` / `app.tls.pem-cert-path`）指向挂载的证书。

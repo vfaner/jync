@@ -89,7 +89,7 @@ class BulkCsvImportTest {
         BulkConnectionCsvService service = new BulkConnectionCsvService(connections);
 
         String csv = BulkConnectionCsvService.header(java.util.Locale.CHINA) + "\n"
-                + "#" + BulkConnectionCsvService.EXAMPLE_ROW + "\n"
+                + "# " + BulkConnectionCsvService.EXAMPLE_ROW + "\n"
                 + "新库,MYSQL,TARGET,db.local,,,,root,,,,,,,,\n";
         BulkImportResult result = service.importCsv(input(csv), AccessGuard.system());
 
@@ -130,7 +130,7 @@ class BulkCsvImportTest {
         BulkConnectionCsvService service = new BulkConnectionCsvService(connections);
 
         String csv = BulkConnectionCsvService.header(java.util.Locale.CHINA) + "\n"
-                + "#" + BulkConnectionCsvService.EXAMPLE_ROW + "\n";
+                + "# " + BulkConnectionCsvService.EXAMPLE_ROW + "\n";
         BulkImportResult result = service.importCsv(input(csv), AccessGuard.system());
 
         assertThat(result.created()).isZero();

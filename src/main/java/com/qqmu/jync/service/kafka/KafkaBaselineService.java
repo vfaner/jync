@@ -174,6 +174,7 @@ public class KafkaBaselineService {
         com.qqmu.jync.service.cdc.CdcTableBinding binding = binding(table, ctx, sourceName);
         List<Object> lastPk = null;
         long written = 0;
+        long skipped = 0;
 
         while (true) {
             List<Object> params = new ArrayList<>();
@@ -201,6 +202,7 @@ public class KafkaBaselineService {
                         String value = codec.snapshot(binding, cleansed,
                                 ctx.getProject().getId());
                         if (key == null || value == null) {
+                            skipped++;
                             continue;
                         }
                         publisher.send(topic, key, value, KafkaEventCodec.OP_SNAPSHOT,
@@ -212,6 +214,12 @@ public class KafkaBaselineService {
             }
             publisher.flush();
             if (rowsRead < pageSize) {
+                if (skipped > 0) {
+                    log.warn("Kafka baseline of project {} table {} skipped {} row(s) with"
+                                    + " no publishable key/value (check key mode and column"
+                                    + " rules); the snapshot for this table is incomplete",
+                            ctx.getProject().getId(), sourceName, skipped);
+                }
                 return written;
             }
             lastPk = lastRawKey;

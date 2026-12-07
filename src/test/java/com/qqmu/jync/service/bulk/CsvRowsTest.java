@@ -34,17 +34,17 @@ class CsvRowsTest {
     }
 
     @Test
-    void skipsCommentedExampleRows() throws Exception {
+    void skipsOnlyTheHashSpaceCommentRow() throws Exception {
         CsvRows rows = CsvRows.parse(new ByteArrayInputStream(
                 ("name,type\n"
-                 + "#demo-src,MYSQL\n"
+                 + "# demo-src,MYSQL\n"
+                 + "#demo-src,ORACLE\n"
                  + "real-src,POSTGRESQL\n").getBytes(StandardCharsets.UTF_8)));
 
-        assertThat(rows.rows()).singleElement()
-                .satisfies(row -> {
-                    assertThat(row.get("name")).isEqualTo("real-src");
-                    assertThat(row.line()).isEqualTo(3);
-                });
+        // "# " is the template comment marker; "#demo-src" is a legitimate name and must
+        // import instead of disappearing without a row error.
+        assertThat(rows.rows()).extracting(row -> row.get("name"))
+                .containsExactly("#demo-src", "real-src");
     }
 
     @Test

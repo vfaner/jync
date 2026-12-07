@@ -87,9 +87,10 @@ public final class CsvRows {
                 if (values.stream().allMatch(v -> v == null || v.isBlank())) {
                     continue;
                 }
-                // The downloadable templates carry one commented example row; importing the
-                // template unchanged must not create that connection/task/project.
-                if (values.get(0).trim().startsWith("#")) {
+                // The downloadable templates carry one commented example row. Only the
+                // "# " marker is a comment: a legitimate name such as "#prod-db" must still
+                // import instead of disappearing without a row error.
+                if (values.get(0).trim().startsWith("# ")) {
                     continue;
                 }
                 Map<String, String> byHeader = new LinkedHashMap<>();

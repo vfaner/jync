@@ -878,7 +878,7 @@ public class ProjectService {
     public Project saveWithFanout(Project project, java.util.List<Long> extraTargets,
                                   java.util.List<Long> kafkaTargets, String transport,
                                   Long redisTargetId, AccessGuard actor) {
-        requireFanoutTargetsEditable(extraTargets, actor);
+        requireFanoutTargetsEditable(extraTargets, kafkaTargets, actor);
         Project saved = save(project, actor);
         configureFanout(saved.getId(), extraTargets, kafkaTargets, transport, redisTargetId);
         return saved;
@@ -886,17 +886,32 @@ public class ProjectService {
 
     /** Service-side backstop for the controller check; direct callers must not bypass it. */
     private void requireFanoutTargetsEditable(java.util.List<Long> extraTargets,
+                                              java.util.List<Long> kafkaTargets,
                                               AccessGuard actor) {
-        if (extraTargets == null || actor == null) {
+        if (actor == null) {
             return;
         }
-        for (Long targetId : extraTargets) {
-            if (targetId == null) {
-                continue;
+        if (extraTargets != null) {
+            for (Long targetId : extraTargets) {
+                if (targetId == null) {
+                    continue;
+                }
+                DatabaseConfig target = databaseConfigRepository.findById(targetId).orElse(null);
+                if (target != null && !actor.canEdit(target.getOwnerUsername())) {
+                    throw new IllegalArgumentException("error.project.fanout.invalid");
+                }
             }
-            DatabaseConfig target = databaseConfigRepository.findById(targetId).orElse(null);
-            if (target != null && !actor.canEdit(target.getOwnerUsername())) {
-                throw new IllegalArgumentException("error.project.fanout.invalid");
+        }
+        if (kafkaTargets != null && kafkaTargetRepository != null) {
+            for (Long kafkaId : kafkaTargets) {
+                if (kafkaId == null) {
+                    continue;
+                }
+                com.qqmu.jync.model.KafkaTarget target = kafkaTargetRepository.findById(kafkaId)
+                        .orElse(null);
+                if (target != null && !actor.canEdit(target.getOwnerUsername())) {
+                    throw new IllegalArgumentException("error.project.fanout.invalid");
+                }
             }
         }
     }
@@ -920,7 +935,7 @@ public class ProjectService {
                                        java.util.List<Long> extraTargets,
                                        java.util.List<Long> kafkaTargets, String transport,
                                        Long redisTargetId, AccessGuard actor) {
-        requireFanoutTargetsEditable(extraTargets, actor);
+        requireFanoutTargetsEditable(extraTargets, kafkaTargets, actor);
         Project saved = saveAsClone(clone, sourceProjectId, actor);
         configureFanout(saved.getId(), extraTargets, kafkaTargets, transport, redisTargetId);
         return saved;

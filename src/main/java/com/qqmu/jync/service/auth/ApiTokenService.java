@@ -70,8 +70,12 @@ public class ApiTokenService {
         token.setCreatedAt(Instant.now());
         token.setExpiresAt(expiresAt);
         token.setRevoked(false);
-        token.setDescription(description == null || description.isBlank()
-                ? null : description.trim());
+        String cleanDescription = description == null || description.isBlank()
+                ? null : description.trim();
+        if (cleanDescription != null && cleanDescription.length() > 512) {
+            throw new IllegalArgumentException("error.openapi.token.description");
+        }
+        token.setDescription(cleanDescription);
         return new Issued(tokens.save(token), plaintext);
     }
 

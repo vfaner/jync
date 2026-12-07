@@ -75,6 +75,7 @@ class ConfigExportServiceTest {
             "config/database-configs.json",
             "config/etl-batches.json",
             "config/etl-tasks.json",
+            "config/etl-workflows.json",
             "config/kafka-targets.json",
             "config/migration-connections.json",
             "config/migration-tasks.json",

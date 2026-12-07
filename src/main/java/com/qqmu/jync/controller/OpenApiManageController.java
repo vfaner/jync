@@ -121,8 +121,16 @@ public class OpenApiManageController {
             flash.addFlashAttribute("error", "error.openapi.webhook.url");
             return "redirect:/system/open-api/webhooks";
         }
+        if (cleanUrl.length() > 512) {
+            flash.addFlashAttribute("error", "error.openapi.webhook.urlTooLong");
+            return "redirect:/system/open-api/webhooks";
+        }
         List<String> cleanEvents = events == null || events.isEmpty()
                 ? List.of("*") : events;
+        if (String.join(",", cleanEvents).length() > 256) {
+            flash.addFlashAttribute("error", "error.openapi.webhook.eventsTooLong");
+            return "redirect:/system/open-api/webhooks";
+        }
         byte[] bytes = new byte[32];
         random.nextBytes(bytes);
         StringBuilder secret = new StringBuilder();

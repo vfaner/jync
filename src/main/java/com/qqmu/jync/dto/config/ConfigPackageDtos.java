@@ -10,6 +10,7 @@ import com.qqmu.jync.model.AlertWebhookFormat;
 import com.qqmu.jync.model.ConnectionRole;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlTargetKind;
+import com.qqmu.jync.model.EtlWorkflowEdgeCondition;
 import com.qqmu.jync.model.SyncSourceKind;
 import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.model.KafkaKeyMode;
@@ -319,6 +320,27 @@ public final class ConfigPackageDtos {
                                 Instant firstSeenAt,
                                 Instant lastNotifiedAt,
                                 Instant lastEventAt) {
+    }
+
+    public record EtlWorkflowDto(Long id,
+                                 String name,
+                                 String description,
+                                 String cronExpression,
+                                 Boolean enabled,
+                                 String ownerUsername,
+                                 List<EtlWorkflowNodeDto> nodes,
+                                 List<EtlWorkflowEdgeDto> edges) {
+    }
+
+    public record EtlWorkflowNodeDto(Long id,
+                                     Long taskId,
+                                     Integer x,
+                                     Integer y) {
+    }
+
+    public record EtlWorkflowEdgeDto(Long fromNodeId,
+                                     Long toNodeId,
+                                     EtlWorkflowEdgeCondition condition) {
     }
 
     /** Convenience for callers that hold the five optional lists. */

@@ -30,6 +30,9 @@ import com.qqmu.jync.model.SyncSourceKind;
 import com.qqmu.jync.model.EtlCheckpoint;
 import com.qqmu.jync.model.EtlTargetKind;
 import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.EtlWorkflow;
+import com.qqmu.jync.model.EtlWorkflowEdge;
+import com.qqmu.jync.model.EtlWorkflowNode;
 import com.qqmu.jync.model.MetadataSnapshot;
 import com.qqmu.jync.model.MigrationConnection;
 import com.qqmu.jync.model.MigrationTask;
@@ -50,6 +53,9 @@ import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.EtlBatchRepository;
 import com.qqmu.jync.repository.EtlCheckpointRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
+import com.qqmu.jync.repository.EtlWorkflowEdgeRepository;
+import com.qqmu.jync.repository.EtlWorkflowNodeRepository;
+import com.qqmu.jync.repository.EtlWorkflowRepository;
 import com.qqmu.jync.repository.MetadataSnapshotRepository;
 import com.qqmu.jync.repository.MigrationConnectionRepository;
 import com.qqmu.jync.repository.MigrationTaskRepository;
@@ -113,6 +119,9 @@ public class ConfigImportService {
     private final ProjectRepository projects;
     private final EtlBatchRepository etlBatches;
     private final EtlTaskRepository etlTasks;
+    private final EtlWorkflowRepository etlWorkflows;
+    private final EtlWorkflowNodeRepository etlWorkflowNodes;
+    private final EtlWorkflowEdgeRepository etlWorkflowEdges;
     private final MigrationTaskRepository migrationTasks;
     private final AiProviderRepository aiProviders;
     private final AlertConfigRepository alertConfig;
@@ -140,6 +149,9 @@ public class ConfigImportService {
                                ProjectRepository projects,
                                EtlBatchRepository etlBatches,
                                EtlTaskRepository etlTasks,
+                               EtlWorkflowRepository etlWorkflows,
+                               EtlWorkflowNodeRepository etlWorkflowNodes,
+                               EtlWorkflowEdgeRepository etlWorkflowEdges,
                                MigrationTaskRepository migrationTasks,
                                AiProviderRepository aiProviders,
                                AlertConfigRepository alertConfig,
@@ -166,6 +178,9 @@ public class ConfigImportService {
         this.projects = projects;
         this.etlBatches = etlBatches;
         this.etlTasks = etlTasks;
+        this.etlWorkflows = etlWorkflows;
+        this.etlWorkflowNodes = etlWorkflowNodes;
+        this.etlWorkflowEdges = etlWorkflowEdges;
         this.migrationTasks = migrationTasks;
         this.aiProviders = aiProviders;
         this.alertConfig = alertConfig;
@@ -416,6 +431,46 @@ public class ConfigImportService {
             taskIds.put(dto.id(), etlTasks.save(task).getId());
         }
 
+        if (content.etlWorkflows() != null) {
+            for (ConfigPackageDtos.EtlWorkflowDto dto : content.etlWorkflows()) {
+                EtlWorkflow workflow = new EtlWorkflow();
+                workflow.setName(dto.name());
+                workflow.setDescription(dto.description());
+                workflow.setCronExpression(dto.cronExpression());
+                workflow.setEnabled(dto.enabled());
+                workflow.setOwnerUsername(dto.ownerUsername());
+                EtlWorkflow saved = etlWorkflows.save(workflow);
+                Map<Long, Long> nodeIds = new HashMap<>();
+                if (dto.nodes() != null) {
+                    for (ConfigPackageDtos.EtlWorkflowNodeDto node : dto.nodes()) {
+                        require(taskIds.keySet(), node.taskId());
+                        EtlWorkflowNode entity = new EtlWorkflowNode();
+                        entity.setWorkflowId(saved.getId());
+                        entity.setTaskId(map(taskIds, node.taskId()));
+                        entity.setPosX(node.x());
+                        entity.setPosY(node.y());
+                        nodeIds.put(node.id(), etlWorkflowNodes.save(entity).getId());
+                    }
+                }
+                if (dto.edges() != null) {
+                    for (ConfigPackageDtos.EtlWorkflowEdgeDto edge : dto.edges()) {
+                        Long from = nodeIds.get(edge.fromNodeId());
+                        Long to = nodeIds.get(edge.toNodeId());
+                        if (from == null || to == null) {
+                            throw new ConfigPackageException(
+                                    "error.config.import.referenceMissing");
+                        }
+                        EtlWorkflowEdge entity = new EtlWorkflowEdge();
+                        entity.setWorkflowId(saved.getId());
+                        entity.setFromNodeId(from);
+                        entity.setToNodeId(to);
+                        entity.setCondition(edge.condition());
+                        etlWorkflowEdges.save(entity);
+                    }
+                }
+            }
+        }
+
         for (ConfigPackageDtos.MigrationTaskDto dto : content.migrationTasks()) {
             MigrationTask task = new MigrationTask();
             task.setName(dto.name());
@@ -471,6 +526,8 @@ public class ConfigImportService {
                 || kafkaTargets.count() > 0 || migrationConnections.count() > 0
                 || projects.count() > 0
                 || etlBatches.count() > 0 || etlTasks.count() > 0
+                || etlWorkflows.count() > 0 || etlWorkflowNodes.count() > 0
+                || etlWorkflowEdges.count() > 0
                 || migrationTasks.count() > 0 || aiProviders.count() > 0
                 || syncProgress.count() > 0 || cdcPositions.count() > 0
                 || metadataSnapshots.count() > 0 || etlCheckpoints.count() > 0

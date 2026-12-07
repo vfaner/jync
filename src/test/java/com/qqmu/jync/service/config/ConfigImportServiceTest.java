@@ -31,6 +31,10 @@ import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlCheckpoint;
 import com.qqmu.jync.model.EtlTargetKind;
 import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.EtlWorkflow;
+import com.qqmu.jync.model.EtlWorkflowEdge;
+import com.qqmu.jync.model.EtlWorkflowEdgeCondition;
+import com.qqmu.jync.model.EtlWorkflowNode;
 import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.OaAuthConfig;
@@ -50,6 +54,9 @@ import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.EtlBatchRepository;
 import com.qqmu.jync.repository.EtlCheckpointRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
+import com.qqmu.jync.repository.EtlWorkflowEdgeRepository;
+import com.qqmu.jync.repository.EtlWorkflowNodeRepository;
+import com.qqmu.jync.repository.EtlWorkflowRepository;
 import com.qqmu.jync.repository.KafkaTargetRepository;
 import com.qqmu.jync.repository.MetadataSnapshotRepository;
 import com.qqmu.jync.repository.MigrationConnectionRepository;
@@ -112,6 +119,12 @@ class ConfigImportServiceTest {
     @Autowired
     private EtlTaskRepository etlTasks;
     @Autowired
+    private EtlWorkflowRepository etlWorkflows;
+    @Autowired
+    private EtlWorkflowNodeRepository etlWorkflowNodes;
+    @Autowired
+    private EtlWorkflowEdgeRepository etlWorkflowEdges;
+    @Autowired
     private MigrationTaskRepository migrationTasks;
     @Autowired
     private AiProviderRepository aiProviders;
@@ -149,6 +162,9 @@ class ConfigImportServiceTest {
         syncProgress.deleteAll();
         etlCheckpoints.deleteAll();
         migrationTasks.deleteAll();
+        etlWorkflowEdges.deleteAll();
+        etlWorkflowNodes.deleteAll();
+        etlWorkflows.deleteAll();
         etlTasks.deleteAll();
         etlBatches.deleteAll();
         projects.deleteAll();
@@ -193,6 +209,39 @@ class ConfigImportServiceTest {
         ai.setBaseUrl("https://ai.example.com");
         ai.setApiKey(cryptoUtil.encrypt("ai-secret"));
         aiProviders.save(ai);
+        EtlTask first = new EtlTask();
+        first.setName("wf-first");
+        first.setSourceDbId(source.getId());
+        first.setTargetDbId(target.getId());
+        first.setSourceSql("select 1");
+        first.setTargetTable("t1");
+        first = etlTasks.save(first);
+        EtlTask second = new EtlTask();
+        second.setName("wf-second");
+        second.setSourceDbId(source.getId());
+        second.setTargetDbId(target.getId());
+        second.setSourceSql("select 1");
+        second.setTargetTable("t2");
+        second = etlTasks.save(second);
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setName("nightly");
+        workflow.setOwnerUsername("admin");
+        workflow.setEnabled(true);
+        workflow = etlWorkflows.save(workflow);
+        EtlWorkflowNode n1 = new EtlWorkflowNode();
+        n1.setWorkflowId(workflow.getId());
+        n1.setTaskId(first.getId());
+        n1 = etlWorkflowNodes.save(n1);
+        EtlWorkflowNode n2 = new EtlWorkflowNode();
+        n2.setWorkflowId(workflow.getId());
+        n2.setTaskId(second.getId());
+        n2 = etlWorkflowNodes.save(n2);
+        EtlWorkflowEdge edge = new EtlWorkflowEdge();
+        edge.setWorkflowId(workflow.getId());
+        edge.setFromNodeId(n1.getId());
+        edge.setToNodeId(n2.getId());
+        edge.setCondition(EtlWorkflowEdgeCondition.FAILURE);
+        etlWorkflowEdges.save(edge);
 
         byte[] pkg = export(false).bytes();
         wipeConfiguration();
@@ -214,6 +263,12 @@ class ConfigImportServiceTest {
                     assertThat(restored.getSyncConfig()).isEqualTo("{\"tables\":[]}");
                     assertThat(restored.getEnabled()).isTrue();
                 });
+        assertThat(etlWorkflows.findAll()).singleElement()
+                .satisfies(restored -> assertThat(restored.getName()).isEqualTo("nightly"));
+        assertThat(etlWorkflowNodes.findAll()).hasSize(2);
+        assertThat(etlWorkflowEdges.findAll()).singleElement()
+                .satisfies(restored -> assertThat(restored.getCondition())
+                        .isEqualTo(EtlWorkflowEdgeCondition.FAILURE));
     }
 
     @Test
