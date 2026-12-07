@@ -35,14 +35,15 @@
         </div>
     </div>
 
-    <div class="grid-2">
-        <div>
-            <!--/* 执行流卡常驻：没有选中运行也显示 DAG 结构（节点灰色「未运行」），
-                   选中或运行中时节点边框颜色即本次执行的状态。 */-->
-            <th:block th:replace="~{etl-workflow-monitor :: card}"/>
-        </div>
+    <!--/* 执行流与运行历史各占一整行：DAG 画布和节点表格都需要横向空间，
+           并排两列时监控区只剩半屏宽，节点一多就挤在一起。 */-->
+    <div>
+        <!--/* 执行流卡常驻：没有选中运行也显示 DAG 结构（节点灰色「未运行」），
+               选中或运行中时节点边框颜色即本次执行的状态。 */-->
+        <th:block th:replace="~{etl-workflow-monitor :: card}"/>
+    </div>
 
-        <div class="card">
+    <div class="card" style="margin-top:18px">
             <div class="card-head"><h2><svg class="ico"><use href="#clock-history"/></svg>
                 <span th:text="#{wf.runs}">Runs</span></h2></div>
             <div class="card-body tight">
@@ -82,7 +83,6 @@
                     </tbody>
                 </table>
             </div>
-        </div>
     </div>
 
 </div>
