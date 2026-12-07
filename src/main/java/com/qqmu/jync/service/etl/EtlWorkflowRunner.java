@@ -423,6 +423,7 @@ public class EtlWorkflowRunner {
                         .add(new Dependency(edge.getFromNodeId(), edge.conditionOrDefault()));
             }
             String leaseKey = workflowKey(workflowId);
+            int queueFullRounds = 0;
             while (true) {
                 if (guard.isLeaseLost(leaseKey)) {
                     // Another node took the workflow over (meta-store outage longer than the
@@ -452,6 +453,7 @@ public class EtlWorkflowRunner {
                     }
                 }
                 boolean submitted = false;
+                boolean rejected = false;
                 if (!canceled) {
                     for (EtlWorkflowNodeRun nodeRun : state) {
                         // A cancel that arrives mid-iteration (a node's own execution can
@@ -485,20 +487,45 @@ public class EtlWorkflowRunner {
                                                 nodeExecutor));
                                 submitted = true;
                             } catch (java.util.concurrent.RejectedExecutionException e) {
-                                // Pool/queue saturated (or the node is draining); leave this
-                                // node for a later round instead of aborting the coordinator.
+                                // Pool/queue saturated: leave the node WAITING and retry after
+                                // an in-flight node completes; never report it as skipped.
                                 log.warn("Workflow run {} could not submit node {}: {}",
                                         runId, nodeRun.getNodeId(), e.toString());
-                                skip(nodeRun, "error.etl.workflow.queueFull");
+                                rejected = true;
                             }
                         } else if (allTerminal) {
                             block(nodeRun);
                         }
                     }
                 }
+                if (submitted) {
+                    queueFullRounds = 0;
+                }
                 futures.values().removeIf(CompletableFuture::isDone);
                 boolean anyWaiting = state.stream().anyMatch(nodeRun
                         -> nodeRun.getStatus() == EtlWorkflowNodeStatus.WAITING);
+                if (rejected && futures.isEmpty() && anyWaiting) {
+                    if (++queueFullRounds > 300) {
+                        // ~60 s of a saturated pool is a real failure, not a transient wait:
+                        // mark the unstarted nodes failed so the run cannot end SUCCESS.
+                        for (EtlWorkflowNodeRun nodeRun : state) {
+                            if (nodeRun.getStatus() == EtlWorkflowNodeStatus.WAITING) {
+                                nodeRun.setStatus(EtlWorkflowNodeStatus.FAILED);
+                                nodeRun.setErrorMessage("error.etl.workflow.queueFull");
+                                nodeRun.setFinishedAt(Instant.now());
+                                nodeRuns.save(nodeRun);
+                            }
+                        }
+                        break;
+                    }
+                    try {
+                        Thread.sleep(200L);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                    continue;
+                }
                 if (!anyWaiting && futures.isEmpty()) {
                     break;
                 }
@@ -609,6 +636,7 @@ public class EtlWorkflowRunner {
         boolean success = false;
         boolean leased = guard.tryAcquireForRunningWorkflow(nodeRun.getTaskId());
         try {
+        try {
             if (!leased) {
                 // The task's own lease is the cross-node guard: another run (a manual one, a
                 // batch, or a node of a second DAG) already owns it.
@@ -629,12 +657,11 @@ public class EtlWorkflowRunner {
         // Persist the terminal state BEFORE releasing the task lease: a concurrent cancel
         // that still reads RUNNING would otherwise be able to cancel a new run of the same
         // task that acquired the freed lease in the gap.
-        try {
-            nodeRun.setStatus(success ? EtlWorkflowNodeStatus.SUCCESS
-                    : EtlWorkflowNodeStatus.FAILED);
-            nodeRun.setErrorMessage(truncate(error));
-            nodeRun.setFinishedAt(Instant.now());
-            nodeRuns.save(nodeRun);
+        nodeRun.setStatus(success ? EtlWorkflowNodeStatus.SUCCESS
+                : EtlWorkflowNodeStatus.FAILED);
+        nodeRun.setErrorMessage(truncate(error));
+        nodeRun.setFinishedAt(Instant.now());
+        nodeRuns.save(nodeRun);
         } finally {
             if (leased) {
                 guard.release(nodeRun.getTaskId());

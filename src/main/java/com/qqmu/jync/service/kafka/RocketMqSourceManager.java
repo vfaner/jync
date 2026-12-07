@@ -309,6 +309,8 @@ public class RocketMqSourceManager {
         private final AtomicBoolean stopped = new AtomicBoolean();
         private volatile Instant lastPollAt;
         private volatile String lastError;
+        private final java.util.Map<String, Integer> poisonAttempts = new java.util.HashMap<>();
+        private final java.util.Set<String> poisonSkipped = new java.util.HashSet<>();
 
         private Processor(Project project, SyncConfig config, SyncContext ctx) {
             this.project = project;
@@ -322,6 +324,26 @@ public class RocketMqSourceManager {
                     properties::getBatchSize, null, null);
             this.bindings = new KafkaSourceTableBindings(ctx, config);
             this.targets.setRocketMqClients(clients);
+        }
+
+        /** Same per-record skip policy as the Kafka source, applied to normalization. */
+        private boolean skipNormalization(String table, java.util.Map<String, Object> pk,
+                                          KafkaSourceFormatException e) {
+            String key = "norm:" + table.toLowerCase(java.util.Locale.ROOT) + ":" + pk;
+            if (poisonSkipped.contains(key)) {
+                return true;
+            }
+            int attempts = poisonAttempts.merge(key, 1, Integer::sum);
+            if (attempts < POISON_SKIP_AFTER) {
+                bindings.invalidate(table);
+                return false;
+            }
+            log.error("RocketMQ source project {}: skipping record of table {} after {}"
+                    + " normalization failures ({}): {}", project.getId(), table, attempts,
+                    e.messageKey(), e.getMessage());
+            poisonAttempts.remove(key);
+            poisonSkipped.add(key);
+            return true;
         }
 
         private void process(List<MessageExt> messages) throws Exception {
@@ -390,17 +412,20 @@ public class RocketMqSourceManager {
                 }
                 boolean delete = first.op() == ItemOp.DELETE;
                 List<Map<String, Object>> rows = new ArrayList<>(end - index);
-                try {
-                    for (int i = index; i < end; i++) {
-                        KafkaSourceEvent event = items.get(i).event();
+                for (int i = index; i < end; i++) {
+                    KafkaSourceEvent event = items.get(i).event();
+                    try {
                         rows.add(delete ? bindings.normalizeKey(binding, event.row())
                                 : bindings.normalize(binding, event.row()));
+                    } catch (KafkaSourceFormatException e) {
+                        if (!skipNormalization(first.event().table(), event.pk(), e)) {
+                            throw e;
+                        }
                     }
-                } catch (KafkaSourceFormatException e) {
-                    bindings.invalidate(first.event().table());
-                    throw e;
                 }
-                groups.add(new Group(binding, rows, delete));
+                if (!rows.isEmpty()) {
+                    groups.add(new Group(binding, rows, delete));
+                }
                 index = end;
             }
             if (groups.isEmpty()) {
@@ -428,6 +453,8 @@ public class RocketMqSourceManager {
                     .mapToLong(g -> g.rows().size()).sum());
             result.setTablesProcessed(groups.size());
             taskStore.recordBatchOutcome(project.getId(), result);
+            poisonAttempts.clear();
+            poisonSkipped.clear();
         }
 
         private boolean renewLease() {

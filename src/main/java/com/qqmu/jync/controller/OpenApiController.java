@@ -64,7 +64,7 @@ import tools.jackson.databind.ObjectMapper;
  * triggers, {@code write} for creation.
  */
 @RestController
-@RequestMapping("/open-api/v1")
+@RequestMapping(value = "/open-api/v1", produces = MediaType.APPLICATION_JSON_VALUE)
 public class OpenApiController {
 
     private final ProjectService projects;

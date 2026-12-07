@@ -154,7 +154,7 @@ final class KafkaSourceTableBindings {
             ColumnMeta column = column(entry.getValue());
             column.setName(entry.getKey());
             String ddl = ctx.getTargetDialect().getAddColumnSql(
-                    ctx.getTargetSchema(), targetTable, column, DatabaseType.MYSQL);
+                    ctx.getTargetSchema(), targetTable, column, ctx.effectiveTargetType());
             try (Statement statement = connection.createStatement()) {
                 statement.execute(ddl);
             }
@@ -171,7 +171,7 @@ final class KafkaSourceTableBindings {
             throw new SQLException("error.project.kafkaSource.target.unsupported");
         }
         String ddl = ctx.getTargetDialect().getCreateTableSql(
-                meta, ctx.getTargetSchema(), targetTable, DatabaseType.MYSQL);
+                meta, ctx.getTargetSchema(), targetTable, ctx.effectiveTargetType());
         try (Statement statement = connection.createStatement()) {
             statement.execute(ddl);
         }

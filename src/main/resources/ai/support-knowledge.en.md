@@ -796,7 +796,9 @@ consume the JDBC pool.
   at-least-once. Per-partition committed offsets are shown on the project page.
 - Poison record: after 3 consecutive decode failures at the same record, Jync logs an ERROR and
   skips it so one bad event cannot stall every later offset; the skipped record is not written
-  to the target and must be replayed or fixed at the source.
+  to the target and must be replayed or fixed at the source. Deterministic failures after
+  decoding (missing target column, unbuildable key) follow the same three-attempt skip, so
+  they cannot stall the batch forever.
 - The same table name from two schemas on one topic fails with
   `error.project.kafkaSource.schemaConflict` and is skipped: bindings are keyed by table name,
   so merging schemas would let a DELETE remove the other schema's row. Split the topic by schema
@@ -844,7 +846,8 @@ consume the JDBC pool.
   metadata outage longer than the TTL), the coordinator cancels running tasks, skips waiting
   nodes and marks the run failed, so two DAGs never write the same targets. A node entering
   drain does not fail in-flight DAG nodes as busy; the started run finishes. Submissions are
-  capped, and a saturated ETL queue marks that node queue-full instead of crashing the coordinator.
+  capped; a saturated ETL queue waits and retries, and only after about 60 s marks the
+  unstarted nodes failed (the run is never reported SUCCESS).
 - One run per workflow at a time. A cancel request is written to the metadata store
   (`etl_workflow_run.cancel_requested_at`) and read by the coordinator every round, so a click on
   any node stops it: waiting nodes are skipped and running tasks go through the task cancel path.

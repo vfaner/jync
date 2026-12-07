@@ -375,6 +375,31 @@ public class KafkaSourceManager {
             }
         }
 
+        /**
+         * Deterministic normalization failures (missing column, key cannot be built) are
+         * retried with the same record; after three attempts skip that record so later
+         * offsets can advance. The key is the event identity, since normalization happens
+         * after the consumer record has been decoded.
+         */
+        private boolean skipNormalization(String table, Map<String, Object> pk,
+                                          KafkaSourceFormatException e) {
+            String key = "norm:" + table.toLowerCase(java.util.Locale.ROOT) + ":" + pk;
+            if (poisonSkipped.contains(key)) {
+                return true;
+            }
+            int attempts = poisonAttempts.merge(key, 1, Integer::sum);
+            if (attempts < POISON_SKIP_AFTER) {
+                bindings.invalidate(table);
+                return false;
+            }
+            log.error("Kafka source project {}: skipping record of table {} after {}"
+                    + " normalization failures ({}): {}", project.getId(), table, attempts,
+                    e.messageKey(), e.getMessage());
+            poisonAttempts.remove(key);
+            poisonSkipped.add(key);
+            return true;
+        }
+
         private void pollOnce(KafkaConsumer<String, String> opened) throws Exception {
             ConsumerRecords<String, String> records = opened.poll(Duration.ofMillis(500));
             lastPollAt = Instant.now();
@@ -476,18 +501,22 @@ public class KafkaSourceManager {
                     end++;
                 }
                 List<Map<String, Object>> rows = new ArrayList<>(end - index);
-                try {
-                    for (int i = index; i < end; i++) {
-                        KafkaSourceEvent event = items.get(i).event();
+                for (int i = index; i < end; i++) {
+                    KafkaSourceEvent event = items.get(i).event();
+                    try {
                         rows.add(delete ? bindings.normalizeKey(binding, event.row())
                                 : bindings.normalize(binding, event.row()));
+                    } catch (KafkaSourceFormatException e) {
+                        // The event disagreed with the cached/read layout; rebuild it, and
+                        // after repeated failures skip this record instead of looping.
+                        if (!skipNormalization(first.event().table(), event.pk(), e)) {
+                            throw e;
+                        }
                     }
-                } catch (KafkaSourceFormatException e) {
-                    // The event disagreed with the cached/read layout; rebuild it on retry.
-                    bindings.invalidate(first.event().table());
-                    throw e;
                 }
-                groups.add(new Group(binding, rows, delete));
+                if (!rows.isEmpty()) {
+                    groups.add(new Group(binding, rows, delete));
+                }
                 index = end;
             }
             if (stopped.get()) {
