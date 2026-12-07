@@ -286,6 +286,20 @@ class EtlWorkflowRunnerTest {
     }
 
     @Test
+    void anEdgeReferencingAMissingNodeFailsTheRunInsteadOfCrashing() {
+        graph(List.of(node(1L, 10L)), List.of(edge(1L, 99L)));
+        when(taskService.execute(anyLong(), any())).thenAnswer(invocation -> {
+            executionOrder.add(invocation.getArgument(0));
+            return EtlRunResult.success(1, 1);
+        });
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.FAILED);
+        assertThat(executionOrder).isEmpty();
+    }
+
+    @Test
     void aLostWorkflowLeaseStopsTheCoordinator() {
         graph(List.of(node(1L, 10L), node(2L, 20L)), List.of(edge(1L, 2L)));
         AtomicBoolean lost = new AtomicBoolean();

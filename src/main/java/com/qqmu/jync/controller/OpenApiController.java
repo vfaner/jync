@@ -58,10 +58,11 @@ import tools.jackson.databind.ObjectMapper;
  * create tasks without a browser session.
  *
  * <p>Every answer is JSON with stable field names; failures carry the same i18n keys the UI
- * shows, so one integration can render them. Authorization is two-layered: the token's owner
- * decides <em>which rows</em> the call sees (the ordinary ownership rules run unchanged), and
- * the token's scopes decide <em>which verbs</em> — {@code read} for GET, {@code run} for
- * triggers, {@code write} for creation.
+ * shows, so one integration can render them. Authorization is two-layered: the read listings
+ * mirror the UI list pages (every signed-in role sees all rows; ownership is displayed, not
+ * filtered), while ownership gates every mutation and trigger, and the token's scopes decide
+ * <em>which verbs</em> — {@code read} for GET, {@code run} for triggers, {@code write} for
+ * creation.
  */
 @RestController
 @RequestMapping(value = "/open-api/v1", produces = MediaType.APPLICATION_JSON_VALUE)

@@ -419,6 +419,14 @@ public class EtlWorkflowRunner {
             Map<Long, List<Dependency>> deps = new HashMap<>();
             for (EtlWorkflowEdge edge : edges
                     .findByWorkflowIdOrderByIdAsc(run.getWorkflowId())) {
+                // save() writes nodes and edges in one transaction, so a dangling reference
+                // means corrupted metadata: fail the run loudly instead of NPE-ing mid-loop.
+                if (!byNode.containsKey(edge.getFromNodeId())
+                        || !byNode.containsKey(edge.getToNodeId())) {
+                    throw new IllegalStateException(
+                            "workflow " + run.getWorkflowId() + " edge " + edge.getId()
+                                    + " references a missing node");
+                }
                 deps.computeIfAbsent(edge.getToNodeId(), key -> new ArrayList<>())
                         .add(new Dependency(edge.getFromNodeId(), edge.conditionOrDefault()));
             }

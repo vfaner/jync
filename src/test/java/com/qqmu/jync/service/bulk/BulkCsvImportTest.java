@@ -29,6 +29,21 @@ import com.qqmu.jync.service.kafka.KafkaTargetService;
 class BulkCsvImportTest {
 
     @Test
+    void aPortOutsideTheValidRangeIsARowError() throws Exception {
+        DatabaseConfigService connections = mock(DatabaseConfigService.class);
+        BulkConnectionCsvService service = new BulkConnectionCsvService(connections);
+
+        String csv = BulkConnectionCsvService.HEADER + "\n"
+                + "bad-port,MYSQL,SOURCE,db.example.com,99999,jync,,,,\n";
+        BulkImportResult result = service.importCsv(input(csv), AccessGuard.system());
+
+        assertThat(result.created()).isZero();
+        assertThat(result.errors()).singleElement()
+                .satisfies(error -> assertThat(error.message())
+                        .isEqualTo("error.csv.port.invalid"));
+    }
+
+    @Test
     void importsConnectionsFromTheTemplate() throws Exception {
         DatabaseConfigService connections = mock(DatabaseConfigService.class);
         when(connections.save(any(), eq("pw"), isNull(), any()))

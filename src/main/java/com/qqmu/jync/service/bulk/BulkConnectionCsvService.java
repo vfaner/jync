@@ -121,7 +121,11 @@ public class BulkConnectionCsvService {
             return type.getDefaultPort();
         }
         try {
-            return Integer.valueOf(value.trim());
+            int port = Integer.parseInt(value.trim());
+            if (port < 1 || port > 65535) {
+                throw new IllegalArgumentException("error.csv.port.invalid:" + value);
+            }
+            return port;
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("error.csv.port.invalid:" + value);
         }
