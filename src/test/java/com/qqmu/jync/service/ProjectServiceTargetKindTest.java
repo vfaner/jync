@@ -529,7 +529,8 @@ class ProjectServiceTargetKindTest {
         other.setSyncConfig("{\"kafkaSourceTopic\":\"events\","
                 + "\"kafkaSourceConsumerGroup\":\"shared\"}");
         when(projectRepository.findById(1L)).thenReturn(Optional.of(self));
-        when(projectRepository.findAll()).thenReturn(java.util.List.of(self, other));
+        when(projectRepository.findBySourceKind(com.qqmu.jync.model.SyncSourceKind.KAFKA))
+                .thenReturn(java.util.List.of(self, other));
 
         SyncConfig config = new SyncConfig();
         config.setKafkaSourceTopic("events");

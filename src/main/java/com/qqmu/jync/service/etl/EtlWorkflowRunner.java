@@ -70,6 +70,8 @@ public class EtlWorkflowRunner {
      * coordinator while the accepted nodes keep writing.
      */
     private static final int MAX_IN_FLIGHT_NODES = 32;
+    /** Wall-clock budget for a saturated ETL pool before the run gives up on waiting nodes. */
+    private static final long QUEUE_FULL_GIVE_UP_MS = 60_000L;
 
     private final EtlWorkflowRepository workflows;
     private final EtlWorkflowNodeRepository nodes;
@@ -431,7 +433,7 @@ public class EtlWorkflowRunner {
                         .add(new Dependency(edge.getFromNodeId(), edge.conditionOrDefault()));
             }
             String leaseKey = workflowKey(workflowId);
-            int queueFullRounds = 0;
+            long queueFullDeadline = 0L;
             while (true) {
                 if (guard.isLeaseLost(leaseKey)) {
                     // Another node took the workflow over (meta-store outage longer than the
@@ -507,13 +509,17 @@ public class EtlWorkflowRunner {
                     }
                 }
                 if (submitted) {
-                    queueFullRounds = 0;
+                    queueFullDeadline = 0L;
                 }
                 futures.values().removeIf(CompletableFuture::isDone);
                 boolean anyWaiting = state.stream().anyMatch(nodeRun
                         -> nodeRun.getStatus() == EtlWorkflowNodeStatus.WAITING);
                 if (rejected && futures.isEmpty() && anyWaiting) {
-                    if (++queueFullRounds > 300) {
+                    long nowMs = System.currentTimeMillis();
+                    if (queueFullDeadline == 0L) {
+                        queueFullDeadline = nowMs + QUEUE_FULL_GIVE_UP_MS;
+                    }
+                    if (nowMs > queueFullDeadline) {
                         // ~60 s of a saturated pool is a real failure, not a transient wait:
                         // mark the unstarted nodes failed so the run cannot end SUCCESS.
                         for (EtlWorkflowNodeRun nodeRun : state) {

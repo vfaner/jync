@@ -2020,10 +2020,9 @@ public class ProjectService {
         com.qqmu.jync.model.KafkaTarget mine = kafkaTargetRepository == null
                 || project.getSourceKafkaId() == null ? null
                 : kafkaTargetRepository.findById(project.getSourceKafkaId()).orElse(null);
-        for (Project other : projectRepository.findAll()) {
-            if (other.getId() == null || other.getId().equals(project.getId())
-                    || other.getSourceKindOrDefault() == SyncSourceKind.JDBC
-                    || other.getSourceKindOrDefault() != project.getSourceKindOrDefault()) {
+        for (Project other : projectRepository
+                .findBySourceKind(project.getSourceKindOrDefault())) {
+            if (other.getId() == null || other.getId().equals(project.getId())) {
                 continue;
             }
             // The same broker can be saved as two Kafka target rows; compare endpoints, not

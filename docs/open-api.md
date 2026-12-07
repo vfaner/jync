@@ -16,7 +16,7 @@
 
 完整清单与 OpenAPI 3.0 文档见【API 文档】页或 `GET /system/open-api/openapi.json`（管理员）。摘要：
 
-- 读：`/projects`、`/projects/{id}`（含 CDC 统计与位点）、`/etl/tasks[/{id}[/runs]]`、`/etl/batches[/{id}/runs]`、`/workflows[/{id}[/runs]]`（边的 `condition` 为 `SUCCESS` / `FAILURE` / `ALWAYS`）、`/workflows/runs/{runId}`、`/connections`、`/mq-targets`（均不含口令/密钥）。
+- 读：`/projects`、`/projects/{id}`（含 CDC 统计与位点）、`/etl/tasks[/{id}[/runs]]`、`/etl/batches[/{id}/runs]`、`/workflows[/{id}[/runs]]`（边的 `condition` 为 `SUCCESS` / `FAILURE` / `ALWAYS`）、`/workflows/runs/{runId}`、`/connections`、`/mq-targets`（均不含口令/密钥）。读接口与页面列表同口径：主机/端口/Broker 地址对登录用户可见，因此也在读接口中返回；AI 助手工具出于对话安全另行隐藏这些信息。
 - 触发：`/projects/{id}/start|stop|sync-now`、`/etl/tasks/{id}/run|cancel`、`/etl/batches/{id}/run`、`/workflows/{id}/run`、`/workflows/runs/{runId}/cancel`。
 - 创建：`POST /projects`、`/etl/tasks`（字段名与 CSV 模板列名一致，连接/目标按**名称**引用）、`/workflows`（字段与画布保存体一致；必须省略 `id`，带 id 返回 400）。创建项目 / ETL 任务时带 `enabled` 或 `start` 会同时开始运行，需要 `run` 作用域；创建与启动在同一事务中，启动被拒时不会留下半成品。
 

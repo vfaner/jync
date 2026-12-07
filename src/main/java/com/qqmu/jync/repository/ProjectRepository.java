@@ -21,6 +21,9 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
 
     Optional<Project> findByName(String name);
 
+    /** MQ-source conflict checks only need MQ-source projects; parsing every row's config is wasted work. */
+    List<Project> findBySourceKind(com.qqmu.jync.model.SyncSourceKind sourceKind);
+
     @Query("select p.id as id, p.name as name from Project p")
     List<IdAndName> findAllIdAndName();
 
