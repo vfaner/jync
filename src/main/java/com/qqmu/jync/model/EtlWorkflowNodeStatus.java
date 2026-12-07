@@ -2,6 +2,8 @@ package com.qqmu.jync.model;
 
 /** State of one node inside a workflow run, exactly what the monitor badges show. */
 public enum EtlWorkflowNodeStatus {
+    /** Monitor-only: no run selected, the node has no state yet. Never persisted. */
+    NONE,
     /** Dependencies not done yet. */
     WAITING,
     RUNNING,
@@ -18,6 +20,6 @@ public enum EtlWorkflowNodeStatus {
 
     /** No further execution will change this node; successor gates can be evaluated. */
     public boolean isTerminal() {
-        return this != WAITING && this != RUNNING;
+        return this != NONE && this != WAITING && this != RUNNING;
     }
 }

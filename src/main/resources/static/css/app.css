@@ -366,7 +366,8 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 
 /* ─── ETL 工作流画布 ─────────────────────────────────────
    节点/连线/端口全部走既有设计变量，暗色主题自动跟随。 */
-.wf-editor { display: grid; grid-template-columns: 280px 1fr; gap: 16px; align-items: start; }
+.wf-editor { display: grid; grid-template-columns: 280px 1fr; gap: 16px; align-items: start;
+  margin-top: 18px; }
 @media (max-width: 900px) { .wf-editor { grid-template-columns: 1fr; } }
 .wf-palette { list-style: none; margin: 10px 0 0; padding: 0; display: flex;
   flex-direction: column; gap: 6px; max-height: 480px; overflow: auto; }
@@ -383,6 +384,16 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 .wf-edges { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .wf-edge { fill: none; stroke: var(--ink-mute); stroke-width: 1.6; }
 .wf-edge-hit { fill: none; stroke: transparent; stroke-width: 12; cursor: pointer; }
+/* 连线预览：从输出点按下后立刻跟随指针，松手前就能看清将连到哪。 */
+.wf-edge-preview { stroke: var(--brand); stroke-width: 2.2; stroke-dasharray: 6 4;
+  opacity: .9; pointer-events: none; }
+.wf-port.in.is-target { background: var(--brand);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--brand) 20%, transparent); }
+/* 箭头颜色跟边一致：成功灰、失败红、始终灰、预览品牌色。 */
+.wf-arrow-success { fill: var(--ink-mute); }
+.wf-arrow-failure { fill: #dc5a6c; }
+.wf-arrow-always { fill: #8b95ab; }
+.wf-arrow-preview { fill: var(--brand); }
 .wf-edge-g.is-selected .wf-edge { stroke: var(--brand); stroke-width: 2.4; }
 /* 条件边：失败分支红色虚线，始终分支灰色点线；成功边保持默认样式。 */
 .wf-edge.cond-FAILURE { stroke: #dc5a6c; stroke-dasharray: 7 4; }
@@ -416,6 +427,33 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 .wf-port.is-armed { background: var(--brand); }
 .wf-canvas-empty { position: absolute; inset: 0; display: flex; align-items: center;
   justify-content: center; color: var(--ink-mute); margin: 0; pointer-events: none; }
+
+/* 运行监控的只读 DAG：节点边框颜色即状态，和下方明细表共用一份 5 秒刷新片段。 */
+.wf-monitor-canvas { margin: 12px 16px 4px; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--bg-soft); overflow: auto; max-height: 420px; }
+.wf-monitor-world { position: relative; }
+.wf-monitor-edges { position: absolute; inset: 0; width: 100%; height: 100%;
+  overflow: visible; pointer-events: none; }
+.wf-view-node { position: absolute; width: 190px; height: 58px; box-sizing: border-box;
+  padding: 7px 12px; border: 2px solid var(--line); border-radius: 10px;
+  background: var(--bg); box-shadow: var(--shadow-sm); display: flex;
+  flex-direction: column; justify-content: center; gap: 3px; }
+.wf-view-name { font-size: 12.5px; font-weight: 600; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.wf-view-status { font-size: 11px; color: var(--ink-mute); }
+.wf-view-node.status-SUCCESS { border-color: var(--ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 14%, transparent); }
+.wf-view-node.status-SUCCESS .wf-view-status { color: var(--ok); }
+.wf-view-node.status-FAILED { border-color: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 12%, transparent); }
+.wf-view-node.status-FAILED .wf-view-status { color: var(--danger); }
+.wf-view-node.status-RUNNING { border-color: var(--brand);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 14%, transparent); }
+.wf-view-node.status-RUNNING .wf-view-status { color: var(--brand); }
+.wf-view-node.status-WAITING, .wf-view-node.status-SKIPPED,
+.wf-view-node.status-BLOCKED, .wf-view-node.status-NONE { border-color: var(--line); background: var(--bg-tint); }
+.wf-view-node.status-NONE { opacity: .72; }
+.wf-view-node.status-BLOCKED { border-style: dashed; }
 
 /* 源/目标二级标签：分段胶囊样式。顶部主标签是下划线式，两级同款会显得页面没分层。 */
 .role-tabs {

@@ -11,9 +11,10 @@
                ? @{/etl/workflows/runs/{id}/card(id=${selectedRun.id})} : null">
     <div class="card-head">
         <h2><svg class="ico"><use href="#activity"/></svg>
-            <span th:text="#{wf.runs}">Runs</span>
+            <span th:text="#{wf.monitor.title}">Execution flow</span>
             <span class="hint" th:if="${selectedRun != null}"
                   th:text="'#' + ${selectedRun.id}">1</span>
+            <span class="hint" th:if="${selectedRun == null}" th:text="#{wf.monitor.noRun}">structure</span>
         </h2>
         <div class="card-head-tools" th:if="${selectedRun != null}">
             <span class="badge"
@@ -26,8 +27,41 @@
         </div>
     </div>
     <div class="card-body tight">
-        <div th:if="${#lists.isEmpty(nodeRuns)}" class="empty">
-            <h3 th:text="#{wf.run.none}">No runs yet.</h3>
+        <!--/* 只读 DAG：节点边框颜色直接表示本次运行的状态。整卡每 5 秒由服务端重绘，
+               不依赖前端脚本重新初始化。 */-->
+        <div class="wf-monitor-canvas"
+             th:if="${monitorNodes != null and not #lists.isEmpty(monitorNodes)}">
+            <div class="wf-monitor-world"
+                 th:style="${'width:' + monitorWidth + 'px;height:' + monitorHeight + 'px'}">
+                <svg class="wf-monitor-edges"
+                     th:attr="width=${monitorWidth},height=${monitorHeight}">
+                    <defs>
+                        <marker th:each="kind : ${ {'success', 'failure', 'always'} }"
+                                th:attr="id=${'wf-mon-arrow-' + kind}"
+                                viewBox="0 0 10 10" refX="10" refY="5"
+                                markerWidth="9" markerHeight="9"
+                                markerUnits="userSpaceOnUse" orient="auto">
+                            <path th:attr="class=${'wf-arrow-' + kind}"
+                                  d="M 0 0 L 10 5 L 0 10 Z"/>
+                        </marker>
+                    </defs>
+                    <g th:each="edge : ${monitorEdges}">
+                        <path class="wf-edge" th:classappend="${'cond-' + edge.condition}"
+                              th:attr="d=${edge.d},marker-end=${'url(#wf-mon-arrow-'
+                                  + #strings.toLowerCase(edge.condition) + ')'}"/>
+                        <text th:if="${edge.labelKey != null}" class="wf-edge-label"
+                              th:classappend="${edge.condition == 'ALWAYS'} ? 'always' : ''"
+                              th:attr="x=${edge.labelX},y=${edge.labelY}"
+                              text-anchor="middle" th:text="#{${edge.labelKey}}">—</text>
+                    </g>
+                </svg>
+                <div th:each="node : ${monitorNodes}" class="wf-view-node"
+                     th:classappend="${'status-' + node.status}"
+                     th:style="${'left:' + node.x + 'px;top:' + node.y + 'px'}">
+                    <span class="wf-view-name" th:text="${node.name}">task</span>
+                    <span class="wf-view-status" th:text="#{${node.statusKey}}">—</span>
+                </div>
+            </div>
         </div>
         <div th:unless="${#lists.isEmpty(nodeRuns)}" class="tbl-wrap">
             <table class="tbl">

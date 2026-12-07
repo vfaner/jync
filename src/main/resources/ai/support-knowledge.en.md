@@ -854,8 +854,10 @@ consume the JDBC pool.
   A node already queued on the executor re-checks the cancel marker and the workflow lease
   before it starts its ETL task, so neither a cancel nor a takeover lets it run afterwards.
   Runs left RUNNING by a crash are swept every minute (older RUNNING rows of the same workflow,
-  created after lease expiry, are closed too). Batch members cannot be nodes; a task appears at
-  most once per workflow. Deleting a task still referenced by a workflow is refused; remove the
+  created after lease expiry, are closed too). Batch members cannot be nodes - a batch owns sequential execution, shared connections and
+  its own schedule, so it is not a DAG node (split the tables into standalone tasks to orchestrate
+  them); a task appears at most once per workflow. The detail page's "Execution flow" card always
+  shows the DAG: grey "Not run" nodes without a run, colored borders once a run is selected. Deleting a task still referenced by a workflow is refused; remove the
   node from the workflow first.
 - Workflows export/import as JSON (nodes reference tasks by name; a missing task is an error,
   and several same-named standalone tasks the actor may reference make the import fail as

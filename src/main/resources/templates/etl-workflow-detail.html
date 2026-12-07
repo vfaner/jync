@@ -37,14 +37,9 @@
 
     <div class="grid-2">
         <div>
-            <th:block th:if="${selectedRun != null}">
-                <th:block th:replace="~{etl-workflow-monitor :: card}"/>
-            </th:block>
-            <div class="card" th:unless="${selectedRun != null}">
-                <div class="card-head"><h2><svg class="ico"><use href="#activity"/></svg>
-                    <span th:text="#{wf.runs}">Runs</span></h2></div>
-                <div class="card-body"><p class="muted" th:text="#{wf.run.none}">No runs yet.</p></div>
-            </div>
+            <!--/* 执行流卡常驻：没有选中运行也显示 DAG 结构（节点灰色「未运行」），
+                   选中或运行中时节点边框颜色即本次执行的状态。 */-->
+            <th:block th:replace="~{etl-workflow-monitor :: card}"/>
         </div>
 
         <div class="card">

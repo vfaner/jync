@@ -26,6 +26,13 @@
   var view = { x: 40, y: 30, z: 1 };
   var selected = null;      // {type:'node', key} | {type:'edge', index}
   var pendingFrom = null;   // node key whose output port is armed
+  var linkPreview = null;   // temporary SVG path that follows the pointer
+  var linkLast = null;      // last pointer position, replayed after an edge redraw
+  var linkMoved = false;    // a real drag (not a click) from the output port
+  var linkStart = null;     // pointer position when the output port was pressed
+  var linkDragMove = null;
+  var linkHoverMove = null;
+  var linkUp = null;
   var taskNames = {};
   var taskKinds = {};
 
@@ -66,6 +73,9 @@
 
   function applyView() {
     world.style.transform = 'translate(' + view.x + 'px,' + view.y + 'px) scale(' + view.z + ')';
+    // Zooming while a link is armed changes the world-to-screen mapping; recompute the
+    // preview from the last pointer position so it stays anchored to the output port.
+    if (pendingFrom && linkLast) updatePreview(linkLast.x, linkLast.y);
   }
 
   function nodeEl(key) {
@@ -87,6 +97,8 @@
 
   function drawEdges() {
     svg.innerHTML = '';
+    linkPreview = null;
+    ensureArrowDefs();
     edges.forEach(function (edge, index) {
       var from = nodes.filter(function (n) { return n.key === edge.from; })[0];
       var to = nodes.filter(function (n) { return n.key === edge.to; })[0];
@@ -103,6 +115,8 @@
       var line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
       line.setAttribute('class', 'wf-edge cond-' + condition);
       line.setAttribute('d', d);
+      // The arrowhead points at the target, so the direction of every dependency is clear.
+      line.setAttribute('marker-end', 'url(#wf-arrow-' + condition.toLowerCase() + ')');
       hit.addEventListener('mousedown', function (event) {
         event.stopPropagation();
         select({ type: 'edge', index: index });
@@ -127,6 +141,13 @@
       }
       svg.appendChild(group);
     });
+    if (pendingFrom) {
+      // A node drag or a selection can redraw the layer while a link is armed. Recreate the
+      // temporary line last (so it sits above the committed edges) and replay the last
+      // pointer position; it must not blink out until the next mousemove.
+      ensurePreview();
+      if (linkLast) updatePreview(linkLast.x, linkLast.y);
+    }
   }
 
   function syncEdgeToolbar() {
@@ -195,6 +216,9 @@
     el.addEventListener('mousedown', function (event) {
       if (event.target === inPort || event.target === outPort) return;
       event.stopPropagation();
+      // Clicking a node body (to select or drag it) cancels a half-started link; clicking
+      // an input port is handled above and must keep the link alive until mouseup.
+      disarm();
       select({ type: 'node', key: node.key });
       var startX = event.clientX;
       var startY = event.clientY;
@@ -215,14 +239,16 @@
       document.addEventListener('mouseup', up);
     });
     outPort.addEventListener('mousedown', function (event) {
-      event.stopPropagation();
-      disarm();
-      pendingFrom = node.key;
-      outPort.classList.add('is-armed');
+      startLink(node, outPort, event);
     });
     inPort.addEventListener('mouseup', function (event) {
       event.stopPropagation();
-      if (!pendingFrom || pendingFrom === node.key) return;
+      if (!pendingFrom) return;
+      if (pendingFrom === node.key) {
+        // Dropping on the source's own input: a self-edge is invalid; cancel the link.
+        disarm();
+        return;
+      }
       var from = pendingFrom;
       var duplicate = edges.some(function (edge) {
         return edge.from === from && edge.to === node.key;
@@ -238,9 +264,138 @@
 
   function disarm() {
     pendingFrom = null;
+    linkLast = null;
+    linkMoved = false;
+    linkStart = null;
+    if (linkDragMove) {
+      document.removeEventListener('mousemove', linkDragMove);
+      linkDragMove = null;
+    }
+    if (linkHoverMove) {
+      document.removeEventListener('mousemove', linkHoverMove);
+      linkHoverMove = null;
+    }
+    if (linkUp) {
+      // The input-port handler stops propagation, so the document-level release listener
+      // would otherwise survive and fire again inside the next link's drag.
+      document.removeEventListener('mouseup', linkUp);
+      linkUp = null;
+    }
+    removePreview();
     world.querySelectorAll('.wf-port.is-armed').forEach(function (port) {
       port.classList.remove('is-armed');
     });
+    world.querySelectorAll('.wf-port.in.is-target').forEach(function (port) {
+      port.classList.remove('is-target');
+    });
+  }
+
+  /** Starts a link from one output port: a dashed line follows the pointer immediately. */
+  function startLink(node, port, event) {
+    event.preventDefault();
+    event.stopPropagation();
+    disarm();
+    pendingFrom = node.key;
+    port.classList.add('is-armed');
+    linkMoved = false;
+    linkStart = { x: event.clientX, y: event.clientY };
+    updatePreview(event.clientX, event.clientY);
+
+    function drag(ev) {
+      if (Math.abs(ev.clientX - linkStart.x) > 4
+          || Math.abs(ev.clientY - linkStart.y) > 4) {
+        linkMoved = true;
+      }
+      updatePreview(ev.clientX, ev.clientY);
+    }
+    function up(ev) {
+      document.removeEventListener('mousemove', drag);
+      document.removeEventListener('mouseup', up);
+      linkDragMove = null;
+      linkUp = null;
+      if (!pendingFrom) {
+        // The input-port handler already completed the edge and disarmed.
+        return;
+      }
+      if (linkMoved) {
+        // Dragged out and released over empty canvas: cancel the link.
+        disarm();
+        return;
+      }
+      // A plain click keeps the output armed; the line keeps following the pointer until
+      // the next click on an input port (which connects) or anywhere else (which cancels).
+      linkHoverMove = function (hoverEv) {
+        updatePreview(hoverEv.clientX, hoverEv.clientY);
+      };
+      document.addEventListener('mousemove', linkHoverMove);
+    }
+    linkDragMove = drag;
+    linkUp = up;
+    document.addEventListener('mousemove', drag);
+    document.addEventListener('mouseup', up);
+  }
+
+  function ensureArrowDefs() {
+    var svgNs = 'http://www.w3.org/2000/svg';
+    var defs = document.createElementNS(svgNs, 'defs');
+    ['success', 'failure', 'always', 'preview'].forEach(function (kind) {
+      var marker = document.createElementNS(svgNs, 'marker');
+      marker.setAttribute('id', 'wf-arrow-' + kind);
+      marker.setAttribute('viewBox', '0 0 10 10');
+      marker.setAttribute('refX', '10');
+      marker.setAttribute('refY', '5');
+      marker.setAttribute('markerWidth', '9');
+      marker.setAttribute('markerHeight', '9');
+      marker.setAttribute('markerUnits', 'userSpaceOnUse');
+      marker.setAttribute('orient', 'auto');
+      var tip = document.createElementNS(svgNs, 'path');
+      tip.setAttribute('d', 'M 0 0 L 10 5 L 0 10 Z');
+      tip.setAttribute('class', 'wf-arrow-' + kind);
+      marker.appendChild(tip);
+      defs.appendChild(marker);
+    });
+    svg.appendChild(defs);
+  }
+
+  function ensurePreview() {
+    if (linkPreview) return;
+    linkPreview = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    linkPreview.setAttribute('class', 'wf-edge wf-edge-preview');
+    linkPreview.setAttribute('marker-end', 'url(#wf-arrow-preview)');
+    svg.appendChild(linkPreview);
+  }
+
+  function removePreview() {
+    if (linkPreview && linkPreview.parentNode) {
+      linkPreview.parentNode.removeChild(linkPreview);
+    }
+    linkPreview = null;
+  }
+
+  function updatePreview(clientX, clientY) {
+    var from = nodes.filter(function (n) { return n.key === pendingFrom; })[0];
+    if (!from) {
+      removePreview();
+      return;
+    }
+    linkLast = { x: clientX, y: clientY };
+    var fromEl = nodeEl(from.key);
+    var x1 = from.x + NODE_W;
+    var y1 = from.y + (fromEl ? fromEl.offsetHeight : 58) / 2;
+    var rect = canvas.getBoundingClientRect();
+    var x2 = (clientX - rect.left - view.x) / view.z;
+    var y2 = (clientY - rect.top - view.y) / view.z;
+    var dx = Math.max(40, Math.abs(x2 - x1) / 2);
+    ensurePreview();
+    linkPreview.setAttribute('d', 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + dx) + ' ' + y1
+      + ', ' + (x2 - dx) + ' ' + y2 + ', ' + x2 + ' ' + y2);
+    // Highlight the input port under the pointer so it is obvious where the link will land.
+    var hovered = document.elementFromPoint(clientX, clientY);
+    var target = hovered && hovered.closest ? hovered.closest('.wf-port.in') : null;
+    world.querySelectorAll('.wf-port.in.is-target').forEach(function (p) {
+      if (p !== target) p.classList.remove('is-target');
+    });
+    if (target) target.classList.add('is-target');
   }
 
   // 画布空白处按下拖动即平移；滚轮围绕指针缩放。
@@ -316,6 +471,10 @@
 
   document.getElementById('wf-delete-selected').addEventListener('click', deleteSelected);
   document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') {
+      disarm();
+      return;
+    }
     if ((event.key === 'Delete' || event.key === 'Backspace')
         && event.target.tagName !== 'INPUT' && event.target.tagName !== 'TEXTAREA') {
       deleteSelected();

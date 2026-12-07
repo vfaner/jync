@@ -23,6 +23,9 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import com.qqmu.jync.model.AppUser;
 import com.qqmu.jync.model.EtlWorkflow;
+import com.qqmu.jync.model.EtlWorkflowEdge;
+import com.qqmu.jync.model.EtlWorkflowEdgeCondition;
+import com.qqmu.jync.model.EtlWorkflowNode;
 import com.qqmu.jync.model.EtlWorkflowNodeRun;
 import com.qqmu.jync.model.EtlWorkflowNodeStatus;
 import com.qqmu.jync.model.EtlWorkflowRun;
@@ -186,6 +189,86 @@ class EtlWorkflowViewTest {
     }
 
     @Test
+    void theMonitorDrawsTheDagWithStatusColouredNodes() throws Exception {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(5L);
+        workflow.setName("graph");
+        workflow.setOwnerUsername("admin");
+        EtlWorkflowRun run = new EtlWorkflowRun();
+        run.setId(12L);
+        run.setWorkflowId(5L);
+        run.setStatus(EtlWorkflowRunStatus.SUCCESS);
+        run.setTriggerType("MANUAL");
+        when(workflowService.findById(5L)).thenReturn(Optional.of(workflow));
+        when(workflowService.runsOf(anyLong(), org.mockito.ArgumentMatchers.anyInt()))
+                .thenReturn(List.of(run));
+        when(workflowService.nodeRunsOf(12L)).thenReturn(List.of(
+                nodeRun(101L, 12L, 1L, 42L, EtlWorkflowNodeStatus.SUCCESS),
+                nodeRun(102L, 12L, 2L, 43L, EtlWorkflowNodeStatus.FAILED),
+                nodeRun(103L, 12L, 3L, 44L, EtlWorkflowNodeStatus.BLOCKED)));
+        when(workflowRunner.runOf(12L)).thenReturn(Optional.of(run));
+        when(workflowRunner.nodeTaskNames(12L)).thenReturn(java.util.Map.of(
+                42L, "dim-date", 43L, "fact-sale", 44L, "notify"));
+        when(workflowService.nodesOf(5L)).thenReturn(List.of(
+                node(1L, 5L, 42L, 40, 40),
+                node(2L, 5L, 43L, 280, 40),
+                node(3L, 5L, 44L, 520, 40)));
+        when(workflowService.edgesOf(5L)).thenReturn(List.of(
+                edge(5L, 1L, 2L, EtlWorkflowEdgeCondition.SUCCESS),
+                edge(5L, 2L, 3L, EtlWorkflowEdgeCondition.FAILURE)));
+
+        String html = page("/etl/workflows/5?run=12");
+
+        assertThat(html).contains("wf-monitor-canvas")
+                .contains("status-SUCCESS")
+                .contains("status-FAILED")
+                .contains("status-BLOCKED")
+                .contains("dim-date")
+                .contains("fact-sale")
+                .contains("cond-FAILURE")
+                .contains("wf-mon-arrow-success")
+                .contains("wf-mon-arrow-failure")
+                .contains("marker-end=\"url(#wf-mon-arrow-failure)\"")
+                .contains("Succeeded")
+                .contains("Failed")
+                .contains("Blocked")
+                .doesNotContain("??wf.");
+
+        String chinese = mvc.perform(get("/etl/workflows/5?run=12").with(asAdmin())
+                        .locale(java.util.Locale.CHINA))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(chinese).contains("已成功").contains("执行失败").contains("已阻断")
+                .doesNotContain("??wf.");
+    }
+
+    @Test
+    void theExecutionFlowCardShowsTheStructureBeforeAnyRun() throws Exception {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(6L);
+        workflow.setName("fresh");
+        workflow.setOwnerUsername("admin");
+        when(workflowService.findById(6L)).thenReturn(Optional.of(workflow));
+        when(workflowService.runsOf(anyLong(), org.mockito.ArgumentMatchers.anyInt()))
+                .thenReturn(List.of());
+        when(workflowService.activeRun(6L)).thenReturn(Optional.empty());
+        when(workflowRunner.isRunning(6L)).thenReturn(false);
+        when(workflowService.nodesOf(6L)).thenReturn(List.of(
+                node(1L, 6L, 42L, 40, 40), node(2L, 6L, 43L, 280, 40)));
+        when(workflowService.edgesOf(6L)).thenReturn(List.of(
+                edge(6L, 1L, 2L, EtlWorkflowEdgeCondition.SUCCESS)));
+
+        String html = page("/etl/workflows/6");
+
+        // The left card is the execution flow (structural DAG, grey nodes), not a second
+        // run-history card.
+        assertThat(html).contains("wf-monitor-canvas")
+                .contains("status-NONE")
+                .contains("Execution flow")
+                .doesNotContain("??wf.");
+    }
+
+    @Test
     void theCancelActionTargetsTheActiveRunNotTheSelectedHistoryRow() throws Exception {
         EtlWorkflow workflow = new EtlWorkflow();
         workflow.setId(4L);
@@ -211,6 +294,37 @@ class EtlWorkflowViewTest {
 
         assertThat(html).contains("/etl/workflows/runs/10/cancel")
                 .doesNotContain("/etl/workflows/runs/9/cancel");
+    }
+
+    private static EtlWorkflowNode node(Long id, Long workflowId, Long taskId, int x, int y) {
+        EtlWorkflowNode node = new EtlWorkflowNode();
+        node.setId(id);
+        node.setWorkflowId(workflowId);
+        node.setTaskId(taskId);
+        node.setPosX(x);
+        node.setPosY(y);
+        return node;
+    }
+
+    private static EtlWorkflowEdge edge(Long workflowId, Long from, Long to,
+                                        EtlWorkflowEdgeCondition condition) {
+        EtlWorkflowEdge edge = new EtlWorkflowEdge();
+        edge.setWorkflowId(workflowId);
+        edge.setFromNodeId(from);
+        edge.setToNodeId(to);
+        edge.setCondition(condition);
+        return edge;
+    }
+
+    private static EtlWorkflowNodeRun nodeRun(Long id, Long runId, Long nodeId, Long taskId,
+                                              EtlWorkflowNodeStatus status) {
+        EtlWorkflowNodeRun nodeRun = new EtlWorkflowNodeRun();
+        nodeRun.setId(id);
+        nodeRun.setRunId(runId);
+        nodeRun.setNodeId(nodeId);
+        nodeRun.setTaskId(taskId);
+        nodeRun.setStatus(status);
+        return nodeRun;
     }
 
     private String page(String url) throws Exception {
