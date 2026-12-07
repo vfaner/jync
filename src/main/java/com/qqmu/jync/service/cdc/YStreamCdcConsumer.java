@@ -1016,6 +1016,11 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                 CdcTableBinding binding = CdcTableBinding.of(metadataSchema, metadataTable, meta,
                         ctx.getConfig().targetTableName(meta.getName()),
                         Collections.emptyMap());
+                // YStream reports a DDL event without its statement, so the DDL-task path
+                // cannot rebuild it. The invalidated binding is re-read here on the next
+                // DML; align the target (nullable columns only) while no apply transaction
+                // is open instead of projecting the new column away forever.
+                CdcTargetColumnAutoAdd.addMissingNullableColumns(ctx, binding, stats);
                 cache.put(key, binding);
                 return binding;
             } catch (SQLException e) {

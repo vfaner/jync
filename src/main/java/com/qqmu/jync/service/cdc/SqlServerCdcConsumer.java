@@ -1752,6 +1752,11 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 CdcTableBinding b = CdcTableBinding.of(ci.schema, ci.table, meta,
                         ctx.getConfig().targetTableName(meta.getName()),
                         Collections.emptyMap());
+                // SQL Server CDC has no DDL statement in the row stream; cdc.ddl_history
+                // only gets us here when the capture instance was re-created. Align a
+                // target that lacks the newly captured nullable column while no apply
+                // transaction is open.
+                CdcTargetColumnAutoAdd.addMissingNullableColumns(ctx, b, stats);
                 cache.put(key, b);
                 negativeCachedAt.remove(key);
                 return b;

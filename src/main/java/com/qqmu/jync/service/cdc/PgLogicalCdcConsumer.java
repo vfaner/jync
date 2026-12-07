@@ -1587,6 +1587,14 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 throw new IllegalStateException(
                         "PG metadata read failed for " + qualified, e);
             }
+            // The logical stream has no DDL event: this metadata read (startup, or the
+            // refresh caused by a row whose shape changed) is the only notice that the
+            // source gained a column. Align the target here, outside every apply
+            // transaction, so the first write carrying the new column succeeds instead of
+            // projecting it away forever.
+            if (resolution.binding != null) {
+                CdcTargetColumnAutoAdd.addMissingNullableColumns(ctx, resolution.binding, stats);
+            }
             cache.put(qualified, resolution);
             return resolution;
         }
