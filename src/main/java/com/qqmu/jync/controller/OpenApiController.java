@@ -624,33 +624,28 @@ public class OpenApiController {
 
     @ExceptionHandler(NotFound.class)
     public ResponseEntity<String> notFound(NotFound e) {
-        return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                .contentType(MediaType.APPLICATION_JSON)
-                .body("{\"error\":\"" + e.getMessage() + "\"}");
+        return error(HttpStatus.NOT_FOUND, e.getMessage());
     }
 
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<String> badRequest(IllegalArgumentException e) {
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+        return error(HttpStatus.BAD_REQUEST, e.getMessage());
+    }
+
+    /** One JSON writer for every error body: hand-concatenating messages broke on quotes. */
+    private ResponseEntity<String> error(HttpStatus status, String message) {
+        return ResponseEntity.status(status)
                 .contentType(MediaType.APPLICATION_JSON)
-                .body("{\"error\":\"" + escape(e.getMessage()) + "\"}");
+                .body(json(Map.of("error", message == null ? "error.openapi.failed" : message)));
     }
 
     @ExceptionHandler(IllegalStateException.class)
     public ResponseEntity<String> conflict(IllegalStateException e) {
-        return ResponseEntity.status(HttpStatus.CONFLICT)
-                .contentType(MediaType.APPLICATION_JSON)
-                .body("{\"error\":\"" + escape(e.getMessage()) + "\"}");
+        return error(HttpStatus.CONFLICT, e.getMessage());
     }
 
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<String> denied(AccessDeniedException e) {
-        return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                .contentType(MediaType.APPLICATION_JSON)
-                .body("{\"error\":\"" + escape(e.getMessage()) + "\"}");
-    }
-
-    private static String escape(String value) {
-        return value == null ? "error.openapi.failed" : value.replace("\"", "'");
+        return error(HttpStatus.FORBIDDEN, e.getMessage());
     }
 }

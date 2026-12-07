@@ -13,6 +13,27 @@ import lombok.Setter;
 @Setter
 public class SyncProperties {
 
+    /**
+     * A copied YAML snippet with {@code poll-interval: 0} would spin the scheduler and flood
+     * the source; zero/negative batch or pool sizes degrade into per-row commits or hung
+     * borrows. Clamp once at binding time instead of defending every read site.
+     */
+    @jakarta.annotation.PostConstruct
+    void sanitize() {
+        pollInterval = Math.max(100L, pollInterval);
+        batchSize = clamp(batchSize, 1, 100_000);
+        fetchSize = clamp(fetchSize, 1, 100_000);
+        fullLoadBatchSize = clamp(fullLoadBatchSize, 1, 20_000);
+        fullLoadFetchSize = clamp(fullLoadFetchSize, 1, 100_000);
+        chunkSize = Math.max(0, chunkSize);
+        fullLoadParallelism = clamp(fullLoadParallelism, 1, 8);
+        maxPoolSize = clamp(maxPoolSize, 1, 100);
+    }
+
+    private static int clamp(int value, int min, int max) {
+        return Math.max(min, Math.min(max, value));
+    }
+
     /** Default polling interval in milliseconds. */
     private long pollInterval = 2000L;
 

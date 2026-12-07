@@ -105,20 +105,28 @@ public class StructureSyncService {
             if (projectOfKey(entry.getKey()) != projectId) {
                 continue;
             }
-            Iterator<PendingIndex> pending = entry.getValue().iterator();
-            while (pending.hasNext()) {
-                PendingIndex failed = pending.next();
+            // Snapshot + remove: queueFailedIndex can run on another project's cycle thread
+            // while this loop walks the list, and ArrayList iteration is not safe under that.
+            List<PendingIndex> snapshot;
+            synchronized (entry.getValue()) {
+                snapshot = new ArrayList<>(entry.getValue());
+            }
+            for (PendingIndex failed : snapshot) {
                 String indexSql = ctx.getTargetDialect().getCreateIndexSql(failed.index(),
                         ctx.getTargetSchema(), ctx.getConfig().targetTableName(sourceTable),
                         failed.sourceTable(), ctx.effectiveSourceType());
                 if (indexSql == null) {
                     // Retrying cannot help: the dialect refuses this index by design.
-                    pending.remove();
+                    synchronized (entry.getValue()) {
+                        entry.getValue().remove(failed);
+                    }
                     continue;
                 }
                 try {
                     executor.executeIdempotentCreate(indexSql);
-                    pending.remove();
+                    synchronized (entry.getValue()) {
+                        entry.getValue().remove(failed);
+                    }
                     recovered.add("Created previously-failed index " + failed.index().getName()
                             + " on " + sourceTable);
                 } catch (SQLException e) {
@@ -126,7 +134,13 @@ public class StructureSyncService {
                             failed.index().getName(), sourceTable, e.getMessage());
                 }
             }
-            if (entry.getValue().isEmpty()) {
+            boolean empty;
+            synchronized (entry.getValue()) {
+                empty = entry.getValue().isEmpty();
+            }
+            if (empty) {
+                // Outside the list lock: the map iterator takes bin locks internally, and
+                // queueFailedIndex already nests list-inside-bin.
                 entries.remove();
             }
         }
@@ -184,12 +198,14 @@ public class StructureSyncService {
         String key = pendingKey(projectId, sourceTable.getName());
         pendingIndexes.compute(key, (k, existing) -> {
             List<PendingIndex> list = existing == null ? new ArrayList<>() : existing;
-            for (PendingIndex queued : list) {
-                if (queued.index().getName().equalsIgnoreCase(index.getName())) {
-                    return list;
+            synchronized (list) {
+                for (PendingIndex queued : list) {
+                    if (queued.index().getName().equalsIgnoreCase(index.getName())) {
+                        return list;
+                    }
                 }
+                list.add(new PendingIndex(index, sourceTable));
             }
-            list.add(new PendingIndex(index, sourceTable));
             return list;
         });
     }

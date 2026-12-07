@@ -678,7 +678,16 @@ public class EtlWorkflowRunner {
                 : EtlWorkflowNodeStatus.FAILED);
         nodeRun.setErrorMessage(truncate(error));
         nodeRun.setFinishedAt(Instant.now());
-        nodeRuns.save(nodeRun);
+        try {
+            nodeRuns.save(nodeRun);
+        } catch (RuntimeException firstSaveFailure) {
+            // One retry: a transient metadata blip here would otherwise leave the row
+            // RUNNING while the outer finally releases the lease. A second failure
+            // propagates to the coordinator, which closes the rows and fails the run.
+            log.warn("Workflow node {} terminal save failed; retrying once: {}",
+                    nodeRun.getId(), firstSaveFailure.toString());
+            nodeRuns.save(nodeRun);
+        }
         } finally {
             if (leased) {
                 guard.release(nodeRun.getTaskId());

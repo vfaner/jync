@@ -148,6 +148,8 @@ public class DatabaseApiController {
     /** Driver class names advertised inside a jar, so the user need not know them. */
     @GetMapping("/discover-drivers")
     public ResponseEntity<Map<String, Object>> discoverDrivers(@RequestParam String jarPath) {
+        // Opens caller-named filesystem paths: a read-only role must not probe the server.
+        com.qqmu.jync.service.auth.AccessGuard.current().requireWritable();
         List<String> drivers = driverLoader.discoverDriverClasses(jarPath);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("success", true);

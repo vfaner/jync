@@ -296,8 +296,9 @@ public class EtlExecutionGuard {
      *
      * <p>The destructive operations use this — deleting a task, removing it from a batch,
      * changing its extraction SQL — so a definition cannot be pulled out from under a run on
-     * another node. A read failure reports "free", because the store being down also makes every
-     * start fail closed; there is nothing to protect against in that state.
+     * another node. They all follow it with {@link #lockForMutation}, which fails CLOSED when
+     * the store is unreachable, so a read failure here (reported as "free") can only affect
+     * display paths such as the workflow running badge, never let a mutation through.
      */
     public boolean isLeased(Long taskId) {
         return isLeased(taskKey(taskId));

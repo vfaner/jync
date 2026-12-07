@@ -41,7 +41,8 @@ public final class Pager {
     public static Pager of(Integer page, Integer size, long totalItems,
                            Integer spanLeft, Integer spanRight) {
         int sz = size != null && SIZES.contains(size) ? size : DEFAULT_SIZE;
-        int pages = (int) Math.max(1, (totalItems + sz - 1) / sz);
+        int pages = (int) Math.min(Integer.MAX_VALUE,
+                Math.max(1, (totalItems + sz - 1) / sz));
         int p = page == null ? 1 : Math.min(Math.max(1, page), pages);
         return new Pager(p, sz, totalItems, pages,
                 clampSpan(spanLeft, pages), clampSpan(spanRight, pages));
@@ -54,7 +55,7 @@ public final class Pager {
 
     /** Zero-based offset of this page's first row, for pageable repository queries. */
     public int firstIndex() {
-        return (page - 1) * size;
+        return (int) Math.min(Integer.MAX_VALUE, (long) (page - 1) * size);
     }
 
     /** Render slots: page numbers, with at most one ellipsis per side. */

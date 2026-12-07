@@ -80,6 +80,10 @@ public class CryptoUtil {
             return plain;
         }
         TextEncryptor current = encryptor;
+        // Re-submitting a stored value must not double-wrap (decrypt peels one layer only).
+        // A user-typed plaintext slipping through here would have to start with the prefix
+        // AND carry a valid AES-GCM tag for the current key, which the authentication tag
+        // makes cryptographically negligible; canDecrypt is what makes the shortcut safe.
         if (isEncrypted(plain) && canDecrypt(plain, current)) {
             return plain;
         }

@@ -206,6 +206,11 @@ final class OracleLiteralConverters {
                 || sqlType == Types.DOUBLE || sqlType == Types.FLOAT || sqlType == Types.REAL;
     }
 
+    /**
+     * Strict decimal/scientific grammar: [sign] digits[.digits] | [sign] .digits |
+     | [sign] digits [.digits] e[sign]digits. The old character-set check accepted "1.2.3"
+     * and "1e+", which then reached JDBC as numbers and parked healthy streams.
+     */
     private static boolean looksLikeNumber(String s) {
         if (s.isEmpty()) {
             return false;
@@ -214,16 +219,33 @@ final class OracleLiteralConverters {
         if (s.charAt(0) == '+' || s.charAt(0) == '-') {
             i = 1;
         }
-        boolean sawDigit = false;
-        for (; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (Character.isDigit(c)) {
-                sawDigit = true;
-            } else if (c != '.' && c != 'e' && c != 'E' && c != '+' && c != '-') {
+        int digits = 0;
+        for (; i < s.length() && Character.isDigit(s.charAt(i)); i++) {
+            digits++;
+        }
+        if (i < s.length() && s.charAt(i) == '.') {
+            i++;
+            for (; i < s.length() && Character.isDigit(s.charAt(i)); i++) {
+                digits++;
+            }
+        }
+        if (digits == 0) {
+            return false;
+        }
+        if (i < s.length() && (s.charAt(i) == 'e' || s.charAt(i) == 'E')) {
+            i++;
+            if (i < s.length() && (s.charAt(i) == '+' || s.charAt(i) == '-')) {
+                i++;
+            }
+            int expDigits = 0;
+            for (; i < s.length() && Character.isDigit(s.charAt(i)); i++) {
+                expDigits++;
+            }
+            if (expDigits == 0) {
                 return false;
             }
         }
-        return sawDigit;
+        return i == s.length();
     }
 
     private static Object parseNumber(String text) {
