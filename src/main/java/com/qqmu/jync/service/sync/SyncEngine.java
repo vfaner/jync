@@ -112,7 +112,10 @@ public class SyncEngine {
      * gained later; re-reading one table's columns every poll was the reason for the cache,
      * every ten minutes keeps that cost small without waiting for a restart.
      */
-    static final long SHAPE_REVERIFY_MS = 10 * 60_000L;
+    /** Default ten minutes; tests shorten it through this system property. */
+    static long shapeReverifyMs() {
+        return Long.getLong("jync.sync.shape-reverify-ms", 10 * 60_000L);
+    }
 
     /**
      * Project/table pairs already warned about exceeding the FULL_COMPARE row cap.
@@ -822,7 +825,7 @@ public class SyncEngine {
         String key = verifiedKey(ctx, targetTable);
         Long verifiedAt = verifiedTables.get(key);
         if (verifiedAt != null
-                && System.currentTimeMillis() - verifiedAt < SHAPE_REVERIFY_MS) {
+                && System.currentTimeMillis() - verifiedAt < shapeReverifyMs()) {
             return true;
         }
         String schema = ctx.getTargetSchema();

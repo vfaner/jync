@@ -30,7 +30,7 @@ v2.7.0 是功能版：把消息队列做成完整的业务出口与事件源（K
 - **Oracle ETL 同库误判**：运行前用 `V$DATABASE.DBID` 识别物理库，不再只比较 `DB_UNIQUE_NAME`；两个用同一镜像创建、都叫 FREE 但端口/DBID 不同的容器可以正常做 ETL。同时带上 CON_NAME 区分同一 CDB 的不同 PDB；PostgreSQL 回退身份加入 postmaster 启动时间，SQL Server 优先用 `database_guid`，不再只靠可能重复的 `ServerName`。身份探测失败时回退到主机/库名，仍保留同库保护。
 - **配置包遗漏 ETL 工作流**：导出/导入现在携带工作流、节点与条件边，导入时按原任务 id 重映射；空库校验也计入 `etl_workflow*` 表。
 - **同族自动建表丢失原生类型**：PG→PG 的 `json/jsonb` 不再落成 TEXT；Oracle→Oracle 的 `BINARY_FLOAT/BINARY_DOUBLE` 与内联精度的 `TIMESTAMP(n) WITH TIME ZONE` 保持原生声明；Oracle→达梦的 DATE 保留时分秒（按 TIMESTAMP 建）。MySQL 族 COLUMN_TYPE 保真、SQL Server 族与 PG 族既有白名单不变；用户自定义枚举 / 扩展类型、Oracle INTERVAL/ROWID/LONG、SQL Server XML/SQL_VARIANT/ROWVERSION 与跨族组合仍按设计走可移植落地。
-- **CDC 自动补齐新增可空列对无 DDL 流的引擎不生效**：PostgreSQL 逻辑解码、SQL Server CDC 与 YStream 的流里没有可执行的 DDL 语句，旧逻辑只能在目标缺列时永久裁剪该列。现在消费者在该表下一次被解析时（启动后的首个行事件、行形状变化、检测到源 DDL）读取源表元数据并对比目标结构，项目开启「自动补齐新增可空列」后自动补上可空列；表一直无变更时，消费者的周期扫描也会约每 10 分钟复核一次源元数据并补列（`jync.cdc.column-recheck-ms` 可调），非空列/主键列仍留给人工。MySQL binlog 与 Oracle / 达梦 LogMiner 的 DDL 待办路径不变。
+- **CDC 自动补齐新增可空列对无 DDL 流的引擎不生效**：PostgreSQL 逻辑解码、SQL Server CDC 与 YStream 的流里没有可执行的 DDL 语句，旧逻辑只能在目标缺列时永久裁剪该列。现在消费者在该表下一次被解析时（启动后的首个行事件、行形状变化、检测到源 DDL）读取源表元数据并对比目标结构，项目开启「自动补齐新增可空列」后自动补上可空列；表一直无变更时，消费者的周期扫描也会约每 10 分钟复核一次源元数据并补列（`jync.cdc.column-recheck-ms` 可调），非空列/主键列仍留给人工。轮询模式的形状复核间隔可用 `jync.sync.shape-reverify-ms` 调整（默认 10 分钟）。真库验收：PG CDC（含空闲表）、PG 轮询（结构同步关闭）、MySQL binlog 仅 DDL 三种场景均自动补列并携带新列值。MySQL binlog 与 Oracle / 达梦 LogMiner 的 DDL 待办路径不变。
 
 ## 升级
 
