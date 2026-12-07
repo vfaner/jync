@@ -473,6 +473,14 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
      * failure leaves the existing tables streaming and is retried on the next scan.
      */
     private void reconcileAutoSync(long projectId, String serviceName) {
+        // Runs on the same 60s tick but is throttled to 10 minutes inside the service and
+        // gated on the auto-add switch, so it costs nothing when the feature is off.
+        try {
+            baselineService.recheckMissingColumns(ctx);
+        } catch (RuntimeException e) {
+            log.debug("Project {}: idle column re-check failed: {}", projectId, e.toString());
+        }
+
         if (!ctx.getConfig().isAutoSyncNewTables()) {
             return;
         }

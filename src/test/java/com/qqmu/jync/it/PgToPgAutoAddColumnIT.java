@@ -70,8 +70,11 @@ class PgToPgAutoAddColumnIT extends PgCdcHarnessIT {
             st.execute("CREATE SCHEMA IF NOT EXISTS " + TARGET_SCHEMA);
             st.execute("CREATE TABLE public.auto_t (id BIGINT PRIMARY KEY, name VARCHAR(64))");
             st.execute("INSERT INTO public.auto_t VALUES (1, 'seed')");
+            st.execute("DROP TABLE IF EXISTS public.idle_t");
+            st.execute("CREATE TABLE public.idle_t (id BIGINT PRIMARY KEY, v VARCHAR(32))");
+            st.execute("INSERT INTO public.idle_t VALUES (1, 'quiet')");
         }
-        Project project = newProject("pg-auto-add", cdcConfigWithAutoAdd("auto_t"));
+        Project project = newProject("pg-auto-add", cdcConfigWithAutoAdd("auto_t", "idle_t"));
         manager.ensureStarted(project);
         try {
             waitFor("baseline done", 60_000, () -> positionStore.find(project.getId())
@@ -84,10 +87,15 @@ class PgToPgAutoAddColumnIT extends PgCdcHarnessIT {
                 st.execute("ALTER TABLE public.auto_t ADD COLUMN region VARCHAR(32)");
                 st.execute("INSERT INTO public.auto_t VALUES (2, 'streamed', 'north')");
                 st.execute("UPDATE public.auto_t SET region = 'south' WHERE id = 1");
+                // idle_t gets a column but NO further writes: only the periodic re-check
+                // can bring it to the target.
+                st.execute("ALTER TABLE public.idle_t ADD COLUMN note VARCHAR(32)");
             }
 
             waitFor("target gained the region column", 60_000,
                     () -> targetHasColumn("region"));
+            waitFor("idle table gained its column without any write", 60_000,
+                    () -> targetHasColumnIn("idle_t", "note"));
             waitFor("new column values arrived", 30_000, () -> {
                 try (Connection tgt = targetJdbc(); Statement st = tgt.createStatement();
                      ResultSet rs = st.executeQuery("SELECT id, region FROM "
@@ -111,10 +119,14 @@ class PgToPgAutoAddColumnIT extends PgCdcHarnessIT {
     }
 
     private boolean targetHasColumn(String column) {
+        return targetHasColumnIn("auto_t", column);
+    }
+
+    private boolean targetHasColumnIn(String table, String column) {
         try (Connection tgt = targetJdbc(); Statement st = tgt.createStatement();
              ResultSet rs = st.executeQuery("SELECT count(*) FROM information_schema.columns"
                      + " WHERE table_schema = '" + TARGET_SCHEMA
-                     + "' AND table_name = 'auto_t' AND column_name = '" + column + "'")) {
+                     + "' AND table_name = '" + table + "' AND column_name = '" + column + "'")) {
             return rs.next() && rs.getLong(1) > 0;
         } catch (Exception e) {
             return false;

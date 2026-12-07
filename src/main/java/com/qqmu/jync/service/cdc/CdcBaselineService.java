@@ -4,6 +4,8 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.function.BooleanSupplier;
@@ -392,6 +394,71 @@ public class CdcBaselineService {
      *
      * @return true when at least one table was added and loaded
      */
+    /**
+     * Idle-table companion of {@link CdcTargetColumnAutoAdd}: engines whose stream carries no
+     * DDL (PG logical decoding, SQL Server CDC, YStream) otherwise learn about a new source
+     * column only from the next row event of that table. The consumers' periodic scan calls
+     * this; every ten minutes it re-reads the source metadata of the synced tables and adds
+     * missing nullable columns, so an idle table's target catches up without any write.
+     */
+    private final Map<String, Long> columnRecheckAt = new ConcurrentHashMap<>();
+
+    /** Default ten minutes; tests shorten it through this system property. */
+    static long columnRecheckMs() {
+        return Long.getLong("jync.cdc.column-recheck-ms", 10 * 60_000L);
+    }
+
+    public void recheckMissingColumns(SyncContext ctx) {
+        if (ctx == null || ctx.getConfig() == null || ctx.getProject() == null
+                || !ctx.getConfig().isCdcAutoAddColumns()
+                || ctx.getProject().getTargetKindOrDefault() != SyncTargetKind.JDBC) {
+            return;
+        }
+        CaptureStrategy strategy = ctx.getConfig().getCaptureStrategyOrDefault();
+        if (strategy != CaptureStrategy.PG_LOGICAL_CDC
+                && strategy != CaptureStrategy.SQLSERVER_CDC
+                && strategy != CaptureStrategy.YSTREAM_CDC) {
+            return;
+        }
+        String key = ctx.projectId() + ":columns";
+        long now = System.currentTimeMillis();
+        Long last = columnRecheckAt.get(key);
+        if (last != null && now - last < columnRecheckMs()) {
+            return;
+        }
+        columnRecheckAt.put(key, now);
+        try (Connection source = dataSourceManager.getConnection(ctx.getSourceConfig());
+             Connection target = dataSourceManager.getConnection(ctx.getTargetConfig())) {
+            java.util.Collection<String> tables = ctx.getConfig().getTables();
+            if (tables == null || tables.isEmpty()) {
+                tables = ctx.getSourceReader().listTableNames(source, ctx.getSourceSchema());
+            }
+            for (String table : tables) {
+                if (table == null || !ctx.getConfig().includesTable(table)) {
+                    continue;
+                }
+                String targetTable = ctx.getConfig().targetTableName(table);
+                if (!com.qqmu.jync.util.TargetTableVerifier.tableExists(target,
+                        ctx.getTargetSchema(), targetTable, ctx.effectiveTargetType(),
+                        ctx.targetPreservesIdentifierCase())) {
+                    continue; // not created yet; the baseline's structure phase owns it
+                }
+                TableMeta meta = ctx.getSourceReader()
+                        .readTable(source, ctx.getSourceSchema(), table);
+                if (meta == null || !meta.hasPrimaryKey()) {
+                    continue;
+                }
+                CdcTargetColumnAutoAdd.addMissingNullableColumns(ctx,
+                        CdcTableBinding.of(ctx.getSourceSchema(), table, meta, targetTable,
+                                java.util.Collections.emptyMap()),
+                        null);
+            }
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Project {}: idle column re-check skipped: {}", ctx.projectId(),
+                    e.toString());
+        }
+    }
+
     public boolean reconcileAutoSync(SyncContext ctx) throws Exception {
         return reconcileAutoSync(ctx, null);
     }
