@@ -91,9 +91,13 @@ final class EtlDatabaseIdentity {
                             + "current_database(), current_schema()");
         } catch (SQLException first) {
             try {
+                // Container IP:port is often 127.0.0.1:5432 in every container; the
+                // postmaster start time is identical for two aliases of one server and
+                // differs between independently started containers.
                 return query(connection,
                         "SELECT CONCAT(COALESCE(inet_server_addr()::text, ''), ':', "
-                                + "COALESCE(inet_server_port()::text, '')), "
+                                + "COALESCE(inet_server_port()::text, ''), '/', "
+                                + "pg_postmaster_start_time()::text), "
                                 + "current_database(), current_schema()");
             } catch (SQLException ignored) {
                 return null;
@@ -107,7 +111,8 @@ final class EtlDatabaseIdentity {
         // physical database even though they listen on different ports.
         try {
             return query(connection,
-                    "SELECT TO_CHAR(DBID), NAME, "
+                    "SELECT TO_CHAR(DBID), "
+                            + "NAME || '/' || SYS_CONTEXT('USERENV','CON_NAME'), "
                             + "SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM V$DATABASE");
         } catch (SQLException e) {
             // V$DATABASE may not be readable by a minimal ETL account. SERVER_HOST differs
@@ -117,7 +122,8 @@ final class EtlDatabaseIdentity {
                         "SELECT SYS_CONTEXT('USERENV','SERVER_HOST') || '/' "
                                 + "|| SYS_CONTEXT('USERENV','DB_NAME') || '/' "
                                 + "|| COALESCE(NULLIF(SYS_CONTEXT('USERENV','DB_UNIQUE_NAME'), ''), "
-                                + "SYS_CONTEXT('USERENV','DB_NAME')), "
+                                + "SYS_CONTEXT('USERENV','DB_NAME')) || '/' "
+                                + "|| SYS_CONTEXT('USERENV','CON_NAME'), "
                                 + "SYS_CONTEXT('USERENV','DB_NAME'), "
                                 + "SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual");
             } catch (SQLException ignored) {
@@ -127,12 +133,20 @@ final class EtlDatabaseIdentity {
     }
 
     private static Identity sqlServer(Connection connection) {
+        // database_guid is unique per database; ServerName is not (cloned containers can
+        // share it). Restored copies share the GUID, which conservatively counts as one.
         try {
             return query(connection,
-                    "SELECT CONVERT(varchar(256), SERVERPROPERTY('ServerName')), "
-                            + "DB_NAME(), SCHEMA_NAME()");
+                    "SELECT CONVERT(varchar(36), database_guid), DB_NAME(), SCHEMA_NAME() "
+                            + "FROM sys.databases WHERE database_id = DB_ID()");
         } catch (SQLException e) {
-            return null;
+            try {
+                return query(connection,
+                        "SELECT CONVERT(varchar(256), SERVERPROPERTY('ServerName')), "
+                                + "DB_NAME(), SCHEMA_NAME()");
+            } catch (SQLException ignored) {
+                return null;
+            }
         }
     }
 

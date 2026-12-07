@@ -26,7 +26,7 @@ v2.7.0 是功能版：把消息队列做成完整的业务出口与事件源（K
 - **PostgreSQL 文本列被建成 serial**：PgJDBC 对任何 `nextval(...)` 默认值都报自增，旧逻辑把 `varchar` 文本列映射成 SERIAL。现在非整数/非精确小数的自增标记在元数据层统一清掉，且建表时丢弃 `nextval(...)` 这类源库序列默认值（普通文本默认值仍保留），覆盖所有数据库。
 - **PostgreSQL 元数据库下 ETL 任务页 500**：Hibernate 7 把可空 `:q` 推断成 `bytea`，PG 报 `function lower(bytea) does not exist`；ETL 任务/批次的 8 处检索谓词改为 `cast(:q as string)`，空查询与名称查询均有回归测试。
 - **一源多目标的额外数据库目标未校验归属**：保存与启动此前只检查角色，直接 POST 可引用其他账号的 TARGET 连接并写入。现在保存、克隆与启动都要求当前账号可编辑该连接。
-- **Oracle ETL 同库误判**：运行前用 `V$DATABASE.DBID` 识别物理库，不再只比较 `DB_UNIQUE_NAME`；两个用同一镜像创建、都叫 FREE 但端口/DBID 不同的容器可以正常做 ETL。身份探测失败时回退到 SERVER_HOST + DB_NAME + DB_UNIQUE_NAME，仍保留同库保护。
+- **Oracle ETL 同库误判**：运行前用 `V$DATABASE.DBID` 识别物理库，不再只比较 `DB_UNIQUE_NAME`；两个用同一镜像创建、都叫 FREE 但端口/DBID 不同的容器可以正常做 ETL。同时带上 CON_NAME 区分同一 CDB 的不同 PDB；PostgreSQL 回退身份加入 postmaster 启动时间，SQL Server 优先用 `database_guid`，不再只靠可能重复的 `ServerName`。身份探测失败时回退到主机/库名，仍保留同库保护。
 - **同族自动建表丢失原生类型**：PG→PG 的 `json/jsonb` 不再落成 TEXT；Oracle→Oracle 的 `BINARY_FLOAT/BINARY_DOUBLE` 与内联精度的 `TIMESTAMP(n) WITH TIME ZONE` 保持原生声明；Oracle→达梦的 DATE 保留时分秒（按 TIMESTAMP 建）。MySQL 族 COLUMN_TYPE 保真、SQL Server 族与 PG 族既有白名单不变；用户自定义枚举 / 扩展类型、Oracle INTERVAL/ROWID/LONG、SQL Server XML/SQL_VARIANT/ROWVERSION 与跨族组合仍按设计走可移植落地。
 - **CDC 自动补齐新增可空列对无 DDL 流的引擎不生效**：PostgreSQL 逻辑解码、SQL Server CDC 与 YStream 的流里没有可执行的 DDL 语句，旧逻辑只能在目标缺列时永久裁剪该列。现在消费者在该表下一次被解析时（启动后的首个行事件、行形状变化、检测到源 DDL）读取源表元数据并对比目标结构，项目开启「CDC 自动补齐新增可空列」后自动补上可空列；表一直无变更时目标列会等到下一次变更才出现，非空列/主键列仍留给人工。MySQL binlog 与 Oracle / 达梦 LogMiner 的 DDL 待办路径不变。
 
