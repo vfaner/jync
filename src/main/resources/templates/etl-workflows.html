@@ -41,7 +41,17 @@
             </div>
 
             <div th:unless="${#lists.isEmpty(workflows)}" class="tbl-wrap">
-                <table class="tbl">
+                <!--/* 固定列宽：名称吃掉剩余空间，其余列按内容定量，
+                       表头与数值不会因某行内容长短而左右漂移。 */-->
+                <table class="tbl wf-list">
+                    <colgroup>
+                        <col>
+                        <col style="width:88px">
+                        <col style="width:150px">
+                        <col style="width:150px">
+                        <col style="width:210px">
+                        <col style="width:168px" th:if="${canWrite}">
+                    </colgroup>
                     <thead>
                     <tr>
                         <th th:text="#{common.name}">Name</th>
@@ -56,7 +66,8 @@
                     <tr th:each="wf : ${workflows}">
                         <td style="font-weight:600">
                             <a th:href="@{/etl/workflows/{id}(id=${wf.id})}" th:text="${wf.name}">name</a>
-                            <div class="small muted" th:if="${wf.description}" th:text="${wf.description}">desc</div>
+                            <div class="small muted wf-list-desc" th:if="${wf.description}"
+                                 th:text="${wf.description}" th:title="${wf.description}">desc</div>
                         </td>
                         <td class="num" th:text="${nodeCounts.get(wf.id)}">0</td>
                         <td class="mono small" th:text="${wf.cronExpression ?: '—'}">cron</td>
@@ -76,7 +87,7 @@
                             <span class="small muted" th:if="${run != null and run.startedAt != null}"
                                   th:text="${#temporals.format(run.startedAt, 'MM-dd HH:mm:ss')}">—</span>
                         </td>
-                        <td th:if="${canWrite}">
+                        <td th:if="${canWrite}" class="num">
                             <div class="btn-row" style="justify-content:flex-end"
                                  th:if="${access.canEdit(wf.ownerUsername)}">
                                 <button type="button" class="btn-icon is-ok" data-role="api-btn"

@@ -364,6 +364,9 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 /* 运行历史里选中的那一行：与监控卡对应。 */
 .tbl tr.is-active > td { background: color-mix(in srgb, var(--brand) 6%, transparent); }
 
+.wf-list-desc { max-width: 460px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-weight: 400; margin-top: 2px; }
+
 /* ─── ETL 工作流画布 ─────────────────────────────────────
    节点/连线/端口全部走既有设计变量，暗色主题自动跟随。 */
 .wf-editor { display: grid; grid-template-columns: 280px 1fr; gap: 16px; align-items: start;
