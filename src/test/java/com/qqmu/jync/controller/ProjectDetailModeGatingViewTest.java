@@ -440,6 +440,16 @@ class ProjectDetailModeGatingViewTest {
 
     @Test
     @WithMockUser(roles = "ADMIN")
+    void theAutoAddColumnsSwitchIsOfferedToPollingProjectsToo() throws Exception {
+        // Polling projects pick up new source columns through the same switch (target-shape
+        // re-check), so hiding it behind cdcActive left them with no way to opt in.
+        stubProject(SyncTargetKind.JDBC, CaptureStrategy.POLLING, false);
+
+        assertThat(renderDetail()).contains("name=\"cdcAutoAddColumns\"");
+    }
+
+    @Test
+    @WithMockUser(roles = "ADMIN")
     void aDmPollingProjectAlsoRendersTheArchiveCardForTheClientSideStrategyToggle() throws Exception {
         // The strategy radio switches without a reload. If the card were emitted only for the
         // saved LOGMINER_CDC value, choosing LogMiner would not reveal it until the operator

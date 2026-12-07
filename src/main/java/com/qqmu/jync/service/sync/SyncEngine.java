@@ -99,13 +99,20 @@ public class SyncEngine {
      * {@code projectId:targetSchema:targetTableName} (upper-cased).
      *
      * <p>In-memory on purpose: the check is one round of {@code DatabaseMetaData.getColumns}
-     * per table, so it runs once per process lifetime, not once per poll. A table fixed
-     * manually after being flagged is picked up after a restart (or by resetting the project,
-     * which evicts the key). The verdict is also dropped when that table's data sync fails
-     * ({@link #forgetVerifiedShape}): the target may have been altered after the check, and a
-     * stale verdict would keep the repair path from ever running again.
+     * per table, so it runs at most once per {@link #SHAPE_REVERIFY_MS} instead of once per
+     * poll. A table fixed manually after being flagged is picked up at the next re-verify (or
+     * by resetting the project, which evicts the key). The verdict is also dropped when that
+     * table's data sync fails ({@link #forgetVerifiedShape}): the target may have been altered
+     * after the check, and a stale verdict would keep the repair path from running again.
      */
-    private final Set<String> verifiedTables = ConcurrentHashMap.newKeySet();
+    private final Map<String, Long> verifiedTables = new ConcurrentHashMap<>();
+
+    /**
+     * How long a shape verdict stays valid. A running project must notice columns the source
+     * gained later; re-reading one table's columns every poll was the reason for the cache,
+     * every ten minutes keeps that cost small without waiting for a restart.
+     */
+    static final long SHAPE_REVERIFY_MS = 10 * 60_000L;
 
     /**
      * Project/table pairs already warned about exceeding the FULL_COMPARE row cap.
@@ -757,7 +764,7 @@ public class SyncEngine {
             if (!structureSync.hasPendingIndexes(ctx.projectId(), table.getName())) {
                 stateWriter.saveSnapshot(ctx.projectId(), ObjectType.TABLE, table.getName(), table);
             }
-            verifiedTables.add(verifiedKey(ctx, targetTable));
+            verifiedTables.put(verifiedKey(ctx, targetTable), System.currentTimeMillis());
         } else if (outcome.applied && outcome.detail != null
                 && outcome.detail.startsWith("Table already present")) {
             // 表已存在但不是我们这轮建的：核对列形状，不合规就拦住数据同步。
@@ -804,7 +811,7 @@ public class SyncEngine {
 
     /**
      * Verifies that an existing target table's columns can receive the source table, unless
-     * this process already verified that pair.
+     * a verdict for that pair is still inside its re-verify window.
      *
      * @return false (with an error logged and added to the result) when the shape is
      *     incompatible; true when compatible or the metadata query itself could not run
@@ -813,7 +820,9 @@ public class SyncEngine {
     private boolean verifyShapeIfNeeded(TableMeta table, Connection targetConn, SyncContext ctx,
                                         SyncResult result, String targetTable) {
         String key = verifiedKey(ctx, targetTable);
-        if (verifiedTables.contains(key)) {
+        Long verifiedAt = verifiedTables.get(key);
+        if (verifiedAt != null
+                && System.currentTimeMillis() - verifiedAt < SHAPE_REVERIFY_MS) {
             return true;
         }
         String schema = ctx.getTargetSchema();
@@ -839,7 +848,7 @@ public class SyncEngine {
             return false;
         }
         warnAboutExtraNotNullColumns(targetConn, ctx, table, targetTable, schema);
-        verifiedTables.add(key);
+        verifiedTables.put(key, System.currentTimeMillis());
         return true;
     }
 
@@ -890,11 +899,17 @@ public class SyncEngine {
      */
     private String repairMissingColumns(Connection targetConn, SyncContext ctx, TableMeta table,
                                         String targetTable, String schema, String reason) {
-        if (!ctx.getConfig().isSyncStructure()) {
+        boolean structureOn = ctx.getConfig().isSyncStructure();
+        if (!structureOn && !ctx.getConfig().isCdcAutoAddColumns()) {
+            // Structure sync off AND the auto-add switch off: "Jync does not alter the target
+            // schema" is the semantics the operator chose; the shape error stays theirs.
             return reason;
         }
         try {
-            List<String> added = structureSync.addMissingColumns(targetConn, ctx, targetTable, table);
+            // With structure sync the full column diff may be applied (it is the switch that
+            // owns schema changes); with only the auto-add switch, stay in the safe subset.
+            List<String> added = structureSync.addMissingColumns(targetConn, ctx, targetTable,
+                    table, !structureOn);
             if (added.isEmpty()) {
                 // 没有缺列可补（类型不符、身份列不合规之类），原判不变。
                 return reason;
@@ -2108,7 +2123,7 @@ public class SyncEngine {
         String prefix = projectId + ":";
         lastRowCountAudit.keySet().removeIf(key -> key.startsWith(prefix));
         lastRowCountSurplus.keySet().removeIf(key -> key.startsWith(prefix));
-        verifiedTables.removeIf(key -> key.startsWith(prefix));
+        verifiedTables.keySet().removeIf(key -> key.startsWith(prefix));
         warnedOversizedFullCompare.removeIf(key -> key.startsWith(prefix));
         warnedDeletionSkips.removeIf(key -> key.startsWith(prefix));
         structureSync.evictProject(projectId);

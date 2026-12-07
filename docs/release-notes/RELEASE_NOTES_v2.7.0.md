@@ -15,6 +15,7 @@ v2.7.0 是功能版：把消息队列做成完整的业务出口与事件源（K
 - **连接管理分源 / 目标 Tab 与名称搜索**：数据库连接页按「源连接 / 目标连接」分 Tab 维护，各自保留分页与搜索；实时同步列表新增任务名称搜索（分页保留条件）。搜索改为一行式（输入框+按钮）并靠右留白；源/目标二级 Tab 使用胶囊分段样式，与顶部主 Tab 区分。
 - **CSV 批量导入**：连接、ETL 任务、实时同步任务各提供模板下载与导入；表头跟随当前界面语言（中/英均可导入），模板内置 `# `（井号+空格）注释示例行（导入跳过；名称以 `#` 开头的真实行仍会导入）；逐行报错、成功行保留，单文件最多 5000 行。
 - **AI 运维助手**：新增 `list_etl_workflows` 工具；`project_status`、`cdc_status`、`list_kafka_targets` 与 ETL 状态工具覆盖消息队列目标/源与工作流；知识库补充 RocketMQ、工作流、开放集成、同族类型保真与调度权约定。
+- **轮询模式自动补齐新增列**：「自动补齐新增可空列」开关不再只属于 CDC——轮询项目约每 10 分钟复核一次目标表形状，源端新增的可空列会自动补到目标（结构同步开启时每轮复核且不限可空列）；开关在轮询项目详情页同样显示。
 - **达梦 LogMiner 按需切换归档**：达梦源的项目详情新增「达梦日志归档」卡（只对达梦源渲染，并随当前所选策略即时显隐），说明 DM 只能挖掘归档文件，并提供 `dmSwitchArchiveOnDemand`：检测到 `V$RLOG.FILE_LSN` 高于归档高水位时执行 `ALTER SYSTEM SWITCH LOGFILE`（最多每 5 秒一次），需挖掘账号具备 `ALTER SYSTEM` 权限。DM8 8.1.2.128 实测归档进程会持续追赶 redo（空闲 20 秒 `FILE_LSN` 与归档高水位同步前进，新增行无需切换即可被挖掘），开关用于归档高水位落后的环境。
 
 ## 优化
@@ -29,7 +30,7 @@ v2.7.0 是功能版：把消息队列做成完整的业务出口与事件源（K
 - **Oracle ETL 同库误判**：运行前用 `V$DATABASE.DBID` 识别物理库，不再只比较 `DB_UNIQUE_NAME`；两个用同一镜像创建、都叫 FREE 但端口/DBID 不同的容器可以正常做 ETL。同时带上 CON_NAME 区分同一 CDB 的不同 PDB；PostgreSQL 回退身份加入 postmaster 启动时间，SQL Server 优先用 `database_guid`，不再只靠可能重复的 `ServerName`。身份探测失败时回退到主机/库名，仍保留同库保护。
 - **配置包遗漏 ETL 工作流**：导出/导入现在携带工作流、节点与条件边，导入时按原任务 id 重映射；空库校验也计入 `etl_workflow*` 表。
 - **同族自动建表丢失原生类型**：PG→PG 的 `json/jsonb` 不再落成 TEXT；Oracle→Oracle 的 `BINARY_FLOAT/BINARY_DOUBLE` 与内联精度的 `TIMESTAMP(n) WITH TIME ZONE` 保持原生声明；Oracle→达梦的 DATE 保留时分秒（按 TIMESTAMP 建）。MySQL 族 COLUMN_TYPE 保真、SQL Server 族与 PG 族既有白名单不变；用户自定义枚举 / 扩展类型、Oracle INTERVAL/ROWID/LONG、SQL Server XML/SQL_VARIANT/ROWVERSION 与跨族组合仍按设计走可移植落地。
-- **CDC 自动补齐新增可空列对无 DDL 流的引擎不生效**：PostgreSQL 逻辑解码、SQL Server CDC 与 YStream 的流里没有可执行的 DDL 语句，旧逻辑只能在目标缺列时永久裁剪该列。现在消费者在该表下一次被解析时（启动后的首个行事件、行形状变化、检测到源 DDL）读取源表元数据并对比目标结构，项目开启「CDC 自动补齐新增可空列」后自动补上可空列；表一直无变更时目标列会等到下一次变更才出现，非空列/主键列仍留给人工。MySQL binlog 与 Oracle / 达梦 LogMiner 的 DDL 待办路径不变。
+- **CDC 自动补齐新增可空列对无 DDL 流的引擎不生效**：PostgreSQL 逻辑解码、SQL Server CDC 与 YStream 的流里没有可执行的 DDL 语句，旧逻辑只能在目标缺列时永久裁剪该列。现在消费者在该表下一次被解析时（启动后的首个行事件、行形状变化、检测到源 DDL）读取源表元数据并对比目标结构，项目开启「自动补齐新增可空列」后自动补上可空列；表一直无变更时目标列会等到下一次变更才出现，非空列/主键列仍留给人工。MySQL binlog 与 Oracle / 达梦 LogMiner 的 DDL 待办路径不变。
 
 ## 升级
 

@@ -2,6 +2,7 @@ package com.qqmu.jync.service.sync;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -400,7 +401,7 @@ class SyncEngineSnapshotGuardTest {
         verify(stateWriter).recordLog(eq(PROJECT_ID), eq(ObjectType.TABLE), eq("ORDERS"),
                 eq(ChangeType.ERROR), contains("missing column NAME"), eq(false), eq(0L));
         // 结构同步关着 = 不许改人家的目标库结构，这种情况只能报告，不能补列。
-        verify(structureSync, never()).addMissingColumns(any(), any(), any(), any());
+        verify(structureSync, never()).addMissingColumns(any(), any(), any(), any(), anyBoolean());
     }
 
     @Test
@@ -415,7 +416,7 @@ class SyncEngineSnapshotGuardTest {
         stubSuccessfulDataPhase();
         when(targetReader.listTableNames(any(), any())).thenReturn(List.of("ORDERS"));
         // 让 mock 真的在目标库上补列：校验是拿真实元数据复核的，只返回个名字不够。
-        when(structureSync.addMissingColumns(any(), any(), any(), any())).thenAnswer(inv -> {
+        when(structureSync.addMissingColumns(any(), any(), any(), any(), anyBoolean())).thenAnswer(inv -> {
             try (java.sql.Statement st = targetConn.createStatement()) {
                 st.execute("ALTER TABLE ORDERS ADD COLUMN NAME VARCHAR(50)");
             }
@@ -443,7 +444,7 @@ class SyncEngineSnapshotGuardTest {
         when(changeDetector.detect(eq(PROJECT_ID), any(), any(), any())).thenReturn(List.of());
         stubSuccessfulDataPhase();
         when(targetReader.listTableNames(any(), any())).thenReturn(List.of("ORDERS"));
-        when(structureSync.addMissingColumns(any(), any(), any(), any())).thenReturn(List.of());
+        when(structureSync.addMissingColumns(any(), any(), any(), any(), anyBoolean())).thenReturn(List.of());
 
         SyncResult result = engine.runCycle(ctx(true, true), () -> true);
 

@@ -323,7 +323,7 @@ public class StructureSyncService {
         // 能做；列真的缺了，让形状预检把错误报出来，由用户决定。
         boolean mayAlterExisting = ctx.getConfig().isSyncStructure();
         List<String> addedColumns = created || !mayAlterExisting ? List.of()
-                : addMissingColumns(targetConn, ctx, targetTable, table);
+                : addMissingColumns(targetConn, ctx, targetTable, table, false);
 
         // A comment edited at the source reaches the target only through an explicit ALTER:
         // CREATE TABLE ... COMMENT is a no-op once the table exists, and the comment is not
@@ -429,12 +429,13 @@ public class StructureSyncService {
      *     reporting success would have the engine save the snapshot and lose the retry record.
      */
     public List<String> addMissingColumns(Connection targetConn, SyncContext ctx,
-                                          String targetTable, TableMeta table)
+                                          String targetTable, TableMeta table,
+                                          boolean nullableOnly)
             throws SQLException {
         SqlDialect dialect = ctx.getTargetDialect();
-        List<ColumnMeta> missing = TargetTableVerifier.missingColumns(targetConn,
+        List<ColumnMeta> missing = filterAddable(TargetTableVerifier.missingColumns(targetConn,
                 ctx.getTargetSchema(), targetTable, table, ctx.effectiveTargetType(),
-                ctx.targetPreservesIdentifierCase());
+                ctx.targetPreservesIdentifierCase()), nullableOnly);
         if (missing.isEmpty()) {
             return List.of();
         }
@@ -451,6 +452,23 @@ public class StructureSyncService {
         log.info("Added missing column(s) {} to target table {} (project {})",
                 String.join(", ", added), targetTable, ctx.projectId());
         return added;
+    }
+
+    /**
+     * The safe subset: nullable, non-key, non-identity columns. When any missing column is
+     * mandatory the whole table is left alone — existing rows have nothing to fill it with,
+     * and a half-applied diff is worse than a clear error.
+     */
+    static List<ColumnMeta> filterAddable(List<ColumnMeta> missing, boolean nullableOnly) {
+        if (!nullableOnly) {
+            return missing;
+        }
+        for (ColumnMeta column : missing) {
+            if (!column.isNullable() || column.isPrimaryKey() || column.isAutoIncrement()) {
+                return List.of();
+            }
+        }
+        return missing;
     }
 
     /**

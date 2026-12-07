@@ -103,7 +103,7 @@ class StructureSyncServiceIndexDdlContextTest {
         note.setSize(100);
         table.getColumns().add(note);
 
-        structure.addMissingColumns(rawTarget, ctx, "T", table);
+        structure.addMissingColumns(rawTarget, ctx, "T", table, false);
 
         assertThat(dialect.seenColumns).containsExactly(table);
     }
