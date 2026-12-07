@@ -355,17 +355,29 @@ public class KafkaTargetService {
         return out;
     }
 
+    /**
+     * Shared probe pool: the list page re-probes on every cache miss, and creating (and
+     * tearing down) a thread pool per request wasted threads for work that is mostly
+     * waiting on broker sockets.
+     */
+    private final ExecutorService probePool = Executors.newFixedThreadPool(
+            HEALTH_PARALLELISM, runnable -> {
+                Thread thread = new Thread(runnable, "kafka-health");
+                thread.setDaemon(true);
+                return thread;
+            });
+
+    @jakarta.annotation.PreDestroy
+    void shutdownProbePool() {
+        probePool.shutdownNow();
+    }
+
     private void probeAll(List<KafkaTarget> pending, Map<Long, Health> results) {
         if (pending.isEmpty()) {
             return;
         }
-        ExecutorService executor = Executors.newFixedThreadPool(
-                Math.min(HEALTH_PARALLELISM, pending.size()), runnable -> {
-                    Thread thread = new Thread(runnable, "kafka-health");
-                    thread.setDaemon(true);
-                    return thread;
-                });
-        try {
+        ExecutorService executor = probePool;
+        {
             List<Future<Health>> futures = new ArrayList<>(pending.size());
             for (KafkaTarget target : pending) {
                 futures.add(executor.submit(() -> probeOne(target)));
@@ -394,8 +406,6 @@ public class KafkaTargetService {
                 healthCache.put(target.getId(), new CachedHealth(health.ok(), health.message(),
                         health.elapsedMs(), System.currentTimeMillis()));
             }
-        } finally {
-            executor.shutdown();
         }
     }
 

@@ -197,8 +197,14 @@ public class EtlWorkflowController {
             flash.addFlashAttribute("error", "error.etl.workflow.run.notFound");
             return "redirect:/etl/workflows";
         }
-        service.findById(run.getWorkflowId()).ifPresent(workflow ->
-                AccessGuard.current().requireEditable(workflow.getOwnerUsername()));
+        EtlWorkflow workflow = service.findById(run.getWorkflowId()).orElse(null);
+        if (workflow == null) {
+            // A run without its workflow must not be cancelable by whoever knows the id:
+            // the ownership check would silently skip and cancel() would still run.
+            flash.addFlashAttribute("error", "error.etl.workflow.not.found");
+            return "redirect:/etl/workflows";
+        }
+        AccessGuard.current().requireEditable(workflow.getOwnerUsername());
         runner.cancel(runId);
         flash.addFlashAttribute("message", "msg.etl.workflow.canceling");
         return "redirect:/etl/workflows/" + run.getWorkflowId() + "?run=" + runId;

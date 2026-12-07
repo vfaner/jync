@@ -83,6 +83,7 @@ public class KafkaEtlRunner {
                     resolved.getBatchId() != null ? resolved.getBatchId() : resolved.getId(),
                     sourceConfig.getSchemaName(), resolved.getTargetTable());
             stage = EtlRunResult.Side.SOURCE;
+            stage = EtlRunResult.Side.SOURCE;
             try (EtlSource source = sourceFactory.open(sourceConfig, connections);
                  EtlSourceCursor cursor = source.query(resolved, null)) {
                 if (control != null) {
@@ -183,6 +184,7 @@ public class KafkaEtlRunner {
                                      EtlRunControl.Handle control) {
         long rowsRead = 0;
         long rowsWritten = 0;
+        EtlRunResult.Side stage = EtlRunResult.Side.PROGRAM;
         if (rocketMqClients == null) {
             return EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM,
                     "RocketMQ client is not wired");
@@ -210,6 +212,7 @@ public class KafkaEtlRunner {
                     throw new EtlProgramException("error.etl.upsertKey.required");
                 }
                 CdcTableBinding binding = binding(sourceConfig, resolved, columns, resolvedKeys);
+                stage = EtlRunResult.Side.TARGET;
                 while (cursor.next()) {
                     if (control != null && control.isCancelled()) {
                         return EtlRunResult.canceled(rowsRead, rowsWritten,
@@ -254,7 +257,7 @@ public class KafkaEtlRunner {
                     rowsWritten > 0 ? EtlRunResult.Side.TARGET : EtlRunResult.Side.PROGRAM,
                     e.getMessage());
         } catch (Exception e) {
-            return EtlRunResult.failure(rowsRead, rowsWritten, EtlRunResult.Side.TARGET,
+            return EtlRunResult.failure(rowsRead, rowsWritten, stage,
                     e.getMessage() == null ? e.toString() : e.getMessage());
         }
     }

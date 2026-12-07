@@ -8,9 +8,11 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -72,6 +74,29 @@ public class OpenApiWebhookDispatcher {
                 throw new RejectedExecutionException("webhook delivery queue is full");
             });
 
+    /**
+     * One single-thread lane per webhook: deliveries to one endpoint keep their order, but a
+     * hung receiver can no longer stall every other subscription behind it on the shared
+     * sender thread. Idle lanes die after a minute; deleted webhooks are pruned on delivery.
+     */
+    private final Map<Long, ThreadPoolExecutor> lanes = new ConcurrentHashMap<>();
+
+    private ThreadPoolExecutor lane(Long webhookId) {
+        return lanes.computeIfAbsent(webhookId, id -> {
+            ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 60L, TimeUnit.SECONDS,
+                    new ArrayBlockingQueue<>(64), runnable -> {
+                        Thread thread = new Thread(runnable, "jync-webhook-" + id);
+                        thread.setDaemon(true);
+                        return thread;
+                    }, (runnable, rejected) -> {
+                        log.warn("Webhook {} lane is full; dropping a delivery", id);
+                        throw new RejectedExecutionException("webhook lane full");
+                    });
+            executor.allowCoreThreadTimeOut(true);
+            return executor;
+        });
+    }
+
     public OpenApiWebhookDispatcher(ApiWebhookRepository webhooks, CryptoUtil crypto,
                                     ObjectMapper objectMapper) {
         this.webhooks = webhooks;
@@ -82,6 +107,8 @@ public class OpenApiWebhookDispatcher {
     @PreDestroy
     void shutdown() {
         sender.shutdownNow();
+        lanes.values().forEach(ThreadPoolExecutor::shutdownNow);
+        lanes.clear();
     }
 
     @EventListener
@@ -103,10 +130,10 @@ public class OpenApiWebhookDispatcher {
      */
     public boolean sendTestAsync(ApiWebhook webhook) {
         try {
-            sender.execute(() -> sendTest(webhook));
+            lane(webhook.getId()).execute(() -> sendTest(webhook));
             return true;
         } catch (RejectedExecutionException e) {
-            log.warn("Webhook test delivery dropped: the delivery queue is full");
+            log.warn("Webhook test delivery dropped: the endpoint lane is full");
             return false;
         }
     }
@@ -118,17 +145,17 @@ public class OpenApiWebhookDispatcher {
     }
 
     private void deliver(OpenApiEvent event) {
-        for (ApiWebhook webhook : webhooks.findByEnabledTrue()) {
-            if (!subscribed(webhook, event.type())) {
-                continue;
-            }
+        List<ApiWebhook> subscribed = webhooks.findByEnabledTrue().stream()
+                .filter(webhook -> subscribed(webhook, event.type()))
+                .toList();
+        // Lanes of deleted or disabled webhooks must not accumulate forever.
+        lanes.keySet().removeIf(id -> subscribed.stream()
+                .noneMatch(webhook -> webhook.getId().equals(id)));
+        for (ApiWebhook webhook : subscribed) {
             try {
-                sendOne(webhook, event);
-            } catch (RuntimeException e) {
-                // One broken endpoint (rotated crypto key, unserializable payload) must not
-                // prevent delivery to the endpoints after it in the list.
-                log.warn("Webhook {} failed for event {}: {}", webhook.getId(),
-                        event.type(), e.toString());
+                lane(webhook.getId()).execute(() -> sendOne(webhook, event));
+            } catch (RejectedExecutionException e) {
+                // Logged by the lane's rejection handler; other endpoints still get theirs.
             }
         }
     }

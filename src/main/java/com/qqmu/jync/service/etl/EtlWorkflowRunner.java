@@ -640,6 +640,15 @@ public class EtlWorkflowRunner {
         nodeRun.setStatus(EtlWorkflowNodeStatus.RUNNING);
         nodeRun.setStartedAt(Instant.now());
         nodeRuns.save(nodeRun);
+        // Second look after the row is RUNNING: a cancel that committed between the first
+        // check and this save now cancels through the task channel (cancel() sees RUNNING),
+        // and a cancel that lands after this check meets a started task. Either way the
+        // coordinator's SKIPPED write can no longer be overwritten by this node.
+        if (cancelRequested.contains(nodeRun.getRunId())
+                || runs.existsByIdAndCancelRequestedAtIsNotNull(nodeRun.getRunId())) {
+            skip(nodeRun, CANCEL_REASON);
+            return;
+        }
         String error = null;
         boolean success = false;
         boolean leased = guard.tryAcquireForRunningWorkflow(nodeRun.getTaskId());
