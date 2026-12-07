@@ -145,12 +145,22 @@ public class OpenApiWebhookDispatcher {
     }
 
     private void deliver(OpenApiEvent event) {
-        List<ApiWebhook> subscribed = webhooks.findByEnabledTrue().stream()
+        List<ApiWebhook> enabled = webhooks.findByEnabledTrue();
+        // Lanes of deleted webhooks must not accumulate forever. Prune against ALL enabled
+        // webhooks, not the ones subscribed to this event type: pruning by subscription
+        // would drop (and orphan) the lane of every endpoint that ignores this event.
+        java.util.Set<Long> enabledIds = new java.util.HashSet<>();
+        enabled.forEach(webhook -> enabledIds.add(webhook.getId()));
+        lanes.entrySet().removeIf(entry -> {
+            if (enabledIds.contains(entry.getKey())) {
+                return false;
+            }
+            entry.getValue().shutdownNow();
+            return true;
+        });
+        List<ApiWebhook> subscribed = enabled.stream()
                 .filter(webhook -> subscribed(webhook, event.type()))
                 .toList();
-        // Lanes of deleted or disabled webhooks must not accumulate forever.
-        lanes.keySet().removeIf(id -> subscribed.stream()
-                .noneMatch(webhook -> webhook.getId().equals(id)));
         for (ApiWebhook webhook : subscribed) {
             try {
                 lane(webhook.getId()).execute(() -> sendOne(webhook, event));

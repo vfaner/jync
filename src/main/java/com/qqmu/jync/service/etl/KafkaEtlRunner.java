@@ -83,7 +83,6 @@ public class KafkaEtlRunner {
                     resolved.getBatchId() != null ? resolved.getBatchId() : resolved.getId(),
                     sourceConfig.getSchemaName(), resolved.getTargetTable());
             stage = EtlRunResult.Side.SOURCE;
-            stage = EtlRunResult.Side.SOURCE;
             try (EtlSource source = sourceFactory.open(sourceConfig, connections);
                  EtlSourceCursor cursor = source.query(resolved, null)) {
                 if (control != null) {
@@ -200,6 +199,7 @@ public class KafkaEtlRunner {
                     sourceConfig.getSchemaName(), resolved.getTargetTable());
             org.apache.rocketmq.client.producer.DefaultMQProducer producer =
                     rocketMqClients.producer(target);
+            stage = EtlRunResult.Side.SOURCE;
             try (EtlSource source = sourceFactory.open(sourceConfig, connections);
                  EtlSourceCursor cursor = source.query(resolved, null)) {
                 if (control != null) {
