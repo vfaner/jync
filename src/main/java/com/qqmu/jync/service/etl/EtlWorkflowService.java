@@ -18,6 +18,7 @@ import com.qqmu.jync.dto.EtlWorkflowForm;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlWorkflow;
 import com.qqmu.jync.model.EtlWorkflowEdge;
+import com.qqmu.jync.model.EtlWorkflowEdgeCondition;
 import com.qqmu.jync.model.EtlWorkflowNode;
 import com.qqmu.jync.model.EtlWorkflowNodeRun;
 import com.qqmu.jync.model.EtlWorkflowRun;
@@ -54,11 +55,14 @@ public class EtlWorkflowService {
     private final EtlTaskRepository tasks;
     private final ObjectMapper objectMapper;
     private final ApplicationEventPublisher events;
+    /** Nullable for unit tests; production wires the shared guard. */
+    private final EtlExecutionGuard guard;
 
     public EtlWorkflowService(EtlWorkflowRepository workflows, EtlWorkflowNodeRepository nodes,
                               EtlWorkflowEdgeRepository edges, EtlWorkflowRunRepository runs,
                               EtlWorkflowNodeRunRepository nodeRuns, EtlTaskRepository tasks,
-                              ObjectMapper objectMapper, ApplicationEventPublisher events) {
+                              ObjectMapper objectMapper, ApplicationEventPublisher events,
+                              EtlExecutionGuard guard) {
         this.workflows = workflows;
         this.nodes = nodes;
         this.edges = edges;
@@ -67,6 +71,7 @@ public class EtlWorkflowService {
         this.tasks = tasks;
         this.objectMapper = objectMapper;
         this.events = events;
+        this.guard = guard;
     }
 
     public List<EtlWorkflow> findAll() {
@@ -79,6 +84,16 @@ public class EtlWorkflowService {
 
     public List<EtlWorkflowNode> nodesOf(Long workflowId) {
         return nodes.findByWorkflowIdOrderByIdAsc(workflowId);
+    }
+
+    public long nodeCount(Long workflowId) {
+        return nodes.countByWorkflowId(workflowId);
+    }
+
+    /** The run currently executing, if any (the cancel action targets this one, not history). */
+    public Optional<EtlWorkflowRun> activeRun(Long workflowId) {
+        return runs.findFirstByWorkflowIdAndStatusOrderByIdDesc(workflowId,
+                EtlWorkflowRunStatus.RUNNING);
     }
 
     public List<EtlWorkflowEdge> edgesOf(Long workflowId) {
@@ -111,6 +126,14 @@ public class EtlWorkflowService {
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.workflow.not.found"));
         if (form.getId() != null) {
             actor.requireEditable(workflow.getOwnerUsername());
+            // Hold the same workflow lease the runner uses across the whole replacement:
+            // a start racing this save would otherwise have its node/edge rows deleted. The
+            // lease is released by the transaction's afterCompletion.
+            if (guard != null && !guard
+                    .lockForMutation(EtlWorkflowRunner.workflowKey(workflow.getId()))
+                    .acquired()) {
+                throw new IllegalStateException("error.etl.workflow.running");
+            }
             if (hasRunningRun(workflow.getId())) {
                 throw new IllegalStateException("error.etl.workflow.running");
             }
@@ -139,6 +162,7 @@ public class EtlWorkflowService {
             entity.setWorkflowId(saved.getId());
             entity.setFromNodeId(nodeIds.get(edge.getFrom()));
             entity.setToNodeId(nodeIds.get(edge.getTo()));
+            entity.setCondition(EtlWorkflowEdgeCondition.parse(edge.getCondition()));
             edges.save(entity);
         }
         if (form.isClearNodeSchedules()) {
@@ -163,6 +187,12 @@ public class EtlWorkflowService {
         EtlWorkflow workflow = workflows.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.workflow.not.found"));
         actor.requireEditable(workflow.getOwnerUsername());
+        // Serialize with the runner's start: a run starting after the count check would have
+        // its rows deleted (or the coordinator could run with an empty node/edge set).
+        if (guard != null && !guard
+                .lockForMutation(EtlWorkflowRunner.workflowKey(id)).acquired()) {
+            throw new IllegalStateException("error.etl.workflow.running");
+        }
         if (hasRunningRun(id)) {
             throw new IllegalStateException("error.etl.workflow.running");
         }
@@ -205,10 +235,13 @@ public class EtlWorkflowService {
             entry.put("y", node.getPosY());
             nodeJson.add(entry);
         }
-        List<List<String>> edgeJson = new ArrayList<>();
+        List<Map<String, Object>> edgeJson = new ArrayList<>();
         for (EtlWorkflowEdge edge : edgesOf(id)) {
-            edgeJson.add(List.of(keys.get(edge.getFromNodeId()),
-                    keys.get(edge.getToNodeId())));
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("from", keys.get(edge.getFromNodeId()));
+            item.put("to", keys.get(edge.getToNodeId()));
+            item.put("condition", edge.conditionOrDefault().name());
+            edgeJson.add(item);
         }
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("version", 1);
@@ -243,9 +276,33 @@ public class EtlWorkflowService {
                 throw new IllegalArgumentException("error.etl.workflow.json.invalid");
             }
             String taskName = text(nodeMap.get("task"));
-            EtlTask task = tasks.findByName(taskName)
-                    .orElseThrow(() -> new IllegalArgumentException(
-                            "error.etl.workflow.taskMissing:" + taskName));
+            // Names are not unique metadata keys. Resolve against the tasks this actor may
+            // reference, and refuse an ambiguous match instead of binding to a stranger's
+            // task (or letting the single-result query throw on two rows).
+            List<EtlTask> named = taskName == null || taskName.isBlank()
+                    ? List.of() : tasks.findAllByName(taskName);
+            List<EtlTask> referenceable = named.stream()
+                    .filter(candidate -> actor.canEdit(candidate.getOwnerUsername()))
+                    .toList();
+            // Batch members can never be workflow nodes; ignoring them here avoids a false
+            // "ambiguous name" when a standalone task and a member share a name.
+            List<EtlTask> usable = referenceable.stream()
+                    .filter(candidate -> candidate.getBatchId() == null)
+                    .toList();
+            if (usable.isEmpty()) {
+                if (referenceable.isEmpty()) {
+                    throw new IllegalArgumentException(named.isEmpty()
+                            ? "error.etl.workflow.taskMissing:" + taskName
+                            : "error.ownership.reference:" + taskName);
+                }
+                // Only batch members matched: bind one so validate() reports memberTask.
+                usable = referenceable;
+            }
+            if (usable.size() > 1) {
+                throw new IllegalArgumentException(
+                        "error.etl.workflow.taskAmbiguous:" + taskName);
+            }
+            EtlTask task = usable.get(0);
             EtlWorkflowForm.Node node = new EtlWorkflowForm.Node();
             node.setKey(text(nodeMap.get("key")));
             node.setTaskId(task.getId());
@@ -256,12 +313,21 @@ public class EtlWorkflowService {
         Object edgeValue = root.get("edges");
         if (edgeValue instanceof List<?> edgeList) {
             for (Object entry : edgeList) {
-                if (!(entry instanceof List<?> pair) || pair.size() != 2) {
+                EtlWorkflowForm.Edge edge = new EtlWorkflowForm.Edge();
+                if (entry instanceof List<?> pair && pair.size() >= 2) {
+                    // Pre-2.7.0 exports were [from, to]; a third element carries the condition.
+                    edge.setFrom(text(pair.get(0)));
+                    edge.setTo(text(pair.get(1)));
+                    if (pair.size() >= 3) {
+                        edge.setCondition(text(pair.get(2)));
+                    }
+                } else if (entry instanceof Map<?, ?> map) {
+                    edge.setFrom(text(map.get("from")));
+                    edge.setTo(text(map.get("to")));
+                    edge.setCondition(text(map.get("condition")));
+                } else {
                     throw new IllegalArgumentException("error.etl.workflow.json.invalid");
                 }
-                EtlWorkflowForm.Edge edge = new EtlWorkflowForm.Edge();
-                edge.setFrom(text(pair.get(0)));
-                edge.setTo(text(pair.get(1)));
                 form.getEdges().add(edge);
             }
         }
@@ -332,6 +398,9 @@ public class EtlWorkflowService {
             if (edge.getFrom().equals(edge.getTo())) {
                 throw new IllegalArgumentException("error.etl.workflow.edge.self");
             }
+            // Normalize now: the canvas and CSV/JSON import both submit strings, and save()
+            // persists exactly one spelling.
+            edge.setCondition(EtlWorkflowEdgeCondition.parse(edge.getCondition()).name());
             if (!edgeKeys.add(edge.getFrom() + "->" + edge.getTo())) {
                 throw new IllegalArgumentException("error.etl.workflow.edge.duplicate");
             }

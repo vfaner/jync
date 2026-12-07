@@ -41,6 +41,24 @@ public class JpaEtlLeaseStore implements EtlLeaseStore {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public java.util.Set<String> liveKeys(java.util.Collection<String> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return java.util.Set.of();
+        }
+        // Chunk the IN list: Oracle rejects more than 1000 bind values (ORA-01795) and SQL
+        // Server has a ~2100-parameter cap; an unpaginated workflow list can exceed both.
+        java.util.List<String> all = new java.util.ArrayList<>(keys);
+        java.util.Set<String> live = new java.util.HashSet<>();
+        Instant now = Instant.now();
+        for (int from = 0; from < all.size(); from += 500) {
+            int to = Math.min(all.size(), from + 500);
+            live.addAll(repository.findLiveKeys(all.subList(from, to), now));
+        }
+        return live;
+    }
+
+    @Override
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void insert(String key, String owner, long ttlMs) {
         EtlRunLock lock = new EtlRunLock();

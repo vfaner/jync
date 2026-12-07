@@ -16,4 +16,6 @@ public interface ApiTokenRepository extends JpaRepository<ApiToken, Long> {
     List<ApiToken> findAllByOrderByIdDesc();
 
     long countByRevokedFalse();
+
+    long countByNameIgnoreCase(String name);
 }

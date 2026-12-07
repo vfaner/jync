@@ -25,7 +25,7 @@ Jync 可以把日志 CDC 捕获的变更、或 ETL 取数结果直接发布到 K
 | Topic 模板 | 单 topic 直接填 `jync-changes`；也可用 `{table}`、`{schema}`、`{projectId}`，例如 `jync-{table}` |
 | 跳过初始快照 | 关闭（默认）：首次启动先发送存量行的 `SNAPSHOT`，再发送变更；开启：只发送启用后的变更 |
 | 记录 key | `schema + 表名 + 主键`（默认，适合多表共用 topic）或 `仅主键`（必须配 `{table}` 按表分 topic，否则不同表的同主键会冲突） |
-| DELETE 格式 | 关闭（默认）：发送 JSON `DELETE` 事件；开启：发送 tombstone（value 为 `null`），供 compacted topic 删除 key |
+| DELETE 格式 | 关闭（默认）：发送 JSON `DELETE` 事件；开启：发送 tombstone（value 为 `null`），供 compacted topic 删除 key。开启 tombstone 时不能使用「仅主键」key 模式：Jync 源需要 key 里带表名才能处理 DELETE |
 | 安全协议 | `PLAINTEXT` / `SSL` / `SASL_PLAINTEXT` / `SASL_SSL` |
 | SASL 机制 | `PLAIN` / `SCRAM-SHA-256` / `SCRAM-SHA-512` |
 | SSL 存储 | 可选自定义 truststore / keystore 路径与密码，类型支持 `JKS` / `PKCS12` / `PEM`；留空使用 JVM 默认信任库 |

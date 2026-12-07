@@ -1,9 +1,13 @@
 package com.qqmu.jync.service.etl;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.ResultSet;
 import java.sql.Statement;
 
 import org.junit.jupiter.api.Test;
@@ -29,6 +33,37 @@ class EtlDatabaseIdentityTest {
             assertThat(EtlDatabaseIdentity.sameDatabase(first, second,
                     config(), config())).isFalse();
         }
+    }
+
+    @Test
+    void twoOracleInstancesWithTheSameDatabaseNameButDifferentDbidsDoNotMatch() throws Exception {
+        assertThat(EtlDatabaseIdentity.sameDatabase(oracle("111"), oracle("222"),
+                oracleConfig(), oracleConfig())).isFalse();
+    }
+
+    @Test
+    void twoAliasesOfTheSameOracleDatabaseMatchByDbid() throws Exception {
+        assertThat(EtlDatabaseIdentity.sameDatabase(oracle("111"), oracle("111"),
+                oracleConfig(), oracleConfig())).isTrue();
+    }
+
+    private static Connection oracle(String dbid) throws Exception {
+        Connection connection = mock(Connection.class);
+        Statement statement = mock(Statement.class);
+        ResultSet result = mock(ResultSet.class);
+        when(connection.createStatement()).thenReturn(statement);
+        when(statement.executeQuery(anyString())).thenReturn(result);
+        when(result.next()).thenReturn(true);
+        when(result.getString(1)).thenReturn(dbid);
+        when(result.getString(2)).thenReturn("FREE");
+        when(result.getString(3)).thenReturn("APP");
+        return connection;
+    }
+
+    private static DatabaseConfig oracleConfig() {
+        DatabaseConfig config = new DatabaseConfig();
+        config.setType(DatabaseType.ORACLE);
+        return config;
     }
 
     private static Connection open(String name) throws Exception {

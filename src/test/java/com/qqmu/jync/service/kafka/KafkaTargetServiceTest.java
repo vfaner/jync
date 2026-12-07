@@ -106,12 +106,34 @@ class KafkaTargetServiceTest {
         form.setKeyMode(com.qqmu.jync.model.KafkaKeyMode.PK_ONLY);
         service.save(form, null, actor);
         verify(positions).delete(11L);
+    }
 
-        org.mockito.Mockito.clearInvocations(positions);
+    @Test
+    void changingOnlyTheDeleteFormatDoesNotClearPositions() {
+        KafkaTarget stored = target();
+        when(targets.findByName("events")).thenReturn(Optional.of(stored));
+        when(targets.findById(TARGET_ID)).thenReturn(Optional.of(stored));
+        when(targets.save(any(KafkaTarget.class))).thenAnswer(call -> call.getArgument(0));
+        when(projects.findByTargetKafkaId(TARGET_ID)).thenReturn(List.of(project(11L, false)));
+
         KafkaTargetForm tombstone = form(stored);
         tombstone.setTombstoneDeletes(true);
         service.save(tombstone, null, actor);
+
         verify(positions, never()).delete(any(Long.class));
+    }
+
+    @Test
+    void tombstoneDeletesRequireATableAwareKey() {
+        KafkaTargetForm form = form(target());
+        form.setTopicTemplate("jync-{table}");
+        form.setKeyMode(com.qqmu.jync.model.KafkaKeyMode.PK_ONLY);
+        form.setTombstoneDeletes(true);
+
+        assertThatThrownBy(() -> service.save(form, null, actor))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.kafka.target.tombstone.pkOnly");
+        verify(targets, never()).save(any(KafkaTarget.class));
     }
 
     @Test

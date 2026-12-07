@@ -1,14 +1,20 @@
 package com.qqmu.jync.service.etl;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -34,11 +40,15 @@ import com.qqmu.jync.repository.EtlWorkflowRunRepository;
  */
 class EtlWorkflowRunnerTest {
 
+    private EtlWorkflowRepository workflows;
     private EtlWorkflowNodeRepository nodes;
     private EtlWorkflowEdgeRepository edges;
     private EtlWorkflowRunRepository runs;
     private EtlWorkflowNodeRunRepository nodeRuns;
+    private EtlRunRepository etlRuns;
+    private EtlTaskRepository tasks;
     private EtlTaskService taskService;
+    private EtlExecutionGuard guard;
     private EtlWorkflowRunner runner;
 
     private final List<EtlWorkflowRun> runStore = new ArrayList<>();
@@ -47,16 +57,21 @@ class EtlWorkflowRunnerTest {
 
     @BeforeEach
     void setUp() {
-        EtlWorkflowRepository workflows = mock(EtlWorkflowRepository.class);
+        workflows = mock(EtlWorkflowRepository.class);
         nodes = mock(EtlWorkflowNodeRepository.class);
         edges = mock(EtlWorkflowEdgeRepository.class);
         runs = mock(EtlWorkflowRunRepository.class);
         nodeRuns = mock(EtlWorkflowNodeRunRepository.class);
-        EtlRunRepository etlRuns = mock(EtlRunRepository.class);
-        EtlTaskRepository tasks = mock(EtlTaskRepository.class);
+        etlRuns = mock(EtlRunRepository.class);
+        tasks = mock(EtlTaskRepository.class);
         taskService = mock(EtlTaskService.class);
-        EtlExecutionGuard guard = mock(EtlExecutionGuard.class);
+        guard = mock(EtlExecutionGuard.class);
         when(guard.isRunning(anyLong())).thenReturn(false);
+        // Every workflow run and node now takes the guard's DB-backed lease; the shared
+        // guard mock grants it so the engine's own logic is what the tests exercise.
+        when(guard.tryAcquire(anyLong())).thenReturn(true);
+        when(guard.tryAcquireForRunningWorkflow(anyLong())).thenReturn(true);
+        when(guard.tryAcquire(org.mockito.ArgumentMatchers.anyString())).thenReturn(true);
         when(etlRuns.findFirstByEtlTaskIdOrderByIdDesc(anyLong())).thenReturn(Optional.empty());
         when(runs.save(any())).thenAnswer(invocation -> {
             EtlWorkflowRun run = invocation.getArgument(0);
@@ -93,10 +108,16 @@ class EtlWorkflowRunnerTest {
     }
 
     private static EtlWorkflowEdge edge(Long from, Long to) {
+        return edge(from, to, com.qqmu.jync.model.EtlWorkflowEdgeCondition.SUCCESS);
+    }
+
+    private static EtlWorkflowEdge edge(Long from, Long to,
+                                        com.qqmu.jync.model.EtlWorkflowEdgeCondition condition) {
         EtlWorkflowEdge edge = new EtlWorkflowEdge();
         edge.setWorkflowId(1L);
         edge.setFromNodeId(from);
         edge.setToNodeId(to);
+        edge.setCondition(condition);
         return edge;
     }
 
@@ -149,12 +170,72 @@ class EtlWorkflowRunnerTest {
         assertThat(executionOrder).containsExactlyInAnyOrder(10L, 20L, 30L);
         EtlWorkflowNodeRun join = nodeRunStore.stream()
                 .filter(nodeRun -> nodeRun.getNodeId().equals(4L)).findFirst().orElseThrow();
-        assertThat(join.getStatus()).isEqualTo(EtlWorkflowNodeStatus.SKIPPED);
-        assertThat(join.getErrorMessage()).isEqualTo("error.etl.workflow.depFailed");
+        assertThat(join.getStatus()).isEqualTo(EtlWorkflowNodeStatus.BLOCKED);
+        assertThat(join.getErrorMessage()).isEqualTo("error.etl.workflow.conditionUnmet");
         EtlWorkflowNodeRun failed = nodeRunStore.stream()
                 .filter(nodeRun -> nodeRun.getNodeId().equals(2L)).findFirst().orElseThrow();
         assertThat(failed.getStatus()).isEqualTo(EtlWorkflowNodeStatus.FAILED);
         assertThat(failed.getErrorMessage()).isEqualTo("boom");
+    }
+
+    @Test
+    void aFailureBranchRunsWhenItsSourceFails() {
+        graph(List.of(node(1L, 10L), node(2L, 20L), node(3L, 30L)),
+                List.of(edge(1L, 2L), edge(1L, 3L,
+                        com.qqmu.jync.model.EtlWorkflowEdgeCondition.FAILURE)));
+        when(taskService.execute(anyLong(), any())).thenAnswer(invocation -> {
+            Long taskId = invocation.getArgument(0);
+            executionOrder.add(taskId);
+            return taskId == 10L
+                    ? EtlRunResult.failure(0, 0, EtlRunResult.Side.SOURCE, "boom")
+                    : EtlRunResult.success(1, 1);
+        });
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(executionOrder).containsExactlyInAnyOrder(10L, 30L);
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.FAILED);
+        assertThat(nodeRunStore.stream()
+                .filter(nodeRun -> nodeRun.getNodeId().equals(2L)).findFirst().orElseThrow()
+                .getStatus()).isEqualTo(EtlWorkflowNodeStatus.BLOCKED);
+        assertThat(nodeRunStore.stream()
+                .filter(nodeRun -> nodeRun.getNodeId().equals(3L)).findFirst().orElseThrow()
+                .getStatus()).isEqualTo(EtlWorkflowNodeStatus.SUCCESS);
+    }
+
+    @Test
+    void aFailureBranchIsBlockedWhenItsSourceSucceeds() {
+        graph(List.of(node(1L, 10L), node(2L, 20L)),
+                List.of(edge(1L, 2L,
+                        com.qqmu.jync.model.EtlWorkflowEdgeCondition.FAILURE)));
+        when(taskService.execute(anyLong(), any())).thenAnswer(invocation -> {
+            executionOrder.add(invocation.getArgument(0));
+            return EtlRunResult.success(1, 1);
+        });
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(executionOrder).containsExactly(10L);
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
+        assertThat(nodeRunStore.stream()
+                .filter(nodeRun -> nodeRun.getNodeId().equals(2L)).findFirst().orElseThrow()
+                .getStatus()).isEqualTo(EtlWorkflowNodeStatus.BLOCKED);
+    }
+
+    @Test
+    void anAlwaysEdgeRunsAfterSuccessToo() {
+        graph(List.of(node(1L, 10L), node(2L, 20L)),
+                List.of(edge(1L, 2L,
+                        com.qqmu.jync.model.EtlWorkflowEdgeCondition.ALWAYS)));
+        when(taskService.execute(anyLong(), any())).thenAnswer(invocation -> {
+            executionOrder.add(invocation.getArgument(0));
+            return EtlRunResult.success(1, 1);
+        });
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(executionOrder).containsExactlyInAnyOrder(10L, 20L);
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
     }
 
     @Test
@@ -173,5 +254,121 @@ class EtlWorkflowRunnerTest {
         assertThat(nodeRunStore.stream()
                 .filter(nodeRun -> nodeRun.getNodeId().equals(2L)).findFirst().orElseThrow()
                 .getStatus()).isEqualTo(EtlWorkflowNodeStatus.SKIPPED);
+    }
+
+    @Test
+    void aCancelRecordedByAnotherNodeSkipsWaitingBranches() {
+        graph(List.of(node(1L, 10L), node(2L, 20L)), List.of(edge(1L, 2L)));
+        AtomicBoolean sharedCancel = new AtomicBoolean();
+        when(runs.existsByIdAndCancelRequestedAtIsNotNull(1L))
+                .thenAnswer(invocation -> sharedCancel.get());
+        when(taskService.execute(anyLong(), any())).thenAnswer(invocation -> {
+            executionOrder.add(invocation.getArgument(0));
+            // The page was served by a node that does not own this coordinator.
+            sharedCancel.set(true);
+            return EtlRunResult.success(1, 1);
+        });
+        // A real node pool, not the inline executor: the coordinator must observe the
+        // shared flag between two waiting rounds, exactly as it does while parked on a
+        // long-running node in production.
+        ExecutorService nodesPool = Executors.newSingleThreadExecutor();
+        try {
+            EtlWorkflowRun run = runnerWith(nodesPool).start(workflow(), "MANUAL");
+
+            assertThat(executionOrder).containsExactly(10L);
+            assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.CANCELED);
+            assertThat(nodeRunStore.stream()
+                    .filter(nodeRun -> nodeRun.getNodeId().equals(2L)).findFirst().orElseThrow()
+                    .getStatus()).isEqualTo(EtlWorkflowNodeStatus.SKIPPED);
+        } finally {
+            nodesPool.shutdownNow();
+        }
+    }
+
+    @Test
+    void aLostWorkflowLeaseStopsTheCoordinator() {
+        graph(List.of(node(1L, 10L), node(2L, 20L)), List.of(edge(1L, 2L)));
+        AtomicBoolean lost = new AtomicBoolean();
+        when(guard.isLeaseLost("workflow:1")).thenAnswer(invocation -> lost.get());
+        when(taskService.execute(anyLong(), any())).thenAnswer(invocation -> {
+            executionOrder.add(invocation.getArgument(0));
+            // Another node took the lease while this node was executing.
+            lost.set(true);
+            return EtlRunResult.success(1, 1);
+        });
+        ExecutorService nodesPool = Executors.newSingleThreadExecutor();
+        try {
+            EtlWorkflowRun run = runnerWith(nodesPool).start(workflow(), "MANUAL");
+
+            assertThat(executionOrder).containsExactly(10L);
+            assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.FAILED);
+            assertThat(nodeRunStore.stream()
+                    .filter(nodeRun -> nodeRun.getNodeId().equals(2L)).findFirst().orElseThrow()
+                    .getStatus()).isEqualTo(EtlWorkflowNodeStatus.SKIPPED);
+            assertThat(nodeRunStore.stream()
+                    .filter(nodeRun -> nodeRun.getNodeId().equals(2L)).findFirst().orElseThrow()
+                    .getErrorMessage()).isEqualTo("error.etl.workflow.leaseLost");
+        } finally {
+            nodesPool.shutdownNow();
+        }
+    }
+
+    @Test
+    void recoveryRetriesAfterACrashedPredecessorsLeaseExpires() {
+        EtlWorkflowRun orphan = runningRun(1L, 1L);
+        runStore.add(orphan);
+        when(runs.findByStatus(EtlWorkflowRunStatus.RUNNING)).thenReturn(List.of(orphan));
+        // The restart happened inside the 60 s TTL: the predecessor's row still exists and
+        // belongs to a process id this JVM cannot claim.
+        when(guard.tryAcquire("workflow:1")).thenReturn(false);
+
+        runner.recoverInterruptedRuns();
+        assertThat(orphan.getStatus()).isEqualTo(EtlWorkflowRunStatus.RUNNING);
+
+        // The next periodic sweep sees the expired row and closes the run.
+        when(guard.tryAcquire("workflow:1")).thenReturn(true);
+        runner.recoverInterruptedRuns();
+        assertThat(orphan.getStatus()).isEqualTo(EtlWorkflowRunStatus.FAILED);
+    }
+
+    @Test
+    void recoveryClosesOlderRunsEvenWhileANewerRunHoldsTheLease() {
+        EtlWorkflowRun abandoned = runningRun(1L, 1L);
+        EtlWorkflowRun current = runningRun(2L, 1L);
+        runStore.add(abandoned);
+        runStore.add(current);
+        when(runs.findByStatus(EtlWorkflowRunStatus.RUNNING))
+                .thenReturn(List.of(abandoned, current));
+        when(guard.tryAcquire("workflow:1")).thenReturn(false);
+
+        runner.recoverInterruptedRuns();
+
+        assertThat(abandoned.getStatus()).isEqualTo(EtlWorkflowRunStatus.FAILED);
+        assertThat(current.getStatus()).isEqualTo(EtlWorkflowRunStatus.RUNNING);
+    }
+
+    @Test
+    void aFailedNodeRowWriteReleasesTheWorkflowLease() {
+        graph(List.of(node(1L, 10L)), List.of());
+        doThrow(new RuntimeException("metadata down")).when(nodeRuns).save(any());
+
+        assertThatThrownBy(() -> runner.start(workflow(), "MANUAL"))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessage("metadata down");
+        verify(guard).release("workflow:1");
+        assertThat(runner.isRunning(1L)).isFalse();
+    }
+
+    private EtlWorkflowRunner runnerWith(java.util.concurrent.Executor nodeExecutor) {
+        return new EtlWorkflowRunner(workflows, nodes, edges, runs, nodeRuns, etlRuns,
+                tasks, taskService, guard, nodeExecutor, Runnable::run);
+    }
+
+    private static EtlWorkflowRun runningRun(Long id, Long workflowId) {
+        EtlWorkflowRun run = new EtlWorkflowRun();
+        run.setId(id);
+        run.setWorkflowId(workflowId);
+        run.setStatus(EtlWorkflowRunStatus.RUNNING);
+        return run;
     }
 }

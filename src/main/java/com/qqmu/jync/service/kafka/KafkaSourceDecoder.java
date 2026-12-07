@@ -52,6 +52,7 @@ public class KafkaSourceDecoder {
                 throw invalid(where, "a tombstone has no key to identify its table and row");
             }
             String table = text(key, "table");
+            String schema = text(key, "schema");
             if (table == null || table.isBlank()) {
                 throw invalid(where, "a tombstone key must contain the table name;"
                         + " the target's PK_ONLY key mode cannot be used with tombstones");
@@ -64,7 +65,7 @@ public class KafkaSourceDecoder {
                 throw invalid(where, "the tombstone key has no pk object");
             }
             requireNonNullKey(where, pk);
-            return java.util.Optional.of(new KafkaSourceEvent(table,
+            return java.util.Optional.of(new KafkaSourceEvent(schema, table,
                     KafkaSourceEvent.Op.DELETE, pk, pk));
         }
 
@@ -73,6 +74,10 @@ public class KafkaSourceDecoder {
             throw invalid(where, "the value has no op field");
         }
         String table = text(value, "table");
+        String schema = text(value, "schema");
+        if (schema == null && key != null) {
+            schema = text(key, "schema");
+        }
         if (table == null || table.isBlank()) {
             table = key == null ? null : text(key, "table");
         }
@@ -92,7 +97,7 @@ public class KafkaSourceDecoder {
                 throw invalid(where, "a DELETE event has no pk object");
             }
             requireNonNullKey(where, pk);
-            return java.util.Optional.of(new KafkaSourceEvent(table,
+            return java.util.Optional.of(new KafkaSourceEvent(schema, table,
                     KafkaSourceEvent.Op.DELETE, pk, pk));
         }
         if (!"UPSERT".equals(normalized) && !"SNAPSHOT".equals(normalized)) {
@@ -109,7 +114,7 @@ public class KafkaSourceDecoder {
         // The key is the authoritative identity even when the after image omits a key
         // column; overlay it so the target binding always finds every key value.
         after.putAll(pk);
-        return java.util.Optional.of(new KafkaSourceEvent(table,
+        return java.util.Optional.of(new KafkaSourceEvent(schema, table,
                 KafkaSourceEvent.Op.UPSERT, after, pk));
     }
 
@@ -174,10 +179,14 @@ public class KafkaSourceDecoder {
             return node.asBoolean();
         }
         if (node.isIntegralNumber()) {
-            return node.canConvertToLong() ? node.asLong() : node.toString();
+            // BigDecimal, not BigInteger: pgjdbc (and some other drivers) reject
+            // setObject(BigInteger) at bind time, which would stall the source forever.
+            return node.canConvertToLong() ? node.asLong() : node.decimalValue();
         }
         if (node.isFloatingPointNumber()) {
-            return node.asDouble();
+            // BigDecimal, not double: decimal columns keep their exact value and the table
+            // binding can infer DECIMAL instead of DOUBLE.
+            return node.decimalValue();
         }
         return node.toString();
     }

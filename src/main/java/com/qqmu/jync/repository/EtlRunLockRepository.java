@@ -1,6 +1,8 @@
 package com.qqmu.jync.repository;
 
 import java.time.Instant;
+import java.util.Collection;
+import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -24,6 +26,16 @@ public interface EtlRunLockRepository extends JpaRepository<EtlRunLock, String> 
      * as a live run would make its task undeletable.
      */
     boolean existsByLockKeyAndExpiresAtAfter(String lockKey, Instant now);
+
+    /**
+     * The live subset of {@code keys} in one round trip. List pages show a run badge per
+     * row; asking {@link #existsByLockKeyAndExpiresAtAfter} per row turns one page load into
+     * N metadata queries.
+     */
+    @Query("select l.lockKey from EtlRunLock l "
+            + "where l.lockKey in :keys and l.expiresAt > :now")
+    List<String> findLiveKeys(@Param("keys") Collection<String> keys,
+                              @Param("now") Instant now);
 
     /**
      * Takes an existing row when it is free, already ours, or expired — the same freshness rule

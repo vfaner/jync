@@ -207,6 +207,14 @@ public class SyncConfig {
     private Long cdcIdlePollMs;
 
     /**
+     * DM only: when the miner sees unarchived changes, switch the source archive log itself
+     * (ALTER SYSTEM SWITCH LOGFILE, throttled) so CDC latency drops to one poll interval.
+     * DM's LogMiner can only read archived files; without this the latency is the source's
+     * own archive-switch cadence. Requires ALTER SYSTEM for the mining account.
+     */
+    private boolean dmSwitchArchiveOnDemand;
+
+    /**
      * Cache-projection contract, present only while the project's target kind is Redis.
      * Legacy and database configs leave it null; the Redis save path fills the defaults.
      */

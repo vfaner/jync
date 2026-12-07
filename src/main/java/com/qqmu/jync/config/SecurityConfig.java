@@ -147,6 +147,9 @@ public class SecurityConfig {
             // deeper, so /etl/*/edit does not cover it.
             "/etl/new", "/etl/*/edit",
             "/etl/batches/new", "/etl/batches/*/edit",
+            // Workflow editor pages are configuration forms too; the monitor page
+            // (/etl/workflows/{id}) stays readable.
+            "/etl/workflows/new", "/etl/workflows/*/edit",
             // Dedicated-migration tasks copy whole indices and can delete the target index
             // in OVERWRITE mode; their forms, like every other configuration form, are for
             // writers. The landing pages and task details stay readable for viewers. The

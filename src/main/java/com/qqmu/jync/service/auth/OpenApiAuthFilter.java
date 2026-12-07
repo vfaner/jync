@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -21,8 +20,6 @@ import com.qqmu.jync.model.ApiToken;
 import com.qqmu.jync.model.AppUser;
 import com.qqmu.jync.repository.AppUserRepository;
 
-import lombok.extern.slf4j.Slf4j;
-
 /**
  * Bearer-token authentication for {@code /open-api/**}, the machine-to-machine surface.
  *
@@ -35,16 +32,36 @@ import lombok.extern.slf4j.Slf4j;
  * the browser login redirect: the callers here are programs. A per-token request cap keeps a
  * leaked token from turning into an unlimited metadata-store hammer.
  */
-@Slf4j
 public class OpenApiAuthFilter extends OncePerRequestFilter {
 
     public static final String SCOPE_PREFIX = "SCOPE_openapi_";
     private static final int RATE_WINDOW_MS = 10_000;
     private static final int RATE_LIMIT = 100;
+    /**
+     * Coarse per-client budget in front of the per-secret one. Without it every unique guessed
+     * secret is a fresh bucket, so a guessing flood would still reach the metadata store at
+     * request rate.
+     *
+     * <p>Uses {@code getRemoteAddr()}: behind a reverse proxy that is the proxy address, so
+     * several integrations share this bucket. Keep it well above the sum of realistic
+     * per-token rates (100/10s each); it is a flood brake, not the primary limit.
+     */
+    private static final int IP_RATE_LIMIT = 2_000;
+    /** Hard bound on tracked windows; the least recently used bucket is evicted past it. */
+    private static final int RATE_KEYS_CAP = 2_000;
 
     private final ApiTokenService tokenService;
     private final AppUserRepository users;
-    private final Map<Long, Window> windows = new ConcurrentHashMap<>();
+    /**
+     * Keyed by SHA-256 of the presented secret, so unknown tokens are throttled too.
+     *
+     * <p>Insertion/access-ordered and hard-bounded: once the cap is reached the least
+     * recently used bucket is evicted on the next insert. The previous stale-window scan ran
+     * on every request once the map passed the cap, so a flood of unique secrets made each
+     * request O(n) — a cheap CPU/memory amplifier on a public endpoint.
+     */
+    private final Map<String, Window> windows =
+            new java.util.LinkedHashMap<>(16, 0.75f, true);
 
     public OpenApiAuthFilter(ApiTokenService tokenService, AppUserRepository users) {
         this.tokenService = tokenService;
@@ -75,14 +92,26 @@ public class OpenApiAuthFilter extends OncePerRequestFilter {
                     "error.openapi.unauthorized");
             return;
         }
+        // Throttle before the hash lookup: a flood of guesses or a leaked token must not
+        // hammer the metadata store just because the token is unknown. The per-client bucket
+        // is what bounds a flood of distinct (invalid) secrets; the per-secret bucket then
+        // bounds one leaked token.
+        String client = request.getRemoteAddr() == null ? "unknown" : request.getRemoteAddr();
+        if (!allow("ip:" + client, IP_RATE_LIMIT)) {
+            response.setHeader("Retry-After", "10");
+            reject(response, 429, "error.openapi.rateLimited");
+            return;
+        }
+        String bucket = "tok:" + ApiTokenService.sha256(secret);
+        if (!allow(bucket, RATE_LIMIT)) {
+            response.setHeader("Retry-After", "10");
+            reject(response, 429, "error.openapi.rateLimited");
+            return;
+        }
         ApiToken token = tokenService.verify(secret).orElse(null);
         if (token == null) {
             reject(response, HttpServletResponse.SC_UNAUTHORIZED,
                     "error.openapi.unauthorized");
-            return;
-        }
-        if (!allow(token.getId())) {
-            reject(response, 429, "error.openapi.rateLimited");
             return;
         }
         AppUser owner = users.findByUsername(token.getOwnerUsername()).orElse(null);
@@ -107,17 +136,24 @@ public class OpenApiAuthFilter extends OncePerRequestFilter {
         }
     }
 
-    /** True while the token stays inside its request budget for the current window. */
-    private boolean allow(Long tokenId) {
+    /** True while the bucket stays inside its request budget for the window. */
+    private boolean allow(String bucket, int limit) {
         long now = System.currentTimeMillis();
-        Window window = windows.compute(tokenId, (id, current) -> {
-            if (current == null || now - current.startedAt > RATE_WINDOW_MS) {
-                return new Window(now, 1);
+        synchronized (windows) {
+            Window window = windows.get(bucket); // access order: this bucket is now newest
+            if (window == null || now - window.startedAt > RATE_WINDOW_MS) {
+                window = new Window(now, 1);
+                windows.put(bucket, window);
+                while (windows.size() > RATE_KEYS_CAP) {
+                    java.util.Iterator<String> oldest = windows.keySet().iterator();
+                    oldest.next();
+                    oldest.remove();
+                }
+            } else {
+                window.count++;
             }
-            current.count++;
-            return current;
-        });
-        return window.count <= RATE_LIMIT;
+            return window.count <= limit;
+        }
     }
 
     private void reject(HttpServletResponse response, int status, String key)

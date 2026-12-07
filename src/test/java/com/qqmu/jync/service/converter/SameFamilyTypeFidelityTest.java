@@ -71,6 +71,28 @@ class SameFamilyTypeFidelityTest {
     }
 
     @Test
+    void oracleDateWidensToTimestampOnDmButStaysDateOnOracle() {
+        OracleDialect dm = (OracleDialect)
+                new OracleDialect(11).forProduct(DatabaseType.DM);
+
+        // Oracle DATE carries a time of day; DM DATE does not.
+        assertThat(dm.mapType(column("DATE", Types.TIMESTAMP), DatabaseType.ORACLE))
+                .isEqualTo("TIMESTAMP");
+        // Same product keeps its own DATE (date-only on both sides).
+        assertThat(dm.mapType(column("DATE", Types.TIMESTAMP), DatabaseType.DM))
+                .isEqualTo("DATE");
+    }
+
+    @Test
+    void oracleBinaryFloatKeepsThePortableLandingOnDm() {
+        OracleDialect dm = (OracleDialect)
+                new OracleDialect(11).forProduct(DatabaseType.DM);
+
+        assertThat(dm.mapType(column("BINARY_FLOAT", Types.REAL), DatabaseType.ORACLE))
+                .doesNotContain("BINARY_FLOAT");
+    }
+
+    @Test
     void crossFamilyOracleSpecialsKeepThePortableLanding() {
         String mapped = new MySqlDialect()
                 .mapType(column("BINARY_FLOAT", Types.REAL), DatabaseType.ORACLE);

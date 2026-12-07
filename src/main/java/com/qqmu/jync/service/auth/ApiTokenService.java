@@ -53,12 +53,9 @@ public class ApiTokenService {
         if (cleanName.isEmpty() || cleanName.length() > 128) {
             throw new IllegalArgumentException("error.openapi.token.name");
         }
-        tokens.findAll().stream()
-                .filter(existing -> existing.getName().equalsIgnoreCase(cleanName))
-                .findFirst()
-                .ifPresent(existing -> {
-                    throw new IllegalArgumentException("error.openapi.token.duplicate");
-                });
+        if (tokens.countByNameIgnoreCase(cleanName) > 0) {
+            throw new IllegalArgumentException("error.openapi.token.duplicate");
+        }
         List<String> cleanScopes = normalizeScopes(scopes);
         if (cleanScopes.isEmpty()) {
             throw new IllegalArgumentException("error.openapi.token.scopes");
@@ -80,10 +77,6 @@ public class ApiTokenService {
 
     public List<ApiToken> findAll() {
         return tokens.findAllByOrderByIdDesc();
-    }
-
-    public Optional<ApiToken> findById(Long id) {
-        return tokens.findById(id);
     }
 
     @Transactional
@@ -141,8 +134,14 @@ public class ApiTokenService {
         }
         lastUsedWrite.put(token.getId(), now);
         try {
-            token.setLastUsedAt(Instant.now());
-            tokens.save(token);
+            // Re-read before writing: saving the verify-time snapshot would write
+            // revoked=false back over a revocation that landed in between.
+            ApiToken fresh = tokens.findById(token.getId()).orElse(null);
+            if (fresh == null || Boolean.TRUE.equals(fresh.getRevoked())) {
+                return;
+            }
+            fresh.setLastUsedAt(Instant.now());
+            tokens.save(fresh);
         } catch (RuntimeException e) {
             log.debug("Could not stamp the last-used time of API token {}: {}",
                     token.getId(), e.getMessage());

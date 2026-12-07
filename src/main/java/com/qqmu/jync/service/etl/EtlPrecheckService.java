@@ -115,20 +115,30 @@ public class EtlPrecheckService {
                 !EtlTaskValidation.isNativeMongo(source), clock, null);
         try {
             Long topicProjectId = task.getBatchId() != null ? task.getBatchId() : task.getId();
-            String topic = target.getMqTypeOrDefault()
-                    == com.qqmu.jync.model.MqType.ROCKETMQ
-                    ? com.qqmu.jync.service.kafka.RocketMqTopics.resolve(
-                            target.getTopicTemplate(), topicProjectId,
-                            source.getSchemaName(), task.getTargetTable())
-                    : com.qqmu.jync.service.kafka.KafkaTopics.resolve(
-                            target.getTopicTemplate(), topicProjectId,
-                            source.getSchemaName(), task.getTargetTable());
-            if (!kafkaTargets.topicExists(target, topic)) {
-                // The run deletes/inserts into a missing topic only when the broker's
-                // auto-create policy allows it; say so before reading the source.
-                checks.add(warn("precheck.kafka.topicMissing", topic));
+            String topicTemplate = target.getTopicTemplate();
+            boolean needsProjectId = topicTemplate != null
+                    && topicTemplate.contains("{projectId}");
+            if (topicProjectId == null && needsProjectId) {
+                // A brand-new standalone task has no id yet; {projectId} would resolve to 0
+                // here while the run (after save) uses the real id. Defer only when the
+                // template actually needs the id; a fixed topic can be checked right now.
+                checks.add(warn("precheck.kafka.topicBeforeSave", topicTemplate));
             } else {
-                checks.add(ok("precheck.kafka.topicOk", topic));
+                String topic = target.getMqTypeOrDefault()
+                        == com.qqmu.jync.model.MqType.ROCKETMQ
+                        ? com.qqmu.jync.service.kafka.RocketMqTopics.resolve(
+                                target.getTopicTemplate(), topicProjectId,
+                                source.getSchemaName(), task.getTargetTable())
+                        : com.qqmu.jync.service.kafka.KafkaTopics.resolve(
+                                target.getTopicTemplate(), topicProjectId,
+                                source.getSchemaName(), task.getTargetTable());
+                if (!kafkaTargets.topicExists(target, topic)) {
+                    // The run deletes/inserts into a missing topic only when the broker's
+                    // auto-create policy allows it; say so before reading the source.
+                    checks.add(warn("precheck.kafka.topicMissing", topic));
+                } else {
+                    checks.add(ok("precheck.kafka.topicOk", topic));
+                }
             }
         } catch (RuntimeException e) {
             checks.add(error("precheck.kafka.topicFailed", message(e)));

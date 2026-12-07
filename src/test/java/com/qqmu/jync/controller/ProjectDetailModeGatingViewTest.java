@@ -424,6 +424,41 @@ class ProjectDetailModeGatingViewTest {
 
     @Test
     @WithMockUser(roles = "ADMIN")
+    void aDmLogMinerProjectExplainsTheArchiveSwitchLatency() throws Exception {
+        stubProject(SyncTargetKind.JDBC, CaptureStrategy.LOGMINER_CDC, false);
+        DatabaseConfig source = new DatabaseConfig();
+        source.setId(2L);
+        source.setName("dm-src");
+        source.setType(DatabaseType.DM);
+        when(databaseConfigService.findById(2L)).thenReturn(Optional.of(source));
+
+        String page = renderDetail();
+
+        assertThat(page).contains("ARCHIVED log files").contains("SWITCH LOGFILE")
+                .contains("id=\"dmSwitchArchiveOnDemand\"");
+    }
+
+    @Test
+    @WithMockUser(roles = "ADMIN")
+    void aDmPollingProjectAlsoRendersTheArchiveCardForTheClientSideStrategyToggle() throws Exception {
+        // The strategy radio switches without a reload. If the card were emitted only for the
+        // saved LOGMINER_CDC value, choosing LogMiner would not reveal it until the operator
+        // saved (which stores the switch as false).
+        stubProject(SyncTargetKind.JDBC, CaptureStrategy.POLLING, false);
+        DatabaseConfig source = new DatabaseConfig();
+        source.setId(2L);
+        source.setName("dm-src");
+        source.setType(DatabaseType.DM);
+        when(databaseConfigService.findById(2L)).thenReturn(Optional.of(source));
+
+        String page = renderDetail();
+
+        assertThat(page).contains("data-cdc-visibility=\"dm-archive\"")
+                .contains("id=\"dmSwitchArchiveOnDemand\"");
+    }
+
+    @Test
+    @WithMockUser(roles = "ADMIN")
     void aNonOracleTargetDoesNotOfferTheIdentifierCaseSwitch() throws Exception {
         stubProject(SyncTargetKind.JDBC, CaptureStrategy.POLLING, false);
         stubTargetType(DatabaseType.MYSQL);

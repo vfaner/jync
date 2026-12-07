@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<body>
+<!--/*
+  达梦日志归档卡：达梦源就会渲染，是否可见由 app.js 按当前所选策略联动
+  （data-cdc-visibility="dm-archive"）。不能在服务端按已保存策略整卡不渲染：
+  策略单选是前端即时切换的，DM 任务保存为轮询时选择 LogMiner，卡片必须马上
+  出现；否则用户要先保存再刷新，而那次保存会把开关写成 false。
+  DM 的 DBMS_LOGMNR 只能读已归档文件（在线 redo 加入报 -4546，实测），
+  因此把「只能挖归档」的说明与「按需切换归档」开关放在一张 DM 专属卡里，
+  不要混进对所有轮询型引擎都生效的「CDC 空闲轮询」卡。
+  输入框隐藏时不禁用：拨到轮询再保存时，原来的勾选值要原样提交而不是被重置。
+*/-->
+<div class="card" data-cdc-visibility="dm-archive" th:fragment="card"
+     th:if="${isDmSource}"
+     th:classappend="${selectedStrategy == 'LOGMINER_CDC'} ? '' : 'is-hidden'">
+    <div class="card-head">
+        <h2><svg class="ico"><use href="#clock-history"/></svg>
+            <span th:text="#{option.dmArchiveTitle}">DM log archiving</span></h2>
+    </div>
+    <div class="card-body">
+        <div class="alert alert-warn">
+            <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+            <div class="alert-body" th:text="#{project.strategy.dmArchiveWait}">DM only mines archived logs.</div>
+        </div>
+        <div class="field">
+            <label class="switch">
+                <input type="checkbox" id="dmSwitchArchiveOnDemand"
+                       name="dmSwitchArchiveOnDemand"
+                       th:checked="${config.dmSwitchArchiveOnDemand}">
+                <span class="track"></span>
+                <span class="switch-text">
+                    <strong th:text="#{option.dmSwitchArchive}">Switch archive on demand</strong>
+                </span>
+            </label>
+            <div class="help" th:text="#{option.dmSwitchArchiveHelp}">help</div>
+        </div>
+    </div>
+</div>
+</body>
+</html>

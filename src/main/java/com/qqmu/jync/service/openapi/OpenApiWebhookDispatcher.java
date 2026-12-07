@@ -10,9 +10,11 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -53,11 +55,22 @@ public class OpenApiWebhookDispatcher {
     private final ObjectMapper objectMapper;
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5)).build();
-    private final ExecutorService sender = Executors.newSingleThreadExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "jync-webhook");
-        thread.setDaemon(true);
-        return thread;
-    });
+    /**
+     * One delivery thread with a bounded queue: a dead receiver costs up to ~32s per event,
+     * so an unbounded queue would be an OOM waiting for the outage to end. Overflow drops the
+     * event with a warning — receivers reconcile through the read API.
+     */
+    private final ExecutorService sender = new ThreadPoolExecutor(1, 1, 0L,
+            TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(500), runnable -> {
+                Thread thread = new Thread(runnable, "jync-webhook");
+                thread.setDaemon(true);
+                return thread;
+            }, (runnable, executor) -> {
+                log.warn("Webhook queue is full; dropping an event delivery");
+                // execute() otherwise returns normally, and the caller could not tell a
+                // dropped test from a queued one. Event publishing swallows this.
+                throw new RejectedExecutionException("webhook delivery queue is full");
+            });
 
     public OpenApiWebhookDispatcher(ApiWebhookRepository webhooks, CryptoUtil crypto,
                                     ObjectMapper objectMapper) {
@@ -76,12 +89,30 @@ public class OpenApiWebhookDispatcher {
         try {
             sender.execute(() -> deliver(event));
         } catch (RejectedExecutionException e) {
-            log.warn("Webhook queue is full; dropping event {}", event.type());
+            // Already logged by the rejection handler; the engine must not see backpressure
+            // from a slow webhook receiver.
         }
     }
 
-    /** The management page's "send a test" button; bypasses the event subscription. */
-    public void sendTest(ApiWebhook webhook) {
+    /**
+     * The management page's "send a test" button; bypasses the event subscription and answers
+     * immediately — a dead receiver must not hold the admin request for its retries.
+     *
+     * @return false when the bounded queue is full, so the page can say the test was not
+     *         queued instead of flashing a success that never happened
+     */
+    public boolean sendTestAsync(ApiWebhook webhook) {
+        try {
+            sender.execute(() -> sendTest(webhook));
+            return true;
+        } catch (RejectedExecutionException e) {
+            log.warn("Webhook test delivery dropped: the delivery queue is full");
+            return false;
+        }
+    }
+
+    /** Synchronous variant kept for tests; the page always uses the queued form. */
+    void sendTest(ApiWebhook webhook) {
         sendOne(webhook, new OpenApiEvent("webhook.test", "system", null, null, true,
                 Map.of()));
     }
@@ -91,7 +122,14 @@ public class OpenApiWebhookDispatcher {
             if (!subscribed(webhook, event.type())) {
                 continue;
             }
-            sendOne(webhook, event);
+            try {
+                sendOne(webhook, event);
+            } catch (RuntimeException e) {
+                // One broken endpoint (rotated crypto key, unserializable payload) must not
+                // prevent delivery to the endpoints after it in the list.
+                log.warn("Webhook {} failed for event {}: {}", webhook.getId(),
+                        event.type(), e.toString());
+            }
         }
     }
 
@@ -174,10 +212,16 @@ public class OpenApiWebhookDispatcher {
 
     private void record(ApiWebhook webhook, int status, String error) {
         try {
-            webhook.setLastSentAt(Instant.now());
-            webhook.setLastStatus(status);
-            webhook.setLastError(error);
-            webhooks.save(webhook);
+            // Re-read before writing: the row may have been disabled or deleted while the
+            // retries were in flight, and a stale full-row save would resurrect it.
+            ApiWebhook fresh = webhooks.findById(webhook.getId()).orElse(null);
+            if (fresh == null) {
+                return;
+            }
+            fresh.setLastSentAt(Instant.now());
+            fresh.setLastStatus(status);
+            fresh.setLastError(error);
+            webhooks.save(fresh);
         } catch (RuntimeException e) {
             log.debug("Could not record the webhook delivery state: {}", e.getMessage());
         }

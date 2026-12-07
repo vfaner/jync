@@ -605,12 +605,19 @@ public class KafkaTargetService {
             return;
         }
         KafkaTopics.check(KafkaTopics.sample(form.getTopicTemplate()));
-        if (normalizeKeyMode(form.getKeyMode()) == com.qqmu.jync.model.KafkaKeyMode.PK_ONLY
+        com.qqmu.jync.model.KafkaKeyMode keyMode = normalizeKeyMode(form.getKeyMode());
+        if (keyMode == com.qqmu.jync.model.KafkaKeyMode.PK_ONLY
                 && !form.getTopicTemplate().contains("{table}")) {
             // With keys such as {"pk":{"id":42}}, rows from different tables share a key in a
             // shared topic and a tombstone deletes the wrong row. PK_ONLY needs a per-table
             // topic (at least {table} in the template).
             throw new IllegalArgumentException("error.kafka.target.keyMode.topic");
+        }
+        if (form.isTombstoneDeletes()
+                && keyMode == com.qqmu.jync.model.KafkaKeyMode.PK_ONLY) {
+            // A Jync Kafka source rejects a tombstone whose key has no table name, so this
+            // combination would make every DELETE undecodable downstream.
+            throw new IllegalArgumentException("error.kafka.target.tombstone.pkOnly");
         }
         if (!COMPRESSIONS.contains(normalizeCompression(form.getCompressionType()))) {
             throw new IllegalArgumentException("error.kafka.target.compression.invalid");

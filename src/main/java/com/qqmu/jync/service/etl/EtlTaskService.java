@@ -172,6 +172,17 @@ public class EtlTaskService {
         return guard.isRunning(id);
     }
 
+    /**
+     * Creates and enables in one transaction. The Open API does both in one call; a refused
+     * enable (missing cron, workflow conflict) must not leave the task row behind.
+     */
+    @Transactional
+    public EtlTask createAndEnable(EtlTask task, AccessGuard actor) {
+        EtlTask saved = save(task, actor);
+        setEnabled(saved.getId(), true, actor);
+        return saved;
+    }
+
     @Transactional
     public EtlTask save(EtlTask form, AccessGuard actor) {
         if (form.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
@@ -362,9 +373,10 @@ public class EtlTaskService {
         if (task.getBatchId() != null) {
             throw new IllegalStateException("error.etl.batch.managed");
         }
-        if (workflowNodes != null && !workflowNodes.findByTaskId(id).isEmpty()) {
-            // A workflow node would keep referencing the task id; remove it from the canvas
-            // first, the same rule a batch member has.
+        if (enabled && workflowNodes != null && !workflowNodes.findByTaskId(id).isEmpty()) {
+            // Enabling would add an independent cron beside the workflow's runs. Disabling
+            // must always be allowed: it is the way to stop exactly that interleaving the
+            // workflow editor warns about.
             throw new IllegalStateException("error.etl.workflow.inUse");
         }
         if (enabled) {
@@ -391,6 +403,12 @@ public class EtlTaskService {
         actor.requireEditable(task.getOwnerUsername());
         if (task.getBatchId() != null) {
             throw new IllegalStateException("error.etl.batch.managed");
+        }
+        if (workflowNodes != null && !workflowNodes.findByTaskId(id).isEmpty()) {
+            // Workflow nodes store a plain task id (no foreign key); deleting the task would
+            // leave a node that can only fail at run time. Same rule as a batch member:
+            // detach it from the workflow first.
+            throw new IllegalStateException("error.etl.workflow.inUse");
         }
         // The key is held until commit, not checked and dropped: a run starting after a plain
         // isLeased() check would have its checkpoint cleared under it and its lease row

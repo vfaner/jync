@@ -22,10 +22,12 @@ start one jar, open the browser, and build continuous **schema + data** synchron
 Elasticsearch / OpenSearch → Easysearch, MongoDB → MongoDB, and MongoDB → KingbaseES.
 
 No Kafka, Flink or ZooKeeper cluster is required to run Jync, and there is no job code to write.
-When event-driven delivery is useful, log CDC changes can be published straight to Kafka or
-RocketMQ (optional target). Apache-2.0 licensed and fully self-hostable, including air-gapped networks.
-It covers full loads, polling, log CDC, ETL, Redis cache projections, Kafka / RocketMQ event
-targets and sources, and one-source-many-target fan-out, with an optional AI operations assistant.
+When event-driven delivery is useful, log CDC changes and ETL results can be published straight
+to Kafka or RocketMQ, and Kafka / RocketMQ can also be consumed as a project source into JDBC or
+Redis (both optional). Apache-2.0 licensed and fully self-hostable, including air-gapped networks.
+It covers full loads, polling, log CDC, ETL and workflows, Redis cache projections, Kafka /
+RocketMQ event targets and sources, and one-source-many-target fan-out, with an optional AI
+operations assistant.
 
 ## Highlights
 
@@ -39,8 +41,13 @@ targets and sources, and one-source-many-target fan-out, with an optional AI ope
   and transport; baseline, DDL and gap replay advance per target.
 - **Schema travels with data**: missing tables, indexes, views and routines are created; type
   mapping and function conversion are built in.
-- **ETL**: run one SQL query into a JDBC target with OVERWRITE, APPEND, RANGE_OVERWRITE or
-  UPSERT, variables, resumable runs, precheck and run history.
+- **ETL**: run one SQL query into a JDBC or message-queue target with OVERWRITE, APPEND,
+  RANGE_OVERWRITE or UPSERT, variables, resumable runs, precheck and run history; batches share
+  a connection and schedule.
+- **ETL workflows (DAG)**: compose standalone ETL tasks into a directed acyclic graph with
+  parallel branches; edges can be success / failure / always, so a failure can run a
+  compensation or notification branch while unmet descendants show as Blocked. Drag canvas,
+  run monitor, JSON export/import, plus cross-node cancel and cleanup of runs left by a restart.
 - **Redis cache projection**: project selected tables into Redis (key prefix, TTL and value
   format), with CDC updates and deletes applied.
 - **Message-queue event target (Kafka / RocketMQ)**: publish log CDC changes as per-row JSON
@@ -48,16 +55,23 @@ targets and sources, and one-source-many-target fan-out, with an optional AI ope
   `{projectId}` templates, pk-only keys, tombstones for DELETE (Kafka), an initial snapshot
   switch, SASL/SSL and producer tuning (Kafka), NameServer / producer group / namespace /
   AK-SK / tags (RocketMQ). Kafka can also be an additional sink of a one-source-many-target
-  project, so one capture lands in a database and publishes to Kafka at the same time.
+  project, so one capture lands in a database and publishes to Kafka at the same time. The
+  same endpoint can also be a project source: it consumes those JSON events into JDBC or Redis
+  and commits the consumer-group offset only after the target transaction commits.
 - **Dedicated migrations**: Elasticsearch / OpenSearch → Easysearch, MongoDB → MongoDB and
   MongoDB → KingbaseES, with their own connection model, precheck, progress/cancel and run history.
 - **Security and HTTPS**: admin / operator / viewer with ownership isolation; BCrypt passwords,
   encrypted connection passwords and webhook URLs, CSRF protection; in-app TLS 1.2/1.3 or a
-  reverse proxy; the metadata store can be MySQL / PostgreSQL / Oracle; offline-ready.
+  reverse proxy; the metadata store can be MySQL / PostgreSQL / Oracle / DM8 / GaussDB
+  (openGauss); offline-ready.
 - **Resumable by design**: stop, network loss or kill -9 all resume from checkpoints; writes are
   idempotent and changes made while down are replayed on restart.
 - **Roles and alerts**: admin / operator / viewer with ownership isolation; failures, CDC stalls
   and drift can be pushed to DingTalk, WeCom, Feishu or a custom webhook.
+- **Open integration**: API tokens (read/run/write scopes, limited per token and per client) + `/open-api/v1` REST (read state,
+  trigger runs, create tasks) + webhook run events signed with HMAC-SHA256, for external
+  platforms. Connections are grouped into source / target tabs with name search; connections,
+  ETL tasks and sync tasks all support CSV template import.
 - **Optional AI agent**: natural-language status, per-table progress and diagnostics, pasted-log
   analysis, task drafts and confirmation-card tuning.
 
@@ -68,6 +82,10 @@ targets and sources, and one-source-many-target fan-out, with an optional AI ope
     <td align="center" width="33%"><a href="docs/images/jync_kanban.png" target="_blank" rel="noopener"><img src="docs/images/jync_kanban.png" alt="Dashboard" width="100%"></a><br><sub><b>Dashboard</b> · resources, tasks and a 24h trend</sub></td>
     <td align="center"><a href="docs/images/jync_xiangmu.png" target="_blank" rel="noopener"><img src="docs/images/jync_xiangmu.png" alt="Sync tasks" width="100%"></a><br><sub><b>Sync tasks</b> · state, last sync and details</sub></td>
     <td align="center"><a href="docs/images/jync_db.png" target="_blank" rel="noopener"><img src="docs/images/jync_db.png" alt="Connections" width="100%"></a><br><sub><b>Connections</b> · source and target side by side</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><a href="docs/images/jync_mq.png" target="_blank" rel="noopener"><img src="docs/images/jync_mq.png" alt="Message queue" width="100%"></a><br><sub><b>Message queue</b> · Kafka / RocketMQ target and source</sub></td>
+    <td align="center"><a href="docs/images/jync_api.png" target="_blank" rel="noopener"><img src="docs/images/jync_api.png" alt="Open integration" width="100%"></a><br><sub><b>Open integration</b> · API tokens, REST and webhooks</sub></td>
   </tr>
 </table>
 
@@ -120,9 +138,8 @@ and the separate dedicated-migration chains.
 - **Redis is a target**: each row is projected to a JSON / HASH entry via CDC, with TTL, prefix
   sweep and baseline rebuild.
 - **Kafka / RocketMQ can be an event target or a source**: log CDC changes are published as
-  per-row JSON events for idempotent `(table, pk)` consumption, with an initial snapshot
-  switch, topic templates and SASL/SSL or NameServer/AK-SK; an MQ source replays those events
-  into JDBC or Redis after committing each target transaction.
+  per-row JSON events for idempotent `(table, pk)` consumption; an MQ source replays those
+  events into JDBC or Redis after committing each target transaction (at-least-once).
 - **Custom databases**: JDBC URL + driver class + driver jar, loaded at runtime in an isolated
   class loader.
 - **Driver not bundled**: GBase, ShenTong Oscar, GaussDB, SAP HANA, ClickHouse, Hive, Impala,
@@ -133,7 +150,10 @@ and the separate dedicated-migration chains.
 - **MySQL binlog**: `binlog_format=ROW`, `binlog_row_image=FULL`, and the account needs
   `REPLICATION SLAVE` and `REPLICATION CLIENT`.
 - **Oracle LogMiner / DM LogMiner**: `ARCHIVELOG` enabled plus database- or table-level
-  `SUPPLEMENTAL LOG DATA (ALL) COLUMNS`.
+  `SUPPLEMENTAL LOG DATA (ALL) COLUMNS`. DM can only mine archived files (adding the online
+  redo fails with `-4546`); its archiver normally keeps up with redo, and when the archive
+  high-water lags the project detail offers an optional on-demand switch (requires
+  `ALTER SYSTEM`).
 - **PostgreSQL family**: `wal_level=logical`; SQL Server needs database-level CDC; YashanDB
   YStream needs supplemental logging per table.
 - The default polling mode never reads the source's binlog and installs no triggers, so a
@@ -141,7 +161,7 @@ and the separate dedicated-migration chains.
 
 ## Quick start
 
-Jync runs as a single `jync.jar` with embedded H2 by default. MySQL, PostgreSQL and Oracle are recommended for production metadata.
+Jync runs as a single `jync.jar` with embedded H2 by default. MySQL, PostgreSQL, Oracle, DM8 or GaussDB (openGauss) are recommended for production metadata.
 
 | Item | Requirement |
 |---|---|
@@ -248,15 +268,18 @@ com.qqmu.jync
 - **Configuration and tuning**: [docs/configuration.md](docs/configuration.md)
 - **ETL workflows (DAG orchestration, drag canvas, run monitor)**: [docs/etl-workflow.md](docs/etl-workflow.md)
 - **Message-queue event target (Kafka / RocketMQ)**: [docs/kafka-target.md](docs/kafka-target.md)
+- **Message-queue source (Kafka / RocketMQ)**: [docs/kafka-source.md](docs/kafka-source.md)
+- **Open integration (API tokens / REST v1 / webhooks)**: [docs/open-api.md](docs/open-api.md)
 - **Container deployment**: [docs/deploy-container.md](docs/deploy-container.md)
 - **Security and data boundary**: [docs/security-data-boundary.md](docs/security-data-boundary.md)
 - **Known limitations**: [docs/known-limitations.md](docs/known-limitations.md)
 - **Verification matrix**: [docs/verification-matrix.md](docs/verification-matrix.md)
 - **Release notes**: [docs/release-notes/](docs/release-notes/)
 
-`mvn test` runs 7482 unit tests (7481 pass; 1 Linux-only case is skipped on macOS) covering
-dialect and SQL rewriting, full loads and resume, the six CDC engines, Redis projection, Kafka
-event targets, dedicated migration, ETL, alerts, ownership, the AI assistant and security.
+`mvn test` runs 7604 unit tests (7603 pass; 1 Linux-only case is skipped on macOS) covering
+dialect and SQL rewriting, full loads and resume, the six CDC engines, Redis projection, Kafka /
+RocketMQ event targets and sources, ETL and workflows, open integration, dedicated migration,
+alerts, ownership, the AI assistant and security.
 Real-database `*IT` suites need Docker; commands are in the verification matrix.
 
 ## Contributing

@@ -51,6 +51,15 @@ import lombok.extern.slf4j.Slf4j;
 @Service
 public class RocketMqSourceManager {
 
+    /** Same policy as the Kafka source: skip a malformed record after three deliveries. */
+    private static final int POISON_SKIP_AFTER = 3;
+    /**
+     * Target failures must not reach the DLQ after the broker's small default reconsume
+     * budget (16-32); keep retrying far longer. A permanent failure still ends in the DLQ,
+     * which is the broker-level backstop.
+     */
+    private static final int MAX_RECONSUME_TIMES = 1_000;
+
     private final SyncContextFactory contextFactory;
     private final SyncLockService lockService;
     private final SyncTaskStore taskStore;
@@ -149,12 +158,13 @@ public class RocketMqSourceManager {
                     SyncResult result = new SyncResult();
                     result.addError("error.project.kafkaSource.apply.failed: "
                             + processor.lastError);
-                    taskStore.recordOutcome(projectId, result);
+                    taskStore.recordBatchOutcome(projectId, result);
                     return ConsumeConcurrentlyStatus.RECONSUME_LATER;
                 }
             });
             consumer.setConsumeThreadMin(1);
             consumer.setConsumeThreadMax(1);
+            consumer.setMaxReconsumeTimes(MAX_RECONSUME_TIMES);
             try {
                 consumer.start();
             } catch (Exception e) {
@@ -321,11 +331,29 @@ public class RocketMqSourceManager {
                 String key = message.getKeys();
                 String value = message.getBody() == null ? null
                         : new String(message.getBody(), java.nio.charset.StandardCharsets.UTF_8);
-                Optional<KafkaSourceEvent> decoded = decoder.decode(message.getTopic(),
-                        message.getQueueId(), message.getQueueOffset(), key, value, config);
-                decoded.ifPresent(event -> items.add(new Item(event,
-                        event.op() == KafkaSourceEvent.Op.DELETE
-                                ? ItemOp.DELETE : ItemOp.UPSERT)));
+                Optional<KafkaSourceEvent> decoded;
+                try {
+                    decoded = decoder.decode(message.getTopic(),
+                            message.getQueueId(), message.getQueueOffset(), key, value, config);
+                    if (decoded.isPresent()) {
+                        KafkaSourceEvent event = decoded.get();
+                        bindings.checkSchema(event.schema(), event.table());
+                        items.add(new Item(event, event.op() == KafkaSourceEvent.Op.DELETE
+                                ? ItemOp.DELETE : ItemOp.UPSERT));
+                    }
+                } catch (KafkaSourceFormatException e) {
+                    if (message.getReconsumeTimes() + 1 < POISON_SKIP_AFTER) {
+                        throw e;
+                    }
+                    // Skip only this record, not the batch: the other messages must still be
+                    // applied. Returning RECONSUME_LATER forever would route the whole batch
+                    // (including valid rows) to the DLQ.
+                    log.error("RocketMQ source project {}: skipping poison message {}@{} after"
+                                    + " {} deliveries ({}): {}", project.getId(),
+                            message.getQueueId(), message.getQueueOffset(),
+                            message.getReconsumeTimes() + 1, e.messageKey(), e.getMessage());
+                    continue;
+                }
             }
             if (items.isEmpty()) {
                 return;
@@ -399,7 +427,7 @@ public class RocketMqSourceManager {
             result.setRowsDeleted(groups.stream().filter(Group::delete)
                     .mapToLong(g -> g.rows().size()).sum());
             result.setTablesProcessed(groups.size());
-            taskStore.recordOutcome(project.getId(), result);
+            taskStore.recordBatchOutcome(project.getId(), result);
         }
 
         private boolean renewLease() {

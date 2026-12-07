@@ -79,14 +79,14 @@ public class EtlWorkflowController {
         for (EtlWorkflow workflow : workflows) {
             service.latestRun(workflow.getId()).ifPresent(run ->
                     lastRuns.put(workflow.getId(), run));
-            nodeCounts.put(workflow.getId(), service.nodesOf(workflow.getId()).size());
+            nodeCounts.put(workflow.getId(), Math.toIntExact(
+                    service.nodeCount(workflow.getId())));
         }
         model.addAttribute("workflows", workflows);
         model.addAttribute("lastRuns", lastRuns);
         model.addAttribute("nodeCounts", nodeCounts);
-        model.addAttribute("runningIds", workflows.stream()
-                .filter(workflow -> runner.isRunning(workflow.getId()))
-                .map(EtlWorkflow::getId).toList());
+        model.addAttribute("runningIds", runner.runningWorkflowIds(
+                workflows.stream().map(EtlWorkflow::getId).toList()));
         return "etl-workflows";
     }
 
@@ -127,6 +127,7 @@ public class EtlWorkflowController {
             Map<String, String> pair = new LinkedHashMap<>();
             pair.put("from", keys.get(edge.getFromNodeId()));
             pair.put("to", keys.get(edge.getToNodeId()));
+            pair.put("condition", edge.conditionOrDefault().name());
             edgeJson.add(pair);
         }
         Map<String, Object> graph = new LinkedHashMap<>();
@@ -169,6 +170,7 @@ public class EtlWorkflowController {
             flash.addFlashAttribute("error", "error.etl.workflow.not.found");
             return "redirect:/etl/workflows";
         }
+        AccessGuard.current().requireEditable(workflow.getOwnerUsername());
         try {
             EtlWorkflowRun run = runner.start(workflow, "MANUAL");
             flash.addFlashAttribute("message", "msg.etl.workflow.started");
@@ -186,6 +188,8 @@ public class EtlWorkflowController {
             flash.addFlashAttribute("error", "error.etl.workflow.run.notFound");
             return "redirect:/etl/workflows";
         }
+        service.findById(run.getWorkflowId()).ifPresent(workflow ->
+                AccessGuard.current().requireEditable(workflow.getOwnerUsername()));
         runner.cancel(runId);
         flash.addFlashAttribute("message", "msg.etl.workflow.canceling");
         return "redirect:/etl/workflows/" + run.getWorkflowId() + "?run=" + runId;
@@ -201,15 +205,26 @@ public class EtlWorkflowController {
             return "redirect:/etl/workflows";
         }
         List<EtlWorkflowRun> runs = service.runsOf(id, 20);
-        EtlWorkflowRun selected = run == null
-                ? (runs.isEmpty() ? null : runs.get(0))
-                : runs.stream().filter(candidate -> candidate.getId().equals(run))
-                        .findFirst().orElse(runs.isEmpty() ? null : runs.get(0));
+        EtlWorkflowRun selected;
+        if (run == null) {
+            selected = runs.isEmpty() ? null : runs.get(0);
+        } else {
+            // Fetch by id rather than substituting the newest run: an older bookmarked run
+            // must not render different nodes under its URL.
+            selected = runner.runOf(run)
+                    .filter(candidate -> candidate.getWorkflowId().equals(id))
+                    .orElse(null);
+            if (selected == null) {
+                flash.addFlashAttribute("error", "error.etl.workflow.run.notFound");
+                return "redirect:/etl/workflows/" + id;
+            }
+        }
         model.addAttribute("workflow", workflow);
         model.addAttribute("runs", runs);
         model.addAttribute("selectedRun", selected);
         addMonitor(model, selected);
         model.addAttribute("running", runner.isRunning(id));
+        model.addAttribute("activeRun", service.activeRun(id).orElse(null));
         return "etl-workflow-detail";
     }
 

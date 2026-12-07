@@ -76,6 +76,7 @@ public class MetadataEnumColumnMigration implements ApplicationRunner {
             new Column("database_config", "dialect_family"),
             new Column("database_config", "role"),
             new Column("database_config", "type"),
+            new Column("etl_workflow_edge", "edge_condition"),
             new Column("etl_workflow_node_run", "status"),
             new Column("etl_workflow_run", "status"),
             new Column("etl_task", "write_mode"),

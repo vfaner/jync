@@ -2,6 +2,7 @@ package com.qqmu.jync.service.etl;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -11,6 +12,7 @@ import static org.mockito.Mockito.when;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.util.List;
 
@@ -126,6 +128,19 @@ class EtlUpsertIndexesTest {
     }
 
     @Test
+    void aDriverWithoutSubPartStillRecognisesTheKeyIndex() throws SQLException {
+        // SUB_PART is a Connector/J extension. SQL Server's getIndexInfo has no such
+        // column and throws "列名 SUB_PART 无效" when it is read, which used to abort the
+        // probe and force every SQL Server target into the row-by-row emulation (much
+        // slower than the native MERGE). The key index must still be recognised.
+        Connection target = connectionWith(indexRowsWithoutSubPart(
+                new IndexRow("PK_ST_ONLINE_ZQ", "ID", "ST_Online_ZQ", true)));
+
+        assertThat(EtlUpsertIndexes.coversKeys(target, "ST_Online_ZQ", List.of("id")))
+                .isTrue();
+    }
+
+    @Test
     void unreadableMetadataIsNotACover() throws SQLException {
         Connection target = mock(Connection.class);
         when(target.getMetaData()).thenThrow(new SQLException("dictionary unavailable"));
@@ -182,11 +197,14 @@ class EtlUpsertIndexesTest {
     // --- harness ------------------------------------------------------------------------
 
     private static Connection target(IndexRow... rows) throws SQLException {
+        return connectionWith(indexRows(rows));
+    }
+
+    private static Connection connectionWith(ResultSet indexRows) throws SQLException {
         Connection connection = mock(Connection.class);
         DatabaseMetaData metadata = mock(DatabaseMetaData.class);
         when(connection.getMetaData()).thenReturn(metadata);
         when(connection.getCatalog()).thenReturn("APP");
-        ResultSet indexRows = indexRows(rows);
         when(metadata.getIndexInfo(any(), any(), anyString(), eq(true), eq(true)))
                 .thenReturn(indexRows);
         return connection;
@@ -194,13 +212,33 @@ class EtlUpsertIndexesTest {
 
     /** A ResultSet over {@code rows}, as {@link DatabaseMetaData#getIndexInfo} returns one. */
     private static ResultSet indexRows(IndexRow... rows) throws SQLException {
+        return indexRows(true, rows);
+    }
+
+    /**
+     * The same rows as a driver without Connector/J's SUB_PART extension: the column is
+     * absent from the result shape, and asking for it throws the vendor error.
+     */
+    private static ResultSet indexRowsWithoutSubPart(IndexRow... rows) throws SQLException {
+        return indexRows(false, rows);
+    }
+
+    private static ResultSet indexRows(boolean withSubPart, IndexRow... rows)
+            throws SQLException {
         ResultSet indexRows = mock(ResultSet.class);
+        // Build the shape before opening the getMetaData() stubbing: stubbing inside a
+        // when(...) argument is nested stubbing and Mockito rejects it.
+        ResultSetMetaData meta = indexMeta(withSubPart);
+        when(indexRows.getMetaData()).thenReturn(meta);
         int[] cursor = {-1};
         when(indexRows.next()).thenAnswer(invocation -> ++cursor[0] < rows.length);
         when(indexRows.getShort("TYPE")).thenReturn(DatabaseMetaData.tableIndexOther);
         when(indexRows.getString(anyString())).thenAnswer(invocation -> {
-            IndexRow row = rows[cursor[0]];
             String field = invocation.getArgument(0);
+            if (!withSubPart && "SUB_PART".equals(field)) {
+                throw new SQLException("列名 SUB_PART 无效。");
+            }
+            IndexRow row = rows[cursor[0]];
             return switch (field) {
                 case "INDEX_NAME" -> row.index();
                 case "COLUMN_NAME" -> row.column();
@@ -211,6 +249,22 @@ class EtlUpsertIndexesTest {
         });
         when(indexRows.getBoolean("NON_UNIQUE")).thenAnswer(invocation -> !rows[cursor[0]].unique());
         return indexRows;
+    }
+
+    /** The result shape, optionally carrying Connector/J's SUB_PART extension. */
+    private static ResultSetMetaData indexMeta(boolean withSubPart) throws SQLException {
+        String[] columns = withSubPart
+                ? new String[] {"TYPE", "INDEX_NAME", "TABLE_NAME", "NON_UNIQUE",
+                        "COLUMN_NAME", "SUB_PART"}
+                : new String[] {"TYPE", "INDEX_NAME", "TABLE_NAME", "NON_UNIQUE",
+                        "COLUMN_NAME"};
+        ResultSetMetaData meta = mock(ResultSetMetaData.class);
+        when(meta.getColumnCount()).thenReturn(columns.length);
+        when(meta.getColumnLabel(anyInt()))
+                .thenAnswer(invocation -> columns[invocation.<Integer>getArgument(0) - 1]);
+        when(meta.getColumnName(anyInt()))
+                .thenAnswer(invocation -> columns[invocation.<Integer>getArgument(0) - 1]);
+        return meta;
     }
 
     private record IndexRow(String index, String column, String table, boolean unique,

@@ -31,8 +31,6 @@ import com.qqmu.jync.service.openapi.OpenApiCatalog;
 import com.qqmu.jync.service.openapi.OpenApiWebhookDispatcher;
 import com.qqmu.jync.util.CryptoUtil;
 
-import lombok.extern.slf4j.Slf4j;
-
 /**
  * The admin face of the Open API: bearer tokens, webhook subscriptions and the endpoint
  * documentation (page plus a downloadable OpenAPI document generated from the same catalog
@@ -40,7 +38,6 @@ import lombok.extern.slf4j.Slf4j;
  */
 @Controller
 @RequestMapping("/system/open-api")
-@Slf4j
 public class OpenApiManageController {
 
     private final ApiTokenService tokens;
@@ -160,8 +157,10 @@ public class OpenApiManageController {
     public String testWebhook(@PathVariable Long id, RedirectAttributes flash) {
         webhooks.findById(id).ifPresent(webhook -> {
             AccessGuard.current().requireEditable(webhook.getOwnerUsername());
-            dispatcher.sendTest(webhook);
-            flash.addFlashAttribute("message", "msg.openapi.webhook.tested");
+            boolean queued = dispatcher.sendTestAsync(webhook);
+            flash.addFlashAttribute(queued ? "message" : "error",
+                    queued ? "msg.openapi.webhook.tested"
+                            : "error.openapi.webhook.queueFull");
         });
         return "redirect:/system/open-api/webhooks";
     }
@@ -196,22 +195,41 @@ public class OpenApiManageController {
     @GetMapping(value = "/openapi.json", produces = MediaType.APPLICATION_JSON_VALUE)
     @ResponseBody
     public String openApiJson() {
+        // One object per path: emitting a complete path object per endpoint produced duplicate
+        // keys for paths that have both GET and POST, and JSON parsers kept only the last.
+        java.util.Map<String, java.util.List<OpenApiCatalog.Endpoint>> byPath =
+                new java.util.LinkedHashMap<>();
+        for (OpenApiCatalog.Endpoint endpoint : OpenApiCatalog.ENDPOINTS) {
+            byPath.computeIfAbsent(endpoint.path(), key -> new java.util.ArrayList<>())
+                    .add(endpoint);
+        }
         StringBuilder paths = new StringBuilder("{");
         boolean firstPath = true;
-        for (OpenApiCatalog.Endpoint endpoint : OpenApiCatalog.ENDPOINTS) {
-            String summary = messages.getMessage(endpoint.summaryKey(), null,
-                    endpoint.summaryKey(), java.util.Locale.ENGLISH);
+        for (java.util.Map.Entry<String, java.util.List<OpenApiCatalog.Endpoint>> entry
+                : byPath.entrySet()) {
             if (!firstPath) {
                 paths.append(',');
             }
             firstPath = false;
-            paths.append('"').append(escape(endpoint.path())).append("\":{\""
-                    + endpoint.method().toLowerCase(java.util.Locale.ROOT) + "\":{")
-                    .append("\"summary\":\"").append(escape(summary)).append("\",")
-                    .append("\"security\":[{\"bearerAuth\":[]}],")
-                    .append("\"responses\":{\"200\":{\"description\":\"OK\"},")
-                    .append("\"401\":{\"description\":\"Missing or invalid token\"},")
-                    .append("\"403\":{\"description\":\"Token scope or ownership refusal\"}}}}");
+            paths.append('"').append(escape(entry.getKey())).append("\":{");
+            boolean firstMethod = true;
+            for (OpenApiCatalog.Endpoint endpoint : entry.getValue()) {
+                String summary = messages.getMessage(endpoint.summaryKey(), null,
+                        endpoint.summaryKey(), java.util.Locale.ENGLISH);
+                if (!firstMethod) {
+                    paths.append(',');
+                }
+                firstMethod = false;
+                paths.append('"')
+                        .append(endpoint.method().toLowerCase(java.util.Locale.ROOT))
+                        .append("\":{")
+                        .append("\"summary\":\"").append(escape(summary)).append("\",")
+                        .append("\"security\":[{\"bearerAuth\":[]}],")
+                        .append("\"responses\":{\"200\":{\"description\":\"OK\"},")
+                        .append("\"401\":{\"description\":\"Missing or invalid token\"},")
+                        .append("\"403\":{\"description\":\"Token scope or ownership refusal\"}}}");
+            }
+            paths.append('}');
         }
         paths.append('}');
         return "{\"openapi\":\"3.0.3\","

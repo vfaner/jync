@@ -17,4 +17,6 @@ public interface EtlWorkflowNodeRepository extends JpaRepository<EtlWorkflowNode
     void deleteByWorkflowId(Long workflowId);
 
     List<EtlWorkflowNode> findByTaskId(Long taskId);
+
+    long countByWorkflowId(Long workflowId);
 }

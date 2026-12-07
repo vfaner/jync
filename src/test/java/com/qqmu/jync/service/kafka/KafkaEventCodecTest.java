@@ -34,7 +34,7 @@ class KafkaEventCodecTest {
                 .contains("\"projectId\":7")
                 .contains("\"after\":")
                 .contains("\"NAME\":\"widget\"")
-                .contains("\"AMOUNT\":\"12.50\"")
+                .contains("\"AMOUNT\":12.50")
                 .contains("\"position\":\"mysql-bin.000001:120\"");
     }
 

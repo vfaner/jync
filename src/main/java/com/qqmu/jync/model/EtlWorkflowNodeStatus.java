@@ -7,6 +7,17 @@ public enum EtlWorkflowNodeStatus {
     RUNNING,
     SUCCESS,
     FAILED,
-    /** A dependency failed (or the run was canceled) before this node could start. */
-    SKIPPED
+    /**
+     * An incoming edge's condition was not met (typically an upstream failure on a SUCCESS
+     * edge, or a FAILURE branch that was not taken). Distinct from {@link #SKIPPED}, which is
+     * a cancel/interrupt before the node could start.
+     */
+    BLOCKED,
+    /** The run was canceled (or interrupted by a restart) before this node could start. */
+    SKIPPED;
+
+    /** No further execution will change this node; successor gates can be evaluated. */
+    public boolean isTerminal() {
+        return this != WAITING && this != RUNNING;
+    }
 }

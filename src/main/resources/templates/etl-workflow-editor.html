@@ -103,6 +103,18 @@
             <!--/* 占位符留给 JS 填数量：消息表达式里带 {0} 的写法在 inline JS 中不好转义。 */-->
             <span id="wf-sched-warn" hidden
                   th:text="#{wf.editor.scheduledWarn('__COUNT__')}">warn</span>
+            <div class="wf-edge-toolbar">
+                <span class="small" style="color:var(--ink-mute)" th:text="#{wf.edge.condition}">Edge type</span>
+                <div class="seg" id="wf-edge-conditions">
+                    <button type="button" class="seg-btn is-active" data-condition="SUCCESS"
+                            th:text="#{wf.edge.success}">Success</button>
+                    <button type="button" class="seg-btn" data-condition="FAILURE"
+                            th:text="#{wf.edge.failure}">Failure</button>
+                    <button type="button" class="seg-btn" data-condition="ALWAYS"
+                            th:text="#{wf.edge.always}">Always</button>
+                </div>
+                <span class="help" style="margin:0;font-size:12px" th:text="#{wf.edge.hint}">hint</span>
+            </div>
             <div class="wf-canvas" id="wf-canvas">
                 <div class="wf-world" id="wf-world">
                     <svg class="wf-edges" id="wf-edges"></svg>
@@ -121,7 +133,10 @@
     window.wfSaveUrl = /*[[@{/etl/workflows/save}]]*/ '/etl/workflows/save';
     window.wfWorkflowId = /*[[${workflow != null ? workflow.id : ''}]]*/ '';
     window.wfLabels = {
-        scheduled: /*[[#{wf.palette.scheduled}]]*/ 'Own schedule'
+        scheduled: /*[[#{wf.palette.scheduled}]]*/ 'Own schedule',
+        edgeSuccess: /*[[#{wf.edge.success}]]*/ 'Success',
+        edgeFailure: /*[[#{wf.edge.failure}]]*/ 'Failure',
+        edgeAlways: /*[[#{wf.edge.always}]]*/ 'Always'
     };
 </script>
 <script th:src="@{/js/etl-workflow.js}"></script>

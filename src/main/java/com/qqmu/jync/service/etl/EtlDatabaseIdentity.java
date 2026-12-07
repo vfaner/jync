@@ -102,15 +102,27 @@ final class EtlDatabaseIdentity {
     }
 
     private static Identity oracle(Connection connection) {
+        // DBID is unique per database creation; DB_UNIQUE_NAME is not: two containers made
+        // from the same image (both named FREE) share it and used to be mistaken for one
+        // physical database even though they listen on different ports.
         try {
             return query(connection,
-                    "SELECT COALESCE(NULLIF(SYS_CONTEXT('USERENV','DB_UNIQUE_NAME'), ''), "
-                            + "SYS_CONTEXT('USERENV','SERVER_HOST') || '/' "
-                            + "|| SYS_CONTEXT('USERENV','DB_NAME')), "
-                            + "SYS_CONTEXT('USERENV','DB_NAME'), "
-                            + "SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual");
+                    "SELECT TO_CHAR(DBID), NAME, "
+                            + "SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM V$DATABASE");
         } catch (SQLException e) {
-            return null;
+            // V$DATABASE may not be readable by a minimal ETL account. SERVER_HOST differs
+            // between containers, so it still separates two same-named instances.
+            try {
+                return query(connection,
+                        "SELECT SYS_CONTEXT('USERENV','SERVER_HOST') || '/' "
+                                + "|| SYS_CONTEXT('USERENV','DB_NAME') || '/' "
+                                + "|| COALESCE(NULLIF(SYS_CONTEXT('USERENV','DB_UNIQUE_NAME'), ''), "
+                                + "SYS_CONTEXT('USERENV','DB_NAME')), "
+                                + "SYS_CONTEXT('USERENV','DB_NAME'), "
+                                + "SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual");
+            } catch (SQLException ignored) {
+                return null;
+            }
         }
     }
 

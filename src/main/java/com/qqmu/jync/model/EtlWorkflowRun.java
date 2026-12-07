@@ -45,4 +45,12 @@ public class EtlWorkflowRun {
 
     @Column(name = "finished_at")
     private Instant finishedAt;
+
+    /**
+     * Cross-node cancel marker. The coordinator may run on a different instance than the
+     * page that received the click, so the request has to live in the metadata store, not
+     * only in the receiving JVM.
+     */
+    @Column(name = "cancel_requested_at")
+    private Instant cancelRequestedAt;
 }

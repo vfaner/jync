@@ -20,7 +20,8 @@
 
   var NODE_W = 190;
   var nodes = [];   // {key, taskId, x, y}
-  var edges = [];   // {from, to}
+  var edges = [];   // {from, to, condition}
+  var edgeCondition = 'SUCCESS'; // type applied to the next edge / edited edge
   var seq = 0;
   var view = { x: 40, y: 30, z: 1 };
   var selected = null;      // {type:'node', key} | {type:'edge', index}
@@ -45,7 +46,19 @@
       y: Number(node.y) || 0
     });
   });
-  edges = (initial.edges || []).slice();
+  edges = (initial.edges || []).map(function (edge) {
+    return {
+      from: edge.from,
+      to: edge.to,
+      condition: edge.condition || 'SUCCESS'
+    };
+  });
+
+  var edgeLabels = {
+    SUCCESS: (window.wfLabels && window.wfLabels.edgeSuccess) || 'Success',
+    FAILURE: (window.wfLabels && window.wfLabels.edgeFailure) || 'Failure',
+    ALWAYS: (window.wfLabels && window.wfLabels.edgeAlways) || 'Always'
+  };
 
   function nameOf(node) {
     return taskNames[node.taskId] || ('#' + node.taskId);
@@ -78,6 +91,7 @@
       var from = nodes.filter(function (n) { return n.key === edge.from; })[0];
       var to = nodes.filter(function (n) { return n.key === edge.to; })[0];
       if (!from || !to) return;
+      var condition = edge.condition || 'SUCCESS';
       var group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
       group.setAttribute('class', 'wf-edge-g'
         + (selected && selected.type === 'edge' && selected.index === index
@@ -87,7 +101,7 @@
       hit.setAttribute('class', 'wf-edge-hit');
       hit.setAttribute('d', d);
       var line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      line.setAttribute('class', 'wf-edge');
+      line.setAttribute('class', 'wf-edge cond-' + condition);
       line.setAttribute('d', d);
       hit.addEventListener('mousedown', function (event) {
         event.stopPropagation();
@@ -95,7 +109,34 @@
       });
       group.appendChild(hit);
       group.appendChild(line);
+      if (condition !== 'SUCCESS') {
+        var fromEl = nodeEl(from.key);
+        var toEl = nodeEl(to.key);
+        var x1 = from.x + NODE_W;
+        var y1 = from.y + (fromEl ? fromEl.offsetHeight : 60) / 2;
+        var x2 = to.x;
+        var y2 = to.y + (toEl ? toEl.offsetHeight : 60) / 2;
+        var label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+        label.setAttribute('class', 'wf-edge-label'
+          + (condition === 'ALWAYS' ? ' always' : ''));
+        label.setAttribute('x', (x1 + x2) / 2);
+        label.setAttribute('y', (y1 + y2) / 2 - 7);
+        label.setAttribute('text-anchor', 'middle');
+        label.textContent = edgeLabels[condition];
+        group.appendChild(label);
+      }
       svg.appendChild(group);
+    });
+  }
+
+  function syncEdgeToolbar() {
+    var active = edgeCondition;
+    if (selected && selected.type === 'edge' && edges[selected.index]) {
+      active = edges[selected.index].condition || 'SUCCESS';
+    }
+    document.querySelectorAll('#wf-edge-conditions .seg-btn').forEach(function (btn) {
+      btn.classList.toggle('is-active',
+        btn.getAttribute('data-condition') === active);
     });
   }
 
@@ -147,6 +188,7 @@
         !!value && value.type === 'node' && el.getAttribute('data-key') === value.key);
     });
     drawEdges();
+    syncEdgeToolbar();
   }
 
   function bindNode(el, node, inPort, outPort) {
@@ -186,10 +228,11 @@
         return edge.from === from && edge.to === node.key;
       });
       if (!duplicate) {
-        edges.push({ from: from, to: node.key });
+        edges.push({ from: from, to: node.key, condition: edgeCondition });
       }
       disarm();
       drawEdges();
+      syncEdgeToolbar();
     });
   }
 
@@ -255,6 +298,20 @@
   document.getElementById('wf-zoom-reset').addEventListener('click', function () {
     view = { x: 40, y: 30, z: 1 };
     applyView();
+  });
+
+  // 连线类型：没有选中连线时设置“下一条连线”的类型；选中连线时直接修改它。
+  document.querySelectorAll('#wf-edge-conditions .seg-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var value = btn.getAttribute('data-condition');
+      if (selected && selected.type === 'edge' && edges[selected.index]) {
+        edges[selected.index].condition = value;
+        drawEdges();
+      } else {
+        edgeCondition = value;
+      }
+      syncEdgeToolbar();
+    });
   });
 
   document.getElementById('wf-delete-selected').addEventListener('click', deleteSelected);
@@ -338,7 +395,13 @@
       nodes: nodes.map(function (node) {
         return { key: node.key, taskId: Number(node.taskId), x: node.x, y: node.y };
       }),
-      edges: edges.map(function (edge) { return { from: edge.from, to: edge.to }; })
+      edges: edges.map(function (edge) {
+        return {
+          from: edge.from,
+          to: edge.to,
+          condition: edge.condition || 'SUCCESS'
+        };
+      })
     };
     var token = document.querySelector('meta[name="_csrf"]');
     var header = document.querySelector('meta[name="_csrf_header"]');
@@ -362,5 +425,6 @@
   });
 
   applyView();
+  syncEdgeToolbar();
   render();
 })();

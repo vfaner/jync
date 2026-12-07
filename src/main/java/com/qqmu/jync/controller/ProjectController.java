@@ -300,6 +300,7 @@ public class ProjectController {
                 }
                 DatabaseConfig target = databaseConfigService.findById(targetId).orElse(null);
                 if (target == null || target.getRole() != ConnectionRole.TARGET
+                        || !AccessGuard.current().canEdit(target.getOwnerUsername())
                         || java.util.Objects.equals(targetId, project.getSourceDbId())
                         || java.util.Objects.equals(targetId, project.getTargetDbId())) {
                     throw new IllegalArgumentException("error.project.fanout.invalid");
@@ -861,6 +862,10 @@ public class ProjectController {
         model.addAttribute("isPostgresSource", isPostgresSource);
         model.addAttribute("isSqlServerSource", isSqlServerSource);
         model.addAttribute("isYashanSource", isYashanSource);
+        // DM's LogMiner only mines ARCHIVED files: a source update surfaces after the next
+        // archive switch, which users routinely mistake for a lost change.
+        model.addAttribute("isDmSource", source != null
+                && source.getType() == DatabaseType.DM);
 
         // The worker count is clamped by the connection pools (FullLoadCapacity), so the card
         // shows what the saved value will actually run as: "受连接池上限约束" alone leaves a
@@ -1652,6 +1657,7 @@ public class ProjectController {
             // 与自定义调度无关:三个轮询式日志 CDC 引擎(LogMiner/PG/SQLServer)
             // 的空闲休眠;留空回退引擎默认。binlog 引擎不轮询,忽略此值。
             config.setCdcIdlePollMs(cdcIdlePollMs);
+            config.setDmSwitchArchiveOnDemand(form.isDmSwitchArchiveOnDemand());
 
             // The projection card is rendered only for a Redis target; the fields it submits
             // are meaningless (and must not be stored) for a database project.

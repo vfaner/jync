@@ -44,5 +44,7 @@ public class EtlWorkflowForm {
     public static class Edge {
         private String from;
         private String to;
+        /** SUCCESS (default), FAILURE or ALWAYS; normalized by the service. */
+        private String condition;
     }
 }

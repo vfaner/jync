@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
@@ -77,6 +78,18 @@ class OpenApiSecurityTest {
         // Scope passes; the object does not exist, so the answer is a JSON 404.
         mvc.perform(post("/open-api/v1/workflows/999/run").with(bearer(run)))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void aWriteOnlyTokenCannotCreateAnEnabledProject() throws Exception {
+        String write = issue("write-only", List.of("write"), null);
+
+        // Creating with enabled/start is a run action; write alone must not move data.
+        mvc.perform(post("/open-api/v1/projects")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"enabled\":true}")
+                        .with(bearer(write)))
+                .andExpect(status().isForbidden());
     }
 
     @Test

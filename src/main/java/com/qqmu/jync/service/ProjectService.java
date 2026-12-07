@@ -384,6 +384,18 @@ public class ProjectService {
         });
     }
 
+    /**
+     * Creates and immediately starts a project in one transaction. The Open API exposes both
+     * in a single call; without this, a refused start left a committed project behind while
+     * the caller saw only an error and a retry hit a duplicate name.
+     */
+    @Transactional
+    public Project createAndStart(Project project, AccessGuard actor) {
+        Project saved = save(project, actor);
+        start(saved.getId(), actor);
+        return saved;
+    }
+
     /** Creates or updates a project. Rescheduling follows the enabled flag automatically. */
     @Transactional
     public Project save(Project project, AccessGuard actor) {
@@ -866,9 +878,27 @@ public class ProjectService {
     public Project saveWithFanout(Project project, java.util.List<Long> extraTargets,
                                   java.util.List<Long> kafkaTargets, String transport,
                                   Long redisTargetId, AccessGuard actor) {
+        requireFanoutTargetsEditable(extraTargets, actor);
         Project saved = save(project, actor);
         configureFanout(saved.getId(), extraTargets, kafkaTargets, transport, redisTargetId);
         return saved;
+    }
+
+    /** Service-side backstop for the controller check; direct callers must not bypass it. */
+    private void requireFanoutTargetsEditable(java.util.List<Long> extraTargets,
+                                              AccessGuard actor) {
+        if (extraTargets == null || actor == null) {
+            return;
+        }
+        for (Long targetId : extraTargets) {
+            if (targetId == null) {
+                continue;
+            }
+            DatabaseConfig target = databaseConfigRepository.findById(targetId).orElse(null);
+            if (target != null && !actor.canEdit(target.getOwnerUsername())) {
+                throw new IllegalArgumentException("error.project.fanout.invalid");
+            }
+        }
     }
 
     @Transactional
@@ -890,6 +920,7 @@ public class ProjectService {
                                        java.util.List<Long> extraTargets,
                                        java.util.List<Long> kafkaTargets, String transport,
                                        Long redisTargetId, AccessGuard actor) {
+        requireFanoutTargetsEditable(extraTargets, actor);
         Project saved = saveAsClone(clone, sourceProjectId, actor);
         configureFanout(saved.getId(), extraTargets, kafkaTargets, transport, redisTargetId);
         return saved;
@@ -1767,7 +1798,10 @@ public class ProjectService {
                 }
                 DatabaseConfig target = databaseConfigRepository.findById(targetId)
                         .orElse(null);
-                if (target == null || target.getRole() != ConnectionRole.TARGET) {
+                if (target == null || target.getRole() != ConnectionRole.TARGET
+                        || !actor.canEdit(target.getOwnerUsername())) {
+                    // The dropdown only shows the caller's connections; a direct POST must
+                    // not let an operator write into somebody else's target database.
                     throw new IllegalStateException("error.project.fanout.invalid");
                 }
             }

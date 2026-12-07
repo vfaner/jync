@@ -454,6 +454,11 @@ public class EtlBatchService {
             throw new EtlBatchTableException("error.etl.batch.tables.exists", duplicate);
         }
         List<String> ordered = validateSourceTables(chosen, catalog);
+        // The "already taken" check above covers existing members; two newly added tables can
+        // still sanitize to one {table} value (spaces vs underscore), which would let their
+        // events collide on the same topic. The create path enforces this; the add path must
+        // too.
+        requireDistinctKafkaTopics(kafka, batch.getId(), catalog.schema(), ordered);
         List<String> sharedKeys = sharedUpsertKeys(existing);
         Map<String, List<String>> derivedKeys = requireDerivedUpsertKeys(
                 batch.getSourceDbId(), ordered, sharedKeys);

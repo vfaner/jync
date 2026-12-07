@@ -3,6 +3,7 @@ package com.qqmu.jync.service.etl;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -72,6 +73,12 @@ final class EtlUpsertIndexes {
             Map<String, Set<String>> columnsByIndex = new HashMap<>();
             Set<String> withExpression = new HashSet<>();
             try (ResultSet rs = metadata.getIndexInfo(catalog, schema, table, true, true)) {
+                // SUB_PART is a Connector/J extension, not part of the JDBC getIndexInfo
+                // shape. SQL Server and the other drivers reject the read outright
+                // ("Invalid column name 'SUB_PART'"), which used to abort the whole probe
+                // and push every target into the row-by-row emulation. Prefix detection is
+                // a MySQL concept, so an absent column simply means "not a prefix part".
+                boolean hasSubPart = hasColumn(rs, "SUB_PART");
                 while (rs.next()) {
                     if (rs.getShort("TYPE") == DatabaseMetaData.tableIndexStatistic) {
                         continue;
@@ -96,7 +103,7 @@ final class EtlUpsertIndexes {
                     // is disqualified, not just the part.
                     if (column == null) {
                         withExpression.add(indexName);
-                    } else if (isPrefixPart(rs.getString("SUB_PART"))) {
+                    } else if (hasSubPart && isPrefixPart(rs.getString("SUB_PART"))) {
                         // UNIQUE KEY uk (email(32)) accepts a repeat of the suffix past the
                         // prefix: treating it as coverage lets the native upsert overwrite
                         // a row whose key differs only beyond the prefix.
@@ -150,6 +157,31 @@ final class EtlUpsertIndexes {
         } catch (SQLException | RuntimeException e) {
             return null;
         }
+    }
+
+    /**
+     * Whether the driver's index result actually carries {@code column}. JDBC defines the
+     * getIndexInfo columns; individual drivers may add more (Connector/J adds SUB_PART).
+     * Reading a column the driver does not expose throws instead of returning null, so the
+     * shape has to be checked first. An unreadable shape answers "absent": prefix indexes
+     * are MySQL-only, and the standard columns still decide the result.
+     */
+    private static boolean hasColumn(ResultSet rs, String column) {
+        try {
+            ResultSetMetaData shape = rs.getMetaData();
+            if (shape == null) {
+                return false;
+            }
+            for (int i = 1; i <= shape.getColumnCount(); i++) {
+                if (column.equalsIgnoreCase(shape.getColumnLabel(i))
+                        || column.equalsIgnoreCase(shape.getColumnName(i))) {
+                    return true;
+                }
+            }
+        } catch (SQLException | RuntimeException e) {
+            return false;
+        }
+        return false;
     }
 
     /** Whether SUB_PART names a prefix length rather than the whole column. */

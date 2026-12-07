@@ -120,6 +120,10 @@ public class ProjectStatusTool implements SupportTool {
                         "offsetReset", config.getKafkaSourceOffsetResetOrDefault()));
             }
             out.put("captureStrategy", config.getCaptureStrategyOrDefault().name());
+            // DM LogMiner latency questions need this flag: it is opt-in and lives in the
+            // project detail page, not in the CDC idle-poll card.
+            out.put("dmSwitchArchiveOnDemand", config.isDmSwitchArchiveOnDemand());
+            out.put("cdcIdlePollMs", config.getCdcIdlePollMs());
             out.put("selectedTables",
                     config.getTables() == null ? 0 : config.getTables().size());
             out.put("syncData", config.isSyncData());

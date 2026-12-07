@@ -17,8 +17,8 @@
                     th:disabled="${running}">
                 <svg class="ico"><use href="#play-fill"/></svg><span th:text="#{wf.run}">Run</span>
             </button>
-            <form method="post" style="display:inline" th:if="${selectedRun != null and running}"
-                  th:action="@{/etl/workflows/runs/{id}/cancel(id=${selectedRun.id})}">
+            <form method="post" style="display:inline" th:if="${activeRun != null}"
+                  th:action="@{/etl/workflows/runs/{id}/cancel(id=${activeRun.id})}">
                 <button type="submit" class="btn btn-warn btn-sm">
                     <svg class="ico"><use href="#pause-fill"/></svg><span th:text="#{wf.run.cancel}">Cancel</span>
                 </button>

@@ -67,6 +67,9 @@ class OpenApiManageViewTest {
                 .doesNotContain("??openapi.");
         assertThat(json).contains("\"/open-api/v1/projects\"")
                 .contains("bearerAuth");
+        // GET and POST share one path object; a duplicate key would make JSON parsers keep
+        // only the POST operation and drop the read endpoints.
+        assertThat(json.split("\"/open-api/v1/projects\":", -1).length - 1).isEqualTo(1);
     }
 
     private String page(String url) throws Exception {

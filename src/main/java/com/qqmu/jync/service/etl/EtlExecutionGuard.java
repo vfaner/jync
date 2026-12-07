@@ -1,5 +1,7 @@
 package com.qqmu.jync.service.etl;
 
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -98,6 +100,15 @@ public class EtlExecutionGuard {
 
     public boolean tryAcquire(String key) {
         return tryAcquire(key, false);
+    }
+
+    /**
+     * A task slot for a node of an already-started workflow. NodeState.draining() must not
+     * turn such a node into TASK_BUSY: the drain contract is that work already running
+     * finishes, and the workflow lease (not this flag) governs whether the DAG may continue.
+     */
+    public boolean tryAcquireForRunningWorkflow(Long taskId) {
+        return tryAcquire(taskKey(taskId), true);
     }
 
     /**
@@ -308,6 +319,41 @@ public class EtlExecutionGuard {
                     key, e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * Whether the watchdog observed another owner taking this key over. Long-running work
+     * (a whole workflow DAG) must stop rather than keep writing beside the new owner.
+     */
+    public boolean isLeaseLost(String key) {
+        return lostLeases.contains(key);
+    }
+
+    /**
+     * The live subset of {@code keys}: local slots plus one batched lease read. Same
+     * fail-open rule as {@link #isLeased(String)} — an unreachable store reports the rest
+     * as free, because no start can succeed in that state anyway.
+     */
+    public Set<String> liveKeys(Collection<String> keys) {
+        Set<String> live = new HashSet<>();
+        if (keys == null || keys.isEmpty()) {
+            return live;
+        }
+        for (String key : keys) {
+            if (running.contains(key)) {
+                live.add(key);
+            }
+        }
+        if (leaseStore == null) {
+            return live;
+        }
+        try {
+            live.addAll(leaseStore.liveKeys(keys));
+        } catch (RuntimeException e) {
+            log.warn("Could not read the ETL leases in batch; treating the rest as free: {}",
+                    e.getMessage());
+        }
+        return live;
     }
 
     /**

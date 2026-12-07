@@ -49,7 +49,7 @@
                               th:classappend="${nr.status.name() == 'SUCCESS'} ? 'badge-ok'
                                             : (${nr.status.name() == 'RUNNING'} ? 'badge-brand'
                                             : (${nr.status.name() == 'WAITING'} ? 'badge-mute'
-                                            : (${nr.status.name() == 'SKIPPED'} ? 'badge-warn' : 'badge-danger')))"
+                                            : (${nr.status.name() == 'SKIPPED' or nr.status.name() == 'BLOCKED'} ? 'badge-warn' : 'badge-danger')))"
                               th:text="#{${'wf.nodeStatus.' + nr.status.name()}}">—</span>
                     </td>
                     <td class="muted small"

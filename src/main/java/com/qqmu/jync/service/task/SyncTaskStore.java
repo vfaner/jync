@@ -86,6 +86,20 @@ public class SyncTaskStore {
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void recordOutcome(Long projectId, SyncResult result) {
+        applyOutcome(projectId, result, true);
+    }
+
+    /**
+     * Records one MQ-source poll batch. These consumers call back after every poll, so the
+     * per-run {@code project.run.finished} webhook is suppressed: emitting it per poll turns
+     * a busy topic into a webhook flood that overflows the bounded delivery queue.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void recordBatchOutcome(Long projectId, SyncResult result) {
+        applyOutcome(projectId, result, false);
+    }
+
+    private void applyOutcome(Long projectId, SyncResult result, boolean publishEvent) {
         taskRepository.findByProjectId(projectId).ifPresent(task -> {
             // "Last sync" answers "when did data last land", not "when did we last look": the
             // polling engine fires every second even on an idle source, so stamping every
@@ -129,7 +143,7 @@ public class SyncTaskStore {
             }
             taskRepository.save(task);
         
-            if (openApiEvents != null
+            if (publishEvent && openApiEvents != null
                     && (result.hasChanges() || !result.getErrors().isEmpty())) {
                 openApiEvents.publishEvent(new com.qqmu.jync.service.openapi.OpenApiEvent(
                         com.qqmu.jync.service.openapi.OpenApiEvent.PROJECT_RUN_FINISHED,

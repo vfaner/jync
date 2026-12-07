@@ -26,8 +26,14 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public abstract class AbstractSqlDialect implements SqlDialect {
 
+    /**
+     * A whole default of the form {@code nextval(...)} (optionally with a trailing cast).
+     * Anchored on purpose: a literal default such as {@code 'nextval(foo)'} merely contains
+     * the word and must survive.
+     */
     private static final java.util.regex.Pattern SEQ_DEFAULT =
-            java.util.regex.Pattern.compile("(?s).*\\bNEXTVAL\\s*\\(.*");
+            java.util.regex.Pattern.compile(
+                    "(?s)^\\s*NEXTVAL\\s*\\(.*\\)(\\s*::\\s*[A-Z_][A-Z0-9_ ]*)?\\s*$");
 
     @Override
     public String quoteIdentifier(String name) {

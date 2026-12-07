@@ -39,6 +39,26 @@ final class KafkaSourceTableBindings {
     private final SyncContext ctx;
     private final SyncConfig config;
     private final Map<String, CdcTableBinding> cache = new HashMap<>();
+    /** Table -> source schema seen on this topic; mixed schemas would merge distinct tables. */
+    private final Map<String, String> schemas = new HashMap<>();
+
+    /**
+     * Rejects a topic that carries the same table name from two schemas: bindings are keyed
+     * by table name only, so merging them would mix rows and let a DELETE cross schemas.
+     * Null schema (legacy producer) is not constrained.
+     */
+    void checkSchema(String schema, String table) {
+        if (schema == null || schema.isBlank()) {
+            return;
+        }
+        String previous = schemas.putIfAbsent(table, schema);
+        if (previous != null && !previous.equals(schema)) {
+            throw new KafkaSourceFormatException(
+                    "error.project.kafkaSource.schemaConflict",
+                    "table " + table + " appears with schemas '" + previous + "' and '"
+                            + schema + "'");
+        }
+    }
 
     KafkaSourceTableBindings(SyncContext ctx, SyncConfig config) {
         this.ctx = ctx;

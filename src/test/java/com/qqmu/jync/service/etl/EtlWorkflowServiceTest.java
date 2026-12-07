@@ -62,7 +62,7 @@ class EtlWorkflowServiceTest {
         });
         service = new EtlWorkflowService(workflows, nodes, edges, runs, nodeRuns, tasks,
                 new tools.jackson.databind.ObjectMapper(),
-                mock(ApplicationEventPublisher.class));
+                mock(ApplicationEventPublisher.class), null);
     }
 
     private EtlTask task(Long id, String name) {
@@ -183,11 +183,24 @@ class EtlWorkflowServiceTest {
     }
 
     @Test
+    void importRefusesANameSharedByTwoTasks() {
+        EtlTask first = task(1L, "dup");
+        EtlTask second = task(2L, "dup");
+        when(tasks.findAllByName("dup")).thenReturn(java.util.List.of(first, second));
+
+        assertThatThrownBy(() -> service.importJson(
+                "{\"name\":\"wf\",\"nodes\":[{\"key\":\"n1\",\"task\":\"dup\"}],"
+                        + "\"edges\":[]}", AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("error.etl.workflow.taskAmbiguous");
+    }
+
+    @Test
     void exportAndImportRoundTripKeepsTheGraph() {
         when(tasks.findById(1L)).thenReturn(Optional.of(task(1L, "one")));
         when(tasks.findById(2L)).thenReturn(Optional.of(task(2L, "two")));
-        when(tasks.findByName("one")).thenReturn(Optional.of(task(1L, "one")));
-        when(tasks.findByName("two")).thenReturn(Optional.of(task(2L, "two")));
+        when(tasks.findAllByName("one")).thenReturn(java.util.List.of(task(1L, "one")));
+        when(tasks.findAllByName("two")).thenReturn(java.util.List.of(task(2L, "two")));
         EtlWorkflowNode nodeA = new EtlWorkflowNode();
         nodeA.setId(11L);
         nodeA.setWorkflowId(1L);
@@ -201,6 +214,7 @@ class EtlWorkflowServiceTest {
         EtlWorkflowEdge edge = new EtlWorkflowEdge();
         edge.setFromNodeId(11L);
         edge.setToNodeId(12L);
+        edge.setCondition(com.qqmu.jync.model.EtlWorkflowEdgeCondition.FAILURE);
         when(nodes.findByWorkflowIdOrderByIdAsc(1L)).thenReturn(java.util.List.of(nodeA, nodeB));
         when(edges.findByWorkflowIdOrderByIdAsc(1L)).thenReturn(java.util.List.of(edge));
         EtlWorkflow workflow = new EtlWorkflow();
@@ -211,7 +225,9 @@ class EtlWorkflowServiceTest {
         String json = service.exportJson(1L);
         assertThat(json).contains("\"task\":\"one\"").contains("\"task\":\"two\"");
 
-        assertThat(json).contains("\"edges\":[[\"n1\",\"n2\"]]");
+        assertThat(json).contains("\"from\":\"n1\"")
+                .contains("\"to\":\"n2\"")
+                .contains("\"condition\":\"FAILURE\"");
 
         EtlWorkflow imported = service.importJson(json, AccessGuard.system());
         assertThat(imported.getName()).isEqualTo("wf");
@@ -226,5 +242,7 @@ class EtlWorkflowServiceTest {
         verify(edges).save(savedEdges.capture());
         assertThat(savedEdges.getValue().getFromNodeId())
                 .isEqualTo(savedNodes.getAllValues().get(0).getId());
+        assertThat(savedEdges.getValue().getCondition())
+                .isEqualTo(com.qqmu.jync.model.EtlWorkflowEdgeCondition.FAILURE);
     }
 }

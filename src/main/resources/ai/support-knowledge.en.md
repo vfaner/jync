@@ -375,8 +375,19 @@ executes once when a worker becomes free.
 
 - DM8; ARCH_MODE=Y archive mode; RLOG_APPEND_LOGIC=2 (redo carries full before-images).
 - The account can read V$ARCHIVED_LOG and execute DBMS_LOGMNR.
-- Only archived files can be mined, so the archive switch interval is the latency floor; schedule
-  ALTER SYSTEM SWITCH LOGFILE regularly.
+- Only archived files can be mined (adding the online redo fails with `-4546`). On DM8 8.1.2.128
+  the archiver keeps up with redo: over 20 idle seconds `V$RLOG.FILE_LSN` and the archive
+  high-water advanced together, and a newly inserted row was mined from the existing archive
+  without any switch. Do not schedule `SWITCH LOGFILE` blindly.
+- Symptom "a value changed on the DM source but the target never updates": first compare
+  `MAX(V$RLOG.FILE_LSN)` with `MAX(V$ARCHIVED_LOG.NEXT_CHANGE#)`. Only a lagging high-water calls for
+  a switch; if the two are level, keep checking the position, consumer and privileges instead
+  of blaming archiving.
+- When the high-water lags, enable "switch the archive log on demand" in the DM-only "DM log
+  archiving" card (`SyncConfig.dmSwitchArchiveOnDemand`; not the CDC idle-poll card). Each
+  mining cycle checks whether `FILE_LSN` is above the high-water and only then runs
+  `ALTER SYSTEM SWITCH LOGFILE` (at most once every 5 s). The mining account needs ALTER SYSTEM;
+  without it Jync warns once and keeps waiting for the source's own switches.
 - The position is the SCN from MAX(NEXT_CHANGE#).
 
 ## PostgreSQL logical decoding prerequisites
@@ -729,7 +740,8 @@ consume the JDBC pool.
   Redis cache targets and dedicated migrations do not apply.
 - Each target configures: bootstrap servers, a topic template (one topic or `{table}` /
   `{schema}` / `{projectId}`), the record key (schema + table + primary key, or primary key
-  only, which requires a `{table}` per-table topic), delete format (JSON or tombstone), the initial-snapshot switch,
+  only, which requires a `{table}` per-table topic; tombstones require the table-aware key and
+  cannot use PK-only), delete format (JSON or tombstone), the initial-snapshot switch,
   compression / linger / max request, and SASL/SSL (PLAIN, SCRAM-SHA-256/512, optional custom
   truststore/keystore; passwords are stored encrypted).
 - Events are UTF-8 JSON: the key is `{"schema","table","pk"}` or `{"pk":...}`; the value has
@@ -773,14 +785,22 @@ consume the JDBC pool.
   `pk` is the key object and `after` is the full row. A tombstone (null value) needs `table` and
   `pk` in its key, so the record key cannot use the PK-only mode.
 - For a database target, an existing table supplies its columns and primary key. A missing table
-  is created from the first event (JSON numbers -> BIGINT/DOUBLE, boolean -> BOOLEAN, strings ->
-  VARCHAR(4000), textual keys capped at 255 so every target can index them; key from `pk`). Jync
-  encodes DECIMAL/temporal/binary values as JSON strings, so an auto-created table stores those
-  as text; pre-create the table for native types. Later events must carry the full `after` image;
+  is created from the first event (integral JSON numbers -> BIGINT, fractional numbers ->
+  DECIMAL, boolean -> BOOLEAN, strings -> VARCHAR(4000), textual keys capped at 255 so every
+  target can index them; key from `pk`). Jync publishes DECIMAL as a JSON number, so an
+  auto-created table keeps a numeric type; temporal/binary values are still JSON strings and
+  become text unless the table is pre-created. Later events must carry the full `after` image;
   a missing column fails and retries instead of writing NULL.
 - The consumer group is the position: offsets are committed only after the target transaction
   committed. A crash replays that poll; target upserts/deletes are idempotent, so delivery is
   at-least-once. Per-partition committed offsets are shown on the project page.
+- Poison record: after 3 consecutive decode failures at the same record, Jync logs an ERROR and
+  skips it so one bad event cannot stall every later offset; the skipped record is not written
+  to the target and must be replayed or fixed at the source.
+- The same table name from two schemas on one topic fails with
+  `error.project.kafkaSource.schemaConflict` and is skipped: bindings are keyed by table name,
+  so merging schemas would let a DELETE remove the other schema's row. Split the topic by schema
+  or filter tables.
 - In a cluster, a lease lets one node consume the project while the consumer group still assigns
   partitions. Precheck checks the broker, topic partitions, a sampled event and the target.
 - Changing the target while stopped tries to clear this group's offsets for the topic so the new
@@ -799,7 +819,9 @@ consume the JDBC pool.
   size is bounded by the broker.
 - A RocketMQ source needs NameServer, topic, consumer group, tags and initial offset. The broker
   commits the consumer-group offset only after the target transaction, so delivery remains
-  at-least-once. Precheck checks the NameServer, topic and target.
+  at-least-once. Precheck checks the NameServer, topic and target. A malformed message is
+  skipped with an ERROR after its third delivery; target failures retry up to 1000 times, after
+  which the broker moves the message to the DLQ for manual handling.
 - One broker + topic + consumer group may belong to one project only; after changing the target,
   reset the RocketMQ group offsets as prompted. Fan-out currently supports Kafka targets only.
 
@@ -809,14 +831,35 @@ consume the JDBC pool.
   successor starts after the predecessor succeeded; independent branches run in parallel
   (bounded by the global two-thread ETL pool). The editor is a drag canvas (task palette on the
   left, output-port to input-port connections, wheel zoom); saving posts the whole graph as JSON.
-- The monitor shows per-node badges Waiting / Running / Succeeded / Failed / Skipped, refreshed
-  every 5 s; failed rows carry the reason and link to the task run. Descendants of a failed node
-  are skipped while unrelated branches still run.
-- One run per workflow at a time; cancel skips waiting nodes and cancels running tasks; a restart
-  marks unfinished runs failed. Batch members cannot be nodes; a task appears at most once per
-  workflow.
-- Workflows export/import as JSON (nodes reference tasks by name; a missing task is an error);
-  an enabled cron schedules runs and manual runs are always available.
+- Edges carry an outcome gate: Success (default; runs only after the source succeeded), Failure
+  (runs after the source failed, for notification/cleanup/compensation) and Always (runs after
+  success, failure or a blocked source). Pick the type above the canvas before drawing; select
+  an existing edge and click a type to change it (failure edges are red dashed, always edges
+  grey dotted).
+- The monitor shows per-node badges Waiting / Running / Succeeded / Failed / Blocked / Skipped,
+  refreshed every 5 s; failed rows carry the reason and link to the task run. A node is
+  evaluated once every predecessor is terminal and runs only when every incoming gate matches;
+  otherwise it is marked Blocked while unrelated branches still run.
+- The coordinator holds a metadata-store lease. If another node takes it over (for example a
+  metadata outage longer than the TTL), the coordinator cancels running tasks, skips waiting
+  nodes and marks the run failed, so two DAGs never write the same targets. A node entering
+  drain does not fail in-flight DAG nodes as busy; the started run finishes. Submissions are
+  capped, and a saturated ETL queue marks that node queue-full instead of crashing the coordinator.
+- One run per workflow at a time. A cancel request is written to the metadata store
+  (`etl_workflow_run.cancel_requested_at`) and read by the coordinator every round, so a click on
+  any node stops it: waiting nodes are skipped and running tasks go through the task cancel path.
+  A node already queued on the executor re-checks the cancel marker and the workflow lease
+  before it starts its ETL task, so neither a cancel nor a takeover lets it run afterwards.
+  Runs left RUNNING by a crash are swept every minute (older RUNNING rows of the same workflow,
+  created after lease expiry, are closed too). Batch members cannot be nodes; a task appears at
+  most once per workflow. Deleting a task still referenced by a workflow is refused; remove the
+  node from the workflow first.
+- Workflows export/import as JSON (nodes reference tasks by name; a missing task is an error,
+  and several same-named standalone tasks the actor may reference make the import fail as
+  ambiguous rather than picking one; batch members are ignored for this check); an enabled cron schedules runs and manual runs are always available.
+- A task that is a workflow node can always be disabled, which is how the interleaved standalone
+  cron is stopped; enabling it is refused until the editor clears its own schedule or the node
+  is removed.
 - A workflow does not take over a member task's own cron: a task with an enabled schedule keeps
   firing on it, interleaving with workflow runs and sharing the same resume watermark. The editor
   badges such tasks ("own schedule"), warns on save, and offers "clear member cron on save" to hand
@@ -829,7 +872,8 @@ consume the JDBC pool.
   SQL Server family keeps MONEY, the DATETIME family and lengthed char/binary types; the PG
   family (real PG, openGauss, Kingbase, ...) keeps uuid/interval/inet/cidr/macaddr/xml/json/
   jsonb and common arrays; the Oracle family keeps NUMBER precision, NVARCHAR2, TIMESTAMP
-  (with zone and precision), XMLTYPE and BINARY_FLOAT/DOUBLE.
+  (with zone and precision), XMLTYPE and BINARY_FLOAT/DOUBLE; Oracle -> DM DATE becomes
+  TIMESTAMP so the time of day is preserved.
 - Deliberately portable: user-defined enums/extension types (the target database lacks the
   TYPE), PG arrays of special elements, Oracle INTERVAL/ROWID/LONG, SQL Server XML/SQL_VARIANT/
   ROWVERSION, and everything cross-family. Conversion happens only when the target truly lacks
@@ -838,15 +882,20 @@ consume the JDBC pool.
 ## Open integration (Open API / webhooks)
 
 - System -> Open integration holds three pages: API tokens (Bearer `jync_...`, SHA-256 stored,
-  plaintext shown once, scopes read/run/write, 100 req/10 s cap), webhook pushes (four run
-  lifecycle events or `*`, HMAC-SHA256 X-Jync-Signature header, two retries, no durable outbox)
-  and API docs (with an OpenAPI JSON download).
-- `/open-api/v1/**` is all-JSON: read projects/ETL/batches/workflows/connections/MQ endpoints
+  plaintext shown once, scopes read/run/write, 100 req/10 s per token and 2000 req/10 s per
+  client; creating with enabled/start also requires the run scope), webhook pushes (four run
+  lifecycle events or `*`, HMAC-SHA256 X-Jync-Signature header, two retries, no durable outbox;
+  "send test" is queued asynchronously and says so when the queue is full) and API docs (with an
+  OpenAPI JSON download).
+- `/open-api/v1/**` is all-JSON: read projects/ETL/batches/workflows (edges carry
+  `condition`: SUCCESS/FAILURE/ALWAYS)/connections/MQ endpoints
   (never credentials), trigger start/stop/sync-now/run/cancel, create projects/ETL tasks/
-  workflows (field names match the CSV templates and the canvas payload). A token acts as its
-  owner through the ordinary ownership rules; 401/403/404/409/429 all answer JSON error keys.
+  workflows (field names match the CSV templates and the canvas payload; a create workflow
+  payload must omit `id`). A token acts as its owner through the ordinary ownership rules;
+  401/403/404/409/429 all answer JSON error keys.
 - `project.run.finished` fires only for cycles with changes or errors (idle polling is silent);
-  baseline completion fires `project.baseline.done`.
+  Kafka / RocketMQ sources consume per poll batch and do not fire this event per batch (it would
+  flood the webhook queue); baseline completion fires `project.baseline.done`.
 
 ## CSV bulk import
 
@@ -1226,12 +1275,15 @@ Conversion review lists a task's views, procedures and functions with a mechanic
   lease stay on System management → Cluster or the drain endpoint, and the assistant offers no
   card for them.
 - It reads one task's details (project_status): both connection names and types, capture strategy,
-  selected-table count, sync data/structure/delete switches and next scheduled run. For a Kafka
-  target it also reports topic template, key mode, delete format, snapshot switch and security
-  protocol; a fan-out project lists its JDBC and Kafka targets and marks the primary.
-- It lists Kafka business sinks (list_kafka_targets): id, name, topic template, key mode, delete
-  format, skip-initial-snapshot, security protocol and owner; broker hosts, SASL/SSL passwords
-  and certificate paths are never returned.
+  selected-table count, sync data/structure/delete switches and next scheduled run. For a Kafka /
+  RocketMQ target it also reports topic template, key mode, delete format, snapshot switch and
+  security protocol; an MQ source reports topic, consumer group and offset reset; a DM LogMiner
+  project reports `dmSwitchArchiveOnDemand` and the idle poll interval; a fan-out project lists
+  its JDBC and Kafka targets and marks the primary.
+- It lists Kafka / RocketMQ endpoints (list_kafka_targets): id, name, MQ type, topic template,
+  key mode, delete format, skip-initial-snapshot, security protocol and owner. The same endpoint
+  can be a target or a project source; broker hosts, SASL/SSL passwords and certificate paths
+  are never returned.
 - It reads per-table sync state inside a task (project_table_status), including tables that never
   started (see below).
 - Answers follow "conclusion → evidence → recommendations → executable items"; a runtime action
@@ -1287,6 +1339,9 @@ Conversion review lists a task's views, procedures and functions with a mechanic
   count, running state (including queued or another node), member and row progress, the latest
   result, and the last 10 batch runs with trigger, duration, member success/failure/skip counts
   and row stats - answering "why did this batch not run" or "which table is it on".
+- It lists ETL workflows (list_etl_workflows): name, cron/manual, enabled, whether a run is
+  active, node count and the latest run's status/trigger/start/finish. Use the workflow monitor
+  page for per-node status of one run.
 - It lists dedicated-migration tasks (list_migrations) and diagnoses one (diagnose_migration): type,
   both connections, enabled state, latest run status, current index, documents read and written, and
   failed-index count.
@@ -1570,7 +1625,7 @@ When the source and target sit in two networks that cannot reach each other, two
 ## One source, many targets (fan-out)
 
 - **Supported sources**: log-based capture only (MySQL binlog, PostgreSQL logical decoding, Oracle / Dameng LogMiner, SQL Server CDC, YashanDB YStream). Polling and full-compare have no fan-out runner; a Redis cache target cannot be the primary target, and Kafka can only be an additional business sink, never the primary.
-- **How to configure**: on the project form, pick several targets in the single target box — the first chip is the primary, the rest are extras; the Kafka business-sink checkboxes add Kafka targets. Changing the list requires the project to be stopped; adding a target clears the shared anchor so the next start re-runs the baseline for every target.
+- **How to configure**: on the project form, pick several targets in the single target box — the first chip is the primary, the rest are extras; the Kafka business-sink checkboxes add Kafka targets. Extra database targets must be connections the caller can edit (a direct POST naming someone else's connection is refused), with the TARGET role, and must not be the source or primary target. Changing the list requires the project to be stopped; adding a target clears the shared anchor so the next start re-runs the baseline for every target.
 - **How many**: 20 by default (1 primary + extra JDBC targets + Kafka targets); `sync.fanout.max-targets` (2–100) raises it, and an administrator can change it through the AI assistant. Later saves only; running projects are not stopped.
 - **Baseline**: the source is read once and rows are fanned out; keyless tables are skipped; each JDBC target creates its own tables and each Kafka target receives `SNAPSHOT` events. The baseline waits up to 5 minutes for each target to acknowledge the snapshot; after the timeout capture starts anyway, only acknowledged targets get the "baseline done" progress mark, and the lagging target's spool retains the snapshot and later events until it catches up. A 2 GB spool or a corrupt record stops that target and requires a re-baseline on the next start.
 - **DDL**: not applied automatically by default (same as single-target; it opens a change-log task). A single-target project may enable "Auto-add nullable CDC columns"; fan-out still requires manual execution. When an administrator runs the statement from the change log, it is rewritten for each JDBC target (schema, quoting, table mapping) and executed there; Kafka has no table structure and does not participate, and a failing JDBC target is named on the task and the task stays retryable. "Replay missing rows" also replays into every JDBC target. Cross-engine syntax differences must be adjusted by hand.

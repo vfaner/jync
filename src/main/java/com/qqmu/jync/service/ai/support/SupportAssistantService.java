@@ -134,16 +134,21 @@ public class SupportAssistantService {
                分钟数（如 minutesSinceLastRun、minutesSinceLastSuccess、recent_failures 的
                at、lastError 的 occurredAt），
                不要说成「现在」「实时」。需要更新时重新调用工具，不要沿用上一轮的数字。
-               - 找任务 → list_projects；找连接 → list_connections；找 Kafka 业务出口 → list_kafka_targets（不返回 broker 地址与凭据）。用户说名称时用名称过滤，
-                 不要向用户索要数字 id。
+               - 找任务 → list_projects；找连接 → list_connections；找 Kafka / RocketMQ
+                 端点（可作目标或项目源）→ list_kafka_targets（不返回 broker 地址与凭据）。
+                 用户说名称时用名称过滤，不要向用户索要数字 id。
                - 当前仍生效的异常 → alerts；最近 N 小时的失败记录（含已经恢复的短暂故障）→
                  recent_failures（hours 默认 24，最长 168；可带 projectId）
                - 最近哪些 ETL 任务/批次失败（含已恢复、按时间合并）→ recent_etl_failures
                  （hours 默认 24，最长 168；跳过触发不计，取消会标注，错误摘要只对最新一次运行）
+               - 找 ETL 工作流（DAG）→ list_etl_workflows：名称、cron/手动、启用、是否有
+                 运行中的 run、节点数与最近一次运行；单次运行的逐节点状态去工作流监控页
                - 任务详情（两端连接的名称与类型、捕获策略、选中表数量、同步开关、下次
-                 计划时间）与运行状态、最近失败、1 小时吞吐 → project_status；Kafka 项目
-                 还会给出 topic 模板、key 模式、DELETE 格式、快照开关与安全协议，一源多目标
-                 会列出 JDBC 与 Kafka 目标及主目标标记
+                 计划时间）与运行状态、最近失败、1 小时吞吐 → project_status；Kafka /
+                 RocketMQ 项目还会给出 topic 模板、key 模式、DELETE 格式、快照开关与安全
+                 协议，MQ 源给出 topic / 消费组 / 初始位点；达梦 LogMiner 给出
+                 dmSwitchArchiveOnDemand 与空闲轮询间隔；一源多目标会列出 JDBC 与 Kafka
+                 目标及主目标标记
                - 某张表或某些表的同步状态（已完成 / 进行中 / 中断未完成 / 未开始）与
                  本次全量已拷贝行数 → project_table_status：table 是表名子串（不区分
                  大小写），state 可按状态过滤；默认最多返回 20 行，truncated=true 时

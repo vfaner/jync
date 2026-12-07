@@ -102,6 +102,11 @@ public class CdcStatusTool implements SupportTool {
         out.put("name", project.getName());
         out.put("strategy", strategy.name());
         out.put("cdc", strategy.isLogCdc());
+        out.put("cdcIdlePollMs", config.getCdcIdlePollMs());
+        if (strategy == CaptureStrategy.LOGMINER_CDC) {
+            // Only DM uses it; Oracle mines the current online redo itself.
+            out.put("dmSwitchArchiveOnDemand", config.isDmSwitchArchiveOnDemand());
+        }
         if (!strategy.isLogCdc()) {
             return out;
         }

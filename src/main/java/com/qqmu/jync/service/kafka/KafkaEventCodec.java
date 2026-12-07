@@ -318,7 +318,9 @@ public final class KafkaEventCodec {
             return;
         }
         if (value instanceof BigDecimal decimal) {
-            appendQuoted(out, decimal.toPlainString());
+            // A JSON number, not a quoted string: a Jync Kafka source re-reading this event
+            // must infer DECIMAL, and external consumers expect numeric JSON.
+            out.append(decimal.toPlainString());
             return;
         }
         if (value instanceof Float number) {

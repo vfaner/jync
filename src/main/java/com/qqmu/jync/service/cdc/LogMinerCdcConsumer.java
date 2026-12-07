@@ -77,6 +77,10 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
     private final CdcRuntimeStats stats;
     private final SyncProperties properties;
     private final LogMinerSessionFactory sessionFactory;
+    /** DM on-demand archive switch throttling; see SyncConfig#isDmSwitchArchiveOnDemand. */
+    private static final long DM_SWITCH_THROTTLE_MS = 5_000L;
+    private volatile long lastDmSwitchAtMs;
+    private volatile boolean dmSwitchWarned;
 
     private final CdcTargetTransactionFactory targetTransactions;
     /** 目标表被删时的定向修复;null 表示本实例没有接线(测试/手工构造),遇到即停机。 */
@@ -260,6 +264,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     // P0-2: on a CDB the session must run on a CDB$ROOT connection made
                     // with the mining account; on anything else this returns conn itself.
                     Connection miningConn = resolveMiningConnection(conn, projectId);
+                    maybeSwitchDmArchive(miningConn);
                     int batchSize = (int) Math.min(Integer.MAX_VALUE,
                             properties.getCdc().getLogminer().getBatchSize());
                     LogMinerSession session = sessionFactory.open(miningConn, conn, lastScn,
@@ -556,6 +561,43 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
             return mining;
         }
         return conn;
+    }
+
+    /**
+     * DM LogMiner reads only archived files. When the project opted in and the source has
+     * changes above the archive high-water, switch the archive log so this cycle can mine
+     * them — this is what turns DM CDC from "wait for the source's own cadence" into
+     * roughly one poll interval of latency. Throttled so a busy table does not create one
+     * archive file per second; a missing ALTER SYSTEM privilege warns once and keeps the
+     * old behaviour.
+     */
+    private void maybeSwitchDmArchive(Connection conn) {
+        if (ctx == null || ctx.getConfig() == null
+                || !ctx.getConfig().isDmSwitchArchiveOnDemand()
+                || ctx.getSourceConfig() == null
+                || ctx.getSourceConfig().getType()
+                        != com.qqmu.jync.model.DatabaseType.DM) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - lastDmSwitchAtMs < DM_SWITCH_THROTTLE_MS) {
+            return;
+        }
+        lastDmSwitchAtMs = now;
+        try {
+            if (DmLogMinerDialect.INSTANCE.hasUnarchivedChanges(conn)) {
+                DmLogMinerDialect.INSTANCE.switchArchive(conn);
+                log.debug("Switched the DM archive log for project {} to lower CDC latency",
+                        project.getId());
+            }
+        } catch (SQLException | RuntimeException e) {
+            if (!dmSwitchWarned) {
+                dmSwitchWarned = true;
+                log.warn("Could not switch the DM archive log for project {} (the mining "
+                        + "account needs ALTER SYSTEM): {}", project.getId(),
+                        e.getMessage());
+            }
+        }
     }
 
     /**

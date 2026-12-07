@@ -30,6 +30,18 @@ class KafkaSourceDecoderTest {
     }
 
     @Test
+    void decimalNumbersStayBigDecimalForTypeInference() {
+        KafkaSourceEvent event = decoder.decode(record(null,
+                "{\"op\":\"UPSERT\",\"table\":\"orders\",\"pk\":{\"id\":1},"
+                        + "\"after\":{\"id\":1,\"amount\":12.50}}"),
+                new SyncConfig()).orElseThrow();
+
+        Object amount = event.row().get("amount");
+        assertThat(amount).isInstanceOf(java.math.BigDecimal.class);
+        assertThat((java.math.BigDecimal) amount).isEqualByComparingTo("12.50");
+    }
+
+    @Test
     void aSnapshotIsAnUpsertForTheTarget() {
         KafkaSourceEvent event = decoder.decode(record(null,
                 "{\"op\":\"SNAPSHOT\",\"table\":\"orders\",\"pk\":{\"id\":1},"

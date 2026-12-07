@@ -37,10 +37,11 @@ public class ListKafkaTargetsTool implements SupportTool {
     }
 
     public String description() {
-        return "List Kafka/RocketMQ message endpoints with id, name, MQ type, topic template, "
-                + "key mode, delete format, snapshot switch, security protocol and owner. Never "
-                + "returns broker hosts or credentials. Use it to answer which MQ outputs/sources "
-                + "exist; project_status shows which one a project uses.";
+        return "List Kafka/RocketMQ message endpoints (usable as a CDC/ETL target or as a "
+                + "project source) with id, name, MQ type, topic template, key mode, delete "
+                + "format, snapshot switch, security protocol and owner. Never returns broker "
+                + "hosts or credentials. project_status shows which one a project uses and "
+                + "whether an MQ source consumes it.";
     }
 
     public Map<String, Object> parameters() {

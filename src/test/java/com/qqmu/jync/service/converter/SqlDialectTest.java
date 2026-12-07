@@ -511,6 +511,12 @@ class SqlDialectTest {
         col.setDefaultValue("nextval('some_seq'::regclass)");
         assertThat(mysql.renderDefaultValue(col)).isNull();
 
+        // Only a real sequence call is dropped; a string literal that merely contains the
+        // word must survive (the old unanchored regex silently removed it).
+        ColumnMeta literal = column("note", "VARCHAR", Types.VARCHAR, 50);
+        literal.setDefaultValue("'nextval(foo)'");
+        assertThat(mysql.renderDefaultValue(literal)).isEqualTo("'nextval(foo)'");
+
         // A current-timestamp default is portable and should be translated, not dropped.
         ColumnMeta ts = column("created", "TIMESTAMP", Types.TIMESTAMP, 26);
         ts.setDefaultValue("CURRENT_TIMESTAMP");

@@ -64,8 +64,10 @@ class OpenApiWebhookDispatcherTest {
             OpenApiWebhookDispatcher dispatcher = new OpenApiWebhookDispatcher(
                     repository, crypto, new tools.jackson.databind.ObjectMapper());
             ApiWebhook webhook = webhook("*");
+            webhook.setId(1L);
             webhook.setUrl("http://127.0.0.1:" + server.getAddress().getPort() + "/hook");
             webhook.setSecretEnc("enc-secret");
+            when(repository.findById(1L)).thenAnswer(invocation -> java.util.Optional.of(webhook));
 
             dispatcher.sendTest(webhook);
 

@@ -84,6 +84,9 @@ class EtlWorkflowViewTest {
 
         assertThat(html).contains("id=\"wf-canvas\"")
                 .contains("id=\"wf-palette\"")
+                .contains("data-condition=\"SUCCESS\"")
+                .contains("data-condition=\"FAILURE\"")
+                .contains("data-condition=\"ALWAYS\"")
                 .contains("/js/etl-workflow.js")
                 .doesNotContain("??wf.");
     }
@@ -180,6 +183,34 @@ class EtlWorkflowViewTest {
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
         assertThat(chinese).contains("依赖节点失败");
+    }
+
+    @Test
+    void theCancelActionTargetsTheActiveRunNotTheSelectedHistoryRow() throws Exception {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(4L);
+        workflow.setName("mon");
+        workflow.setOwnerUsername("admin");
+        EtlWorkflowRun old = new EtlWorkflowRun();
+        old.setId(9L);
+        old.setWorkflowId(4L);
+        old.setStatus(EtlWorkflowRunStatus.SUCCESS);
+        EtlWorkflowRun active = new EtlWorkflowRun();
+        active.setId(10L);
+        active.setWorkflowId(4L);
+        active.setStatus(EtlWorkflowRunStatus.RUNNING);
+        when(workflowService.findById(4L)).thenReturn(Optional.of(workflow));
+        when(workflowService.runsOf(anyLong(), org.mockito.ArgumentMatchers.anyInt()))
+                .thenReturn(java.util.List.of(active, old));
+        when(workflowService.activeRun(4L)).thenReturn(Optional.of(active));
+        when(workflowRunner.runOf(9L)).thenReturn(Optional.of(old));
+        when(workflowService.nodeRunsOf(anyLong())).thenReturn(java.util.List.of());
+        when(workflowRunner.isRunning(4L)).thenReturn(true);
+
+        String html = page("/etl/workflows/4?run=9");
+
+        assertThat(html).contains("/etl/workflows/runs/10/cancel")
+                .doesNotContain("/etl/workflows/runs/9/cancel");
     }
 
     private String page(String url) throws Exception {

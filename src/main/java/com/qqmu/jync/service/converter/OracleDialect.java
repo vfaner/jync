@@ -230,10 +230,21 @@ public class OracleDialect extends AbstractSqlDialect {
      * on {@link #preservedOracleType}; XMLTYPE is preserved because the reader now hands it
      * over as text, which both Oracle and DM accept on the write path.
      */
-    private static String preservedDmType(ColumnMeta column, DatabaseType sourceType) {
+    private String preservedDmType(ColumnMeta column, DatabaseType sourceType) {
         String type = column.getTypeName().trim().toUpperCase(Locale.ROOT);
         if ("DATE".equals(type) && sourceType != DatabaseType.DM) {
-            return null;
+            // Oracle DATE carries a time of day, DM DATE only the calendar day: widen so the
+            // value survives instead of being truncated to midnight.
+            return "TIMESTAMP";
+        }
+        if ("BINARY_FLOAT".equals(type)) {
+            // Preserved for Oracle targets only; DM8's acceptance of the IEEE names was not
+            // probed. mapByJdbcType cannot be used here: the Oracle dialect's own floatType()
+            // returns BINARY_FLOAT, which is the name being avoided.
+            return "FLOAT";
+        }
+        if ("BINARY_DOUBLE".equals(type)) {
+            return "DOUBLE PRECISION";
         }
         return preservedOracleType(column, false);
     }

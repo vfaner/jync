@@ -222,6 +222,18 @@ class EtlExecutionGuardTest {
             return owners.containsKey(key) && !expired.contains(key);
         }
 
+        @Override
+        public java.util.Set<String> liveKeys(java.util.Collection<String> keys) {
+            failIfAsked();
+            java.util.Set<String> live = new java.util.HashSet<>();
+            for (String key : keys) {
+                if (owners.containsKey(key) && !expired.contains(key)) {
+                    live.add(key);
+                }
+            }
+            return live;
+        }
+
         void expire(String key) {
             expired.add(key);
         }

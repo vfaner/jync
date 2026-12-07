@@ -25,6 +25,12 @@ public interface EtlLeaseStore {
     boolean isLive(String key);
 
     /**
+     * The live subset of {@code keys}, in one query. Same freshness rule as
+     * {@link #isLive(String)}, for pages that paint a badge per row.
+     */
+    java.util.Set<String> liveKeys(java.util.Collection<String> keys);
+
+    /**
      * Creates the row. Racing owners both see {@link #exists} false; the primary key decides,
      * and the loser gets an exception rather than a silent overwrite.
      */

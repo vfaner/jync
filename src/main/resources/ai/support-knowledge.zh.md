@@ -311,7 +311,9 @@ Cron：同步任务用 Quartz 语法，6 段或 7 段（含年份）；ETL 与�
 
 - DM8；ARCH_MODE=Y 归档模式；RLOG_APPEND_LOGIC=2（redo 含完整旧镜像）。
 - 账号可读 V$ARCHIVED_LOG 并可执行 DBMS_LOGMNR。
-- 只能挖已归档文件，归档切换周期就是延迟下限，建议定时执行 ALTER SYSTEM SWITCH LOGFILE。
+- 只能挖已归档文件（在线 redo 加入 `DBMS_LOGMNR` 报 -4546）。DM8 8.1.2.128 实测归档进程会持续追赶 redo：空闲 20 秒 `V$RLOG.FILE_LSN` 与归档高水位同步前进，新增行无需切换归档即可被挖掘；不要盲目定时执行 SWITCH LOGFILE。
+- 症状「达梦源改了一个值，目标一直没更新」：先对比 `MAX(V$RLOG.FILE_LSN)` 与 `MAX(V$ARCHIVED_LOG.NEXT_CHANGE#)`。高水位落后时才考虑切换归档；两者基本相等仍不更新，继续查位点、消费者与权限，不要归因于归档。
+- 高水位落后时：在项目详情**只对达梦源显示**的「达梦日志归档」卡开启「有未归档变更时自动切换归档日志」（`SyncConfig.dmSwitchArchiveOnDemand`，不在「CDC 空闲轮询」卡）。Jync 每个挖掘周期检测 `FILE_LSN` 是否超过高水位，超过才执行 `ALTER SYSTEM SWITCH LOGFILE`（最多每 5 秒一次）；挖掘账号需 `ALTER SYSTEM` 权限，缺权限只告警一次并继续等待归档。
 - 位点取 MAX(NEXT_CHANGE#) 的 SCN。
 
 ## PostgreSQL 逻辑解码前提
@@ -470,6 +472,7 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 - 运行中不能编辑；同一任务由执行租约防重入，同源同目标可组成批次共享连接与调度。
 - preSql 在目标表创建后、写入方式的 DELETE 与取数之前执行，并立即提交；从检查点续跑时不会重放。APPEND 成功后保留检查点，所以 preSql 通常只在第一次运行执行；OVERWRITE 每次运行都会清检查点，preSql 每次都会执行。postSql 在写入完成后执行；两者共用变量替换与脚本校验。
 - 源连接与目标连接不能指向同一个物理库：同类型、同 host/端口/库/schema 的两条连接记录也会被拒绝（同服务器不同 schema 允许）。
+- 运行时还会向数据库本身确认物理身份：MySQL 用 server_uuid、PostgreSQL 用 system_identifier、Oracle 用 V$DATABASE.DBID、SQL Server 用 ServerName；Oracle 不再只比较 DB_UNIQUE_NAME，因此两个用同一镜像创建、都叫 FREE 但 DBID 不同的容器不会被误判为同库。若预检通过而执行报「源连接与目标连接必须不同」，先确认两侧 DBID 是否真的相同。
 - 目标 schema/表名按目标方言加引号：MySQL 反引号、PostgreSQL/Oracle/DM 双引号、SQL Server 方括号；Oracle 系按大写折叠，PostgreSQL 保留配置大小写。ETL 任务不读取实时同步里的「保持源端大小写」开关，Oracle / 达梦目标仍按大写建表写入。
 - MongoDB 原生源按采样文档推断目标列；运行中遇到采样未覆盖的字段会中止并报错，不会静默丢字段。Oracle 预检中的 ORA-00942 只给警告：既可能是表不存在，也可能是账号看不到。
 
@@ -534,7 +537,7 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 - 目标类型选 Kafka；Kafka 可作为**业务出口**（CDC 与 ETL 都可以发布），也可作为**源**（见下一节），但不是 Jync 内部事件中转。作为出口时只支持日志 CDC（MySQL binlog、PG 逻辑解码、Oracle/达梦 LogMiner、SQL Server CDC、崖山 YStream）；轮询 / 全表比对、Redis 缓存目标与专属迁移都不适用。
 - 每个目标可配：broker 地址、topic 模板（单 topic 或 `{table}` / `{schema}` / `{projectId}`）、记录 key（schema+表+主键，或仅主键；仅主键必须配 `{table}` 按表分 topic，否则不同表同主键会冲突）、DELETE 格式（JSON 或 tombstone）、初始快照开关、压缩 / linger / max request，以及 SASL/SSL（PLAIN、SCRAM-SHA-256/512，可自定义 truststore/keystore，密码加密保存）。
 - 事件是 UTF-8 JSON：key 为 `{"schema","table","pk"}` 或 `{"pk":...}`；value 的 `event=jync.change`，`op` 为 `SNAPSHOT` / `UPSERT` / `DELETE`，带 `pk`、`after`、`at`；消息头另有 `jync-op` / `jync-schema` / `jync-table` / `jync-project`。投递语义是 **at-least-once**，业务按 `(table, pk)` 幂等消费；不启用 Kafka 事务，不承诺 exactly-once。
-- 初始快照：目标关闭「跳过全量」时，首次启动先发存量行的 `SNAPSHOT`，再发之后的变更；开启则只发启动后的变更。重建基线会重新发快照。开启 tombstone 后 DELETE 的 value 为 `null`，compacted topic 才会真正删除 key；JSON 模式则发普通 DELETE 事件。
+- 初始快照：目标关闭「跳过全量」时，首次启动先发存量行的 `SNAPSHOT`，再发之后的变更；开启则只发启动后的变更。重建基线会重新发快照。开启 tombstone 后 DELETE 的 value 为 `null`，compacted topic 才会真正删除 key；JSON 模式则发普通 DELETE 事件。开启 tombstone 时不能使用「仅主键」key 模式（key 必须带表名，否则 Jync 源无法解码 DELETE）。
 - 一源多目标：Kafka 可以作为 JDBC 主目标项目的**附加业务出口**勾选；主目标仍必须是 JDBC 数据库，Kafka 不能当 fan-out 主目标。每个 Kafka 目标有独立 worker、位点和积压；修改目标的 broker / topic / key 模式 / 快照开关要求先停止任务，下次启动会重建基线并清掉旧中转事件。
 - 限制：不自动创建业务 topic（Broker 关闭自动创建时需先由运维建 topic）；无主键表无法生成稳定 key，基线跳过；没有 Schema Registry / Avro / Protobuf 集成；Kafka 作为**源**见下一节（不是 Jync 内部事件中转）；一源多目标的内部事件中转（本地队列或 Redis Stream）与 Kafka 业务出口是两层，不要混用。
 - 项目详情页「消息队列目标」卡的「已发送 / 消费者」每 5 秒随 CDC 卡一起自动刷新（片段端点 `/projects/<id>/mq-card`）；健康徽标仍是页面加载时的一次探测（服务端缓存 60 秒）。
@@ -545,8 +548,10 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 - 新建项目时「源类型」选 Kafka，再选择 Kafka 源（与 Kafka 目标共用 Broker、SASL/SSL 配置）。目标只能是数据库或 Redis；Kafka → Kafka 会被拒绝，避免回环。
 - 源设置在项目详情页：主题必须是具体名称（不支持占位符）；消费组留空时默认 `jync-project-<项目 id>`；初始位点只在该组没有已提交位点时生效（最早/最新）。表选择为空表示接收主题内全部表，非空时按事件里的 `table` 过滤。
 - 事件格式沿用 Jync 的 JSON：`op` 为 `UPSERT` / `SNAPSHOT` / `DELETE`，`table` 是表名，`pk` 是主键对象，`after` 是完整行。tombstone（value 为 null）的 key 必须带 `table` 与 `pk`，因此 record key 不能使用「仅主键」模式。
-- 数据库目标的表已存在时按其列和主键写入；表不存在时用首条事件推断列（JSON 数字→BIGINT/DOUBLE、布尔→BOOLEAN、字符串→VARCHAR(4000)，字符串主键收敛到 255）并按 `pk` 建主键。Jync 的 DECIMAL / 时间 / 二进制在事件里是 JSON 字符串，自建表会落为文本；需要原生类型请先建表。之后的事件必须带完整 `after`；缺列会报错重试而不是写 null。
+- 数据库目标的表已存在时按其列和主键写入；表不存在时用首条事件推断列（JSON 整数→BIGINT、带小数的数字→DECIMAL、布尔→BOOLEAN、字符串→VARCHAR(4000)，字符串主键收敛到 255）并按 `pk` 建主键。Jync 的 DECIMAL 以 JSON 数字发布，自建表会保留数值类型；时间 / 二进制在事件里仍是字符串，自建表会落为文本，需要原生类型请先建表。之后的事件必须带完整 `after`；缺列会报错重试而不是写 null。
 - 位点是消费组：目标事务提交成功后才 `commitSync`，进程崩溃会重放这一批，目标 upsert/delete 幂等，语义为 at-least-once。每个分区已提交的位点显示在项目详情页。
+- 毒消息：同一条记录连续 3 次解码失败后，Jync 记 ERROR 并跳过它继续消费（否则单个坏事件会永久卡住后续位点）；被跳过的记录不会写入目标，需要从源侧补发或人工处理。
+- 同一主题里同名表来自不同 schema 会报 `error.project.kafkaSource.schemaConflict` 并跳过：绑定按表名缓存，合并两个 schema 会让 DELETE 误删另一模式的行；请按 schema 拆分主题或过滤表。
 - 多实例部署时同一项目由租约选出一个节点消费，其余节点不启动；消费组本身仍负责分区分配。预检会检查 Broker、主题分区、抽样事件格式与目标连通性。
 - 停止状态下更换目标会尝试清空该消费组在此主题上的位点，让新目标按初始位点重放；Broker 拒绝时需手工重置。
 - Kafka 源是持续消费：没有 Cron、没有「立即同步一轮」，也不支持页面重置进度；要重置请在 Kafka 侧重置消费组位点。
@@ -555,27 +560,29 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 ## RocketMQ 目标与源
 
 - 消息队列目标表单的「MQ 类型」可选 Kafka / RocketMQ。RocketMQ 填 NameServer、topic 模板、生产者组、Namespace、AccessKey/SecretKey、可选 Tag；目标同步发送，DELETE 只发 JSON（无 tombstone / compacted topic），消息大小受 Broker 限制。
-- 源类型可选 RocketMQ：填 NameServer、topic、消费组、Tag、初始位点；Broker 在目标事务提交后才提交消费组位点，语义仍是 at-least-once；预检会检查 NameServer、topic 与目标。
+- 源类型可选 RocketMQ：填 NameServer、topic、消费组、Tag、初始位点；Broker 在目标事务提交后才提交消费组位点，语义仍是 at-least-once；预检会检查 NameServer、topic 与目标。格式错误的消息第三次投递后跳过并记 ERROR；目标写入失败最多重试 1000 次，之后由 Broker 转入死信队列，需要人工处理。
 - 同一 Broker + topic + 消费组只能对应一个项目；更换目标后按提示在 RocketMQ 侧重置消费组位点。fan-out 暂只支持 Kafka 目标，RocketMQ 可作为普通 MQ 目标/源。
 
 ## ETL 工作流（DAG 编排）
 
 - 【ETL 任务 → 工作流】把现有独立任务编排成 DAG：边表示依赖（前驱成功后后继才跑），无依赖分支并行（受全局 2 线程 ETL 池限制）。编辑器是拖拽画布（左栏任务面板拖入、输出点→输入点连线、滚轮缩放）；保存提交整图 JSON。
-- 监控页节点徽章：等待执行/执行中/已成功/执行失败/已跳过，5 秒自动刷新；失败行给出原因并可跳任务运行历史。前驱失败的后继记「已跳过」，无关分支继续。
-- 同一工作流同时只允许一个 run；取消跳过未开始节点并取消在跑任务；重启会把未结束的 run 记失败。节点不能是批次成员；同任务在一个工作流只能出现一次。
-- 列表支持导出/导入 JSON（节点按任务**名称**引用，缺任务报错）；cron 启用后按调度触发，手动「运行」随时可触发。
+- 连线带结果条件：成功（默认，前驱成功才走）、失败（前驱失败后走，用于通知/清理/补偿）、始终（前驱成功、失败或被阻断后都走）。画布上方先选类型再连线，选中已有连线后点类型可改；失败边红色虚线、始终边灰色点线。
+- 监控页节点徽章：等待执行/执行中/已成功/执行失败/已阻断/已跳过，5 秒自动刷新；失败行给出原因并可跳任务运行历史。节点在所有前驱到终态后判断，每条入边条件都满足才执行；未满足的记「已阻断」，无关分支继续。
+- 同一工作流同时只允许一个 run。取消请求写入元数据库（`etl_workflow_run.cancel_requested_at`），由协调节点每轮读取，因此在任意节点点击都能停：未开始节点记跳过，在跑任务走任务取消通道；已经排队但尚未开始的节点在启动前会再检查取消标记与工作流租约，不会在取消或租约被接管后仍执行。进程崩溃残留的 `RUNNING` 由每分钟清扫按租约状态收尾，同一工作流因租约过期产生的多条旧 run 也会被收掉。协调节点若发现租约已被其他节点接管，会取消在跑任务、跳过未开始节点并把 run 记失败，避免两个 DAG 同时写目标；节点进入排空（drain）时，已启动的 run 仍会继续执行完；节点提交有并发上限，执行池队列满时该节点记「队列已满」而不是拖垮协调线程。节点不能是批次成员；同任务在一个工作流只能出现一次；删除仍被工作流引用的任务会被拒绝，需先把节点从工作流移除。
+- 列表支持导出/导入 JSON（节点按任务**名称**引用，缺任务报错；多个可引用的同名独立任务（批次成员不算）时报「存在多个同名任务」，不会随机绑定）；cron 启用后按调度触发，手动「运行」随时可触发。
+- 工作流节点的独立任务可以随时「停用」，用来关掉与工作流交错的独立 cron；「启用」会被拒绝，需先在编辑器清除独立调度或把任务移出工作流。
 - 工作流不接管成员任务自身的 cron：自带启用定时的任务仍会独立触发，与工作流交错且共享断点水位。编辑器对这类任务打「自带调度」徽标，保存时弹窗提醒，并可用「保存时清除节点任务的独立 cron」把调度权收归工作流（清空成员 cron、保留启用状态）。
 
 ## 同族类型保真（自动建表）
 
-- 同族（含同产品）自动建表优先保留源声明：MySQL 族用 information_schema 的 COLUMN_TYPE（ENUM/SET 标签、BIT 宽度、unsigned、空间类型、精确秒精度）；SQL Server 族保留 MONEY/DATETIME 系/带长度字符二进制；PG 族（真 PG/openGauss/Kingbase 等）保留 uuid/interval/inet/cidr/macaddr/xml/json/jsonb 与常见数组；Oracle 族保留 NUMBER 精度、NVARCHAR2、TIMESTAMP(含时区/精度)、XMLTYPE、BINARY_FLOAT/DOUBLE。
+- 同族（含同产品）自动建表优先保留源声明：MySQL 族用 information_schema 的 COLUMN_TYPE（ENUM/SET 标签、BIT 宽度、unsigned、空间类型、精确秒精度）；SQL Server 族保留 MONEY/DATETIME 系/带长度字符二进制；PG 族（真 PG/openGauss/Kingbase 等）保留 uuid/interval/inet/cidr/macaddr/xml/json/jsonb 与常见数组；Oracle 族保留 NUMBER 精度、NVARCHAR2、TIMESTAMP(含时区/精度)、XMLTYPE、BINARY_FLOAT/DOUBLE；Oracle → 达梦的 DATE 按 TIMESTAMP 建，保留时分秒。
 - 故意走可移植落地的：用户自定义枚举/扩展类型（目标库没有该 TYPE）、PG 特殊元素数组、Oracle INTERVAL/ROWID/LONG、SQL Server XML/SQL_VARIANT/ROWVERSION、跨族的一切特殊类型。跨族或目标真没有时才转换。
 
 ## 开放集成（Open API / Webhook）
 
-- 【系统管理 → 开放集成】三页：API 令牌（Bearer `jync_…`，SHA-256 存储、明文仅一次、作用域 read/run/write、限流 100/10s）、Webhook 推送（四类运行生命周期事件或 `*`，HMAC-SHA256 签名头 X-Jync-Signature，10s 未 2xx 重试 2 次、无持久发件箱）、API 文档（含 OpenAPI JSON 下载）。
-- `/open-api/v1/**` 全 JSON：读项目/ETL/批次/工作流/连接/MQ 端点（不含口令），触发 start/stop/sync-now/run/cancel，创建项目/ETL/工作流（字段名与 CSV 模板、画布保存体一致）。令牌等同持有人权限并过 Ownership；401/403/404/409/429 均 JSON 错误体（i18n key）。
-- `project.run.finished` 只推送有变更或失败的周期，空闲秒轮不推送；基线完成推 `project.baseline.done`。
+- 【系统管理 → 开放集成】三页：API 令牌（Bearer `jync_…`，SHA-256 存储、明文仅一次、作用域 read/run/write、每令牌限流 100/10s、每客户端 2000/10s；创建时带 enabled/start 触发运行还需 run 作用域）、Webhook 推送（四类运行生命周期事件或 `*`，HMAC-SHA256 签名头 X-Jync-Signature，10s 未 2xx 重试 2 次、无持久发件箱；「发送测试」异步入队，队列满会明确提示未排队）、API 文档（含 OpenAPI JSON 下载）。
+- `/open-api/v1/**` 全 JSON：读项目/ETL/批次/工作流（边的 `condition` 为 SUCCESS/FAILURE/ALWAYS）/连接/MQ 端点（不含口令），触发 start/stop/sync-now/run/cancel，创建项目/ETL/工作流（字段名与 CSV 模板、画布保存体一致；创建工作流必须省略 id，带 id 返回 400）。令牌等同持有人权限并过 Ownership；401/403/404/409/429 均 JSON 错误体（i18n key）。
+- `project.run.finished` 只推送有变更或失败的周期，空闲秒轮不推送；Kafka / RocketMQ 源按轮询批次消费，不按批推送 `project.run.finished`（否则会刷爆 Webhook 队列）；基线完成推 `project.baseline.done`。
 
 ## CSV 批量导入
 
@@ -862,11 +869,13 @@ sync.audit-retention-days，每小时自动清理，设 0 关闭）；ETL 运行
   search_logs；文档和日志不足 → search_instance_code；最后才用通用经验（标明推断）。用户要求
   改设置时先调用对应 control_* / update_* 生成确认卡，不要只教用户去页面操作。
 - 可查单个同步任务的详情（project_status）：两端连接的名称与类型、捕获策略、选中表数量、
-  同步数据 / 结构 / 删除等开关、下次计划时间，以及运行状态与当前周期进度。目标为 Kafka 时
-  额外给出 topic 模板、key 模式、DELETE 格式、快照开关与安全协议；一源多目标会列出 JDBC 与
-  Kafka 目标及各自是否为主目标。
-- 可查 Kafka 业务出口列表（list_kafka_targets）：id、名称、topic 模板、key 模式、DELETE
-  格式、是否跳过初始快照、安全协议与归属；不返回 broker 地址、SASL/SSL 密码或证书路径。
+  同步数据 / 结构 / 删除等开关、下次计划时间，以及运行状态与当前周期进度。目标为 Kafka /
+  RocketMQ 时额外给出 topic 模板、key 模式、DELETE 格式、快照开关与安全协议；MQ 源会给出
+  topic、消费组与初始位点；达梦 LogMiner 会给出 `dmSwitchArchiveOnDemand` 与空闲轮询间隔；
+  一源多目标会列出 JDBC 与 Kafka 目标及各自是否为主目标。
+- 可查 Kafka / RocketMQ 端点列表（list_kafka_targets）：id、名称、消息队列类型、topic 模板、
+  key 模式、DELETE 格式、是否跳过初始快照、安全协议与归属；同一端点可作目标或项目源，
+  不返回 broker 地址、SASL/SSL 密码或证书路径。
 - 可查任务内每张表的同步状态（project_table_status）：COMPLETED 首次全量已完成并在增量
   （Jync 全量为 fullLoadPercent=100；外部基线表没有此值）；IN_PROGRESS 正在装载/可续传，
   或游标被清空、等待下一次全量
@@ -906,6 +915,9 @@ sync.audit-retention-days，每小时自动清理，设 0 关闭）；ETL 运行
 - 可查 ETL 批次状态（etl_batch_status）：启用、Cron/手动、两端连接名与目标类型、成员数、是否在运行
   （含排队与其他节点）、成员完成数与实时行数、最近结果，以及最近 10 次批次运行的触发方式、
   耗时、成员成功/失败/跳过数与读写行数；用于回答「这个批次为什么没跑/跑到哪一张表」。
+- 可查 ETL 工作流（DAG）列表（list_etl_workflows）：名称、Cron/手动、启用、是否有运行中的
+  run、节点数，以及最近一次运行的状态/触发方式/开始结束时间；回答「工作流为什么没跑」先看这里，
+  单次运行的逐节点状态去工作流监控页。
 - 可列出专属迁移任务（list_migrations），并诊断单个任务（diagnose_migration）：迁移类型、
   两端连接名、启用状态、最近运行状态、当前索引、读写文档数与失败索引数。
 - 可查最近 1 小时到 7 天内的失败记录（默认 24 小时，最多 20 条）：告警只看仍生效的问题，
@@ -1109,7 +1121,7 @@ sync.audit-retention-days，每小时自动清理，设 0 关闭）；ETL 运行
 ## 一源多目标（fan-out）
 
 - **适用**：日志级捕获项目（MySQL binlog、PostgreSQL 逻辑解码、Oracle / 达梦 LogMiner、SQL Server CDC、崖山 YStream）。轮询 / 全表比对没有 fan-out 运行器；Redis 缓存目标不能作为 fan-out 主目标，Kafka 只能作为附加业务出口、不能当主目标。
-- **怎么建**：新建或编辑任务时，在「目标数据库」一个框里多选——第一枚标签是主目标，其余是额外目标；下方的「Kafka 业务出口」复选框可追加 Kafka 目标。目标列表变更要求任务已停止；新增目标会清空共享锚点，下次启动对所有目标重跑基线。
+- **怎么建**：新建或编辑任务时，在「目标数据库」一个框里多选——第一枚标签是主目标，其余是额外目标；下方的「Kafka 业务出口」复选框可追加 Kafka 目标。额外目标必须是当前账号可编辑的连接（直接 POST 别人拥有的连接会被拒绝），且角色为 TARGET、不能是源端或主目标本身。目标列表变更要求任务已停止；新增目标会清空共享锚点，下次启动对所有目标重跑基线。
 - **数量**：默认最多 20 个（1 主 + 额外 JDBC 目标 + Kafka 目标）。系统参数 `sync.fanout.max-targets`（2–100）可放宽，管理员也可以让 AI 运维助手改；调整只影响之后的保存，已在跑的项目不会被停。
 - **基线**：只读源库一遍，行数据经中转分发给所有目标；无主键表跳过；JDBC 目标各自建表，Kafka 目标收到 `SNAPSHOT` 事件。基线完成后等待各目标确认快照，最多 5 分钟；超时后继续启动，未确认目标不写「基线完成」进度，其 spool 保留快照和后续事件，恢复后追平；spool 达 2GB 或坏记录会停下该目标，下次启动要求重建基线。
 - **DDL**：默认不会自动执行（与单目标一致，登记为变更日志待办）；单目标可开启「CDC 自动补齐新增可空列」，一源多目标仍要求人工执行。管理员在变更日志点「在目标库执行」时，语句会按各 JDBC 目标的 schema / 引号 / 表名映射改写后依次应用；Kafka 目标没有表结构，不参与 DDL，任一 JDBC 目标失败会在任务上标出目标名并保持可重试；随后的「补齐缺失数据」也回放到每个目标。跨库族目标语法不同时需要分别手工调整。

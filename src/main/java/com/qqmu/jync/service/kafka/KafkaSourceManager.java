@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -60,6 +61,12 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 @Service
 public class KafkaSourceManager {
+
+    /**
+     * Attempts at one malformed record before it is skipped with an ERROR. The alternative is
+     * retrying forever: a single poison message would stall every later offset.
+     */
+    private static final int POISON_SKIP_AFTER = 3;
 
     private final SyncContextFactory contextFactory;
     private final SyncLockService lockService;
@@ -287,6 +294,13 @@ public class KafkaSourceManager {
         private volatile String lastError;
         /** First offset of each partition in the latest poll, used to retry without loss. */
         private volatile Map<TopicPartition, Long> pollStartOffsets = Map.of();
+        /**
+         * Decode attempts per malformed record, plus records already skipped in the current
+         * retry loop. Per record, not one shared slot: a batch can contain several poison
+         * messages, and each must reach its own limit instead of resetting the other.
+         */
+        private final Map<String, Integer> poisonAttempts = new LinkedHashMap<>();
+        private final Set<String> poisonSkipped = new java.util.LinkedHashSet<>();
 
         private ConsumerWorker(Project project, SyncConfig config, KafkaTarget source,
                                SyncContext ctx, SyncLockService.LockHandle lock) {
@@ -321,6 +335,9 @@ public class KafkaSourceManager {
                         pollOnce(opened);
                         lastError = null;
                         backoffMs = 1_000L;
+                        // The batch was applied and committed; any skip state is stale.
+                        poisonAttempts.clear();
+                        poisonSkipped.clear();
                     } catch (WakeupException e) {
                         if (stopped.get()) {
                             break;
@@ -371,10 +388,35 @@ public class KafkaSourceManager {
             pollStartOffsets = starts;
             List<Item> items = new ArrayList<>();
             for (ConsumerRecord<String, String> record : records) {
-                Optional<KafkaSourceEvent> decoded = decoder.decode(record, config);
-                decoded.ifPresent(event -> items.add(new Item(event,
-                        event.op() == KafkaSourceEvent.Op.DELETE
-                                ? ItemOp.DELETE : ItemOp.UPSERT)));
+                Optional<KafkaSourceEvent> decoded;
+                try {
+                    decoded = decoder.decode(record, config);
+                    if (decoded.isPresent()) {
+                        KafkaSourceEvent event = decoded.get();
+                        bindings.checkSchema(event.schema(), event.table());
+                        items.add(new Item(event, event.op() == KafkaSourceEvent.Op.DELETE
+                                ? ItemOp.DELETE : ItemOp.UPSERT));
+                    }
+                } catch (KafkaSourceFormatException e) {
+                    String key = record.topic() + "-" + record.partition()
+                            + "@" + record.offset();
+                    if (poisonSkipped.contains(key)) {
+                        // Already skipped in this retry loop; another record is still failing.
+                        continue;
+                    }
+                    int attempts = poisonAttempts.merge(key, 1, Integer::sum);
+                    if (attempts < POISON_SKIP_AFTER) {
+                        throw e;
+                    }
+                    // Skipping is deliberate after repeated deterministic failures; the
+                    // alternative (seek back forever) keeps every later offset unapplied.
+                    log.error("Kafka source project {}: skipping poison record {} after {}"
+                                    + " attempts ({}): {}", project.getId(), key,
+                            attempts, e.messageKey(), e.getMessage());
+                    poisonAttempts.remove(key);
+                    poisonSkipped.add(key);
+                    continue;
+                }
             }
             if (items.isEmpty()) {
                 // Every record was filtered out by the project's table selection; there is
@@ -488,7 +530,7 @@ public class KafkaSourceManager {
                     .map(item -> item.event().table().toUpperCase(java.util.Locale.ROOT))
                     .distinct().count());
             result.setDurationMs(System.currentTimeMillis() - started);
-            taskStore.recordOutcome(project.getId(), result);
+            taskStore.recordBatchOutcome(project.getId(), result);
         }
 
         private CdcTableBinding binding(Item item) throws SQLException {
@@ -558,7 +600,7 @@ public class KafkaSourceManager {
                     detail);
             SyncResult result = new SyncResult();
             result.addError(messageKey + ": " + detail);
-            taskStore.recordOutcome(project.getId(), result);
+            taskStore.recordBatchOutcome(project.getId(), result);
         }
 
         private void sleep(long millis) {

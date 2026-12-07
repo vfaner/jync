@@ -6871,6 +6871,12 @@
           input.disabled = !isPollingCdc;
         });
       });
+      // 达梦归档开关只对 LogMiner 有意义。卡片按「达梦源」服务端渲染,选中策略
+      // 后才显示;隐藏时不禁用输入框,否则拨到轮询保存会把已保存的勾选重置为 false。
+      var isDmLogMiner = picked && picked.value === 'LOGMINER_CDC';
+      document.querySelectorAll('[data-cdc-visibility="dm-archive"]').forEach(function (el) {
+        el.classList.toggle('is-hidden', !isDmLogMiner);
+      });
     };
     syncRunControlVisibility();
 

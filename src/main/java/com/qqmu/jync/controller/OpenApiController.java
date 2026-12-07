@@ -37,7 +37,6 @@ import com.qqmu.jync.repository.EtlBatchRunRepository;
 import com.qqmu.jync.repository.EtlRunRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.repository.EtlWorkflowNodeRunRepository;
-import com.qqmu.jync.repository.EtlWorkflowRunRepository;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.ProjectService;
 import com.qqmu.jync.service.auth.AccessGuard;
@@ -76,7 +75,6 @@ public class OpenApiController {
     private final EtlBatchRunRepository batchRuns;
     private final EtlWorkflowService workflows;
     private final EtlWorkflowRunner workflowRunner;
-    private final EtlWorkflowRunRepository workflowRuns;
     private final EtlWorkflowNodeRunRepository workflowNodeRuns;
     private final DatabaseConfigService connections;
     private final KafkaTargetService mqTargets;
@@ -91,7 +89,6 @@ public class OpenApiController {
                              EtlTaskRepository etlTaskRepository, EtlRunRepository etlRuns,
                              EtlBatchRepository batches, EtlBatchRunRepository batchRuns,
                              EtlWorkflowService workflows, EtlWorkflowRunner workflowRunner,
-                             EtlWorkflowRunRepository workflowRuns,
                              EtlWorkflowNodeRunRepository workflowNodeRuns,
                              DatabaseConfigService connections, KafkaTargetService mqTargets,
                              CdcConsumerManager cdcConsumers, CdcPositionStore positions,
@@ -105,7 +102,6 @@ public class OpenApiController {
         this.batchRuns = batchRuns;
         this.workflows = workflows;
         this.workflowRunner = workflowRunner;
-        this.workflowRuns = workflowRuns;
         this.workflowNodeRuns = workflowNodeRuns;
         this.connections = connections;
         this.mqTargets = mqTargets;
@@ -297,14 +293,17 @@ public class OpenApiController {
     public String listWorkflows() {
         require("read");
         List<Map<String, Object>> items = new ArrayList<>();
-        for (EtlWorkflow workflow : workflows.findAll()) {
+        List<EtlWorkflow> all = workflows.findAll();
+        java.util.Set<Long> runningIds = workflowRunner.runningWorkflowIds(
+                all.stream().map(EtlWorkflow::getId).toList());
+        for (EtlWorkflow workflow : all) {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("id", workflow.getId());
             item.put("name", workflow.getName());
             item.put("description", workflow.getDescription());
             item.put("cronExpression", workflow.getCronExpression());
             item.put("enabled", Boolean.TRUE.equals(workflow.getEnabled()));
-            item.put("running", workflowRunner.isRunning(workflow.getId()));
+            item.put("running", runningIds.contains(workflow.getId()));
             workflows.latestRun(workflow.getId()).ifPresent(run ->
                     item.put("lastRun", runView(run)));
             items.add(item);
@@ -333,7 +332,8 @@ public class OpenApiController {
         out.put("nodes", nodes);
         List<Map<String, Object>> edges = new ArrayList<>();
         for (var edge : workflows.edgesOf(id)) {
-            edges.add(Map.of("from", edge.getFromNodeId(), "to", edge.getToNodeId()));
+            edges.add(Map.of("from", edge.getFromNodeId(), "to", edge.getToNodeId(),
+                    "condition", edge.conditionOrDefault().name()));
         }
         out.put("edges", edges);
         return json(out);
@@ -483,29 +483,49 @@ public class OpenApiController {
     @PostMapping("/projects")
     public String createProject(@RequestBody Map<String, Object> body) {
         require("write");
-        Project project = projectBuilder.buildFromFields(stringify(body));
-        Project saved = projects.save(project, AccessGuard.current());
-        if (Boolean.parseBoolean(String.valueOf(body.get("enabled")))
-                || "true".equalsIgnoreCase(String.valueOf(body.get("start")))) {
-            projects.start(saved.getId(), AccessGuard.current());
+        boolean runRequested = Boolean.parseBoolean(String.valueOf(body.get("enabled")))
+                || "true".equalsIgnoreCase(String.valueOf(body.get("start")));
+        if (runRequested) {
+            // Creating an enabled project starts its sync loop: that is a run action, not a
+            // write action. A write-only token must not cause data movement.
+            require("run");
         }
+        Project project = projectBuilder.buildFromFields(stringify(body));
+        // Create + start in one transaction: a refused start must not leave the row behind.
+        Project saved = runRequested
+                ? projects.createAndStart(project, AccessGuard.current())
+                : projects.save(project, AccessGuard.current());
         return json(Map.of("id", saved.getId()));
     }
 
     @PostMapping("/etl/tasks")
     public String createEtlTask(@RequestBody Map<String, Object> body) {
         require("write");
-        EtlTask task = etlBuilder.buildFromFields(stringify(body));
-        EtlTask saved = etlTasks.save(task, AccessGuard.current());
-        if ("true".equalsIgnoreCase(String.valueOf(body.get("enabled")))) {
-            etlTasks.setEnabled(saved.getId(), true, AccessGuard.current());
+        boolean runRequested = "true".equalsIgnoreCase(String.valueOf(body.get("enabled")));
+        if (runRequested) {
+            // Enabling schedules future runs; same rule as starting a project.
+            require("run");
         }
+        EtlTask task = etlBuilder.buildFromFields(stringify(body));
+        EtlTask saved = runRequested
+                ? etlTasks.createAndEnable(task, AccessGuard.current())
+                : etlTasks.save(task, AccessGuard.current());
         return json(Map.of("id", saved.getId()));
     }
 
     @PostMapping("/workflows")
     public String createWorkflow(@RequestBody EtlWorkflowForm form) {
         require("write");
+        if (form.getId() != null) {
+            // The canvas DTO carries an id; accepting it would silently replace that workflow
+            // instead of creating one, and the caller would get the old id back as "created".
+            throw new IllegalArgumentException("error.openapi.workflow.idNotAllowed");
+        }
+        if (form.isEnabled() && form.getCronExpression() != null
+                && !form.getCronExpression().isBlank()) {
+            // An enabled cron schedules DAG runs; creation alone is not enough permission.
+            require("run");
+        }
         EtlWorkflow saved = workflows.save(form, AccessGuard.current());
         return json(Map.of("id", saved.getId()));
     }

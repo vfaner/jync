@@ -32,7 +32,7 @@ Jync 可以把一个 Kafka / RocketMQ 主题里的 Jync 变更事件重放进数
 
 ## RocketMQ 源
 
-源类型选 RocketMQ 时，源行填 NameServer、topic、消费组、Tag、初始位点；`DefaultMQPushConsumer` 在目标事务提交后才向 Broker 提交消费组位点，语义仍是 at-least-once。RocketMQ 没有 Kafka 的分区位点页面，位点由 Broker 消费组管理；更换目标后需在 RocketMQ 侧重置消费组位点。
+源类型选 RocketMQ 时，源行填 NameServer、topic、消费组、Tag、初始位点；`DefaultMQPushConsumer` 在目标事务提交后才向 Broker 提交消费组位点，语义仍是 at-least-once。格式错误的消息在第三次投递后跳过并记 ERROR（与 Kafka 源一致）；目标写入失败返回 `RECONSUME_LATER`，最大重试 1000 次，超过后由 Broker 转入死信队列，需要人工处理或重放。RocketMQ 没有 Kafka 的分区位点页面，位点由 Broker 消费组管理；更换目标后需在 RocketMQ 侧重置消费组位点。
 
 ## 项目设置
 
@@ -49,7 +49,7 @@ Kafka 源是持续消费：没有 Cron、没有「立即同步一轮」，页面
 
 ## 写入与位点
 
-- 数据库目标：目标表已存在时读取它的列和主键；不存在时用首条事件建表（JSON 数字 → BIGINT / DOUBLE、JSON 布尔 → BOOLEAN、JSON 字符串 → VARCHAR(4000)；主键列取 `pk`，字符串主键宽度收敛到 255 以保证各库可建索引）。Jync 把 DECIMAL、时间与二进制编码成 JSON 字符串，因此自建表里这些列会是文本；需要原生类型请先建好目标表。之后的事件必须包含完整 `after`。
+- 数据库目标：目标表已存在时读取它的列和主键；不存在时用首条事件建表（JSON 整数 → BIGINT（超出 BIGINT 的整数按 DECIMAL）、带小数的数字 → DECIMAL、JSON 布尔 → BOOLEAN、JSON 字符串 → VARCHAR(4000)；主键列取 `pk`，字符串主键宽度收敛到 255 以保证各库可建索引）。Jync 的 DECIMAL 以 JSON 数字发布，自建表会保留数值类型；时间与二进制仍是 JSON 字符串，自建表里会是文本，需要原生类型请先建好目标表。之后的事件必须包含完整 `after`。
 - Redis 目标：按事件推断列与主键，key 形如 `<keyPrefix><表名>:<主键...>`，投影契约与 CDC 的 Redis 目标一致。
 - 位点是 Kafka 消费组：**目标事务提交成功后**才 `commitSync`。进程在两者之间崩溃会重放这一批；目标 upsert/delete 幂等，语义为 at-least-once。
 - 项目详情页显示每个分区已提交的位点（`topic / partition / offset`）。多实例部署时租约保证同一项目只有一个节点在消费。
@@ -63,4 +63,5 @@ Kafka 源是持续消费：没有 Cron、没有「立即同步一轮」，页面
 - `事件缺少行字段`：生产端必须发送完整 `after`；Jync CDC / ETL 的默认输出满足该要求。
 - `Kafka 记录 key 缺失`：tombstone 无法确定表；改用 JSON DELETE，或把生产端的 key 模式改成 `schema + 表 + 主键`。
 - 目标写入失败会退避重试并保留位点；修复目标后从最后提交位点继续，不会跳过事件。
-- 格式错误、缺少 `pk`/`after`、目标表缺主键或事件缺列也会停在同一批重试（不会静默跳过）；修正生产端，或在 Kafka 侧重置该消费组位点越过坏记录后再启动。
+- 格式错误、缺少 `pk`/`after` 会停在同一批重试；同一条记录连续 3 次解码失败后，Jync 记 ERROR 并**跳过该记录**继续消费，避免一个坏事件永久卡住后续位点。被跳过的记录不会写入目标，需修正生产端或补发；目标写入失败（连接、约束等）仍无限退避重试、不跳过。
+- 目标表缺主键或事件缺列属于目标侧失败，也会停在同一批重试；修正目标表或生产端，或在 Kafka 侧重置位点越过该批后再启动。

@@ -38,8 +38,12 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
 
     List<EtlTask> findAllByOrderByIdDesc();
 
-    /** Workflow JSON import resolves nodes by task name, like the CSV templates do. */
-    Optional<EtlTask> findByName(String name);
+    /**
+     * Workflow JSON import resolves nodes by task name, like the CSV templates do. Task
+     * names are not unique; import filters these by ownership and refuses an ambiguous match
+     * instead of letting a single-result query throw.
+     */
+    List<EtlTask> findAllByName(String name);
 
     /** The assistant lists at most ten; filter and limit in the query, not after loading all. */
     List<EtlTask> findTop10ByOrderByIdDesc();

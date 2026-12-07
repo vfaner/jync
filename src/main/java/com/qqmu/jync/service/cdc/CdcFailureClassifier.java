@@ -78,6 +78,15 @@ public final class CdcFailureClassifier {
             if (message.contains(CdcTargetTableMissingException.PREFIX.toLowerCase(Locale.ROOT))) {
                 return Kind.TARGET_TABLE_MISSING;
             }
+            if (message.contains("error.mq.rocketmq.topic.toolong")
+                    || message.contains("error.mq.rocketmq.topic.invalid")
+                    || message.contains("error.kafka.topic.toolong")
+                    || message.contains("error.kafka.topic.invalid")) {
+                // A concrete topic that overflows or uses an illegal character only fails at
+                // publish time; retrying the same transaction cannot fix the template/table
+                // name, so park instead of backing off forever.
+                return Kind.SCHEMA_CONFLICT;
+            }
             if (message.contains("logminer cannot add archive file")) {
                 // Our ADD_LOGFILE wrapper names the exact path the source refused; no retry
                 // can make that file appear. Park with the source-archive verdict.

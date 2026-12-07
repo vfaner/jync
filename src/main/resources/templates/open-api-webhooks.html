@@ -32,12 +32,12 @@
                     </div>
                     <div class="field">
                         <label th:text="#{openapi.webhooks.events}">Events</label>
-                        <div class="check-grid">
-                            <label class="check-inline" th:each="event : ${eventTypes}">
+                        <div class="check-grid" style="grid-template-columns:1fr">
+                            <label class="check-inline" th:each="event : ${eventTypes}"
+                                   th:title="${event}">
                                 <input type="checkbox" name="events" th:value="${event}" checked>
-                                <!--/* 显示走当前语言；勾选值与推送体里的线值恒为英文事件名。 */-->
+                                <!--/* 只显示当前语言；线值（英文事件名）留在悬停 title 与勾选值里。 */-->
                                 <span th:text="#{${'openapi.event.' + event}}">event</span>
-                                <span class="mono small muted" th:text="${event}">event</span>
                             </label>
                         </div>
                         <div class="help" th:text="#{openapi.webhooks.eventsHint}">All by default.</div>

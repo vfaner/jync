@@ -16,6 +16,8 @@ import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import com.qqmu.jync.model.CdcPosition;
 import com.qqmu.jync.repository.CdcPositionRepository;
@@ -249,13 +251,8 @@ public class CdcPositionStore {
             position.clearExternalBaseline();
             position.setUpdatedAt(Instant.now());
             repository.save(position);
-        
-            if (openApiEvents != null) {
-                openApiEvents.publishEvent(new com.qqmu.jync.service.openapi.OpenApiEvent(
-                        com.qqmu.jync.service.openapi.OpenApiEvent.BASELINE_DONE,
-                        "project", projectId, null, true, java.util.Map.of()));
-            }
-});
+            publishBaselineDone(projectId);
+        });
     }
 
     /**
@@ -272,7 +269,35 @@ public class CdcPositionStore {
             position.setProjectionSignature(projectionSignature);
             position.setUpdatedAt(Instant.now());
             repository.save(position);
+            publishBaselineDone(projectId);
         });
+    }
+
+    /**
+     * Emits {@code project.baseline.done} after this REQUIRES_NEW transaction commits, and
+     * from both overloads: Redis baselines use the projection-signature variant, which used
+     * to be silent. Publishing before commit could announce a baseline whose row then rolled
+     * back.
+     */
+    private void publishBaselineDone(Long projectId) {
+        if (openApiEvents == null) {
+            return;
+        }
+        Runnable publish = () -> openApiEvents.publishEvent(
+                new com.qqmu.jync.service.openapi.OpenApiEvent(
+                        com.qqmu.jync.service.openapi.OpenApiEvent.BASELINE_DONE,
+                        "project", projectId, null, true, java.util.Map.of()));
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            publish.run();
+                        }
+                    });
+        } else {
+            publish.run();
+        }
     }
 
     /**

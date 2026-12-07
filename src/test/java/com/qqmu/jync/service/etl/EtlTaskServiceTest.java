@@ -340,6 +340,22 @@ class EtlTaskServiceTest {
         assertThat(guard.isLeased(5L)).isFalse();    // 事务外:close 即释放
     }
 
+    @Test
+    void deletingATaskStillUsedByAWorkflowIsRefused() {
+        when(taskRepository.findById(5L)).thenReturn(Optional.of(existing(5L, "SELECT id FROM src")));
+        com.qqmu.jync.repository.EtlWorkflowNodeRepository workflowNodes =
+                mock(com.qqmu.jync.repository.EtlWorkflowNodeRepository.class);
+        when(workflowNodes.findByTaskId(5L))
+                .thenReturn(List.of(new com.qqmu.jync.model.EtlWorkflowNode()));
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                service, "workflowNodes", workflowNodes);
+
+        assertThatThrownBy(() -> service.delete(5L, AccessGuard.system()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("error.etl.workflow.inUse");
+        verify(taskRepository, never()).deleteById(5L);
+    }
+
     /** Same window on the extraction edit: the run must not start mid-save. */
     @Test
     void aRunCannotStartWhileTheExtractionEditIsInFlight() {

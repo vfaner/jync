@@ -70,9 +70,47 @@ public final class DmLogMinerDialect implements MiningDialect {
     /** {@code MAX(NEXT_CHANGE#)} is NULL — nothing is archived, so there is no ceiling yet. */
     static final long NO_HIGH_WATER = -1L;
 
+    /** The LSN last flushed to the current online redo file; anything above the archive
+     *  high-water is not mineable yet. */
+    // One row per online redo group; the newest LSN is what the archive must catch up to.
+    static final String Q_FILE_LSN = "SELECT MAX(FILE_LSN) FROM V$RLOG";
+
     private static final int OPTION_ADD_LOGFILE = 1;
 
     private DmLogMinerDialect() {
+    }
+
+    /**
+     * True when the source has changes that are written but not archived yet — exactly the
+     * window in which a DM LogMiner consumer can only wait. {@code FILE_LSN} and the archive
+     * {@code NEXT_CHANGE#} share the same LSN space (measured: equal right after a switch).
+     */
+    public boolean hasUnarchivedChanges(Connection source) throws SQLException {
+        long fileLsn = -1L;
+        try (Statement st = source.createStatement();
+             ResultSet rs = st.executeQuery(Q_FILE_LSN)) {
+            if (rs.next()) {
+                fileLsn = rs.getLong(1);
+            }
+        }
+        if (fileLsn <= 0) {
+            return false;
+        }
+        long archiveHighWater = NO_HIGH_WATER;
+        try (Statement st = source.createStatement();
+             ResultSet rs = st.executeQuery(Q_HIGH_WATER)) {
+            if (rs.next()) {
+                archiveHighWater = rs.getLong(1);
+            }
+        }
+        return archiveHighWater == NO_HIGH_WATER || fileLsn > archiveHighWater;
+    }
+
+    /** {@code ALTER SYSTEM SWITCH LOGFILE}: archives the current redo so LogMiner can read it. */
+    public void switchArchive(Connection source) throws SQLException {
+        try (Statement st = source.createStatement()) {
+            st.execute("ALTER SYSTEM SWITCH LOGFILE");
+        }
     }
 
     @Override

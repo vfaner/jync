@@ -53,10 +53,8 @@
                 <span th:text="#{openapi.docs.events}">Events</span></h2></div>
             <div class="card-body">
                 <ul class="small" style="margin:0;padding-left:18px">
-                    <li th:each="event : ${webhookEvents}">
-                        <span th:text="#{${'openapi.event.' + event}}">event</span>
-                        <span class="mono muted" th:text="${event}">event</span>
-                    </li>
+                    <li th:each="event : ${webhookEvents}" th:title="${event}"
+                        th:text="#{${'openapi.event.' + event}}">event</li>
                 </ul>
                 <div class="help" th:text="#{openapi.docs.signature}">Signature header.</div>
             </div>

@@ -51,6 +51,8 @@ public class SyncConfigForm {
 
     private String captureStrategy;
     private Long cdcIdlePollMs;
+    /** DM only; see SyncConfig#isDmSwitchArchiveOnDemand. */
+    private boolean dmSwitchArchiveOnDemand;
 
     // --- Kafka source (rendered only when the project's source kind is KAFKA) --------------
     private String kafkaSourceTopic;
