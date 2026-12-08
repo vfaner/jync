@@ -2,10 +2,13 @@ package com.qqmu.jync.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.time.Instant;
@@ -205,8 +208,30 @@ class ChangeLogTaskViewTest {
                 .contains("name=\"etlTo\"").contains("value=\"2026-12-05\"")
                 .contains("id=\"etlRange\"")
                 .contains("2026-12-01 ~ 2026-12-05")
+                .contains("value=\"FINISHED\" selected")
                 .contains("重置");
         verify(etlRunRepository).count(any(Specification.class));
+
+        String started = mvc.perform(get("/change-logs?type=ETL&etlView=TASKS&etlTimeField=STARTED")
+                        .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(started).contains("value=\"STARTED\" selected");
+    }
+
+    @Test
+    void theWorkflowPurgeIsScopedToTheWorkflowView() throws Exception {
+        when(etlWorkflowService.purgeRunsBefore(any(), isNull(), isNull())).thenReturn(4);
+
+        String body = mvc.perform(post("/change-logs/purge").with(asAdmin()).with(csrf())
+                        .param("date", "2026-12-01")
+                        .param("type", "ETL")
+                        .param("etlView", "WORKFLOWS"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(body).contains("\"success\":true").contains("4");
+        verify(etlWorkflowService).purgeRunsBefore(any(), isNull(), isNull());
     }
 
     @Test
