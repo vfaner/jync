@@ -10,12 +10,14 @@ import org.springframework.stereotype.Service;
 
 import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.model.AlertConfig;
+import com.qqmu.jync.model.AlertWebhookFormat;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.EtlWorkflowNode;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.alert.AlertConfigService;
 import com.qqmu.jync.service.alert.AlertNotifier;
 import com.qqmu.jync.service.connection.DataSourceManager;
+import com.qqmu.jync.util.CryptoUtil;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -40,20 +42,27 @@ public class EtlWorkflowNodeActions {
     private final DataSourceManager dataSourceManager;
     private final AlertConfigService alertConfig;
     private final AlertNotifier alertNotifier;
+    private final CryptoUtil crypto;
     private final int scriptTimeoutSeconds;
 
     /** Node run id -> statement currently executing, for the workflow cancel path. */
     private final Map<Long, Statement> running = new ConcurrentHashMap<>();
 
+    /** What one SCRIPT execution did, for the monitor's per-node detail. */
+    public record ScriptResult(int updateCount, long elapsedMs) {
+    }
+
     public EtlWorkflowNodeActions(DatabaseConfigService databaseConfigs,
                                   DataSourceManager dataSourceManager,
                                   AlertConfigService alertConfig,
                                   AlertNotifier alertNotifier,
+                                  CryptoUtil crypto,
                                   SyncProperties properties) {
         this.databaseConfigs = databaseConfigs;
         this.dataSourceManager = dataSourceManager;
         this.alertConfig = alertConfig;
         this.alertNotifier = alertNotifier;
+        this.crypto = crypto;
         this.scriptTimeoutSeconds = properties.getEtl().getScriptTimeoutSeconds();
     }
 
@@ -63,8 +72,9 @@ public class EtlWorkflowNodeActions {
      *
      * @param nodeRunId used by {@link #cancelScript(long)} while the statement runs
      */
-    public void runScript(EtlWorkflowNode node, Long nodeRunId) throws SQLException {
+    public ScriptResult runScript(EtlWorkflowNode node, Long nodeRunId) throws SQLException {
         DatabaseConfig config = scriptConnection(node);
+        long startedAt = System.nanoTime();
         try (EtlConnections connections = new EtlConnections(dataSourceManager);
              Connection connection = connections.open(config);
              Statement statement = connection.createStatement()) {
@@ -76,11 +86,16 @@ public class EtlWorkflowNodeActions {
             }
             try {
                 statement.execute(node.getScriptSql());
+                // -1 when the statement produced no update count (DDL, or a SELECT nobody
+                // asked for); the monitor then shows the elapsed time alone.
+                int updateCount = statement.getUpdateCount();
                 // Some drivers default to auto-commit off after a DDL/DML mix; committing here
                 // matches the ETL pre/post SQL contract and makes the node's effect durable.
                 if (!connection.getAutoCommit()) {
                     connection.commit();
                 }
+                return new ScriptResult(updateCount,
+                        (System.nanoTime() - startedAt) / 1_000_000L);
             } finally {
                 if (nodeRunId != null) {
                     running.remove(nodeRunId);
@@ -118,19 +133,35 @@ public class EtlWorkflowNodeActions {
     }
 
     /**
-     * Posts the node's message to the configured alert webhook. A missing channel or a
-     * rejected delivery fails the node, so an operator who added a notification to a critical
-     * branch can hang a FAILURE edge off it.
+     * Posts the node's message to its own webhook when one is stored, otherwise to the
+     * alerting settings' channel. A missing channel or a rejected delivery fails the node,
+     * so an operator who added a notification to a critical branch can hang a FAILURE edge
+     * off it. A custom URL always uses the generic envelope: the chat-platform formats
+     * belong to the shared alert channel the administrator picked.
      */
     public void runNotify(EtlWorkflowNode node, String workflowName, Long runId,
                           String runStatus) {
-        String url = alertConfig.webhookUrlOrNull();
-        if (url == null) {
-            throw new IllegalStateException("error.etl.workflow.notify.channel");
+        String url;
+        AlertWebhookFormat format;
+        String own = node.getNotifyWebhookUrlEnc();
+        if (own != null && !own.isBlank()) {
+            try {
+                url = crypto.decrypt(own);
+            } catch (RuntimeException e) {
+                // The crypto key changed after the node was saved; the URL is unreadable.
+                throw new IllegalStateException("error.etl.workflow.notify.urlUndecryptable");
+            }
+            format = AlertWebhookFormat.GENERIC;
+        } else {
+            url = alertConfig.webhookUrlOrNull();
+            if (url == null) {
+                throw new IllegalStateException("error.etl.workflow.notify.channel");
+            }
+            AlertConfig config = alertConfig.load();
+            format = config.getFormat();
         }
-        AlertConfig config = alertConfig.load();
         String text = message(node.getNotifyMessage(), workflowName, runId, runStatus);
-        if (!alertNotifier.sendNow(url, config.getFormat(), text)) {
+        if (!alertNotifier.sendNow(url, format, text)) {
             throw new IllegalStateException("error.etl.workflow.notify.failed");
         }
     }

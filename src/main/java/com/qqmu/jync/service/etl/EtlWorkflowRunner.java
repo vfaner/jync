@@ -794,7 +794,12 @@ public class EtlWorkflowRunner {
                                     .ifPresent(etlRun -> nodeRun.setEtlRunId(etlRun.getId()));
                         }
                     } else if (kind == EtlWorkflowNodeKind.SCRIPT) {
-                        requireActions().runScript(definition, nodeRun.getId());
+                        EtlWorkflowNodeActions.ScriptResult result =
+                                requireActions().runScript(definition, nodeRun.getId());
+                        // The monitor localizes this; a negative count means the driver
+                        // reported none (DDL), and the view then shows the time alone.
+                        nodeRun.setDetail("wf.node.script.result:" + result.updateCount()
+                                + "," + result.elapsedMs());
                         success = true;
                     } else {
                         EtlWorkflowRun run = runs.findById(nodeRun.getRunId()).orElse(null);

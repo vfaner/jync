@@ -18,7 +18,7 @@ class EtlWorkflowNodeActionsTest {
     @Test
     void cancelScriptCancelsTheStatementOfThatNodeRun() throws Exception {
         EtlWorkflowNodeActions actions = new EtlWorkflowNodeActions(
-                null, null, null, null, new SyncProperties());
+                null, null, null, null, null, new SyncProperties());
         Statement statement = mock(Statement.class);
         running(actions).put(7L, statement);
 
@@ -30,7 +30,7 @@ class EtlWorkflowNodeActionsTest {
     @Test
     void aCancelFailureIsSwallowedAndAnUnknownNodeRunIsANoOp() throws Exception {
         EtlWorkflowNodeActions actions = new EtlWorkflowNodeActions(
-                null, null, null, null, new SyncProperties());
+                null, null, null, null, null, new SyncProperties());
         Statement statement = mock(Statement.class);
         doThrow(new java.sql.SQLException("driver refuses")).when(statement).cancel();
         running(actions).put(7L, statement);

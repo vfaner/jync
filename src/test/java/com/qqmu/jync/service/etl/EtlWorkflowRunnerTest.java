@@ -461,6 +461,9 @@ class EtlWorkflowRunnerTest {
         script.setScriptSql("UPDATE t SET flag = 1");
         graph(List.of(script), List.of());
         EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
+        when(actions.runScript(org.mockito.ArgumentMatchers.eq(script),
+                org.mockito.ArgumentMatchers.anyLong()))
+                .thenReturn(new EtlWorkflowNodeActions.ScriptResult(7, 12));
         org.springframework.test.util.ReflectionTestUtils.setField(
                 runner, "nodeActions", actions);
 
@@ -468,6 +471,8 @@ class EtlWorkflowRunnerTest {
 
         verify(actions).runScript(org.mockito.ArgumentMatchers.eq(script),
                 org.mockito.ArgumentMatchers.anyLong());
+        // The monitor shows the outcome: an i18n key with the update count and elapsed ms.
+        assertThat(nodeRunStore.get(0).getDetail()).isEqualTo("wf.node.script.result:7,12");
         assertThat(statusOf(1L)).isEqualTo(EtlWorkflowNodeStatus.SUCCESS);
         assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
         // The built-in node never tries to take the task lease.
@@ -524,7 +529,7 @@ class EtlWorkflowRunnerTest {
         doAnswer(invocation -> {
             entered.countDown();
             release.await(10, java.util.concurrent.TimeUnit.SECONDS);
-            return null;
+            return new EtlWorkflowNodeActions.ScriptResult(0, 1);
         }).when(actions).runScript(org.mockito.ArgumentMatchers.eq(script),
                 org.mockito.ArgumentMatchers.anyLong());
         java.util.concurrent.atomic.AtomicBoolean marker =

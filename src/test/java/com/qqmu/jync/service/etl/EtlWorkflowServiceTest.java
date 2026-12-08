@@ -240,6 +240,59 @@ class EtlWorkflowServiceTest {
     }
 
     @Test
+    void notifyWebhookUrlsAreKeptClearedAndReEncryptedOnSave() {
+        com.qqmu.jync.util.CryptoUtil crypto =
+                mock(com.qqmu.jync.util.CryptoUtil.class);
+        com.qqmu.jync.service.alert.AlertConfigService alertConfigs =
+                mock(com.qqmu.jync.service.alert.AlertConfigService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "crypto", crypto);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "alertConfigs",
+                alertConfigs);
+        when(crypto.encrypt("https://hooks.example/a")).thenReturn("enc-a");
+
+        // The stored workflow has one notify node (id 50) whose URL was saved earlier; the
+        // editor resubmits it under key "n50" with a null field, which must keep the secret.
+        EtlWorkflow existing = new EtlWorkflow();
+        existing.setId(1L);
+        existing.setName("wf");
+        when(workflows.findById(1L)).thenReturn(Optional.of(existing));
+        EtlWorkflowNode old = new EtlWorkflowNode();
+        old.setId(50L);
+        old.setWorkflowId(1L);
+        old.setKind(EtlWorkflowNodeKind.NOTIFY);
+        old.setTaskId(EtlWorkflowNode.NO_TASK);
+        old.setNotifyWebhookUrlEnc("enc-old");
+        when(nodes.findByWorkflowIdOrderByIdAsc(1L)).thenReturn(List.of(old));
+
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setId(1L);
+        form.setName("wf");
+        form.getNodes().add(notifyNode("n50", "keep", null));
+        form.getNodes().add(notifyNode("b", "clear", ""));
+        form.getNodes().add(notifyNode("c", "fresh", "https://hooks.example/a"));
+
+        service.save(form, AccessGuard.system());
+
+        ArgumentCaptor<EtlWorkflowNode> savedNodes =
+                ArgumentCaptor.forClass(EtlWorkflowNode.class);
+        verify(nodes, times(3)).save(savedNodes.capture());
+        assertThat(savedNodes.getAllValues())
+                .extracting(EtlWorkflowNode::getNotifyWebhookUrlEnc)
+                .containsExactly("enc-old", null, "enc-a");
+        // A typed URL goes through the same validator as the alert settings webhook.
+        verify(alertConfigs).validateWebhookUrl("https://hooks.example/a");
+    }
+
+    private static EtlWorkflowForm.Node notifyNode(String key, String message, String url) {
+        EtlWorkflowForm.Node node = new EtlWorkflowForm.Node();
+        node.setKey(key);
+        node.setKind("NOTIFY");
+        node.setNotifyMessage(message);
+        node.setNotifyWebhookUrl(url);
+        return node;
+    }
+
+    @Test
     void importedRetryBudgetsAreStored() {
         when(tasks.findAllByName("one")).thenReturn(List.of(task(1L, "one")));
         when(tasks.findById(1L)).thenReturn(Optional.of(task(1L, "one")));

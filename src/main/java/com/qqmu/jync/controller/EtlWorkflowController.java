@@ -159,6 +159,9 @@ public class EtlWorkflowController {
             entry.put("scriptConnectionId", node.getScriptConnectionId());
             entry.put("scriptSql", node.getScriptSql());
             entry.put("notifyMessage", node.getNotifyMessage());
+            // The URL itself is a credential and stays server-side; the editor only learns
+            // that one exists, so it can offer "clear" instead of an editable value.
+            entry.put("notifyWebhookSet", node.getNotifyWebhookUrlEnc() != null);
             nodeJson.add(entry);
         }
         List<Map<String, String>> edgeJson = new ArrayList<>();
@@ -369,6 +372,7 @@ public class EtlWorkflowController {
             model.addAttribute("nodeRuns", List.of());
             model.addAttribute("taskNames", Map.of());
             model.addAttribute("nodeErrors", Map.of());
+            model.addAttribute("nodeDetails", Map.of());
             addMonitorGraph(model, workflowId, null, List.of(), Map.of());
             return;
         }
@@ -414,12 +418,18 @@ public class EtlWorkflowController {
         }
         model.addAttribute("nodeRunNames", nodeRunNames);
         Map<Long, String> nodeErrors = new HashMap<>();
+        Map<Long, String> nodeDetails = new HashMap<>();
         for (EtlWorkflowNodeRun nodeRun : nodeRuns) {
             if (nodeRun.getErrorMessage() != null) {
                 nodeErrors.put(nodeRun.getId(), localized(nodeRun.getErrorMessage()));
+            } else if (nodeRun.getDetail() != null) {
+                // A successful built-in node's outcome (rows affected, elapsed); the reason
+                // column shows it where an error would otherwise sit.
+                nodeDetails.put(nodeRun.getId(), localizedDetail(nodeRun.getDetail()));
             }
         }
         model.addAttribute("nodeErrors", nodeErrors);
+        model.addAttribute("nodeDetails", nodeDetails);
         addMonitorGraph(model, run == null ? null : run.getWorkflowId(), run, nodeRuns, taskNames);
     }
 
@@ -678,6 +688,31 @@ public class EtlWorkflowController {
         String suffix = colon > 0 ? key.substring(colon + 1) : "";
         String text = messages.getMessage(head, null, head, LocaleContextHolder.getLocale());
         return suffix.isEmpty() ? text : text + ": " + suffix;
+    }
+
+    /**
+     * A node detail is an i18n key with a comma-joined argument tail. Only the script
+     * result exists today; an unparseable tail falls back to the generic key:suffix shape
+     * so the monitor can never render an exception instead of a row.
+     */
+    private String localizedDetail(String detail) {
+        String prefix = "wf.node.script.result:";
+        if (detail.startsWith(prefix)) {
+            String[] parts = detail.substring(prefix.length()).split(",", 2);
+            try {
+                long count = Long.parseLong(parts[0]);
+                long elapsed = Long.parseLong(parts[1]);
+                String messageKey = count < 0
+                        ? "wf.node.script.resultNoCount" : "wf.node.script.result";
+                Object[] args = count < 0
+                        ? new Object[]{elapsed} : new Object[]{count, elapsed};
+                return messages.getMessage(messageKey, args,
+                        LocaleContextHolder.getLocale());
+            } catch (RuntimeException ignored) {
+                // Fall through to the generic rendering below.
+            }
+        }
+        return localized(detail);
     }
 
     /** Same rule the scheduler uses: an enabled task with a cron fires on its own. */

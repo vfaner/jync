@@ -50,6 +50,12 @@ public class EtlWorkflowForm {
         private String scriptSql;
         /** NOTIFY message; supports ${workflow}, ${run}, ${status}. */
         private String notifyMessage;
+        /**
+         * NOTIFY webhook override. Tri-state, because saving replaces node rows wholesale
+         * and the stored URL is never sent back to the browser: null keeps the stored one
+         * (matched by node key), blank clears it, any other value is validated and encrypted.
+         */
+        private String notifyWebhookUrl;
     }
 
     @Getter

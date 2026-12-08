@@ -112,9 +112,10 @@
                         th:text="${nr.startedAt == null ? '—' : #temporals.format(nr.startedAt, 'HH:mm:ss')}">—</td>
                     <td class="muted small"
                         th:text="${nr.finishedAt == null ? '—' : #temporals.format(nr.finishedAt, 'HH:mm:ss')}">—</td>
-                    <!--/* 失败原因在服务端解析（i18n key 或驱动原文），模板只负责展示。 */-->
+                    <!--/* 失败原因在服务端解析（i18n key 或驱动原文），模板只负责展示；
+                           没有错误的内置节点显示执行明细（脚本影响行数与耗时）。 */-->
                     <td class="mono small" style="max-width:420px;word-break:break-all"
-                        th:text="${nodeErrors.get(nr.id) ?: '—'}">—</td>
+                        th:text="${nodeErrors.get(nr.id) ?: (nodeDetails.get(nr.id) ?: '—')}">—</td>
                     <td class="num">
                         <div class="btn-row" style="justify-content:flex-end">
                             <a class="btn-icon" th:href="@{/etl/{id}(id=${nr.taskId})}"

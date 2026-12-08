@@ -60,6 +60,15 @@ public class EtlWorkflowNodeRun {
     @Column(name = "error_message", length = 2000)
     private String errorMessage;
 
+    /**
+     * Outcome of a built-in node, as an i18n key with a comma-joined argument tail (the same
+     * convention {@code errorMessage} uses for {@code key:suffix}). Currently only SCRIPT
+     * nodes write it: {@code wf.node.script.result:<updateCount>,<elapsedMs>}, a negative
+     * count meaning the driver reported none (DDL or a SELECT).
+     */
+    @Column(name = "detail", length = 200)
+    private String detail;
+
     @Column(name = "etl_run_id")
     private Long etlRunId;
 }

@@ -69,6 +69,13 @@ public class EtlWorkflowService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.DatabaseConfigService databaseConfigs;
 
+    /** Optional for unit tests; production wires both for the NOTIFY webhook override. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.util.CryptoUtil crypto;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.alert.AlertConfigService alertConfigs;
+
     /**
      * Structure snapshot (definition + node/edge rows + task names) for the workflow monitor.
      * The 5-second card refresh only needs the live node rows; the structure changes on save /
@@ -295,6 +302,15 @@ public class EtlWorkflowService {
         workflow.setEnabled(form.isEnabled());
         EtlWorkflow saved = workflows.save(workflow);
 
+        // A NOTIFY node's webhook is stored encrypted and never sent to the browser, so the
+        // editor answers null ("keep") for untouched fields. Snapshot what the replaced rows
+        // held, keyed by the editor's "n<id>" node key, before deleting them.
+        Map<String, String> keptWebhooks = new HashMap<>();
+        for (EtlWorkflowNode old : nodes.findByWorkflowIdOrderByIdAsc(saved.getId())) {
+            if (old.getNotifyWebhookUrlEnc() != null) {
+                keptWebhooks.put("n" + old.getId(), old.getNotifyWebhookUrlEnc());
+            }
+        }
         nodes.deleteByWorkflowId(saved.getId());
         edges.deleteByWorkflowId(saved.getId());
         Map<String, Long> nodeIds = new HashMap<>();
@@ -318,6 +334,8 @@ public class EtlWorkflowService {
                     ? blankToNull(node.getScriptSql()) : null);
             entity.setNotifyMessage(kind == EtlWorkflowNodeKind.NOTIFY
                     ? blankToNull(node.getNotifyMessage()) : null);
+            entity.setNotifyWebhookUrlEnc(kind == EtlWorkflowNodeKind.NOTIFY
+                    ? notifyWebhookEnc(node, keptWebhooks) : null);
             nodeIds.put(node.getKey(), nodes.save(entity).getId());
         }
         for (EtlWorkflowForm.Edge edge : form.getEdges()) {
@@ -678,6 +696,29 @@ public class EtlWorkflowService {
                 // TASK is handled by the caller.
             }
         }
+    }
+
+    /**
+     * Tri-state webhook handling for a NOTIFY node: null keeps the stored ciphertext (matched
+     * by the editor's node key), blank clears it, anything else is validated and encrypted.
+     * The stored URL never leaves the server, so "keep" is the only way an untouched field
+     * survives a save.
+     */
+    private String notifyWebhookEnc(EtlWorkflowForm.Node node, Map<String, String> kept) {
+        String url = node.getNotifyWebhookUrl();
+        if (url == null) {
+            return kept.get(node.getKey());
+        }
+        if (url.isBlank()) {
+            return null;
+        }
+        if (crypto == null || alertConfigs == null) {
+            throw new IllegalStateException("error.etl.workflow.notify.webhookUnavailable");
+        }
+        // The same validator the alert settings use: scheme, length and the allow-private
+        // rule all apply, so a node webhook cannot reach where the alert webhook may not.
+        alertConfigs.validateWebhookUrl(url.trim());
+        return crypto.encrypt(url.trim());
     }
 
     private static String text(Object value) {

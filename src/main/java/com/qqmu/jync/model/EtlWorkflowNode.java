@@ -73,6 +73,15 @@ public class EtlWorkflowNode {
     @Column(name = "notify_message", length = Integer.MAX_VALUE)
     private String notifyMessage;
 
+    /**
+     * NOTIFY: optional per-node webhook, ciphertext (see {@code CryptoUtil}). Never rendered
+     * back into the editor and never exported; null falls back to the alerting settings'
+     * channel. A URL is a credential, so it travels like the alert webhook does.
+     */
+    @JdbcType(LongTextJdbcType.class)
+    @Column(name = "notify_webhook_url_enc", length = Integer.MAX_VALUE)
+    private String notifyWebhookUrlEnc;
+
     /** Canvas coordinates of the editor; the engine ignores them. */
     @Column(name = "pos_x")
     private Integer posX;
