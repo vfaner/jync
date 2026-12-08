@@ -125,7 +125,7 @@ class DatabaseHealthViewTest {
     void theInvalidConnectionSentinelGetsALabelToo() throws Exception {
         String html = render(Locale.SIMPLIFIED_CHINESE, UserRole.ADMIN);
         String js = java.nio.file.Files.readString(
-                java.nio.file.Path.of("src/main/resources/static/js/app.js"),
+                java.nio.file.Path.of("src/main/resources/static/js/app-chrome.js"),
                 java.nio.charset.StandardCharsets.UTF_8);
 
         assertThat(html).as("模板要把文案交给前端").contains("data-invalid=\"连接已失效\"");

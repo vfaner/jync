@@ -24,7 +24,7 @@ import org.junit.jupiter.api.Test;
  */
 class ProjectObjectPickerRefreshTest {
 
-    private static final Path JS = Path.of("src/main/resources/static/js/app.js");
+    private static final Path JS = Path.of("src/main/resources/static/js/app-project.js");
 
     @Test
     @DisplayName("保存成功后重排：勾选的行在前，组内保持原顺序")

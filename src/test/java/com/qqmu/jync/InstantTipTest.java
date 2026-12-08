@@ -21,7 +21,9 @@ import org.junit.jupiter.api.Test;
  */
 class InstantTipTest {
 
-    private static final Path JS = Path.of("src/main/resources/static/js/app.js");
+    private static final Path JS = Path.of("src/main/resources/static/js/app-chrome.js");
+    /** app.js 拆分后，DOMContentLoaded 的统一挂接在 app-init.js。 */
+    private static final Path INIT = Path.of("src/main/resources/static/js/app-init.js");
     private static final Path CSS = Path.of("src/main/resources/static/css/app.css");
 
     @Test
@@ -72,7 +74,7 @@ class InstantTipTest {
     @Test
     @DisplayName("页面加载时注册，否则 data-tip 只是一段死属性")
     void itIsRegisteredAtStartup() throws Exception {
-        assertThat(read(JS)).contains("bindInstantTips();");
+        assertThat(read(INIT)).contains("bindInstantTips();");
     }
 
     private static String read(Path path) throws Exception {

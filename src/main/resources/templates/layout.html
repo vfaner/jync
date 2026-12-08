@@ -1147,7 +1147,16 @@ docker compose up -d</pre>
 </script>
 <script th:src="@{/js/theme.js(v=${assetVersion})}"></script>
 <script th:src="@{/js/charts.js(v=${assetVersion})}"></script>
+<!--/* app.js 按域拆分：基础层最先，app-init.js 必须最后（组装 JyncUI 并统一挂接
+       DOMContentLoaded）。中间各域文件之间通过 window.Jync 命名空间取用彼此，
+       顺序不可调换；AppJsSplitIntegrityTest 守着这两条约定。 */-->
 <script th:src="@{/js/app.js(v=${assetVersion})}"></script>
+<script th:src="@{/js/app-project.js(v=${assetVersion})}"></script>
+<script th:src="@{/js/app-etl.js(v=${assetVersion})}"></script>
+<script th:src="@{/js/app-live.js(v=${assetVersion})}"></script>
+<script th:src="@{/js/app-chrome.js(v=${assetVersion})}"></script>
+<script th:src="@{/js/app-dashboard.js(v=${assetVersion})}"></script>
+<script th:src="@{/js/app-init.js(v=${assetVersion})}"></script>
 <script th:src="@{/js/sql-highlight.js(v=${assetVersion})}"></script>
 <!--/* AI 运维助手：只读视图者与 AI 关闭时整块不渲染；面板样式与脚本随之缺席。 */-->
 <th:block th:if="${supportEnabled}">

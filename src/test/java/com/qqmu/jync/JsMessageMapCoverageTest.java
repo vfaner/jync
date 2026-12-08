@@ -192,10 +192,17 @@ class JsMessageMapCoverageTest {
      * visible text that way.
      */
     @Test
-    @DisplayName("every literal key app.js passes to t() is in the browser map")
+    @DisplayName("every literal key the app scripts pass to t() is in the browser map")
     void appJsLiteralKeysAreInTheMap() throws Exception {
-        String source = Files.readString(
-                Path.of("src/main/resources/static/js/app.js"), StandardCharsets.UTF_8);
+        // app.js is split per domain; t() literals live in whichever file renders the label,
+        // so every app*.js must be scanned, not just the core file.
+        StringBuilder source = new StringBuilder();
+        try (var paths = Files.list(Path.of("src/main/resources/static/js"))) {
+            for (Path js : paths.filter(p -> p.getFileName().toString().startsWith("app"))
+                    .sorted().toList()) {
+                source.append(Files.readString(js, StandardCharsets.UTF_8)).append('\n');
+            }
+        }
         // A lower-case first segment plus at least one dot is the message-key shape. DOM and
         // selector literals ("td", ".field", "Content-Type") cannot match it.
         Matcher m = Pattern.compile("\\bt\\('([a-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_\\-]+)+)'\\)")
@@ -204,7 +211,8 @@ class JsMessageMapCoverageTest {
         while (m.find()) {
             used.add(m.group(1));
         }
-        assertThat(used).as("sanity: app.js does call t() with literal keys").isNotEmpty();
+        assertThat(used).as("sanity: the app scripts do call t() with literal keys")
+                .isNotEmpty();
         assertThat(missing(used, mapKeys()))
                 .as("t() falls back to the raw key, which is what the user then sees")
                 .isEmpty();

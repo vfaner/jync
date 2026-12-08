@@ -20,7 +20,7 @@ import org.junit.jupiter.api.Test;
  */
 class DashboardCountUpTest {
 
-    private static final Path JS = Path.of("src/main/resources/static/js/app.js");
+    private static final Path JS = Path.of("src/main/resources/static/js/app-dashboard.js");
 
     @Test
     @DisplayName("数字逐帧滚动，不靠定时器；开了减少动态效果就直接落定")

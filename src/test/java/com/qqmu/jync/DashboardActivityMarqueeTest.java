@@ -22,7 +22,7 @@ import org.junit.jupiter.api.Test;
  */
 class DashboardActivityMarqueeTest {
 
-    private static final Path JS = Path.of("src/main/resources/static/js/app.js");
+    private static final Path JS = Path.of("src/main/resources/static/js/app-dashboard.js");
     private static final Path CSS = Path.of("src/main/resources/static/css/app.css");
 
     @Test
