@@ -256,7 +256,14 @@ executes once when a worker becomes free.
 - Idle sleep: LogMiner and SQL Server default 1000ms, PostgreSQL 500ms, minimum 50ms; MySQL binlog
   is pushed by the server.
 - sync.cdc.change-window-ms: default 10000, groups CDC change-log rows per table; 0 disables it.
-- One source transaction is capped at 1,000,000 rows or 512MiB; exceeding it stops the consumer.
+- One source transaction is capped at 1,000,000 rows or 512MiB. On a trip the limit is first
+  raised automatically (doubled, at most twice, never past min(4x configured, 25% of max
+  heap), and only when the free heap covers the extra buffer) and the same transaction is
+  replayed from the saved position — the transaction never committed and the position never
+  advanced, so the replay is safe. Reaching the ceiling or lacking heap parks the consumer as
+  a non-transient failure. `sync.cdc.auto-escalate-too-large` (default true) disables the
+  raise; restarting the project returns to the configured limits. The CDC status card and the
+  `cdc_status` tool show the effective limits and the raise count.
 
 ## Connection pool and parallelism
 

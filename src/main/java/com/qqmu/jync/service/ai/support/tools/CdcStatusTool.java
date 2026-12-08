@@ -51,10 +51,27 @@ public class CdcStatusTool implements SupportTool {
     /** Optional for hand-built tool tests; Spring injects it. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargets;
+    /**
+     * Transaction-buffer limits and their auto-raise state; optional so hand-built tool
+     * tests keep the original constructors and simply omit the section.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.config.SyncProperties properties;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.cdc.CdcBudgetEscalation budgetEscalation;
 
     public CdcStatusTool(ProjectService projects, CdcConsumerManager consumers,
                          CdcPositionStore positions) {
         this(projects, consumers, positions, null, null, null);
+    }
+
+    /** Test convenience: wires the transaction-buffer section without a Spring context. */
+    CdcStatusTool(ProjectService projects, CdcConsumerManager consumers,
+                  CdcPositionStore positions, com.qqmu.jync.config.SyncProperties properties,
+                  com.qqmu.jync.service.cdc.CdcBudgetEscalation budgetEscalation) {
+        this(projects, consumers, positions, null, null, null);
+        this.properties = properties;
+        this.budgetEscalation = budgetEscalation;
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -76,8 +93,11 @@ public class CdcStatusTool implements SupportTool {
     public String description() {
         return "Read one project's log-CDC state: capture strategy, whether the consumer runs "
                 + "on this node, its connection, last error, persisted position age, event lag, "
-                + "target batch latency, and skip counters (skipped DDL, pruned columns, missing "
-                + "LOBs). projectId comes from list_projects. Read-only and cheap.";
+                + "target batch latency, skip counters (skipped DDL, pruned columns, missing "
+                + "LOBs), and the transaction-buffer limits with their auto-raise state "
+                + "(configured vs effective rows/bytes and how many raises are in effect) — "
+                + "what to quote when a project parked with TRANSACTION_TOO_LARGE. projectId "
+                + "comes from list_projects. Read-only and cheap.";
     }
 
     public Map<String, Object> parameters() {
@@ -136,6 +156,11 @@ public class CdcStatusTool implements SupportTool {
                     : Math.max(0L, java.time.Duration.between(
                             position.getUpdatedAt(), Instant.now()).getSeconds()));
             out.put("position", p);
+        }
+        if (budgetEscalation != null && properties != null) {
+            // Configured vs effective limits plus the raise count: an operator asking why
+            // the project stopped with TRANSACTION_TOO_LARGE is looking at these numbers.
+            out.put("transactionBuffer", budgetEscalation.statusFor(projectId, properties));
         }
         addFanout(project, config, out);
         return out;

@@ -14,6 +14,7 @@ import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 
+import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.model.AlertCategory;
 import com.qqmu.jync.model.AlertState;
@@ -26,6 +27,7 @@ import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.service.ProjectService;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.auth.AccessGuard;
+import com.qqmu.jync.service.cdc.CdcBudgetEscalation;
 import com.qqmu.jync.service.cdc.CdcConsumerManager;
 import com.qqmu.jync.service.cdc.CdcOperationsService;
 import com.qqmu.jync.service.cdc.CdcPositionStore;
@@ -101,6 +103,36 @@ class OpsSupportToolsTest {
                 .contains("PURGED: binlog mysql-bin.000123 was purged")
                 .contains("\"binlogFile\":\"mysql-bin.000124\"")
                 .contains("\"binlogPos\":4096");
+    }
+
+    /**
+     * The assistant must be able to quote the buffer limits when a project parked with
+     * TRANSACTION_TOO_LARGE, and tell whether the automatic raise is available.
+     */
+    @Test
+    void cdcStatusReportsTheTransactionBufferLimits() throws Exception {
+        ProjectService projects = mock(ProjectService.class);
+        CdcConsumerManager consumers = mock(CdcConsumerManager.class);
+        CdcPositionStore positions = mock(CdcPositionStore.class);
+        Project project = project(7L, "orders");
+        when(projects.findById(7L)).thenReturn(Optional.of(project));
+        when(projects.loadConfig(project)).thenReturn(strategy(CaptureStrategy.BINLOG_CDC));
+
+        SyncProperties properties = new SyncProperties();
+        properties.getCdc().setMaxTransactionRows(100_000L);
+        properties.getCdc().setMaxTransactionBytes(256L * 1024 * 1024);
+        var tool = new CdcStatusTool(projects, consumers, positions, properties,
+                new CdcBudgetEscalation());
+        var args = mapper.createObjectNode();
+        args.put("projectId", 7);
+        String json = run(tool, args);
+
+        assertThat(json).contains("\"transactionBuffer\":{")
+                .contains("\"configuredRows\":100000")
+                .contains("\"effectiveRows\":100000")
+                .contains("\"configuredBytes\":268435456")
+                .contains("\"raised\":false")
+                .contains("\"autoEscalate\":true");
     }
 
     @Test
