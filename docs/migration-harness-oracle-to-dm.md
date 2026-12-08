@@ -150,7 +150,7 @@ SELECT NAME FROM JYNC_TEST.SCN_T WHERE ID = 1;     -- 期望 'one-updated'
 
 ### 3.5 结构同步抽查(达梦方言)
 
-- [ ] ITEMS 自动建表时达梦端主键、列类型正常(`NUMBER(18)`/`VARCHAR2(50)` 或映射后的等价类型);
+- [ ] ITEMS 自动建表时达梦端主键、列类型正常（达梦原生写法：`BIGINT`/`INT`、`VARCHAR(50 CHAR)` 等，不再建 `NUMBER`/`VARCHAR2`）;
 - [ ] 增量 upsert 在达梦端走 MERGE,重复同步不产生重复行。
 
 ---

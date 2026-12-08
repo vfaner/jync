@@ -74,6 +74,20 @@ public class OracleDialect extends AbstractSqlDialect {
         this.dmProduct = dmProduct;
     }
 
+    /** Subclass hook for {@link DmDialect}; the product flags are fixed by the subclass. */
+    protected OracleDialect(Integer majorVersion, boolean emptyStringAsLob,
+                            boolean preserveIdentifierCase) {
+        this(majorVersion, emptyStringAsLob, false, preserveIdentifierCase, true);
+    }
+
+    protected final Integer majorVersion() {
+        return majorVersion;
+    }
+
+    protected final boolean emptyStringAsLob() {
+        return emptyStringAsLob;
+    }
+
     @Override
     public SqlDialect withServerMajorVersion(Integer majorVersion) {
         return new OracleDialect(majorVersion, emptyStringAsLob, oracleProduct,
@@ -104,8 +118,13 @@ public class OracleDialect extends AbstractSqlDialect {
 
     @Override
     public SqlDialect forProduct(DatabaseType type) {
+        if (type == DatabaseType.DM) {
+            // DM speaks the Oracle grammar but has its own native type names; the dedicated
+            // subclass renders DDL in the spellings a DM DBA expects (see DmDialect).
+            return new DmDialect(majorVersion, emptyStringAsLob, preserveIdentifierCase);
+        }
         return new OracleDialect(majorVersion, emptyStringAsLob, type == DatabaseType.ORACLE,
-                preserveIdentifierCase, type == DatabaseType.DM);
+                preserveIdentifierCase, false);
     }
 
     /**

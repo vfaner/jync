@@ -103,9 +103,11 @@ class SameFamilyTypePreservationTest {
         assertThat(dm.mapType(col("DATE", TIMESTAMP, 7, null), DatabaseType.DM))
                 .isEqualTo("DATE");
         // INTERVAL stays portable (DM rejects a String bound to it); XMLTYPE is preserved
-        // because the reader supplies text and DM accepts it on the write path.
+        // because the reader supplies text and DM accepts it on the write path. The
+        // portable string rendering uses DM's own type name: VARCHAR2 would be accepted,
+        // but DM's dictionary and tooling speak VARCHAR.
         assertThat(dm.mapType(col("INTERVAL DAY TO SECOND", OTHER, 0, null),
-                DatabaseType.ORACLE)).isEqualTo("VARCHAR2(64 CHAR)");
+                DatabaseType.ORACLE)).isEqualTo("VARCHAR(64 CHAR)");
         assertThat(dm.mapType(col("XMLTYPE", OTHER, 0, null), DatabaseType.ORACLE))
                 .isEqualTo("XMLTYPE");
         // YashanDB was not probed; it keeps the portable mapping.
