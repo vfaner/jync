@@ -387,6 +387,20 @@ public class EtlWorkflowService {
         EtlWorkflow workflow = workflows.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.workflow.not.found"));
         List<EtlWorkflowNode> nodeList = nodesOf(id);
+        // One IN query for every task node; export is occasional but a 200-node graph would
+        // otherwise issue 200 findById calls.
+        Set<Long> taskNodeIds = new HashSet<>();
+        for (EtlWorkflowNode node : nodeList) {
+            if (node.isTask() && node.getTaskId() != null) {
+                taskNodeIds.add(node.getTaskId());
+            }
+        }
+        Map<Long, String> taskNames = new HashMap<>();
+        if (!taskNodeIds.isEmpty()) {
+            for (EtlTask task : tasks.findAllById(taskNodeIds)) {
+                taskNames.put(task.getId(), task.getName());
+            }
+        }
         Map<Long, String> keys = new HashMap<>();
         List<Map<String, Object>> nodeJson = new ArrayList<>();
         for (int i = 0; i < nodeList.size(); i++) {
@@ -398,8 +412,8 @@ public class EtlWorkflowService {
             entry.put("key", key);
             entry.put("kind", kind.name());
             if (kind == EtlWorkflowNodeKind.TASK) {
-                entry.put("task", tasks.findById(node.getTaskId()).map(EtlTask::getName)
-                        .orElseGet(() -> "task-" + node.getTaskId()));
+                entry.put("task", taskNames.getOrDefault(node.getTaskId(),
+                        "task-" + node.getTaskId()));
             } else if (kind == EtlWorkflowNodeKind.CONDITION) {
                 entry.put("conditionExpr", node.getConditionExpr());
             } else if (kind == EtlWorkflowNodeKind.SCRIPT) {

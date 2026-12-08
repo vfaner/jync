@@ -7,6 +7,7 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.Index;
 import jakarta.persistence.Table;
 
 import org.hibernate.annotations.JdbcType;
@@ -27,7 +28,10 @@ import com.qqmu.jync.model.type.LongTextJdbcType;
  * {@link #kindOrDefault()} first, so the placeholder is never resolved as a task.
  */
 @Entity
-@Table(name = "etl_workflow_node")
+@Table(name = "etl_workflow_node", indexes = {
+        // Loading a graph, deleting a saved graph and the monitor all filter by workflow.
+        @Index(name = "idx_etl_workflow_node_workflow", columnList = "workflow_id, id")
+})
 @Getter
 @Setter
 public class EtlWorkflowNode {

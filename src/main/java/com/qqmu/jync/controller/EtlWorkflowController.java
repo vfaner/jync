@@ -128,6 +128,20 @@ public class EtlWorkflowController {
         List<EtlWorkflowNode> nodeList = service.nodesOf(id);
         List<EtlWorkflowEdge> edgeList = service.edgesOf(id);
         Map<Long, String> keys = new HashMap<>();
+        // Editor load reads task names and schedules for every node; one IN query instead of
+        // one findById per node (a 200-node canvas otherwise costs 200 round trips).
+        Map<Long, EtlTask> taskById = new HashMap<>();
+        Set<Long> taskNodeIds = new HashSet<>();
+        for (EtlWorkflowNode node : nodeList) {
+            if (node.isTask() && node.getTaskId() != null) {
+                taskNodeIds.add(node.getTaskId());
+            }
+        }
+        if (!taskNodeIds.isEmpty()) {
+            for (EtlTask task : tasks.findAllById(taskNodeIds)) {
+                taskById.put(task.getId(), task);
+            }
+        }
         List<Map<String, Object>> nodeJson = new ArrayList<>();
         for (EtlWorkflowNode node : nodeList) {
             String key = "n" + node.getId();
@@ -139,8 +153,8 @@ public class EtlWorkflowController {
             entry.put("x", node.getPosX());
             entry.put("y", node.getPosY());
             entry.put("retry", node.getRetryCount() == null ? 0 : node.getRetryCount());
-            entry.put("scheduled", node.isTask() && tasks.findById(node.getTaskId())
-                    .map(EtlWorkflowController::hasOwnSchedule).orElse(false));
+            EtlTask linked = node.isTask() ? taskById.get(node.getTaskId()) : null;
+            entry.put("scheduled", linked != null && hasOwnSchedule(linked));
             entry.put("conditionExpr", node.getConditionExpr());
             entry.put("scriptConnectionId", node.getScriptConnectionId());
             entry.put("scriptSql", node.getScriptSql());

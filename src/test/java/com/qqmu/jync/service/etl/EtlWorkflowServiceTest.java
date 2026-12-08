@@ -406,6 +406,8 @@ class EtlWorkflowServiceTest {
         edge.setCondition(com.qqmu.jync.model.EtlWorkflowEdgeCondition.FAILURE);
         when(nodes.findByWorkflowIdOrderByIdAsc(1L)).thenReturn(java.util.List.of(nodeA, nodeB));
         when(edges.findByWorkflowIdOrderByIdAsc(1L)).thenReturn(java.util.List.of(edge));
+        when(tasks.findAllById(any())).thenReturn(
+                java.util.List.of(task(1L, "one"), task(2L, "two")));
         EtlWorkflow workflow = new EtlWorkflow();
         workflow.setId(1L);
         workflow.setName("wf");

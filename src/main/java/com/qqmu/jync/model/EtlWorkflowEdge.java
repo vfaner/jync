@@ -7,6 +7,7 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.Index;
 import jakarta.persistence.Table;
 
 import org.hibernate.annotations.JdbcTypeCode;
@@ -21,7 +22,9 @@ import lombok.Setter;
  * {@code ALWAYS} runs after either outcome.
  */
 @Entity
-@Table(name = "etl_workflow_edge")
+@Table(name = "etl_workflow_edge", indexes = {
+        @Index(name = "idx_etl_workflow_edge_workflow", columnList = "workflow_id, id")
+})
 @Getter
 @Setter
 public class EtlWorkflowEdge {
