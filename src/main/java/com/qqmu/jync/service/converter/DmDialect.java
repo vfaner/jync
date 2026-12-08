@@ -21,7 +21,7 @@ import com.qqmu.jync.model.DatabaseType;
 final class DmDialect extends OracleDialect {
 
     DmDialect(Integer majorVersion, boolean emptyStringAsLob, boolean preserveIdentifierCase) {
-        super(majorVersion, emptyStringAsLob, preserveIdentifierCase);
+        super(majorVersion, emptyStringAsLob, false, preserveIdentifierCase, true);
     }
 
     @Override

@@ -899,10 +899,13 @@ consume the JDBC pool.
   jsonb and common arrays; the Oracle family keeps NUMBER precision, NVARCHAR2, TIMESTAMP
   (with zone and precision), XMLTYPE and BINARY_FLOAT/DOUBLE; Oracle -> DM DATE becomes
   TIMESTAMP so the time of day is preserved.
-- Any source family writing to DM gets DM's own type names — TINYINT/SMALLINT/INT/BIGINT,
-  VARCHAR(n CHAR), DECIMAL(p,s), CLOB/BLOB — instead of NUMBER/VARCHAR2; text past 1000
-  characters becomes CLOB, integer primary keys use DM's AUTO_INCREMENT, and the float and
-  binary mappings are unchanged.
+- Any source family writing to DM or YashanDB gets that product's own type names —
+  TINYINT/SMALLINT/INT/BIGINT, VARCHAR(n CHAR), DECIMAL(p,s), CLOB/BLOB — instead of
+  NUMBER/VARCHAR2; text past 1000 characters becomes CLOB, DM integer primary keys use
+  AUTO_INCREMENT while Yashan keeps the sequence+trigger emulation (its IDENTITY grammar was
+  not probed), and the float and binary mappings are unchanged. PostgreSQL-protocol products
+  (openGauss, GaussDB, Kingbase, HighGo, Vastbase) use PostgreSQL type names, which are
+  already native for them.
 - Deliberately portable: user-defined enums/extension types (the target database lacks the
   TYPE), PG arrays of special elements, Oracle INTERVAL/ROWID/LONG, SQL Server XML/SQL_VARIANT/
   ROWVERSION, and everything cross-family. Conversion happens only when the target truly lacks

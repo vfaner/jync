@@ -65,19 +65,16 @@ public class OracleDialect extends AbstractSqlDialect {
         this(majorVersion, emptyStringAsLob, oracleProduct, preserveIdentifierCase, false);
     }
 
-    private OracleDialect(Integer majorVersion, boolean emptyStringAsLob, boolean oracleProduct,
-                          boolean preserveIdentifierCase, boolean dmProduct) {
+    /** Protected so the product subclasses ({@link DmDialect}, {@link YashanDialect}) can
+     *  fix the product flags; ordinary callers go through the public constructors. */
+    protected OracleDialect(Integer majorVersion, boolean emptyStringAsLob,
+                            boolean oracleProduct, boolean preserveIdentifierCase,
+                            boolean dmProduct) {
         this.majorVersion = majorVersion;
         this.emptyStringAsLob = emptyStringAsLob;
         this.oracleProduct = oracleProduct;
         this.preserveIdentifierCase = preserveIdentifierCase;
         this.dmProduct = dmProduct;
-    }
-
-    /** Subclass hook for {@link DmDialect}; the product flags are fixed by the subclass. */
-    protected OracleDialect(Integer majorVersion, boolean emptyStringAsLob,
-                            boolean preserveIdentifierCase) {
-        this(majorVersion, emptyStringAsLob, false, preserveIdentifierCase, true);
     }
 
     protected final Integer majorVersion() {
@@ -122,6 +119,11 @@ public class OracleDialect extends AbstractSqlDialect {
             // DM speaks the Oracle grammar but has its own native type names; the dedicated
             // subclass renders DDL in the spellings a DM DBA expects (see DmDialect).
             return new DmDialect(majorVersion, emptyStringAsLob, preserveIdentifierCase);
+        }
+        if (type == DatabaseType.YASHANDB) {
+            // Same reasoning as DM: YashanDB accepts NUMBER/VARCHAR2 but also has native
+            // integer/VARCHAR spellings its dictionary and tooling prefer (see YashanDialect).
+            return new YashanDialect(majorVersion, emptyStringAsLob, preserveIdentifierCase);
         }
         return new OracleDialect(majorVersion, emptyStringAsLob, type == DatabaseType.ORACLE,
                 preserveIdentifierCase, false);
