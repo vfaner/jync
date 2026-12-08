@@ -5,10 +5,10 @@ import java.time.temporal.ChronoUnit;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.repository.EtlBatchRunRepository;
 import com.qqmu.jync.repository.EtlRunRepository;
 
@@ -32,14 +32,12 @@ public class EtlHistoryPruner {
     public EtlHistoryPruner(EtlRunRepository runRepository,
                             EtlBatchRunRepository batchRunRepository,
                             EtlWorkflowService workflowService,
-                            @Value("${sync.etl.history-retention-days:180}") int retentionDays,
-                            @Value("${sync.etl.workflow-retention-days:180}")
-                            int workflowRetentionDays) {
+                            SyncProperties properties) {
         this.runRepository = runRepository;
         this.batchRunRepository = batchRunRepository;
         this.workflowService = workflowService;
-        this.retentionDays = retentionDays;
-        this.workflowRetentionDays = workflowRetentionDays;
+        this.retentionDays = properties.getEtl().getHistoryRetentionDays();
+        this.workflowRetentionDays = properties.getEtl().getWorkflowRetentionDays();
     }
 
     @Scheduled(initialDelay = 10 * 60_000L, fixedDelay = 24 * 60 * 60_000L)

@@ -3,9 +3,10 @@ package com.qqmu.jync.service.migration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+
+import com.qqmu.jync.config.SyncProperties;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -25,11 +26,9 @@ public class MigrationHistoryPruner {
     private final MigrationRunStore store;
     private final int retentionDays;
 
-    public MigrationHistoryPruner(MigrationRunStore store,
-                                  @Value("${sync.migration.history-retention-days:180}")
-                                  int retentionDays) {
+    public MigrationHistoryPruner(MigrationRunStore store, SyncProperties properties) {
         this.store = store;
-        this.retentionDays = retentionDays;
+        this.retentionDays = properties.getMigration().getHistoryRetentionDays();
     }
 
     @Scheduled(initialDelay = 12 * 60_000L, fixedDelay = 24 * 60 * 60_000L)

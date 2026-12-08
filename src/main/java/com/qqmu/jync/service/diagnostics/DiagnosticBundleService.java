@@ -245,6 +245,15 @@ public class DiagnosticBundleService {
         settings.put("metadataQueryTimeoutSeconds", properties.getMetadataQueryTimeoutSeconds());
         settings.put("shutdownWaitMs", properties.getShutdownWaitMs());
         settings.put("changeLogRetentionDays", properties.getChangeLogRetentionDays());
+        settings.put("auditRetentionDays", properties.getAuditRetentionDays());
+        settings.put("etlHistoryRetentionDays",
+                properties.getEtl().getHistoryRetentionDays());
+        settings.put("etlWorkflowRetentionDays",
+                properties.getEtl().getWorkflowRetentionDays());
+        settings.put("migrationHistoryRetentionDays",
+                properties.getMigration().getHistoryRetentionDays());
+        settings.put("workflowRetryDelayMs",
+                properties.getEtl().getWorkflowRetryDelayMs());
         return settings;
     }
 

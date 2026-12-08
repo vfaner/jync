@@ -9,6 +9,7 @@ import static org.mockito.Mockito.when;
 
 import org.junit.jupiter.api.Test;
 
+import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.repository.EtlBatchRunRepository;
 import com.qqmu.jync.repository.EtlRunRepository;
 
@@ -19,13 +20,20 @@ class EtlHistoryPrunerTest {
     private final EtlBatchRunRepository batches = mock(EtlBatchRunRepository.class);
     private final EtlWorkflowService workflows = mock(EtlWorkflowService.class);
 
+    private static SyncProperties properties(int history, int workflow) {
+        SyncProperties properties = new SyncProperties();
+        properties.getEtl().setHistoryRetentionDays(history);
+        properties.getEtl().setWorkflowRetentionDays(workflow);
+        return properties;
+    }
+
     @Test
     void prunesTaskBatchAndWorkflowRunsWithTheirOwnWindows() {
         when(runs.deleteExpired(any())).thenReturn(4);
         when(batches.deleteExpired(any())).thenReturn(2);
         when(workflows.purgeRunsBefore(any(), isNull(), isNull())).thenReturn(3);
 
-        new EtlHistoryPruner(runs, batches, workflows, 180, 90).prune();
+        new EtlHistoryPruner(runs, batches, workflows, properties(180, 90)).prune();
 
         verify(runs).deleteExpired(any());
         verify(batches).deleteExpired(any());
@@ -34,7 +42,7 @@ class EtlHistoryPrunerTest {
 
     @Test
     void zeroDisablesEachStoreIndependently() {
-        new EtlHistoryPruner(runs, batches, workflows, 0, 0).prune();
+        new EtlHistoryPruner(runs, batches, workflows, properties(0, 0)).prune();
 
         verify(runs, never()).deleteExpired(any());
         verify(batches, never()).deleteExpired(any());

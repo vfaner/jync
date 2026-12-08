@@ -221,6 +221,21 @@ class DiagnosticBundleServiceTest {
     }
 
     @Test
+    void syncSettingsIncludeEveryRetentionWindow() throws Exception {
+        Map<String, String> entries = entries(service().build());
+        JsonNode settings = mapper.readTree(entries.get("config/sync-settings.json"));
+
+        // Retention now spans four stores; the bundle must show each so a support engineer
+        // can tell why a run row is missing.
+        assertThat(settings.get("changeLogRetentionDays").asInt()).isEqualTo(180);
+        assertThat(settings.get("auditRetentionDays").asInt()).isEqualTo(180);
+        assertThat(settings.get("etlHistoryRetentionDays").asInt()).isEqualTo(180);
+        assertThat(settings.get("etlWorkflowRetentionDays").asInt()).isEqualTo(180);
+        assertThat(settings.get("migrationHistoryRetentionDays").asInt()).isEqualTo(180);
+        assertThat(settings.get("workflowRetryDelayMs").asLong()).isEqualTo(1000L);
+    }
+
+    @Test
     void noSeededSecretReachesAnyEntry() throws Exception {
         DiagnosticBundleService.DiagnosticBundle bundle = service().build();
         Map<String, String> entries = entries(bundle);

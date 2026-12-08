@@ -240,6 +240,27 @@
                                 <div class="help" th:text="#{settings.changeLogRetentionHelp}">help</div>
                             </dd>
                         </div>
+                        <div class="kv wide">
+                            <dt th:text="#{settings.etlRetention}">ETL run retention (days)</dt>
+                            <dd>
+                                <span class="chip" th:text="${properties.etl.historyRetentionDays}">180</span>
+                                <div class="help" th:text="#{settings.etlRetentionHelp}">help</div>
+                            </dd>
+                        </div>
+                        <div class="kv wide">
+                            <dt th:text="#{settings.etlWorkflowRetention}">Workflow run retention (days)</dt>
+                            <dd>
+                                <span class="chip" th:text="${properties.etl.workflowRetentionDays}">180</span>
+                                <div class="help" th:text="#{settings.etlWorkflowRetentionHelp}">help</div>
+                            </dd>
+                        </div>
+                        <div class="kv wide">
+                            <dt th:text="#{settings.migrationRetention}">Migration run retention (days)</dt>
+                            <dd>
+                                <span class="chip" th:text="${properties.migration.historyRetentionDays}">180</span>
+                                <div class="help" th:text="#{settings.migrationRetentionHelp}">help</div>
+                            </dd>
+                        </div>
                     </dl>
                 </div>
             </div>
