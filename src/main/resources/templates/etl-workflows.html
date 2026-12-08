@@ -90,13 +90,17 @@
                         <td th:if="${canWrite}" class="num">
                             <div class="btn-row" style="justify-content:flex-end"
                                  th:if="${access.canEdit(wf.ownerUsername)}">
-                                <button type="button" class="btn-icon is-ok" data-role="api-btn"
-                                        data-reload="true"
-                                        th:attr="data-action=@{/etl/workflows/{id}/run(id=${wf.id})},
-                                                 data-busy-text=''"
-                                        th:title="#{wf.run}">
-                                    <svg class="ico"><use href="#play-fill"/></svg>
-                                </button>
+                                <!--/* 普通表单 POST：/run 回答 302 + flash，而 api-btn 走
+                                       fetch 期望 JSON，会把redirect 后的 HTML 当错误弹出来
+                                       （任务其实已启动）。与删除按钮同一模式。 */-->
+                                <form method="post" style="display:inline"
+                                      th:action="@{/etl/workflows/{id}/run(id=${wf.id})}">
+                                    <button type="submit" class="btn-icon is-ok"
+                                            th:disabled="${runningIds.contains(wf.id)}"
+                                            th:title="#{wf.run}">
+                                        <svg class="ico"><use href="#play-fill"/></svg>
+                                    </button>
+                                </form>
                                 <a class="btn-icon" th:href="@{/etl/workflows/{id}/edit(id=${wf.id})}"
                                    th:title="#{common.edit}"><svg class="ico"><use href="#pencil"/></svg></a>
                                 <a class="btn-icon" th:href="@{/etl/workflows/{id}/export(id=${wf.id})}"

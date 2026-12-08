@@ -78,6 +78,10 @@ class EtlWorkflowViewTest {
         assertThat(html).contains("ec-daily")
                 .contains("/etl/workflows/1/edit")
                 .contains("/etl/workflows/1/export")
+                // The run button is a plain form POST: the endpoint answers a redirect with
+                // a flash message, which the fetch-based api-btn would misread as an error.
+                .contains("action=\"/etl/workflows/1/run\"")
+                .doesNotContain("data-action=\"/etl/workflows/1/run\"")
                 // Workflows own their nav entry: the menu highlights them, not the tasks page.
                 .contains("menu-item is-active\" href=\"/etl/workflows\"")
                 .doesNotContain("menu-item is-active\" href=\"/etl\"")
@@ -298,7 +302,9 @@ class EtlWorkflowViewTest {
         String html = page("/etl/workflows/4?run=9");
 
         assertThat(html).contains("/etl/workflows/runs/10/cancel")
-                .doesNotContain("/etl/workflows/runs/9/cancel");
+                .doesNotContain("/etl/workflows/runs/9/cancel")
+                .contains("action=\"/etl/workflows/4/run\"")
+                .doesNotContain("data-action=\"/etl/workflows/4/run\"");
     }
 
     private static EtlWorkflowNode node(Long id, Long workflowId, Long taskId, int x, int y) {

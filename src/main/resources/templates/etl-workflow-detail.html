@@ -11,12 +11,14 @@
             <p class="sub" th:if="${workflow.description}" th:text="${workflow.description}">desc</p>
         </div>
         <div class="page-actions" th:if="${canWrite and access.canEdit(workflow.ownerUsername)}">
-            <button type="button" class="btn btn-ok btn-sm" data-role="api-btn"
-                    th:attr="data-action=@{/etl/workflows/{id}/run(id=${workflow.id})},
-                             data-busy-text=#{common.loading}"
-                    th:disabled="${running}">
-                <svg class="ico"><use href="#play-fill"/></svg><span th:text="#{wf.run}">Run</span>
-            </button>
+            <!--/* 普通表单 POST：/run 回答 302 + flash 并跳到本次运行；api-btn 的 fetch
+                   期望 JSON，跟随 redirect 拿到 HTML 后会误报错误。与取消按钮同一模式。 */-->
+            <form method="post" style="display:inline"
+                  th:action="@{/etl/workflows/{id}/run(id=${workflow.id})}">
+                <button type="submit" class="btn btn-ok btn-sm" th:disabled="${running}">
+                    <svg class="ico"><use href="#play-fill"/></svg><span th:text="#{wf.run}">Run</span>
+                </button>
+            </form>
             <form method="post" style="display:inline" th:if="${activeRun != null}"
                   th:action="@{/etl/workflows/runs/{id}/cancel(id=${activeRun.id})}">
                 <button type="submit" class="btn btn-warn btn-sm">
