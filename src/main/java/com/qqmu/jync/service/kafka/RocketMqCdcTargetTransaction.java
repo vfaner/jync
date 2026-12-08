@@ -1,12 +1,15 @@
 package com.qqmu.jync.service.kafka;
 
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicReference;
 import java.sql.SQLException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import org.apache.rocketmq.client.producer.DefaultMQProducer;
+import org.apache.rocketmq.client.producer.SendCallback;
+import org.apache.rocketmq.client.producer.SendResult;
 import org.apache.rocketmq.common.message.Message;
 
 import com.qqmu.jync.model.KafkaTarget;
@@ -30,6 +33,15 @@ public final class RocketMqCdcTargetTransaction implements CdcTargetTransaction 
     private final Map<String, ColumnCleanser> cleansers = new LinkedHashMap<>();
     private final Map<String, Long> upsertsByTable = new LinkedHashMap<>();
     private final Map<String, Long> deletesByTable = new LinkedHashMap<>();
+    /**
+     * Async sends: one transaction hands every message to the client, then commit waits for
+     * all callbacks. A failure throws from commit, so the source position stays put and the
+     * transaction is republished (the usual at-least-once contract).
+     */
+    private final Object completion = new Object();
+    private final AtomicReference<Exception> sendFailure = new AtomicReference<>();
+    private int inFlight;
+    private boolean committed;
     private long skipped;
 
     public RocketMqCdcTargetTransaction(SyncContext ctx, KafkaTarget target,
@@ -53,7 +65,32 @@ public final class RocketMqCdcTargetTransaction implements CdcTargetTransaction 
     }
 
     @Override
-    public void commit() {
+    public void commit() throws SQLException {
+        if (committed) {
+            return;
+        }
+        committed = true;
+        long timeoutMs = Math.max(1_000L, producer.getSendMsgTimeout() + 5_000L);
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        synchronized (completion) {
+            while (inFlight > 0) {
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0) {
+                    throw new SQLException("RocketMQ sends did not complete within "
+                            + timeoutMs + " ms; the transaction will be republished");
+                }
+                try {
+                    completion.wait(left);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new SQLException("Interrupted while waiting for RocketMQ sends", e);
+                }
+            }
+        }
+        Exception error = sendFailure.get();
+        if (error != null) {
+            throw new SQLException(error.getMessage(), error);
+        }
         upsertsByTable.forEach(stats::addTableUpserts);
         deletesByTable.forEach(stats::addTableDeletes);
         if (skipped > 0) {
@@ -104,18 +141,54 @@ public final class RocketMqCdcTargetTransaction implements CdcTargetTransaction 
             message.putUserProperty("jync-table", nullSafe(binding.getTable()));
             message.putUserProperty("jync-schema", nullSafe(binding.getDatabase()));
             message.putUserProperty("jync-project", String.valueOf(projectId()));
-            try {
-                producer.send(message);
-            } catch (Exception e) {
-                throw new SQLException("RocketMQ send failed for table "
-                        + binding.getTable() + ": " + e.getMessage(), e);
-            }
+            sendAsync(message, binding.getTable());
             accepted++;
         }
         if (accepted > 0) {
             Map<String, Long> tally = KafkaEventCodec.OP_DELETE.equals(op)
                     ? deletesByTable : upsertsByTable;
             tally.merge(binding.getTable(), accepted, Long::sum);
+        }
+    }
+
+    /**
+     * Hands one message to RocketMQ's async sender. Failures (both the callback and a
+     * synchronous client rejection) are recorded; commit reports the first one after every
+     * callback has settled, so a partial batch never looks successful.
+     */
+    private void sendAsync(Message message, String table) {
+        synchronized (completion) {
+            inFlight++;
+        }
+        try {
+            producer.send(message, new SendCallback() {
+                @Override
+                public void onSuccess(SendResult result) {
+                    complete();
+                }
+
+                @Override
+                public void onException(Throwable e) {
+                    sendFailure.compareAndSet(null,
+                            new SQLException("RocketMQ send failed for table "
+                                    + table + ": " + e.getMessage(), e));
+                    complete();
+                }
+            });
+        } catch (Exception e) {
+            sendFailure.compareAndSet(null,
+                    new SQLException("RocketMQ send failed for table "
+                            + table + ": " + e.getMessage(), e));
+            complete();
+        }
+    }
+
+    private void complete() {
+        synchronized (completion) {
+            if (inFlight > 0) {
+                inFlight--;
+            }
+            completion.notifyAll();
         }
     }
 

@@ -499,7 +499,7 @@ Redis 是**实时同步的目标端**，不是数据库连接的一种：它只�
 
 ## 21. 消息队列（RocketMQ）与批量导入
 
-- **RocketMQ 目标是同步发送**：`targetKind=KAFKA` 的目标行在表单里把「MQ 类型」选为 RocketMQ。每条事件一次同步 `send`，没有 Kafka 的异步批量与 linger；吞吐低于 Kafka，但失败能立即回传（源会重试，语义仍是 at-least-once）。
+- **RocketMQ 目标发送**：`targetKind=KAFKA` 的目标行在表单里把「MQ 类型」选为 RocketMQ。CDC 目标事务内改为异步递交（`send(Message, SendCallback)`），commit 等待全部回调，任一条失败则整笔事务失败、位点不动并重放（at-least-once）；ETL 写入 RocketMQ 仍是逐条同步发送。没有 Kafka 的 linger / 批量压缩，单条事件仍是一次 broker 请求，吞吐低于 Kafka。
 - **没有 tombstone / compacted topic**：RocketMQ 的 DELETE 一律发送 JSON 删除事件（`op=DELETE`），下游需按 `jync-op` 处理；Kafka 目标的「删除发 tombstone」选项对 RocketMQ 无效。
 - **消费位点在 Broker**：RocketMQ 源在目标事务提交后才返回 `CONSUME_SUCCESS`，由 Broker 记录消费组位点。Jync 的「位点」页面只对 Kafka 源显示；更换目标后需要在 RocketMQ 侧重置该消费组位点，Jync 只能在日志里提示，无法远程重置。
 - **主题名规则不同**：RocketMQ 主题名最长 127 字符，只允许字母、数字、`_`、`-`、`%`、`|`（不允许 Kafka 常用的 `.`）。模板里的 `{table}` / `{schema}` 会按该字符集清洗；`PK_ONLY` 键模式同样要求模板含 `{table}`。

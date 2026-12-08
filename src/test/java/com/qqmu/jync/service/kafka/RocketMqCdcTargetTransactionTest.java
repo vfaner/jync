@@ -1,6 +1,9 @@
 package com.qqmu.jync.service.kafka;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
@@ -9,6 +12,8 @@ import java.util.List;
 import java.util.Map;
 
 import org.apache.rocketmq.client.producer.DefaultMQProducer;
+import org.apache.rocketmq.client.producer.SendCallback;
+import org.apache.rocketmq.client.producer.SendResult;
 import org.apache.rocketmq.common.message.Message;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -27,7 +32,7 @@ class RocketMqCdcTargetTransactionTest {
 
     @Test
     void publishesKeyedJsonWithJyncProperties() throws Exception {
-        DefaultMQProducer producer = mock(DefaultMQProducer.class);
+        DefaultMQProducer producer = successfulProducer();
         RocketMqCdcTargetTransaction transaction =
                 new RocketMqCdcTargetTransaction(context(), target(), producer,
                         new CdcRuntimeStats());
@@ -36,7 +41,7 @@ class RocketMqCdcTargetTransactionTest {
         transaction.commit();
 
         ArgumentCaptor<Message> captor = ArgumentCaptor.forClass(Message.class);
-        verify(producer).send(captor.capture());
+        verify(producer).send(captor.capture(), any(SendCallback.class));
         Message message = captor.getValue();
         assertThat(message.getTopic()).isEqualTo("jync-orders");
         assertThat(message.getKeys()).contains("\"id\":7");
@@ -49,7 +54,7 @@ class RocketMqCdcTargetTransactionTest {
 
     @Test
     void aTombstoneSettingStillUsesJsonDeleteOnRocketMq() throws Exception {
-        DefaultMQProducer producer = mock(DefaultMQProducer.class);
+        DefaultMQProducer producer = successfulProducer();
         KafkaTarget target = target();
         target.setTombstoneDeletes(true);
         RocketMqCdcTargetTransaction transaction =
@@ -60,9 +65,39 @@ class RocketMqCdcTargetTransactionTest {
         transaction.commit();
 
         ArgumentCaptor<Message> captor = ArgumentCaptor.forClass(Message.class);
-        verify(producer).send(captor.capture());
+        verify(producer).send(captor.capture(), any(SendCallback.class));
         assertThat(new String(captor.getValue().getBody(),
                 java.nio.charset.StandardCharsets.UTF_8)).contains("\"op\":\"DELETE\"");
+    }
+
+    @Test
+    void aFailedAsyncSendFailsTheCommit() throws Exception {
+        DefaultMQProducer producer = mock(DefaultMQProducer.class);
+        doAnswer(invocation -> {
+            SendCallback callback = invocation.getArgument(1);
+            callback.onException(new RuntimeException("broker down"));
+            return null;
+        }).when(producer).send(any(Message.class), any(SendCallback.class));
+        RocketMqCdcTargetTransaction transaction =
+                new RocketMqCdcTargetTransaction(context(), target(), producer,
+                        new CdcRuntimeStats());
+
+        transaction.applyUpserts(binding(), List.of(Map.of("id", 7, "name", "widget")));
+
+        assertThatThrownBy(transaction::commit)
+                .isInstanceOf(java.sql.SQLException.class)
+                .hasMessageContaining("broker down");
+    }
+
+    /** The async sender only reports success through the callback. */
+    private static DefaultMQProducer successfulProducer() throws Exception {
+        DefaultMQProducer producer = mock(DefaultMQProducer.class);
+        doAnswer(invocation -> {
+            SendCallback callback = invocation.getArgument(1);
+            callback.onSuccess(new SendResult());
+            return null;
+        }).when(producer).send(any(Message.class), any(SendCallback.class));
+        return producer;
     }
 
     private static SyncContext context() {
