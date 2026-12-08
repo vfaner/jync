@@ -35,6 +35,7 @@ import com.qqmu.jync.model.EtlWorkflow;
 import com.qqmu.jync.model.EtlWorkflowEdge;
 import com.qqmu.jync.model.EtlWorkflowEdgeCondition;
 import com.qqmu.jync.model.EtlWorkflowNode;
+import com.qqmu.jync.model.EtlWorkflowNodeKind;
 import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.OaAuthConfig;
@@ -238,6 +239,25 @@ class ConfigImportServiceTest {
         n2.setTaskId(second.getId());
         n2.setRetryCount(1);
         n2 = etlWorkflowNodes.save(n2);
+        EtlWorkflowNode condition = new EtlWorkflowNode();
+        condition.setWorkflowId(workflow.getId());
+        condition.setKind(EtlWorkflowNodeKind.CONDITION);
+        condition.setTaskId(EtlWorkflowNode.NO_TASK);
+        condition.setConditionExpr("rowsWritten > 0");
+        condition = etlWorkflowNodes.save(condition);
+        EtlWorkflowNode script = new EtlWorkflowNode();
+        script.setWorkflowId(workflow.getId());
+        script.setKind(EtlWorkflowNodeKind.SCRIPT);
+        script.setTaskId(EtlWorkflowNode.NO_TASK);
+        script.setScriptConnectionId(source.getId());
+        script.setScriptSql("UPDATE t1 SET flag = 1");
+        etlWorkflowNodes.save(script);
+        EtlWorkflowEdge toCondition = new EtlWorkflowEdge();
+        toCondition.setWorkflowId(workflow.getId());
+        toCondition.setFromNodeId(n1.getId());
+        toCondition.setToNodeId(condition.getId());
+        toCondition.setCondition(EtlWorkflowEdgeCondition.SUCCESS);
+        etlWorkflowEdges.save(toCondition);
         EtlWorkflowEdge edge = new EtlWorkflowEdge();
         edge.setWorkflowId(workflow.getId());
         edge.setFromNodeId(n1.getId());
@@ -268,10 +288,28 @@ class ConfigImportServiceTest {
         assertThat(etlWorkflows.findAll()).singleElement()
                 .satisfies(restored -> assertThat(restored.getName()).isEqualTo("nightly"));
         assertThat(etlWorkflowNodes.findAll()).extracting(EtlWorkflowNode::getRetryCount)
-                .containsExactlyInAnyOrder(3, 1);
-        assertThat(etlWorkflowEdges.findAll()).singleElement()
-                .satisfies(restored -> assertThat(restored.getCondition())
-                        .isEqualTo(EtlWorkflowEdgeCondition.FAILURE));
+                .containsExactlyInAnyOrder(3, 1, 0, 0);
+        // Built-in nodes keep their kind/config, and the script connection is remapped to the
+        // id this database assigned instead of the exporter's id.
+        Long restoredSourceId = databaseConfigs.findAll().stream()
+                .filter(config -> "src".equals(config.getName()))
+                .findFirst().orElseThrow().getId();
+        assertThat(etlWorkflowNodes.findAll())
+                .filteredOn(node -> node.kindOrDefault() == EtlWorkflowNodeKind.SCRIPT)
+                .singleElement().satisfies(node -> {
+                    assertThat(node.getTaskId()).isEqualTo(EtlWorkflowNode.NO_TASK);
+                    assertThat(node.getScriptConnectionId()).isEqualTo(restoredSourceId);
+                    assertThat(node.getScriptSql()).isEqualTo("UPDATE t1 SET flag = 1");
+                });
+        assertThat(etlWorkflowNodes.findAll())
+                .filteredOn(node -> node.kindOrDefault() == EtlWorkflowNodeKind.CONDITION)
+                .singleElement().satisfies(node -> {
+                    assertThat(node.getTaskId()).isEqualTo(EtlWorkflowNode.NO_TASK);
+                    assertThat(node.getConditionExpr()).isEqualTo("rowsWritten > 0");
+                });
+        assertThat(etlWorkflowEdges.findAll()).extracting(EtlWorkflowEdge::getCondition)
+                .containsExactlyInAnyOrder(EtlWorkflowEdgeCondition.FAILURE,
+                        EtlWorkflowEdgeCondition.SUCCESS);
     }
 
     @Test

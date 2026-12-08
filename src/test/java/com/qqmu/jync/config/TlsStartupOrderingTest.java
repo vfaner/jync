@@ -44,6 +44,10 @@ import com.qqmu.jync.util.CryptoUtil;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @TestPropertySource(properties = {
+        // The test drives the real TLS startup path; a deployment- or command-line-level
+        // app.tls.enabled=false (used by suites that do not need TLS) must not silently turn
+        // this context into an HTTP-only one. Inlined test properties outrank system props.
+        "app.tls.enabled=true",
         "app.github-url=https://example.com/repo",
         "sync.ai.enabled=false",
         "app.update-check.enabled=false",
