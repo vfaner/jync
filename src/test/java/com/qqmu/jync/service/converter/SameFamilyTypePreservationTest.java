@@ -110,10 +110,22 @@ class SameFamilyTypePreservationTest {
                 DatabaseType.ORACLE)).isEqualTo("VARCHAR(64 CHAR)");
         assertThat(dm.mapType(col("XMLTYPE", OTHER, 0, null), DatabaseType.ORACLE))
                 .isEqualTo("XMLTYPE");
-        // YashanDB was not probed; it keeps the portable mapping.
+        // YashanDB (probed on 23.4.7.100): NUMBER/FLOAT/DATE/TIMESTAMP variants bind
+        // unchanged; NCHAR/NVARCHAR2 reject bound values (YAS-00218) and XMLTYPE cannot be
+        // bound/selected (YAS-04401), so those three stay on the portable landing.
         SqlDialect yashan = new OracleDialect().forProduct(DatabaseType.YASHANDB);
         assertThat(yashan.mapType(col("NUMBER", NUMERIC, 10, 2), DatabaseType.ORACLE))
-                .isEqualTo("DECIMAL(10,2)");
+                .isEqualTo("NUMBER(10,2)");
+        assertThat(yashan.mapType(col("DATE", TIMESTAMP, 7, null), DatabaseType.ORACLE))
+                .isEqualTo("DATE");
+        assertThat(yashan.mapType(col("TIMESTAMP", TIMESTAMP, 11, 6), DatabaseType.ORACLE))
+                .isEqualTo("TIMESTAMP(6)");
+        assertThat(yashan.mapType(col("NVARCHAR2", NVARCHAR, 50, null), DatabaseType.ORACLE))
+                .isEqualTo("VARCHAR(50 CHAR)");
+        assertThat(yashan.mapType(col("NCHAR", NCHAR, 10, null), DatabaseType.ORACLE))
+                .isEqualTo("CHAR(10 CHAR)");
+        assertThat(yashan.mapType(col("XMLTYPE", OTHER, 0, null), DatabaseType.ORACLE))
+                .doesNotContain("XMLTYPE");
     }
 
     @Test

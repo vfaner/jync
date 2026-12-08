@@ -1,5 +1,6 @@
 package com.qqmu.jync.service.converter;
 
+import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.model.DatabaseType;
 
 /**
@@ -38,6 +39,27 @@ final class YashanDialect extends OracleDialect {
     @Override
     public SqlDialect forProduct(DatabaseType type) {
         return type == DatabaseType.YASHANDB ? this : super.forProduct(type);
+    }
+
+    /**
+     * Oracle→Yashan 的同源保真只覆盖真库验证过绑定的类型：NUMBER/NUMERIC/DECIMAL、DATE
+     * （崖山 DATE 保留时分秒）、FLOAT、TIMESTAMP 三种形态、BINARY_FLOAT/DOUBLE。
+     *
+     * <p>NCHAR / NVARCHAR2 能建表但绑定值失败（YAS-00218），XMLTYPE 拒绝字符串绑定且无法
+     * 查询（YAS-04401 / 00004）——这三类走可移植落地（按字符计长的 CHAR/VARCHAR 等），
+     * 不保留 Oracle 声明，避免同步时在写入阶段失败。
+     *
+     * <p>FLOAT(p) 的二进制精度语义未探测，按裸 FLOAT 建（与达梦一致），避免把更窄的精度
+     * 误当成可保留的声明。
+     */
+    @Override
+    protected String preservedProductType(ColumnMeta column, DatabaseType sourceType) {
+        String key = column.getTypeName().trim().toUpperCase(java.util.Locale.ROOT)
+                .replaceAll("\\(\\d+\\)", "").replaceAll("\\s+", " ").trim();
+        if ("NCHAR".equals(key) || "NVARCHAR2".equals(key) || "XMLTYPE".equals(key)) {
+            return null;
+        }
+        return preservedOracleType(column, false);
     }
 
     @Override

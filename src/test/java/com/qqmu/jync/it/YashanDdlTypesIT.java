@@ -89,6 +89,80 @@ class YashanDdlTypesIT {
         }
     }
 
+    /**
+     * Oracle→Yashan keeps the declarations Yashan really binds (NUMBER/DATE/TIMESTAMP/
+     * BINARY_FLOAT) and degrades the three that fail at write/read time (NCHAR, NVARCHAR2,
+     * XMLTYPE) to the portable landing.
+     */
+    @Test
+    void oracleShapedMetadataKeepsOnlyTheVerifiedOracleTypes() throws Exception {
+        String url = System.getenv("JYNC_YASHAN_IT_URL");
+        String user = System.getenv("JYNC_YASHAN_IT_USER");
+        String password = System.getenv("JYNC_YASHAN_IT_PASSWORD");
+        String schema = System.getenv("JYNC_YASHAN_IT_SCHEMA");
+        assumeTrue(user != null && !user.isBlank()
+                && password != null && !password.isBlank(), "user and password are required");
+
+        SqlDialect yashan = new SqlDialectFactory(
+                List.of(new OracleDialect(), new GenericSqlDialect()), new GenericSqlDialect())
+                .forType(DatabaseType.YASHANDB, 11);
+        String create = yashan.getCreateTableSql(oracleTable(), schema, TABLE, DatabaseType.ORACLE);
+
+        assertThat(create).contains("\"ID\" NUMBER(19)")
+                .contains("\"AMOUNT\" NUMBER(10,2)")
+                .contains("\"D\" DATE")
+                .contains("\"TS\" TIMESTAMP(6)")
+                .contains("\"BF\" BINARY_FLOAT")
+                .contains("\"NV\" VARCHAR(50 CHAR)")
+                .doesNotContain("NVARCHAR2")
+                .doesNotContain("XMLTYPE");
+
+        try (Connection conn = DriverManager.getConnection(url, user, password)) {
+            conn.setAutoCommit(true);
+            executeQuietly(conn, "DROP TABLE " + qualified(schema, TABLE));
+            try {
+                execute(conn, create);
+                execute(conn, "INSERT INTO " + qualified(schema, TABLE)
+                        + "(\"ID\",\"AMOUNT\",\"D\",\"TS\",\"BF\",\"NV\")"
+                        + " VALUES (1,12.34,TO_DATE('2026-12-08 12:34:56',"
+                        + "'YYYY-MM-DD HH24:MI:SS'),TIMESTAMP '2026-12-08 10:00:00',1.5,'abc')");
+
+                try (Statement st = conn.createStatement();
+                     ResultSet rs = st.executeQuery("SELECT TO_CHAR(\"D\","
+                             + "'YYYY-MM-DD HH24:MI:SS'), \"AMOUNT\", \"NV\" FROM "
+                             + qualified(schema, TABLE))) {
+                    assertThat(rs.next()).isTrue();
+                    // Yashan's DATE keeps the time of day, so the Oracle declaration is
+                    // preserved instead of widening to TIMESTAMP.
+                    assertThat(rs.getString(1)).isEqualTo("2026-12-08 12:34:56");
+                    assertThat(rs.getBigDecimal(2)).isEqualByComparingTo("12.34");
+                    assertThat(rs.getString(3)).isEqualTo("abc");
+                }
+            } finally {
+                executeQuietly(conn, "DROP TABLE " + qualified(schema, TABLE));
+            }
+        }
+    }
+
+    private static TableMeta oracleTable() {
+        TableMeta table = new TableMeta();
+        table.setName(TABLE);
+        List<ColumnMeta> columns = new ArrayList<>();
+        ColumnMeta id = column("id", Types.NUMERIC, "NUMBER", 19, 0);
+        id.setNullable(false);
+        id.setPrimaryKey(true);
+        columns.add(id);
+        columns.add(column("amount", Types.NUMERIC, "NUMBER", 10, 2));
+        columns.add(column("d", Types.TIMESTAMP, "DATE", 7, 0));
+        columns.add(column("ts", Types.TIMESTAMP, "TIMESTAMP", 11, 6));
+        columns.add(column("bf", Types.FLOAT, "BINARY_FLOAT", 0, 0));
+        columns.add(column("nv", Types.NVARCHAR, "NVARCHAR2", 50, 0));
+        columns.add(column("x", Types.OTHER, "XMLTYPE", 0, 0));
+        table.setColumns(columns);
+        table.setPrimaryKeys(List.of("id"));
+        return table;
+    }
+
     private static String qualified(String schema, String table) {
         return schema == null || schema.isBlank() ? "\"" + table + "\""
                 : "\"" + schema + "\".\"" + table + "\"";

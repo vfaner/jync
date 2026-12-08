@@ -234,14 +234,27 @@ public class OracleDialect extends AbstractSqlDialect {
         if (sourceType != null
                 && sourceType.getFamily() == DatabaseType.DialectFamily.ORACLE
                 && column.getTypeName() != null) {
-            String preserved = oracleProduct
-                    ? preservedOracleType(column, true)
-                    : dmProduct ? preservedDmType(column, sourceType) : null;
+            String preserved = preservedProductType(column, sourceType);
             if (preserved != null) {
                 return preserved;
             }
         }
         return super.mapType(column, sourceType);
+    }
+
+    /**
+     * Same-family preservation for Oracle-family source types; each product decides which
+     * of its Oracle-compatible declarations it can truly bind (probed against the real
+     * database). Returning null falls back to the portable mapping.
+     */
+    protected String preservedProductType(ColumnMeta column, DatabaseType sourceType) {
+        if (oracleProduct) {
+            return preservedOracleType(column, true);
+        }
+        if (dmProduct) {
+            return preservedDmType(column, sourceType);
+        }
+        return null;
     }
 
     /**
@@ -271,7 +284,7 @@ public class OracleDialect extends AbstractSqlDialect {
     }
 
     /** The native type for the Oracle-family types whose value binding is unchanged. */
-    private static String preservedOracleType(ColumnMeta column, boolean keepFloatPrecision) {
+    protected static String preservedOracleType(ColumnMeta column, boolean keepFloatPrecision) {
         String type = column.getTypeName().trim().toUpperCase(Locale.ROOT);
         // The driver spells zoned/precise types with the precision inline
         // ("TIMESTAMP(6) WITH TIME ZONE"); the declaration is rebuilt from the column's

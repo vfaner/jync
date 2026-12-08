@@ -906,6 +906,11 @@ consume the JDBC pool.
   not probed), and the float and binary mappings are unchanged. PostgreSQL-protocol products
   (openGauss, GaussDB, Kingbase, HighGo, Vastbase) use PostgreSQL type names, which are
   already native for them.
+- Oracle→Yashan keeps the declarations verified against a real YashanDB 23.4.7.100:
+  NUMBER(p,s), DATE (Yashan's DATE keeps the time of day), FLOAT, the three TIMESTAMP forms
+  and BINARY_FLOAT/BINARY_DOUBLE. NCHAR and NVARCHAR2 build but reject bound values
+  (YAS-00218), and XMLTYPE rejects string binds and cannot be selected (YAS-04401), so those
+  three fall back to the portable CHAR/VARCHAR landing.
 - Deliberately portable: user-defined enums/extension types (the target database lacks the
   TYPE), PG arrays of special elements, Oracle INTERVAL/ROWID/LONG, SQL Server XML/SQL_VARIANT/
   ROWVERSION, and everything cross-family. Conversion happens only when the target truly lacks

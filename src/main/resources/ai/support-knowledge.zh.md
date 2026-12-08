@@ -581,6 +581,7 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 
 - 同族（含同产品）自动建表优先保留源声明：MySQL 族用 information_schema 的 COLUMN_TYPE（ENUM/SET 标签、BIT 宽度、unsigned、空间类型、精确秒精度）；SQL Server 族保留 MONEY/DATETIME 系/带长度字符二进制；PG 族（真 PG/openGauss/Kingbase 等）保留 uuid/interval/inet/cidr/macaddr/xml/json/jsonb 与常见数组；Oracle 族保留 NUMBER 精度、NVARCHAR2、TIMESTAMP(含时区/精度)、XMLTYPE、BINARY_FLOAT/DOUBLE；Oracle → 达梦的 DATE 按 TIMESTAMP 建，保留时分秒。
 - 达梦与崖山目标（任意源族：MySQL / PG / SQL Server 等）使用各自原生类型名：`TINYINT`/`SMALLINT`/`INT`/`BIGINT`、`VARCHAR(n CHAR)`、`DECIMAL(p,s)`、`CLOB`/`BLOB`，不再建 `NUMBER`/`VARCHAR2`；超过 1000 字符的变长文本转 CLOB；达梦整数主键自增列用 `AUTO_INCREMENT`，崖山的自增仍走序列+触发器模拟（IDENTITY 语法未做真库验证）；浮点与二进制映射保持不变。OpenGauss/GaussDB/Kingbase/瀚高/Vastbase 等 PG 协议产品使用 PostgreSQL 类型名（本就是它们的原生写法）。
+- Oracle→崖山的同源保真（真库 23.4.7.100 探测）：保留 `NUMBER(p,s)`、`DATE`（崖山 DATE 保留时分秒）、`FLOAT`、`TIMESTAMP` 三种形态、`BINARY_FLOAT`/`BINARY_DOUBLE`；`NCHAR`/`NVARCHAR2` 能建表但绑定失败（YAS-00218）、`XMLTYPE` 拒绝字符串绑定且无法查询（YAS-04401），这三类改走可移植落地（按字符计长的 CHAR/VARCHAR 等）。
 - 故意走可移植落地的：用户自定义枚举/扩展类型（目标库没有该 TYPE）、PG 特殊元素数组、Oracle INTERVAL/ROWID/LONG、SQL Server XML/SQL_VARIANT/ROWVERSION、跨族的一切特殊类型。跨族或目标真没有时才转换。
 
 ## 开放集成（Open API / Webhook）
