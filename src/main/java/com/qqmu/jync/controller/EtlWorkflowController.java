@@ -359,14 +359,31 @@ public class EtlWorkflowController {
             return;
         }
         List<EtlWorkflowNodeRun> nodeRuns = service.nodeRunsOf(run.getId());
-        Map<Long, String> taskNames = runner.nodeTaskNames(run.getId());
+        // The cached graph snapshot already carries the task names; only ask the database
+        // when a run row references a task the snapshot no longer knows (renamed/deleted
+        // after it was cached). Otherwise every 5-second card refresh costs one more query.
+        EtlWorkflowService.GraphSnapshot snapshot = service.graph(workflowId);
+        Map<Long, String> taskNames = new HashMap<>();
+        if (snapshot != null) {
+            taskNames.putAll(snapshot.taskNames());
+        }
+        boolean missingTaskName = false;
+        for (EtlWorkflowNodeRun nodeRun : nodeRuns) {
+            if (nodeRun.getTaskId() != null && nodeRun.getTaskId() > 0
+                    && !taskNames.containsKey(nodeRun.getTaskId())) {
+                missingTaskName = true;
+                break;
+            }
+        }
+        if (missingTaskName) {
+            taskNames.putAll(runner.nodeTaskNames(run.getId()));
+        }
         model.addAttribute("nodeRuns", nodeRuns);
         model.addAttribute("taskNames", taskNames);
         // Built-in nodes have no task name; the table shows their localized kind instead of
         // "#0". Resolved here rather than in the template to keep the nested message
         // expression out of SpringEL.
         Map<Long, String> nodeRunNames = new HashMap<>();
-        EtlWorkflowService.GraphSnapshot snapshot = service.graph(workflowId);
         if (snapshot != null) {
             Map<Long, EtlWorkflowNode> byId = new HashMap<>();
             for (EtlWorkflowNode node : snapshot.nodes()) {
