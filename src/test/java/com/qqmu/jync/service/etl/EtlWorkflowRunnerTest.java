@@ -480,6 +480,34 @@ class EtlWorkflowRunnerTest {
     }
 
     @Test
+    void aScriptSuccessAfterRetryDoesNotKeepTheFailureText() throws Exception {
+        EtlWorkflowNode script = builtin(1L, EtlWorkflowNodeKind.SCRIPT, null);
+        script.setScriptConnectionId(5L);
+        script.setScriptSql("UPDATE t SET flag = 1");
+        script.setRetryCount(2);
+        graph(List.of(script), List.of());
+        EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
+        when(actions.runScript(org.mockito.ArgumentMatchers.eq(script),
+                org.mockito.ArgumentMatchers.anyLong()))
+                .thenThrow(new java.sql.SQLException("connection refused"))
+                .thenReturn(new EtlWorkflowNodeActions.ScriptResult(3, 9));
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                runner, "nodeActions", actions);
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        // The retried success must not carry attempt 1's error text into the SUCCESS row:
+        // the monitor renders errorMessage ahead of the detail.
+        EtlWorkflowNodeRun nodeRun = nodeRunStore.stream()
+                .filter(candidate -> candidate.getNodeId().equals(1L))
+                .findFirst().orElseThrow();
+        assertThat(nodeRun.getStatus()).isEqualTo(EtlWorkflowNodeStatus.SUCCESS);
+        assertThat(nodeRun.getErrorMessage()).isNull();
+        assertThat(nodeRun.getDetail()).isEqualTo("wf.node.script.result:3,9");
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
+    }
+
+    @Test
     void aFailingScriptMarksTheNodeAndTheRunFailed() throws Exception {
         EtlWorkflowNode script = builtin(1L, EtlWorkflowNodeKind.SCRIPT, null);
         script.setScriptConnectionId(5L);

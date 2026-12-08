@@ -454,9 +454,23 @@ public class ConfigImportService {
                             // Built-in nodes have no task; the sentinel keeps the legacy
                             // NOT NULL column satisfiable.
                             entity.setTaskId(EtlWorkflowNode.NO_TASK);
+                            validateBuiltInNode(kind, node);
                             entity.setConditionExpr(node.conditionExpr());
-                            entity.setScriptConnectionId(map(databaseIds,
-                                    node.scriptConnectionId()));
+                            Long scriptConnection = map(databaseIds, node.scriptConnectionId());
+                            if (kind == com.qqmu.jync.model.EtlWorkflowNodeKind.SCRIPT
+                                    && scriptConnection != null) {
+                                // The editor refuses a native Mongo connection for SCRIPT
+                                // (no JDBC behind it); a hand-edited package must not slip
+                                // past that and fail on every run instead.
+                                DatabaseConfig connection = databaseConfigs
+                                        .findById(scriptConnection).orElse(null);
+                                if (connection != null && connection.effectiveType()
+                                        == com.qqmu.jync.model.DatabaseType.MONGODB_NATIVE) {
+                                    throw new ConfigPackageException(
+                                            "error.config.import.workflowNodeInvalid");
+                                }
+                            }
+                            entity.setScriptConnectionId(scriptConnection);
                             entity.setScriptSql(node.scriptSql());
                             entity.setNotifyMessage(node.notifyMessage());
                         }
@@ -641,6 +655,45 @@ public class ConfigImportService {
     private static void requireTarget(EtlTargetKind kind, Long id,
                                       Set<Long> databaseIds, Set<Long> kafkaIds) {
         require(kind == EtlTargetKind.KAFKA ? kafkaIds : databaseIds, id);
+    }
+
+    /**
+     * A package can be hand-edited between export and import; require the same fields and
+     * bounds the editor's save path requires, so a broken node is refused here instead of
+     * failing at run time with a driver-level message — or importing a value the editor
+     * would refuse on the next save, which would make the workflow uneditable through the UI.
+     */
+    private static void validateBuiltInNode(
+            com.qqmu.jync.model.EtlWorkflowNodeKind kind,
+            ConfigPackageDtos.EtlWorkflowNodeDto node) {
+        boolean invalid = switch (kind) {
+            // 500 matches the condition_expr column; the editor input caps it the same way.
+            case CONDITION -> blank(node.conditionExpr())
+                    || node.conditionExpr().length() > 500
+                    || !validCondition(node);
+            case SCRIPT -> node.scriptConnectionId() == null
+                    || blank(node.scriptSql())
+                    || node.scriptSql().length() > 100_000;
+            case NOTIFY -> blank(node.notifyMessage())
+                    || node.notifyMessage().length() > 4_000;
+            default -> false;
+        };
+        if (invalid) {
+            throw new ConfigPackageException("error.config.import.workflowNodeInvalid");
+        }
+    }
+
+    private static boolean validCondition(ConfigPackageDtos.EtlWorkflowNodeDto node) {
+        try {
+            com.qqmu.jync.service.etl.WorkflowCondition.validate(node.conditionExpr());
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static boolean blank(String value) {
+        return value == null || value.isBlank();
     }
 
     private static void require(Set<Long> known, Long id) {

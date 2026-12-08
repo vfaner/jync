@@ -51,8 +51,15 @@ public interface EtlWorkflowRunRepository extends JpaRepository<EtlWorkflowRun, 
      * Runs eligible for the date purge. RUNNING rows are excluded: deleting a live run out
      * from under its coordinator would make the terminal write resurrect/abandon rows.
      * Paged in id order so repeated calls make progress while deleting.
+     *
+     * <p>The null-startedAt arm is the defensive net the old {@code coalesce} provided: a
+     * row whose start was never persisted (crash mid-insert) but which the sweeper already
+     * finished would otherwise survive every prune. Both arms stay index-friendly — B-tree
+     * indexes store nulls, so {@code started_at is null} is an index scan over a tiny range.
      */
-    @Query("select r from EtlWorkflowRun r where r.startedAt < :cutoff "
+    @Query("select r from EtlWorkflowRun r "
+            + "where (r.startedAt < :cutoff "
+            + "       or (r.startedAt is null and r.finishedAt < :cutoff)) "
             + "and r.status <> :running and (:status is null or r.status = :status) "
             + "order by r.id")
     List<EtlWorkflowRun> findExpired(@Param("cutoff") Instant cutoff,
@@ -60,7 +67,9 @@ public interface EtlWorkflowRunRepository extends JpaRepository<EtlWorkflowRun, 
                                      @Param("status") EtlWorkflowRunStatus status,
                                      Pageable pageable);
 
-    @Query("select r from EtlWorkflowRun r where r.startedAt < :cutoff "
+    @Query("select r from EtlWorkflowRun r "
+            + "where (r.startedAt < :cutoff "
+            + "       or (r.startedAt is null and r.finishedAt < :cutoff)) "
             + "and r.status <> :running and r.workflowId in :workflowIds "
             + "and (:status is null or r.status = :status) order by r.id")
     List<EtlWorkflowRun> findExpiredByIds(@Param("cutoff") Instant cutoff,

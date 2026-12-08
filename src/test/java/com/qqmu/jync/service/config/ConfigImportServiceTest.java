@@ -313,6 +313,102 @@ class ConfigImportServiceTest {
     }
 
     @Test
+    @DisplayName("a built-in workflow node missing its payload is refused on import")
+    void aBuiltInWorkflowNodeMissingItsPayloadIsRefusedOnImport() {
+        seedAdmin();
+        DatabaseConfig source = databaseConfigs.save(database("src"));
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setName("wf-broken");
+        workflow.setOwnerUsername("admin");
+        workflow.setEnabled(true);
+        workflow = etlWorkflows.save(workflow);
+        // Entity-level save bypasses the editor's validation, which is exactly how a
+        // hand-edited package can arrive with a SCRIPT node that has no SQL.
+        EtlWorkflowNode script = new EtlWorkflowNode();
+        script.setWorkflowId(workflow.getId());
+        script.setKind(EtlWorkflowNodeKind.SCRIPT);
+        script.setTaskId(EtlWorkflowNode.NO_TASK);
+        script.setScriptConnectionId(source.getId());
+        etlWorkflowNodes.save(script);
+
+        byte[] pkg = export(false).bytes();
+        wipeConfiguration();
+        users.deleteAll();
+
+        assertThatThrownBy(() -> importService.importPackage(pkg, PASSPHRASE, true))
+                .isInstanceOfSatisfying(ConfigPackageException.class,
+                        e -> assertThat(e.messageKey())
+                                .isEqualTo("error.config.import.workflowNodeInvalid"));
+    }
+
+    @Test
+    @DisplayName("an oversized built-in node payload is refused on import")
+    void anOversizedBuiltInNodePayloadIsRefusedOnImport() {
+        seedAdmin();
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setName("wf-oversized");
+        workflow.setOwnerUsername("admin");
+        workflow.setEnabled(true);
+        workflow = etlWorkflows.save(workflow);
+        // Entity-level save bypasses the editor's length caps — a hand-edited package could
+        // otherwise import a message the editor refuses on the next save, making the
+        // workflow uneditable through the UI.
+        EtlWorkflowNode notify = new EtlWorkflowNode();
+        notify.setWorkflowId(workflow.getId());
+        notify.setKind(EtlWorkflowNodeKind.NOTIFY);
+        notify.setTaskId(EtlWorkflowNode.NO_TASK);
+        notify.setNotifyMessage("x".repeat(4_001));
+        etlWorkflowNodes.save(notify);
+
+        byte[] pkg = export(false).bytes();
+        wipeConfiguration();
+        users.deleteAll();
+
+        assertThatThrownBy(() -> importService.importPackage(pkg, PASSPHRASE, true))
+                .isInstanceOfSatisfying(ConfigPackageException.class,
+                        e -> assertThat(e.messageKey())
+                                .isEqualTo("error.config.import.workflowNodeInvalid"));
+    }
+
+    @Test
+    @DisplayName("a script node on a native Mongo connection is refused on import")
+    void aScriptNodeOnANativeMongoConnectionIsRefusedOnImport() {
+        seedAdmin();
+        DatabaseConfig mongo = new DatabaseConfig();
+        mongo.setName("mongo-native");
+        mongo.setType(DatabaseType.MONGODB_NATIVE);
+        mongo.setHost("localhost");
+        mongo.setPort(27017);
+        mongo.setDatabaseName("shop");
+        mongo.setUsername("app");
+        mongo.setPassword(cryptoUtil.encrypt("plain-password"));
+        mongo = databaseConfigs.save(mongo);
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setName("wf-mongo-script");
+        workflow.setOwnerUsername("admin");
+        workflow.setEnabled(true);
+        workflow = etlWorkflows.save(workflow);
+        EtlWorkflowNode script = new EtlWorkflowNode();
+        script.setWorkflowId(workflow.getId());
+        script.setKind(EtlWorkflowNodeKind.SCRIPT);
+        script.setTaskId(EtlWorkflowNode.NO_TASK);
+        script.setScriptConnectionId(mongo.getId());
+        script.setScriptSql("db.orders.updateMany({}, {$set:{flag:1}})");
+        etlWorkflowNodes.save(script);
+
+        byte[] pkg = export(false).bytes();
+        wipeConfiguration();
+        users.deleteAll();
+
+        // No JDBC exists behind a native Mongo source; the editor refuses this pairing and
+        // the import must not let a hand-edited package slip past to fail on every run.
+        assertThatThrownBy(() -> importService.importPackage(pkg, PASSPHRASE, true))
+                .isInstanceOfSatisfying(ConfigPackageException.class,
+                        e -> assertThat(e.messageKey())
+                                .isEqualTo("error.config.import.workflowNodeInvalid"));
+    }
+
+    @Test
     @DisplayName("an import invalidates the settings cache on this node")
     void anImportInvalidatesTheSettingsCacheOnThisNode() {
         seedAdmin();

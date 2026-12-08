@@ -772,6 +772,12 @@ public class EtlWorkflowRunner {
             }
             boolean success = false;
             boolean terminal = false;
+            // Each attempt starts clean: without this, a SCRIPT/NOTIFY node that failed
+            // attempt 1 and succeeded on attempt 2 would persist the stale failure text on
+            // its SUCCESS row (the monitor shows errorMessage ahead of the detail). detail
+            // is reset for the same symmetry — today only a successful SCRIPT sets it.
+            error = null;
+            nodeRun.setDetail(null);
             boolean leased = kind == EtlWorkflowNodeKind.TASK
                     && guard.tryAcquireForRunningWorkflow(nodeRun.getTaskId());
             try {

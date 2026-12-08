@@ -324,12 +324,18 @@ public class EtlWorkflowController {
     }
 
     /**
-     * "20" is the bounded last-20 window. A date range loads enough rows to bucket the window
-     * (hourly workflows over 90 days are ~2,000 rows); the bucket count itself is bounded, so
-     * even a truncated load still draws the requested span.
+     * "20" is the bounded last-20 window. A date range loads enough rows to cover the window
+     * at common schedules (an hourly workflow is 168/720/2160 rows over 7/30/90 days) while
+     * keeping the running 5-second refresh bounded; a schedule faster than the cap truncates
+     * its oldest buckets, which the chart renders as a gap rather than a fake zero.
      */
     private static int trendLimit(String range) {
-        return "20".equals(range) ? 20 : 5_000;
+        return switch (range) {
+            case "7d" -> 1_000;
+            case "30d" -> 2_500;
+            case "90d" -> 5_000;
+            default -> 20;
+        };
     }
 
     /** 7 days is one point per 6 hours; longer windows use one point per day. */
