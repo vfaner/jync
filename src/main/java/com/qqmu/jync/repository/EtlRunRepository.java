@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.Query;
@@ -14,7 +15,8 @@ import org.springframework.transaction.annotation.Transactional;
 import com.qqmu.jync.model.EtlRun;
 
 @Transactional(readOnly = true)
-public interface EtlRunRepository extends JpaRepository<EtlRun, Long> {
+public interface EtlRunRepository extends JpaRepository<EtlRun, Long>,
+        JpaSpecificationExecutor<EtlRun> {
 
     /**
      * The dashboard's ETL line: every run inside the chart's 24-hour window, bucketed by the
@@ -78,6 +80,13 @@ public interface EtlRunRepository extends JpaRepository<EtlRun, Long> {
             + "where (:taskId is null or r.etlTaskId = :taskId) "
             + "and (:success is null or r.success = :success)")
     long countSearch(@Param("taskId") Long taskId, @Param("success") Boolean success);
+
+    @Modifying
+    @Transactional
+    @Query("delete from EtlRun r where coalesce(r.startedAt, r.occurredAt) < :cutoff "
+            + "and r.etlTaskId in :taskIds and (:success is null or r.success = :success)")
+    int purgeBeforeIds(@Param("cutoff") Instant cutoff, @Param("taskIds") List<Long> taskIds,
+                       @Param("success") Boolean success);
 
 
     @Query("select coalesce(sum(r.affectedRows), 0) from EtlRun r "

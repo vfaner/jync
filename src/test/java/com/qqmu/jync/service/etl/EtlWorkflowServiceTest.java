@@ -8,6 +8,8 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -20,6 +22,8 @@ import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlWorkflow;
 import com.qqmu.jync.model.EtlWorkflowEdge;
 import com.qqmu.jync.model.EtlWorkflowNode;
+import com.qqmu.jync.model.EtlWorkflowRun;
+import com.qqmu.jync.model.EtlWorkflowRunStatus;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.repository.EtlWorkflowEdgeRepository;
 import com.qqmu.jync.repository.EtlWorkflowNodeRepository;
@@ -34,6 +38,7 @@ class EtlWorkflowServiceTest {
     private EtlWorkflowNodeRepository nodes;
     private EtlWorkflowEdgeRepository edges;
     private EtlWorkflowRunRepository runs;
+    private EtlWorkflowNodeRunRepository nodeRuns;
     private EtlTaskRepository tasks;
     private EtlWorkflowService service;
 
@@ -43,7 +48,7 @@ class EtlWorkflowServiceTest {
         nodes = mock(EtlWorkflowNodeRepository.class);
         edges = mock(EtlWorkflowEdgeRepository.class);
         runs = mock(EtlWorkflowRunRepository.class);
-        EtlWorkflowNodeRunRepository nodeRuns = mock(EtlWorkflowNodeRunRepository.class);
+        nodeRuns = mock(EtlWorkflowNodeRunRepository.class);
         tasks = mock(EtlTaskRepository.class);
         when(runs.countByWorkflowIdAndStatus(any(), any())).thenReturn(0L);
         when(workflows.save(any())).thenAnswer(invocation -> {
@@ -63,6 +68,30 @@ class EtlWorkflowServiceTest {
         service = new EtlWorkflowService(workflows, nodes, edges, runs, nodeRuns, tasks,
                 new tools.jackson.databind.ObjectMapper(),
                 mock(ApplicationEventPublisher.class), null);
+    }
+
+    @Test
+    void purgeRunsBeforeDeletesNodeRowsTogetherWithTheirRuns() {
+        EtlWorkflowRun first = new EtlWorkflowRun();
+        first.setId(11L);
+        EtlWorkflowRun second = new EtlWorkflowRun();
+        second.setId(12L);
+        when(runs.findExpired(any(), any(), any(), any()))
+                .thenReturn(List.of(first, second), List.of());
+
+        int removed = service.purgeRunsBefore(Instant.now(), null, EtlWorkflowRunStatus.SUCCESS);
+
+        assertThat(removed).isEqualTo(2);
+        verify(nodeRuns).deleteByRunIdIn(List.of(11L, 12L));
+        verify(runs).deleteAllById(List.of(11L, 12L));
+    }
+
+    @Test
+    void purgeRunsBeforeNeverTouchesRunningRows() {
+        int removed = service.purgeRunsBefore(Instant.now(), null, EtlWorkflowRunStatus.RUNNING);
+
+        assertThat(removed).isZero();
+        verify(runs, times(0)).findExpired(any(), any(), any(), any());
     }
 
     private EtlTask task(Long id, String name) {

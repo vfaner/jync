@@ -85,6 +85,16 @@
                     </tbody>
                 </table>
             </div>
+            <div class="card-foot" style="display:flex;align-items:center;justify-content:space-between;gap:12px"
+                 th:if="${runTotal > 0}">
+                <span class="small muted"
+                      th:text="#{etl.history.showing(${#lists.size(runs)}, ${runTotal})}">Showing 5 of 5</span>
+                <a class="btn btn-ghost btn-sm"
+                   th:href="@{/change-logs(type='ETL',etlView='WORKFLOWS',etlName=${workflow.name})}">
+                    <svg class="ico"><use href="#list-check"/></svg>
+                    <span th:text="#{etl.history.viewAll}">View full history</span>
+                </a>
+            </div>
     </div>
 
 </div>

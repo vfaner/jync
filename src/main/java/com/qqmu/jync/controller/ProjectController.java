@@ -56,6 +56,7 @@ import com.qqmu.jync.service.CaptureStrategyParser;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.ProjectService;
 import com.qqmu.jync.service.sync.ColumnCleanser;
+import com.qqmu.jync.service.cdc.CdcBudgetEscalation;
 import com.qqmu.jync.service.cdc.CdcConsumerManager;
 import com.qqmu.jync.service.cdc.CdcOperationsService;
 import com.qqmu.jync.service.cdc.CdcPositionStore;
@@ -90,6 +91,9 @@ public class ProjectController {
     private final CdcOperationsService cdcOperationsService;
     private final CdcConsumerManager cdcConsumerManager;
     private final CdcPositionStore cdcPositionStore;
+    /** Optional so controller tests keep the old constructor; Spring injects it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private CdcBudgetEscalation cdcBudgetEscalation;
     private final RedisTargetService redisTargetService;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargetService;
@@ -1031,6 +1035,8 @@ public class ProjectController {
         }
         model.addAttribute("cdcPosition", cdcPosition);
         model.addAttribute("cdcStats", cdcStats);
+        model.addAttribute("cdcTxBudget", cdcActive && cdcBudgetEscalation != null
+                ? cdcBudgetEscalation.statusFor(id, properties) : null);
         model.addAttribute("cdcSlotName", cdcSlotName(project, current));
         model.addAttribute("cdcPositionAgeSeconds", positionAgeSeconds(cdcPosition));
         model.addAttribute("cdcBaselinePending", cdcActive
@@ -1408,6 +1414,8 @@ public class ProjectController {
         model.addAttribute("cdcActive", cdcActive);
         model.addAttribute("cdcPosition", cdcPosition);
         model.addAttribute("cdcStats", cdcStats);
+        model.addAttribute("cdcTxBudget", cdcActive && cdcBudgetEscalation != null
+                ? cdcBudgetEscalation.statusFor(id, properties) : null);
         model.addAttribute("cdcPositionAgeSeconds", positionAgeSeconds(cdcPosition));
         model.addAttribute("cdcBaselinePending", cdcActive
                 && (cdcPosition == null || !Boolean.TRUE.equals(cdcPosition.isBaselineDone())));

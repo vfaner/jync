@@ -3,6 +3,7 @@ package com.qqmu.jync.repository;
 import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.Query;
@@ -12,7 +13,8 @@ import org.springframework.transaction.annotation.Transactional;
 import com.qqmu.jync.model.EtlBatchRun;
 
 @Transactional(readOnly = true)
-public interface EtlBatchRunRepository extends JpaRepository<EtlBatchRun, String> {
+public interface EtlBatchRunRepository extends JpaRepository<EtlBatchRun, String>,
+        JpaSpecificationExecutor<EtlBatchRun> {
 
     /** A List, not a Page: the caller already counted for the pager. */
     @Query("select r from EtlBatchRun r "
@@ -27,6 +29,14 @@ public interface EtlBatchRunRepository extends JpaRepository<EtlBatchRun, String
             + "where (:batchId is null or r.batchId = :batchId) "
             + "and (:success is null or r.success = :success)")
     long countSearch(@Param("batchId") Long batchId, @Param("success") Boolean success);
+
+    @Modifying
+    @Transactional
+    @Query("delete from EtlBatchRun r where r.startedAt < :cutoff "
+            + "and r.batchId in :batchIds and (:success is null or r.success = :success)")
+    int purgeBeforeIds(@Param("cutoff") java.time.Instant cutoff,
+                       @Param("batchIds") List<Long> batchIds,
+                       @Param("success") Boolean success);
 
 
     List<EtlBatchRun> findTop20ByBatchIdOrderByStartedAtDesc(Long batchId);

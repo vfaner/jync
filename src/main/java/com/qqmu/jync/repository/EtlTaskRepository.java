@@ -33,6 +33,12 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
     @Query("select t.id as id, t.name as name from EtlTask t order by t.name")
     List<NameOption> findNameOptions();
 
+    /** Change-log name filter: fuzzy match, id+name only (the list may be long). */
+    @Query("select t.id as id, t.name as name from EtlTask t "
+            + "where lower(t.name) like lower(concat('%', cast(:name as string), '%')) "
+            + "order by t.name")
+    List<NameOption> findNameOptionsByNameContaining(@Param("name") String name);
+
     @Query("select t.id as id, t.name as name from EtlTask t where t.id in :ids")
     List<NameOption> findNameOptionsByIdIn(@Param("ids") List<Long> ids);
 

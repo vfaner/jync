@@ -219,7 +219,8 @@ public class EtlWorkflowController {
             flash.addFlashAttribute("error", "error.etl.workflow.not.found");
             return "redirect:/etl/workflows";
         }
-        List<EtlWorkflowRun> runs = service.runsOf(id, 20);
+        // Newest five only, like the ETL task page: the rest lives in the change log.
+        List<EtlWorkflowRun> runs = service.runsOf(id, 5);
         EtlWorkflowRun selected;
         if (run == null) {
             selected = runs.isEmpty() ? null : runs.get(0);
@@ -236,6 +237,7 @@ public class EtlWorkflowController {
         }
         model.addAttribute("workflow", workflow);
         model.addAttribute("runs", runs);
+        model.addAttribute("runTotal", service.countRuns(id));
         model.addAttribute("selectedRun", selected);
         addMonitor(model, id, selected);
         model.addAttribute("running", runner.isRunning(id));
@@ -378,7 +380,10 @@ public class EtlWorkflowController {
 
         List<Map<String, Object>> monitorNodes = new ArrayList<>();
         int width = 640;
-        int height = 360;
+        // Compact baseline: the canvas is as tall as the graph needs, not a fixed 360px box
+        // that leaves a strip of empty background under a one-row workflow. The CSS caps the
+        // visible height at 420px and scrolls longer graphs.
+        int height = 160;
         for (EtlWorkflowNode node : nodeList) {
             int[] position = positions.get(node.getId());
             EtlWorkflowNodeStatus status = statusByTask.get(node.getTaskId());

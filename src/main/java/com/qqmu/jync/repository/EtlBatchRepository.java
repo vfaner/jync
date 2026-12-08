@@ -26,6 +26,12 @@ public interface EtlBatchRepository extends JpaRepository<EtlBatch, Long> {
     @Query("select b.id as id, b.name as name from EtlBatch b order by b.name")
     List<NameOption> findNameOptions();
 
+    /** Change-log name filter: fuzzy match, id+name only (the list may be long). */
+    @Query("select b.id as id, b.name as name from EtlBatch b "
+            + "where lower(b.name) like lower(concat('%', cast(:name as string), '%')) "
+            + "order by b.name")
+    List<NameOption> findNameOptionsByNameContaining(@Param("name") String name);
+
     /** The assistant lists at most ten; filter and limit in the query, not after loading all. */
     List<EtlBatch> findTop10ByOrderByIdDesc();
 

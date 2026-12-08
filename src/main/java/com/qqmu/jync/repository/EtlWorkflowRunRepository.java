@@ -6,6 +6,7 @@ import java.util.Optional;
 
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -15,7 +16,8 @@ import com.qqmu.jync.model.EtlWorkflowRun;
 import com.qqmu.jync.model.EtlWorkflowRunStatus;
 
 @Transactional(readOnly = true)
-public interface EtlWorkflowRunRepository extends JpaRepository<EtlWorkflowRun, Long> {
+public interface EtlWorkflowRunRepository extends JpaRepository<EtlWorkflowRun, Long>,
+        JpaSpecificationExecutor<EtlWorkflowRun> {
 
     List<EtlWorkflowRun> findByWorkflowIdOrderByIdDesc(Long workflowId, Pageable pageable);
 
@@ -26,7 +28,31 @@ public interface EtlWorkflowRunRepository extends JpaRepository<EtlWorkflowRun, 
 
     List<EtlWorkflowRun> findByStatus(EtlWorkflowRunStatus status);
 
+    long countByWorkflowId(Long workflowId);
+
     long countByWorkflowIdAndStatus(Long workflowId, EtlWorkflowRunStatus status);
+
+    /**
+     * Runs eligible for the date purge. RUNNING rows are excluded: deleting a live run out
+     * from under its coordinator would make the terminal write resurrect/abandon rows.
+     * Paged in id order so repeated calls make progress while deleting.
+     */
+    @Query("select r from EtlWorkflowRun r where coalesce(r.startedAt, r.finishedAt) < :cutoff "
+            + "and r.status <> :running and (:status is null or r.status = :status) "
+            + "order by r.id")
+    List<EtlWorkflowRun> findExpired(@Param("cutoff") Instant cutoff,
+                                     @Param("running") EtlWorkflowRunStatus running,
+                                     @Param("status") EtlWorkflowRunStatus status,
+                                     Pageable pageable);
+
+    @Query("select r from EtlWorkflowRun r where coalesce(r.startedAt, r.finishedAt) < :cutoff "
+            + "and r.status <> :running and r.workflowId in :workflowIds "
+            + "and (:status is null or r.status = :status) order by r.id")
+    List<EtlWorkflowRun> findExpiredByIds(@Param("cutoff") Instant cutoff,
+                                          @Param("running") EtlWorkflowRunStatus running,
+                                          @Param("workflowIds") List<Long> workflowIds,
+                                          @Param("status") EtlWorkflowRunStatus status,
+                                          Pageable pageable);
 
     /**
      * Records a cancel request where the coordinator can see it, whichever node it runs on.

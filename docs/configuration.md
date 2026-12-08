@@ -136,7 +136,8 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.connect-timeout-ms` | `10000` | 连接源库的超时时间 |
 | `sync.cdc.reconnect-backoff-ms` | `1000` | 断线重连的初始退避 |
 | `sync.cdc.reconnect-backoff-max-ms` | `60000` | 断线重连的退避上限 |
-| `sync.cdc.max-transaction-rows` / `max-transaction-bytes` | `1000000` / `512 MiB` | 单个源事务的缓冲上限，超限按非瞬态失败停车；`0` 不限 |
+| `sync.cdc.max-transaction-rows` / `max-transaction-bytes` | `1000000` / `512 MiB` | 单个源事务的缓冲上限，超限先自动抬升重放（见下），仍超则按非瞬态失败停车；`0` 不限 |
+| `sync.cdc.auto-escalate-too-large` | `true` | 超限自动抬升：上限翻倍但不超过 min(配置×4, 堆的 25%)，每笔事务最多两次，要求空闲堆覆盖新增缓冲；关闭后超限即停车 |
 | `sync.cdc.logminer.batch-size` | `10000` | LogMiner 单批行数 |
 | `sync.cdc.logminer.idle-poll-ms` | `1000` | LogMiner 真空闲休眠 |
 | `sync.cdc.logminer.missing-lob-policy` | `skip` | 行外 LOB 无法还原时：`skip` 计数继续，`fail` 停车 |

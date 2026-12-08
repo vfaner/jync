@@ -27,9 +27,23 @@
         </div>
     </div>
     <div class="card-body tight">
+        <!--/* 颜色图例：边框颜色本身不带文字时，新用户不知道绿/红/灰代表什么。 */-->
+        <div class="wf-monitor-legend"
+             th:if="${monitorNodes != null and not #lists.isEmpty(monitorNodes)}">
+            <span class="wf-legend-item"><i class="wf-legend-dot status-SUCCESS"></i>
+                <span th:text="#{wf.nodeStatus.SUCCESS}">Succeeded</span></span>
+            <span class="wf-legend-item"><i class="wf-legend-dot status-FAILED"></i>
+                <span th:text="#{wf.nodeStatus.FAILED}">Failed</span></span>
+            <span class="wf-legend-item"><i class="wf-legend-dot status-RUNNING"></i>
+                <span th:text="#{wf.nodeStatus.RUNNING}">Running</span></span>
+            <span class="wf-legend-item"><i class="wf-legend-dot status-BLOCKED"></i>
+                <span th:text="#{wf.nodeStatus.BLOCKED}">Blocked</span></span>
+            <span class="wf-legend-item"><i class="wf-legend-dot status-NONE"></i>
+                <span th:text="#{wf.nodeStatus.NONE}">Not run</span></span>
+        </div>
         <!--/* 只读 DAG：节点边框颜色直接表示本次运行的状态。整卡每 5 秒由服务端重绘，
                不依赖前端脚本重新初始化。 */-->
-        <div class="wf-monitor-canvas"
+        <div class="wf-monitor-canvas" data-keep-scroll="wf-monitor"
              th:if="${monitorNodes != null and not #lists.isEmpty(monitorNodes)}">
             <div class="wf-monitor-world"
                  th:style="${'width:' + monitorWidth + 'px;height:' + monitorHeight + 'px'}">
@@ -58,7 +72,8 @@
                 <div th:each="node : ${monitorNodes}" class="wf-view-node"
                      th:classappend="${'status-' + node.status}"
                      th:style="${'left:' + node.x + 'px;top:' + node.y + 'px'}">
-                    <span class="wf-view-name" th:text="${node.name}">task</span>
+                    <span class="wf-view-name" th:text="${node.name}"
+                          th:attr="title=${node.name}">task</span>
                     <span class="wf-view-status" th:text="#{${node.statusKey}}">—</span>
                 </div>
             </div>

@@ -439,6 +439,27 @@
                         <div class="help" th:text="#{settings.cdcPgBatchHelp}">help</div>
                     </dd>
                 </div>
+                <div class="kv wide">
+                    <dt th:text="#{settings.cdcTxRows}">Transaction buffer rows</dt>
+                    <dd>
+                        <span class="chip mono" th:text="${properties.cdc.maxTransactionRows}">1000000</span>
+                        <div class="help" th:text="#{settings.cdcTxRowsHelp}">help</div>
+                    </dd>
+                </div>
+                <div class="kv wide">
+                    <dt th:text="#{settings.cdcTxBytes}">Transaction buffer bytes</dt>
+                    <dd>
+                        <span class="chip mono" th:text="${properties.cdc.maxTransactionBytes} + ' B'">536870912 B</span>
+                        <div class="help" th:text="#{settings.cdcTxBytesHelp}">help</div>
+                    </dd>
+                </div>
+                <div class="kv wide">
+                    <dt th:text="#{settings.cdcAutoEscalate}">Raise transaction limit automatically</dt>
+                    <dd>
+                        <span class="chip" th:text="${properties.cdc.autoEscalateTooLarge}">true</span>
+                        <div class="help" th:text="#{settings.cdcAutoEscalateHelp}">help</div>
+                    </dd>
+                </div>
             </dl>
         </div>
     </div>

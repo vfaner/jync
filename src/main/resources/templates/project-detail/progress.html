@@ -382,6 +382,20 @@
                 </tbody>
             </table>
         </div>
+        <!--/* 客户端分页：每页 50 张，只影响显示；「开始核对」仍覆盖筛选后的全部表，
+               不只当前页。筛选变化回到第 1 页。 */-->
+        <div class="pager-bar row-count-pager is-hidden" data-role="row-count-pager">
+            <span class="small muted" data-role="row-count-page-label"></span>
+            <div class="pager-mid">
+                <select class="select pager-size" data-role="row-count-page-size"
+                        th:attr="aria-label=#{pager.sizeLabel}">
+                    <option value="20" selected th:text="#{pager.perPage(20)}">20 / page</option>
+                    <option value="50" th:text="#{pager.perPage(50)}">50 / page</option>
+                    <option value="100" th:text="#{pager.perPage(100)}">100 / page</option>
+                </select>
+                <div class="pager-mid" data-role="row-count-page-buttons"></div>
+            </div>
+        </div>
         <div class="modal-actions">
             <label class="small muted" style="display:flex;align-items:center;gap:6px;margin-right:auto">
                 <input type="checkbox" id="row-count-estimate" checked>

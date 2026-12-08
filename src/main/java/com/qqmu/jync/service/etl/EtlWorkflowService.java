@@ -118,6 +118,43 @@ public class EtlWorkflowService {
                 EtlWorkflowRunStatus.RUNNING) > 0;
     }
 
+    /** Total runs of one workflow; the detail page shows only the newest five. */
+    public long countRuns(Long workflowId) {
+        return runs.countByWorkflowId(workflowId);
+    }
+
+    /**
+     * Change-log date purge: removes expired workflow runs and their node rows in one
+     * transaction. RUNNING rows are protected (a live coordinator still owns its row).
+     * Deleted in pages so a large history does not build one giant IN list.
+     *
+     * @param workflowIds {@code null} = every workflow; an empty list removes nothing
+     */
+    @Transactional
+    public int purgeRunsBefore(java.time.Instant cutoff, List<Long> workflowIds,
+                               EtlWorkflowRunStatus status) {
+        if (status == EtlWorkflowRunStatus.RUNNING
+                || (workflowIds != null && workflowIds.isEmpty())) {
+            return 0;
+        }
+        int removed = 0;
+        for (int page = 0; page < 1000; page++) {
+            List<EtlWorkflowRun> expired = workflowIds == null
+                    ? runs.findExpired(cutoff, EtlWorkflowRunStatus.RUNNING, status,
+                            org.springframework.data.domain.PageRequest.of(0, 500))
+                    : runs.findExpiredByIds(cutoff, EtlWorkflowRunStatus.RUNNING, workflowIds,
+                            status, org.springframework.data.domain.PageRequest.of(0, 500));
+            if (expired.isEmpty()) {
+                break;
+            }
+            List<Long> runIds = expired.stream().map(EtlWorkflowRun::getId).toList();
+            nodeRuns.deleteByRunIdIn(runIds);
+            runs.deleteAllById(runIds);
+            removed += runIds.size();
+        }
+        return removed;
+    }
+
     @Transactional
     public EtlWorkflow save(EtlWorkflowForm form, AccessGuard actor) {
         if (form.getEdges() == null) {

@@ -328,6 +328,17 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                             CdcFailureClassifier.Kind.TARGET_TABLE_MISSING.name());
                     break;
                 }
+                // A transaction the buffer limit refused is retried once the limit is
+                // raised when the heap can afford it; the position was never persisted,
+                // so the reconnect replays the very same transaction. Every gate that
+                // declines (disabled, ceiling, free heap) returns null and parks below.
+                String escalationNote = CdcBudgetEscalation.escalateIfTooLarge(projectId, failure, properties);
+                if (escalationNote != null) {
+                    stats.setLastError(null);
+                    stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
+                            ChangeType.INFO, escalationNote, true, 0L);
+                    continue;
+                }
                 if (kind != CdcFailureClassifier.Kind.TRANSIENT || deserializationStrikeOut()
                         || schemaMismatchStrikeOut() || applyStrikeOut()) {
                     // The classification only knows the driver's wording; the strike-out
@@ -625,7 +636,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 ctx.getConfig(), ctx.getSourceSchema(), supplier, new CdcRowMapper(), stats,
                 client::getGtidSet, sink, spillStore(),
                 properties.getLob().getCdcSpillThresholdBytes(),
-                CdcTransactionBudget.from(properties),
+                CdcBudgetEscalation.budgetFor(project.getId(), properties),
                 (db, sql, file, position) -> {
                     lastSkippedDdl.set(sql);
                     // The file/position pair identifies this DDL event: the same statement
@@ -800,6 +811,11 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             deserializationFailures.set(0);                      // 成功事务:清零连败计数
             schemaMismatchFailures.set(0);                      // 成功事务:结构漂移连败也清零
             applyFailures.set(0);                               // 成功事务:写入连败同样清零
+            if (CdcBudgetEscalation.installed() != null) {
+                // A transaction landed under the current limit: the retry allowance
+                // refills; the raised limit itself stays (the project needs the room).
+                CdcBudgetEscalation.installed().committed(projectId);
+            }
             if (targetRepair != null) {
                 // A committed transaction proves the target is healthy again, so a later
                 // deletion gets the full repair budget instead of the exhausted one.

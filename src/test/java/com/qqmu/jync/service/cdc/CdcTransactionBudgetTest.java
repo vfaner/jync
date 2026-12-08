@@ -94,4 +94,53 @@ class CdcTransactionBudgetTest {
                 .isEqualTo(19L);
         assertThat(CdcTransactionBudget.estimateBytes(row("n", 42L))).isEqualTo(48L);
     }
+
+    /**
+     * The verdict has to carry what the operator needs to size the change: which dimension
+     * tripped and a concrete number to raise it to, next to the setting names it already
+     * mentioned.
+     */
+    @Test
+    void theTripNamesTheDimensionAndSuggestsAConcreteLimit() {
+        CdcTransactionBudget budget = new CdcTransactionBudget(2, 0);
+
+        assertThatThrownBy(() -> {
+            budget.add(row("id", 1));
+            budget.add(row("id", 2));
+            budget.add(row("id", 3));
+        }).isInstanceOf(CdcTransactionBudget.CdcTransactionTooLargeException.class)
+                .hasMessageContaining("tripped on rows")
+                .hasMessageContaining("sync.cdc.max-transaction-rows >= 4");
+    }
+
+    /**
+     * The estimate underprices the real cost; the trip therefore reports how far the heap
+     * actually moved, which the escalation uses to decide whether a raise fits.
+     */
+    @Test
+    void theTripReportsTheObservedHeapGrowth() {
+        java.util.concurrent.atomic.AtomicLong used = new java.util.concurrent.atomic.AtomicLong(1_000);
+        CdcTransactionBudget budget = new CdcTransactionBudget(1, 0, used::get);
+        budget.add(row("id", 1));
+        used.set(5_000);
+
+        assertThatThrownBy(() -> budget.add(row("id", 2)))
+                .isInstanceOf(CdcTransactionBudget.CdcTransactionTooLargeException.class)
+                .hasMessageContaining("observed heap growth about 4000");
+    }
+
+    @Test
+    void aResetRestartsTheHeapMeasurement() {
+        java.util.concurrent.atomic.AtomicLong used = new java.util.concurrent.atomic.AtomicLong(1_000);
+        CdcTransactionBudget budget = new CdcTransactionBudget(1, 0, used::get);
+        used.set(9_000);
+        budget.reset();
+        used.set(9_500);
+
+        assertThatThrownBy(() -> {
+            budget.add(row("id", 1));
+            budget.add(row("id", 2));
+        }).isInstanceOf(CdcTransactionBudget.CdcTransactionTooLargeException.class)
+                .hasMessageContaining("observed heap growth about 500");
+    }
 }

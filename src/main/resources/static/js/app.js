@@ -2284,10 +2284,6 @@
 
   /* ─── 行数核对 ──────────────────────────────────────────── */
 
-  /** Exact COUNT(*) over an arbitrary number of tables would scan for hours; per-row recheck
-      remains available for specific tables. */
-  var ROW_COUNT_EXACT_MAX = 50;
-
   /**
    * 「核对行数」：逐表串行请求源/目标 COUNT(*)，结果填进弹窗。
    *
@@ -2315,53 +2311,165 @@
     var filterEmpty = modal.querySelector('[data-role="row-count-empty"]');
     var filterTemplate = filterCount
         ? (filterCount.getAttribute('data-template') || '') : '';
+    var pagerBar = modal.querySelector('[data-role="row-count-pager"]');
+    var pagerLabel = modal.querySelector('[data-role="row-count-page-label"]');
+    var pagerButtons = modal.querySelector('[data-role="row-count-page-buttons"]');
+    var pageSizeSelect = modal.querySelector('[data-role="row-count-page-size"]');
+    var page = 1;
+    var pageSize = 20;
 
     function rows() {
       return Array.prototype.slice.call(body.querySelectorAll('tr[data-object]'));
     }
 
-    /** 当前筛选下可见的行；「开始核对」只核对这些表，清空筛选后即全部表。 */
-    function visibleRows() {
+    /**
+     * 通过名称/状态筛选的全部行（跨分页）；「开始核对」核对的正是这一整组，而不是
+     * 当前页可见的几十行。清空筛选后就是弹窗里的全部表。
+     */
+    function filteredRows() {
       return rows().filter(function (row) {
         return !row.classList.contains('is-hidden');
       });
     }
 
     /**
-     * 核对结果由逐表回填，筛选要在每次结果变化后重跑。筛选决定可见行与「开始核对」的
-     * 范围，汇总和卡片徽标也按这个范围统计，避免把部分表的结果说成整个项目的结果。
+     * 核对结果由逐表回填，筛选要在每次结果变化后重跑。筛选决定「开始核对」的范围，
+     * 汇总和卡片徽标也按这个范围统计；分页只影响显示，不影响核对范围。
      */
-    function applyFilter() {
+    function applyFilter(resetPage) {
+      if (resetPage) {
+        page = 1;
+      }
       var q = filterName ? filterName.value.trim().toLowerCase() : '';
       var status = filterStatus ? filterStatus.value : '';
       var all = rows();
-      var visible = 0;
+      var filtered = [];
       all.forEach(function (row) {
         var name = (row.getAttribute('data-object') || '').toLowerCase();
         var result = row.dataset.result || 'unchecked';
         var show = (!q || name.indexOf(q) >= 0) && (!status || result === status);
         row.classList.toggle('is-hidden', !show);
-        if (show) visible++;
+        if (show) {
+          filtered.push(row);
+        }
       });
-      if (filterEmpty) filterEmpty.classList.toggle('is-hidden', visible > 0);
+      var pages = Math.max(1, Math.ceil(filtered.length / pageSize));
+      if (page > pages) {
+        page = pages;
+      }
+      // Paging hides matching rows outside the current slice; the filter class above is
+      // kept separate so filteredRows() still sees the whole matching set.
+      filtered.forEach(function (row, index) {
+        var onPage = index >= (page - 1) * pageSize && index < page * pageSize;
+        row.classList.toggle('is-page-hidden', !onPage);
+      });
+      if (filterEmpty) filterEmpty.classList.toggle('is-hidden', filtered.length > 0);
       if (filterCount) {
-        filterCount.textContent = filterTemplate.replace('{0}', String(visible))
+        filterCount.textContent = filterTemplate.replace('{0}', String(filtered.length))
             .replace('{1}', String(all.length));
       }
       if (filterClear) filterClear.classList.toggle('is-hidden', !q && !status);
+      renderPager(filtered.length, pages);
     }
 
-    if (filterName) filterName.addEventListener('input', applyFilter);
-    if (filterStatus) filterStatus.addEventListener('change', applyFilter);
+    function pageButton(value) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'pager-num' + (value === page ? ' is-current' : '');
+      b.textContent = String(value);
+      if (value === page) {
+        b.disabled = true;
+      }
+      b.addEventListener('click', function () {
+        if (page === value) return;
+        page = value;
+        applyFilter(false);
+      });
+      return b;
+    }
+
+    function renderPager(total, pages) {
+      if (!pagerBar) return;
+      // Keep the bar (and its page-size selector) visible whenever there is a table, even
+      // on a single page; only the numbered buttons are pointless with one page.
+      pagerBar.classList.toggle('is-hidden', total === 0);
+      if (!pagerLabel || !pagerButtons) return;
+      pagerButtons.textContent = '';
+      if (total === 0) {
+        pagerLabel.textContent = '';
+        return;
+      }
+      var start = (page - 1) * pageSize + 1;
+      var end = Math.min(total, page * pageSize);
+      pagerLabel.textContent = t('rowcount.pageRange')
+          .replace('{0}', String(start)).replace('{1}', String(end))
+          .replace('{2}', String(total));
+      function nav(prev, target) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn btn-ghost btn-xs pager-arrow';
+        b.disabled = prev ? page <= 1 : page >= pages;
+        b.title = t(prev ? 'log.previous' : 'log.next');
+        b.innerHTML = '<svg class="ico" aria-hidden="true"><use href="#chevron-'
+            + (prev ? 'left' : 'right') + '"/></svg>';
+        b.addEventListener('click', function () {
+          if (b.disabled) return;
+          page = target;
+          applyFilter(false);
+        });
+        pagerButtons.appendChild(b);
+      }
+      if (pages <= 1) {
+        return;
+      }
+      nav(true, page - 1);
+      var windowStart = Math.max(1, page - 3);
+      var windowEnd = Math.min(pages, windowStart + 6);
+      windowStart = Math.max(1, windowEnd - 6);
+      if (windowStart > 1) {
+        pagerButtons.appendChild(pageButton(1));
+        if (windowStart > 2) {
+          var gap = document.createElement('span');
+          gap.className = 'pager-gap';
+          gap.textContent = '\u2026';
+          pagerButtons.appendChild(gap);
+        }
+      }
+      for (var p = windowStart; p <= windowEnd; p++) {
+        pagerButtons.appendChild(pageButton(p));
+      }
+      if (windowEnd < pages) {
+        if (windowEnd < pages - 1) {
+          var gap2 = document.createElement('span');
+          gap2.className = 'pager-gap';
+          gap2.textContent = '\u2026';
+          pagerButtons.appendChild(gap2);
+        }
+        pagerButtons.appendChild(pageButton(pages));
+      }
+      nav(false, page + 1);
+    }
+
+    if (pageSizeSelect) {
+      pageSizeSelect.addEventListener('change', function () {
+        var size = parseInt(pageSizeSelect.value, 10);
+        // Paging is display-only: changing the page size never resets a result row and
+        // never restarts a batch that is already running.
+        pageSize = size === 50 || size === 100 ? size : 20;
+        applyFilter(true);
+      });
+    }
+    if (filterName) filterName.addEventListener('input', function () { applyFilter(true); });
+    if (filterStatus) filterStatus.addEventListener('change', function () { applyFilter(true); });
     if (filterClear) {
       filterClear.addEventListener('click', function () {
         if (filterName) filterName.value = '';
         if (filterStatus) filterStatus.value = '';
-        applyFilter();
+        applyFilter(true);
         if (filterName) filterName.focus();
       });
     }
-    applyFilter();
+    applyFilter(true);
 
     function oneButtons() {
       return body.querySelectorAll('[data-role="row-count-one"]');
@@ -2644,13 +2752,9 @@
 
     if (startBtn) {
       startBtn.addEventListener('click', function () {
-        var all = visibleRows();
+        // Everything matching the filter, across pages: paging is only a display concern.
+        var all = filteredRows();
         if (!all.length) { return; }
-        if (!estimateMode() && all.length > ROW_COUNT_EXACT_MAX) {
-          JyncDialog.alert(t('rowcount.exactTooMany')
-              .replace('{0}', String(ROW_COUNT_EXACT_MAX)), 'warn');
-          return;
-        }
         var template;
         if (estimateMode()) {
           template = btn.dataset.running === 'true'
@@ -4334,7 +4438,24 @@
             return;
           }
           if (!swapRowIds) {
+            // A whole-card swap drops the scroll offset of every scrollable descendant:
+            // the workflow execution-flow DAG replaces this card every 5 seconds, so a
+            // user reading a large graph was thrown back to the top-left every tick.
+            // Containers marked data-keep-scroll carry their offset across the swap.
+            var keptScroll = [];
+            card.querySelectorAll('[data-keep-scroll]').forEach(function (el) {
+              keptScroll.push({ key: el.getAttribute('data-keep-scroll'),
+                                top: el.scrollTop, left: el.scrollLeft });
+            });
             card.innerHTML = freshCard.innerHTML;
+            keptScroll.forEach(function (saved) {
+              var next = card.querySelector(
+                '[data-keep-scroll="' + saved.key + '"]');
+              if (next) {
+                next.scrollTop = saved.top;
+                next.scrollLeft = saved.left;
+              }
+            });
             return;
           }
           for (var i = 0; i < swapRowIds.length; i++) {
@@ -5767,11 +5888,14 @@
         input.focus();
       }
     });
+    // Capture phase: a day/month button's own click handler re-renders the panel and
+    // detaches the clicked node, so a bubble-phase check would see neither pop nor field
+    // containing it and close the picker on every navigation. Check before that happens.
     document.addEventListener('click', function (e) {
       if (pop.hidden) return;
       if (pop.contains(e.target) || field.contains(e.target)) return;
       close();
-    });
+    }, true);
     window.addEventListener('scroll', close, true);
     window.addEventListener('resize', close);
     // 面板挂在 body 上，弹窗一关它不会跟着消失。看弹窗的开合状态而不是逐个按钮：
@@ -5781,6 +5905,243 @@
     }).observe(modal, { attributes: true, attributeFilter: ['class'] });
 
     return { close: close };
+  }
+
+  /**
+   * 变更日志筛选的日期范围选择器：同一张日历上第一次点开始日、第二次点结束日。
+   * 选中结果写进同字段里的隐藏 etlFrom/etlTo；显示框只负责展示（提交的是隐藏字段）。
+   */
+  function bindRangeDatePickers() {
+    document.querySelectorAll('[data-role="range-date-field"]').forEach(function (field) {
+      var input = field.querySelector('[data-role="range-date"]');
+      var pop = field.querySelector('[data-role="date-pop"]');
+      var holder = field.closest('.field');
+      if (!input || !pop || !holder) return;
+      var fromInput = holder.querySelector('input[name="etlFrom"]');
+      var toInput = holder.querySelector('input[name="etlTo"]');
+      if (!fromInput || !toInput) return;
+
+      var lang = document.documentElement.getAttribute('lang') || 'zh-CN';
+      var today = new Date();
+      var todayIso = isoOf(today);
+      var view = new Date(today.getFullYear(), today.getMonth(), 1);
+      var from = fromInput.value || '';
+      var to = toInput.value || '';
+      var pendingStart = null;
+      document.body.appendChild(pop);
+      input.setAttribute('aria-haspopup', 'dialog');
+      pop.setAttribute('role', 'dialog');
+
+      function isoOf(d) {
+        var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+        return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+      }
+      function parseIso(value) {
+        var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value || '');
+        if (!m) return null;
+        var d = new Date(+m[1], +m[2] - 1, +m[3]);
+        return isNaN(d.getTime()) ? null : d;
+      }
+      function monthKey(d) { return d.getFullYear() * 12 + d.getMonth(); }
+      function sync() {
+        input.value = from && to ? (from + ' ~ ' + to)
+          : (from ? '\u2265 ' + from : (to ? '\u2264 ' + to : ''));
+        fromInput.value = from;
+        toInput.value = to;
+      }
+      function labelledButton(label, cls) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        if (cls) b.className = cls;
+        b.setAttribute('aria-label', label);
+        b.textContent = label;
+        return b;
+      }
+
+      function render() {
+        pop.textContent = '';
+        var head = document.createElement('div');
+        head.className = 'date-pop-head';
+        var prevYear = labelledButton(t('date.prevYear'), 'date-nav');
+        prevYear.textContent = '\u00ab';
+        var prev = labelledButton(t('date.prevMonth'), 'date-nav');
+        prev.innerHTML = '<svg class="ico" aria-hidden="true"><use href="#chevron-left"/></svg>';
+        var next = labelledButton(t('date.nextMonth'), 'date-nav');
+        next.innerHTML = '<svg class="ico" aria-hidden="true"><use href="#chevron-right"/></svg>';
+        var nextYear = labelledButton(t('date.nextYear'), 'date-nav');
+        nextYear.textContent = '\u00bb';
+        next.disabled = monthKey(view) >= monthKey(today);
+        nextYear.disabled = view.getFullYear() >= today.getFullYear();
+        var title = document.createElement('div');
+        title.className = 'date-pop-title';
+        title.textContent = new Intl.DateTimeFormat(lang, { year: 'numeric', month: 'long' })
+            .format(view);
+        head.appendChild(prevYear);
+        head.appendChild(prev);
+        head.appendChild(title);
+        head.appendChild(next);
+        head.appendChild(nextYear);
+        pop.appendChild(head);
+
+        var week = document.createElement('div');
+        week.className = 'date-week';
+        var weekFmt = new Intl.DateTimeFormat(lang, { weekday: 'narrow' });
+        for (var w = 0; w < 7; w++) {
+          var label = document.createElement('span');
+          label.textContent = weekFmt.format(new Date(2023, 0, 1 + w));
+          week.appendChild(label);
+        }
+        pop.appendChild(week);
+
+        var grid = document.createElement('div');
+        grid.className = 'date-grid';
+        var lead = new Date(view.getFullYear(), view.getMonth(), 1).getDay();
+        var days = new Date(view.getFullYear(), view.getMonth() + 1, 0).getDate();
+        for (var i = 0; i < lead; i++) {
+          grid.appendChild(document.createElement('span'));
+        }
+        for (var d = 1; d <= days; d++) {
+          var day = new Date(view.getFullYear(), view.getMonth(), d);
+          var value = isoOf(day);
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'date-day';
+          btn.textContent = String(d);
+          btn.setAttribute('aria-label', value);
+          if (value > todayIso) btn.disabled = true;
+          if (value === todayIso) btn.classList.add('is-today');
+          if (value === from || value === to || value === pendingStart) {
+            btn.classList.add('is-selected');
+          } else if (from && value > from
+              && ((to && value < to) || (!to && pendingStart && value < pendingStart))) {
+            btn.classList.add('is-in-range');
+          }
+          btn.addEventListener('click', (function (v) {
+            return function () {
+              if (!pendingStart) {
+                // First click of a range: only the start, keep the calendar open.
+                pendingStart = v;
+                from = v;
+                to = '';
+                sync();
+                render();
+                place();
+                return;
+              }
+              var a = pendingStart;
+              var b = v;
+              if (b < a) { var swap = a; a = b; b = swap; }
+              from = a;
+              to = b;
+              pendingStart = null;
+              sync();
+              close();
+              input.focus();
+            };
+          })(value));
+          grid.appendChild(btn);
+        }
+        pop.appendChild(grid);
+
+        var foot = document.createElement('div');
+        foot.className = 'date-pop-foot';
+        var clear = labelledButton(t('date.clear'), 'date-foot-btn');
+        clear.addEventListener('click', function () {
+          from = '';
+          to = '';
+          pendingStart = null;
+          sync();
+          close();
+          input.focus();
+        });
+        foot.appendChild(clear);
+        pop.appendChild(foot);
+
+        prevYear.addEventListener('click', function () {
+          view = new Date(view.getFullYear() - 1, view.getMonth(), 1);
+          render();
+          place();
+        });
+        prev.addEventListener('click', function () {
+          view = new Date(view.getFullYear(), view.getMonth() - 1, 1);
+          render();
+          place();
+        });
+        next.addEventListener('click', function () {
+          view = new Date(view.getFullYear(), view.getMonth() + 1, 1);
+          render();
+          place();
+        });
+        nextYear.addEventListener('click', function () {
+          view = new Date(view.getFullYear() + 1, view.getMonth(), 1);
+          render();
+          place();
+        });
+      }
+
+      function place() {
+        var rect = input.getBoundingClientRect();
+        var width = pop.offsetWidth || 300;
+        var height = pop.offsetHeight || 330;
+        var left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+        var top = rect.bottom + 8;
+        if (top + height > window.innerHeight - 8) {
+          top = Math.max(8, rect.top - height - 8);
+        }
+        pop.style.left = left + 'px';
+        pop.style.top = top + 'px';
+      }
+
+      function open() {
+        if (!pop.hidden) return;
+        var anchor = parseIso(from) || today;
+        view = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
+        pendingStart = null;
+        pop.hidden = false;
+        render();
+        place();
+      }
+      function close() {
+        if (pop.hidden) return;
+        pop.hidden = true;
+      }
+      function toggle() {
+        if (pop.hidden) open();
+        else close();
+      }
+
+      input.addEventListener('click', function (e) {
+        e.stopPropagation();
+        toggle();
+      });
+      field.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && !pop.hidden) {
+          e.stopPropagation();
+          close();
+          input.focus();
+        } else if ((e.key === 'Enter' || e.key === ' ') && e.target === input) {
+          e.preventDefault();
+          open();
+        }
+      });
+      pop.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          close();
+          input.focus();
+        }
+      });
+      // Capture phase, same reason as the purge picker: the day/nav handlers re-render
+      // the panel, detaching the clicked node before the bubble phase would check it.
+      document.addEventListener('click', function (e) {
+        if (pop.hidden) return;
+        if (pop.contains(e.target) || field.contains(e.target)) return;
+        close();
+      }, true);
+      window.addEventListener('scroll', close, true);
+      window.addEventListener('resize', close);
+      sync();
+    });
   }
 
   function bindLogPurge() {
@@ -6681,6 +7042,7 @@
     bindDonate();
     bindGenericModals();
     bindLogPurge();
+    bindRangeDatePickers();
     bindNavUpdateBadge();
     bindUpdatePrompt();
     bindArtifactDismiss();

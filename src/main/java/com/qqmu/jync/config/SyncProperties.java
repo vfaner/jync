@@ -548,6 +548,14 @@ public class SyncProperties {
          * as one commit.
          */
         private long maxTransactionBytes = 536_870_912L;
+        /**
+         * Whether a transaction that crossed a limit above is retried with a raised limit
+         * before the project parks: doubles the limit up to {@code min(4x configured, 25% of
+         * max heap)}, at most twice per transaction, and only when the free heap covers twice
+         * the extra buffer. The raise survives a successful commit (the project proved it
+         * needs the room) while the retry allowance refills. Off: every trip parks as before.
+         */
+        private boolean autoEscalateTooLarge = true;
 
         /**
          * Whether a CDC project whose target table was dropped recreates and reloads that one

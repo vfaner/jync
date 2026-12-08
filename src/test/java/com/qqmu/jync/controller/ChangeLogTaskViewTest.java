@@ -20,6 +20,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -27,8 +28,13 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import com.qqmu.jync.model.AppUser;
+import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlBatchRun;
 import com.qqmu.jync.model.EtlRun;
+import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.EtlWorkflow;
+import com.qqmu.jync.model.EtlWorkflowRun;
+import com.qqmu.jync.model.EtlWorkflowRunStatus;
 import com.qqmu.jync.model.MigrationRun;
 import com.qqmu.jync.model.MigrationRunStatus;
 import com.qqmu.jync.model.MigrationRunTrigger;
@@ -38,11 +44,14 @@ import com.qqmu.jync.repository.EtlBatchRepository;
 import com.qqmu.jync.repository.EtlBatchRunRepository;
 import com.qqmu.jync.repository.EtlRunRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
+import com.qqmu.jync.repository.EtlWorkflowRepository;
+import com.qqmu.jync.repository.EtlWorkflowRunRepository;
 import com.qqmu.jync.repository.MigrationRunRepository;
 import com.qqmu.jync.repository.MigrationTaskRepository;
 import com.qqmu.jync.service.ChangeLogDetailsLocalizer;
 import com.qqmu.jync.service.ChangeLogService;
 import com.qqmu.jync.service.ProjectService;
+import com.qqmu.jync.service.etl.EtlWorkflowService;
 import com.qqmu.jync.service.auth.SyncUserDetails;
 
 @WebMvcTest(ChangeLogController.class)
@@ -59,6 +68,9 @@ class ChangeLogTaskViewTest {
     @MockitoBean private EtlBatchRunRepository etlBatchRunRepository;
     @MockitoBean private EtlTaskRepository etlTaskRepository;
     @MockitoBean private EtlBatchRepository etlBatchRepository;
+    @MockitoBean private EtlWorkflowRepository etlWorkflowRepository;
+    @MockitoBean private EtlWorkflowRunRepository etlWorkflowRunRepository;
+    @MockitoBean private EtlWorkflowService etlWorkflowService;
     @MockitoBean private MigrationRunRepository migrationRunRepository;
     @MockitoBean private MigrationTaskRepository migrationTaskRepository;
 
@@ -89,14 +101,20 @@ class ChangeLogTaskViewTest {
         batchRun.setRowsRead(10L);
         batchRun.setRowsWritten(10L);
 
-        EtlTaskRepository.NameOption orderOption = taskOption(7L, "orders");
-        EtlBatchRepository.NameOption nightlyOption = batchOption(5L, "nightly");
-        when(etlTaskRepository.findNameOptions()).thenReturn(List.of(orderOption));
-        when(etlBatchRepository.findNameOptions()).thenReturn(List.of(nightlyOption));
-        when(etlRunRepository.countSearch(any(), any())).thenReturn(1L);
-        when(etlBatchRunRepository.countSearch(any(), any())).thenReturn(1L);
-        when(etlRunRepository.search(any(), any(), any())).thenReturn(List.of(run));
-        when(etlBatchRunRepository.search(any(), any(), any())).thenReturn(List.of(batchRun));
+        EtlTask orders = new EtlTask();
+        orders.setId(7L);
+        orders.setName("orders");
+        EtlBatch nightly = new EtlBatch();
+        nightly.setId(5L);
+        nightly.setName("nightly");
+        when(etlTaskRepository.findAllById(any())).thenReturn(List.of(orders));
+        when(etlBatchRepository.findAllById(any())).thenReturn(List.of(nightly));
+        when(etlRunRepository.count(any(Specification.class))).thenReturn(1L);
+        when(etlBatchRunRepository.count(any(Specification.class))).thenReturn(1L);
+        when(etlRunRepository.findAll(any(Specification.class), any(Pageable.class)))
+                .thenReturn(new PageImpl<EtlRun>(List.of(run), PageRequest.of(0, 20), 1));
+        when(etlBatchRunRepository.findAll(any(Specification.class), any(Pageable.class)))
+                .thenReturn(new PageImpl<EtlBatchRun>(List.of(batchRun), PageRequest.of(0, 20), 1));
 
         String tasksPage = mvc.perform(get("/change-logs?type=ETL&etlView=TASKS")
                         .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
@@ -109,9 +127,11 @@ class ChangeLogTaskViewTest {
 
         assertThat(tasksPage).contains("ETL 任务运行")
                 .contains("ETL 批次运行")
+                .contains("ETL 工作流运行")
                 .contains("orders")
                 .contains("href=\"/etl/7\"")
-                .contains("id=\"etlTaskId\"")
+                .contains("id=\"etlName\"")
+                .doesNotContain("id=\"etlTaskId\"")
                 .doesNotContain("id=\"etlBatchId\"")
                 // Same pager as the realtime-sync tab: 20 rows by default, page links carry
                 // only the active sub-tab's filters.
@@ -127,14 +147,95 @@ class ChangeLogTaskViewTest {
                 .contains("href=\"/etl/batches/5\"")
                 .contains("href=\"/etl/batches/5/runs/run-1\"")
                 .contains("查看批次运行明细")
-                .contains("id=\"etlBatchId\"")
+                .contains("id=\"etlName\"")
                 .doesNotContain("id=\"etlTaskId\"")
+                .doesNotContain("id=\"etlBatchId\"")
                 .contains("data-role=\"pager\"")
                 .contains("etlView=BATCHES");
 
         ArgumentCaptor<Pageable> pageable = ArgumentCaptor.forClass(Pageable.class);
-        verify(etlRunRepository).search(any(), any(), pageable.capture());
+        verify(etlRunRepository).findAll(any(Specification.class), pageable.capture());
         assertThat(pageable.getValue().getPageSize()).isEqualTo(20);
+    }
+
+    @Test
+    void theWorkflowRunsTabShowsWorkflowRuns() throws Exception {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(3L);
+        workflow.setName("orders-dag");
+        EtlWorkflowRun run = new EtlWorkflowRun();
+        run.setId(31L);
+        run.setWorkflowId(3L);
+        run.setStatus(EtlWorkflowRunStatus.SUCCESS);
+        run.setTriggerType("MANUAL");
+        run.setStartedAt(Instant.parse("2026-12-04T00:00:00Z"));
+        run.setFinishedAt(Instant.parse("2026-12-04T00:00:10Z"));
+        when(etlWorkflowRunRepository.count(any(Specification.class))).thenReturn(1L);
+        when(etlWorkflowRunRepository.findAll(any(Specification.class), any(Pageable.class)))
+                .thenReturn(new PageImpl<EtlWorkflowRun>(List.of(run), PageRequest.of(0, 20), 1));
+        when(etlWorkflowRepository.findAllById(any())).thenReturn(List.of(workflow));
+
+        String page = mvc.perform(get("/change-logs?type=ETL&etlView=WORKFLOWS")
+                        .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("ETL 工作流运行")
+                .contains("orders-dag")
+                .contains("href=\"/etl/workflows/3\"")
+                .contains("run=31")
+                .contains("成功")
+                .contains("id=\"etlWorkflowStatus\"")
+                .contains("id=\"etlName\"")
+                .doesNotContain("id=\"etlTaskId\"");
+    }
+
+    @Test
+    void theTimeRangeFilterEchoesItsBounds() throws Exception {
+        when(etlRunRepository.count(any(Specification.class))).thenReturn(0L);
+
+        String page = mvc.perform(get("/change-logs?type=ETL&etlView=TASKS"
+                        + "&etlTimeField=FINISHED&etlFrom=2026-12-01&etlTo=2026-12-05")
+                        .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("id=\"etlTimeField\"")
+                .contains("name=\"etlFrom\"").contains("value=\"2026-12-01\"")
+                .contains("name=\"etlTo\"").contains("value=\"2026-12-05\"")
+                .contains("id=\"etlRange\"")
+                .contains("2026-12-01 ~ 2026-12-05")
+                .contains("重置");
+        verify(etlRunRepository).count(any(Specification.class));
+    }
+
+    @Test
+    void theNameFilterResolvesFuzzyMatchesBeforePaging() throws Exception {
+        EtlTask orders = new EtlTask();
+        orders.setId(7L);
+        orders.setName("orders");
+        EtlRun run = new EtlRun();
+        run.setId(11L);
+        run.setEtlTaskId(7L);
+        run.setSuccess(true);
+        run.setStartedAt(Instant.parse("2026-12-04T00:00:00Z"));
+        run.setOccurredAt(Instant.parse("2026-12-04T00:00:05Z"));
+        EtlTaskRepository.NameOption orderOption = taskOption(7L, "orders");
+        when(etlTaskRepository.findNameOptionsByNameContaining("ord"))
+                .thenReturn(List.of(orderOption));
+        when(etlRunRepository.count(any(Specification.class))).thenReturn(1L);
+        when(etlRunRepository.findAll(any(Specification.class), any(Pageable.class)))
+                .thenReturn(new PageImpl<EtlRun>(List.of(run), PageRequest.of(0, 20), 1));
+        when(etlTaskRepository.findAllById(any())).thenReturn(List.of(orders));
+
+        String page = mvc.perform(get("/change-logs?type=ETL&etlView=TASKS&etlName=ord")
+                        .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("orders").contains("id=\"etlName\"");
+        verify(etlTaskRepository).findNameOptionsByNameContaining("ord");
+        verify(etlRunRepository).findAll(any(Specification.class), any(Pageable.class));
     }
 
     @Test

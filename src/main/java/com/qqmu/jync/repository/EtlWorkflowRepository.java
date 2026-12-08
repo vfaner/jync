@@ -13,6 +13,9 @@ public interface EtlWorkflowRepository extends JpaRepository<EtlWorkflow, Long> 
 
     Optional<EtlWorkflow> findByName(String name);
 
+    /** Change-log name filter: fuzzy, newest irrelevant; callers only need id/name. */
+    List<EtlWorkflow> findByNameContainingIgnoreCase(String name);
+
     List<EtlWorkflow> findByEnabledTrue();
 
     List<EtlWorkflow> findAllByOrderByNameAsc();

@@ -83,7 +83,7 @@ SHOW BINARY LOGS;
 ### 4. 源端检查
 
 - 峰值事务数、单事务行数/字节数；
-- 是否存在大量超大事务；超大事务会按 `sync.cdc.max-transaction-rows` / `max-transaction-bytes` 停车；
+- 是否存在大量超大事务；超大事务先按 `sync.cdc.auto-escalate-too-large` 自动抬升上限（有界）重放，到硬顶仍超出才按 `sync.cdc.max-transaction-rows` / `max-transaction-bytes` 停车；
 - binlog 压缩、网络带宽、代理空闲超时；
 - 不要在同一源库上运行多个 Jync 消费者；确认当前消费者在哪个节点持锁。
 

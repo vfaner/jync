@@ -8,6 +8,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import com.github.shyiko.mysql.binlog.BinaryLogClient;
 import com.github.shyiko.mysql.binlog.event.EventHeaderV4;
 import com.qqmu.jync.model.CdcPosition;
+import com.qqmu.jync.model.ChangeType;
+import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.service.fanout.FanoutMetaSupplier;
@@ -247,6 +249,11 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
                 stats.recordPosition(mark.getFile(), mark.getPos(), mark.getGtidSet());
             }
             stats.touchActivity();
+            if (CdcBudgetEscalation.installed() != null) {
+                // A transaction published: the retry allowance refills; the raised limit
+                // itself stays.
+                CdcBudgetEscalation.installed().committed(projectId);
+            }
         };
         CdcReconnectBackoff backoff = new CdcReconnectBackoff(
                 properties.getCdc().getReconnectBackoffMs(),
@@ -266,7 +273,7 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
                     ctx.getConfig(), ctx.getSourceSchema(), supplier, new CdcRowMapper(), stats,
                     current::getGtidSet, sink, lobSpillStore.get(properties),
                     properties.getLob().getCdcSpillThresholdBytes(),
-                    CdcTransactionBudget.from(properties),
+                    CdcBudgetEscalation.budgetFor(projectId, properties),
                     (db, sql, file, position) -> stateWriter.recordSkippedDdl(
                             projectId, db, sql, file, position),
                     null,
@@ -366,6 +373,17 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
             if (failure != null) {
                 CdcFailureClassifier.Kind kind = CdcFailureClassifier.classify(failure);
                 stats.setLastError(CdcFailureClassifier.describe(failure));
+                // A transaction the buffer limit refused is retried once the limit is
+                // raised, provided the heap can afford it; the anchor never advanced, so
+                // the reconnect replays the very same transaction.
+                String escalationNote = CdcBudgetEscalation.escalateIfTooLarge(projectId, failure, properties);
+                if (escalationNote != null) {
+                    stats.setLastError(null);
+                    stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
+                            ChangeType.INFO, escalationNote, true, 0L);
+                    handlerFailures.set(0);
+                    continue;
+                }
                 if (kind != CdcFailureClassifier.Kind.TRANSIENT
                         || handlerFailures.get() > MAX_HANDLER_FAILURES) {
                     // Rethrow so run() applies the normal fatal/transient bookkeeping

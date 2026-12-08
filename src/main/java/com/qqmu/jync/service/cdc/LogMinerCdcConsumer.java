@@ -400,6 +400,16 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                             CdcFailureClassifier.Kind.TARGET_TABLE_MISSING, lastScn);
                     break;
                 }
+                // A transaction the buffer limit refused is retried once the limit is
+                // raised, provided the heap can afford it; the watermark never advanced,
+                // so the next session mines the very same transaction.
+                String escalationNote = CdcBudgetEscalation.escalateIfTooLarge(projectId, failure, properties);
+                if (escalationNote != null) {
+                    stats.setLastError(null);
+                    stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
+                            ChangeType.INFO, escalationNote, true, 0L);
+                    continue;
+                }
                 if (kind != CdcFailureClassifier.Kind.TRANSIENT
                         || parseStrikeOut() || applyStrikeOut()) {
                     if (!lock.renew()) {
@@ -621,7 +631,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
         long projectId = project.getId();
         long currentCsn = -1L;
         CdcTransactionBuffer tx = new CdcTransactionBuffer();
-        CdcTransactionBudget budget = CdcTransactionBudget.from(properties);
+        CdcTransactionBudget budget = CdcBudgetEscalation.budgetFor(projectId, properties);
         int applied = 0;
         // Only a fully drained cursor proves the last buffered transaction is complete:
         // nextBatch caps at MAX_BATCH_ROWS without aligning to transaction boundaries, so a
@@ -707,6 +717,11 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     tx.clear();
                     budget.reset();
                     resetSpiller();
+                    if (CdcBudgetEscalation.installed() != null) {
+                        // A transaction landed: the retry allowance refills; the raised
+                        // limit itself stays.
+                        CdcBudgetEscalation.installed().committed(projectId);
+                    }
                     currentCsn = row.csn;
                 }
                 SqlRedoParser.ParsedChange parsed = parser.parse(op, row.sqlRedo, binding);

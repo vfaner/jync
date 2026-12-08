@@ -411,6 +411,16 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                             CdcFailureClassifier.Kind.TARGET_TABLE_MISSING);
                     break;
                 }
+                // A transaction the buffer limit refused is retried once the limit is
+                // raised, provided the heap can afford it; the slot never confirmed the
+                // transaction, so the loop re-reads it from the same point.
+                String escalationNote = CdcBudgetEscalation.escalateIfTooLarge(projectId, failure, properties);
+                if (escalationNote != null) {
+                    stats.setLastError(null);
+                    stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
+                            ChangeType.INFO, escalationNote, true, 0L);
+                    continue;
+                }
                 if (kind != CdcFailureClassifier.Kind.TRANSIENT
                         || parseStrikeOut() || applyStrikeOut()) {
                     fatalStop(projectId, failure, kind);
@@ -541,7 +551,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         int total = 0;
         int consecutiveHalfPeeks = 0;
         CdcTransactionBuffer tx = new CdcTransactionBuffer();
-        CdcTransactionBudget budget = CdcTransactionBudget.from(properties);
+        CdcTransactionBudget budget = CdcBudgetEscalation.budgetFor(projectId, properties);
         String lastPositionLsn = null;
         boolean originalAutoCommit = conn.getAutoCommit();
         conn.setAutoCommit(false);
@@ -624,6 +634,11 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                 // no-op for the flushTransaction path above.
                                 positionStore.advanceLsn(projectId, commitLsn);
                                 lastPositionLsn = commitLsn;
+                                if (CdcBudgetEscalation.installed() != null) {
+                                    // A transaction landed: the retry allowance refills;
+                                    // the raised limit itself stays.
+                                    CdcBudgetEscalation.installed().committed(projectId);
+                                }
                                 // 延迟只认 COMMIT 行里的提交时刻(include-timestamp /
                                 // openGauss 自带);没有时间戳的服务器至少刷新「上次事件」,
                                 // 且不覆盖行事件已经测到的延迟。

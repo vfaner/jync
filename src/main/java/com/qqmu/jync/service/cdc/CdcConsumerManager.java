@@ -115,6 +115,12 @@ public class CdcConsumerManager {
     private final YStreamServiceLifecycle yStreamLifecycle;
     private final RedisTargetService redisTargets;
 
+    /**
+     * Raised transaction-buffer limits: cleared when a consumer starts or stops so a manual
+     * restart begins from the configured limits. Optional for hand-built manager tests.
+     */
+    @Autowired(required = false)
+    private CdcBudgetEscalation budgetEscalation;
     /** Optional so hand-built manager tests keep the old constructor; Spring injects it. */
     @Autowired(required = false)
     private FanoutCdcConsumerFactory fanoutFactory;
@@ -343,6 +349,12 @@ public class CdcConsumerManager {
             }
             stopGeneration = stopGenerations.getOrDefault(projectId, 0L);
         }
+        if (budgetEscalation != null) {
+            // A fresh consumer run starts from the configured limits; only this run's
+            // trips may raise them. Cleared before construction because some consumers
+            // build their first budget in the constructor.
+            budgetEscalation.clear(projectId);
+        }
         try {
             // Building the context connects to both endpoints to resolve their default
             // schemas and can wait out a connect timeout. It must NOT run under the
@@ -546,6 +558,11 @@ public class CdcConsumerManager {
             // out-of-monitor context build reads this on re-entry and must not register.
             stopGenerations.merge(projectId, 1L, Long::sum);
             parkedWarned.remove(projectId);                      // 停/启边界:下次启动重新提示
+            if (budgetEscalation != null) {
+                // No consumer here means no tripping transaction under a raised limit:
+                // return the project to its configured limits.
+                budgetEscalation.clear(projectId);
+            }
             registration = registry.remove(projectId);
         }
         if (registration == null) {

@@ -380,6 +380,9 @@ class FullLoadProgressViewTest {
         assertThat(html).contains("value=\"cancelled\"");
         assertThat(html).contains("data-badge-cancelled=");
         assertThat(html).contains("data-role=\"row-count-empty\"");
+        // Client-side paging: the size selector lives in the modal's pager bar.
+        assertThat(html).contains("data-role=\"row-count-pager\"");
+        assertThat(html).contains("data-role=\"row-count-page-size\"");
         assertThat(html).contains("data-role=\"batch-check-filter-name\"");
         assertThat(html).contains("data-role=\"batch-check-filter-status\"");
         assertThat(html).contains("value=\"pending\"");

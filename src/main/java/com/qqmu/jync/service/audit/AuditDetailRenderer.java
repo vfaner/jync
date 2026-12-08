@@ -128,6 +128,9 @@ public class AuditDetailRenderer {
         if ("@scope:etl-batches".equals(arg)) {
             return label("audit.changelog.scopeEtlBatches", locale, arg);
         }
+        if ("@scope:etl-workflows".equals(arg)) {
+            return label("audit.changelog.scopeEtlWorkflows", locale, arg);
+        }
         if ("@scope:migration".equals(arg)) {
             return label("audit.changelog.scopeMigration", locale, arg);
         }

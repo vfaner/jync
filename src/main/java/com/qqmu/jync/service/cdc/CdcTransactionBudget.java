@@ -1,6 +1,7 @@
 package com.qqmu.jync.service.cdc;
 
 import java.util.Map;
+import java.util.function.LongSupplier;
 
 import com.qqmu.jync.config.SyncProperties;
 
@@ -18,6 +19,11 @@ import com.qqmu.jync.config.SyncProperties;
  * are still counted. The cap is a safety valve, not an accounting figure — a transaction
  * that streamed more than the limit through one commit is the pathological case either way.
  * A limit of {@code 0} disables that dimension.
+ *
+ * <p>The budget also samples the JVM heap at transaction start so a trip can report the
+ * observed heap growth: the byte estimate below underprices map entry overhead and differs
+ * from what the transaction really cost. {@link CdcBudgetEscalation} uses it to decide
+ * whether a raised limit would fit before replaying the transaction.
  */
 final class CdcTransactionBudget {
 
@@ -32,12 +38,21 @@ final class CdcTransactionBudget {
 
     private final long maxRows;
     private final long maxBytes;
+    /** Where the trip-time heap measurement comes from; a probe keeps the math testable. */
+    private final LongSupplier usedHeap;
+    private long startUsedHeap;
     private long rows;
     private long bytes;
 
     CdcTransactionBudget(long maxRows, long maxBytes) {
+        this(maxRows, maxBytes, CdcBudgetEscalation::usedHeap);
+    }
+
+    CdcTransactionBudget(long maxRows, long maxBytes, LongSupplier usedHeap) {
         this.maxRows = Math.max(0L, maxRows);
         this.maxBytes = Math.max(0L, maxBytes);
+        this.usedHeap = usedHeap;
+        this.startUsedHeap = usedHeap.getAsLong();
     }
 
     /** The limits configured under {@code sync.cdc.*}. */
@@ -62,8 +77,15 @@ final class CdcTransactionBudget {
         rows++;
         bytes += estimateBytes(row);
         if ((maxRows > 0 && rows > maxRows) || (maxBytes > 0 && bytes > maxBytes)) {
-            throw new CdcTransactionTooLargeException(rows, bytes, maxRows, maxBytes);
+            throw new CdcTransactionTooLargeException(rows, bytes, maxRows, maxBytes,
+                    observedHeapGrowth());
         }
+    }
+
+    /** Heap the transaction demonstrably consumed since it started; never negative. */
+    private long observedHeapGrowth() {
+        long growth = usedHeap.getAsLong() - startUsedHeap;
+        return Math.max(0L, growth);
     }
 
     /**
@@ -87,6 +109,7 @@ final class CdcTransactionBudget {
         bytes += heldRows * SNAPSHOT_BYTES_PER_ROW;
         if ((maxRows > 0 && rows > maxRows) || (maxBytes > 0 && bytes > maxBytes)) {
             throw new CdcTransactionTooLargeException(rows, bytes, maxRows, maxBytes,
+                    observedHeapGrowth(),
                     "a savepoint snapshot duplicated " + heldRows + " buffered row(s)");
         }
     }
@@ -95,6 +118,7 @@ final class CdcTransactionBudget {
     void reset() {
         rows = 0;
         bytes = 0;
+        startUsedHeap = usedHeap.getAsLong();
     }
 
     /**
@@ -117,20 +141,96 @@ final class CdcTransactionBudget {
 
     /** Fatal, non-transient: retrying replays the same transaction and cannot succeed. */
     static final class CdcTransactionTooLargeException extends IllegalStateException {
-        CdcTransactionTooLargeException(long rows, long bytes, long maxRows, long maxBytes) {
-            this(rows, bytes, maxRows, maxBytes, null);
+        private final long rows;
+        private final long bytes;
+        private final long maxRows;
+        private final long maxBytes;
+        private final long observedHeapGrowth;
+
+        CdcTransactionTooLargeException(long rows, long bytes, long maxRows, long maxBytes,
+                                        long observedHeapGrowth) {
+            this(rows, bytes, maxRows, maxBytes, observedHeapGrowth, null);
         }
 
         CdcTransactionTooLargeException(long rows, long bytes, long maxRows, long maxBytes,
-                                        String detail) {
-            super(TOO_LARGE_MARKER + ": " + rows + " row(s), about " + bytes
-                    + " byte(s) buffered for one source transaction"
-                    + (detail == null ? "" : "; " + detail)
-                    + " (limits: "
-                    + describe(maxRows, "rows") + ", " + describe(maxBytes, "bytes")
-                    + "). Apply the source transaction in smaller batches, raise"
-                    + " sync.cdc.max-transaction-rows / sync.cdc.max-transaction-bytes,"
-                    + " or switch this project to polling capture.");
+                                        long observedHeapGrowth, String detail) {
+            super(message(rows, bytes, maxRows, maxBytes, observedHeapGrowth, detail));
+            this.rows = rows;
+            this.bytes = bytes;
+            this.maxRows = maxRows;
+            this.maxBytes = maxBytes;
+            this.observedHeapGrowth = Math.max(0L, observedHeapGrowth);
+        }
+
+        /** Rows buffered when the budget tripped. */
+        long rows() {
+            return rows;
+        }
+
+        /** Estimated bytes buffered when the budget tripped. */
+        long bytes() {
+            return bytes;
+        }
+
+        long maxRows() {
+            return maxRows;
+        }
+
+        long maxBytes() {
+            return maxBytes;
+        }
+
+        /** Heap growth measured from transaction start to the trip; never negative. */
+        long observedHeapGrowth() {
+            return observedHeapGrowth;
+        }
+
+        private static String message(long rows, long bytes, long maxRows, long maxBytes,
+                                      long observedHeapGrowth, String detail) {
+            boolean rowTripped = maxRows > 0 && rows > maxRows;
+            boolean byteTripped = maxBytes > 0 && bytes > maxBytes;
+            String dimension = rowTripped && byteTripped ? "rows+bytes"
+                    : rowTripped ? "rows" : "bytes";
+            StringBuilder text = new StringBuilder(TOO_LARGE_MARKER)
+                    .append(": ").append(rows).append(" row(s), about ").append(bytes)
+                    .append(" byte(s) buffered for one source transaction")
+                    .append(detail == null ? "" : "; " + detail)
+                    .append(" (limits: ")
+                    .append(describe(maxRows, "rows")).append(", ")
+                    .append(describe(maxBytes, "bytes"))
+                    .append("; tripped on ").append(dimension)
+                    .append("; observed heap growth about ")
+                    .append(Math.max(0L, observedHeapGrowth)).append(" byte(s))");
+            // Suggest only the dimension(s) that actually crossed: raising the other one
+            // does not help, and a number next to it reads like advice to change it too.
+            text.append(". Suggested: ");
+            boolean first = true;
+            if (rowTripped) {
+                text.append("sync.cdc.max-transaction-rows >= ")
+                        .append(recommended(maxRows, rows));
+                first = false;
+            }
+            if (byteTripped) {
+                if (!first) {
+                    text.append(", ");
+                }
+                text.append("sync.cdc.max-transaction-bytes >= ")
+                        .append(recommended(maxBytes, bytes));
+            }
+            text.append(" with a JVM heap that holds them (about 3x the buffered estimate),"
+                    + " apply the source transaction in smaller batches, or switch this"
+                    + " project to polling capture.");
+            return text.toString();
+        }
+
+        /** Half again the observed amount: room for a rerun, not a guess at a new ceiling. */
+        private static long recommended(long limit, long trip) {
+            if (limit <= 0) {
+                return 0L;
+            }
+            long observed = Math.max(limit, trip);
+            long grown = observed > Long.MAX_VALUE / 3 * 2 ? Long.MAX_VALUE : observed * 3 / 2;
+            return Math.max(limit, grown);
         }
 
         private static String describe(long limit, String unit) {

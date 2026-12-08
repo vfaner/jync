@@ -106,7 +106,8 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
      */
     private final CdcTargetRepairService targetRepair;
     private final YStreamTransactionAssembler tx = new YStreamTransactionAssembler();
-    private final CdcTransactionBudget budget;
+    /** Replaced after an escalation so the replay uses the raised limit. */
+    private CdcTransactionBudget budget;
     private final CdcChangeWindowLogger windowLogger;
     private final BindingSupplier bindings = new BindingSupplier();
     /** Last time each table+operation warned about a keyless row; see {@link #skipWithoutKey}. */
@@ -206,7 +207,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         this.opsFactory = opsFactory;
         this.targetTransactions = targetTransactions;
         this.targetRepair = targetRepair;
-        this.budget = CdcTransactionBudget.from(properties);
+        this.budget = CdcBudgetEscalation.budgetFor(project.getId(), properties);
         this.windowLogger = new CdcChangeWindowLogger(project.getId(), stats, stateWriter,
                 taskStore, properties.getCdc().getChangeWindowMs());
     }
@@ -338,6 +339,20 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                             + repair.status() + ": " + repair.detail()),
                             CdcFailureClassifier.Kind.TARGET_TABLE_MISSING);
                     break;
+                }
+                // A transaction the buffer limit refused is retried once the limit is
+                // raised, provided the heap can afford it; the position never advanced,
+                // so the next open replays the very same transaction.
+                String escalationNote = CdcBudgetEscalation.escalateIfTooLarge(projectId, failure, properties);
+                if (escalationNote != null) {
+                    stats.setLastError(null);
+                    stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
+                            ChangeType.INFO, escalationNote, true, 0L);
+                    // This consumer keeps one budget across reconnects (unlike the
+                    // per-connection budgets of the other engines): swap it for one with
+                    // the raised limits before the replay starts.
+                    budget = CdcBudgetEscalation.budgetFor(projectId, properties);
+                    continue;
                 }
                 if (kind != CdcFailureClassifier.Kind.TRANSIENT || applyStrikeOut()) {
                     if (!lock.renew()) {
@@ -886,6 +901,10 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         budget.reset();
         // A transaction genuinely landed: earlier failed cycles are old news.
         applyFailures.set(0);
+        if (CdcBudgetEscalation.installed() != null) {
+            // The retry allowance refills; the raised limit itself stays.
+            CdcBudgetEscalation.installed().committed(project.getId());
+        }
         if (targetRepair != null) {
             // A committed transaction proves the target is healthy again, so a later
             // deletion gets the full repair budget instead of the exhausted one.

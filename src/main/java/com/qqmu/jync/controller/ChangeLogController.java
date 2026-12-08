@@ -1,10 +1,14 @@
 package com.qqmu.jync.controller;
 
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.stream.Collectors;
+
+import jakarta.persistence.criteria.Predicate;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.MessageSource;
@@ -14,6 +18,8 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -32,9 +38,15 @@ import com.qqmu.jync.repository.EtlBatchRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.repository.EtlBatchRunRepository;
 import com.qqmu.jync.repository.EtlRunRepository;
+import com.qqmu.jync.repository.EtlWorkflowRepository;
+import com.qqmu.jync.repository.EtlWorkflowRunRepository;
+import com.qqmu.jync.service.etl.EtlWorkflowService;
 import com.qqmu.jync.model.MigrationRun;
 import com.qqmu.jync.model.EtlBatchRun;
 import com.qqmu.jync.model.EtlRun;
+import com.qqmu.jync.model.EtlWorkflow;
+import com.qqmu.jync.model.EtlWorkflowRun;
+import com.qqmu.jync.model.EtlWorkflowRunStatus;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.service.AdminAuditService;
 import com.qqmu.jync.service.ChangeLogService;
@@ -77,6 +89,13 @@ public class ChangeLogController {
     @Autowired(required = false)
     private EtlBatchRepository etlBatchRepository;
     @Autowired(required = false)
+    private EtlWorkflowRepository etlWorkflowRepository;
+    @Autowired(required = false)
+    private EtlWorkflowRunRepository etlWorkflowRunRepository;
+    /** Date purge of workflow runs also drops their node rows, in one transaction. */
+    @Autowired(required = false)
+    private EtlWorkflowService etlWorkflowService;
+    @Autowired(required = false)
     private MigrationRunRepository migrationRunRepository;
     @Autowired(required = false)
     private MigrationTaskRepository migrationTaskRepository;
@@ -101,6 +120,11 @@ public class ChangeLogController {
                        @RequestParam(required = false) Long etlTaskId,
                        @RequestParam(required = false) Long etlBatchId,
                        @RequestParam(required = false) Boolean etlSuccess,
+                       @RequestParam(required = false) String etlName,
+                       @RequestParam(required = false) String etlWorkflowStatus,
+                       @RequestParam(required = false) String etlTimeField,
+                       @RequestParam(required = false) String etlFrom,
+                       @RequestParam(required = false) String etlTo,
                        @RequestParam(required = false) String migrationStatus,
                        @RequestParam(defaultValue = "1") Integer page,
                        @RequestParam(required = false) Integer size,
@@ -109,7 +133,9 @@ public class ChangeLogController {
                        Model model) {
         String logType = type == null ? "SYNC" : type.trim().toUpperCase(Locale.ROOT);
         if ("ETL".equals(logType)) {
-            return listEtl(etlView, etlTaskId, etlBatchId, etlSuccess, page, size, spanL, spanR, model);
+            return listEtl(etlView, etlTaskId, etlBatchId, etlSuccess, etlName,
+                    etlWorkflowStatus, etlTimeField, etlFrom, etlTo,
+                    page, size, spanL, spanR, model);
         }
         if ("MIGRATION".equals(logType)) {
             return listMigration(migrationStatus, page, size, spanL, spanR, model);
@@ -148,63 +174,297 @@ public class ChangeLogController {
     }
 
     private String listEtl(String view, Long etlTaskId, Long etlBatchId, Boolean success,
+                           String etlName, String etlWorkflowStatus,
+                           String etlTimeField, String etlFrom, String etlTo,
                            Integer page, Integer size, Integer spanL, Integer spanR,
                            Model model) {
-        String etlView = "BATCHES".equalsIgnoreCase(view) ? "BATCHES" : "TASKS";
+        String etlView = "WORKFLOWS".equalsIgnoreCase(view) ? "WORKFLOWS"
+                : ("BATCHES".equalsIgnoreCase(view) ? "BATCHES" : "TASKS");
+        String name = etlName == null || etlName.isBlank() ? null : etlName.trim();
+        boolean byStarted = !"FINISHED".equalsIgnoreCase(etlTimeField);
+        Instant from = startOfDay(etlFrom);
+        Instant to = startOfNextDay(etlTo);
+        if ("WORKFLOWS".equals(etlView)) {
+            return listWorkflowRuns(name, etlWorkflowStatus, byStarted, from, to,
+                    etlFrom, etlTo, page, size, spanL, spanR, model);
+        }
         boolean tasksView = "TASKS".equals(etlView);
-        // Only the visible sub-tab's history and labels are read: the hidden block is not
-        // rendered, so querying it would cost a second count+page on every visit.
+        List<Long> nameIds = resolveNameIds(tasksView, name);
+
         long total;
         Pager pager;
         Page<EtlRun> taskRuns;
         Page<EtlBatchRun> batchRuns;
         if (tasksView) {
-            total = etlRunRepository == null ? 0L : etlRunRepository.countSearch(etlTaskId, success);
+            Specification<EtlRun> spec = taskRunSpec(etlTaskId,
+                    etlTaskId == null ? nameIds : null, success, from, to, byStarted);
+            total = etlRunRepository == null ? 0L : etlRunRepository.count(spec);
             pager = Pager.of(page, size, total, spanL, spanR);
-            PageRequest request = PageRequest.of(pager.getPage() - 1, pager.getSize());
-            taskRuns = etlRunRepository == null
-                    ? Page.empty(request)
-                    : new PageImpl<>(etlRunRepository.search(etlTaskId, success, request),
-                            request, total);
+            PageRequest request = PageRequest.of(pager.getPage() - 1, pager.getSize(),
+                    Sort.by(Sort.Direction.DESC, "occurredAt"));
+            List<EtlRun> rows = etlRunRepository == null || total == 0
+                    ? List.of()
+                    : etlRunRepository.findAll(spec, request).getContent();
+            taskRuns = new PageImpl<>(rows, request, total);
             batchRuns = Page.empty(PageRequest.of(0, pager.getSize()));
-            model.addAttribute("pager", pager);
         } else {
-            total = etlBatchRunRepository == null
-                    ? 0L : etlBatchRunRepository.countSearch(etlBatchId, success);
+            Specification<EtlBatchRun> spec = batchRunSpec(etlBatchId,
+                    etlBatchId == null ? nameIds : null, success, from, to, byStarted);
+            total = etlBatchRunRepository == null ? 0L : etlBatchRunRepository.count(spec);
             pager = Pager.of(page, size, total, spanL, spanR);
-            PageRequest request = PageRequest.of(pager.getPage() - 1, pager.getSize());
-            batchRuns = etlBatchRunRepository == null
-                    ? Page.empty(request)
-                    : new PageImpl<>(etlBatchRunRepository.search(etlBatchId, success, request),
-                            request, total);
+            PageRequest request = PageRequest.of(pager.getPage() - 1, pager.getSize(),
+                    Sort.by(Sort.Direction.DESC, "startedAt"));
+            List<EtlBatchRun> rows = etlBatchRunRepository == null || total == 0
+                    ? List.of()
+                    : etlBatchRunRepository.findAll(spec, request).getContent();
+            batchRuns = new PageImpl<>(rows, request, total);
             taskRuns = Page.empty(PageRequest.of(0, pager.getSize()));
-            model.addAttribute("pager", pager);
         }
+        model.addAttribute("pager", pager);
+
+        // Only the visible page's names are read now that the dropdowns are gone.
         Map<Long, String> taskNames = new HashMap<>();
         Map<Long, String> batchNames = new HashMap<>();
-        List<EtlTaskRepository.NameOption> etlTasks =
-                !tasksView || etlTaskRepository == null ? List.of() : etlTaskRepository.findNameOptions();
-        List<EtlBatchRepository.NameOption> etlBatches =
-                tasksView || etlBatchRepository == null ? List.of() : etlBatchRepository.findNameOptions();
-        for (EtlTaskRepository.NameOption task : etlTasks) {
-            taskNames.put(task.getId(), task.getName());
+        if (tasksView && etlTaskRepository != null) {
+            List<Long> ids = taskRuns.getContent().stream()
+                    .map(EtlRun::getEtlTaskId).filter(id -> id != null).distinct().toList();
+            etlTaskRepository.findAllById(ids)
+                    .forEach(task -> taskNames.put(task.getId(), task.getName()));
         }
-        for (EtlBatchRepository.NameOption batch : etlBatches) {
-            batchNames.put(batch.getId(), batch.getName());
+        if (!tasksView && etlBatchRepository != null) {
+            List<Long> ids = batchRuns.getContent().stream()
+                    .map(EtlBatchRun::getBatchId).filter(id -> id != null).distinct().toList();
+            etlBatchRepository.findAllById(ids)
+                    .forEach(batch -> batchNames.put(batch.getId(), batch.getName()));
         }
+
+        // Deep links still filter by id; show that object's name in the text box so the
+        // filter is visible and can be replaced by typing.
+        String nameValue = name;
+        if (nameValue == null) {
+            if (tasksView && etlTaskId != null && etlTaskRepository != null) {
+                nameValue = etlTaskRepository.findById(etlTaskId)
+                        .map(task -> task.getName()).orElse(null);
+            } else if (!tasksView && etlBatchId != null && etlBatchRepository != null) {
+                nameValue = etlBatchRepository.findById(etlBatchId)
+                        .map(batch -> batch.getName()).orElse(null);
+            }
+        }
+
         model.addAttribute("logType", "ETL");
         model.addAttribute("etlView", etlView);
         model.addAttribute("taskRuns", taskRuns);
         model.addAttribute("batchRuns", batchRuns);
+        model.addAttribute("workflowRuns", Page.empty(PageRequest.of(0, pager.getSize())));
         model.addAttribute("taskNames", taskNames);
         model.addAttribute("batchNames", batchNames);
-        model.addAttribute("etlTasks", etlTasks);
-        model.addAttribute("etlBatches", etlBatches);
+        model.addAttribute("workflowNames", Map.of());
         model.addAttribute("etlTaskId", etlTaskId);
         model.addAttribute("etlBatchId", etlBatchId);
         model.addAttribute("etlSuccess", success);
+        model.addAttribute("etlName", nameValue);
+        model.addAttribute("etlWorkflowStatus", null);
+        model.addAttribute("etlTimeField", byStarted ? "STARTED" : "FINISHED");
+        model.addAttribute("etlFrom", etlFrom);
+        model.addAttribute("etlTo", etlTo);
+        model.addAttribute("etlRangeText", rangeText(etlFrom, etlTo));
         model.addAttribute("purgeMaxDate", LogPurgeDates.maxSelectable().toString());
         return "change-logs-task";
+    }
+
+    /** The ETL tab's third sub-view: workflow runs, with the same name/status/time filtering. */
+    private String listWorkflowRuns(String name, String workflowStatus, boolean byStarted,
+                                    Instant from, Instant to, String etlFrom, String etlTo,
+                                    Integer page, Integer size, Integer spanL, Integer spanR,
+                                    Model model) {
+        EtlWorkflowRunStatus status = parseWorkflowStatus(workflowStatus);
+        List<Long> nameIds = name == null ? null
+                : etlWorkflowRepository == null ? List.of()
+                : etlWorkflowRepository.findByNameContainingIgnoreCase(name).stream()
+                        .map(EtlWorkflow::getId).toList();
+        Specification<EtlWorkflowRun> spec =
+                workflowRunSpec(nameIds, status, from, to, byStarted);
+        long total = etlWorkflowRunRepository == null
+                ? 0L : etlWorkflowRunRepository.count(spec);
+        Pager pager = Pager.of(page, size, total, spanL, spanR);
+        PageRequest request = PageRequest.of(pager.getPage() - 1, pager.getSize(),
+                Sort.by(Sort.Direction.DESC, "startedAt"));
+        List<EtlWorkflowRun> rows = etlWorkflowRunRepository == null || total == 0
+                ? List.of()
+                : etlWorkflowRunRepository.findAll(spec, request).getContent();
+        Map<Long, String> workflowNames = new HashMap<>();
+        if (etlWorkflowRepository != null && !rows.isEmpty()) {
+            List<Long> ids = rows.stream().map(EtlWorkflowRun::getWorkflowId)
+                    .filter(id -> id != null).distinct().toList();
+            etlWorkflowRepository.findAllById(ids)
+                    .forEach(workflow -> workflowNames.put(workflow.getId(), workflow.getName()));
+        }
+        model.addAttribute("logType", "ETL");
+        model.addAttribute("etlView", "WORKFLOWS");
+        model.addAttribute("pager", pager);
+        model.addAttribute("workflowRuns", new PageImpl<>(rows, request, total));
+        model.addAttribute("workflowNames", workflowNames);
+        model.addAttribute("taskRuns", Page.empty(PageRequest.of(0, pager.getSize())));
+        model.addAttribute("batchRuns", Page.empty(PageRequest.of(0, pager.getSize())));
+        model.addAttribute("taskNames", Map.of());
+        model.addAttribute("batchNames", Map.of());
+        model.addAttribute("etlName", name);
+        model.addAttribute("etlWorkflowStatus", status == null ? null : status.name());
+        model.addAttribute("etlTaskId", null);
+        model.addAttribute("etlBatchId", null);
+        model.addAttribute("etlSuccess", null);
+        model.addAttribute("etlTimeField", byStarted ? "STARTED" : "FINISHED");
+        model.addAttribute("etlFrom", etlFrom);
+        model.addAttribute("etlTo", etlTo);
+        model.addAttribute("etlRangeText", rangeText(etlFrom, etlTo));
+        model.addAttribute("purgeMaxDate", LogPurgeDates.maxSelectable().toString());
+        return "change-logs-task";
+    }
+
+    /** Fuzzy name -> ids for the task/batch views; null means "no name filter". */
+    private List<Long> resolveNameIds(boolean tasksView, String name) {
+        if (name == null) {
+            return null;
+        }
+        if (tasksView) {
+            return etlTaskRepository == null ? List.of()
+                    : etlTaskRepository.findNameOptionsByNameContaining(name).stream()
+                            .map(EtlTaskRepository.NameOption::getId).toList();
+        }
+        return etlBatchRepository == null ? List.of()
+                : etlBatchRepository.findNameOptionsByNameContaining(name).stream()
+                        .map(EtlBatchRepository.NameOption::getId).toList();
+    }
+
+    private static Specification<EtlRun> taskRunSpec(Long taskId, List<Long> nameIds,
+            Boolean success, Instant from, Instant to, boolean byStarted) {
+        return (root, query, cb) -> {
+            List<Predicate> conditions = new ArrayList<>();
+            if (taskId != null) {
+                conditions.add(cb.equal(root.get("etlTaskId"), taskId));
+            } else if (nameIds != null) {
+                if (nameIds.isEmpty()) {
+                    return cb.disjunction();
+                }
+                conditions.add(root.get("etlTaskId").in(nameIds));
+            }
+            if (success != null) {
+                conditions.add(cb.equal(root.get("success"), success));
+            }
+            String field = byStarted ? "startedAt" : "occurredAt";
+            if (from != null) {
+                conditions.add(cb.greaterThanOrEqualTo(root.<Instant>get(field), from));
+            }
+            if (to != null) {
+                conditions.add(cb.lessThan(root.<Instant>get(field), to));
+            }
+            return conditions.isEmpty() ? cb.conjunction()
+                    : cb.and(conditions.toArray(new Predicate[0]));
+        };
+    }
+
+    private static Specification<EtlBatchRun> batchRunSpec(Long batchId, List<Long> nameIds,
+            Boolean success, Instant from, Instant to, boolean byStarted) {
+        return (root, query, cb) -> {
+            List<Predicate> conditions = new ArrayList<>();
+            if (batchId != null) {
+                conditions.add(cb.equal(root.get("batchId"), batchId));
+            } else if (nameIds != null) {
+                if (nameIds.isEmpty()) {
+                    return cb.disjunction();
+                }
+                conditions.add(root.get("batchId").in(nameIds));
+            }
+            if (success != null) {
+                conditions.add(cb.equal(root.get("success"), success));
+            }
+            String field = byStarted ? "startedAt" : "finishedAt";
+            if (from != null) {
+                conditions.add(cb.greaterThanOrEqualTo(root.<Instant>get(field), from));
+            }
+            if (to != null) {
+                conditions.add(cb.lessThan(root.<Instant>get(field), to));
+            }
+            return conditions.isEmpty() ? cb.conjunction()
+                    : cb.and(conditions.toArray(new Predicate[0]));
+        };
+    }
+
+    private static Specification<EtlWorkflowRun> workflowRunSpec(List<Long> workflowIds,
+            EtlWorkflowRunStatus status, Instant from, Instant to, boolean byStarted) {
+        return (root, query, cb) -> {
+            List<Predicate> conditions = new ArrayList<>();
+            if (workflowIds != null) {
+                if (workflowIds.isEmpty()) {
+                    return cb.disjunction();
+                }
+                conditions.add(root.get("workflowId").in(workflowIds));
+            }
+            if (status != null) {
+                conditions.add(cb.equal(root.get("status"), status));
+            }
+            String field = byStarted ? "startedAt" : "finishedAt";
+            if (from != null) {
+                conditions.add(cb.greaterThanOrEqualTo(root.<Instant>get(field), from));
+            }
+            if (to != null) {
+                conditions.add(cb.lessThan(root.<Instant>get(field), to));
+            }
+            return conditions.isEmpty() ? cb.conjunction()
+                    : cb.and(conditions.toArray(new Predicate[0]));
+        };
+    }
+
+    /** The range picker's display text: both ends, or the one bound that is set. */
+    private static String rangeText(String from, String to) {
+        if (from == null && to == null) {
+            return "";
+        }
+        if (from != null && to != null) {
+            return from + " ~ " + to;
+        }
+        return from != null ? "\u2265 " + from : "\u2264 " + to;
+    }
+
+    /**
+     * Date-only filter start, in the server's zone (same clock as every scheduled/displayed
+     * time). Blank or unparseable input means "no bound".
+     */
+    private static Instant startOfDay(String date) {
+        if (date == null || date.isBlank()) {
+            return null;
+        }
+        try {
+            return java.time.LocalDate.parse(date.trim())
+                    .atStartOfDay(java.time.ZoneId.systemDefault()).toInstant();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** Exclusive upper bound: the selected end day is included as a whole day. */
+    private static Instant startOfNextDay(String date) {
+        if (date == null || date.isBlank()) {
+            return null;
+        }
+        try {
+            return java.time.LocalDate.parse(date.trim()).plusDays(1)
+                    .atStartOfDay(java.time.ZoneId.systemDefault()).toInstant();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** Blank/invalid statuses mean "all", like the task/batch views' success filter. */
+    private static EtlWorkflowRunStatus parseWorkflowStatus(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return EtlWorkflowRunStatus.valueOf(raw.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     private String listMigration(String status, Integer page, Integer size, Integer spanL,
@@ -268,6 +528,8 @@ public class ChangeLogController {
                                      @RequestParam(required = false) Long etlTaskId,
                                      @RequestParam(required = false) Long etlBatchId,
                                      @RequestParam(required = false) Boolean etlSuccess,
+                                     @RequestParam(required = false) String etlName,
+                                     @RequestParam(required = false) String etlWorkflowStatus,
                                      @RequestParam(required = false) String migrationStatus) {
         java.time.LocalDate day;
         try {
@@ -279,18 +541,62 @@ public class ChangeLogController {
         try {
             if ("ETL".equals(logType)) {
                 java.time.Instant cutoff = LogPurgeDates.cutoffFor(day);
+                String name = etlName == null || etlName.isBlank() ? null : etlName.trim();
+                if ("WORKFLOWS".equalsIgnoreCase(etlView)) {
+                    if (etlWorkflowService == null) {
+                        throw new IllegalStateException("error.unexpected");
+                    }
+                    List<Long> workflowIds = null;
+                    if (name != null) {
+                        workflowIds = etlWorkflowRepository == null ? List.of()
+                                : etlWorkflowRepository.findByNameContainingIgnoreCase(name)
+                                        .stream().map(EtlWorkflow::getId).toList();
+                    }
+                    int removed = etlWorkflowService.purgeRunsBefore(cutoff, workflowIds,
+                            parseWorkflowStatus(etlWorkflowStatus));
+                    recordPurge(removed, day, "@scope:etl-workflows");
+                    return Map.of("success", true, "message", text("log.purge.success", removed));
+                }
                 boolean batches = "BATCHES".equalsIgnoreCase(etlView);
                 int removed;
                 if (batches) {
                     if (etlBatchRunRepository == null) {
                         throw new IllegalStateException("error.unexpected");
                     }
-                    removed = etlBatchRunRepository.purgeBefore(cutoff, etlBatchId, etlSuccess);
+                    List<Long> ids = null;
+                    if (etlBatchId == null && name != null) {
+                        ids = etlBatchRepository == null ? List.of()
+                                : etlBatchRepository.findNameOptionsByNameContaining(name)
+                                        .stream()
+                                        .map(EtlBatchRepository.NameOption::getId).toList();
+                    }
+                    if (etlBatchId != null) {
+                        removed = etlBatchRunRepository.purgeBefore(cutoff, etlBatchId, etlSuccess);
+                    } else if (ids != null) {
+                        removed = ids.isEmpty() ? 0
+                                : etlBatchRunRepository.purgeBeforeIds(cutoff, ids, etlSuccess);
+                    } else {
+                        removed = etlBatchRunRepository.purgeBefore(cutoff, null, etlSuccess);
+                    }
                 } else {
                     if (etlRunRepository == null) {
                         throw new IllegalStateException("error.unexpected");
                     }
-                    removed = etlRunRepository.purgeBefore(cutoff, etlTaskId, etlSuccess);
+                    List<Long> ids = null;
+                    if (etlTaskId == null && name != null) {
+                        ids = etlTaskRepository == null ? List.of()
+                                : etlTaskRepository.findNameOptionsByNameContaining(name)
+                                        .stream()
+                                        .map(EtlTaskRepository.NameOption::getId).toList();
+                    }
+                    if (etlTaskId != null) {
+                        removed = etlRunRepository.purgeBefore(cutoff, etlTaskId, etlSuccess);
+                    } else if (ids != null) {
+                        removed = ids.isEmpty() ? 0
+                                : etlRunRepository.purgeBeforeIds(cutoff, ids, etlSuccess);
+                    } else {
+                        removed = etlRunRepository.purgeBefore(cutoff, null, etlSuccess);
+                    }
                 }
                 recordPurge(removed, day, batches ? "@scope:etl-batches" : "@scope:etl-tasks");
                 return Map.of("success", true, "message", text("log.purge.success", removed));

@@ -378,6 +378,17 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                             CdcFailureClassifier.Kind.TARGET_TABLE_MISSING);
                     break;
                 }
+                // A transaction the buffer limit refused is retried once the limit is
+                // raised, provided the heap can afford it; the watermark never advanced,
+                // so the next cycle re-scans the very same transaction (the fold is built
+                // per cycle from the limits in force).
+                String escalationNote = CdcBudgetEscalation.escalateIfTooLarge(projectId, failure, properties);
+                if (escalationNote != null) {
+                    stats.setLastError(null);
+                    stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
+                            ChangeType.INFO, escalationNote, true, 0L);
+                    continue;
+                }
                 if (kind != CdcFailureClassifier.Kind.TRANSIENT || applyStrikeOut()) {
                     if (!lock.renew()) {
                         log.warn("SQLServer CDC consumer for project {} stopping: lease lost"
@@ -669,9 +680,8 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         // ORDER BY __$start_lsn, __$seqval): same-PK last-op-wins, op=3/op=4 pairs
         // delete the old PK when an UPDATE moved it, and transactions flush in
         // ascending txLsn order so advanceLsn stays monotonic across capture instances.
-        SqlServerTxFold fold = new SqlServerTxFold(
-                properties.getCdc().getMaxTransactionRows(),
-                properties.getCdc().getMaxTransactionBytes());
+        long[] txLimits = CdcBudgetEscalation.limitsFor(projectId, properties);
+        SqlServerTxFold fold = new SqlServerTxFold(txLimits[0], txLimits[1]);
         // How far this cycle may consume the window: a scan that stopped at its row budget
         // reports its last complete transaction, and the next cycle resumes there. The
         // earliest stop across capture instances wins (re-reading another instance's already
@@ -1208,6 +1218,10 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         positionStore.advanceLsn(projectId, txLsn);
         stats.recordPositionLsn(txLsn);
         applyFailures.set(0); // F-13: a landed transaction clears the strike-out tally
+        if (CdcBudgetEscalation.installed() != null) {
+            // The retry allowance refills; the raised limit itself stays.
+            CdcBudgetEscalation.installed().committed(projectId);
+        }
         if (targetRepair != null) {
             // A committed transaction proves the target is healthy again, so a later
             // deletion gets the full repair budget instead of the exhausted one.

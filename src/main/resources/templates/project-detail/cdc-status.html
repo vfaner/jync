@@ -121,6 +121,24 @@
                 <dt th:text="#{cdc.status.slot}">Replication slot</dt>
                 <dd><span class="chip mono" th:text="${cdcSlotName}">jync_17</span></dd>
             </div>
+            <!--/* 单个源事务的缓冲上限：超限先自动抬升(有界)再重放，仍不行才停车。
+                   抬升后的上限与已用次数直接显示，运维无需翻配置文件。 */-->
+            <div class="kv wide" th:if="${cdcTxBudget != null}">
+                <dt th:text="#{cdc.status.txBudget}">Transaction buffer</dt>
+                <dd>
+                    <span class="chip mono" th:unless="${cdcTxBudget.raised}"
+                          th:text="#{cdc.status.txBudget.value(${cdcTxBudget.configuredRows}, ${cdcTxBudget.configuredBytesLabel})}">rows 1000000 / 512 MiB</span>
+                    <!--/* 计数为 0 表示「本笔事务成功后又重新可抬升」，上限仍在：
+                           此时只报上限，不显示 0/2 免得读成「还没抬升过」。 */-->
+                    <span class="chip mono" th:if="${cdcTxBudget.raised and cdcTxBudget.escalations > 0}"
+                          th:classappend="'badge-warn'"
+                          th:text="#{cdc.status.txBudget.raised(${cdcTxBudget.effectiveRows}, ${cdcTxBudget.effectiveBytesLabel}, ${cdcTxBudget.escalations}, ${cdcTxBudget.maxEscalations})}">raised</span>
+                    <span class="chip mono" th:if="${cdcTxBudget.raised and cdcTxBudget.escalations == 0}"
+                          th:classappend="'badge-warn'"
+                          th:text="#{cdc.status.txBudget.raisedPlain(${cdcTxBudget.effectiveRows}, ${cdcTxBudget.effectiveBytesLabel})}">raised</span>
+                    <div class="small muted" th:text="#{cdc.status.txBudget.help}">help</div>
+                </dd>
+            </div>
             <th:block th:if="${stats != null}">
                 <!--/* 「上次事件」而不是「落后 N 秒」:源库空闲时后者会一直涨,读起来像永远
                        追不上;这里给的是处理时刻,没有事件就是 —。 */-->

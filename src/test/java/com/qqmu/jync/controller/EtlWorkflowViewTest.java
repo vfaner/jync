@@ -2,7 +2,10 @@ package com.qqmu.jync.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -171,6 +174,7 @@ class EtlWorkflowViewTest {
         when(workflowService.findById(3L)).thenReturn(Optional.of(workflow));
         when(workflowService.runsOf(anyLong(), org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(List.of(run));
+        when(workflowService.countRuns(3L)).thenReturn(6L);
         when(workflowService.nodeRunsOf(9L)).thenReturn(List.of(nodeRun));
         when(workflowRunner.runOf(9L)).thenReturn(Optional.of(run));
         when(workflowRunner.nodeTaskNames(9L)).thenReturn(java.util.Map.of(42L, "dim-date"));
@@ -181,7 +185,13 @@ class EtlWorkflowViewTest {
                 .contains("dim-date")
                 .contains("/etl/42")
                 .contains("data-refresh-url=\"/etl/workflows/runs/9/card\"")
+                // Only the newest five runs are listed; the rest lives in the change log.
+                .contains("Showing the latest 1 of 6 runs")
+                .contains("View full history")
+                .contains("etlView=WORKFLOWS")
+                .contains("etlName=mon")
                 .doesNotContain("error.etl.workflow.depFailed");
+        verify(workflowService).runsOf(eq(3L), eq(5));
 
         String fragment = mvc.perform(get("/etl/workflows/runs/9/card").with(asAdmin()))
                 .andExpect(status().isOk())
@@ -229,6 +239,8 @@ class EtlWorkflowViewTest {
         String html = page("/etl/workflows/5?run=12");
 
         assertThat(html).contains("wf-monitor-canvas")
+                .contains("data-keep-scroll=\"wf-monitor\"")
+                .contains("wf-monitor-legend")
                 .contains("status-SUCCESS")
                 .contains("status-FAILED")
                 .contains("status-BLOCKED")

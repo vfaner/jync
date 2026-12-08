@@ -32,30 +32,22 @@
             <a class="seg-btn" th:classappend="${etlView == 'BATCHES'} ? 'is-active' : ''"
                th:href="@{/change-logs(type='ETL',etlView='BATCHES')}"
                th:text="#{log.etlBatchRuns}">ETL batch runs</a>
+            <a class="seg-btn" th:classappend="${etlView == 'WORKFLOWS'} ? 'is-active' : ''"
+               th:href="@{/change-logs(type='ETL',etlView='WORKFLOWS')}"
+               th:text="#{log.etlWorkflowRuns}">ETL workflow runs</a>
         </div>
         <form method="get" th:action="@{/change-logs}" class="card" style="margin-bottom:16px">
             <input type="hidden" name="type" value="ETL">
             <input type="hidden" name="etlView" th:value="${etlView}">
             <div class="card-body" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">
-                <div class="field" style="margin:0" th:if="${etlView == 'TASKS'}">
-                    <label for="etlTaskId" th:text="#{log.etlTaskRuns}">ETL task</label>
-                    <select class="select" id="etlTaskId" name="etlTaskId">
-                        <option value="" th:text="#{log.all}">All</option>
-                        <option th:each="task : ${etlTasks}" th:value="${task.id}"
-                                th:selected="${etlTaskId != null and task.id == etlTaskId}"
-                                th:text="${task.name}">task</option>
-                    </select>
+                <!--/* 名称模糊搜索取代原来的下拉框：任务/批次多了以后按名字找比翻列表快。 */-->
+                <div class="field" style="margin:0;flex:0 1 300px">
+                    <label for="etlName" th:text="#{common.name}">Name</label>
+                    <input class="input" id="etlName" name="etlName" type="search"
+                           autocomplete="off" th:value="${etlName}"
+                           th:placeholder="#{log.filter.namePlaceholder}">
                 </div>
-                <div class="field" style="margin:0" th:if="${etlView == 'BATCHES'}">
-                    <label for="etlBatchId" th:text="#{log.etlBatchRuns}">ETL batch</label>
-                    <select class="select" id="etlBatchId" name="etlBatchId">
-                        <option value="" th:text="#{log.all}">All</option>
-                        <option th:each="batch : ${etlBatches}" th:value="${batch.id}"
-                                th:selected="${etlBatchId != null and batch.id == etlBatchId}"
-                                th:text="${batch.name}">batch</option>
-                    </select>
-                </div>
-                <div class="field" style="margin:0">
+                <div class="field" style="margin:0" th:if="${etlView != 'WORKFLOWS'}">
                     <label for="etlSuccess" th:text="#{common.status}">Status</label>
                     <select class="select" id="etlSuccess" name="etlSuccess">
                         <option value="" th:text="#{log.all}">All</option>
@@ -65,13 +57,56 @@
                                 th:text="#{etl.result.status.FAILED}">Failed</option>
                     </select>
                 </div>
-                <button type="submit" class="btn btn-ghost btn-sm" th:text="#{etl.monitor.apply}">Apply</button>
+                <div class="field" style="margin:0" th:if="${etlView == 'WORKFLOWS'}">
+                    <label for="etlWorkflowStatus" th:text="#{common.status}">Status</label>
+                    <select class="select" id="etlWorkflowStatus" name="etlWorkflowStatus">
+                        <option value="" th:text="#{log.all}">All</option>
+                        <option value="SUCCESS" th:selected="${etlWorkflowStatus == 'SUCCESS'}"
+                                th:text="#{wf.status.SUCCESS}">Success</option>
+                        <option value="FAILED" th:selected="${etlWorkflowStatus == 'FAILED'}"
+                                th:text="#{wf.status.FAILED}">Failed</option>
+                        <option value="RUNNING" th:selected="${etlWorkflowStatus == 'RUNNING'}"
+                                th:text="#{wf.status.RUNNING}">Running</option>
+                        <option value="CANCELED" th:selected="${etlWorkflowStatus == 'CANCELED'}"
+                                th:text="#{wf.status.CANCELED}">Canceled</option>
+                    </select>
+                </div>
+                <!--/* 时间范围：单个范围选择器，第一次点开始日、第二次点结束日。
+                       日期闭区间（今天可选，包含当天）。 */-->
+                <div class="field" style="margin:0;flex:0 1 130px">
+                    <label for="etlTimeField" th:text="#{log.filter.timeField}">Time field</label>
+                    <select class="select" id="etlTimeField" name="etlTimeField">
+                        <option value="STARTED" th:selected="${etlTimeField == 'STARTED'}"
+                                th:text="#{log.filter.timeStarted}">Start time</option>
+                        <option value="FINISHED" th:selected="${etlTimeField == 'FINISHED'}"
+                                th:text="#{log.filter.timeFinished}">Finish time</option>
+                    </select>
+                </div>
+                <div class="field" style="margin:0;flex:0 1 240px">
+                    <label for="etlRange" th:text="#{log.filter.timeRange}">Time range</label>
+                    <div class="date-field" data-role="range-date-field">
+                        <input type="text" class="input date-input" id="etlRange" readonly
+                               autocomplete="off" data-role="range-date"
+                               th:value="${etlRangeText}"
+                               th:placeholder="#{log.filter.rangePlaceholder}">
+                        <svg class="ico date-ico" aria-hidden="true"><use href="#calendar"/></svg>
+                        <div class="date-pop" data-role="date-pop" hidden></div>
+                    </div>
+                    <input type="hidden" name="etlFrom" th:value="${etlFrom}">
+                    <input type="hidden" name="etlTo" th:value="${etlTo}">
+                </div>
+                <div style="margin-left:auto;display:flex;gap:8px">
+                    <button type="submit" class="btn btn-ghost" th:text="#{etl.monitor.apply}">Apply</button>
+                    <a class="btn btn-ghost"
+                       th:href="@{/change-logs(type='ETL',etlView=${etlView})}"
+                       th:text="#{common.reset}">Reset</a>
+                </div>
             </div>
         </form>
 
         <th:block th:if="${etlView == 'TASKS'}">
         <div class="card" style="margin-bottom:16px"
-             th:with="pagerBase=@{/change-logs(type='ETL',etlView='TASKS',etlTaskId=${etlTaskId},etlSuccess=${etlSuccess})}">
+             th:with="pagerBase=@{/change-logs(type='ETL',etlView='TASKS',etlTaskId=${etlTaskId},etlName=${etlName},etlSuccess=${etlSuccess},etlTimeField=${etlTimeField},etlFrom=${etlFrom},etlTo=${etlTo})}">
             <div class="card-head">
                 <h2><svg class="ico"><use href="#list-check"/></svg>
                     <span th:text="#{log.etlTaskRuns}">ETL task runs</span></h2>
@@ -145,7 +180,7 @@
 
         <th:block th:if="${etlView == 'BATCHES'}">
         <div class="card"
-             th:with="pagerBase=@{/change-logs(type='ETL',etlView='BATCHES',etlBatchId=${etlBatchId},etlSuccess=${etlSuccess})}">
+             th:with="pagerBase=@{/change-logs(type='ETL',etlView='BATCHES',etlBatchId=${etlBatchId},etlName=${etlName},etlSuccess=${etlSuccess},etlTimeField=${etlTimeField},etlFrom=${etlFrom},etlTo=${etlTo})}">
             <div class="card-head">
                 <h2><svg class="ico"><use href="#diagram-3"/></svg>
                     <span th:text="#{log.etlBatchRuns}">ETL batch runs</span></h2>
@@ -210,6 +245,73 @@
         </div>
     </th:block>
 
+        <th:block th:if="${etlView == 'WORKFLOWS'}">
+        <div class="card"
+             th:with="pagerBase=@{/change-logs(type='ETL',etlView='WORKFLOWS',etlName=${etlName},etlWorkflowStatus=${etlWorkflowStatus},etlTimeField=${etlTimeField},etlFrom=${etlFrom},etlTo=${etlTo})}">
+            <div class="card-head">
+                <h2><svg class="ico"><use href="#diagram-3"/></svg>
+                    <span th:text="#{log.etlWorkflowRuns}">ETL workflow runs</span></h2>
+            </div>
+            <div class="card-body tight">
+                <div class="empty" th:if="${workflowRuns.totalElements == 0}">
+                    <p th:text="#{log.noEtlWorkflowRuns}">No workflow runs yet.</p>
+                </div>
+                <div class="tbl-wrap" th:unless="${workflowRuns.totalElements == 0}">
+                    <table class="tbl">
+                        <thead>
+                        <tr>
+                            <th th:text="#{common.name}">Name</th>
+                            <th th:text="#{etl.monitor.started}">Started</th>
+                            <th th:text="#{etl.monitor.finished}">Finished</th>
+                            <th th:text="#{etl.monitor.trigger}">Trigger</th>
+                            <th th:text="#{common.status}">Status</th>
+                            <th class="num" th:text="#{common.actions}">Actions</th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        <tr th:each="run : ${workflowRuns.content}">
+                            <td>
+                                <a class="name-link"
+                                   th:href="@{/etl/workflows/{id}(id=${run.workflowId})}"
+                                   th:attr="data-tip=#{log.workflow.openTip},data-tip-style='plain'"
+                                   th:text="${workflowNames.get(run.workflowId) != null
+                                            ? workflowNames.get(run.workflowId) : run.workflowId}">workflow</a>
+                            </td>
+                            <td class="small muted nowrap"
+                                th:text="${run.startedAt != null}
+                                         ? ${#temporals.format(run.startedAt, 'yyyy-MM-dd HH:mm:ss')}
+                                         : #{common.never}">—</td>
+                            <td class="small muted nowrap"
+                                th:text="${run.finishedAt != null}
+                                         ? ${#temporals.format(run.finishedAt, 'yyyy-MM-dd HH:mm:ss')}
+                                         : #{common.never}">—</td>
+                            <td class="small"
+                                th:text="${run.triggerType != null
+                                         ? #messages.msg('etl.run.trigger.' + run.triggerType) : '—'}">—</td>
+                            <td>
+                                <span class="badge"
+                                      th:classappend="${run.status.name() == 'SUCCESS'} ? 'badge-ok'
+                                                    : (${run.status.name() == 'RUNNING'} ? 'badge-brand'
+                                                    : (${run.status.name() == 'CANCELED'} ? 'badge-warn' : 'badge-danger'))"
+                                      th:text="#{${'wf.status.' + run.status.name()}}">—</span>
+                            </td>
+                            <td class="num">
+                                <a class="btn-icon"
+                                   th:href="@{/etl/workflows/{id}(id=${run.workflowId},run=${run.id})}"
+                                   th:attr="data-tip=#{log.etlRun.openTip},data-tip-style='plain'"
+                                   th:aria-label="#{log.etlRun.openTip}">
+                                    <svg class="ico"><use href="#eye"/></svg>
+                                </a>
+                            </td>
+                        </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            <div th:replace="~{fragments/pager :: pager(${pager}, ${pagerBase})}"></div>
+        </div>
+        </th:block>
+
         </th:block>
 
     <th:block th:if="${logType == 'MIGRATION'}">
@@ -230,7 +332,11 @@
                                 th:text="#{migration.run.status.RUNNING}">Running</option>
                     </select>
                 </div>
-                <button type="submit" class="btn btn-ghost btn-sm" th:text="#{etl.monitor.apply}">Apply</button>
+                <div style="margin-left:auto;display:flex;gap:8px">
+                    <button type="submit" class="btn btn-ghost" th:text="#{etl.monitor.apply}">Apply</button>
+                    <a class="btn btn-ghost" th:href="@{/change-logs(type='MIGRATION')}"
+                       th:text="#{common.reset}">Reset</a>
+                </div>
             </div>
         </form>
 
@@ -346,6 +452,9 @@
                 <input type="hidden" name="etlTaskId" th:value="${etlTaskId}" data-purge-scope>
                 <input type="hidden" name="etlBatchId" th:value="${etlBatchId}" data-purge-scope>
                 <input type="hidden" name="etlSuccess" th:value="${etlSuccess}" data-purge-scope>
+                <input type="hidden" name="etlName" th:value="${etlName}" data-purge-scope>
+                <input type="hidden" name="etlWorkflowStatus" th:value="${etlWorkflowStatus}"
+                       data-purge-scope>
                 <input type="hidden" name="migrationStatus" th:value="${migrationStatus}"
                        data-purge-scope>
             </div>
