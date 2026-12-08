@@ -499,6 +499,7 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 - 三种链路：Elasticsearch / OpenSearch → Easysearch；MongoDB → MongoDB；MongoDB → KingbaseES。
 - 复制的是运行那一刻的整个索引或集合，不是持续同步；重复运行 OVERWRITE 可让目标收敛。
 - 支持手动或 cron 定时、运行中取消，并保留最近 50 次运行历史。
+- 多实例部署下运行槽位走共享数据库租约（`migration:<任务 id>`，与 ETL 同一张租约表），不会两个节点同时跑同一任务；取消令牌是节点本地的，跨实例取消停不掉另一节点正在执行的那次运行。
 
 ## 专属迁移创建步骤
 

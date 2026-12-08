@@ -40,6 +40,10 @@ RocketMQ 目标的用户建议升级。
   4 次批量查询（id 投影避开 sync_config 大字段）；看板 ETL 活动曲线改在 SQL 里按小时分桶，
   10 秒轮询不再把 24 小时运行实体全部拉进内存；sync_task 状态写入去重（RUNNING→RUNNING
   不再每 2 秒空写一次）；指标采样表补 sampled_at 索引，保留期清理不再随表增长全表扫描。
+- **专属迁移分布式租约**：迁移运行槽位改走 ETL 同款数据库租约（`migration:<任务 id>`），
+  多实例部署不再可能两个节点同时跑同一任务；排空（drain）中的节点拒绝新迁移运行。
+  取消令牌仍为节点本地（跨实例取消停不掉另一节点正在执行的运行），崩溃残留由租约
+  过期与启动恢复清扫兜底。
 - **前端脚本拆分**：7369 行的 `app.js` 按域拆成 7 个文件（`app.js` 基础层 + `app-project` /
   `app-etl` / `app-live` / `app-chrome` / `app-dashboard` / `app-init`），代码原样搬运、行为不变；
   文件间通过内部命名空间 `window.Jync` 共享助手，页面暴露的 `window.JyncUI` 入口保持不变。

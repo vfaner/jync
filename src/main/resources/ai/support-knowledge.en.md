@@ -709,6 +709,10 @@ consume the JDBC pool.
 - It copies the whole index or collection as of the run, not continuously; rerunning OVERWRITE
   makes the target converge.
 - It supports manual or cron runs, cancellation, and keeps the last 50 run records.
+- On multi-instance deployments the run slot uses the shared database lease
+  (`migration:<task id>`, the same lease table ETL uses), so two nodes never run one task at the
+  same time; the cancellation token is node-local — cancelling from another instance cannot
+  stop a run already executing elsewhere.
 
 ## Creating a dedicated migration
 
