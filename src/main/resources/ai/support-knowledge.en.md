@@ -870,9 +870,9 @@ consume the JDBC pool.
   evaluated once every predecessor is terminal and runs only when every incoming gate matches;
   otherwise it is marked Blocked while unrelated branches still run.
 - A SCRIPT node defaults to a 300-second statement timeout
-  (`sync.etl.script-timeout-seconds`; 0 leaves it to the driver), and cancelling the workflow calls `Statement.cancel()` on the live statement when the
-  request lands on the instance running it (otherwise that instance finishes the statement
-  first); a NOTIFY node has a 3-second HTTP timeout.
+  (`sync.etl.script-timeout-seconds`; 0 leaves it to the driver), and cancelling the workflow calls `Statement.cancel()` on the live statement (the owner
+  coordinator notices the shared cancel marker within about a second even when the click
+  landed on another instance); a NOTIFY node has a 3-second HTTP timeout.
 - Built-in nodes: a **condition** evaluates "metric operator number" over its direct
   predecessors (rowsRead / rowsWritten / durationMs / nodesSucceeded / nodesFailed /
   nodesTotal, summed), taking the Success edge when true and the Failure edge when false

@@ -461,6 +461,7 @@ public class EtlWorkflowRunner {
                 nodeById.put(node.getId(), node);
             }
             Map<Long, List<Dependency>> deps = new HashMap<>();
+            Map<Long, List<Long>> predecessorIds = new HashMap<>();
             for (EtlWorkflowEdge edge : edges
                     .findByWorkflowIdOrderByIdAsc(run.getWorkflowId())) {
                 // save() writes nodes and edges in one transaction, so a dangling reference
@@ -473,9 +474,14 @@ public class EtlWorkflowRunner {
                 }
                 deps.computeIfAbsent(edge.getToNodeId(), key -> new ArrayList<>())
                         .add(new Dependency(edge.getFromNodeId(), edge.conditionOrDefault()));
+                predecessorIds.computeIfAbsent(edge.getToNodeId(), key -> new ArrayList<>())
+                        .add(edge.getFromNodeId());
             }
             String leaseKey = workflowKey(workflowId);
             long queueFullDeadline = 0L;
+            // A cancel observed through the shared marker must reach a running task/script
+            // once, not once per polling round.
+            Set<Long> cancelIssued = new HashSet<>();
             while (true) {
                 if (guard.isLeaseLost(leaseKey)) {
                     // Another node took the workflow over (meta-store outage longer than the
@@ -501,6 +507,11 @@ public class EtlWorkflowRunner {
                     for (EtlWorkflowNodeRun nodeRun : state) {
                         if (nodeRun.getStatus() == EtlWorkflowNodeStatus.WAITING) {
                             skip(nodeRun, CANCEL_REASON);
+                        } else if (nodeRun.getStatus() == EtlWorkflowNodeStatus.RUNNING
+                                && cancelIssued.add(nodeRun.getId())) {
+                            // The click may have landed on another instance; the owner
+                            // notices the marker here and stops its local statement.
+                            cancelTask(nodeRun);
                         }
                     }
                 }
@@ -544,7 +555,8 @@ public class EtlWorkflowRunner {
                                 futures.put(nodeRun.getNodeId(),
                                         CompletableFuture.runAsync(
                                                 () -> executeNode(nodeRun, definition,
-                                                        workflowId, retries),
+                                                        workflowId, retries, byNode,
+                                                        predecessorIds),
                                                 nodeExecutor));
                                 submitted = true;
                             } catch (java.util.concurrent.RejectedExecutionException e) {
@@ -595,8 +607,26 @@ public class EtlWorkflowRunner {
                     break;
                 }
                 if (!futures.isEmpty()) {
-                    CompletableFuture.anyOf(futures.values()
-                            .toArray(CompletableFuture[]::new)).join();
+                    // Bounded wait: a cross-instance cancel only becomes visible through
+                    // the metadata marker, and join() would not return until some node
+                    // finished. One second keeps cancel latency small without hammering
+                    // the metadata store.
+                    try {
+                        CompletableFuture.anyOf(futures.values()
+                                .toArray(CompletableFuture[]::new))
+                                .get(1, TimeUnit.SECONDS);
+                    } catch (java.util.concurrent.TimeoutException e) {
+                        // Nothing finished this second; loop to re-check cancel and lease.
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    } catch (java.util.concurrent.ExecutionException e) {
+                        Throwable cause = e.getCause();
+                        if (cause instanceof RuntimeException runtime) {
+                            throw runtime;
+                        }
+                        throw new IllegalStateException(cause);
+                    }
                     continue;
                 }
                 if (submitted) {
@@ -683,7 +713,9 @@ public class EtlWorkflowRunner {
     }
 
     private void executeNode(EtlWorkflowNodeRun nodeRun, EtlWorkflowNode definition,
-                             Long workflowId, int retryLimit) {
+                             Long workflowId, int retryLimit,
+                             Map<Long, EtlWorkflowNodeRun> byNode,
+                             Map<Long, List<Long>> predecessorIds) {
         // A node already queued on the executor must not start after the workflow lease was
         // taken over by another node, nor after a cancel.
         if (guard.isLeaseLost(workflowKey(workflowId))) {
@@ -712,7 +744,7 @@ public class EtlWorkflowRunner {
         EtlWorkflowNodeKind kind = definition.kindOrDefault();
         if (kind == EtlWorkflowNodeKind.CONDITION) {
             // A predicate is deterministic and cheap: retrying cannot change the outcome.
-            executeCondition(nodeRun, definition, workflowId);
+            executeCondition(nodeRun, definition, byNode, predecessorIds);
             return;
         }
 
@@ -805,13 +837,14 @@ public class EtlWorkflowRunner {
      * failure, because nothing downstream can trust a node that never evaluated.
      */
     private void executeCondition(EtlWorkflowNodeRun nodeRun, EtlWorkflowNode definition,
-                                  Long workflowId) {
+                                  Map<Long, EtlWorkflowNodeRun> byNode,
+                                  Map<Long, List<Long>> predecessorIds) {
         if (cancelled(nodeRun)) {
             skip(nodeRun, CANCEL_REASON);
             return;
         }
         try {
-            Map<String, Long> metrics = predecessorMetrics(nodeRun, workflowId);
+            Map<String, Long> metrics = predecessorMetrics(nodeRun, byNode, predecessorIds);
             boolean matched = WorkflowCondition.evaluate(definition.getConditionExpr(), metrics);
             nodeRun.setStatus(matched ? EtlWorkflowNodeStatus.SUCCESS
                     : EtlWorkflowNodeStatus.CONDITION_FALSE);
@@ -829,11 +862,28 @@ public class EtlWorkflowRunner {
      * the ETL run each predecessor produced (affected rows for rowsWritten); built-in
      * predecessors contribute only duration and their own success/failure counts.
      */
-    private Map<String, Long> predecessorMetrics(EtlWorkflowNodeRun nodeRun, Long workflowId) {
-        Set<Long> predecessorIds = new HashSet<>();
-        for (EtlWorkflowEdge edge : edges.findByWorkflowIdOrderByIdAsc(workflowId)) {
-            if (edge.getToNodeId().equals(nodeRun.getNodeId())) {
-                predecessorIds.add(edge.getFromNodeId());
+    private Map<String, Long> predecessorMetrics(EtlWorkflowNodeRun nodeRun,
+                                                 Map<Long, EtlWorkflowNodeRun> byNode,
+                                                 Map<Long, List<Long>> predecessorIds) {
+        // The graph and the run rows are already in memory; asking the database per condition
+        // (edges, all node runs, one query per predecessor ETL run) was O(conditions x nodes).
+        List<Long> ids = predecessorIds.getOrDefault(nodeRun.getNodeId(), List.of());
+        List<EtlWorkflowNodeRun> predecessors = new ArrayList<>(ids.size());
+        Set<Long> etlRunIds = new HashSet<>();
+        for (Long id : ids) {
+            EtlWorkflowNodeRun predecessor = byNode.get(id);
+            if (predecessor == null) {
+                continue;
+            }
+            predecessors.add(predecessor);
+            if (predecessor.getEtlRunId() != null) {
+                etlRunIds.add(predecessor.getEtlRunId());
+            }
+        }
+        Map<Long, EtlRun> etlRunById = new HashMap<>();
+        if (!etlRunIds.isEmpty()) {
+            for (EtlRun etlRun : etlRuns.findAllById(etlRunIds)) {
+                etlRunById.put(etlRun.getId(), etlRun);
             }
         }
         long rowsRead = 0;
@@ -841,13 +891,7 @@ public class EtlWorkflowRunner {
         long durationMs = 0;
         long succeeded = 0;
         long failed = 0;
-        long total = 0;
-        for (EtlWorkflowNodeRun predecessor : nodeRuns.findByRunIdOrderByIdAsc(
-                nodeRun.getRunId())) {
-            if (!predecessorIds.contains(predecessor.getNodeId())) {
-                continue;
-            }
-            total++;
+        for (EtlWorkflowNodeRun predecessor : predecessors) {
             if (predecessor.getStatus() == EtlWorkflowNodeStatus.SUCCESS) {
                 succeeded++;
             } else if (predecessor.getStatus() == EtlWorkflowNodeStatus.FAILED) {
@@ -857,13 +901,11 @@ public class EtlWorkflowRunner {
                 durationMs += Math.max(0L, java.time.Duration.between(
                         predecessor.getStartedAt(), predecessor.getFinishedAt()).toMillis());
             }
-            if (predecessor.getEtlRunId() != null) {
-                EtlRun etlRun = etlRuns.findById(predecessor.getEtlRunId()).orElse(null);
-                if (etlRun != null) {
-                    rowsRead += etlRun.getRowsRead() == null ? 0 : etlRun.getRowsRead();
-                    rowsWritten += etlRun.getAffectedRows() == null
-                            ? 0 : etlRun.getAffectedRows();
-                }
+            EtlRun etlRun = predecessor.getEtlRunId() == null
+                    ? null : etlRunById.get(predecessor.getEtlRunId());
+            if (etlRun != null) {
+                rowsRead += etlRun.getRowsRead() == null ? 0 : etlRun.getRowsRead();
+                rowsWritten += etlRun.getAffectedRows() == null ? 0 : etlRun.getAffectedRows();
             }
         }
         Map<String, Long> metrics = new HashMap<>();
@@ -872,7 +914,7 @@ public class EtlWorkflowRunner {
         metrics.put("durationms", durationMs);
         metrics.put("nodessucceeded", succeeded);
         metrics.put("nodesfailed", failed);
-        metrics.put("nodestotal", total);
+        metrics.put("nodestotal", (long) predecessors.size());
         return metrics;
     }
 

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -507,6 +508,54 @@ class EtlWorkflowRunnerTest {
         node.setTaskId(EtlWorkflowNode.NO_TASK);
         node.setConditionExpr(conditionExpr);
         return node;
+    }
+
+    @Test
+    void aSharedCancelMarkerCancelsARunningScriptWithoutWaitingForItToFinish() throws Exception {
+        EtlWorkflowNode script = builtin(1L, EtlWorkflowNodeKind.SCRIPT, null);
+        script.setScriptConnectionId(5L);
+        script.setScriptSql("UPDATE t SET flag = 1");
+        graph(List.of(script), List.of());
+        EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
+        java.util.concurrent.CountDownLatch entered =
+                new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release =
+                new java.util.concurrent.CountDownLatch(1);
+        doAnswer(invocation -> {
+            entered.countDown();
+            release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            return null;
+        }).when(actions).runScript(org.mockito.ArgumentMatchers.eq(script),
+                org.mockito.ArgumentMatchers.anyLong());
+        java.util.concurrent.atomic.AtomicBoolean marker =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        when(runs.existsByIdAndCancelRequestedAtIsNotNull(anyLong()))
+                .thenAnswer(invocation -> marker.get());
+
+        java.util.concurrent.ExecutorService nodesPool =
+                Executors.newSingleThreadExecutor();
+        java.util.concurrent.ExecutorService startThread =
+                Executors.newSingleThreadExecutor();
+        try {
+            EtlWorkflowRunner async = runnerWith(nodesPool);
+            org.springframework.test.util.ReflectionTestUtils.setField(
+                    async, "nodeActions", actions);
+            java.util.concurrent.Future<?> started = startThread.submit(
+                    () -> async.start(workflow(), "MANUAL"));
+
+            assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            // The click landed on another instance: only the shared marker is visible here.
+            marker.set(true);
+
+            verify(actions, org.mockito.Mockito.timeout(4_000))
+                    .cancelScript(org.mockito.ArgumentMatchers.anyLong());
+            release.countDown();
+            started.get(10, java.util.concurrent.TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            startThread.shutdownNow();
+            nodesPool.shutdownNow();
+        }
     }
 
     private EtlWorkflowRunner runnerWith(java.util.concurrent.Executor nodeExecutor) {
