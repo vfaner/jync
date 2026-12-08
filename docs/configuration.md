@@ -125,6 +125,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.etl.history-retention-days` | `180` | ETL 任务/批次运行历史保留天数；`0` 不自动清理 |
 | `sync.etl.workflow-retention-days` | `180` | ETL 工作流运行历史（含节点运行行）保留天数；`0` 不自动清理，运行中的执行不会被删 |
 | `sync.etl.workflow-retry-delay-ms` | `1000` | 工作流节点失败后到下一次重试的间隔（毫秒）；`0` 立即重试，上限 60000 |
+| `sync.etl.script-timeout-seconds` | `300` | 工作流脚本节点的语句超时（秒）；`0` 交给驱动。取消工作流会同时调用 `Statement.cancel()` |
 | `sync.migration.history-retention-days` | `180` | 专属迁移运行历史（含逐索引明细）保留天数；`0` 不自动清理 |
 
 > 以上四类运行历史的保留天数与工作流重试间隔同时显示在【设置】页（同步默认值卡片），并写入诊断包 `config/sync-settings.json`；排查「运行记录为什么没了」时不必登录主机查看 `application.yml`。

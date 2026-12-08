@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<body>
+<!--/*
+  工作流执行趋势卡。详情页与 /etl/workflows/<id>/trend-card 共用这一片段：
+  运行中由页面 5 秒整卡替换，运行结束后片段不再带 data-refresh-url，前端据此停止轮询。
+  失败率固定 0–100%，取消/进行中的运行不画点。
+*/-->
+<div th:fragment="card" class="card" id="wf-trend-card" style="margin-top:18px"
+     th:attr="data-refresh-url=${trendRefresh}
+               ? @{/etl/workflows/{id}/trend-card(id=${wfId}, range=${range})} : null">
+    <div class="card-head">
+        <h2><svg class="ico"><use href="#graph-up"/></svg>
+            <span th:text="#{wf.trend.title}">Run trend</span></h2>
+        <div class="card-head-tools">
+            <div class="seg" style="margin-right:8px">
+                <a class="seg-btn" th:classappend="${range == '20'} ? 'is-active' : ''"
+                   th:href="@{/etl/workflows/{id}(id=${wfId},range='20')}"
+                   th:text="#{etl.trend.range20}">Last 20</a>
+                <a class="seg-btn" th:classappend="${range == '7d'} ? 'is-active' : ''"
+                   th:href="@{/etl/workflows/{id}(id=${wfId},range='7d')}"
+                   th:text="#{etl.trend.range7d}">7d</a>
+                <a class="seg-btn" th:classappend="${range == '30d'} ? 'is-active' : ''"
+                   th:href="@{/etl/workflows/{id}(id=${wfId},range='30d')}"
+                   th:text="#{etl.trend.range30d}">30d</a>
+                <a class="seg-btn" th:classappend="${range == '90d'} ? 'is-active' : ''"
+                   th:href="@{/etl/workflows/{id}(id=${wfId},range='90d')}"
+                   th:text="#{etl.trend.range90d}">90d</a>
+            </div>
+            <span class="small muted" th:if="${wfTrendCount != null and wfTrendCount > 0}"
+                  th:text="#{wf.trend.scope(${wfTrendCount})}">Last N runs</span>
+        </div>
+    </div>
+    <div class="card-body" th:if="${wfTrendCount != null and wfTrendCount > 0}">
+        <div class="small muted" style="margin-bottom:10px"
+             th:if="${wfTrendSummary != null and wfTrendSummary.total > 0}"
+             th:text="#{wf.trend.summary(${wfTrendSummary.success}, ${wfTrendSummary.failed}, ${wfTrendSummary.successRate}, ${#numbers.formatDecimal(wfTrendSummary.averageDurationMs / 1000.0, 0, 1)})}">summary</div>
+        <div class="grid-2">
+            <div>
+                <div class="small muted" th:text="#{etl.trend.duration}">Duration</div>
+                <div class="trend" th:if="${wfTrendDurationMax > 0 and !#strings.isEmpty(wfTrendDurationPoints)}">
+                    <div class="trend-axis-y">
+                        <span th:text="${#numbers.formatDecimal(wfTrendDurationMax / 1000.0, 0, 1) + 's'}">0s</span>
+                        <span th:text="${#numbers.formatDecimal(wfTrendDurationMax / 2000.0, 0, 1) + 's'}">0s</span>
+                        <span>0</span>
+                    </div>
+                    <div class="trend-plot">
+                        <svg class="trend-svg" viewBox="0 0 600 120" preserveAspectRatio="none">
+                            <line class="trend-grid" x1="0" y1="60" x2="600" y2="60"></line>
+                            <line class="trend-grid" x1="0" y1="120" x2="600" y2="120"></line>
+                            <polygon class="trend-area" th:attr="points=${wfTrendDurationArea}"></polygon>
+                            <polyline th:attr="points=${wfTrendDurationPoints}" fill="none"
+                                      stroke="var(--brand)" stroke-width="2"
+                                      vector-effect="non-scaling-stroke"></polyline>
+                        </svg>
+                        <div class="trend-axis-x" th:if="${wfTrendFrom != null}">
+                            <span th:text="${#temporals.format(wfTrendFrom, 'MM-dd HH:mm')}">—</span>
+                            <span th:text="${#temporals.format(wfTrendTo, 'MM-dd HH:mm')}">—</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div>
+                <div class="small muted" th:text="#{wf.trend.failure}">Failure rate</div>
+                <div class="trend" th:if="${!#strings.isEmpty(wfTrendFailurePoints)}">
+                    <div class="trend-axis-y">
+                        <span>100%</span>
+                        <span>50%</span>
+                        <span>0</span>
+                    </div>
+                    <div class="trend-plot">
+                        <svg class="trend-svg" viewBox="0 0 600 120" preserveAspectRatio="none">
+                            <line class="trend-grid" x1="0" y1="60" x2="600" y2="60"></line>
+                            <line class="trend-grid" x1="0" y1="120" x2="600" y2="120"></line>
+                            <polygon class="trend-area is-danger" th:attr="points=${wfTrendFailureArea}"></polygon>
+                            <polyline th:attr="points=${wfTrendFailurePoints}" fill="none"
+                                      stroke="var(--danger)" stroke-width="2"
+                                      vector-effect="non-scaling-stroke"></polyline>
+                        </svg>
+                        <div class="trend-axis-x" th:if="${wfTrendFrom != null}">
+                            <span th:text="${#temporals.format(wfTrendFrom, 'MM-dd HH:mm')}">—</span>
+                            <span th:text="${#temporals.format(wfTrendTo, 'MM-dd HH:mm')}">—</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="card-body" th:if="${wfTrendCount == null or wfTrendCount == 0}">
+        <div class="empty"><p th:text="#{wf.trend.empty}">No runs yet.</p></div>
+    </div>
+</div>
+</body>
+</html>

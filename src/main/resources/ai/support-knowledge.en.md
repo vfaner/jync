@@ -868,14 +868,16 @@ consume the JDBC pool.
   refreshed every 5 s; failed rows carry the reason and link to the task run. A node is
   evaluated once every predecessor is terminal and runs only when every incoming gate matches;
   otherwise it is marked Blocked while unrelated branches still run.
-- Built-in nodes have no task cancel channel: a condition is instantaneous; a script or
-  notify runs until the current statement returns, and the cancel request then marks the run
-  CANCELED.
+- A SCRIPT node defaults to a 300-second statement timeout
+  (`sync.etl.script-timeout-seconds`; 0 leaves it to the driver), and cancelling the workflow calls `Statement.cancel()` on the live statement when the
+  request lands on the instance running it (otherwise that instance finishes the statement
+  first); a NOTIFY node has a 3-second HTTP timeout.
 - Built-in nodes: a **condition** evaluates "metric operator number" over its direct
   predecessors (rowsRead / rowsWritten / durationMs / nodesSucceeded / nodesFailed /
   nodesTotal, summed), taking the Success edge when true and the Failure edge when false
   (status "Condition false", which does not fail the run); an invalid expression fails the
-  node. A **script** runs one SQL statement on the chosen connection and commits. A **notify**
+  node. A **script** runs one SQL statement on the chosen connection and commits (300-second
+  default statement timeout; cancelling the workflow interrupts it). A **notify**
   posts to the webhook configured under Settings -> Alerts (supports ${workflow}, ${run} and
   ${status}); a missing channel or rejected delivery fails the node.
 - The coordinator holds a metadata-store lease. If another node takes it over (for example a

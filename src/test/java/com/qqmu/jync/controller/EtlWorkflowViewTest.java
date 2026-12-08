@@ -177,7 +177,9 @@ class EtlWorkflowViewTest {
         workflow.setName("empty");
         workflow.setOwnerUsername("admin");
         when(workflowService.findById(2L)).thenReturn(Optional.of(workflow));
-        when(workflowService.runsOf(anyLong(), org.mockito.ArgumentMatchers.anyInt()))
+        when(workflowService.runsOf(anyLong(),
+                org.mockito.ArgumentMatchers.<Instant>isNull(),
+                org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(List.of());
 
         String html = page("/etl/workflows/2");
@@ -205,7 +207,9 @@ class EtlWorkflowViewTest {
         nodeRun.setStatus(EtlWorkflowNodeStatus.SKIPPED);
         nodeRun.setErrorMessage("error.etl.workflow.depFailed");
         when(workflowService.findById(3L)).thenReturn(Optional.of(workflow));
-        when(workflowService.runsOf(anyLong(), org.mockito.ArgumentMatchers.anyInt()))
+        when(workflowService.runsOf(anyLong(),
+                org.mockito.ArgumentMatchers.<Instant>isNull(),
+                org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(List.of(run));
         when(workflowService.countRuns(3L)).thenReturn(6L);
         when(workflowService.nodeRunsOf(9L)).thenReturn(List.of(nodeRun));
@@ -229,8 +233,8 @@ class EtlWorkflowViewTest {
                 .contains("Last 1 runs")
                 .contains("0 succeeded · 1 failed · 0% success")
                 .doesNotContain("error.etl.workflow.depFailed");
-        // 30 rows feed the trend chart; the table still shows only the newest five.
-        verify(workflowService).runsOf(eq(3L), eq(30));
+        // The default range is the bounded last-20 window; the table shows the newest five.
+        verify(workflowService).runsOf(eq(3L), org.mockito.ArgumentMatchers.isNull(), eq(20));
 
         String fragment = mvc.perform(get("/etl/workflows/runs/9/card").with(asAdmin()))
                 .andExpect(status().isOk())
@@ -256,7 +260,9 @@ class EtlWorkflowViewTest {
         run.setStatus(EtlWorkflowRunStatus.SUCCESS);
         run.setTriggerType("MANUAL");
         when(workflowService.findById(5L)).thenReturn(Optional.of(workflow));
-        when(workflowService.runsOf(anyLong(), org.mockito.ArgumentMatchers.anyInt()))
+        when(workflowService.runsOf(anyLong(),
+                org.mockito.ArgumentMatchers.<Instant>isNull(),
+                org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(List.of(run));
         // The node rows carry STALE node ids (901-903): the graph was re-saved after this
         // run, which replaces node rows. The colours must still follow the task ids.
@@ -310,7 +316,9 @@ class EtlWorkflowViewTest {
         workflow.setName("fresh");
         workflow.setOwnerUsername("admin");
         when(workflowService.findById(6L)).thenReturn(Optional.of(workflow));
-        when(workflowService.runsOf(anyLong(), org.mockito.ArgumentMatchers.anyInt()))
+        when(workflowService.runsOf(anyLong(),
+                org.mockito.ArgumentMatchers.<Instant>isNull(),
+                org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(List.of());
         when(workflowService.activeRun(6L)).thenReturn(Optional.empty());
         when(workflowRunner.isRunning(6L)).thenReturn(false);
@@ -347,7 +355,9 @@ class EtlWorkflowViewTest {
         condition.setConditionExpr("nodesSucceeded > 5");
         EtlWorkflowNode task = node(71L, 7L, 42L, 280, 40);
         when(workflowService.findById(7L)).thenReturn(Optional.of(workflow));
-        when(workflowService.runsOf(anyLong(), org.mockito.ArgumentMatchers.anyInt()))
+        when(workflowService.runsOf(anyLong(),
+                org.mockito.ArgumentMatchers.<Instant>isNull(),
+                org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(List.of(run));
         when(workflowRunner.runOf(9L)).thenReturn(Optional.of(run));
         when(workflowService.nodeRunsOf(9L)).thenReturn(List.of(
@@ -366,6 +376,42 @@ class EtlWorkflowViewTest {
     }
 
     @Test
+    void theTrendRangeUsesADateWindowAndTheCardRefreshesWhileRunning() throws Exception {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(3L);
+        workflow.setName("trend");
+        workflow.setOwnerUsername("admin");
+        EtlWorkflowRun run = new EtlWorkflowRun();
+        run.setId(9L);
+        run.setWorkflowId(3L);
+        run.setStatus(EtlWorkflowRunStatus.SUCCESS);
+        run.setStartedAt(Instant.parse("2026-12-04T00:00:00Z"));
+        run.setFinishedAt(Instant.parse("2026-12-04T00:00:10Z"));
+        when(workflowService.findById(3L)).thenReturn(Optional.of(workflow));
+        when(workflowService.runsOf(anyLong(),
+                org.mockito.ArgumentMatchers.any(Instant.class),
+                org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of(run));
+        when(workflowService.nodeRunsOf(anyLong())).thenReturn(List.of());
+        when(workflowRunner.isRunning(3L)).thenReturn(true);
+
+        String html = page("/etl/workflows/3?range=7d");
+
+        assertThat(html).contains("range=7d")
+                .contains("data-refresh-url=\"/etl/workflows/3/trend-card?range=7d\"")
+                .contains("id=\"wf-trend-card\"");
+        verify(workflowService).runsOf(eq(3L),
+                org.mockito.ArgumentMatchers.any(Instant.class), eq(200));
+
+        String fragment = mvc.perform(get("/etl/workflows/3/trend-card?range=7d")
+                        .with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(fragment).contains("id=\"wf-trend-card\"")
+                .contains("data-refresh-url")
+                .contains("Run trend");
+    }
+
+    @Test
     void theCancelActionTargetsTheActiveRunNotTheSelectedHistoryRow() throws Exception {
         EtlWorkflow workflow = new EtlWorkflow();
         workflow.setId(4L);
@@ -380,7 +426,9 @@ class EtlWorkflowViewTest {
         active.setWorkflowId(4L);
         active.setStatus(EtlWorkflowRunStatus.RUNNING);
         when(workflowService.findById(4L)).thenReturn(Optional.of(workflow));
-        when(workflowService.runsOf(anyLong(), org.mockito.ArgumentMatchers.anyInt()))
+        when(workflowService.runsOf(anyLong(),
+                org.mockito.ArgumentMatchers.<Instant>isNull(),
+                org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(java.util.List.of(active, old));
         when(workflowService.activeRun(4L)).thenReturn(Optional.of(active));
         when(workflowRunner.runOf(9L)).thenReturn(Optional.of(old));

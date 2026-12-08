@@ -227,6 +227,7 @@ public class EtlWorkflowController {
     @GetMapping("/{id}")
     public String detail(@PathVariable Long id,
                          @RequestParam(required = false) Long run,
+                         @RequestParam(defaultValue = "20") String range,
                          Model model, RedirectAttributes flash) {
         EtlWorkflow workflow = service.findById(id).orElse(null);
         if (workflow == null) {
@@ -234,8 +235,9 @@ public class EtlWorkflowController {
             return "redirect:/etl/workflows";
         }
         // The table keeps the newest five like the ETL task page (the rest lives in the
-        // change log); the trend chart below reads a wider window from the same query.
-        List<EtlWorkflowRun> recentRuns = service.runsOf(id, 30);
+        // change log); the trend chart below reads the window the range selector asks for.
+        List<EtlWorkflowRun> recentRuns = service.runsOf(id, EtlTrendChart.since(range),
+                trendLimit(range));
         List<EtlWorkflowRun> runs = recentRuns.stream().limit(5).toList();
         EtlWorkflowRun selected;
         if (run == null) {
@@ -251,13 +253,19 @@ public class EtlWorkflowController {
                 return "redirect:/etl/workflows/" + id;
             }
         }
+        boolean running = runner.isRunning(id);
         model.addAttribute("workflow", workflow);
         model.addAttribute("runs", runs);
         model.addAttribute("runTotal", service.countRuns(id));
         model.addAttribute("selectedRun", selected);
+        model.addAttribute("range", range);
+        model.addAttribute("wfId", id);
+        // The trend card only polls while the workflow runs; the fragment drops the URL
+        // when the run finishes, which is what stops the loop.
+        model.addAttribute("trendRefresh", running);
         addTrend(model, recentRuns);
         addMonitor(model, id, selected);
-        model.addAttribute("running", runner.isRunning(id));
+        model.addAttribute("running", running);
         model.addAttribute("activeRun", service.activeRun(id).orElse(null));
         return "etl-workflow-detail";
     }
@@ -272,6 +280,35 @@ public class EtlWorkflowController {
         model.addAttribute("selectedRun", run);
         addMonitor(model, run.getWorkflowId(), run);
         return "etl-workflow-monitor :: card";
+    }
+
+    /**
+     * The trend card's 5-second fragment. Unlike the monitor card it is keyed by workflow,
+     * not by a selected run; it keeps polling only while the workflow is running.
+     */
+    @GetMapping("/{id}/trend-card")
+    public String trendCard(@PathVariable Long id,
+                            @RequestParam(defaultValue = "20") String range,
+                            Model model) {
+        EtlWorkflow workflow = service.findById(id).orElse(null);
+        model.addAttribute("wfId", id);
+        model.addAttribute("range", range);
+        model.addAttribute("trendRefresh", workflow != null && runner.isRunning(id));
+        if (workflow == null) {
+            model.addAttribute("wfTrendCount", 0);
+        } else {
+            addTrend(model, service.runsOf(id, EtlTrendChart.since(range),
+                    trendLimit(range)));
+        }
+        return "etl-workflow-trend :: card";
+    }
+
+    /**
+     * "20" is the bounded last-20 window; a date range caps at 200 points so a busy scheduler
+     * cannot grow one fragment into thousands of samples.
+     */
+    private static int trendLimit(String range) {
+        return "20".equals(range) ? 20 : 200;
     }
 
     @GetMapping("/{id}/export")

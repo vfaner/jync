@@ -22,6 +22,10 @@ public interface EtlWorkflowRunRepository extends JpaRepository<EtlWorkflowRun, 
 
     List<EtlWorkflowRun> findByWorkflowIdOrderByIdDesc(Long workflowId, Pageable pageable);
 
+    /** Date-ranged trend window; rows with a null start (legacy/never-started) are excluded. */
+    List<EtlWorkflowRun> findByWorkflowIdAndStartedAtGreaterThanEqualOrderByIdDesc(
+            Long workflowId, Instant since, Pageable pageable);
+
     Optional<EtlWorkflowRun> findFirstByWorkflowIdOrderByIdDesc(Long workflowId);
 
     /**

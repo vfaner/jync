@@ -208,6 +208,15 @@ public class EtlWorkflowService {
                 org.springframework.data.domain.PageRequest.of(0, limit));
     }
 
+    /** Newest runs since a date; null {@code since} means the bounded "last N" window. */
+    public List<EtlWorkflowRun> runsOf(Long workflowId, java.time.Instant since, int limit) {
+        if (since == null) {
+            return runsOf(workflowId, limit);
+        }
+        return runs.findByWorkflowIdAndStartedAtGreaterThanEqualOrderByIdDesc(
+                workflowId, since, org.springframework.data.domain.PageRequest.of(0, limit));
+    }
+
     public List<EtlWorkflowNodeRun> nodeRunsOf(Long runId) {
         return nodeRuns.findByRunIdOrderByIdAsc(runId);
     }
