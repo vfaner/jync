@@ -64,7 +64,7 @@ public class EtlStatusTool implements SupportTool {
 
     public String description() {
         return "Read ETL task state: enabled, cron (MANUAL when empty), batchId (non-null means "
-                + "a batch member), write mode, target kind (JDBC or Kafka), whether it is running (including a queued run or "
+                + "a batch member), write mode, target kind (JDBC or message queue), whether it is running (including a queued run or "
                 + "one owned by another node), the live progress counters, last run time/success/"
                 + "result, the skipped columns of the last run, and the next scheduled time. Pass "
                 + "taskId for one task, query to match task names, or neither to list the newest "

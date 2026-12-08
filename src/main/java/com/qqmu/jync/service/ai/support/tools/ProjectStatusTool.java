@@ -60,7 +60,7 @@ public class ProjectStatusTool implements SupportTool {
 
     public String description() {
         return "Read one project's details and running state: source kind and name (database "
-                + "connection or Kafka source plus topic/group), target connection/kind, capture "
+                + "connection or message-queue source plus topic/group), target connection/kind, capture "
                 + "strategy, selected-table count, sync switches, "
                 + "next scheduled run, activity cycle, progress rows, last failure, 1h "
                 + "throughput/lag, and the current tuning values with their defaults. For "

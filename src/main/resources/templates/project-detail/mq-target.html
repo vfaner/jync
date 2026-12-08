@@ -32,7 +32,10 @@
                                 <td th:text="${kafkaTarget.skipFullLoad} ? #{kafka.targets.snapshot.skip} : #{kafka.targets.snapshot.send}">Snapshot + changes</td></tr>
                             <tr th:if="${access.canEdit(project.ownerUsername)
                                           and access.canEdit(kafkaTarget.ownerUsername)}">
-                                <td class="muted" th:text="#{kafka.target.connection}">Kafka connection</td>
+                                <td class="muted"
+                                    th:text="${kafkaTarget.mqTypeOrDefault.name() == 'ROCKETMQ'}
+                                             ? #{kafka.target.connection.rocketmq}
+                                             : #{kafka.target.connection}">MQ connection</td>
                                 <td class="health-cell"
                                     th:attr="data-health-id=${kafkaTarget.id}">
                                     <span class="health is-unknown">

@@ -7,6 +7,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.util.Locale;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
@@ -21,6 +22,7 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import com.qqmu.jync.model.AppUser;
 import com.qqmu.jync.model.KafkaTarget;
+import com.qqmu.jync.model.MqType;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.model.SyncTargetKind;
 import com.qqmu.jync.model.UserRole;
@@ -95,6 +97,29 @@ class ProjectMqCardFragmentTest {
                 .contains("id=\"mq-target-consumer\"")
                 .contains(">7<")
                 .doesNotContain("<html");
+    }
+
+    /** The health row names the protocol actually connected, not Kafka for every MQ target. */
+    @Test
+    void aRocketMqTargetLabelsTheHealthRowAsRocketMq() throws Exception {
+        Project project = new Project();
+        project.setId(24L);
+        project.setName("p");
+        project.setTargetKind(SyncTargetKind.KAFKA);
+        project.setTargetKafkaId(6L);
+        when(projectService.findById(24L)).thenReturn(Optional.of(project));
+        KafkaTarget target = new KafkaTarget();
+        target.setId(6L);
+        target.setName("events");
+        target.setMqType(MqType.ROCKETMQ);
+        when(kafkaTargetService.find(6L)).thenReturn(Optional.of(target));
+
+        String fragment = mvc.perform(get("/projects/24/mq-card")
+                        .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(fragment).contains("RocketMQ 连接").doesNotContain("Kafka 连接");
     }
 
     @Test

@@ -76,7 +76,7 @@ public class DiagnoseEtlTaskTool implements SupportTool {
 
     public String description() {
         return "One-call diagnosis for an ETL task that is not bringing new data: enabled state, "
-                + "cron and whether it is valid, source connection and target (database or Kafka) names, whether a run "
+                + "cron and whether it is valid, source connection and target (database or message queue) names, whether a run "
                 + "is in flight or queued (local guard or shared progress row) with its live "
                 + "counters, the latest result and skipped columns, and the last 20 runs with "
                 + "trigger, duration, read/written rows, cancel/skip flags and timestamps (so "
