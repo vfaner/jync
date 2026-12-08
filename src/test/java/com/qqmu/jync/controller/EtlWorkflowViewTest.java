@@ -202,10 +202,12 @@ class EtlWorkflowViewTest {
         when(workflowService.findById(5L)).thenReturn(Optional.of(workflow));
         when(workflowService.runsOf(anyLong(), org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(List.of(run));
+        // The node rows carry STALE node ids (901-903): the graph was re-saved after this
+        // run, which replaces node rows. The colours must still follow the task ids.
         when(workflowService.nodeRunsOf(12L)).thenReturn(List.of(
-                nodeRun(101L, 12L, 1L, 42L, EtlWorkflowNodeStatus.SUCCESS),
-                nodeRun(102L, 12L, 2L, 43L, EtlWorkflowNodeStatus.FAILED),
-                nodeRun(103L, 12L, 3L, 44L, EtlWorkflowNodeStatus.BLOCKED)));
+                nodeRun(101L, 12L, 901L, 42L, EtlWorkflowNodeStatus.SUCCESS),
+                nodeRun(102L, 12L, 902L, 43L, EtlWorkflowNodeStatus.FAILED),
+                nodeRun(103L, 12L, 903L, 44L, EtlWorkflowNodeStatus.BLOCKED)));
         when(workflowRunner.runOf(12L)).thenReturn(Optional.of(run));
         when(workflowRunner.nodeTaskNames(12L)).thenReturn(java.util.Map.of(
                 42L, "dim-date", 43L, "fact-sale", 44L, "notify"));

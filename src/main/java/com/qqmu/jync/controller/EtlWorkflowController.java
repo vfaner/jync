@@ -353,9 +353,12 @@ public class EtlWorkflowController {
             index++;
         }
 
-        Map<Long, EtlWorkflowNodeStatus> statusByNode = new HashMap<>();
+        // Keyed by TASK, not by node row: saving replaces the node rows (new ids), so an
+        // older run's node rows carry node ids that no longer exist and would colour every
+        // card "waiting". Tasks are unique inside one run, so the task id is the stable key.
+        Map<Long, EtlWorkflowNodeStatus> statusByTask = new HashMap<>();
         for (EtlWorkflowNodeRun nodeRun : nodeRuns) {
-            statusByNode.put(nodeRun.getNodeId(), nodeRun.getStatus() == null
+            statusByTask.put(nodeRun.getTaskId(), nodeRun.getStatus() == null
                     ? EtlWorkflowNodeStatus.WAITING : nodeRun.getStatus());
         }
         boolean ran = run != null;
@@ -378,7 +381,7 @@ public class EtlWorkflowController {
         int height = 360;
         for (EtlWorkflowNode node : nodeList) {
             int[] position = positions.get(node.getId());
-            EtlWorkflowNodeStatus status = statusByNode.get(node.getId());
+            EtlWorkflowNodeStatus status = statusByTask.get(node.getTaskId());
             if (status == null) {
                 status = ran ? EtlWorkflowNodeStatus.WAITING : EtlWorkflowNodeStatus.NONE;
             }

@@ -119,6 +119,9 @@
       line.setAttribute('marker-end', 'url(#wf-arrow-' + condition.toLowerCase() + ')');
       hit.addEventListener('mousedown', function (event) {
         event.stopPropagation();
+        // Selecting an edge is another operation: a half-started link must not keep
+        // following the pointer (and re-arming hover on the next release).
+        disarm();
         select({ type: 'edge', index: index });
       });
       group.appendChild(hit);
@@ -324,6 +327,11 @@
       }
       // A plain click keeps the output armed; the line keeps following the pointer until
       // the next click on an input port (which connects) or anywhere else (which cancels).
+      // Drop a previous hover listener first: releases that stopPropagation elsewhere can
+      // reach this handler twice for one armed link, and a stale listener would pile up.
+      if (linkHoverMove) {
+        document.removeEventListener('mousemove', linkHoverMove);
+      }
       linkHoverMove = function (hoverEv) {
         updatePreview(hoverEv.clientX, hoverEv.clientY);
       };
@@ -483,6 +491,9 @@
 
   function deleteSelected() {
     if (!selected) return;
+    // A link started from the node about to disappear must not stay armed: the next
+    // input-port release would otherwise push an edge whose source no longer exists.
+    disarm();
     if (selected.type === 'node') {
       var key = selected.key;
       nodes = nodes.filter(function (node) { return node.key !== key; });
@@ -518,6 +529,9 @@
     var taskId = event.dataTransfer.getData('text/wf-task');
     if (!taskId) return;
     event.preventDefault();
+    // Dropping a new task is a fresh operation: an armed link must not survive the
+    // re-render (its armed port element is rebuilt, so the state would be invisible).
+    disarm();
     var rect = canvas.getBoundingClientRect();
     var x = Math.round(((event.clientX - rect.left - view.x) / view.z) / 10) * 10;
     var y = Math.round(((event.clientY - rect.top - view.y) / view.z) / 10) * 10;
