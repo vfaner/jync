@@ -620,13 +620,9 @@ public class ProjectController {
             return;
         }
         String scope = optionScope(project.getOwnerUsername(), AccessGuard.current());
-        // The fan-out applier speaks the Kafka protocol; offering a RocketMQ row here would
-        // only set the save up for error.project.fanout.invalid.
+        // Both MQ types are valid sinks; the applier dispatches on the row's mqType.
         model.addAttribute("fanoutKafkaTargets", scoped(kafkaTargetService.findAll(), scope,
-                com.qqmu.jync.model.KafkaTarget::getOwnerUsername).stream()
-                .filter(target -> target.getMqTypeOrDefault()
-                        == com.qqmu.jync.model.MqType.KAFKA)
-                .toList());
+                com.qqmu.jync.model.KafkaTarget::getOwnerUsername));
     }
 
     private List<DatabaseConfig> optionsForRole(ConnectionRole role, Long selectedId,
@@ -1271,7 +1267,9 @@ public class ProjectController {
                     ? kafkaTargetService.find(-targetId).orElse(null) : null;
             row.put("name", kafka != null ? kafka.getName()
                     : (target == null ? "#" + targetId : target.getName()));
-            row.put("type", kafka != null ? "KAFKA"
+            row.put("type", kafka != null
+                    ? (kafka.getMqTypeOrDefault() == com.qqmu.jync.model.MqType.ROCKETMQ
+                            ? "ROCKETMQ" : "KAFKA")
                     : (target == null || target.getType() == null
                             ? null : target.getType().name()));
             row.put("endpoint", kafka != null ? kafka.getBootstrapServers()

@@ -504,6 +504,6 @@ Redis 是**实时同步的目标端**，不是数据库连接的一种：它只�
 - **消费位点在 Broker**：RocketMQ 源在目标事务提交后才返回 `CONSUME_SUCCESS`，由 Broker 记录消费组位点。Jync 的「位点」页面只对 Kafka 源显示；更换目标后需要在 RocketMQ 侧重置该消费组位点，Jync 只能在日志里提示，无法远程重置。
 - **主题名规则不同**：RocketMQ 主题名最长 127 字符，只允许字母、数字、`_`、`-`、`%`、`|`（不允许 Kafka 常用的 `.`）。模板里的 `{table}` / `{schema}` 会按该字符集清洗；`PK_ONLY` 键模式同样要求模板含 `{table}`。
 - **Tag 是投递契约的一部分**：修改 RocketMQ 目标的 Tag 会触发现有项目重建基线；只改 AccessKey/Namespace/生产者组不会重建基线。
-- **fan-out 仍只支持 Kafka 目标**：RocketMQ 目标不能作为一源多目标的额外目标；RocketMQ 源也不能 fan-out。
+- **fan-out 的额外 MQ 目标**：Kafka 与 RocketMQ 目标都可以作为一源多目标的额外出口；事件契约与单目标一致（SNAPSHOT/UPSERT/DELETE），RocketMQ 的 DELETE 一律是 JSON（没有 tombstone），目标上的 tombstone 开关对它无效。RocketMQ 源仍不能 fan-out。
 - **批量导入**：连接、ETL 任务、实时同步任务各有一个 CSV 模板（UTF-8，可带 BOM，RFC 4180 引号）。模板表头跟随当前界面语言（中文/英文），导入时两种表头都认；模板自带一条以 `#` 开头的示例行，导入时自动跳过（页面用红字展示同一条示例）。连接按 `role` 建为 SOURCE/TARGET；ETL 任务按连接**名称**引用源/目标；实时同步任务按名称引用源/目标连接、消息队列目标与 Redis 目标，只覆盖新建表单首屏的字段（捕获策略、表/视图选择、Cron、MQ 源主题等），`enabled=true` 的行导入后立即启动，启动失败保留为已停止并在错误列表说明。不支持导入 ETL 批次。单文件最多 5000 行；逐行报错，成功的行会保留。
 - **文本列的 `nextval` 默认值**：自动建表时，PostgreSQL 把 `varchar`/文本列上报为自增（驱动行为）。Jync 现在只把整数/精确小数当作自增，文本列按文本建表并丢弃不可移植的序列默认值；已存在的目标表不受影响。

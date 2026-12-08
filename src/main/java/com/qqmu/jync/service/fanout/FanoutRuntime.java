@@ -45,8 +45,9 @@ public final class FanoutRuntime implements AutoCloseable {
     /** Live sync.batch-size for every target worker of this run. */
     private final IntSupplier batchSize;
     private final CdcRuntimeStats stats;
-    /** Producers for Kafka targets; null in hand-built runtimes that have none. */
+    /** Producers for MQ targets; null in hand-built runtimes that have none. */
     private final com.qqmu.jync.service.kafka.KafkaClients kafkaClients;
+    private final com.qqmu.jync.service.kafka.RocketMqClients rocketMqClients;
     private final Map<Long, Integer> restartAttempts = new ConcurrentHashMap<>();
     /**
      * Last acknowledged position per target, written to the metadata store at most once a
@@ -99,6 +100,19 @@ public final class FanoutRuntime implements AutoCloseable {
                          IntSupplier batchSize,
                          com.qqmu.jync.service.kafka.KafkaClients kafkaClients)
             throws Exception {
+        this(sourceCtx, targets, stats, structureSync, progressStore, positionStore,
+                targetRepair, queryTimeoutSeconds, transport, batchSize, kafkaClients, null);
+    }
+
+    public FanoutRuntime(SyncContext sourceCtx, List<FanoutBaselineService.Target> targets,
+                         CdcRuntimeStats stats, StructureSyncService structureSync,
+                         FanoutProgressStore progressStore, FanoutPositionStore positionStore,
+                         com.qqmu.jync.service.cdc.CdcTargetRepairService targetRepair,
+                         int queryTimeoutSeconds, EventTransport transport,
+                         IntSupplier batchSize,
+                         com.qqmu.jync.service.kafka.KafkaClients kafkaClients,
+                         com.qqmu.jync.service.kafka.RocketMqClients rocketMqClients)
+            throws Exception {
         this.sourceCtx = sourceCtx;
         this.targets = List.copyOf(targets);
         this.bindings = new FanoutBindingResolver(sourceCtx);
@@ -110,18 +124,28 @@ public final class FanoutRuntime implements AutoCloseable {
         this.queryTimeoutSeconds = queryTimeoutSeconds;
         this.batchSize = batchSize;
         this.kafkaClients = kafkaClients;
+        this.rocketMqClients = rocketMqClients;
         this.baselineService = new FanoutBaselineService(structureSync);
     }
 
     /** One target's write path, with the missing-table repair shared by every target. */
     private EventApplier applierFor(FanoutBaselineService.Target target) {
         if (target.isKafka()) {
+            com.qqmu.jync.model.KafkaTarget mq = target.kafkaTarget();
+            if (mq.getMqTypeOrDefault() == com.qqmu.jync.model.MqType.ROCKETMQ) {
+                if (rocketMqClients == null) {
+                    throw new IllegalStateException("RocketMQ fan-out target "
+                            + target.targetDbId() + " needs the RocketMQ client bean");
+                }
+                return new RocketMqFanoutApplier(sourceCtx, mq,
+                        rocketMqClients.producer(mq), bindings, stats);
+            }
             if (kafkaClients == null) {
                 throw new IllegalStateException("Kafka fan-out target " + target.targetDbId()
                         + " needs the Kafka client bean");
             }
-            return new KafkaFanoutApplier(sourceCtx, target.kafkaTarget(),
-                    kafkaClients.producer(target.kafkaTarget()), bindings, stats);
+            return new KafkaFanoutApplier(sourceCtx, mq,
+                    kafkaClients.producer(mq), bindings, stats);
         }
         EventApplier applier = new JdbcFanoutApplier(target.context(), stats, bindings,
                 queryTimeoutSeconds, batchSize);

@@ -42,7 +42,9 @@
                             <b th:text="${s.name}">target</b>
                             <span class="badge badge-mute" th:if="${s.type != null}"
                                   th:text="${s.type == 'KAFKA'} ? #{fanoutCard.target.kafka}
-                                           : #{'db.type.' + s.type}">MySQL</span>
+                                           : (${s.type == 'ROCKETMQ'}
+                                               ? #{fanoutCard.target.rocketmq}
+                                               : #{'db.type.' + s.type})">MySQL</span>
                             <span class="badge badge-info" th:if="${s.primary}"
                                   th:text="#{fanoutCard.role.primary}">primary</span>
                         </div>

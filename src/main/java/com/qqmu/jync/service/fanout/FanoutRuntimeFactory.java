@@ -39,6 +39,7 @@ public class FanoutRuntimeFactory {
     private final com.qqmu.jync.util.CryptoUtil cryptoUtil;
     private final com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargets;
     private final com.qqmu.jync.service.kafka.KafkaClients kafkaClients;
+    private final com.qqmu.jync.service.kafka.RocketMqClients rocketMqClients;
 
     public FanoutRuntimeFactory(FanoutTargetContextFactory targetContexts,
                                 StructureSyncService structureSync,
@@ -50,7 +51,8 @@ public class FanoutRuntimeFactory {
                                         redisTargets,
                                 com.qqmu.jync.util.CryptoUtil cryptoUtil,
                                 com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargets,
-                                com.qqmu.jync.service.kafka.KafkaClients kafkaClients) {
+                                com.qqmu.jync.service.kafka.KafkaClients kafkaClients,
+                                com.qqmu.jync.service.kafka.RocketMqClients rocketMqClients) {
         this.targetContexts = targetContexts;
         this.structureSync = structureSync;
         this.progressStore = progressStore;
@@ -62,6 +64,7 @@ public class FanoutRuntimeFactory {
         this.cryptoUtil = cryptoUtil;
         this.kafkaTargets = kafkaTargets;
         this.kafkaClients = kafkaClients;
+        this.rocketMqClients = rocketMqClients;
     }
 
     public FanoutRuntime create(Project project, SyncContext sourceCtx, String lockOwner,
@@ -146,6 +149,6 @@ public class FanoutRuntimeFactory {
         // service's attempt budget is per project, which is shared by all targets.
         return new FanoutRuntime(sourceCtx, targets, stats, structureSync, progressStore,
                 positionStore, targetRepair, properties.getQueryTimeoutSeconds(), transport,
-                properties::getBatchSize, kafkaClients);
+                properties::getBatchSize, kafkaClients, rocketMqClients);
     }
 }

@@ -268,8 +268,9 @@
                         </div>
                         <div class="help" th:text="#{option.fanoutTransportHelp}">help</div>
                     </div>
-                    <!--/* Kafka 事件目标是 fan-out 的附加 sink，不能当主目标；勾选后
-                           Capture 仍走 JDBC 主目标的日志 CDC，每个勾选项收到同一批事件。 */-->
+                    <!--/* MQ 事件目标（Kafka / RocketMQ）是 fan-out 的附加 sink，不能当主
+                           目标；勾选后 Capture 仍走 JDBC 主目标的日志 CDC，每个勾选项收到同一
+                           批事件。 */-->
                     <div class="field" id="fanout-kafka-field"
                          th:if="${fanoutKafkaTargets != null and !#lists.isEmpty(fanoutKafkaTargets)}"
                          th:classappend="${project.targetKindOrDefault.name() == 'JDBC'} ? '' : 'is-hidden'">
@@ -284,7 +285,7 @@
                                        th:checked="${fanoutKafkaSelected != null
                                                     and fanoutKafkaSelected.contains(kt.id)}"
                                        th:attr="disabled=${topologyLocked} ? 'disabled' : null">
-                                <span th:text="|${kt.name} · ${kt.bootstrapServers}|">kafka</span>
+                                <span th:text="|${kt.name} · ${kt.mqTypeOrDefault.name()} · ${kt.bootstrapServers}|">mq</span>
                             </label>
                         </div>
                         <div class="help" th:text="#{option.fanoutKafkaHelp}">help</div>
