@@ -35,4 +35,31 @@ class EtlTrendChartTest {
         assertThat(EtlTrendChart.points(List.of(0L, 0L))).isEmpty();
         assertThat(EtlTrendChart.max(null)).isZero();
     }
+
+    @Test
+    void aFixedScaleKeepsASmallFailureRateSmall() {
+        // 3% must sit near the baseline, not be stretched to the top like its own max would.
+        assertThat(EtlTrendChart.points(List.of(3L, 50L), 100))
+                .isEqualTo("0,116 600,60");
+        assertThat(EtlTrendChart.area(List.of(100L), 100))
+                .isEqualTo("300,0 600,120 0,120");
+        assertThat(EtlTrendChart.points(List.of(3L), 0)).isEmpty();
+    }
+
+    @Test
+    void summaryIgnoresUnfinishedRunsAndUnknownDurations() {
+        EtlTrendChart.Summary summary = EtlTrendChart.summary(
+                Arrays.asList(true, false, null, true),
+                Arrays.asList(1_000L, 3_000L, null, null));
+        assertThat(summary.total()).isEqualTo(3);
+        assertThat(summary.success()).isEqualTo(2);
+        assertThat(summary.failed()).isEqualTo(1);
+        assertThat(summary.successRate()).isEqualTo(67);
+        assertThat(summary.averageDurationMs()).isEqualTo(2_000L);
+
+        EtlTrendChart.Summary empty = EtlTrendChart.summary(List.of(), List.of());
+        assertThat(empty.total()).isZero();
+        assertThat(empty.successRate()).isZero();
+        assertThat(empty.averageDurationMs()).isZero();
+    }
 }

@@ -82,6 +82,60 @@
             </div>
         </div>
 
+        <div class="card wf-palette-card" style="margin-top:14px">
+            <div class="card-head"><h2><svg class="ico"><use href="#diagram-3"/></svg>
+                <span th:text="#{wf.palette.builtin}">Built-in nodes</span></h2></div>
+            <div class="card-body">
+                <ul class="wf-palette" id="wf-kind-palette">
+                    <li draggable="true" data-kind="CONDITION" th:title="#{wf.kind.conditionHint}">
+                        <span class="badge badge-warn" th:text="#{wf.kind.CONDITION}">Condition</span>
+                        <span class="wf-palette-name" th:text="#{wf.kind.CONDITION}">Condition</span>
+                    </li>
+                    <li draggable="true" data-kind="SCRIPT" th:title="#{wf.kind.scriptHint}">
+                        <span class="badge badge-mute" th:text="#{wf.kind.SCRIPT}">Script</span>
+                        <span class="wf-palette-name" th:text="#{wf.kind.SCRIPT}">Script</span>
+                    </li>
+                    <li draggable="true" data-kind="NOTIFY" th:title="#{wf.kind.notifyHint}">
+                        <span class="badge badge-info" th:text="#{wf.kind.NOTIFY}">Notify</span>
+                        <span class="wf-palette-name" th:text="#{wf.kind.NOTIFY}">Notify</span>
+                    </li>
+                </ul>
+                <p class="help" th:text="#{wf.palette.builtinHint}">Drop one, select it, then edit its settings.</p>
+            </div>
+        </div>
+
+        <div class="card wf-palette-card" style="margin-top:14px" id="wf-node-config" hidden>
+            <div class="card-head"><h2><svg class="ico"><use href="#pencil"/></svg>
+                <span th:text="#{wf.node.config}">Node settings</span></h2></div>
+            <div class="card-body">
+                <div class="field" id="wf-config-condition" hidden>
+                    <label for="wf-node-expr" th:text="#{wf.condition.expr}">Expression</label>
+                    <input class="input mono" id="wf-node-expr" maxlength="500"
+                           placeholder="rowsWritten > 0">
+                    <div class="help" th:text="#{wf.condition.hint}">Metric comparison.</div>
+                </div>
+                <div class="field" id="wf-config-script" hidden>
+                    <label for="wf-node-script-conn" th:text="#{wf.script.connection}">Connection</label>
+                    <select class="input" id="wf-node-script-conn">
+                        <option value="" th:text="#{wf.script.connectionPlaceholder}">Choose…</option>
+                        <option th:each="connection : ${scriptConnections}"
+                                th:value="${connection.id}"
+                                th:text="|${connection.name} (${connection.type})|">conn</option>
+                    </select>
+                    <label for="wf-node-script-sql" style="margin-top:10px"
+                           th:text="#{wf.script.sql}">SQL</label>
+                    <textarea class="input mono" id="wf-node-script-sql" rows="6"
+                              th:placeholder="#{wf.script.sqlPlaceholder}"></textarea>
+                </div>
+                <div class="field" id="wf-config-notify" hidden>
+                    <label for="wf-node-notify-msg" th:text="#{wf.notify.message}">Message</label>
+                    <textarea class="input" id="wf-node-notify-msg" rows="5"
+                              th:placeholder="#{wf.notify.placeholder}"></textarea>
+                    <div class="help" th:text="#{wf.notify.hint}">Sent to the alert webhook.</div>
+                </div>
+            </div>
+        </div>
+
         <div class="card wf-canvas-card">
             <div class="card-head">
                 <h2><svg class="ico"><use href="#diagram-3"/></svg>
@@ -142,7 +196,11 @@
         edgeSuccess: /*[[#{wf.edge.success}]]*/ 'Success',
         edgeFailure: /*[[#{wf.edge.failure}]]*/ 'Failure',
         edgeAlways: /*[[#{wf.edge.always}]]*/ 'Always',
-        retryHint: /*[[#{wf.node.retryHint}]]*/ 'Retries after a failure'
+        retryHint: /*[[#{wf.node.retryHint}]]*/ 'Retries after a failure',
+        task: /*[[#{wf.kind.TASK}]]*/ 'ETL',
+        condition: /*[[#{wf.kind.CONDITION}]]*/ 'Condition',
+        script: /*[[#{wf.kind.SCRIPT}]]*/ 'Script',
+        notify: /*[[#{wf.kind.NOTIFY}]]*/ 'Notify'
     };
 </script>
 <script th:src="@{/js/etl-workflow.js}"></script>

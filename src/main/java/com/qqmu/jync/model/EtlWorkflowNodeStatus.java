@@ -15,6 +15,12 @@ public enum EtlWorkflowNodeStatus {
      * a cancel/interrupt before the node could start.
      */
     BLOCKED,
+    /**
+     * A CONDITION node whose expression evaluated to false. The run itself is not a failure:
+     * the false branch (a FAILURE edge) is exactly the intended routing, so {@code finish()}
+     * must not turn this into a FAILED run.
+     */
+    CONDITION_FALSE,
     /** The run was canceled (or interrupted by a restart) before this node could start. */
     SKIPPED;
 

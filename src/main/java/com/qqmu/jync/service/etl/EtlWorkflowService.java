@@ -26,6 +26,7 @@ import com.qqmu.jync.model.EtlWorkflow;
 import com.qqmu.jync.model.EtlWorkflowEdge;
 import com.qqmu.jync.model.EtlWorkflowEdgeCondition;
 import com.qqmu.jync.model.EtlWorkflowNode;
+import com.qqmu.jync.model.EtlWorkflowNodeKind;
 import com.qqmu.jync.model.EtlWorkflowNodeRun;
 import com.qqmu.jync.model.EtlWorkflowRun;
 import com.qqmu.jync.model.EtlWorkflowRunStatus;
@@ -63,6 +64,10 @@ public class EtlWorkflowService {
     private final ApplicationEventPublisher events;
     /** Nullable for unit tests; production wires the shared guard. */
     private final EtlExecutionGuard guard;
+
+    /** Optional so unit tests can build the service without the connection stack. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.DatabaseConfigService databaseConfigs;
 
     /**
      * Structure snapshot (definition + node/edge rows + task names) for the workflow monitor.
@@ -285,12 +290,25 @@ public class EtlWorkflowService {
         edges.deleteByWorkflowId(saved.getId());
         Map<String, Long> nodeIds = new HashMap<>();
         for (EtlWorkflowForm.Node node : form.getNodes()) {
+            EtlWorkflowNodeKind kind = EtlWorkflowNodeKind.parse(node.getKind());
             EtlWorkflowNode entity = new EtlWorkflowNode();
             entity.setWorkflowId(saved.getId());
-            entity.setTaskId(node.getTaskId());
+            entity.setKind(kind);
+            // task_id predates node kinds and stays NOT NULL, so built-in nodes store the
+            // documented sentinel; every read path branches on kind before touching it.
+            entity.setTaskId(kind == EtlWorkflowNodeKind.TASK
+                    ? node.getTaskId() : EtlWorkflowNode.NO_TASK);
             entity.setPosX(node.getX());
             entity.setPosY(node.getY());
             entity.setRetryCount(normalizeRetry(node.getRetry()));
+            entity.setConditionExpr(kind == EtlWorkflowNodeKind.CONDITION
+                    ? blankToNull(node.getConditionExpr()) : null);
+            entity.setScriptConnectionId(kind == EtlWorkflowNodeKind.SCRIPT
+                    ? node.getScriptConnectionId() : null);
+            entity.setScriptSql(kind == EtlWorkflowNodeKind.SCRIPT
+                    ? blankToNull(node.getScriptSql()) : null);
+            entity.setNotifyMessage(kind == EtlWorkflowNodeKind.NOTIFY
+                    ? blankToNull(node.getNotifyMessage()) : null);
             nodeIds.put(node.getKey(), nodes.save(entity).getId());
         }
         for (EtlWorkflowForm.Edge edge : form.getEdges()) {
@@ -305,6 +323,10 @@ public class EtlWorkflowService {
             // The workflow owns the schedule from now on: a member task keeping its own cron
             // would fire interleaved runs that move the shared watermark ahead of the DAG.
             for (EtlWorkflowForm.Node node : form.getNodes()) {
+                if (EtlWorkflowNodeKind.parse(node.getKind())
+                        != EtlWorkflowNodeKind.TASK) {
+                    continue;
+                }
                 tasks.findById(node.getTaskId()).ifPresent(task -> {
                     if (task.getCronExpression() != null && !task.getCronExpression().isBlank()) {
                         task.setCronExpression(null);
@@ -362,11 +384,21 @@ public class EtlWorkflowService {
             EtlWorkflowNode node = nodeList.get(i);
             String key = "n" + (i + 1);
             keys.put(node.getId(), key);
-            String taskName = tasks.findById(node.getTaskId()).map(EtlTask::getName)
-                    .orElseGet(() -> "task-" + node.getTaskId());
+            EtlWorkflowNodeKind kind = node.kindOrDefault();
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("key", key);
-            entry.put("task", taskName);
+            entry.put("kind", kind.name());
+            if (kind == EtlWorkflowNodeKind.TASK) {
+                entry.put("task", tasks.findById(node.getTaskId()).map(EtlTask::getName)
+                        .orElseGet(() -> "task-" + node.getTaskId()));
+            } else if (kind == EtlWorkflowNodeKind.CONDITION) {
+                entry.put("conditionExpr", node.getConditionExpr());
+            } else if (kind == EtlWorkflowNodeKind.SCRIPT) {
+                entry.put("scriptConnectionId", node.getScriptConnectionId());
+                entry.put("scriptSql", node.getScriptSql());
+            } else {
+                entry.put("notifyMessage", node.getNotifyMessage());
+            }
             entry.put("x", node.getPosX());
             entry.put("y", node.getPosY());
             entry.put("retry", node.getRetryCount() == null ? 0 : node.getRetryCount());
@@ -412,40 +444,48 @@ public class EtlWorkflowService {
             if (!(entry instanceof Map<?, ?> nodeMap)) {
                 throw new IllegalArgumentException("error.etl.workflow.json.invalid");
             }
-            String taskName = text(nodeMap.get("task"));
-            // Names are not unique metadata keys. Resolve against the tasks this actor may
-            // reference, and refuse an ambiguous match instead of binding to a stranger's
-            // task (or letting the single-result query throw on two rows).
-            List<EtlTask> named = taskName == null || taskName.isBlank()
-                    ? List.of() : tasks.findAllByName(taskName);
-            List<EtlTask> referenceable = named.stream()
-                    .filter(candidate -> actor.canEdit(candidate.getOwnerUsername()))
-                    .toList();
-            // Batch members can never be workflow nodes; ignoring them here avoids a false
-            // "ambiguous name" when a standalone task and a member share a name.
-            List<EtlTask> usable = referenceable.stream()
-                    .filter(candidate -> candidate.getBatchId() == null)
-                    .toList();
-            if (usable.isEmpty()) {
-                if (referenceable.isEmpty()) {
-                    throw new IllegalArgumentException(named.isEmpty()
-                            ? "error.etl.workflow.taskMissing:" + taskName
-                            : "error.ownership.reference:" + taskName);
-                }
-                // Only batch members matched: bind one so validate() reports memberTask.
-                usable = referenceable;
-            }
-            if (usable.size() > 1) {
-                throw new IllegalArgumentException(
-                        "error.etl.workflow.taskAmbiguous:" + taskName);
-            }
-            EtlTask task = usable.get(0);
+            EtlWorkflowNodeKind kind = EtlWorkflowNodeKind.parse(
+                    text(nodeMap.get("kind")));
             EtlWorkflowForm.Node node = new EtlWorkflowForm.Node();
+            node.setKind(kind.name());
             node.setKey(text(nodeMap.get("key")));
-            node.setTaskId(task.getId());
             node.setX(integer(nodeMap.get("x")));
             node.setY(integer(nodeMap.get("y")));
             node.setRetry(integer(nodeMap.get("retry")));
+            node.setConditionExpr(text(nodeMap.get("conditionExpr")));
+            node.setScriptConnectionId(longValue(nodeMap.get("scriptConnectionId")));
+            node.setScriptSql(text(nodeMap.get("scriptSql")));
+            node.setNotifyMessage(text(nodeMap.get("notifyMessage")));
+            if (kind == EtlWorkflowNodeKind.TASK) {
+                String taskName = text(nodeMap.get("task"));
+                // Names are not unique metadata keys. Resolve against the tasks this actor
+                // may reference, and refuse an ambiguous match instead of binding to a
+                // stranger's task (or letting the single-result query throw on two rows).
+                List<EtlTask> named = taskName == null || taskName.isBlank()
+                        ? List.of() : tasks.findAllByName(taskName);
+                List<EtlTask> referenceable = named.stream()
+                        .filter(candidate -> actor.canEdit(candidate.getOwnerUsername()))
+                        .toList();
+                // Batch members can never be workflow nodes; ignoring them here avoids a
+                // false "ambiguous name" when a standalone task and a member share a name.
+                List<EtlTask> usable = referenceable.stream()
+                        .filter(candidate -> candidate.getBatchId() == null)
+                        .toList();
+                if (usable.isEmpty()) {
+                    if (referenceable.isEmpty()) {
+                        throw new IllegalArgumentException(named.isEmpty()
+                                ? "error.etl.workflow.taskMissing:" + taskName
+                                : "error.ownership.reference:" + taskName);
+                    }
+                    // Only batch members matched: bind one so validate() reports memberTask.
+                    usable = referenceable;
+                }
+                if (usable.size() > 1) {
+                    throw new IllegalArgumentException(
+                            "error.etl.workflow.taskAmbiguous:" + taskName);
+                }
+                node.setTaskId(usable.get(0).getId());
+            }
             form.getNodes().add(node);
         }
         Object edgeValue = root.get("edges");
@@ -507,6 +547,11 @@ public class EtlWorkflowService {
                     || !keys.add(node.getKey())) {
                 throw new IllegalArgumentException("error.etl.workflow.node.key");
             }
+            EtlWorkflowNodeKind kind = EtlWorkflowNodeKind.parse(node.getKind());
+            if (kind != EtlWorkflowNodeKind.TASK) {
+                validateBuiltInNode(node, kind, actor);
+                continue;
+            }
             if (node.getTaskId() == null || !taskIds.add(node.getTaskId())) {
                 throw new IllegalArgumentException("error.etl.workflow.node.duplicate");
             }
@@ -567,6 +612,51 @@ public class EtlWorkflowService {
         }
     }
 
+    /** Kind-specific validation for CONDITION / SCRIPT / NOTIFY nodes. */
+    private void validateBuiltInNode(EtlWorkflowForm.Node node, EtlWorkflowNodeKind kind,
+                                     AccessGuard actor) {
+        switch (kind) {
+            case CONDITION -> WorkflowCondition.validate(node.getConditionExpr());
+            case SCRIPT -> {
+                if (node.getScriptConnectionId() == null) {
+                    throw new IllegalArgumentException(
+                            "error.etl.workflow.script.connection");
+                }
+                if (node.getScriptSql() == null || node.getScriptSql().isBlank()) {
+                    throw new IllegalArgumentException("error.etl.workflow.script.sql");
+                }
+                if (node.getScriptSql().length() > 100_000) {
+                    throw new IllegalArgumentException("error.etl.workflow.script.tooLong");
+                }
+                if (databaseConfigs != null) {
+                    com.qqmu.jync.model.DatabaseConfig config = databaseConfigs
+                            .findById(node.getScriptConnectionId())
+                            .orElseThrow(() -> new IllegalArgumentException(
+                                    "error.etl.workflow.script.connectionMissing"));
+                    Ownership.requireReferenceable(config.getOwnerUsername(),
+                            config.getName(), actor);
+                    if (config.effectiveType()
+                            == com.qqmu.jync.model.DatabaseType.MONGODB_NATIVE) {
+                        // No JDBC connection exists behind a native Mongo source.
+                        throw new IllegalArgumentException(
+                                "error.etl.workflow.script.connectionType");
+                    }
+                }
+            }
+            case NOTIFY -> {
+                if (node.getNotifyMessage() == null || node.getNotifyMessage().isBlank()) {
+                    throw new IllegalArgumentException("error.etl.workflow.notify.message");
+                }
+                if (node.getNotifyMessage().length() > 4_000) {
+                    throw new IllegalArgumentException("error.etl.workflow.notify.tooLong");
+                }
+            }
+            default -> {
+                // TASK is handled by the caller.
+            }
+        }
+    }
+
     private static String text(Object value) {
         return value == null ? null : String.valueOf(value);
     }
@@ -578,6 +668,18 @@ public class EtlWorkflowService {
         try {
             return value == null || String.valueOf(value).isBlank()
                     ? null : Integer.valueOf(String.valueOf(value).trim());
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static Long longValue(Object value) {
+        if (value instanceof Number number) {
+            return number.longValue();
+        }
+        try {
+            return value == null || String.valueOf(value).isBlank()
+                    ? null : Long.valueOf(String.valueOf(value).trim());
         } catch (RuntimeException e) {
             return null;
         }

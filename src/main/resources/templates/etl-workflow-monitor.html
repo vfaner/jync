@@ -38,6 +38,8 @@
                 <span th:text="#{wf.nodeStatus.RUNNING}">Running</span></span>
             <span class="wf-legend-item"><i class="wf-legend-dot status-BLOCKED"></i>
                 <span th:text="#{wf.nodeStatus.BLOCKED}">Blocked</span></span>
+            <span class="wf-legend-item"><i class="wf-legend-dot status-CONDITION_FALSE"></i>
+                <span th:text="#{wf.nodeStatus.CONDITION_FALSE}">Condition false</span></span>
             <span class="wf-legend-item"><i class="wf-legend-dot status-NONE"></i>
                 <span th:text="#{wf.nodeStatus.NONE}">Not run</span></span>
         </div>
@@ -92,13 +94,18 @@
                 </thead>
                 <tbody>
                 <tr th:each="nr : ${nodeRuns}">
-                    <td style="font-weight:600" th:text="${taskNames.get(nr.taskId) ?: ('#' + nr.taskId)}">task</td>
+                    <td style="font-weight:600"
+                        th:text="${nr.taskId != null and nr.taskId > 0
+                                 ? (taskNames.get(nr.taskId) ?: ('#' + nr.taskId))
+                                 : (nodeRunNames.get(nr.id) ?: '—')}">task</td>
                     <td>
                         <span class="badge"
                               th:classappend="${nr.status.name() == 'SUCCESS'} ? 'badge-ok'
                                             : (${nr.status.name() == 'RUNNING'} ? 'badge-brand'
                                             : (${nr.status.name() == 'WAITING'} ? 'badge-mute'
-                                            : (${nr.status.name() == 'SKIPPED' or nr.status.name() == 'BLOCKED'} ? 'badge-warn' : 'badge-danger')))"
+                                            : (${nr.status.name() == 'SKIPPED'
+                                                or nr.status.name() == 'BLOCKED'
+                                                or nr.status.name() == 'CONDITION_FALSE'} ? 'badge-warn' : 'badge-danger')))"
                               th:text="#{${'wf.nodeStatus.' + nr.status.name()}}">—</span>
                     </td>
                     <td class="muted small"

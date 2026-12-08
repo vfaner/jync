@@ -27,11 +27,13 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
 import com.qqmu.jync.config.SyncProperties;
+import com.qqmu.jync.model.EtlRun;
 import com.qqmu.jync.model.EtlRunTrigger;
 import com.qqmu.jync.model.EtlWorkflow;
 import com.qqmu.jync.model.EtlWorkflowEdge;
 import com.qqmu.jync.model.EtlWorkflowEdgeCondition;
 import com.qqmu.jync.model.EtlWorkflowNode;
+import com.qqmu.jync.model.EtlWorkflowNodeKind;
 import com.qqmu.jync.model.EtlWorkflowNodeRun;
 import com.qqmu.jync.model.EtlWorkflowNodeStatus;
 import com.qqmu.jync.model.EtlWorkflowRun;
@@ -97,6 +99,13 @@ public class EtlWorkflowRunner {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private org.springframework.context.ApplicationEventPublisher openApiEvents;
 
+    /**
+     * Script/notify actions. Optional so the existing unit tests can build a runner without
+     * the whole alerting/connection stack; a TASK-only graph never touches it.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EtlWorkflowNodeActions nodeActions;
+
     /** How often an orphaned RUNNING run is re-checked after its owner disappeared. */
     private static final long RECOVERY_INTERVAL_SECONDS = 60L;
 
@@ -122,7 +131,7 @@ public class EtlWorkflowRunner {
                              @Qualifier("etlExecutor") Executor nodeExecutor) {
         this(workflows, nodes, edges, runs, nodeRuns, etlRuns, tasks, taskService, guard,
                 nodeExecutor, coordinatorPool(properties.getWorkflowCoordinators()),
-                properties.getWorkflowRetryDelayMs());
+                properties.getEtl().getWorkflowRetryDelayMs());
     }
 
     private static ExecutorService coordinatorPool(int size) {
@@ -276,8 +285,15 @@ public class EtlWorkflowRunner {
         }
         for (EtlWorkflowNodeRun nodeRun : nodeRuns.findByRunIdOrderByIdAsc(runId)) {
             if (nodeRun.getStatus() == EtlWorkflowNodeStatus.RUNNING) {
-                taskService.cancel(nodeRun.getTaskId());
+                cancelTask(nodeRun);
             }
+        }
+    }
+
+    /** Only TASK nodes own a task; a built-in node's run has nothing to cancel there. */
+    private void cancelTask(EtlWorkflowNodeRun nodeRun) {
+        if (nodeRun.getTaskId() != null && nodeRun.getTaskId() > 0) {
+            taskService.cancel(nodeRun.getTaskId());
         }
     }
 
@@ -436,9 +452,11 @@ public class EtlWorkflowRunner {
             Map<Long, EtlWorkflowNodeRun> byNode = new HashMap<>();
             state.forEach(nodeRun -> byNode.put(nodeRun.getNodeId(), nodeRun));
             Map<Long, Integer> retryByNode = new HashMap<>();
+            Map<Long, EtlWorkflowNode> nodeById = new HashMap<>();
             for (EtlWorkflowNode node : nodes.findByWorkflowIdOrderByIdAsc(workflowId)) {
                 retryByNode.put(node.getId(),
                         node.getRetryCount() == null ? 0 : node.getRetryCount());
+                nodeById.put(node.getId(), node);
             }
             Map<Long, List<Dependency>> deps = new HashMap<>();
             for (EtlWorkflowEdge edge : edges
@@ -465,7 +483,7 @@ public class EtlWorkflowRunner {
                     log.error("Workflow run {} lost its lease; stopping this coordinator", runId);
                     for (EtlWorkflowNodeRun nodeRun : state) {
                         if (nodeRun.getStatus() == EtlWorkflowNodeStatus.RUNNING) {
-                            taskService.cancel(nodeRun.getTaskId());
+                            cancelTask(nodeRun);
                         } else if (nodeRun.getStatus() == EtlWorkflowNodeStatus.WAITING) {
                             skip(nodeRun, "error.etl.workflow.leaseLost");
                         }
@@ -515,9 +533,16 @@ public class EtlWorkflowRunner {
                             try {
                                 int retries = retryByNode.getOrDefault(
                                         nodeRun.getNodeId(), 0);
+                                EtlWorkflowNode definition = nodeById.get(nodeRun.getNodeId());
+                                if (definition == null) {
+                                    throw new IllegalStateException("workflow " + workflowId
+                                            + " run " + runId + " references node "
+                                            + nodeRun.getNodeId() + " that no longer exists");
+                                }
                                 futures.put(nodeRun.getNodeId(),
                                         CompletableFuture.runAsync(
-                                                () -> executeNode(nodeRun, workflowId, retries),
+                                                () -> executeNode(nodeRun, definition,
+                                                        workflowId, retries),
                                                 nodeExecutor));
                                 submitted = true;
                             } catch (java.util.concurrent.RejectedExecutionException e) {
@@ -599,7 +624,7 @@ public class EtlWorkflowRunner {
             if (state != null) {
                 for (EtlWorkflowNodeRun nodeRun : state) {
                     if (nodeRun.getStatus() == EtlWorkflowNodeStatus.RUNNING) {
-                        taskService.cancel(nodeRun.getTaskId());
+                        cancelTask(nodeRun);
                     }
                 }
             }
@@ -647,12 +672,16 @@ public class EtlWorkflowRunner {
                                             EtlWorkflowNodeStatus status) {
         return switch (condition) {
             case SUCCESS -> status == EtlWorkflowNodeStatus.SUCCESS;
-            case FAILURE -> status == EtlWorkflowNodeStatus.FAILED;
+            // A false CONDITION is the intended "else" path, so it feeds the same branch as
+            // a failed task. The run itself stays successful when no node failed.
+            case FAILURE -> status == EtlWorkflowNodeStatus.FAILED
+                    || status == EtlWorkflowNodeStatus.CONDITION_FALSE;
             case ALWAYS -> status.isTerminal();
         };
     }
 
-    private void executeNode(EtlWorkflowNodeRun nodeRun, Long workflowId, int retryLimit) {
+    private void executeNode(EtlWorkflowNodeRun nodeRun, EtlWorkflowNode definition,
+                             Long workflowId, int retryLimit) {
         // A node already queued on the executor must not start after the workflow lease was
         // taken over by another node, nor after a cancel.
         if (guard.isLeaseLost(workflowKey(workflowId))) {
@@ -675,6 +704,13 @@ public class EtlWorkflowRunner {
         // coordinator's SKIPPED write can no longer be overwritten by this node.
         if (cancelled(nodeRun)) {
             skip(nodeRun, CANCEL_REASON);
+            return;
+        }
+
+        EtlWorkflowNodeKind kind = definition.kindOrDefault();
+        if (kind == EtlWorkflowNodeKind.CONDITION) {
+            // A predicate is deterministic and cheap: retrying cannot change the outcome.
+            executeCondition(nodeRun, definition, workflowId);
             return;
         }
 
@@ -702,26 +738,40 @@ public class EtlWorkflowRunner {
             }
             boolean success = false;
             boolean terminal = false;
-            boolean leased = guard.tryAcquireForRunningWorkflow(nodeRun.getTaskId());
+            boolean leased = kind == EtlWorkflowNodeKind.TASK
+                    && guard.tryAcquireForRunningWorkflow(nodeRun.getTaskId());
             try {
                 try {
-                    if (!leased) {
-                        // The task's own lease is the cross-node guard: another run (a
-                        // manual one, a batch, or a node of a second DAG) already owns it.
-                        // A retry may find the other run finished.
-                        error = TASK_BUSY;
+                    if (kind == EtlWorkflowNodeKind.TASK) {
+                        if (!leased) {
+                            // The task's own lease is the cross-node guard: another run (a
+                            // manual one, a batch, or a node of a second DAG) already owns it.
+                            // A retry may find the other run finished.
+                            error = TASK_BUSY;
+                        } else {
+                            EtlRunResult result = taskService.execute(nodeRun.getTaskId(),
+                                    EtlRunTrigger.WORKFLOW);
+                            success = result.success();
+                            error = result.success() ? null
+                                    : (result.errorMessage() == null
+                                            ? "error.etl.workflow.nodeFailed"
+                                            : result.errorMessage());
+                            etlRuns.findFirstByEtlTaskIdOrderByIdDesc(nodeRun.getTaskId())
+                                    .ifPresent(etlRun -> nodeRun.setEtlRunId(etlRun.getId()));
+                        }
+                    } else if (kind == EtlWorkflowNodeKind.SCRIPT) {
+                        requireActions().runScript(definition);
+                        success = true;
                     } else {
-                        EtlRunResult result = taskService.execute(nodeRun.getTaskId(),
-                                EtlRunTrigger.WORKFLOW);
-                        success = result.success();
-                        error = result.success() ? null
-                                : (result.errorMessage() == null
-                                        ? "error.etl.workflow.nodeFailed"
-                                        : result.errorMessage());
-                        etlRuns.findFirstByEtlTaskIdOrderByIdDesc(nodeRun.getTaskId())
-                                .ifPresent(etlRun -> nodeRun.setEtlRunId(etlRun.getId()));
+                        EtlWorkflowRun run = runs.findById(nodeRun.getRunId()).orElse(null);
+                        String workflowName = workflows.findById(workflowId)
+                                .map(EtlWorkflow::getName).orElse(null);
+                        requireActions().runNotify(definition, workflowName, nodeRun.getRunId(),
+                                run == null || run.getStatus() == null
+                                        ? null : run.getStatus().name());
+                        success = true;
                     }
-                } catch (RuntimeException e) {
+                } catch (Exception e) {
                     success = false;
                     error = e.getMessage() == null ? e.toString() : e.getMessage();
                 }
@@ -745,6 +795,90 @@ public class EtlWorkflowRunner {
                     retryDelayMs > 0 ? " in " + retryDelayMs + " ms" : "",
                     truncate(error));
         }
+    }
+
+    /**
+     * Evaluates a CONDITION node. Success takes the SUCCESS branch, false takes the FAILURE
+     * branch as {@link EtlWorkflowNodeStatus#CONDITION_FALSE}; an invalid expression is a real
+     * failure, because nothing downstream can trust a node that never evaluated.
+     */
+    private void executeCondition(EtlWorkflowNodeRun nodeRun, EtlWorkflowNode definition,
+                                  Long workflowId) {
+        if (cancelled(nodeRun)) {
+            skip(nodeRun, CANCEL_REASON);
+            return;
+        }
+        try {
+            Map<String, Long> metrics = predecessorMetrics(nodeRun, workflowId);
+            boolean matched = WorkflowCondition.evaluate(definition.getConditionExpr(), metrics);
+            nodeRun.setStatus(matched ? EtlWorkflowNodeStatus.SUCCESS
+                    : EtlWorkflowNodeStatus.CONDITION_FALSE);
+            nodeRun.setErrorMessage(matched ? null : "error.etl.workflow.condition.false");
+            nodeRun.setFinishedAt(Instant.now());
+            nodeRuns.save(nodeRun);
+        } catch (RuntimeException e) {
+            saveTerminal(nodeRun, false,
+                    e.getMessage() == null ? e.toString() : e.getMessage());
+        }
+    }
+
+    /**
+     * Aggregates the direct predecessors' outcomes for a condition expression. Rows come from
+     * the ETL run each predecessor produced (affected rows for rowsWritten); built-in
+     * predecessors contribute only duration and their own success/failure counts.
+     */
+    private Map<String, Long> predecessorMetrics(EtlWorkflowNodeRun nodeRun, Long workflowId) {
+        Set<Long> predecessorIds = new HashSet<>();
+        for (EtlWorkflowEdge edge : edges.findByWorkflowIdOrderByIdAsc(workflowId)) {
+            if (edge.getToNodeId().equals(nodeRun.getNodeId())) {
+                predecessorIds.add(edge.getFromNodeId());
+            }
+        }
+        long rowsRead = 0;
+        long rowsWritten = 0;
+        long durationMs = 0;
+        long succeeded = 0;
+        long failed = 0;
+        long total = 0;
+        for (EtlWorkflowNodeRun predecessor : nodeRuns.findByRunIdOrderByIdAsc(
+                nodeRun.getRunId())) {
+            if (!predecessorIds.contains(predecessor.getNodeId())) {
+                continue;
+            }
+            total++;
+            if (predecessor.getStatus() == EtlWorkflowNodeStatus.SUCCESS) {
+                succeeded++;
+            } else if (predecessor.getStatus() == EtlWorkflowNodeStatus.FAILED) {
+                failed++;
+            }
+            if (predecessor.getStartedAt() != null && predecessor.getFinishedAt() != null) {
+                durationMs += Math.max(0L, java.time.Duration.between(
+                        predecessor.getStartedAt(), predecessor.getFinishedAt()).toMillis());
+            }
+            if (predecessor.getEtlRunId() != null) {
+                EtlRun etlRun = etlRuns.findById(predecessor.getEtlRunId()).orElse(null);
+                if (etlRun != null) {
+                    rowsRead += etlRun.getRowsRead() == null ? 0 : etlRun.getRowsRead();
+                    rowsWritten += etlRun.getAffectedRows() == null
+                            ? 0 : etlRun.getAffectedRows();
+                }
+            }
+        }
+        Map<String, Long> metrics = new HashMap<>();
+        metrics.put("rowsread", rowsRead);
+        metrics.put("rowswritten", rowsWritten);
+        metrics.put("durationms", durationMs);
+        metrics.put("nodessucceeded", succeeded);
+        metrics.put("nodesfailed", failed);
+        metrics.put("nodestotal", total);
+        return metrics;
+    }
+
+    private EtlWorkflowNodeActions requireActions() {
+        if (nodeActions == null) {
+            throw new IllegalStateException("error.etl.workflow.nodeActions.unavailable");
+        }
+        return nodeActions;
     }
 
     /** Cancel arrives both locally and through the shared metadata marker. */
@@ -823,7 +957,10 @@ public class EtlWorkflowRunner {
     public Map<Long, String> nodeTaskNames(Long runId) {
         Set<Long> ids = new HashSet<>();
         for (EtlWorkflowNodeRun nodeRun : nodeRuns.findByRunIdOrderByIdAsc(runId)) {
-            ids.add(nodeRun.getTaskId());
+            // Built-in nodes carry the NO_TASK sentinel; only real tasks have names.
+            if (nodeRun.getTaskId() != null && nodeRun.getTaskId() > 0) {
+                ids.add(nodeRun.getTaskId());
+            }
         }
         Map<Long, String> names = new HashMap<>();
         for (com.qqmu.jync.model.EtlTask task : tasks.findAllById(ids)) {

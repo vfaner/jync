@@ -443,10 +443,23 @@ public class ConfigImportService {
                 Map<Long, Long> nodeIds = new HashMap<>();
                 if (dto.nodes() != null) {
                     for (ConfigPackageDtos.EtlWorkflowNodeDto node : dto.nodes()) {
-                        require(taskIds.keySet(), node.taskId());
+                        com.qqmu.jync.model.EtlWorkflowNodeKind kind = node.kindOrDefault();
                         EtlWorkflowNode entity = new EtlWorkflowNode();
                         entity.setWorkflowId(saved.getId());
-                        entity.setTaskId(map(taskIds, node.taskId()));
+                        entity.setKind(kind);
+                        if (kind == com.qqmu.jync.model.EtlWorkflowNodeKind.TASK) {
+                            require(taskIds.keySet(), node.taskId());
+                            entity.setTaskId(map(taskIds, node.taskId()));
+                        } else {
+                            // Built-in nodes have no task; the sentinel keeps the legacy
+                            // NOT NULL column satisfiable.
+                            entity.setTaskId(EtlWorkflowNode.NO_TASK);
+                            entity.setConditionExpr(node.conditionExpr());
+                            entity.setScriptConnectionId(map(databaseIds,
+                                    node.scriptConnectionId()));
+                            entity.setScriptSql(node.scriptSql());
+                            entity.setNotifyMessage(node.notifyMessage());
+                        }
                         entity.setPosX(node.x());
                         entity.setPosY(node.y());
                         // Same 0..10 clamp as the editor/service save path.

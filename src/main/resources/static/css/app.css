@@ -441,6 +441,7 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 .wf-legend-dot.status-FAILED { border-color: var(--danger); }
 .wf-legend-dot.status-RUNNING { border-color: var(--brand); }
 .wf-legend-dot.status-BLOCKED { border-style: dashed; background: var(--bg-tint); }
+.wf-legend-dot.status-CONDITION_FALSE { border-color: var(--warn); border-style: dashed; }
 .wf-legend-dot.status-NONE { background: var(--bg-tint); opacity: .72; }
 .wf-monitor-canvas { margin: 12px 16px 4px; border: 1px solid var(--line);
   border-radius: 10px; background: var(--bg-soft); overflow: auto; max-height: 420px; }
@@ -471,6 +472,9 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 .wf-view-node.status-BLOCKED, .wf-view-node.status-NONE { border-color: var(--line); background: var(--bg-tint); }
 .wf-view-node.status-NONE { opacity: .72; }
 .wf-view-node.status-BLOCKED { border-style: dashed; }
+/* A false condition is a taken else-branch, not a fault: amber, like skipped/blocked. */
+.wf-view-node.status-CONDITION_FALSE { border-color: var(--warn); border-style: dashed; }
+.wf-view-node.status-CONDITION_FALSE .wf-view-status { color: var(--warn); }
 
 /* 源/目标二级标签：分段胶囊样式。顶部主标签是下划线式，两级同款会显得页面没分层。 */
 .role-tabs {
@@ -1611,6 +1615,7 @@ table.tbl a.truncate.etl-name { display: inline-block; vertical-align: top; }
 .trend-grid { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .trend-area { fill: var(--fb-brand-10); stroke: none; }
 .trend-area.is-ok { fill: var(--fb-ok-10); }
+.trend-area.is-danger { fill: var(--fb-danger-10); }
 .name-link:hover { color: var(--brand); }
 /* 列表单行约束（B9 反馈）：时间戳不换行、操作按钮不折行、名称省略号截断。
    表格自动布局下 nowrap 的列会拿到所需宽度，.tbl-wrap 窄屏横向滚动兜底。 */

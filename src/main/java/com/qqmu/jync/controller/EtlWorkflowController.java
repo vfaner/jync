@@ -2,7 +2,9 @@ package com.qqmu.jync.controller;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,8 +41,10 @@ import com.qqmu.jync.model.EtlWorkflowNode;
 import com.qqmu.jync.model.EtlWorkflowNodeRun;
 import com.qqmu.jync.model.EtlWorkflowNodeStatus;
 import com.qqmu.jync.model.EtlWorkflowRun;
+import com.qqmu.jync.model.EtlWorkflowRunStatus;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.service.auth.AccessGuard;
+import com.qqmu.jync.service.etl.EtlTrendChart;
 import com.qqmu.jync.service.etl.EtlWorkflowRunner;
 
 import tools.jackson.databind.ObjectMapper;
@@ -69,6 +73,10 @@ public class EtlWorkflowController {
     private final EtlTaskRepository tasks;
     private final ObjectMapper objectMapper;
     private final MessageSource messages;
+
+    /** Optional for unit tests; the editor's SCRIPT palette reads it when present. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.DatabaseConfigService databaseConfigs;
 
     public EtlWorkflowController(EtlWorkflowService service, EtlWorkflowRunner runner,
                                  EtlTaskRepository tasks, ObjectMapper objectMapper,
@@ -124,12 +132,17 @@ public class EtlWorkflowController {
             keys.put(node.getId(), key);
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("key", key);
+            entry.put("kind", node.kindOrDefault().name());
             entry.put("taskId", node.getTaskId());
             entry.put("x", node.getPosX());
             entry.put("y", node.getPosY());
             entry.put("retry", node.getRetryCount() == null ? 0 : node.getRetryCount());
-            entry.put("scheduled", tasks.findById(node.getTaskId())
+            entry.put("scheduled", node.isTask() && tasks.findById(node.getTaskId())
                     .map(EtlWorkflowController::hasOwnSchedule).orElse(false));
+            entry.put("conditionExpr", node.getConditionExpr());
+            entry.put("scriptConnectionId", node.getScriptConnectionId());
+            entry.put("scriptSql", node.getScriptSql());
+            entry.put("notifyMessage", node.getNotifyMessage());
             nodeJson.add(entry);
         }
         List<Map<String, String>> edgeJson = new ArrayList<>();
@@ -220,8 +233,10 @@ public class EtlWorkflowController {
             flash.addFlashAttribute("error", "error.etl.workflow.not.found");
             return "redirect:/etl/workflows";
         }
-        // Newest five only, like the ETL task page: the rest lives in the change log.
-        List<EtlWorkflowRun> runs = service.runsOf(id, 5);
+        // The table keeps the newest five like the ETL task page (the rest lives in the
+        // change log); the trend chart below reads a wider window from the same query.
+        List<EtlWorkflowRun> recentRuns = service.runsOf(id, 30);
+        List<EtlWorkflowRun> runs = recentRuns.stream().limit(5).toList();
         EtlWorkflowRun selected;
         if (run == null) {
             selected = runs.isEmpty() ? null : runs.get(0);
@@ -240,6 +255,7 @@ public class EtlWorkflowController {
         model.addAttribute("runs", runs);
         model.addAttribute("runTotal", service.countRuns(id));
         model.addAttribute("selectedRun", selected);
+        addTrend(model, recentRuns);
         addMonitor(model, id, selected);
         model.addAttribute("running", runner.isRunning(id));
         model.addAttribute("activeRun", service.activeRun(id).orElse(null));
@@ -299,6 +315,26 @@ public class EtlWorkflowController {
         Map<Long, String> taskNames = runner.nodeTaskNames(run.getId());
         model.addAttribute("nodeRuns", nodeRuns);
         model.addAttribute("taskNames", taskNames);
+        // Built-in nodes have no task name; the table shows their localized kind instead of
+        // "#0". Resolved here rather than in the template to keep the nested message
+        // expression out of SpringEL.
+        Map<Long, String> nodeRunNames = new HashMap<>();
+        EtlWorkflowService.GraphSnapshot snapshot = service.graph(workflowId);
+        if (snapshot != null) {
+            Map<Long, EtlWorkflowNode> byId = new HashMap<>();
+            for (EtlWorkflowNode node : snapshot.nodes()) {
+                byId.put(node.getId(), node);
+            }
+            for (EtlWorkflowNodeRun nodeRun : nodeRuns) {
+                EtlWorkflowNode node = byId.get(nodeRun.getNodeId());
+                if (node != null && !node.isTask()) {
+                    nodeRunNames.put(nodeRun.getId(), messages.getMessage("wf.kind."
+                                    + node.kindOrDefault().name(),
+                            null, LocaleContextHolder.getLocale()));
+                }
+            }
+        }
+        model.addAttribute("nodeRunNames", nodeRunNames);
         Map<Long, String> nodeErrors = new HashMap<>();
         for (EtlWorkflowNodeRun nodeRun : nodeRuns) {
             if (nodeRun.getErrorMessage() != null) {
@@ -307,6 +343,51 @@ public class EtlWorkflowController {
         }
         model.addAttribute("nodeErrors", nodeErrors);
         addMonitorGraph(model, run == null ? null : run.getWorkflowId(), run, nodeRuns, taskNames);
+    }
+
+    /**
+     * Duration and failure-rate trend over the newest runs (chronological, oldest first).
+     * A running run contributes no point: the line breaks rather than pretending it finished
+     * in zero milliseconds. Canceled runs are excluded from the success rate but still show
+     * their duration.
+     */
+    private static void addTrend(Model model, List<EtlWorkflowRun> newestFirst) {
+        List<EtlWorkflowRun> chronological = new ArrayList<>(newestFirst);
+        Collections.reverse(chronological);
+        List<Long> durations = new ArrayList<>(chronological.size());
+        List<Long> failures = new ArrayList<>(chronological.size());
+        List<Boolean> outcomes = new ArrayList<>(chronological.size());
+        for (EtlWorkflowRun run : chronological) {
+            Long duration = null;
+            if (run.getStartedAt() != null && run.getFinishedAt() != null) {
+                duration = Math.max(0L,
+                        Duration.between(run.getStartedAt(), run.getFinishedAt()).toMillis());
+            }
+            durations.add(duration);
+            EtlWorkflowRunStatus status = run.getStatus();
+            if (status == EtlWorkflowRunStatus.SUCCESS) {
+                failures.add(0L);
+                outcomes.add(Boolean.TRUE);
+            } else if (status == EtlWorkflowRunStatus.FAILED) {
+                failures.add(100L);
+                outcomes.add(Boolean.FALSE);
+            } else {
+                // RUNNING has no outcome yet; CANCELED is not a failure of the workflow.
+                failures.add(null);
+                outcomes.add(null);
+            }
+        }
+        model.addAttribute("wfTrendCount", chronological.size());
+        model.addAttribute("wfTrendDurationPoints", EtlTrendChart.points(durations));
+        model.addAttribute("wfTrendDurationArea", EtlTrendChart.area(durations));
+        model.addAttribute("wfTrendDurationMax", EtlTrendChart.max(durations));
+        model.addAttribute("wfTrendFailurePoints", EtlTrendChart.points(failures, 100));
+        model.addAttribute("wfTrendFailureArea", EtlTrendChart.area(failures, 100));
+        model.addAttribute("wfTrendSummary", EtlTrendChart.summary(outcomes, durations));
+        model.addAttribute("wfTrendFrom", newestFirst.isEmpty() ? null
+                : newestFirst.get(newestFirst.size() - 1).getStartedAt());
+        model.addAttribute("wfTrendTo", newestFirst.isEmpty() ? null
+                : newestFirst.get(0).getStartedAt());
     }
 
     private void emptyMonitorGraph(Model model) {
@@ -358,9 +439,18 @@ public class EtlWorkflowController {
         // older run's node rows carry node ids that no longer exist and would colour every
         // card "waiting". Tasks are unique inside one run, so the task id is the stable key.
         Map<Long, EtlWorkflowNodeStatus> statusByTask = new HashMap<>();
+        Map<Long, EtlWorkflowNodeStatus> statusByNode = new HashMap<>();
         for (EtlWorkflowNodeRun nodeRun : nodeRuns) {
-            statusByTask.put(nodeRun.getTaskId(), nodeRun.getStatus() == null
-                    ? EtlWorkflowNodeStatus.WAITING : nodeRun.getStatus());
+            EtlWorkflowNodeStatus status = nodeRun.getStatus() == null
+                    ? EtlWorkflowNodeStatus.WAITING : nodeRun.getStatus();
+            // Built-in nodes all share the NO_TASK sentinel, so their run row can only be
+            // matched by node id. After a re-save the old ids no longer exist and the card
+            // falls back to WAITING, which is also what an old TASK row does.
+            if (nodeRun.getTaskId() != null && nodeRun.getTaskId() > 0) {
+                statusByTask.put(nodeRun.getTaskId(), status);
+            } else {
+                statusByNode.put(nodeRun.getNodeId(), status);
+            }
         }
         boolean ran = run != null;
 
@@ -376,14 +466,21 @@ public class EtlWorkflowController {
         int height = 160;
         for (EtlWorkflowNode node : nodeList) {
             int[] position = positions.get(node.getId());
-            EtlWorkflowNodeStatus status = statusByTask.get(node.getTaskId());
+            EtlWorkflowNodeStatus status = node.isTask()
+                    ? statusByTask.get(node.getTaskId())
+                    : statusByNode.get(node.getId());
             if (status == null) {
                 status = ran ? EtlWorkflowNodeStatus.WAITING : EtlWorkflowNodeStatus.NONE;
             }
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("key", "n" + node.getId());
-            view.put("name", names.getOrDefault(node.getTaskId(),
-                    taskNames.getOrDefault(node.getTaskId(), "#" + node.getTaskId())));
+            view.put("name", node.isTask()
+                    ? names.getOrDefault(node.getTaskId(),
+                            taskNames.getOrDefault(node.getTaskId(),
+                                    "#" + node.getTaskId()))
+                    : messages.getMessage("wf.kind."
+                            + node.kindOrDefault().name(),
+                            null, LocaleContextHolder.getLocale()));
             view.put("x", position[0]);
             view.put("y", position[1]);
             view.put("status", status.name());
@@ -448,6 +545,28 @@ public class EtlWorkflowController {
             palette.add(entry);
         }
         model.addAttribute("palette", palette);
+
+        // SCRIPT nodes run on a saved connection; the editor offers the ones the caller can
+        // edit, with the same ownership rule as task references.
+        List<Map<String, Object>> connections = new ArrayList<>();
+        if (databaseConfigs != null) {
+            for (com.qqmu.jync.model.DatabaseConfig config : databaseConfigs.findAll()) {
+                if (!AccessGuard.current().canEdit(config.getOwnerUsername())) {
+                    continue;
+                }
+                // A native Mongo source has no JDBC connection for a SCRIPT node.
+                if (config.effectiveType()
+                        == com.qqmu.jync.model.DatabaseType.MONGODB_NATIVE) {
+                    continue;
+                }
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("id", config.getId());
+                entry.put("name", config.getName());
+                entry.put("type", config.effectiveType().name());
+                connections.add(entry);
+            }
+        }
+        model.addAttribute("scriptConnections", connections);
     }
 
     /** Validation messages travel as i18n keys with an optional ":detail" suffix. */

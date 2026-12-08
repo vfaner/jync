@@ -36,7 +36,16 @@ public final class EtlTrendChart {
         }
         long max = values.stream().filter(v -> v != null && v > 0)
                 .mapToLong(Long::longValue).max().orElse(0L);
-        if (max == 0L) {
+        return points(values, max);
+    }
+
+    /**
+     * Same as {@link #points(List)} with a fixed scale, for series whose range is known
+     * (a failure rate is always 0–100, and scaling it by its own maximum would make a 3%
+     * outlier look like a full-height spike).
+     */
+    public static String points(List<Long> values, long fixedMax) {
+        if (values == null || values.isEmpty() || fixedMax <= 0) {
             return "";
         }
         StringBuilder points = new StringBuilder();
@@ -47,7 +56,7 @@ public final class EtlTrendChart {
                 continue;
             }
             double x = n == 1 ? WIDTH / 2.0 : i * (WIDTH / (double) (n - 1));
-            double y = HEIGHT - Math.max(0L, value) * HEIGHT / (double) max;
+            double y = HEIGHT - Math.max(0L, value) * HEIGHT / (double) fixedMax;
             if (points.length() > 0) {
                 points.append(' ');
             }
@@ -58,8 +67,49 @@ public final class EtlTrendChart {
 
     /** The filled polygon under {@link #points}; empty when there is no line to fill. */
     public static String area(List<Long> values) {
-        String points = points(values);
+        return area(values, max(values));
+    }
+
+    public static String area(List<Long> values, long fixedMax) {
+        String points = points(values, fixedMax);
         return points.isEmpty() ? "" : points + " " + WIDTH + "," + HEIGHT + " 0," + HEIGHT;
+    }
+
+    /**
+     * Success/failure summary over finished runs. {@code successes} and {@code durations}
+     * are parallel lists in the same order; a null duration (still running) is ignored by the
+     * average. {@code outcomes} uses true = success, false = failure, null = not counted
+     * (running, canceled or skipped).
+     */
+    public static Summary summary(List<Boolean> outcomes, List<Long> durations) {
+        int success = 0;
+        int failed = 0;
+        long durationSum = 0;
+        int durationCount = 0;
+        for (Boolean outcome : outcomes) {
+            if (Boolean.TRUE.equals(outcome)) {
+                success++;
+            } else if (Boolean.FALSE.equals(outcome)) {
+                failed++;
+            }
+        }
+        if (durations != null) {
+            for (Long duration : durations) {
+                if (duration != null && duration >= 0) {
+                    durationSum += duration;
+                    durationCount++;
+                }
+            }
+        }
+        int finished = success + failed;
+        int rate = finished == 0 ? 0 : (int) Math.round(success * 100.0 / finished);
+        long average = durationCount == 0 ? 0 : durationSum / durationCount;
+        return new Summary(finished, success, failed, rate, average);
+    }
+
+    /** Totals for the summary strip above the trend charts. */
+    public record Summary(int total, int success, int failed, int successRate,
+                          long averageDurationMs) {
     }
 
     public static long max(List<Long> values) {

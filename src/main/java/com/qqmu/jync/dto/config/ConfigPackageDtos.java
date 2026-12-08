@@ -11,6 +11,7 @@ import com.qqmu.jync.model.ConnectionRole;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlTargetKind;
 import com.qqmu.jync.model.EtlWorkflowEdgeCondition;
+import com.qqmu.jync.model.EtlWorkflowNodeKind;
 import com.qqmu.jync.model.SyncSourceKind;
 import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.model.KafkaKeyMode;
@@ -336,7 +337,17 @@ public final class ConfigPackageDtos {
                                      Long taskId,
                                      Integer x,
                                      Integer y,
-                                     Integer retry) {
+                                     Integer retry,
+                                     EtlWorkflowNodeKind kind,
+                                     String conditionExpr,
+                                     Long scriptConnectionId,
+                                     String scriptSql,
+                                     String notifyMessage) {
+
+        /** Pre-kind packages carry a null kind, which is a TASK node. */
+        public EtlWorkflowNodeKind kindOrDefault() {
+            return kind == null ? EtlWorkflowNodeKind.TASK : kind;
+        }
     }
 
     public record EtlWorkflowEdgeDto(Long fromNodeId,

@@ -22,6 +22,7 @@ import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlWorkflow;
 import com.qqmu.jync.model.EtlWorkflowEdge;
 import com.qqmu.jync.model.EtlWorkflowNode;
+import com.qqmu.jync.model.EtlWorkflowNodeKind;
 import com.qqmu.jync.model.EtlWorkflowRun;
 import com.qqmu.jync.model.EtlWorkflowRunStatus;
 import com.qqmu.jync.repository.EtlTaskRepository;
@@ -150,6 +151,92 @@ class EtlWorkflowServiceTest {
         when(edges.findByWorkflowIdOrderByIdAsc(saved.getId())).thenReturn(List.of());
         assertThat(service.exportJson(saved.getId()))
                 .contains("\"retry\":3").contains("\"retry\":10");
+    }
+
+    @Test
+    void builtInNodesKeepTheirKindAndUseTheNoTaskSentinel() {
+        when(tasks.findById(1L)).thenReturn(Optional.of(task(1L, "one")));
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setName("wf");
+        EtlWorkflowForm.Node task = new EtlWorkflowForm.Node();
+        task.setKey("a");
+        task.setTaskId(1L);
+        EtlWorkflowForm.Node condition = new EtlWorkflowForm.Node();
+        condition.setKey("c");
+        condition.setKind("CONDITION");
+        condition.setConditionExpr("rowsWritten > 0");
+        EtlWorkflowForm.Node script = new EtlWorkflowForm.Node();
+        script.setKey("s");
+        script.setKind("SCRIPT");
+        script.setScriptConnectionId(5L);
+        script.setScriptSql("UPDATE t SET flag = 1");
+        EtlWorkflowForm.Node notify = new EtlWorkflowForm.Node();
+        notify.setKey("n");
+        notify.setKind("NOTIFY");
+        notify.setNotifyMessage("done ${workflow}");
+        form.getNodes().addAll(List.of(task, condition, script, notify));
+        EtlWorkflowForm.Edge edge = new EtlWorkflowForm.Edge();
+        edge.setFrom("a");
+        edge.setTo("c");
+        form.getEdges().add(edge);
+
+        EtlWorkflow saved = service.save(form, AccessGuard.system());
+
+        ArgumentCaptor<EtlWorkflowNode> savedNodes =
+                ArgumentCaptor.forClass(EtlWorkflowNode.class);
+        verify(nodes, times(4)).save(savedNodes.capture());
+        assertThat(savedNodes.getAllValues()).extracting(EtlWorkflowNode::getKind)
+                .containsExactly(EtlWorkflowNodeKind.TASK, EtlWorkflowNodeKind.CONDITION,
+                        EtlWorkflowNodeKind.SCRIPT, EtlWorkflowNodeKind.NOTIFY);
+        assertThat(savedNodes.getAllValues()).extracting(EtlWorkflowNode::getTaskId)
+                .containsExactly(1L, EtlWorkflowNode.NO_TASK, EtlWorkflowNode.NO_TASK,
+                        EtlWorkflowNode.NO_TASK);
+        assertThat(savedNodes.getAllValues().get(1).getConditionExpr())
+                .isEqualTo("rowsWritten > 0");
+        assertThat(savedNodes.getAllValues().get(2).getScriptConnectionId()).isEqualTo(5L);
+        assertThat(savedNodes.getAllValues().get(3).getNotifyMessage())
+                .isEqualTo("done ${workflow}");
+
+        when(workflows.findById(saved.getId())).thenReturn(Optional.of(saved));
+        when(nodes.findByWorkflowIdOrderByIdAsc(saved.getId()))
+                .thenReturn(savedNodes.getAllValues());
+        when(edges.findByWorkflowIdOrderByIdAsc(saved.getId())).thenReturn(List.of());
+        assertThat(service.exportJson(saved.getId()))
+                .contains("\"kind\":\"CONDITION\"")
+                .contains("\"conditionExpr\":\"rowsWritten > 0\"")
+                .contains("\"kind\":\"SCRIPT\"")
+                .contains("\"scriptSql\":\"UPDATE t SET flag = 1\"")
+                .contains("\"notifyMessage\":\"done ${workflow}\"");
+    }
+
+    @Test
+    void aMalformedConditionIsRefusedBeforeSaving() {
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setName("wf");
+        EtlWorkflowForm.Node condition = new EtlWorkflowForm.Node();
+        condition.setKey("c");
+        condition.setKind("CONDITION");
+        condition.setConditionExpr("rowsWritten >> 0");
+        form.getNodes().add(condition);
+
+        assertThatThrownBy(() -> service.save(form, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.workflow.condition.invalid");
+    }
+
+    @Test
+    void importedBuiltInNodesAreRebuiltWithoutATaskName() {
+        String json = "{\"name\":\"wf\",\"nodes\":[{\"key\":\"c\",\"kind\":\"CONDITION\","
+                + "\"conditionExpr\":\"rowsWritten > 0\",\"x\":10,\"y\":20}],\"edges\":[]}";
+
+        service.importJson(json, AccessGuard.system());
+
+        ArgumentCaptor<EtlWorkflowNode> savedNode =
+                ArgumentCaptor.forClass(EtlWorkflowNode.class);
+        verify(nodes).save(savedNode.capture());
+        assertThat(savedNode.getValue().getKind()).isEqualTo(EtlWorkflowNodeKind.CONDITION);
+        assertThat(savedNode.getValue().getTaskId()).isEqualTo(EtlWorkflowNode.NO_TASK);
+        assertThat(savedNode.getValue().getConditionExpr()).isEqualTo("rowsWritten > 0");
     }
 
     @Test

@@ -838,7 +838,10 @@ consume the JDBC pool.
 - The MQ target form has a type selector: Kafka or RocketMQ. RocketMQ needs NameServer, topic
   template, producer group, namespace, AccessKey/SecretKey and optional tags. CDC target transactions send asynchronously (commit waits for every callback); ETL
   writes remain one synchronous send per row. DELETE is always JSON (no tombstone or
-  compacted-topic semantics), and message size is bounded by the broker.
+  compacted-topic semantics), and message size is bounded by the broker. The target topic
+  must already exist, or the broker must enable autoCreateTopicEnable and return a route for
+  a brand-new topic immediately; otherwise the first send fails with
+  `No route info of this topic`, so create it with mqadmin updateTopic first.
 - A RocketMQ source needs NameServer, topic, consumer group, tags and initial offset. The broker
   commits the consumer-group offset only after the target transaction, so delivery remains
   at-least-once. Precheck checks the NameServer, topic and target. A malformed message is
@@ -850,10 +853,12 @@ consume the JDBC pool.
 
 ## ETL workflows (DAG orchestration)
 
-- ETL tasks -> Workflows composes existing standalone tasks into a DAG: an edge means the
-  successor starts after the predecessor succeeded; independent branches run in parallel
-  (bounded by the global two-thread ETL pool). The editor is a drag canvas (task palette on the
-  left, output-port to input-port connections, wheel zoom); saving posts the whole graph as JSON.
+- ETL tasks -> Workflows composes existing standalone tasks and built-in condition/script/notify
+  nodes into a DAG: an edge means the successor starts after the predecessor succeeded;
+  independent branches run in parallel (bounded by the global two-thread ETL pool). The editor is
+  a drag canvas (task palette plus a built-in-node palette on the left, output-port to input-port
+  connections, wheel zoom; selecting a built-in node opens Node settings for its expression,
+  script connection/SQL, or message); saving posts the whole graph as JSON.
 - Edges carry an outcome gate: Success (default; runs only after the source succeeded), Failure
   (runs after the source failed, for notification/cleanup/compensation) and Always (runs after
   success, failure or a blocked source). Pick the type above the canvas before drawing; select
@@ -863,6 +868,16 @@ consume the JDBC pool.
   refreshed every 5 s; failed rows carry the reason and link to the task run. A node is
   evaluated once every predecessor is terminal and runs only when every incoming gate matches;
   otherwise it is marked Blocked while unrelated branches still run.
+- Built-in nodes have no task cancel channel: a condition is instantaneous; a script or
+  notify runs until the current statement returns, and the cancel request then marks the run
+  CANCELED.
+- Built-in nodes: a **condition** evaluates "metric operator number" over its direct
+  predecessors (rowsRead / rowsWritten / durationMs / nodesSucceeded / nodesFailed /
+  nodesTotal, summed), taking the Success edge when true and the Failure edge when false
+  (status "Condition false", which does not fail the run); an invalid expression fails the
+  node. A **script** runs one SQL statement on the chosen connection and commits. A **notify**
+  posts to the webhook configured under Settings -> Alerts (supports ${workflow}, ${run} and
+  ${status}); a missing channel or rejected delivery fails the node.
 - The coordinator holds a metadata-store lease. If another node takes it over (for example a
   metadata outage longer than the TTL), the coordinator cancels running tasks, skips waiting
   nodes and marks the run failed, so two DAGs never write the same targets. A node entering
@@ -879,13 +894,17 @@ consume the JDBC pool.
   its own schedule, so it is not a DAG node (split the tables into standalone tasks to orchestrate
   them); a task appears at most once per workflow. The detail page's "Execution flow" card always
   shows the DAG: grey "Not run" nodes without a run, colored borders once a run is selected. Deleting a task still referenced by a workflow is refused; remove the
-  node from the workflow first. Each node can retry a failed attempt 0–10 times
-  (`sync.etl.workflow-retry-delay-ms`, default 1 s); success continues, exhaustion fails the
-  node and blocks its downstream. A retry reruns the whole task: UPSERT is idempotent, while
-  APPEND-style writes may duplicate rows.
-- Workflows export/import as JSON (nodes reference tasks by name; a missing task is an error,
-  and several same-named standalone tasks the actor may reference make the import fail as
-  ambiguous rather than picking one; batch members are ignored for this check); an enabled cron schedules runs and manual runs are always available.
+  node from the workflow first. Task, script and notify nodes can retry a failed attempt 0–10
+  times (`sync.etl.workflow-retry-delay-ms`, default 1 s); conditions are not retried. Success
+  continues, exhaustion fails the node and blocks its downstream. A retry reruns the whole
+  action: UPSERT and idempotent scripts are safe, while APPEND-style writes or non-idempotent
+  scripts may duplicate work.
+- Workflows export/import as JSON: TASK nodes reference tasks by name (a missing task is an
+  error, and several same-named standalone tasks the actor may reference make the import fail
+  as ambiguous rather than picking one; batch members are ignored for this check), while
+  built-in nodes carry `kind` plus their own fields (conditionExpr, scriptConnectionId +
+  scriptSql, or notifyMessage); an enabled cron schedules runs and manual runs are always
+  available.
 - A task that is a workflow node can always be disabled, which is how the interleaved standalone
   cron is stopped; enabling it is refused until the editor clears its own schedule or the node
   is removed.
@@ -1206,7 +1225,11 @@ well; the live jync.log and .tmp intermediates are untouched, and that purge is 
 in the audit trail too. Retention defaults: change log and
 audit log 180 days each (sync.change-log-retention-days / sync.audit-retention-days, hourly
 auto-prune, 0 disables); ETL run and batch history defaults to 180 days
-(sync.etl.history-retention-days, daily prune, 0 disables); system log rolls with a 30-day history
+(sync.etl.history-retention-days, daily prune, 0 disables); ETL workflow runs (with node rows) and
+dedicated-migration runs also default to 180 days (sync.etl.workflow-retention-days /
+sync.migration.history-retention-days, daily prune, RUNNING rows are never removed). These values
+appear under Settings (sync defaults) and in the diagnostics bundle's
+config/sync-settings.json; system log rolls with a 30-day history
 (logging.logback.rollingpolicy.max-history, plus 10MB per file and a 500MB total cap).
 
 ## Diagnostics bundle

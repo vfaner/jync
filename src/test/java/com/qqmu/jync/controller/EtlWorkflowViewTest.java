@@ -11,6 +11,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -29,6 +30,7 @@ import com.qqmu.jync.model.EtlWorkflow;
 import com.qqmu.jync.model.EtlWorkflowEdge;
 import com.qqmu.jync.model.EtlWorkflowEdgeCondition;
 import com.qqmu.jync.model.EtlWorkflowNode;
+import com.qqmu.jync.model.EtlWorkflowNodeKind;
 import com.qqmu.jync.model.EtlWorkflowNodeRun;
 import com.qqmu.jync.model.EtlWorkflowNodeStatus;
 import com.qqmu.jync.model.EtlWorkflowRun;
@@ -103,8 +105,36 @@ class EtlWorkflowViewTest {
                 .contains("data-condition=\"FAILURE\"")
                 .contains("data-condition=\"ALWAYS\"")
                 .contains("id=\"wf-node-retry\"")
+                .contains("id=\"wf-kind-palette\"")
+                .contains("data-kind=\"CONDITION\"")
+                .contains("data-kind=\"SCRIPT\"")
+                .contains("data-kind=\"NOTIFY\"")
+                .contains("id=\"wf-node-config\"")
+                .contains("id=\"wf-node-expr\"")
+                .contains("id=\"wf-node-script-conn\"")
+                .contains("id=\"wf-node-notify-msg\"")
                 .contains("/js/etl-workflow.js")
                 .doesNotContain("??wf.");
+    }
+
+    @Test
+    void theEditorEmbedsBuiltInNodeSettingsInTheInitialGraph() throws Exception {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(8L);
+        workflow.setName("builtins");
+        workflow.setOwnerUsername("admin");
+        EtlWorkflowNode condition = node(80L, 8L, 0L, 10, 20);
+        condition.setKind(EtlWorkflowNodeKind.CONDITION);
+        condition.setConditionExpr("nodesFailed == 0");
+        when(workflowService.findById(8L)).thenReturn(Optional.of(workflow));
+        when(workflowService.nodesOf(8L)).thenReturn(List.of(condition));
+        when(workflowService.edgesOf(8L)).thenReturn(List.of());
+
+        String html = page("/etl/workflows/8/edit");
+
+        // The initial graph is inlined as a JS string, so its quotes are backslash-escaped.
+        assertThat(html).contains("\\\"kind\\\":\\\"CONDITION\\\"")
+                .contains("nodesFailed == 0");
     }
 
     @Test
@@ -193,8 +223,14 @@ class EtlWorkflowViewTest {
                 .contains("View full history")
                 .contains("etlView=WORKFLOWS")
                 .contains("etlName=mon")
+                // One finished FAILED run: the trend card appears with a 100% failure point.
+                .contains("Run trend")
+                .contains("Failure rate")
+                .contains("Last 1 runs")
+                .contains("0 succeeded · 1 failed · 0% success")
                 .doesNotContain("error.etl.workflow.depFailed");
-        verify(workflowService).runsOf(eq(3L), eq(5));
+        // 30 rows feed the trend chart; the table still shows only the newest five.
+        verify(workflowService).runsOf(eq(3L), eq(30));
 
         String fragment = mvc.perform(get("/etl/workflows/runs/9/card").with(asAdmin()))
                 .andExpect(status().isOk())
@@ -292,6 +328,41 @@ class EtlWorkflowViewTest {
                 .contains("status-NONE")
                 .contains("Execution flow")
                 .doesNotContain("??wf.");
+    }
+
+    @Test
+    void theMonitorNamesBuiltInNodesByKindAndShowsAFalseCondition() throws Exception {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(7L);
+        workflow.setName("builtins");
+        workflow.setOwnerUsername("admin");
+        EtlWorkflowRun run = new EtlWorkflowRun();
+        run.setId(9L);
+        run.setWorkflowId(7L);
+        run.setStatus(EtlWorkflowRunStatus.SUCCESS);
+        run.setStartedAt(Instant.parse("2026-12-04T00:00:00Z"));
+        run.setFinishedAt(Instant.parse("2026-12-04T00:00:10Z"));
+        EtlWorkflowNode condition = node(70L, 7L, 0L, 40, 40);
+        condition.setKind(EtlWorkflowNodeKind.CONDITION);
+        condition.setConditionExpr("nodesSucceeded > 5");
+        EtlWorkflowNode task = node(71L, 7L, 42L, 280, 40);
+        when(workflowService.findById(7L)).thenReturn(Optional.of(workflow));
+        when(workflowService.runsOf(anyLong(), org.mockito.ArgumentMatchers.anyInt()))
+                .thenReturn(List.of(run));
+        when(workflowRunner.runOf(9L)).thenReturn(Optional.of(run));
+        when(workflowService.nodeRunsOf(9L)).thenReturn(List.of(
+                nodeRun(1L, 9L, 70L, 0L, EtlWorkflowNodeStatus.CONDITION_FALSE),
+                nodeRun(2L, 9L, 71L, 42L, EtlWorkflowNodeStatus.SUCCESS)));
+        when(workflowRunner.nodeTaskNames(9L)).thenReturn(java.util.Map.of(42L, "dim"));
+        when(workflowService.graph(7L)).thenReturn(new EtlWorkflowService.GraphSnapshot(
+                workflow, List.of(condition, task), List.of(), java.util.Map.of(42L, "dim")));
+
+        String html = page("/etl/workflows/7");
+
+        assertThat(html).contains("Condition")
+                .contains("Condition false")
+                .contains("dim")
+                .doesNotContain("#0");
     }
 
     @Test

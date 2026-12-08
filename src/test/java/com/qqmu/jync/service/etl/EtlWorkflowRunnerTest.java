@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import com.qqmu.jync.model.EtlWorkflow;
 import com.qqmu.jync.model.EtlWorkflowEdge;
 import com.qqmu.jync.model.EtlWorkflowNode;
+import com.qqmu.jync.model.EtlWorkflowNodeKind;
 import com.qqmu.jync.model.EtlWorkflowNodeRun;
 import com.qqmu.jync.model.EtlWorkflowNodeStatus;
 import com.qqmu.jync.model.EtlWorkflowRun;
@@ -413,6 +414,97 @@ class EtlWorkflowRunnerTest {
                 .hasMessage("metadata down");
         verify(guard).release("workflow:1");
         assertThat(runner.isRunning(1L)).isFalse();
+    }
+
+    @Test
+    void aFalseConditionTakesTheFailureBranchAndLeavesTheRunSuccessful() {
+        EtlWorkflowNode condition = builtin(2L, EtlWorkflowNodeKind.CONDITION,
+                "nodesSucceeded > 5");
+        graph(List.of(node(1L, 10L), condition, node(3L, 30L), node(4L, 40L)),
+                List.of(edge(1L, 2L),
+                        edge(2L, 3L, com.qqmu.jync.model.EtlWorkflowEdgeCondition.SUCCESS),
+                        edge(2L, 4L, com.qqmu.jync.model.EtlWorkflowEdgeCondition.FAILURE)));
+        when(taskService.execute(anyLong(), any())).thenReturn(EtlRunResult.success(1, 1));
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(statusOf(1L)).isEqualTo(EtlWorkflowNodeStatus.SUCCESS);
+        assertThat(statusOf(2L)).isEqualTo(EtlWorkflowNodeStatus.CONDITION_FALSE);
+        assertThat(statusOf(3L)).isEqualTo(EtlWorkflowNodeStatus.BLOCKED);
+        assertThat(statusOf(4L)).isEqualTo(EtlWorkflowNodeStatus.SUCCESS);
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
+    }
+
+    @Test
+    void aTrueConditionRunsTheSuccessBranchAndBlocksTheFailureBranch() {
+        EtlWorkflowNode condition = builtin(2L, EtlWorkflowNodeKind.CONDITION,
+                "nodesSucceeded > 0");
+        graph(List.of(node(1L, 10L), condition, node(3L, 30L), node(4L, 40L)),
+                List.of(edge(1L, 2L),
+                        edge(2L, 3L, com.qqmu.jync.model.EtlWorkflowEdgeCondition.SUCCESS),
+                        edge(2L, 4L, com.qqmu.jync.model.EtlWorkflowEdgeCondition.FAILURE)));
+        when(taskService.execute(anyLong(), any())).thenReturn(EtlRunResult.success(1, 1));
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(statusOf(2L)).isEqualTo(EtlWorkflowNodeStatus.SUCCESS);
+        assertThat(statusOf(3L)).isEqualTo(EtlWorkflowNodeStatus.SUCCESS);
+        assertThat(statusOf(4L)).isEqualTo(EtlWorkflowNodeStatus.BLOCKED);
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
+    }
+
+    @Test
+    void aScriptNodeDelegatesToTheActionService() throws Exception {
+        EtlWorkflowNode script = builtin(1L, EtlWorkflowNodeKind.SCRIPT, null);
+        script.setScriptConnectionId(5L);
+        script.setScriptSql("UPDATE t SET flag = 1");
+        graph(List.of(script), List.of());
+        EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                runner, "nodeActions", actions);
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        verify(actions).runScript(script);
+        assertThat(statusOf(1L)).isEqualTo(EtlWorkflowNodeStatus.SUCCESS);
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
+        // The built-in node never tries to take the task lease.
+        verify(guard, org.mockito.Mockito.never()).tryAcquireForRunningWorkflow(0L);
+    }
+
+    @Test
+    void aFailingScriptMarksTheNodeAndTheRunFailed() throws Exception {
+        EtlWorkflowNode script = builtin(1L, EtlWorkflowNodeKind.SCRIPT, null);
+        script.setScriptConnectionId(5L);
+        script.setScriptSql("UPDATE t SET flag = 1");
+        graph(List.of(script), List.of());
+        EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
+        doThrow(new java.sql.SQLException("boom")).when(actions).runScript(script);
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                runner, "nodeActions", actions);
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(statusOf(1L)).isEqualTo(EtlWorkflowNodeStatus.FAILED);
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.FAILED);
+    }
+
+    private EtlWorkflowNodeStatus statusOf(Long nodeId) {
+        return nodeRunStore.stream()
+                .filter(nodeRun -> nodeId.equals(nodeRun.getNodeId()))
+                .map(EtlWorkflowNodeRun::getStatus)
+                .findFirst().orElse(null);
+    }
+
+    private static EtlWorkflowNode builtin(Long id, EtlWorkflowNodeKind kind,
+                                           String conditionExpr) {
+        EtlWorkflowNode node = new EtlWorkflowNode();
+        node.setId(id);
+        node.setWorkflowId(1L);
+        node.setKind(kind);
+        node.setTaskId(EtlWorkflowNode.NO_TASK);
+        node.setConditionExpr(conditionExpr);
+        return node;
     }
 
     private EtlWorkflowRunner runnerWith(java.util.concurrent.Executor nodeExecutor) {

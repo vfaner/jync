@@ -64,6 +64,7 @@ public class PostgresLobMigration implements EnvironmentPostProcessor {
             "database_config",
             "etl_batch",
             "etl_task",
+            "etl_workflow_node",
             "fanout_progress",
             "metadata_snapshot",
             "migration_connection",

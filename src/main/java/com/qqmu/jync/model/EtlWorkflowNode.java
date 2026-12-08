@@ -2,20 +2,38 @@ package com.qqmu.jync.model;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
+import org.hibernate.annotations.JdbcType;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+
 import lombok.Getter;
 import lombok.Setter;
 
-/** One DAG node: a reference to an ETL task plus its canvas position. */
+import com.qqmu.jync.model.type.LongTextJdbcType;
+
+/**
+ * One DAG node: an ETL task, a condition, a script or a notification, plus its canvas
+ * position.
+ *
+ * <p>{@code task_id} stays NOT NULL because the table predates node kinds and metadata
+ * upgrades only add columns: non-task nodes store {@code 0} there. Every read path checks
+ * {@link #kindOrDefault()} first, so the placeholder is never resolved as a task.
+ */
 @Entity
 @Table(name = "etl_workflow_node")
 @Getter
 @Setter
 public class EtlWorkflowNode {
+
+    /** Sentinel stored in {@code task_id} for CONDITION/SCRIPT/NOTIFY nodes. */
+    public static final long NO_TASK = 0L;
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -24,8 +42,32 @@ public class EtlWorkflowNode {
     @Column(name = "workflow_id", nullable = false)
     private Long workflowId;
 
+    /** Null on rows written before node kinds; reads as {@link EtlWorkflowNodeKind#TASK}. */
+    @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "node_kind", length = 16)
+    private EtlWorkflowNodeKind kind = EtlWorkflowNodeKind.TASK;
+
     @Column(name = "task_id", nullable = false)
     private Long taskId;
+
+    /** CONDITION: a numeric predicate such as {@code rowsWritten > 0}. */
+    @Column(name = "condition_expr", length = 500)
+    private String conditionExpr;
+
+    /** SCRIPT: the connection the statement runs on. */
+    @Column(name = "script_connection_id")
+    private Long scriptConnectionId;
+
+    /** SCRIPT: one SQL statement (the driver's multi-statement support still applies). */
+    @JdbcType(LongTextJdbcType.class)
+    @Column(name = "script_sql", length = Integer.MAX_VALUE)
+    private String scriptSql;
+
+    /** NOTIFY: message text; {@code ${workflow}}, {@code ${run}} and {@code ${status}} expand. */
+    @JdbcType(LongTextJdbcType.class)
+    @Column(name = "notify_message", length = Integer.MAX_VALUE)
+    private String notifyMessage;
 
     /** Canvas coordinates of the editor; the engine ignores them. */
     @Column(name = "pos_x")
@@ -40,4 +82,13 @@ public class EtlWorkflowNode {
      */
     @Column(name = "retry_count")
     private Integer retryCount = 0;
+
+    public EtlWorkflowNodeKind kindOrDefault() {
+        return kind == null ? EtlWorkflowNodeKind.TASK : kind;
+    }
+
+    /** Null on pre-kind rows, which are always TASK. */
+    public boolean isTask() {
+        return kindOrDefault() == EtlWorkflowNodeKind.TASK;
+    }
 }

@@ -30,7 +30,11 @@ public class SyncProperties {
         maxPoolSize = clamp(maxPoolSize, 1, 100);
         etlPoolSize = clamp(etlPoolSize, 1, 32);
         workflowCoordinators = clamp(workflowCoordinators, 1, 16);
-        workflowRetryDelayMs = Math.max(0L, Math.min(60_000L, workflowRetryDelayMs));
+        etl.workflowRetryDelayMs = Math.max(0L,
+                Math.min(60_000L, etl.workflowRetryDelayMs));
+        etl.historyRetentionDays = Math.max(0, etl.historyRetentionDays);
+        etl.workflowRetentionDays = Math.max(0, etl.workflowRetentionDays);
+        migration.historyRetentionDays = Math.max(0, migration.historyRetentionDays);
     }
 
     private static int clamp(int value, int min, int max) {
@@ -59,10 +63,34 @@ public class SyncProperties {
     private volatile int workflowCoordinators = 2;
 
     /**
-     * Delay between a failed workflow node attempt and the next attempt, in milliseconds.
-     * 0 retries immediately; clamped to 0..60000 so a typo cannot stall a DAG.
+     * ETL knobs under {@code sync.etl.*}. Nested because the YAML groups them there; a flat
+     * field would silently ignore {@code sync.etl.workflow-retry-delay-ms}.
      */
-    private volatile long workflowRetryDelayMs = 1000L;
+    private final Etl etl = new Etl();
+
+    /** Dedicated-migration knobs under {@code sync.migration.*}. */
+    private final Migration migration = new Migration();
+
+    @Getter
+    @Setter
+    public static class Etl {
+        /** Days of task/batch run history kept; 0 disables that store's cleanup. */
+        private volatile int historyRetentionDays = 180;
+        /** Days of workflow run history kept (node rows follow); 0 disables cleanup. */
+        private volatile int workflowRetentionDays = 180;
+        /**
+         * Delay between a failed workflow node attempt and the next attempt, in milliseconds.
+         * 0 retries immediately; clamped to 0..60000 so a typo cannot stall a DAG.
+         */
+        private volatile long workflowRetryDelayMs = 1000L;
+    }
+
+    @Getter
+    @Setter
+    public static class Migration {
+        /** Days of dedicated-migration run history kept; 0 disables cleanup. */
+        private volatile int historyRetentionDays = 180;
+    }
 
     private volatile int fetchSize = 1000;
 

@@ -26,7 +26,9 @@ v2.7.0 是功能版：消息队列成为完整的事件目标与项目源，新�
 - **RocketMQ 目标参与一源多目标**：fan-out 的附加消息队列目标现在同时接受 Kafka 与 RocketMQ；RocketMQ 目标异步发送、DELETE 发 JSON 事件。
 - **RocketMQ 目标异步发送**：CDC 目标事务内的消息改为异步递交，commit 等待全部回调；任一条失败则整笔事务失败并重放，语义仍是 at-least-once。
 - **ETL 工作流节点重试**：画布选中节点后可设 0–10 次失败重试，`sync.etl.workflow-retry-delay-ms` 控制间隔（默认 1 秒）；成功即继续，用尽后按失败阻断下游；重试会重跑整个任务，UPSERT 幂等，APPEND 等非幂等写入可能重复。
-- **运行历史保留**：ETL 工作流运行（含节点行）与专属迁移运行纳入每日自动清理，分别用 `sync.etl.workflow-retention-days` / `sync.migration.history-retention-days`（默认 180 天，0 关闭）；任务/批次沿用 `sync.etl.history-retention-days`。
+- **运行历史保留**：ETL 工作流运行（含节点行）与专属迁移运行纳入每日自动清理，分别用 `sync.etl.workflow-retention-days` / `sync.migration.history-retention-days`（默认 180 天，0 关闭）；任务/批次沿用 `sync.etl.history-retention-days`。这些保留天数与工作流重试间隔显示在【设置】页，并写入诊断包 `config/sync-settings.json`。
+- **内置节点**：工作流新增条件 / 脚本 / 通知节点。条件按 `rowsRead`、`rowsWritten`、`durationMs` 等指标判断直接前驱，真走成功边、假走失败边且不判 run 失败；脚本在所选连接上执行 SQL 并提交；通知复用告警 Webhook（支持 `${workflow}` / `${run}` / `${status}`）。编辑器可在「节点设置」里配置，导入导出与配置包一并携带。
+- **执行趋势**：工作流详情新增最近运行耗时 / 失败率趋势；批次详情补失败率趋势与成功率摘要。
 - **工作流规模**：`etl_workflow_run` / `etl_workflow_node_run` 补索引；工作流列表的最近运行与节点数改为批量查询；监控结构快照缓存 60 秒，5 秒刷新只读节点运行行；ETL 工作池与工作流协调线程数可分别用 `sync.etl-pool-size` / `sync.workflow-coordinators` 调整；运行被删除后监控卡自动停止轮询。
 
 ## 修复

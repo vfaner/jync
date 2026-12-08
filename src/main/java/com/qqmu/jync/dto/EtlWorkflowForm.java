@@ -34,11 +34,22 @@ public class EtlWorkflowForm {
     @Setter
     public static class Node {
         private String key;
+        /** TASK only; built-in nodes leave it null and the service stores the sentinel. */
         private Long taskId;
         private Integer x;
         private Integer y;
         /** Retries after the first failure (0..10); clamped by the service on save. */
         private Integer retry;
+        /** TASK (default), CONDITION, SCRIPT or NOTIFY. */
+        private String kind;
+        /** CONDITION expression, e.g. {@code rowsWritten > 0}. */
+        private String conditionExpr;
+        /** SCRIPT target connection. */
+        private Long scriptConnectionId;
+        /** SCRIPT statement. */
+        private String scriptSql;
+        /** NOTIFY message; supports ${workflow}, ${run}, ${status}. */
+        private String notifyMessage;
     }
 
     @Getter

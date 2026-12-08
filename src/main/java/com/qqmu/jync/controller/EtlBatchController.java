@@ -422,9 +422,25 @@ public class EtlBatchController {
         Collections.reverse(chronological);
         List<Long> durations = new ArrayList<>(chronological.size());
         List<Long> rowsPerSecond = new ArrayList<>(chronological.size());
+        List<Long> failures = new ArrayList<>(chronological.size());
+        List<Boolean> outcomes = new ArrayList<>(chronological.size());
         for (EtlBatchRun run : chronological) {
             durations.add(run.getDurationMs());
             rowsPerSecond.add(rowsPerSecond(run));
+            boolean ignored = Boolean.TRUE.equals(run.getSkipped())
+                    || Boolean.TRUE.equals(run.getCanceled());
+            if (ignored) {
+                // A skipped trigger or a cancel says nothing about the batch's health.
+                failures.add(null);
+                outcomes.add(null);
+            } else {
+                int members = run.getMembers() == null ? 0 : run.getMembers();
+                int failed = (run.getFailedCount() == null ? 0 : run.getFailedCount())
+                        + (run.getSkippedCount() == null ? 0 : run.getSkippedCount());
+                failures.add(members <= 0 ? null
+                        : Math.round(Math.min(failed, members) * 100.0 / members));
+                outcomes.add(Boolean.TRUE.equals(run.getSuccess()));
+            }
         }
         model.addAttribute("trendDurationPoints", EtlTrendChart.points(durations));
         model.addAttribute("trendRowsPoints", EtlTrendChart.points(rowsPerSecond));
@@ -432,6 +448,9 @@ public class EtlBatchController {
         model.addAttribute("trendRowsMax", EtlTrendChart.max(rowsPerSecond));
         model.addAttribute("trendDurationArea", EtlTrendChart.area(durations));
         model.addAttribute("trendRowsArea", EtlTrendChart.area(rowsPerSecond));
+        model.addAttribute("trendFailurePoints", EtlTrendChart.points(failures, 100));
+        model.addAttribute("trendFailureArea", EtlTrendChart.area(failures, 100));
+        model.addAttribute("trendSummary", EtlTrendChart.summary(outcomes, durations));
     }
 
     private static Long rowsPerSecond(EtlBatchRun run) {

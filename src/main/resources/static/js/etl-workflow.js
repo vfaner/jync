@@ -38,6 +38,14 @@
 
   var taskScheduled = {};
   var retryInput = document.getElementById('wf-node-retry');
+  var configCard = document.getElementById('wf-node-config');
+  var configCondition = document.getElementById('wf-config-condition');
+  var configScript = document.getElementById('wf-config-script');
+  var configNotify = document.getElementById('wf-config-notify');
+  var exprInput = document.getElementById('wf-node-expr');
+  var scriptConn = document.getElementById('wf-node-script-conn');
+  var scriptSql = document.getElementById('wf-node-script-sql');
+  var notifyMsg = document.getElementById('wf-node-notify-msg');
   document.querySelectorAll('#wf-palette li').forEach(function (li) {
     taskNames[li.getAttribute('data-task-id')] = li.getAttribute('data-task-name');
     taskKinds[li.getAttribute('data-task-id')] = li.getAttribute('data-task-kind');
@@ -49,10 +57,16 @@
     if (node.scheduled) taskScheduled[node.taskId] = true;
     nodes.push({
       key: node.key || ('n' + (++seq)),
-      taskId: node.taskId,
+      kind: node.kind || 'TASK',
+      taskId: node.taskId != null ? String(node.taskId) : '',
       x: Number(node.x) || 0,
       y: Number(node.y) || 0,
-      retry: normalizeRetry(node.retry)
+      retry: normalizeRetry(node.retry),
+      conditionExpr: node.conditionExpr || '',
+      scriptConnectionId: node.scriptConnectionId != null
+        ? String(node.scriptConnectionId) : '',
+      scriptSql: node.scriptSql || '',
+      notifyMessage: node.notifyMessage || ''
     });
   });
   edges = (initial.edges || []).map(function (edge) {
@@ -76,7 +90,19 @@
     return n > 10 ? 10 : n;
   }
 
+  /** Localized label of a built-in node kind; TASK falls back to its task name. */
+  function kindLabel(kind) {
+    var labels = window.wfLabels || {};
+    if (kind === 'CONDITION') return labels.condition || 'Condition';
+    if (kind === 'SCRIPT') return labels.script || 'Script';
+    if (kind === 'NOTIFY') return labels.notify || 'Notify';
+    return labels.task || 'ETL';
+  }
+
   function nameOf(node) {
+    if (node.kind && node.kind !== 'TASK') {
+      return kindLabel(node.kind);
+    }
     return taskNames[node.taskId] || ('#' + node.taskId);
   }
 
@@ -182,16 +208,22 @@
       el.style.left = node.x + 'px';
       el.style.top = node.y + 'px';
       var kind = document.createElement('span');
-      kind.className = 'badge badge-brand';
-      kind.textContent = taskKinds[node.taskId] || 'ETL';
-      if (taskScheduled[node.taskId]) {
-        var sched = document.createElement('span');
-        sched.className = 'badge badge-warn';
-        sched.style.marginLeft = '6px';
-        sched.textContent = (window.wfLabels && window.wfLabels.scheduled) || '!';
-        kind.appendChild(sched);
+      kind.className = 'badge ' + (node.kind === 'CONDITION' ? 'badge-warn'
+        : node.kind === 'SCRIPT' ? 'badge-mute'
+        : node.kind === 'NOTIFY' ? 'badge-info' : 'badge-brand');
+      kind.textContent = node.kind && node.kind !== 'TASK'
+        ? kindLabel(node.kind) : (taskKinds[node.taskId] || 'ETL');
+      if (node.kind === 'TASK' || !node.kind) {
+        if (taskScheduled[node.taskId]) {
+          var sched = document.createElement('span');
+          sched.className = 'badge badge-warn';
+          sched.style.marginLeft = '6px';
+          sched.textContent = (window.wfLabels && window.wfLabels.scheduled) || '!';
+          kind.appendChild(sched);
+        }
       }
-      if (node.retry > 0) {
+      // A condition is deterministic; a retry budget there would do nothing.
+      if (node.retry > 0 && node.kind !== 'CONDITION') {
         var retryBadge = document.createElement('span');
         retryBadge.className = 'badge badge-info';
         retryBadge.style.marginLeft = '6px';
@@ -222,6 +254,26 @@
     drawEdges();
   }
 
+  function selectedNode() {
+    return selected && selected.type === 'node'
+      ? nodes.filter(function (n) { return n.key === selected.key; })[0] : null;
+  }
+
+  /** Show only the settings block of the selected built-in node. */
+  function showNodeConfig(node) {
+    if (!configCard) return;
+    var builtin = node && node.kind && node.kind !== 'TASK';
+    configCard.hidden = !builtin;
+    if (!builtin) return;
+    configCondition.hidden = node.kind !== 'CONDITION';
+    configScript.hidden = node.kind !== 'SCRIPT';
+    configNotify.hidden = node.kind !== 'NOTIFY';
+    exprInput.value = node.conditionExpr || '';
+    scriptConn.value = node.scriptConnectionId || '';
+    scriptSql.value = node.scriptSql || '';
+    notifyMsg.value = node.notifyMessage || '';
+  }
+
   function select(value) {
     selected = value;
     world.querySelectorAll('.wf-node').forEach(function (el) {
@@ -232,9 +284,11 @@
     if (retryInput) {
       var picked = value && value.type === 'node'
         ? nodes.filter(function (n) { return n.key === value.key; })[0] : null;
-      retryInput.disabled = !picked;
+      // A condition is deterministic: a retry budget would never be used.
+      retryInput.disabled = !picked || picked.kind === 'CONDITION';
       retryInput.value = picked ? String(picked.retry || 0) : '0';
     }
+    showNodeConfig(value && value.type === 'node' ? selectedNode() : null);
     drawEdges();
     syncEdgeToolbar();
   }
@@ -501,6 +555,26 @@
     });
   }
 
+  // 内置节点的设置写回当前选中的节点对象；保存时随整图 JSON 提交。
+  if (exprInput) {
+    exprInput.addEventListener('input', function () {
+      var node = selectedNode();
+      if (node && node.kind === 'CONDITION') node.conditionExpr = exprInput.value;
+    });
+    scriptConn.addEventListener('change', function () {
+      var node = selectedNode();
+      if (node && node.kind === 'SCRIPT') node.scriptConnectionId = scriptConn.value;
+    });
+    scriptSql.addEventListener('input', function () {
+      var node = selectedNode();
+      if (node && node.kind === 'SCRIPT') node.scriptSql = scriptSql.value;
+    });
+    notifyMsg.addEventListener('input', function () {
+      var node = selectedNode();
+      if (node && node.kind === 'NOTIFY') node.notifyMessage = notifyMsg.value;
+    });
+  }
+
   // 连线类型：没有选中连线时设置“下一条连线”的类型；选中连线时直接修改它。
   document.querySelectorAll('#wf-edge-conditions .seg-btn').forEach(function (btn) {
     btn.addEventListener('click', function () {
@@ -560,21 +634,54 @@
       event.dataTransfer.setData('text/wf-task', li.getAttribute('data-task-id'));
     });
   });
+  document.querySelectorAll('#wf-kind-palette li').forEach(function (li) {
+    li.addEventListener('dragstart', function (event) {
+      event.dataTransfer.setData('text/wf-kind', li.getAttribute('data-kind'));
+    });
+  });
   canvas.addEventListener('dragover', function (event) {
     event.preventDefault();
   });
   canvas.addEventListener('drop', function (event) {
     var taskId = event.dataTransfer.getData('text/wf-task');
-    if (!taskId) return;
+    var builtinKind = event.dataTransfer.getData('text/wf-kind');
+    if (!taskId && !builtinKind) return;
     event.preventDefault();
-    // Dropping a new task is a fresh operation: an armed link must not survive the
+    // Dropping a new node is a fresh operation: an armed link must not survive the
     // re-render (its armed port element is rebuilt, so the state would be invisible).
     disarm();
     var rect = canvas.getBoundingClientRect();
     var x = Math.round(((event.clientX - rect.left - view.x) / view.z) / 10) * 10;
     var y = Math.round(((event.clientY - rect.top - view.y) / view.z) / 10) * 10;
     seq += 1;
-    nodes.push({ key: 'n' + Date.now() + '_' + seq, taskId: taskId, x: x, y: y, retry: 0 });
+    if (builtinKind) {
+      nodes.push({
+        key: 'n' + Date.now() + '_' + seq,
+        kind: builtinKind,
+        taskId: '',
+        x: x,
+        y: y,
+        retry: 0,
+        // A dropped condition starts with the most common check; blank would fail save.
+        conditionExpr: builtinKind === 'CONDITION' ? 'rowsWritten > 0' : '',
+        scriptConnectionId: '',
+        scriptSql: '',
+        notifyMessage: ''
+      });
+    } else {
+      nodes.push({
+        key: 'n' + Date.now() + '_' + seq,
+        kind: 'TASK',
+        taskId: taskId,
+        x: x,
+        y: y,
+        retry: 0,
+        conditionExpr: '',
+        scriptConnectionId: '',
+        scriptSql: '',
+        notifyMessage: ''
+      });
+    }
     render();
   });
 
@@ -589,7 +696,7 @@
     }
     var clearSchedules = document.getElementById('wf-clear-schedules').checked;
     var scheduledCount = nodes.filter(function (node) {
-      return taskScheduled[node.taskId];
+      return (!node.kind || node.kind === 'TASK') && taskScheduled[node.taskId];
     }).length;
     if (scheduledCount > 0 && !clearSchedules) {
       var warnEl = document.getElementById('wf-sched-warn');
@@ -604,8 +711,20 @@
       enabled: document.getElementById('wf-enabled').checked,
       clearNodeSchedules: clearSchedules,
       nodes: nodes.map(function (node) {
-        return { key: node.key, taskId: Number(node.taskId), x: node.x, y: node.y,
-                 retry: node.retry || 0 };
+        var kind = node.kind || 'TASK';
+        var out = { key: node.key, kind: kind, x: node.x, y: node.y, retry: node.retry || 0 };
+        if (kind === 'TASK') {
+          out.taskId = Number(node.taskId);
+        } else if (kind === 'CONDITION') {
+          out.conditionExpr = node.conditionExpr || '';
+        } else if (kind === 'SCRIPT') {
+          out.scriptConnectionId = node.scriptConnectionId
+            ? Number(node.scriptConnectionId) : null;
+          out.scriptSql = node.scriptSql || '';
+        } else if (kind === 'NOTIFY') {
+          out.notifyMessage = node.notifyMessage || '';
+        }
+        return out;
       }),
       edges: edges.map(function (edge) {
         return {
