@@ -28,6 +28,8 @@ public class SyncProperties {
         chunkSize = Math.max(0, chunkSize);
         fullLoadParallelism = clamp(fullLoadParallelism, 1, 8);
         maxPoolSize = clamp(maxPoolSize, 1, 100);
+        etlPoolSize = clamp(etlPoolSize, 1, 32);
+        workflowCoordinators = clamp(workflowCoordinators, 1, 16);
     }
 
     private static int clamp(int value, int min, int max) {
@@ -40,6 +42,20 @@ public class SyncProperties {
     private volatile int maxRetries = 3;
 
     private volatile int batchSize = 500;
+
+    /**
+     * ETL run workers (manual/scheduled tasks and workflow nodes). The default 2 keeps the
+     * product-wide "two copies at a time" rule; the queue is bounded separately in
+     * {@code EtlSchedulingConfig}.
+     */
+    private volatile int etlPoolSize = 2;
+
+    /**
+     * Workflow coordinator threads. Each coordinator parks while its nodes occupy ETL
+     * workers, so this bounds concurrently active DAGs, not nodes; the default 2 matches the
+     * historical fixed pool.
+     */
+    private volatile int workflowCoordinators = 2;
 
     private volatile int fetchSize = 1000;
 

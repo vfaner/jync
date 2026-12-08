@@ -26,6 +26,7 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
+import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.model.EtlRunTrigger;
 import com.qqmu.jync.model.EtlWorkflow;
 import com.qqmu.jync.model.EtlWorkflowEdge;
@@ -54,8 +55,9 @@ import lombok.extern.slf4j.Slf4j;
  * FAILED with every branch's own outcome recorded. Cancel skips what has not started and asks
  * the running tasks to stop through the ordinary task cancel path.
  *
- * <p>The coordinator lives on its own two-thread pool: parking it on the ETL pool would let
- * two waiting coordinators starve the very node executions they wait for.
+ * <p>The coordinator lives on its own small pool ({@code sync.workflow-coordinators}, default
+ * 2): parking it on the ETL pool would let waiting coordinators starve the very node
+ * executions they wait for.
  */
 @Slf4j
 @Service
@@ -65,9 +67,9 @@ public class EtlWorkflowRunner {
     private static final String INTERRUPTED = "error.etl.workflow.run.interrupted";
     private static final String TASK_BUSY = "error.etl.workflow.taskBusy";
     /**
-     * Node futures kept outstanding at once. The shared ETL executor has two threads and a
-     * 50-slot queue; submitting a 200-root DAG at once hits AbortPolicy and aborts the whole
-     * coordinator while the accepted nodes keep writing.
+     * Node futures kept outstanding at once. The shared ETL executor is small (default two
+     * workers) with a 50-slot queue; submitting a 200-root DAG at once hits AbortPolicy and
+     * aborts the whole coordinator while the accepted nodes keep writing.
      */
     private static final int MAX_IN_FLIGHT_NODES = 32;
     /** Wall-clock budget for a saturated ETL pool before the run gives up on waiting nodes. */
@@ -114,13 +116,14 @@ public class EtlWorkflowRunner {
                              EtlWorkflowNodeRunRepository nodeRuns, EtlRunRepository etlRuns,
                              com.qqmu.jync.repository.EtlTaskRepository tasks,
                              EtlTaskService taskService, EtlExecutionGuard guard,
+                             SyncProperties properties,
                              @Qualifier("etlExecutor") Executor nodeExecutor) {
         this(workflows, nodes, edges, runs, nodeRuns, etlRuns, tasks, taskService, guard,
-                nodeExecutor, coordinatorPool());
+                nodeExecutor, coordinatorPool(properties.getWorkflowCoordinators()));
     }
 
-    private static ExecutorService coordinatorPool() {
-        return Executors.newFixedThreadPool(2, runnable -> {
+    private static ExecutorService coordinatorPool(int size) {
+        return Executors.newFixedThreadPool(Math.max(1, size), runnable -> {
             Thread thread = new Thread(runnable, "jync-etl-workflow");
             thread.setDaemon(true);
             return thread;

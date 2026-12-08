@@ -19,12 +19,13 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 @Configuration
 public class EtlSchedulingConfig {
 
-    /** Runs manual and scheduled ETL jobs, at most two at a time. */
+    /** Runs manual and scheduled ETL jobs (and workflow nodes); default 2 at a time. */
     @Bean(name = "etlExecutor")
-    public ThreadPoolTaskExecutor etlExecutor() {
+    public ThreadPoolTaskExecutor etlExecutor(SyncProperties properties) {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-        executor.setCorePoolSize(2);
-        executor.setMaxPoolSize(2);
+        int size = properties.getEtlPoolSize();
+        executor.setCorePoolSize(size);
+        executor.setMaxPoolSize(size);
         executor.setQueueCapacity(50);
         executor.setThreadNamePrefix("jync-etl-run-");
         executor.setWaitForTasksToCompleteOnShutdown(false);

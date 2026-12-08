@@ -4412,6 +4412,7 @@
 
     var timer = null;
     var inFlight = false;
+    var stopped = false;
     // 片段端点 URL 以服务端渲染的 data-refresh-url 为准（含 context path）；
     // 万一缺失就按详情页路径拼一个（详情页 URL 恒为 /projects/<id>）。
     var refreshUrl = card.getAttribute('data-refresh-url')
@@ -4437,6 +4438,10 @@
             window.location.reload();
             return;
           }
+          // The fragment carries the next refresh URL. A card without one means there is
+          // nothing live left to poll (e.g. the workflow run it showed was deleted): stop
+          // instead of hammering the endpoint every interval forever.
+          var nextUrl = freshCard.getAttribute('data-refresh-url');
           if (!swapRowIds) {
             // A whole-card swap drops the scroll offset of every scrollable descendant:
             // the workflow execution-flow DAG replaces this card every 5 seconds, so a
@@ -4456,6 +4461,9 @@
                 next.scrollLeft = saved.left;
               }
             });
+            if (!nextUrl) {
+              stop();
+            }
             return;
           }
           for (var i = 0; i < swapRowIds.length; i++) {
@@ -4469,6 +4477,9 @@
               current.outerHTML = freshRow.outerHTML;
             }
           }
+          if (!nextUrl) {
+            stop();
+          }
         })
         .catch(function () {
           // 网络抖一下不值得清空面板，保留原样，下一轮再试
@@ -4476,13 +4487,21 @@
         .then(function () { inFlight = false; });
     }
 
+    function stop() {
+      stopped = true;
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    }
+
     function apply() {
       if (timer) {
         clearInterval(timer);
         timer = null;
       }
-      // 页面在后台时刷新纯属浪费流量，切回来再补
-      if (!document.hidden) {
+      // 页面在后台时刷新纯属浪费流量，切回来再补；已停止的卡不因切回前台复活。
+      if (!stopped && !document.hidden) {
         timer = setInterval(refresh, CDC_REFRESH_INTERVAL);
       }
     }

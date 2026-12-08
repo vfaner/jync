@@ -209,6 +209,12 @@ sync:
   poll-interval: 2000
   # Max retry attempts for a failed sync unit before it is logged as an error
   max-retries: 3
+  # ETL run workers (manual/scheduled tasks and workflow nodes). 2 keeps the product-wide
+  # "two copies at a time" rule; raise only when the target databases can take the load.
+  etl-pool-size: 2
+  # Workflow coordinator threads. A coordinator parks while its nodes occupy ETL workers,
+  # so this bounds concurrently active DAGs, not nodes.
+  workflow-coordinators: 2
   # JDBC batch size for incremental windows and CDC replay (live traffic; keep it small)
   batch-size: 500
   # Fetch size hint applied to incremental source result sets
