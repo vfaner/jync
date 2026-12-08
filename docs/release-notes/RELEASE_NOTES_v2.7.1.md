@@ -36,6 +36,10 @@ RocketMQ 目标的用户建议升级。
 - **运行历史保留**：ETL 工作流运行（含节点行）与专属迁移运行纳入每日自动清理
   （`sync.etl.workflow-retention-days` / `sync.migration.history-retention-days`，默认 180 天）；
   保留天数与工作流重试间隔显示在【设置】页并写入诊断包。
+- **高频路径瘦身**：指标采样器每分钟一轮由「每项目 4 次查询 + 全实体加载」收敛为整轮
+  4 次批量查询（id 投影避开 sync_config 大字段）；看板 ETL 活动曲线改在 SQL 里按小时分桶，
+  10 秒轮询不再把 24 小时运行实体全部拉进内存；sync_task 状态写入去重（RUNNING→RUNNING
+  不再每 2 秒空写一次）；指标采样表补 sampled_at 索引，保留期清理不再随表增长全表扫描。
 - **前端脚本拆分**：7369 行的 `app.js` 按域拆成 7 个文件（`app.js` 基础层 + `app-project` /
   `app-etl` / `app-live` / `app-chrome` / `app-dashboard` / `app-init`），代码原样搬运、行为不变；
   文件间通过内部命名空间 `window.Jync` 共享助手，页面暴露的 `window.JyncUI` 入口保持不变。

@@ -59,6 +59,28 @@ class SyncTaskStoreMarkRunningTest {
     }
 
     @Test
+    void anAlreadyRunningTaskIsNotRewrittenEveryCycle() {
+        // The steady state of a polling project: RUNNING -> RUNNING writes nothing, or every
+        // interval would bump @Version and take a row lock for no observable change.
+        task.setStatus(TaskStatus.RUNNING);
+
+        store.markRunning(1L);
+
+        org.mockito.Mockito.verify(repository, org.mockito.Mockito.never())
+                .save(org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void anAlreadyStoppedTaskIsNotRewrittenByTheBookkeepingClose() {
+        task.setStatus(TaskStatus.STOPPED);
+
+        store.markStoppedUnlessError(1L);
+
+        org.mockito.Mockito.verify(repository, org.mockito.Mockito.never())
+                .save(org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
     void aFinishedManualRunReturnsTheTaskToStopped() {
         // markRunning flipped a stopped project to RUNNING for the duration of the manual
         // cycle; the status must go back once the round ends, or the page keeps saying

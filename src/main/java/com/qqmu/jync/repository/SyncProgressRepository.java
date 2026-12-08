@@ -48,6 +48,14 @@ public interface SyncProgressRepository extends JpaRepository<SyncProgress, Long
             + "where p.objectType = :objectType group by p.projectId")
     List<Object[]> countByObjectTypeGroupedByProject(@Param("objectType") ObjectType objectType);
 
+    /**
+     * Delivered rows of every project in one query, for the sampler's minute tick: the
+     * per-project variant above meant one round trip per enabled project per minute.
+     */
+    @Query("select p.projectId, coalesce(sum(p.rowsSyncedTotal), 0) from SyncProgress p "
+            + "group by p.projectId")
+    List<Object[]> sumRowsSyncedByAllProjects();
+
     /** Progress rows for one CDC change-window flush, loaded in one transaction for update. */
     @Query("select p from SyncProgress p where p.projectId = :projectId "
             + "and p.objectType = :objectType and p.objectName in :names")

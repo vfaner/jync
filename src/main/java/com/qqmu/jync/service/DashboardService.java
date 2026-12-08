@@ -18,7 +18,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.model.ChangeLog;
-import com.qqmu.jync.model.EtlRun;
 import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.model.SyncTask;
@@ -221,12 +220,14 @@ public class DashboardService {
 
         // One run is one execution: the count is how many times a task ran, and the rows are
         // what those runs put into the target. A failed run counts too — it is activity.
-        for (EtlRun run : etlRunRepository.findByOccurredAtBetweenOrderByOccurredAtAsc(start, now)) {
-            if (run.getOccurredAt() == null) continue;
-            long[] bucket = etlByHour.computeIfAbsent(
-                    run.getOccurredAt().truncatedTo(ChronoUnit.HOURS), key -> new long[2]);
-            bucket[0] += 1;
-            bucket[1] += run.getAffectedRows() == null ? 0 : run.getAffectedRows();
+        // Bucketed in SQL like the change-log series above: loading every run entity made
+        // this the dashboard's largest ten-second poll cost on a dense deployment.
+        for (Object[] row : etlRunRepository.hourlySeriesBetween(start, now)) {
+            Instant hour = hourOf(row);
+            long runs = ((Number) row[4]).longValue();
+            long rows = ((Number) row[5]).longValue();
+            etlByHour.merge(hour, new long[] {runs, rows},
+                    (left, right) -> new long[] {left[0] + right[0], left[1] + right[1]});
         }
 
         ZoneId zone = ZoneId.systemDefault();

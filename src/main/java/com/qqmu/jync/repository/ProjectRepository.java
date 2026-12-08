@@ -29,6 +29,10 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
 
     List<Project> findByEnabledTrue();
 
+    /** The sampler only needs the ids; the entity carries the large sync_config text. */
+    @Query("select p.id from Project p where p.enabled = true")
+    List<Long> findIdsByEnabledTrue();
+
     long countByNameContainingIgnoreCase(String name);
 
     List<Project> findByNameContainingIgnoreCase(String name, org.springframework.data.domain.Pageable pageable);

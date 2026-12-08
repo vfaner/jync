@@ -17,9 +17,9 @@ import com.qqmu.jync.model.EtlRun;
 import com.qqmu.jync.model.EtlTask;
 
 /**
- * The dashboard's ETL line reads this history over the chart's window. Unlike the change log
- * (bucketed in the database) a day of runs is a handful of rows, so the caller does the
- * bucketing and only the window and the ordering matter here.
+ * The dashboard's ETL line reads this history over the chart's window, bucketed in the
+ * database exactly like the change-log series: one row per active hour, window edges
+ * inclusive, a null affectedRows coalesced to zero so a failed run still counts.
  */
 @DataJpaTest
 class EtlRunWindowDataTest {
@@ -111,22 +111,25 @@ class EtlRunWindowDataTest {
     }
 
     @Test
-    void runsInsideTheWindowComeBackOldestFirst() {
+    void runsInsideTheWindowComeBackBucketedByHour() {
         Instant from = Instant.parse("2026-01-01T08:00:00Z");
         Instant to = Instant.parse("2026-01-01T11:00:00Z");
         run(Instant.parse("2026-01-01T10:30:00Z"), 5, true);
-        run(Instant.parse("2026-01-01T09:00:00Z"), null, false);
-        run(Instant.parse("2026-01-01T07:59:59Z"), 100, true);   // before
-        run(Instant.parse("2026-01-01T11:00:01Z"), 200, true);   // after
+        run(Instant.parse("2026-01-01T10:45:00Z"), 7, false);    // a failed run counts too
+        run(Instant.parse("2026-01-01T09:00:00Z"), null, false); // null rows coalesce to 0
+        run(Instant.parse("2026-01-01T07:59:59Z"), 100, true);   // before the window
+        run(Instant.parse("2026-01-01T11:00:01Z"), 200, true);   // after the window
 
-        List<EtlRun> runs = repository.findByOccurredAtBetweenOrderByOccurredAtAsc(from, to);
+        List<Object[]> rows = repository.hourlySeriesBetween(from, to);
 
-        assertThat(runs).extracting(EtlRun::getOccurredAt).containsExactly(
-                Instant.parse("2026-01-01T09:00:00Z"),
-                Instant.parse("2026-01-01T10:30:00Z"));
-        // A failed run with no rows written must still round-trip: the chart counts attempts.
-        assertThat(runs.get(0).getSuccess()).isFalse();
-        assertThat(runs.get(0).getAffectedRows()).isNull();
+        // One row per active hour, oldest first: (year, month, day, hour, count, rows).
+        assertThat(rows).hasSize(2);
+        assertThat(rows.get(0)[3]).isEqualTo(9);
+        assertThat(((Number) rows.get(0)[4]).longValue()).isEqualTo(1L);
+        assertThat(((Number) rows.get(0)[5]).longValue()).isZero();
+        assertThat(rows.get(1)[3]).isEqualTo(10);
+        assertThat(((Number) rows.get(1)[4]).longValue()).isEqualTo(2L);
+        assertThat(((Number) rows.get(1)[5]).longValue()).isEqualTo(12L);
     }
 
     @Test

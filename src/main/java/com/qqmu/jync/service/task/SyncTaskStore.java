@@ -51,7 +51,11 @@ public class SyncTaskStore {
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void markRunning(Long projectId) {
         taskRepository.findByProjectId(projectId).ifPresent(task -> {
-            if (task.getStatus() == TaskStatus.ERROR) {
+            // RUNNING -> RUNNING is the steady state of every polling cycle: writing it
+            // again bumped @Version, took a row lock and produced WAL traffic every
+            // interval for no observable change.
+            if (task.getStatus() == TaskStatus.ERROR
+                    || task.getStatus() == TaskStatus.RUNNING) {
                 return;
             }
             task.setStatus(TaskStatus.RUNNING);
@@ -70,7 +74,8 @@ public class SyncTaskStore {
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void markStoppedUnlessError(Long projectId) {
         taskRepository.findByProjectId(projectId).ifPresent(task -> {
-            if (task.getStatus() == TaskStatus.ERROR) {
+            if (task.getStatus() == TaskStatus.ERROR
+                    || task.getStatus() == TaskStatus.STOPPED) {
                 return;
             }
             task.setStatus(TaskStatus.STOPPED);

@@ -19,11 +19,23 @@ public interface EtlRunRepository extends JpaRepository<EtlRun, Long>,
         JpaSpecificationExecutor<EtlRun> {
 
     /**
-     * The dashboard's ETL line: every run inside the chart's 24-hour window, bucketed by the
-     * caller. Unlike the change log this is a handful of rows — a run per schedule, not per
-     * changed row — so no database-side aggregation is needed.
+     * The dashboard's ETL line, bucketed in SQL like the change-log series: at most 24 rows
+     * for the 24-hour window instead of one entity per run. A dense deployment (many tasks on
+     * short schedules) made the entity list the dashboard's largest 10-second poll cost.
+     *
+     * <p>Row shape: {@code (year, month, day, hour, count, affectedRows)} — the same shape
+     * {@code ChangeLogRepository.hourlySeriesBetween} returns, so the caller shares one
+     * hour-rebuilding helper. Hours with no run are absent; the caller fills the gaps.
      */
-    List<EtlRun> findByOccurredAtBetweenOrderByOccurredAtAsc(Instant from, Instant to);
+    @Query("select year(r.occurredAt), month(r.occurredAt), day(r.occurredAt), "
+            + "hour(r.occurredAt), count(r), coalesce(sum(r.affectedRows), 0) "
+            + "from EtlRun r where r.occurredAt >= :since and r.occurredAt <= :until "
+            + "group by year(r.occurredAt), month(r.occurredAt), day(r.occurredAt), "
+            + "hour(r.occurredAt) "
+            + "order by year(r.occurredAt), month(r.occurredAt), day(r.occurredAt), "
+            + "hour(r.occurredAt)")
+    List<Object[]> hourlySeriesBetween(@Param("since") Instant since,
+                                       @Param("until") Instant until);
 
     /**
      * The 24-hour tiles: how many runs happened and what they wrote. The list above would

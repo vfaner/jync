@@ -24,7 +24,9 @@ import lombok.Setter;
  */
 @Entity
 @Table(name = "db_metric_sample", indexes = {
-        @Index(name = "idx_db_metric_conn_time", columnList = "connection_id, sampled_at")
+        @Index(name = "idx_db_metric_conn_time", columnList = "connection_id, sampled_at"),
+        // Retention pruner: same reason as TaskMetricSample's sampled_at index.
+        @Index(name = "idx_db_metric_time", columnList = "sampled_at")
 })
 @Getter
 @Setter

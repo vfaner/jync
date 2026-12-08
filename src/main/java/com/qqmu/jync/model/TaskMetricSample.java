@@ -22,7 +22,10 @@ import lombok.Setter;
  */
 @Entity
 @Table(name = "task_metric_sample", indexes = {
-        @Index(name = "idx_task_metric_project_time", columnList = "project_id, sampled_at")
+        @Index(name = "idx_task_metric_project_time", columnList = "project_id, sampled_at"),
+        // The retention pruner deletes by sampled_at alone; the composite index above
+        // cannot serve that predicate (leftmost-prefix rule), so it needs its own.
+        @Index(name = "idx_task_metric_time", columnList = "sampled_at")
 })
 @Getter
 @Setter

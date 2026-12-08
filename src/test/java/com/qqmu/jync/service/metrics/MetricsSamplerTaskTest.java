@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -23,7 +24,6 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import com.qqmu.jync.config.MetricsProperties;
-import com.qqmu.jync.model.Project;
 import com.qqmu.jync.model.SyncTask;
 import com.qqmu.jync.model.TaskMetricSample;
 import com.qqmu.jync.model.TaskStatus;
@@ -68,11 +68,11 @@ class MetricsSamplerTaskTest {
 
     @Test
     void theRowDeltaIsTheDifferenceFromThePreviousSample() {
-        Project project = project(1L);
-        when(projectRepository.findByEnabledTrue()).thenReturn(List.of(project));
-        when(progressRepository.sumRowsSyncedByProject(1L)).thenReturn(160L);
-        when(taskMetricRepository.findTopByProjectIdOrderBySampledAtDesc(1L))
-                .thenReturn(Optional.of(previous(1L, 100L)));
+        when(projectRepository.findIdsByEnabledTrue()).thenReturn(List.of(1L));
+        when(progressRepository.sumRowsSyncedByAllProjects())
+                .thenReturn(List.<Object[]>of(new Object[] {1L, 160L}));
+        when(taskMetricRepository.findLatestPerProject())
+                .thenReturn(List.of(previous(1L, 100L)));
 
         sampler.sampleTasks();
 
@@ -84,10 +84,10 @@ class MetricsSamplerTaskTest {
 
     @Test
     void theFirstSampleHasNoDelta() {
-        when(projectRepository.findByEnabledTrue()).thenReturn(List.of(project(1L)));
-        when(progressRepository.sumRowsSyncedByProject(1L)).thenReturn(160L);
-        when(taskMetricRepository.findTopByProjectIdOrderBySampledAtDesc(1L))
-                .thenReturn(Optional.empty());
+        when(projectRepository.findIdsByEnabledTrue()).thenReturn(List.of(1L));
+        when(progressRepository.sumRowsSyncedByAllProjects())
+                .thenReturn(List.<Object[]>of(new Object[] {1L, 160L}));
+        when(taskMetricRepository.findLatestPerProject()).thenReturn(List.of());
 
         sampler.sampleTasks();
 
@@ -96,12 +96,13 @@ class MetricsSamplerTaskTest {
 
     @Test
     void aRunningCdcConsumerAddsItsAppliedRowsToTheTotal() {
-        when(projectRepository.findByEnabledTrue()).thenReturn(List.of(project(1L)));
+        when(projectRepository.findIdsByEnabledTrue()).thenReturn(List.of(1L));
         // The baseline wrote 100 rows into the progress table; everything after it is
         // applied by the CDC consumer and never touches SyncProgress.
-        when(progressRepository.sumRowsSyncedByProject(1L)).thenReturn(100L);
-        when(taskMetricRepository.findTopByProjectIdOrderBySampledAtDesc(1L))
-                .thenReturn(Optional.of(previous(1L, 100L)));
+        when(progressRepository.sumRowsSyncedByAllProjects())
+                .thenReturn(List.<Object[]>of(new Object[] {1L, 100L}));
+        when(taskMetricRepository.findLatestPerProject())
+                .thenReturn(List.of(previous(1L, 100L)));
         CdcRuntimeStats stats = runningConsumer(25L);
         when(cdcConsumerManager.statsFor(1L)).thenReturn(stats);
 
@@ -116,10 +117,10 @@ class MetricsSamplerTaskTest {
     void aRunningCdcConsumerMeasuresLagFromItsOwnLastEvent() {
         // For a CDC project the polling baseline's timestamps never move again; lag must come
         // from the consumer's own last event, not from a frozen progress/explicit pass time.
-        when(projectRepository.findByEnabledTrue()).thenReturn(List.of(project(1L)));
-        when(progressRepository.sumRowsSyncedByProject(1L)).thenReturn(100L);
-        when(taskMetricRepository.findTopByProjectIdOrderBySampledAtDesc(1L))
-                .thenReturn(Optional.empty());
+        when(projectRepository.findIdsByEnabledTrue()).thenReturn(List.of(1L));
+        when(progressRepository.sumRowsSyncedByAllProjects())
+                .thenReturn(List.<Object[]>of(new Object[] {1L, 100L}));
+        when(taskMetricRepository.findLatestPerProject()).thenReturn(List.of());
         when(cdcConsumerManager.statsFor(1L)).thenReturn(runningConsumer(0L));
 
         sampler.sampleTasks();
@@ -130,10 +131,10 @@ class MetricsSamplerTaskTest {
 
     @Test
     void aDisconnectedCdcConsumerLeavesLagEmpty() {
-        when(projectRepository.findByEnabledTrue()).thenReturn(List.of(project(1L)));
-        when(progressRepository.sumRowsSyncedByProject(1L)).thenReturn(100L);
-        when(taskMetricRepository.findTopByProjectIdOrderBySampledAtDesc(1L))
-                .thenReturn(Optional.empty());
+        when(projectRepository.findIdsByEnabledTrue()).thenReturn(List.of(1L));
+        when(progressRepository.sumRowsSyncedByAllProjects())
+                .thenReturn(List.<Object[]>of(new Object[] {1L, 100L}));
+        when(taskMetricRepository.findLatestPerProject()).thenReturn(List.of());
         CdcRuntimeStats stats = new CdcRuntimeStats();
         stats.setConnected(false);
         when(cdcConsumerManager.statsFor(1L)).thenReturn(stats);
@@ -151,14 +152,14 @@ class MetricsSamplerTaskTest {
      */
     @Test
     void aRunningPollingTaskMeasuresLagFromItsLastSuccessfulCycle() {
-        when(projectRepository.findByEnabledTrue()).thenReturn(List.of(project(1L)));
-        when(progressRepository.sumRowsSyncedByProject(1L)).thenReturn(100L);
-        when(taskMetricRepository.findTopByProjectIdOrderBySampledAtDesc(1L))
-                .thenReturn(Optional.empty());
+        when(projectRepository.findIdsByEnabledTrue()).thenReturn(List.of(1L));
+        when(progressRepository.sumRowsSyncedByAllProjects())
+                .thenReturn(List.<Object[]>of(new Object[] {1L, 100L}));
+        when(taskMetricRepository.findLatestPerProject()).thenReturn(List.of());
         SyncTask task = new SyncTask();
         task.setStatus(TaskStatus.RUNNING);
         task.setLastSuccessAt(NOW.minusSeconds(2));
-        when(taskStore.find(1L)).thenReturn(Optional.of(task));
+        when(taskStore.findByProjectIds(List.of(1L))).thenReturn(Map.of(1L, task));
 
         sampler.sampleTasks();
 
@@ -169,14 +170,14 @@ class MetricsSamplerTaskTest {
     void aStoppedPollingTaskHasNoLagReading() {
         // Nothing is polling, so "how long since the last cycle" is not a delay reading —
         // it is just the age of a stopped engine. The lag card must stay empty.
-        when(projectRepository.findByEnabledTrue()).thenReturn(List.of(project(1L)));
-        when(progressRepository.sumRowsSyncedByProject(1L)).thenReturn(100L);
-        when(taskMetricRepository.findTopByProjectIdOrderBySampledAtDesc(1L))
-                .thenReturn(Optional.empty());
+        when(projectRepository.findIdsByEnabledTrue()).thenReturn(List.of(1L));
+        when(progressRepository.sumRowsSyncedByAllProjects())
+                .thenReturn(List.<Object[]>of(new Object[] {1L, 100L}));
+        when(taskMetricRepository.findLatestPerProject()).thenReturn(List.of());
         SyncTask task = new SyncTask();
         task.setStatus(TaskStatus.STOPPED);
         task.setLastSuccessAt(NOW.minusSeconds(2));
-        when(taskStore.find(1L)).thenReturn(Optional.of(task));
+        when(taskStore.findByProjectIds(List.of(1L))).thenReturn(Map.of(1L, task));
 
         sampler.sampleTasks();
 
@@ -187,13 +188,13 @@ class MetricsSamplerTaskTest {
     void aRunningPollingTaskWithoutASuccessfulCycleYetHasNoLagReading() {
         // Just started: the first cycle has not finished, so there is nothing to measure
         // from — the stale progress timestamp must not stand in for it.
-        when(projectRepository.findByEnabledTrue()).thenReturn(List.of(project(1L)));
-        when(progressRepository.sumRowsSyncedByProject(1L)).thenReturn(100L);
-        when(taskMetricRepository.findTopByProjectIdOrderBySampledAtDesc(1L))
-                .thenReturn(Optional.empty());
+        when(projectRepository.findIdsByEnabledTrue()).thenReturn(List.of(1L));
+        when(progressRepository.sumRowsSyncedByAllProjects())
+                .thenReturn(List.<Object[]>of(new Object[] {1L, 100L}));
+        when(taskMetricRepository.findLatestPerProject()).thenReturn(List.of());
         SyncTask task = new SyncTask();
         task.setStatus(TaskStatus.RUNNING);
-        when(taskStore.find(1L)).thenReturn(Optional.of(task));
+        when(taskStore.findByProjectIds(List.of(1L))).thenReturn(Map.of(1L, task));
 
         sampler.sampleTasks();
 
@@ -205,10 +206,11 @@ class MetricsSamplerTaskTest {
         // 清空进度 (and a CDC baseline rebuild) deletes the progress rows, so the running total
         // drops back to zero. Nothing was un-synced; the sample that sees the drop cannot tell
         // how many rows the reset hid, so it must leave a gap rather than chart a negative bar.
-        when(projectRepository.findByEnabledTrue()).thenReturn(List.of(project(1L)));
-        when(progressRepository.sumRowsSyncedByProject(1L)).thenReturn(40L);
-        when(taskMetricRepository.findTopByProjectIdOrderBySampledAtDesc(1L))
-                .thenReturn(Optional.of(previous(1L, 100L)));
+        when(projectRepository.findIdsByEnabledTrue()).thenReturn(List.of(1L));
+        when(progressRepository.sumRowsSyncedByAllProjects())
+                .thenReturn(List.<Object[]>of(new Object[] {1L, 40L}));
+        when(taskMetricRepository.findLatestPerProject())
+                .thenReturn(List.of(previous(1L, 100L)));
 
         sampler.sampleTasks();
 
@@ -219,14 +221,14 @@ class MetricsSamplerTaskTest {
 
     @Test
     void theTaskVerdictIsCopiedFromTheTaskRow() {
-        when(projectRepository.findByEnabledTrue()).thenReturn(List.of(project(1L)));
-        when(progressRepository.sumRowsSyncedByProject(1L)).thenReturn(10L);
-        when(taskMetricRepository.findTopByProjectIdOrderBySampledAtDesc(1L))
-                .thenReturn(Optional.empty());
+        when(projectRepository.findIdsByEnabledTrue()).thenReturn(List.of(1L));
+        when(progressRepository.sumRowsSyncedByAllProjects())
+                .thenReturn(List.<Object[]>of(new Object[] {1L, 10L}));
+        when(taskMetricRepository.findLatestPerProject()).thenReturn(List.of());
         SyncTask task = new SyncTask();
         task.setConsecutiveFailures(3);
         task.setStatus(TaskStatus.ERROR);
-        when(taskStore.find(1L)).thenReturn(Optional.of(task));
+        when(taskStore.findByProjectIds(List.of(1L))).thenReturn(Map.of(1L, task));
 
         sampler.sampleTasks();
 
@@ -236,18 +238,22 @@ class MetricsSamplerTaskTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     void oneFailingProjectDoesNotSkipTheOthers() {
-        when(projectRepository.findByEnabledTrue()).thenReturn(List.of(project(1L), project(2L)));
-        when(progressRepository.sumRowsSyncedByProject(1L)).thenThrow(new IllegalStateException("boom"));
-        when(progressRepository.sumRowsSyncedByProject(2L)).thenReturn(5L);
-        when(taskMetricRepository.findTopByProjectIdOrderBySampledAtDesc(2L))
-                .thenReturn(Optional.empty());
+        when(projectRepository.findIdsByEnabledTrue()).thenReturn(List.of(1L, 2L));
+        when(progressRepository.sumRowsSyncedByAllProjects())
+                .thenReturn(List.<Object[]>of(new Object[] {1L, 10L}, new Object[] {2L, 5L}));
+        when(taskMetricRepository.findLatestPerProject()).thenReturn(List.of());
+        // Isolation now lives in the build loop: a per-project failure (here the consumer
+        // stats lookup) must not cost the other project its point.
+        when(cdcConsumerManager.statsFor(1L)).thenThrow(new IllegalStateException("boom"));
 
         assertThatCode(() -> sampler.sampleTasks()).doesNotThrowAnyException();
 
-        ArgumentCaptor<TaskMetricSample> captor = ArgumentCaptor.forClass(TaskMetricSample.class);
-        verify(taskMetricRepository, times(1)).save(captor.capture());
-        assertThat(captor.getValue().getProjectId()).isEqualTo(2L);
+        ArgumentCaptor<List<TaskMetricSample>> captor = ArgumentCaptor.forClass(List.class);
+        verify(taskMetricRepository, times(1)).saveAll(captor.capture());
+        assertThat(captor.getValue()).extracting(TaskMetricSample::getProjectId)
+                .containsExactly(2L);
     }
 
     @Test
@@ -275,7 +281,7 @@ class MetricsSamplerTaskTest {
 
         sampler.sampleProject(7L);
 
-        TaskMetricSample saved = savedTaskSample();
+        TaskMetricSample saved = savedOnDemandSample();
         assertThat(saved.getProjectId()).isEqualTo(7L);
         assertThat(saved.getRowsTotal()).isEqualTo(10_000_052L);
         assertThat(saved.getSampledAt()).isEqualTo(NOW);
@@ -307,17 +313,19 @@ class MetricsSamplerTaskTest {
         assertThat(captor.getValue().getSampledAt()).isEqualTo(NOW);
     }
 
+    /** The periodic round writes one batch; these tests sample a single project. */
+    @SuppressWarnings("unchecked")
     private TaskMetricSample savedTaskSample() {
+        ArgumentCaptor<List<TaskMetricSample>> captor = ArgumentCaptor.forClass(List.class);
+        verify(taskMetricRepository).saveAll(captor.capture());
+        assertThat(captor.getValue()).hasSize(1);
+        return captor.getValue().get(0);
+    }
+
+    private TaskMetricSample savedOnDemandSample() {
         ArgumentCaptor<TaskMetricSample> captor = ArgumentCaptor.forClass(TaskMetricSample.class);
         verify(taskMetricRepository).save(captor.capture());
         return captor.getValue();
-    }
-
-    private Project project(Long id) {
-        Project project = new Project();
-        project.setId(id);
-        project.setName("p" + id);
-        return project;
     }
 
     /** A consumer owned by this node: connected, with a just-recorded event. */

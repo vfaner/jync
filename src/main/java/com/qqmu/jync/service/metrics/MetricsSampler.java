@@ -10,7 +10,6 @@ import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.config.MetricsProperties;
 import com.qqmu.jync.model.AppMetricSample;
-import com.qqmu.jync.model.Project;
 import com.qqmu.jync.model.SyncTask;
 import com.qqmu.jync.model.TaskMetricSample;
 import com.qqmu.jync.model.TaskStatus;
@@ -117,8 +116,51 @@ public class MetricsSampler {
             return;
         }
         Instant now = clock.instant();
-        for (Project project : projectRepository.findByEnabledTrue()) {
-            writeTaskSample(project.getId(), now);
+        // One round is four queries total, not four per project: an id projection (the
+        // entity carries the sync_config text), one grouped progress sum, one latest-sample
+        // read and one batched task read. A prefetch failure skips the round rather than
+        // writing zeros — a fake zero total would chart as a spike on the next round.
+        java.util.List<Long> projectIds;
+        java.util.Map<Long, Long> progressSums = new java.util.HashMap<>();
+        java.util.Map<Long, TaskMetricSample> previousSamples = new java.util.HashMap<>();
+        java.util.Map<Long, SyncTask> tasks;
+        try {
+            projectIds = projectRepository.findIdsByEnabledTrue();
+            if (projectIds.isEmpty()) {
+                return;
+            }
+            for (Object[] row : progressRepository.sumRowsSyncedByAllProjects()) {
+                progressSums.put(((Number) row[0]).longValue(), ((Number) row[1]).longValue());
+            }
+            for (TaskMetricSample sample : taskMetricRepository.findLatestPerProject()) {
+                previousSamples.put(sample.getProjectId(), sample);
+            }
+            tasks = taskStore.findByProjectIds(projectIds);
+        } catch (Exception e) {
+            log.warn("Task metric prefetch failed; skipping this sampling round: {}",
+                    e.getMessage());
+            return;
+        }
+        java.util.List<TaskMetricSample> rows = new java.util.ArrayList<>(projectIds.size());
+        for (Long projectId : projectIds) {
+            // Per-project isolation stays: one broken project must not cost the others
+            // their point.
+            try {
+                rows.add(buildSample(projectId, now,
+                        progressSums.getOrDefault(projectId, 0L),
+                        previousSamples.get(projectId),
+                        tasks.get(projectId)));
+            } catch (Exception e) {
+                log.warn("Task metric sample failed for project {}: {}",
+                        projectId, e.getMessage());
+            }
+        }
+        if (!rows.isEmpty()) {
+            try {
+                taskMetricRepository.saveAll(rows);
+            } catch (Exception e) {
+                log.warn("Task metric batch save failed: {}", e.getMessage());
+            }
         }
     }
 
@@ -140,18 +182,24 @@ public class MetricsSampler {
         writeTaskSample(projectId, clock.instant());
     }
 
+    /** The on-demand single-project path; the periodic round prefetches in batch instead. */
     private void writeTaskSample(Long projectId, Instant now) {
         try {
-            taskMetricRepository.save(taskSample(projectId, now));
+            // Summed in SQL: loading every progress row pulled its large cursor value once a
+            // minute per project just to add up rowsSyncedTotal.
+            long progressRows = progressRepository.sumRowsSyncedByProject(projectId);
+            TaskMetricSample previous = taskMetricRepository
+                    .findTopByProjectIdOrderBySampledAtDesc(projectId).orElse(null);
+            SyncTask task = taskStore.find(projectId).orElse(null);
+            taskMetricRepository.save(buildSample(projectId, now, progressRows, previous, task));
         } catch (Exception e) {
             log.warn("Task metric sample failed for project {}: {}", projectId, e.getMessage());
         }
     }
 
-    private TaskMetricSample taskSample(Long projectId, Instant now) {
-        // Summed in SQL: loading every progress row pulled its large cursor value once a
-        // minute per project just to add up rowsSyncedTotal.
-        long progressRows = progressRepository.sumRowsSyncedByProject(projectId);
+    /** Builds one sample from prefetched inputs; shared by the batch and on-demand paths. */
+    private TaskMetricSample buildSample(Long projectId, Instant now, long progressRows,
+                                         TaskMetricSample previous, SyncTask task) {
         // A CDC consumer's changes never reach SyncProgress: the polling engine writes the
         // baseline and then stops, so those rows are the only record of what CDC delivered —
         // without them a streaming project charts as permanently idle. A consumer owned by
@@ -175,20 +223,19 @@ public class MetricsSampler {
         // difference means the total was reset (清空进度, a rebuilt CDC baseline), not that
         // rows left the target, so that sample is a gap too — the same rule the database
         // sampler applies to its statement counter.
-        row.setRowsDelta(taskMetricRepository.findTopByProjectIdOrderBySampledAtDesc(projectId)
-                .map(previous -> {
-                    if (previous.getRowsTotal() == null) {
-                        return null;
-                    }
-                    long delta = total - previous.getRowsTotal();
-                    return delta < 0 ? null : delta;
-                })
-                .orElse(null));
-        SyncTask task = taskStore.find(projectId).orElse(null);
+        row.setRowsDelta(deltaFrom(previous, total));
         row.setLagMs(cdc != null ? cdcLagMs : pollingLagMs(task, now));
         row.setConsecutiveFailures(task == null ? null : task.getConsecutiveFailures());
         row.setStatus(task == null || task.getStatus() == null ? null : task.getStatus().name());
         return row;
+    }
+
+    private static Long deltaFrom(TaskMetricSample previous, long total) {
+        if (previous == null || previous.getRowsTotal() == null) {
+            return null;
+        }
+        long delta = total - previous.getRowsTotal();
+        return delta < 0 ? null : delta;
     }
 
     /**

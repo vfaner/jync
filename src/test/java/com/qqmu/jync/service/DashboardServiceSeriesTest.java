@@ -10,7 +10,6 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
-import com.qqmu.jync.model.EtlRun;
 import com.qqmu.jync.repository.ChangeLogRepository;
 import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.EtlBatchRepository;
@@ -44,7 +43,7 @@ class DashboardServiceSeriesTest {
     @Test
     void theSeriesIsTwentyFourConsecutiveHourlyBucketsEndingWithTheCurrentHour() {
         Instant now = Instant.parse("2026-01-01T10:25:00Z");
-        when(changeLogRepository.hourlySeriesBetween(any(), any())).thenReturn(List.of(
+        when(changeLogRepository.hourlySeriesBetween(any(), any())).thenReturn(List.<Object[]>of(
                 hourRow("2026-01-01T10:00:00Z", 3, 12),
                 hourRow("2025-12-31T20:00:00Z", 1, 4)));
 
@@ -66,11 +65,9 @@ class DashboardServiceSeriesTest {
     @Test
     void theEtlLineCountsRunsAndSumsTheRowsTheyWrote() {
         Instant now = Instant.parse("2026-01-01T10:25:00Z");
-        when(etlRunRepository.findByOccurredAtBetweenOrderByOccurredAtAsc(any(), any()))
-                .thenReturn(List.of(
-                        run(Instant.parse("2026-01-01T10:05:00Z"), 4),
-                        run(Instant.parse("2026-01-01T10:40:00Z"), 6),
-                        run(Instant.parse("2026-01-01T08:10:00Z"), null)));
+        when(etlRunRepository.hourlySeriesBetween(any(), any())).thenReturn(List.<Object[]>of(
+                hourRow("2026-01-01T10:00:00Z", 2, 10),
+                hourRow("2026-01-01T08:00:00Z", 1, 0)));
 
         DashboardService.MultiSeriesActivity series = service.multiSeriesActivitySeries(now);
 
@@ -93,8 +90,7 @@ class DashboardServiceSeriesTest {
         Instant now = Instant.parse("2026-01-01T10:25:00Z");
         when(changeLogRepository.hourlySeriesBetween(any(), any())).thenReturn(List.<Object[]>of(
                 hourRow("2026-01-01T10:00:00Z", 3, 12)));
-        when(etlRunRepository.findByOccurredAtBetweenOrderByOccurredAtAsc(any(), any()))
-                .thenReturn(List.of());
+        when(etlRunRepository.hourlySeriesBetween(any(), any())).thenReturn(List.of());
 
         DashboardService.MultiSeriesActivity series = service.multiSeriesActivitySeries(now);
 
@@ -126,7 +122,7 @@ class DashboardServiceSeriesTest {
     @Test
     void theTotalsSumTheWholeWindow() {
         Instant now = Instant.parse("2026-01-01T10:25:00Z");
-        when(changeLogRepository.hourlySeriesBetween(any(), any())).thenReturn(List.of(
+        when(changeLogRepository.hourlySeriesBetween(any(), any())).thenReturn(List.<Object[]>of(
                 hourRow("2026-01-01T10:00:00Z", 3, 12),
                 hourRow("2025-12-31T20:00:00Z", 1, 4)));
 
@@ -156,8 +152,7 @@ class DashboardServiceSeriesTest {
         service.multiSeriesActivitySeries(now);
 
         org.mockito.Mockito.verify(etlRunRepository)
-                .findByOccurredAtBetweenOrderByOccurredAtAsc(
-                        Instant.parse("2025-12-31T11:00:00Z"), now);
+                .hourlySeriesBetween(Instant.parse("2025-12-31T11:00:00Z"), now);
     }
 
     /**
@@ -171,16 +166,14 @@ class DashboardServiceSeriesTest {
     void theTileCountsExactlyTheWindowTheChartDraws() {
         Instant now = Instant.parse("2026-01-01T10:25:00Z");
         Instant windowStart = Instant.parse("2025-12-31T11:00:00Z");
-        when(changeLogRepository.hourlySeriesBetween(any(), any())).thenReturn(List.of(
+        when(changeLogRepository.hourlySeriesBetween(any(), any())).thenReturn(List.<Object[]>of(
                 hourRow("2026-01-01T10:00:00Z", 3, 12),
                 hourRow("2025-12-31T20:00:00Z", 1, 4)));
         when(changeLogRepository.countByOccurredAtBetween(any(), any())).thenReturn(4L);
         when(changeLogRepository.sumAffectedRowsBetween(any(), any())).thenReturn(16L);
-        // The same two runs seen by both queries: the tile's aggregates and the chart's list.
-        when(etlRunRepository.findByOccurredAtBetweenOrderByOccurredAtAsc(any(), any()))
-                .thenReturn(List.of(
-                        run(Instant.parse("2026-01-01T10:05:00Z"), 4),
-                        run(Instant.parse("2026-01-01T10:40:00Z"), 6)));
+        // The same two runs seen by both queries: the tile's aggregates and the chart's buckets.
+        when(etlRunRepository.hourlySeriesBetween(any(), any())).thenReturn(List.<Object[]>of(
+                hourRow("2026-01-01T10:00:00Z", 2, 10)));
         when(etlRunRepository.countByOccurredAtBetween(any(), any())).thenReturn(2L);
         when(etlRunRepository.sumAffectedRowsBetween(any(), any())).thenReturn(10L);
 
@@ -242,12 +235,4 @@ class DashboardServiceSeriesTest {
                 local.getHour(), changes, rows};
     }
 
-    private static EtlRun run(Instant occurredAt, Integer affectedRows) {
-        EtlRun run = new EtlRun();
-        run.setEtlTaskId(1L);
-        run.setSuccess(true);
-        run.setAffectedRows(affectedRows);
-        run.setOccurredAt(occurredAt);
-        return run;
-    }
 }
