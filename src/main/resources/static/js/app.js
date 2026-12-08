@@ -2298,6 +2298,9 @@
     var stopBtn = document.getElementById('row-count-stop');
     var estimateBox = document.getElementById('row-count-estimate');
     var summary = document.getElementById('row-count-summary');
+    var progressEl = document.getElementById('row-count-progress');
+    var progressTemplate = progressEl
+        ? (progressEl.getAttribute('data-template') || '') : '';
     var badge = document.getElementById('row-count-badge');
     var runId = 0;
     var batchRunning = false;
@@ -2712,7 +2715,27 @@
       if (stopBtn && stopBtn.classList.contains('is-hidden')) { return; }
       runId++;
       setRunning(false);
+      hideProgress();
       if (summary) { summary.textContent = modal.dataset.stopped || ''; }
+    }
+
+    /** 逐表进度：已完成 / 总数 / 剩余；完成或停止后隐藏，最终结果由摘要承担。 */
+    function updateProgress(done, total) {
+      if (!progressEl) return;
+      if (!total) {
+        progressEl.hidden = true;
+        return;
+      }
+      progressEl.hidden = false;
+      progressEl.textContent = progressTemplate.replace('{0}', String(done))
+          .replace('{1}', String(total))
+          .replace('{2}', String(Math.max(0, total - done)));
+    }
+
+    function hideProgress() {
+      if (progressEl) {
+        progressEl.hidden = true;
+      }
     }
 
     function runQueue(list, index, id) {
@@ -2724,10 +2747,14 @@
       }
       if (index >= list.length) {
         setRunning(false);
+        hideProgress();
         summarize(list);
         return;
       }
       checkOne(list[index]).then(function () {
+        // A stop/cancel between the request and its completion must not resurrect the bar.
+        if (id !== runId) { return; }
+        updateProgress(index + 1, list.length);
         runQueue(list, index + 1, id);
       });
     }
@@ -2770,7 +2797,9 @@
           if (badge) { badge.className = 'badge is-hidden'; }
           if (summary) { summary.textContent = t('rowcount.notChecked'); }
           setRunning(true);
-          runQueue(all, 0, ++runId);
+          runId++;
+          updateProgress(0, all.length);
+          runQueue(all, 0, runId);
         });
       });
     }

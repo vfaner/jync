@@ -397,10 +397,16 @@
             </div>
         </div>
         <div class="modal-actions">
-            <label class="small muted" style="display:flex;align-items:center;gap:6px;margin-right:auto">
-                <input type="checkbox" id="row-count-estimate" checked>
-                <span th:text="#{rowcount.estimateMode}">Fast estimate</span>
-            </label>
+            <div style="display:flex;align-items:center;gap:12px;margin-right:auto">
+                <label class="small muted" style="display:flex;align-items:center;gap:6px">
+                    <input type="checkbox" id="row-count-estimate" checked>
+                    <span th:text="#{rowcount.estimateMode}">Fast estimate</span>
+                </label>
+                <!--/* 逐表进度：大表/多表时用来说明还剩多少，完成即隐藏，结果由摘要承担。 */-->
+                <span id="row-count-progress" class="small muted" hidden
+                      role="status" aria-live="polite"
+                      th:attr="data-template=#{rowcount.progress}">—</span>
+            </div>
             <button type="button" class="btn btn-primary btn-sm"
                     id="row-count-start" th:text="#{rowcount.start}">Start</button>
             <button type="button" class="btn btn-ghost btn-sm is-hidden"
