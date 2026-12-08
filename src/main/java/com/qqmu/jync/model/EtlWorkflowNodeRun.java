@@ -9,6 +9,7 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.Index;
 import jakarta.persistence.Table;
 
 import org.hibernate.annotations.JdbcTypeCode;
@@ -24,7 +25,10 @@ import lombok.Setter;
  * opening the task's run history; {@code etlRunId} links into that history for the full log.
  */
 @Entity
-@Table(name = "etl_workflow_node_run")
+@Table(name = "etl_workflow_node_run", indexes = {
+        // 监控卡每 5 秒按 run_id 读一次节点行；没有索引时是一次全表扫描。
+        @Index(name = "idx_etl_workflow_node_run_run", columnList = "run_id, id")
+})
 @Getter
 @Setter
 public class EtlWorkflowNodeRun {

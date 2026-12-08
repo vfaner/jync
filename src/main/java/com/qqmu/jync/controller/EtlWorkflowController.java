@@ -83,13 +83,13 @@ public class EtlWorkflowController {
     @GetMapping
     public String list(Model model) {
         List<EtlWorkflow> workflows = service.findAll();
-        Map<Long, EtlWorkflowRun> lastRuns = new HashMap<>();
+        // Two grouped queries for the whole page instead of two per row.
+        List<Long> workflowIds = workflows.stream().map(EtlWorkflow::getId).toList();
+        Map<Long, EtlWorkflowRun> lastRuns = service.latestRuns(workflowIds);
+        Map<Long, Long> counts = service.nodeCounts(workflowIds);
         Map<Long, Integer> nodeCounts = new HashMap<>();
-        for (EtlWorkflow workflow : workflows) {
-            service.latestRun(workflow.getId()).ifPresent(run ->
-                    lastRuns.put(workflow.getId(), run));
-            nodeCounts.put(workflow.getId(), Math.toIntExact(
-                    service.nodeCount(workflow.getId())));
+        for (Long workflowId : workflowIds) {
+            nodeCounts.put(workflowId, Math.toIntExact(counts.getOrDefault(workflowId, 0L)));
         }
         model.addAttribute("workflows", workflows);
         model.addAttribute("lastRuns", lastRuns);
@@ -323,17 +323,15 @@ public class EtlWorkflowController {
     private void addMonitorGraph(Model model, Long workflowId, EtlWorkflowRun run,
                                  List<EtlWorkflowNodeRun> nodeRuns,
                                  Map<Long, String> taskNames) {
-        EtlWorkflow workflow = service.findById(workflowId).orElse(null);
-        if (workflow == null) {
+        // Cached snapshot: the 5-second refresh reuses the definition/nodes/edges/names and
+        // only re-reads the live node run rows.
+        EtlWorkflowService.GraphSnapshot snapshot = service.graph(workflowId);
+        if (snapshot == null || snapshot.nodes().isEmpty()) {
             emptyMonitorGraph(model);
             return;
         }
-        List<EtlWorkflowNode> nodeList = service.nodesOf(workflow.getId());
-        List<EtlWorkflowEdge> edgeList = service.edgesOf(workflow.getId());
-        if (nodeList.isEmpty()) {
-            emptyMonitorGraph(model);
-            return;
-        }
+        List<EtlWorkflowNode> nodeList = snapshot.nodes();
+        List<EtlWorkflowEdge> edgeList = snapshot.edges();
 
         // Positions come from the editor. A graph that was imported without coordinates
         // (all 0/0) is laid out as a grid so the cards do not pile up in one spot.
@@ -365,18 +363,9 @@ public class EtlWorkflowController {
         }
         boolean ran = run != null;
 
-        // Names come from the definition, not from the run: the structural graph (no run
-        // selected yet) has no node rows to read them from.
-        Set<Long> taskIds = new HashSet<>();
-        for (EtlWorkflowNode node : nodeList) {
-            if (node.getTaskId() != null) {
-                taskIds.add(node.getTaskId());
-            }
-        }
-        Map<Long, String> names = new HashMap<>();
-        for (EtlTask task : tasks.findAllById(taskIds)) {
-            names.put(task.getId(), task.getName());
-        }
+        // Names come from the cached definition snapshot; the run-based map is a fallback
+        // for tasks deleted after the snapshot was taken.
+        Map<Long, String> names = snapshot.taskNames();
 
         List<Map<String, Object>> monitorNodes = new ArrayList<>();
         int width = 640;

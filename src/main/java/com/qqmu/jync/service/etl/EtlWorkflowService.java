@@ -1,15 +1,21 @@
 package com.qqmu.jync.service.etl;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.scheduling.support.CronExpression;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -58,6 +64,22 @@ public class EtlWorkflowService {
     /** Nullable for unit tests; production wires the shared guard. */
     private final EtlExecutionGuard guard;
 
+    /**
+     * Structure snapshot (definition + node/edge rows + task names) for the workflow monitor.
+     * The 5-second card refresh only needs the live node rows; the structure changes on save /
+     * delete / task rename, events that evict this cache. The TTL bounds staleness on another
+     * cluster node, whose local events do not fire here.
+     */
+    private static final long GRAPH_CACHE_TTL_MS = 60_000L;
+    private final ConcurrentMap<Long, CachedGraph> graphCache = new ConcurrentHashMap<>();
+
+    public record GraphSnapshot(EtlWorkflow workflow, List<EtlWorkflowNode> nodes,
+                                List<EtlWorkflowEdge> edges, Map<Long, String> taskNames) {
+    }
+
+    private record CachedGraph(GraphSnapshot snapshot, long loadedAt) {
+    }
+
     public EtlWorkflowService(EtlWorkflowRepository workflows, EtlWorkflowNodeRepository nodes,
                               EtlWorkflowEdgeRepository edges, EtlWorkflowRunRepository runs,
                               EtlWorkflowNodeRunRepository nodeRuns, EtlTaskRepository tasks,
@@ -88,6 +110,78 @@ public class EtlWorkflowService {
 
     public long nodeCount(Long workflowId) {
         return nodes.countByWorkflowId(workflowId);
+    }
+
+    /** Latest run of each workflow, for the list pages: one grouped query, not 2N. */
+    public Map<Long, EtlWorkflowRun> latestRuns(Collection<Long> workflowIds) {
+        if (workflowIds == null || workflowIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, EtlWorkflowRun> latest = new HashMap<>();
+        for (EtlWorkflowRun run : runs.findLatestByWorkflowIds(workflowIds)) {
+            latest.put(run.getWorkflowId(), run);
+        }
+        return latest;
+    }
+
+    /** Node counts of the given workflows, in one grouped query. */
+    public Map<Long, Long> nodeCounts(Collection<Long> workflowIds) {
+        if (workflowIds == null || workflowIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, Long> counts = new HashMap<>();
+        for (EtlWorkflowNodeRepository.WorkflowNodeCount row
+                : nodes.countByWorkflowIds(workflowIds)) {
+            counts.put(row.getWorkflowId(), row.getTotal());
+        }
+        return counts;
+    }
+
+    /**
+     * The monitor's structure snapshot. Cache hits avoid re-reading the definition, nodes,
+     * edges and task names on every 5-second refresh; only the node run rows stay live.
+     */
+    public GraphSnapshot graph(Long workflowId) {
+        long now = System.currentTimeMillis();
+        CachedGraph cached = graphCache.get(workflowId);
+        if (cached != null && now - cached.loadedAt() < GRAPH_CACHE_TTL_MS) {
+            return cached.snapshot();
+        }
+        EtlWorkflow workflow = workflows.findById(workflowId).orElse(null);
+        if (workflow == null) {
+            graphCache.remove(workflowId);
+            return null;
+        }
+        List<EtlWorkflowNode> nodeList = nodesOf(workflowId);
+        List<EtlWorkflowEdge> edgeList = edgesOf(workflowId);
+        Set<Long> taskIds = new HashSet<>();
+        for (EtlWorkflowNode node : nodeList) {
+            if (node.getTaskId() != null) {
+                taskIds.add(node.getTaskId());
+            }
+        }
+        Map<Long, String> taskNames = new HashMap<>();
+        for (EtlTask task : tasks.findAllById(taskIds)) {
+            taskNames.put(task.getId(), task.getName());
+        }
+        GraphSnapshot snapshot = new GraphSnapshot(workflow, List.copyOf(nodeList),
+                List.copyOf(edgeList), Map.copyOf(taskNames));
+        graphCache.put(workflowId, new CachedGraph(snapshot, now));
+        return snapshot;
+    }
+
+    /** A saved/deleted workflow must not leave a stale structure in the monitor. */
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    public void onWorkflowChanged(EtlWorkflowChangedEvent event) {
+        if (event.workflowId() != null) {
+            graphCache.remove(event.workflowId());
+        }
+    }
+
+    /** A renamed task changes the labels on the monitor's nodes; structure is cheap to reload. */
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    public void onTaskChanged(EtlTaskChangedEvent event) {
+        graphCache.clear();
     }
 
     /** The run currently executing, if any (the cancel action targets this one, not history). */

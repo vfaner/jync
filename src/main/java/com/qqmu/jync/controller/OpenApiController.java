@@ -295,8 +295,11 @@ public class OpenApiController {
         require("read");
         List<Map<String, Object>> items = new ArrayList<>();
         List<EtlWorkflow> all = workflows.findAll();
-        java.util.Set<Long> runningIds = workflowRunner.runningWorkflowIds(
-                all.stream().map(EtlWorkflow::getId).toList());
+        java.util.List<Long> workflowIds = all.stream().map(EtlWorkflow::getId).toList();
+        java.util.Set<Long> runningIds = workflowRunner.runningWorkflowIds(workflowIds);
+        // One grouped query for the whole page instead of one latest-run query per row.
+        java.util.Map<Long, com.qqmu.jync.model.EtlWorkflowRun> lastRuns =
+                workflows.latestRuns(workflowIds);
         for (EtlWorkflow workflow : all) {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("id", workflow.getId());
@@ -305,8 +308,10 @@ public class OpenApiController {
             item.put("cronExpression", workflow.getCronExpression());
             item.put("enabled", Boolean.TRUE.equals(workflow.getEnabled()));
             item.put("running", runningIds.contains(workflow.getId()));
-            workflows.latestRun(workflow.getId()).ifPresent(run ->
-                    item.put("lastRun", runView(run)));
+            com.qqmu.jync.model.EtlWorkflowRun lastRun = lastRuns.get(workflow.getId());
+            if (lastRun != null) {
+                item.put("lastRun", runView(lastRun));
+            }
             items.add(item);
         }
         return json(Map.of("items", items));

@@ -45,15 +45,13 @@ class EtlWorkflowStatusToolTest {
         workflow.setEnabled(true);
         when(workflows.findAll()).thenReturn(List.of(workflow));
         when(runner.runningWorkflowIds(List.of(7L))).thenReturn(java.util.Set.of(7L));
-        EtlWorkflowNode node = new EtlWorkflowNode();
-        node.setId(1L);
-        when(workflows.nodesOf(7L)).thenReturn(List.of(node));
+        when(workflows.nodeCounts(List.of(7L))).thenReturn(java.util.Map.of(7L, 1L));
         EtlWorkflowRun run = new EtlWorkflowRun();
         run.setId(9L);
         run.setStatus(EtlWorkflowRunStatus.SUCCESS);
         run.setTriggerType("SCHEDULE");
         run.setStartedAt(Instant.parse("2026-12-07T02:00:00Z"));
-        when(workflows.latestRun(7L)).thenReturn(Optional.of(run));
+        when(workflows.latestRuns(List.of(7L))).thenReturn(java.util.Map.of(7L, run));
 
         String json = run();
 
@@ -75,7 +73,10 @@ class EtlWorkflowStatusToolTest {
         when(workflows.findAll()).thenReturn(List.of(a, b));
         when(runner.runningWorkflowIds(org.mockito.ArgumentMatchers.anyList()))
                 .thenReturn(java.util.Set.of());
-        when(workflows.nodesOf(1L)).thenReturn(List.of());
+        when(workflows.latestRuns(org.mockito.ArgumentMatchers.anyList()))
+                .thenReturn(java.util.Map.of());
+        when(workflows.nodeCounts(org.mockito.ArgumentMatchers.anyList()))
+                .thenReturn(java.util.Map.of(1L, 0L));
 
         ObjectNode args = mapper.createObjectNode();
         args.put("query", "order");

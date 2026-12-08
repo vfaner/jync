@@ -94,6 +94,41 @@ class EtlWorkflowServiceTest {
         verify(runs, times(0)).findExpired(any(), any(), any(), any());
     }
 
+    @Test
+    void theMonitorSnapshotIsCachedUntilTheWorkflowChanges() {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(1L);
+        when(workflows.findById(1L)).thenReturn(Optional.of(workflow));
+        when(nodes.findByWorkflowIdOrderByIdAsc(1L)).thenReturn(List.of());
+        when(edges.findByWorkflowIdOrderByIdAsc(1L)).thenReturn(List.of());
+
+        service.graph(1L);
+        service.graph(1L);
+        // Second read is a cache hit: the 5-second monitor refresh must not re-read the
+        // definition, nodes, edges and task names on every tick.
+        verify(workflows, times(1)).findById(1L);
+
+        service.onWorkflowChanged(new EtlWorkflowChangedEvent(1L, false));
+        service.graph(1L);
+        verify(workflows, times(2)).findById(1L);
+    }
+
+    @Test
+    void theListLookupsAreGrouped() {
+        EtlWorkflowRun run = new EtlWorkflowRun();
+        run.setId(9L);
+        run.setWorkflowId(1L);
+        when(runs.findLatestByWorkflowIds(List.of(1L))).thenReturn(List.of(run));
+        EtlWorkflowNodeRepository.WorkflowNodeCount count =
+                mock(EtlWorkflowNodeRepository.WorkflowNodeCount.class);
+        when(count.getWorkflowId()).thenReturn(1L);
+        when(count.getTotal()).thenReturn(3L);
+        when(nodes.countByWorkflowIds(List.of(1L))).thenReturn(List.of(count));
+
+        assertThat(service.latestRuns(List.of(1L))).containsEntry(1L, run);
+        assertThat(service.nodeCounts(List.of(1L))).containsEntry(1L, 3L);
+    }
+
     private EtlTask task(Long id, String name) {
         EtlTask task = new EtlTask();
         task.setId(id);

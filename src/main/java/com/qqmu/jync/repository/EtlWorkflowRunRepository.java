@@ -1,6 +1,7 @@
 package com.qqmu.jync.repository;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -23,6 +24,16 @@ public interface EtlWorkflowRunRepository extends JpaRepository<EtlWorkflowRun, 
 
     Optional<EtlWorkflowRun> findFirstByWorkflowIdOrderByIdDesc(Long workflowId);
 
+    /**
+     * Latest run per workflow, for the list pages: one query instead of one per row.
+     * {@code max(id)} matches {@link #findFirstByWorkflowIdOrderByIdDesc}'s ordering.
+     */
+    @Query("select r from EtlWorkflowRun r where r.id in "
+            + "(select max(x.id) from EtlWorkflowRun x "
+            + "where x.workflowId in :workflowIds group by x.workflowId)")
+    List<EtlWorkflowRun> findLatestByWorkflowIds(
+            @Param("workflowIds") Collection<Long> workflowIds);
+
     Optional<EtlWorkflowRun> findFirstByWorkflowIdAndStatusOrderByIdDesc(
             Long workflowId, EtlWorkflowRunStatus status);
 
@@ -37,7 +48,7 @@ public interface EtlWorkflowRunRepository extends JpaRepository<EtlWorkflowRun, 
      * from under its coordinator would make the terminal write resurrect/abandon rows.
      * Paged in id order so repeated calls make progress while deleting.
      */
-    @Query("select r from EtlWorkflowRun r where coalesce(r.startedAt, r.finishedAt) < :cutoff "
+    @Query("select r from EtlWorkflowRun r where r.startedAt < :cutoff "
             + "and r.status <> :running and (:status is null or r.status = :status) "
             + "order by r.id")
     List<EtlWorkflowRun> findExpired(@Param("cutoff") Instant cutoff,
@@ -45,7 +56,7 @@ public interface EtlWorkflowRunRepository extends JpaRepository<EtlWorkflowRun, 
                                      @Param("status") EtlWorkflowRunStatus status,
                                      Pageable pageable);
 
-    @Query("select r from EtlWorkflowRun r where coalesce(r.startedAt, r.finishedAt) < :cutoff "
+    @Query("select r from EtlWorkflowRun r where r.startedAt < :cutoff "
             + "and r.status <> :running and r.workflowId in :workflowIds "
             + "and (:status is null or r.status = :status) order by r.id")
     List<EtlWorkflowRun> findExpiredByIds(@Param("cutoff") Instant cutoff,

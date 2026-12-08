@@ -9,6 +9,7 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.Index;
 import jakarta.persistence.Table;
 
 import org.hibernate.annotations.JdbcTypeCode;
@@ -19,7 +20,12 @@ import lombok.Setter;
 
 /** One execution of a workflow DAG; the node states live in {@link EtlWorkflowNodeRun}. */
 @Entity
-@Table(name = "etl_workflow_run")
+@Table(name = "etl_workflow_run", indexes = {
+        // 详情页按工作流取最近运行、变更日志按工作流+时间筛选、崩溃清扫按状态扫描
+        @Index(name = "idx_etl_workflow_run_workflow", columnList = "workflow_id, id"),
+        @Index(name = "idx_etl_workflow_run_started", columnList = "started_at"),
+        @Index(name = "idx_etl_workflow_run_status", columnList = "status")
+})
 @Getter
 @Setter
 public class EtlWorkflowRun {

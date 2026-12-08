@@ -2,7 +2,12 @@ package com.qqmu.jync.it;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -53,6 +58,36 @@ class MetadataStorePostgresIT extends AbstractMetadataStoreIT {
         assertThat(etlTasks.countStandalone("", "ALL", List.of())).isZero();
         assertThat(etlTasks.countStandalone("orders", "ALL", List.of())).isZero();
         assertThat(etlTasks.searchStandalone(null, "ALL", List.of(), PageRequest.of(0, 10))).isEmpty();
+    }
+
+    /**
+     * The workflow monitor reads node rows every 5 seconds and the change log filters runs by
+     * workflow/time; without these indexes those queries scan the metadata store. Fresh
+     * schemas must carry them (Hibernate creates @Index declarations).
+     */
+    @Test
+    void workflowRunTablesCarryTheIndexesTheMonitorNeeds() throws Exception {
+        assertThat(indexNames("etl_workflow_run")).contains(
+                "idx_etl_workflow_run_workflow",
+                "idx_etl_workflow_run_started",
+                "idx_etl_workflow_run_status");
+        assertThat(indexNames("etl_workflow_node_run")).contains(
+                "idx_etl_workflow_node_run_run");
+    }
+
+    private Set<String> indexNames(String table) throws SQLException {
+        Set<String> names = new HashSet<>();
+        try (Connection connection = dataSource.getConnection();
+             ResultSet rs = connection.getMetaData()
+                     .getIndexInfo(null, "public", table, false, true)) {
+            while (rs.next()) {
+                String name = rs.getString("INDEX_NAME");
+                if (name != null) {
+                    names.add(name);
+                }
+            }
+        }
+        return names;
     }
 
     @Test

@@ -63,8 +63,13 @@ public class EtlWorkflowStatusTool implements SupportTool {
         String needle = query == null ? null : query.toLowerCase(Locale.ROOT);
         List<Map<String, Object>> rows = new ArrayList<>();
         List<EtlWorkflow> all = workflows.findAll();
-        Set<Long> runningIds = runner.runningWorkflowIds(
-                all.stream().map(EtlWorkflow::getId).toList());
+        List<Long> workflowIds = all.stream().map(EtlWorkflow::getId).toList();
+        Set<Long> runningIds = runner.runningWorkflowIds(workflowIds);
+        // Grouped lookups: the tool caps at 50 rows, but 2N queries for 50 workflows is
+        // still avoidable with one latest-run and one node-count query.
+        Map<Long, com.qqmu.jync.model.EtlWorkflowRun> lastRuns =
+                workflows.latestRuns(workflowIds);
+        Map<Long, Long> nodeCounts = workflows.nodeCounts(workflowIds);
         for (EtlWorkflow workflow : all) {
             if (needle != null && (workflow.getName() == null
                     || !workflow.getName().toLowerCase(Locale.ROOT).contains(needle))) {
@@ -79,8 +84,10 @@ public class EtlWorkflowStatusTool implements SupportTool {
             row.put("cron", workflow.getCronExpression());
             row.put("enabled", Boolean.TRUE.equals(workflow.getEnabled()));
             row.put("running", runningIds.contains(workflow.getId()));
-            row.put("nodes", workflows.nodesOf(workflow.getId()).size());
-            workflows.latestRun(workflow.getId()).ifPresent(run -> {
+            row.put("nodes", nodeCounts.getOrDefault(workflow.getId(), 0L));
+            com.qqmu.jync.model.EtlWorkflowRun latest = lastRuns.get(workflow.getId());
+            if (latest != null) {
+                com.qqmu.jync.model.EtlWorkflowRun run = latest;
                 Map<String, Object> last = new LinkedHashMap<>();
                 last.put("status", run.getStatus() == null ? null : run.getStatus().name());
                 last.put("trigger", run.getTriggerType());
@@ -89,7 +96,7 @@ public class EtlWorkflowStatusTool implements SupportTool {
                 last.put("finishedAt", run.getFinishedAt() == null ? null
                         : run.getFinishedAt().toString());
                 row.put("lastRun", last);
-            });
+            }
             rows.add(row);
         }
         return Map.of("items", rows);

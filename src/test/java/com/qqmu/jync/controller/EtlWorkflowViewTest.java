@@ -73,8 +73,10 @@ class EtlWorkflowViewTest {
         run.setWorkflowId(1L);
         run.setStatus(EtlWorkflowRunStatus.SUCCESS);
         when(workflowService.findAll()).thenReturn(List.of(workflow));
-        when(workflowService.latestRun(1L)).thenReturn(Optional.of(run));
-        when(workflowService.nodesOf(1L)).thenReturn(List.of());
+        when(workflowService.latestRuns(List.of(1L)))
+                .thenReturn(java.util.Map.of(1L, run));
+        when(workflowService.nodeCounts(List.of(1L)))
+                .thenReturn(java.util.Map.of(1L, 0L));
 
         String html = page("/etl/workflows");
 
@@ -228,13 +230,14 @@ class EtlWorkflowViewTest {
         when(workflowRunner.runOf(12L)).thenReturn(Optional.of(run));
         when(workflowRunner.nodeTaskNames(12L)).thenReturn(java.util.Map.of(
                 42L, "dim-date", 43L, "fact-sale", 44L, "notify"));
-        when(workflowService.nodesOf(5L)).thenReturn(List.of(
-                node(1L, 5L, 42L, 40, 40),
-                node(2L, 5L, 43L, 280, 40),
-                node(3L, 5L, 44L, 520, 40)));
-        when(workflowService.edgesOf(5L)).thenReturn(List.of(
-                edge(5L, 1L, 2L, EtlWorkflowEdgeCondition.SUCCESS),
-                edge(5L, 2L, 3L, EtlWorkflowEdgeCondition.FAILURE)));
+        when(workflowService.graph(5L)).thenReturn(new EtlWorkflowService.GraphSnapshot(
+                workflow,
+                List.of(node(1L, 5L, 42L, 40, 40),
+                        node(2L, 5L, 43L, 280, 40),
+                        node(3L, 5L, 44L, 520, 40)),
+                List.of(edge(5L, 1L, 2L, EtlWorkflowEdgeCondition.SUCCESS),
+                        edge(5L, 2L, 3L, EtlWorkflowEdgeCondition.FAILURE)),
+                java.util.Map.of(42L, "dim-date", 43L, "fact-sale", 44L, "notify")));
 
         String html = page("/etl/workflows/5?run=12");
 
@@ -274,10 +277,11 @@ class EtlWorkflowViewTest {
                 .thenReturn(List.of());
         when(workflowService.activeRun(6L)).thenReturn(Optional.empty());
         when(workflowRunner.isRunning(6L)).thenReturn(false);
-        when(workflowService.nodesOf(6L)).thenReturn(List.of(
-                node(1L, 6L, 42L, 40, 40), node(2L, 6L, 43L, 280, 40)));
-        when(workflowService.edgesOf(6L)).thenReturn(List.of(
-                edge(6L, 1L, 2L, EtlWorkflowEdgeCondition.SUCCESS)));
+        when(workflowService.graph(6L)).thenReturn(new EtlWorkflowService.GraphSnapshot(
+                workflow,
+                List.of(node(1L, 6L, 42L, 40, 40), node(2L, 6L, 43L, 280, 40)),
+                List.of(edge(6L, 1L, 2L, EtlWorkflowEdgeCondition.SUCCESS)),
+                java.util.Map.of(42L, "dim-date", 43L, "fact-sale")));
 
         String html = page("/etl/workflows/6");
 
