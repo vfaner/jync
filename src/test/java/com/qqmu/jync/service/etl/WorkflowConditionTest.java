@@ -49,4 +49,45 @@ class WorkflowConditionTest {
         assertThatThrownBy(() -> WorkflowCondition.validate("nonsense"))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void andBindsTighterThanOr() {
+        // (false AND false) OR true -> true; false AND (false OR true) -> false
+        assertThat(WorkflowCondition.evaluate(
+                "nodesFailed > 5 AND rowsWritten > 100 OR nodesSucceeded == 2", METRICS))
+                .isTrue();
+        assertThat(WorkflowCondition.evaluate(
+                "rowsWritten > 100 AND nodesFailed > 5 OR nodesSucceeded == 99", METRICS))
+                .isFalse();
+        assertThat(WorkflowCondition.evaluate(
+                "rowsWritten == 5 AND nodesTotal == 3", METRICS)).isTrue();
+        assertThat(WorkflowCondition.evaluate(
+                "rowsWritten == 5 && nodesTotal == 4", METRICS)).isFalse();
+        assertThat(WorkflowCondition.evaluate(
+                "rowsWritten == 99||nodesTotal == 3", METRICS)).isTrue();
+    }
+
+    @Test
+    void keywordsAreCaseInsensitiveButMustStandAlone() {
+        assertThat(WorkflowCondition.evaluate(
+                "rowsWritten == 5 and nodesTotal == 3", METRICS)).isTrue();
+        assertThat(WorkflowCondition.evaluate(
+                "rowsWritten == 5 Or nodesTotal == 99", METRICS)).isTrue();
+        // No spaces around the keyword: "and" is not an operator, so the atom is malformed.
+        assertThatThrownBy(() -> WorkflowCondition.evaluate(
+                "rowsWritten == 5and nodesTotal == 3", METRICS))
+                .hasMessage("error.etl.workflow.condition.invalid");
+    }
+
+    @Test
+    void aDanglingOperatorOrMalformedTailIsRefusedEvenWhenTheResultIsDecided() {
+        // No short-circuit: the first atom already decides the outcome, but validate()
+        // must still see the broken tail.
+        assertThatThrownBy(() -> WorkflowCondition.validate("rowsWritten > 100 AND garbage"))
+                .hasMessage("error.etl.workflow.condition.invalid");
+        assertThatThrownBy(() -> WorkflowCondition.validate("rowsWritten > 100 OR"))
+                .hasMessage("error.etl.workflow.condition.invalid");
+        assertThatThrownBy(() -> WorkflowCondition.validate("tableRows > 0 OR rowsRead > 0"))
+                .hasMessageStartingWith("error.etl.workflow.condition.metric:");
+    }
 }
