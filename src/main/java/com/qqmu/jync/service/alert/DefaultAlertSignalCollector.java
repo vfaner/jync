@@ -87,6 +87,10 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
     private EtlTaskRepository etlTaskRepository;
     @Autowired(required = false)
     private EtlBatchRepository etlBatchRepository;
+    @Autowired(required = false)
+    private com.qqmu.jync.repository.EtlWorkflowRepository etlWorkflowRepository;
+    @Autowired(required = false)
+    private com.qqmu.jync.repository.EtlWorkflowRunRepository etlWorkflowRunRepository;
 
     /** Optional so hand-built tests keep their constructor; production injects the thresholds. */
     @Autowired(required = false)
@@ -154,6 +158,7 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
         collectTargetRepairs(events, infoRows);
         collectConnectionHealth(now, events, locale);
         collectEtlConditions(now, events);
+        collectWorkflowConditions(now, events);
         return events;
     }
 
@@ -233,6 +238,57 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
             } catch (RuntimeException e) {
                 log.debug("Cannot evaluate ETL batch alerts: {}", e.toString());
             }
+        }
+    }
+
+    /**
+     * Scheduled workflows get the same two rules scheduled tasks/batches get: the latest run
+     * FAILED is a fault, and an enabled cron workflow with no run inside the stale window has
+     * quietly stopped. CANCELED is the operator's own doing and RUNNING is not an outcome yet.
+     * The latest runs come from one grouped query, not one per workflow.
+     */
+    private void collectWorkflowConditions(Instant now, List<AlertEvent> events) {
+        if (etlWorkflowRepository == null || etlWorkflowRunRepository == null) {
+            return;
+        }
+        try {
+            Duration staleWindow = Duration.ofHours(24);
+            List<com.qqmu.jync.model.EtlWorkflow> workflows =
+                    etlWorkflowRepository.findAllByOrderByNameAsc();
+            List<com.qqmu.jync.model.EtlWorkflow> scheduled = new ArrayList<>();
+            for (com.qqmu.jync.model.EtlWorkflow workflow : workflows) {
+                if (Boolean.TRUE.equals(workflow.getEnabled())
+                        && cron(workflow.getCronExpression())) {
+                    scheduled.add(workflow);
+                }
+            }
+            if (scheduled.isEmpty()) {
+                return;
+            }
+            Map<Long, com.qqmu.jync.model.EtlWorkflowRun> latest = new LinkedHashMap<>();
+            for (com.qqmu.jync.model.EtlWorkflowRun run : etlWorkflowRunRepository
+                    .findLatestByWorkflowIds(scheduled.stream()
+                            .map(com.qqmu.jync.model.EtlWorkflow::getId).toList())) {
+                latest.put(run.getWorkflowId(), run);
+            }
+            for (com.qqmu.jync.model.EtlWorkflow workflow : scheduled) {
+                com.qqmu.jync.model.EtlWorkflowRun run = latest.get(workflow.getId());
+                if (run != null
+                        && run.getStatus() == com.qqmu.jync.model.EtlWorkflowRunStatus.FAILED) {
+                    events.add(new AlertEvent(AlertCategory.WORKFLOW_FAILURE, 0L,
+                            workflow.getName(), "etl-workflow:" + workflow.getId(),
+                            "alert.detail.workflowFailure",
+                            new Object[]{run.getId()}, now));
+                } else if (run == null || run.getStartedAt() == null
+                        || run.getStartedAt().isBefore(now.minus(staleWindow))) {
+                    events.add(new AlertEvent(AlertCategory.WORKFLOW_NOT_RUNNING, 0L,
+                            workflow.getName(), "etl-workflow:" + workflow.getId(),
+                            "alert.detail.workflowNotRunning",
+                            new Object[]{staleWindow.toHours()}, now));
+                }
+            }
+        } catch (RuntimeException e) {
+            log.debug("Cannot evaluate workflow alerts: {}", e.toString());
         }
     }
 

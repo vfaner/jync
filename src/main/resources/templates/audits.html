@@ -65,7 +65,33 @@
         </div>
     </div>
 
-    <div class="card" th:with="pagerBase=@{/audits}">
+    <!--/* 时间范围筛选：与变更日志同款范围选择器（第一次点开始日、第二次点结束日，
+           闭区间含当天）。隐藏字段名用 data-from-name/data-to-name 告知脚本。 */-->
+    <form method="get" th:action="@{/audits}" class="card" style="margin-bottom:16px">
+        <div class="card-body" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">
+            <div class="field" style="margin:0;flex:0 1 240px">
+                <label for="auditRange" th:text="#{log.filter.timeRange}">Time range</label>
+                <div class="date-field" data-role="range-date-field"
+                     data-from-name="from" data-to-name="to">
+                    <input type="text" class="input date-input" id="auditRange" readonly
+                           autocomplete="off" data-role="range-date"
+                           th:value="${rangeText}"
+                           th:placeholder="#{log.filter.rangePlaceholder}">
+                    <svg class="ico date-ico" aria-hidden="true"><use href="#calendar"/></svg>
+                    <div class="date-pop" data-role="date-pop" hidden></div>
+                </div>
+                <input type="hidden" name="from" th:value="${from}">
+                <input type="hidden" name="to" th:value="${to}">
+            </div>
+            <div style="margin-left:auto;display:flex;gap:8px">
+                <button type="submit" class="btn btn-ghost"
+                        th:text="#{etl.monitor.apply}">Apply</button>
+                <a class="btn btn-ghost" th:href="@{/audits}" th:text="#{common.reset}">Reset</a>
+            </div>
+        </div>
+    </form>
+
+    <div class="card" th:with="pagerBase=@{/audits(from=${from},to=${to})}">
         <div class="card-body tight">
             <div th:if="${events.totalElements == 0}" class="empty">
                 <div class="empty-ico"><svg class="ico"><use href="#shield-check"/></svg></div>

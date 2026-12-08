@@ -1,7 +1,10 @@
 package com.qqmu.jync.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -95,6 +98,29 @@ class AuditControllerViewTest {
 
         assertThat(page).contains("empty-ico");
         assertThat(page).doesNotContain("??audit.empty");
+    }
+
+    @Test
+    void theDateFilterUsesTheRangeQueriesAndEchoesItsBounds() throws Exception {
+        when(auditService.countInRange(any(), any())).thenReturn(1L);
+        AuditEvent login = AuditEvent.of("admin", AuditAction.LOGIN, "Signed in");
+        login.setId(1L);
+        when(auditService.pageInRange(any(), any(), anyInt(), anyInt()))
+                .thenReturn(new PageImpl<>(List.of(login)));
+
+        String page = mvc.perform(get("/audits?from=2026-12-01&to=2026-12-05")
+                        .with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("name=\"from\" value=\"2026-12-01\"")
+                .contains("name=\"to\" value=\"2026-12-05\"")
+                .contains("2026-12-01 ~ 2026-12-05")
+                .contains("data-from-name=\"from\"")
+                // The pager must carry the filter, or page 2 would silently drop it.
+                .contains("from=2026-12-01");
+        verify(auditService).countInRange(any(), any());
+        verify(auditService, never()).count();
     }
 
     @Test

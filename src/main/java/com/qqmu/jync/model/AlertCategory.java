@@ -60,7 +60,13 @@ public enum AlertCategory {
     ETL_NOT_RUNNING("alert.category.etlNotRunning"),
 
     /** A batch finished with failed or skipped members. */
-    ETL_PARTIAL("alert.category.etlPartial");
+    ETL_PARTIAL("alert.category.etlPartial"),
+
+    /** A scheduled ETL workflow's latest run finished FAILED. */
+    WORKFLOW_FAILURE("alert.category.workflowFailure"),
+
+    /** An enabled scheduled ETL workflow has not run within the stale window. */
+    WORKFLOW_NOT_RUNNING("alert.category.workflowNotRunning");
 
     private final String messageKey;
 

@@ -64,6 +64,17 @@ public class AdminAuditService {
                 PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "id")));
     }
 
+    /** The page's date filter; a null bound is open-ended. Same ordering as {@link #page}. */
+    public long countInRange(java.time.Instant from, java.time.Instant to) {
+        return repository.countInRange(from, to);
+    }
+
+    public Page<AuditEvent> pageInRange(java.time.Instant from, java.time.Instant to,
+                                        int page, int size) {
+        return repository.findInRange(from, to,
+                PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "id")));
+    }
+
     /**
      * Removes audit events on or before {@code day} (the whole selected day included) and
      * records the purge itself — actor, cutoff and row count — so the trim is accountable.

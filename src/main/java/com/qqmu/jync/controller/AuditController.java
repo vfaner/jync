@@ -45,12 +45,31 @@ public class AuditController {
     @GetMapping("/audits")
     public String list(@RequestParam(defaultValue = "1") Integer page,
                        @RequestParam(required = false) Integer size,
+                       @RequestParam(required = false) String from,
+                       @RequestParam(required = false) String to,
                        @RequestParam(required = false) Integer spanL,
                        @RequestParam(required = false) Integer spanR,
                        HttpServletRequest request,
                        Model model) {
-        Pager pager = Pager.of(page, size, auditService.count(), spanL, spanR);
-        Page<AuditEvent> events = auditService.page(pager.getPage() - 1, pager.getSize());
+        // Inclusive day bounds, same semantics as the change-log filters: "to" covers the
+        // whole selected day. An unparsable date is ignored rather than refused — the page
+        // must still open with a stale bookmark.
+        java.time.Instant fromAt = startOfDay(from);
+        java.time.Instant toAt = startOfNextDay(to);
+        boolean filtered = fromAt != null || toAt != null;
+        Pager pager = Pager.of(page, size,
+                filtered ? auditService.countInRange(fromAt, toAt) : auditService.count(),
+                spanL, spanR);
+        Page<AuditEvent> events = filtered
+                ? auditService.pageInRange(fromAt, toAt, pager.getPage() - 1, pager.getSize())
+                : auditService.page(pager.getPage() - 1, pager.getSize());
+        model.addAttribute("from", fromAt == null ? null : from);
+        model.addAttribute("to", toAt == null ? null : to);
+        // Same display shape the range picker's own sync() renders, so a no-JS view and the
+        // first paint agree with what the widget shows afterwards.
+        model.addAttribute("rangeText", fromAt != null && toAt != null ? from + " ~ " + to
+                : fromAt != null ? "≥ " + from
+                : toAt != null ? "≤ " + to : "");
         Locale locale = RequestContextUtils.getLocale(request);
         Map<Long, String> details = new LinkedHashMap<>();
         for (AuditEvent event : events.getContent()) {
@@ -88,6 +107,32 @@ public class AuditController {
         } catch (RuntimeException e) {
             log.warn("Audit purge failed: {}", e.toString());
             return Map.of("success", false, "message", text("error.unexpected"));
+        }
+    }
+
+    /** Inclusive lower bound: the start of the selected day in the server zone. */
+    private static java.time.Instant startOfDay(String date) {
+        if (date == null || date.isBlank()) {
+            return null;
+        }
+        try {
+            return java.time.LocalDate.parse(date.trim())
+                    .atStartOfDay(java.time.ZoneId.systemDefault()).toInstant();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** Exclusive upper bound so the whole selected day is included. */
+    private static java.time.Instant startOfNextDay(String date) {
+        if (date == null || date.isBlank()) {
+            return null;
+        }
+        try {
+            return java.time.LocalDate.parse(date.trim()).plusDays(1)
+                    .atStartOfDay(java.time.ZoneId.systemDefault()).toInstant();
+        } catch (RuntimeException e) {
+            return null;
         }
     }
 

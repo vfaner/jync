@@ -36,6 +36,20 @@ public interface AuditEventRepository extends Repository<AuditEvent, Long> {
     long count();
 
     /**
+     * The page's date filter; a null bound is open-ended so one query serves "from only",
+     * "to only" and "both". Same shape the change-log filters use.
+     */
+    @Query("select a from AuditEvent a where (:from is null or a.occurredAt >= :from) "
+            + "and (:to is null or a.occurredAt < :to)")
+    Page<AuditEvent> findInRange(@Param("from") Instant from, @Param("to") Instant to,
+                                 Pageable pageable);
+
+    @Query("select count(a) from AuditEvent a "
+            + "where (:from is null or a.occurredAt >= :from) "
+            + "and (:to is null or a.occurredAt < :to)")
+    long countInRange(@Param("from") Instant from, @Param("to") Instant to);
+
+    /**
      * The admin date purge: everything strictly before the cutoff (the start of the day after
      * the selected day). Bulk, not a derived delete — the detail column is large text and loading
      * every row just to remove it would pay for contents nobody reads.

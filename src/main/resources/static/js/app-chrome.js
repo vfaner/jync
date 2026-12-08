@@ -1052,8 +1052,12 @@
       var pop = field.querySelector('[data-role="date-pop"]');
       var holder = field.closest('.field');
       if (!input || !pop || !holder) return;
-      var fromInput = holder.querySelector('input[name="etlFrom"]');
-      var toInput = holder.querySelector('input[name="etlTo"]');
+      // The hidden bound fields default to the change-log names; other pages (audits)
+      // carry their own parameter names in data attributes.
+      var fromName = field.getAttribute('data-from-name') || 'etlFrom';
+      var toName = field.getAttribute('data-to-name') || 'etlTo';
+      var fromInput = holder.querySelector('input[name="' + fromName + '"]');
+      var toInput = holder.querySelector('input[name="' + toName + '"]');
       if (!fromInput || !toInput) return;
 
       var lang = document.documentElement.getAttribute('lang') || 'zh-CN';

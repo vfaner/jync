@@ -1233,8 +1233,9 @@ clear-all), and the purge itself is recorded as a new audit event (actor, cutoff
 trim can never erase its own trace. It records login success and failure with source, project and
 connection create/update/delete, force unlock, capture-strategy switches, CDC baseline rebuilds,
 date purges of the change, audit and system logs plus ETL/migration run histories, dedicated migration and ETL writes, config-package import/export,
-diagnostics exports and AI assistant questions, each with time, user, action and detail. Filter by
-action or user to reconstruct who changed what. Logs → Change log offers the same date-based
+ETL workflow save/delete/manual-run/cancel/import, diagnostics exports and AI assistant questions,
+each with time, user, action and detail. Filter by action or user, or by an inclusive date range
+(pager links keep the filter), to reconstruct who changed what. Logs → Change log offers the same date-based
 deletion scoped to the current filter (project / errors only); the ETL task-run, ETL batch-run and
 dedicated-migration tabs each purge the rows matching their current filter (migration also removes
 its index evidence but keeps a RUNNING run). Open DDL tasks are pending work and are never deleted. Logs → System log lets administrators delete rolled archive files by date as

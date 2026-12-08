@@ -68,6 +68,8 @@ class DefaultAlertSignalCollectorTest {
     @Mock private MessageSource messages;
     @Mock private EtlTaskRepository etlTaskRepository;
     @Mock private EtlBatchRepository etlBatchRepository;
+    @Mock private com.qqmu.jync.repository.EtlWorkflowRepository etlWorkflowRepository;
+    @Mock private com.qqmu.jync.repository.EtlWorkflowRunRepository etlWorkflowRunRepository;
 
     private MutableClock clock;
     private DefaultAlertSignalCollector collector;
@@ -85,8 +87,90 @@ class DefaultAlertSignalCollectorTest {
         lenient().when(healthService.check(anyList(), anyBoolean(), any(Duration.class))).thenReturn(new ArrayList<>());
         lenient().when(etlTaskRepository.findAll()).thenReturn(new ArrayList<>());
         lenient().when(etlBatchRepository.findAll()).thenReturn(new ArrayList<>());
+        lenient().when(etlWorkflowRepository.findAllByOrderByNameAsc())
+                .thenReturn(new ArrayList<>());
         ReflectionTestUtils.setField(collector, "etlTaskRepository", etlTaskRepository);
         ReflectionTestUtils.setField(collector, "etlBatchRepository", etlBatchRepository);
+        ReflectionTestUtils.setField(collector, "etlWorkflowRepository", etlWorkflowRepository);
+        ReflectionTestUtils.setField(collector, "etlWorkflowRunRepository",
+                etlWorkflowRunRepository);
+    }
+
+    @Test
+    void aFailedScheduledWorkflowRunBecomesAWorkflowFailureAlert() {
+        com.qqmu.jync.model.EtlWorkflow workflow = workflow(3L, "nightly-dag", true);
+        when(etlWorkflowRepository.findAllByOrderByNameAsc()).thenReturn(List.of(workflow));
+        when(etlWorkflowRunRepository.findLatestByWorkflowIds(List.of(3L)))
+                .thenReturn(List.of(workflowRun(3L, 31L,
+                        com.qqmu.jync.model.EtlWorkflowRunStatus.FAILED,
+                        T0.minus(Duration.ofMinutes(5)))));
+
+        assertThat(collect()).anySatisfy(event -> {
+            assertThat(event.category()).isEqualTo(AlertCategory.WORKFLOW_FAILURE);
+            assertThat(event.subject()).isEqualTo("nightly-dag");
+            assertThat(event.object()).isEqualTo("etl-workflow:3");
+        });
+    }
+
+    @Test
+    void aScheduledWorkflowWithoutARecentRunBecomesNotRunning() {
+        com.qqmu.jync.model.EtlWorkflow workflow = workflow(3L, "nightly-dag", true);
+        when(etlWorkflowRepository.findAllByOrderByNameAsc()).thenReturn(List.of(workflow));
+        when(etlWorkflowRunRepository.findLatestByWorkflowIds(List.of(3L)))
+                .thenReturn(List.of(workflowRun(3L, 30L,
+                        com.qqmu.jync.model.EtlWorkflowRunStatus.SUCCESS,
+                        T0.minus(Duration.ofHours(30)))));
+
+        assertThat(collect()).anySatisfy(event -> {
+            assertThat(event.category()).isEqualTo(AlertCategory.WORKFLOW_NOT_RUNNING);
+            assertThat(event.object()).isEqualTo("etl-workflow:3");
+        });
+        assertThat(collect()).extracting(AlertEvent::category)
+                .doesNotContain(AlertCategory.WORKFLOW_FAILURE);
+    }
+
+    @Test
+    void aCanceledOrFreshSuccessfulWorkflowRunRaisesNothing() {
+        com.qqmu.jync.model.EtlWorkflow canceled = workflow(3L, "canceled-dag", true);
+        com.qqmu.jync.model.EtlWorkflow healthy = workflow(4L, "healthy-dag", true);
+        com.qqmu.jync.model.EtlWorkflow manual = workflow(5L, "manual-dag", false);
+        when(etlWorkflowRepository.findAllByOrderByNameAsc())
+                .thenReturn(List.of(canceled, healthy, manual));
+        when(etlWorkflowRunRepository.findLatestByWorkflowIds(List.of(3L, 4L)))
+                .thenReturn(List.of(
+                        workflowRun(3L, 31L,
+                                com.qqmu.jync.model.EtlWorkflowRunStatus.CANCELED,
+                                T0.minus(Duration.ofMinutes(5))),
+                        workflowRun(4L, 41L,
+                                com.qqmu.jync.model.EtlWorkflowRunStatus.SUCCESS,
+                                T0.minus(Duration.ofMinutes(5)))));
+
+        // The manual workflow is never queried (not enabled+cron) and raises nothing;
+        // a cancel is the operator's own doing; a fresh success is healthy.
+        assertThat(collect()).extracting(AlertEvent::category)
+                .doesNotContain(AlertCategory.WORKFLOW_FAILURE,
+                        AlertCategory.WORKFLOW_NOT_RUNNING);
+    }
+
+    private static com.qqmu.jync.model.EtlWorkflow workflow(Long id, String name,
+                                                            boolean scheduled) {
+        com.qqmu.jync.model.EtlWorkflow workflow = new com.qqmu.jync.model.EtlWorkflow();
+        workflow.setId(id);
+        workflow.setName(name);
+        workflow.setEnabled(scheduled);
+        workflow.setCronExpression(scheduled ? "0 0 3 * * *" : null);
+        return workflow;
+    }
+
+    private static com.qqmu.jync.model.EtlWorkflowRun workflowRun(
+            Long workflowId, Long runId,
+            com.qqmu.jync.model.EtlWorkflowRunStatus status, Instant startedAt) {
+        com.qqmu.jync.model.EtlWorkflowRun run = new com.qqmu.jync.model.EtlWorkflowRun();
+        run.setId(runId);
+        run.setWorkflowId(workflowId);
+        run.setStatus(status);
+        run.setStartedAt(startedAt);
+        return run;
     }
 
     @Test
