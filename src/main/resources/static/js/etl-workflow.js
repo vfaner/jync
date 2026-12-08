@@ -46,6 +46,8 @@
   var scriptConn = document.getElementById('wf-node-script-conn');
   var scriptSql = document.getElementById('wf-node-script-sql');
   var notifyMsg = document.getElementById('wf-node-notify-msg');
+  var notifyUrl = document.getElementById('wf-node-notify-url');
+  var notifyUrlClear = document.getElementById('wf-node-notify-url-clear');
   document.querySelectorAll('#wf-palette li').forEach(function (li) {
     taskNames[li.getAttribute('data-task-id')] = li.getAttribute('data-task-name');
     taskKinds[li.getAttribute('data-task-id')] = li.getAttribute('data-task-kind');
@@ -66,7 +68,9 @@
       scriptConnectionId: node.scriptConnectionId != null
         ? String(node.scriptConnectionId) : '',
       scriptSql: node.scriptSql || '',
-      notifyMessage: node.notifyMessage || ''
+      notifyMessage: node.notifyMessage || '',
+      // 服务端只说「有没有」，不给密文；undefined 的 notifyWebhookUrl 保存时原样保留。
+      notifyWebhookSet: node.notifyWebhookSet === true
     });
   });
   edges = (initial.edges || []).map(function (edge) {
@@ -272,6 +276,24 @@
     scriptConn.value = node.scriptConnectionId || '';
     scriptSql.value = node.scriptSql || '';
     notifyMsg.value = node.notifyMessage || '';
+    syncNotifyUrl(node);
+  }
+
+  /**
+   * The stored webhook is never sent to the browser: an untouched field keeps it (payload
+   * null), typing replaces it, and ✕ clears it. The placeholder tells the two states apart.
+   */
+  var notifyUrlBlankPlaceholder = notifyUrl ? notifyUrl.placeholder : '';
+
+  function syncNotifyUrl(node) {
+    if (!notifyUrl) return;
+    var stored = !!(node && node.notifyWebhookSet && node.notifyWebhookUrl === undefined);
+    notifyUrl.value = node && node.notifyWebhookUrl !== undefined
+      ? node.notifyWebhookUrl : '';
+    notifyUrl.placeholder = stored
+      ? ((window.wfLabels && window.wfLabels.webhookSetPlaceholder) || '')
+      : notifyUrlBlankPlaceholder;
+    notifyUrlClear.hidden = !stored;
   }
 
   function select(value) {
@@ -573,6 +595,23 @@
       var node = selectedNode();
       if (node && node.kind === 'NOTIFY') node.notifyMessage = notifyMsg.value;
     });
+    notifyUrl.addEventListener('input', function () {
+      var node = selectedNode();
+      if (node && node.kind === 'NOTIFY') {
+        // 一旦动过输入框，值就以输入为准（清空文本 = 清除已存地址）；没动过保持
+        // undefined，保存时服务端沿用已存密文。
+        node.notifyWebhookUrl = notifyUrl.value;
+        syncNotifyUrl(node);
+      }
+    });
+    notifyUrlClear.addEventListener('click', function () {
+      var node = selectedNode();
+      if (node && node.kind === 'NOTIFY') {
+        node.notifyWebhookUrl = '';
+        node.notifyWebhookSet = false;
+        syncNotifyUrl(node);
+      }
+    });
   }
 
   // 连线类型：没有选中连线时设置“下一条连线”的类型；选中连线时直接修改它。
@@ -589,6 +628,106 @@
     });
   });
 
+  /**
+   * 按依赖分层重排：入度为 0 的节点在第 0 层，其余节点层号 = max(前驱层号)+1，
+   * 同层按原来的纵向顺序排。成环的节点（保存时才会被服务端拒绝）追加到最后一层，
+   * 布局本身不会死循环。坐标随后照常保存。
+   */
+  function autoLayout() {
+    if (!nodes.length) return;
+    var indeg = {};
+    var layerOf = {};
+    var i;
+    for (i = 0; i < nodes.length; i++) {
+      indeg[nodes[i].key] = 0;
+      layerOf[nodes[i].key] = 0;
+    }
+    for (i = 0; i < edges.length; i++) {
+      if (indeg[edges[i].to] !== undefined && indeg[edges[i].from] !== undefined) {
+        indeg[edges[i].to] += 1;
+      }
+    }
+    var queue = [];
+    for (i = 0; i < nodes.length; i++) {
+      if (indeg[nodes[i].key] === 0) queue.push(nodes[i].key);
+    }
+    var visited = 0;
+    for (i = 0; i < queue.length; i++) {
+      var key = queue[i];
+      visited++;
+      for (var e = 0; e < edges.length; e++) {
+        if (edges[e].from !== key || indeg[edges[e].to] === undefined) continue;
+        if (layerOf[edges[e].to] < layerOf[key] + 1) {
+          layerOf[edges[e].to] = layerOf[key] + 1;
+        }
+        indeg[edges[e].to] -= 1;
+        if (indeg[edges[e].to] === 0) queue.push(edges[e].to);
+      }
+    }
+    // 环上剩下的节点：单独排到已有最大层之后，一列一个。
+    var maxLayer = 0;
+    for (i = 0; i < nodes.length; i++) {
+      if (layerOf[nodes[i].key] > maxLayer) maxLayer = layerOf[nodes[i].key];
+    }
+    for (i = 0; i < nodes.length; i++) {
+      if (visited < nodes.length && indeg[nodes[i].key] > 0) {
+        maxLayer += 1;
+        layerOf[nodes[i].key] = maxLayer;
+      }
+    }
+    var byLayer = {};
+    for (i = 0; i < nodes.length; i++) {
+      var layer = layerOf[nodes[i].key];
+      if (!byLayer[layer]) byLayer[layer] = [];
+      byLayer[layer].push(nodes[i]);
+    }
+    Object.keys(byLayer).forEach(function (l) {
+      byLayer[l].sort(function (a, b) { return (a.y - b.y) || (a.x - b.x); });
+      for (var r = 0; r < byLayer[l].length; r++) {
+        byLayer[l][r].x = 40 + Number(l) * (NODE_W + 80);
+        byLayer[l][r].y = 40 + r * 110;
+      }
+    });
+    render();
+  }
+
+  /**
+   * 复制选中的内置节点。任务节点被拒绝：同一任务在一个工作流里只能出现一次，
+   * 复制出来的节点保存时必然报错，不如在这里就说清楚。自定义 Webhook 是密文、
+   * 前端拿不到，副本不携带，回退到告警通道。
+   */
+  function duplicateSelected() {
+    if (!selected || selected.type !== 'node') return;
+    var src = selectedNode();
+    if (!src) return;
+    if (!src.kind || src.kind === 'TASK') {
+      if (window.JyncUI && window.JyncUI.toast) {
+        window.JyncUI.toast(
+          (window.wfLabels && window.wfLabels.duplicateTaskRefused) || '', 'warn');
+      }
+      return;
+    }
+    disarm();
+    seq += 1;
+    var copy = {
+      key: 'n' + Date.now() + '_' + seq,
+      kind: src.kind,
+      taskId: '',
+      x: src.x + 40,
+      y: src.y + 40,
+      retry: src.retry || 0,
+      conditionExpr: src.conditionExpr || '',
+      scriptConnectionId: src.scriptConnectionId || '',
+      scriptSql: src.scriptSql || '',
+      notifyMessage: src.notifyMessage || ''
+    };
+    nodes.push(copy);
+    render();
+    select({ type: 'node', key: copy.key });
+  }
+
+  document.getElementById('wf-auto-layout').addEventListener('click', autoLayout);
+  document.getElementById('wf-duplicate-selected').addEventListener('click', duplicateSelected);
   document.getElementById('wf-delete-selected').addEventListener('click', deleteSelected);
   document.addEventListener('keydown', function (event) {
     if (event.key === 'Escape') {
@@ -723,6 +862,9 @@
           out.scriptSql = node.scriptSql || '';
         } else if (kind === 'NOTIFY') {
           out.notifyMessage = node.notifyMessage || '';
+          // null = 保留服务端已存密文；'' = 清除；文本 = 重新设置。
+          out.notifyWebhookUrl = node.notifyWebhookUrl === undefined
+            ? null : node.notifyWebhookUrl;
         }
         return out;
       }),

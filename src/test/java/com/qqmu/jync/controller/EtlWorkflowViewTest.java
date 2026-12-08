@@ -134,7 +134,9 @@ class EtlWorkflowViewTest {
 
         // The initial graph is inlined as a JS string, so its quotes are backslash-escaped.
         assertThat(html).contains("\\\"kind\\\":\\\"CONDITION\\\"")
-                .contains("nodesFailed == 0");
+                .contains("nodesFailed == 0")
+                .contains("id=\"wf-auto-layout\"")
+                .contains("id=\"wf-duplicate-selected\"");
     }
 
     @Test
@@ -354,24 +356,39 @@ class EtlWorkflowViewTest {
         condition.setKind(EtlWorkflowNodeKind.CONDITION);
         condition.setConditionExpr("nodesSucceeded > 5");
         EtlWorkflowNode task = node(71L, 7L, 42L, 280, 40);
+        EtlWorkflowNode script = node(72L, 7L, 0L, 520, 40);
+        script.setKind(EtlWorkflowNodeKind.SCRIPT);
+        EtlWorkflowNode ddl = node(73L, 7L, 0L, 760, 40);
+        ddl.setKind(EtlWorkflowNodeKind.SCRIPT);
         when(workflowService.findById(7L)).thenReturn(Optional.of(workflow));
         when(workflowService.runsOf(anyLong(),
                 org.mockito.ArgumentMatchers.<Instant>isNull(),
                 org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(List.of(run));
         when(workflowRunner.runOf(9L)).thenReturn(Optional.of(run));
+        EtlWorkflowNodeRun scriptRun = nodeRun(3L, 9L, 72L, 0L,
+                EtlWorkflowNodeStatus.SUCCESS);
+        scriptRun.setDetail("wf.node.script.result:7,12");
+        EtlWorkflowNodeRun ddlRun = nodeRun(4L, 9L, 73L, 0L,
+                EtlWorkflowNodeStatus.SUCCESS);
+        ddlRun.setDetail("wf.node.script.result:-1,30");
         when(workflowService.nodeRunsOf(9L)).thenReturn(List.of(
                 nodeRun(1L, 9L, 70L, 0L, EtlWorkflowNodeStatus.CONDITION_FALSE),
-                nodeRun(2L, 9L, 71L, 42L, EtlWorkflowNodeStatus.SUCCESS)));
+                nodeRun(2L, 9L, 71L, 42L, EtlWorkflowNodeStatus.SUCCESS),
+                scriptRun, ddlRun));
         when(workflowRunner.nodeTaskNames(9L)).thenReturn(java.util.Map.of(42L, "dim"));
         when(workflowService.graph(7L)).thenReturn(new EtlWorkflowService.GraphSnapshot(
-                workflow, List.of(condition, task), List.of(), java.util.Map.of(42L, "dim")));
+                workflow, List.of(condition, task, script, ddl), List.of(),
+                java.util.Map.of(42L, "dim")));
 
         String html = page("/etl/workflows/7");
 
         assertThat(html).contains("Condition")
                 .contains("Condition false")
                 .contains("dim")
+                // The successful script node shows its outcome where an error would sit.
+                .contains("7 row(s) affected \u00b7 12 ms")
+                .contains("Done \u00b7 30 ms")
                 .doesNotContain("#0");
     }
 

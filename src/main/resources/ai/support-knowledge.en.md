@@ -873,14 +873,21 @@ consume the JDBC pool.
   (`sync.etl.script-timeout-seconds`; 0 leaves it to the driver), and cancelling the workflow calls `Statement.cancel()` on the live statement (the owner
   coordinator notices the shared cancel marker within about a second even when the click
   landed on another instance); a NOTIFY node has a 3-second HTTP timeout.
-- Built-in nodes: a **condition** evaluates "metric operator number" over its direct
+- Built-in nodes: a **condition** evaluates "metric operator number" atoms over its direct
   predecessors (rowsRead / rowsWritten / durationMs / nodesSucceeded / nodesFailed /
-  nodesTotal, summed), taking the Success edge when true and the Failure edge when false
-  (status "Condition false", which does not fail the run); an invalid expression fails the
-  node. A **script** runs one SQL statement on the chosen connection and commits (300-second
-  default statement timeout; cancelling the workflow interrupts it). A **notify**
-  posts to the webhook configured under Settings -> Alerts (supports ${workflow}, ${run} and
-  ${status}); a missing channel or rejected delivery fails the node.
+  nodesTotal, summed), combinable with AND / OR (&& / ||; AND binds tighter, no parentheses),
+  taking the Success edge when true and the Failure edge when false (status "Condition
+  false", which does not fail the run); an invalid expression fails the node. A **script**
+  runs one SQL statement on the chosen connection and commits (300-second default statement
+  timeout; cancelling the workflow interrupts it); the monitor then shows the affected-row
+  count and elapsed time on the succeeded node. A **notify** posts to the webhook configured
+  under Settings -> Alerts (supports ${workflow}, ${run} and ${status}), or to a per-node
+  custom webhook - stored encrypted, never shown again, not carried by JSON export or config
+  packages, posted as the generic JSON envelope and validated exactly like the alert webhook
+  (including allow-private); a missing channel or rejected delivery fails the node. The
+  editor toolbar has Auto layout (dependency-layered re-arrangement) and Duplicate (built-in
+  nodes only; a task cannot appear twice in one workflow, and the copy does not carry a
+  custom webhook).
 - The coordinator holds a metadata-store lease. If another node takes it over (for example a
   metadata outage longer than the TTL), the coordinator cancels running tasks, skips waiting
   nodes and marks the run failed, so two DAGs never write the same targets. A node entering

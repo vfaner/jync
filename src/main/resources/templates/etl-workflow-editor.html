@@ -132,6 +132,21 @@
                     <textarea class="input" id="wf-node-notify-msg" rows="5"
                               th:placeholder="#{wf.notify.placeholder}"></textarea>
                     <div class="help" th:text="#{wf.notify.hint}">Sent to the alert webhook.</div>
+                    <!--/* 自定义 Webhook 是凭据：加密存储、不回显。已配置时输入框留空表示
+                           保持不变，✕ 清除后回退到告警通道。 */-->
+                    <label for="wf-node-notify-url" style="margin-top:10px"
+                           th:text="#{wf.notify.webhook}">Custom webhook (optional)</label>
+                    <div style="display:flex;gap:6px">
+                        <input class="input mono" id="wf-node-notify-url" type="password"
+                               autocomplete="off" maxlength="2048" style="flex:1"
+                               th:placeholder="#{wf.notify.webhookPlaceholder}">
+                        <button type="button" class="btn btn-ghost btn-sm"
+                                id="wf-node-notify-url-clear" hidden
+                                th:title="#{wf.notify.webhookClear}">
+                            <svg class="ico"><use href="#x-lg"/></svg>
+                        </button>
+                    </div>
+                    <div class="help" th:text="#{wf.notify.webhookHint}">Stored encrypted.</div>
                 </div>
             </div>
         </div>
@@ -147,6 +162,17 @@
                             th:title="#{wf.zoomOut}"><svg class="ico"><use href="#arrows-angle-contract"/></svg></button>
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-zoom-reset"
                             th:title="#{wf.zoomReset}"><svg class="ico"><use href="#arrow-clockwise"/></svg></button>
+                    <!--/* 按依赖分层重排所有节点坐标；保存后坐标照常持久化。 */-->
+                    <button type="button" class="btn btn-ghost btn-sm" id="wf-auto-layout"
+                            th:title="#{wf.autoLayoutHint}">
+                        <svg class="ico"><use href="#diagram-3"/></svg>
+                        <span th:text="#{wf.autoLayout}">Auto layout</span>
+                    </button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="wf-duplicate-selected"
+                            th:title="#{wf.duplicate}">
+                        <svg class="ico"><use href="#plus-lg"/></svg>
+                        <span th:text="#{wf.duplicate}">Duplicate</span>
+                    </button>
                     <button type="button" class="btn btn-warn btn-sm" id="wf-delete-selected"
                             th:title="#{wf.deleteSelected}">
                         <svg class="ico"><use href="#trash"/></svg>
@@ -200,7 +226,9 @@
         task: /*[[#{wf.kind.TASK}]]*/ 'ETL',
         condition: /*[[#{wf.kind.CONDITION}]]*/ 'Condition',
         script: /*[[#{wf.kind.SCRIPT}]]*/ 'Script',
-        notify: /*[[#{wf.kind.NOTIFY}]]*/ 'Notify'
+        notify: /*[[#{wf.kind.NOTIFY}]]*/ 'Notify',
+        duplicateTaskRefused: /*[[#{wf.duplicate.taskRefused}]]*/ 'Tasks cannot be duplicated',
+        webhookSetPlaceholder: /*[[#{wf.notify.webhookSetPlaceholder}]]*/ 'A webhook is stored'
     };
 </script>
 <script th:src="@{/js/etl-workflow.js}"></script>
