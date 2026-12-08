@@ -185,6 +185,32 @@ class JsMessageMapCoverageTest {
     }
 
     /**
+     * app.js renders many labels through {@code t('literal')} at runtime (pager ranges,
+     * date-picker arrows, row-count badges). The checks above only see keys that arrive in
+     * JSON bodies or appear in the curated lists, so a literal that never reached the map
+     * silently renders itself: the row-count dialog shipped {@code rowcount.pageRange} as
+     * visible text that way.
+     */
+    @Test
+    @DisplayName("every literal key app.js passes to t() is in the browser map")
+    void appJsLiteralKeysAreInTheMap() throws Exception {
+        String source = Files.readString(
+                Path.of("src/main/resources/static/js/app.js"), StandardCharsets.UTF_8);
+        // A lower-case first segment plus at least one dot is the message-key shape. DOM and
+        // selector literals ("td", ".field", "Content-Type") cannot match it.
+        Matcher m = Pattern.compile("\\bt\\('([a-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_\\-]+)+)'\\)")
+                .matcher(source);
+        Set<String> used = new TreeSet<>();
+        while (m.find()) {
+            used.add(m.group(1));
+        }
+        assertThat(used).as("sanity: app.js does call t() with literal keys").isNotEmpty();
+        assertThat(missing(used, mapKeys()))
+                .as("t() falls back to the raw key, which is what the user then sees")
+                .isEmpty();
+    }
+
+    /**
      * Probe labels are resolved with a key <em>built at runtime</em>: {@code t('cdc.check.' +
      * check.name)} in app.js. The checks above only see literal keys, so a probe check whose
      * label never reached the map is invisible to them and lands on the connection page's test
