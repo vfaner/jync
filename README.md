@@ -223,6 +223,8 @@ com.qqmu.jync
 
 问题反馈、功能建议与 PR 欢迎通过以上任一渠道联系；如果 Jync 对你有帮助，欢迎点一个 **Star** ⭐。
 
+**分支模型**：`dev` 是日常开发分支（默认分支），日常提交与 PR 合入 `dev`；`main` 是发布分支，发版时把 `dev` 合入 `main` 并在 `main` 上打 tag。三平台（GitHub / Gitee / GitCode）的 `dev`、`main` 与 tag 保持同步推送。
+
 ## 开源协议
 
 [Apache License, Version 2.0](LICENSE)：可商用、可修改、可私有化部署。内置第三方 JDBC 驱动各自适用原厂许可证，见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)。
