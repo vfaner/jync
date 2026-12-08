@@ -400,7 +400,7 @@ class EtlWorkflowViewTest {
                 .contains("data-refresh-url=\"/etl/workflows/3/trend-card?range=7d\"")
                 .contains("id=\"wf-trend-card\"");
         verify(workflowService).runsOf(eq(3L),
-                org.mockito.ArgumentMatchers.any(Instant.class), eq(200));
+                org.mockito.ArgumentMatchers.any(Instant.class), eq(5_000));
 
         String fragment = mvc.perform(get("/etl/workflows/3/trend-card?range=7d")
                         .with(asAdmin()))

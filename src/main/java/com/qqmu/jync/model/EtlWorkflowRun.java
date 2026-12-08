@@ -23,6 +23,9 @@ import lombok.Setter;
 @Table(name = "etl_workflow_run", indexes = {
         // 详情页按工作流取最近运行、变更日志按工作流+时间筛选、崩溃清扫按状态扫描
         @Index(name = "idx_etl_workflow_run_workflow", columnList = "workflow_id, id"),
+        // Date-ranged trend queries filter one workflow and order/scan by start time.
+        @Index(name = "idx_etl_workflow_run_workflow_started",
+                columnList = "workflow_id, started_at"),
         @Index(name = "idx_etl_workflow_run_started", columnList = "started_at"),
         @Index(name = "idx_etl_workflow_run_status", columnList = "status")
 })

@@ -3,6 +3,7 @@ package com.qqmu.jync.controller;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -45,6 +46,7 @@ import com.qqmu.jync.model.EtlWorkflowRunStatus;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.service.auth.AccessGuard;
 import com.qqmu.jync.service.etl.EtlTrendChart;
+import com.qqmu.jync.service.etl.WorkflowRunTrend;
 import com.qqmu.jync.service.etl.EtlWorkflowRunner;
 
 import tools.jackson.databind.ObjectMapper;
@@ -236,7 +238,8 @@ public class EtlWorkflowController {
         }
         // The table keeps the newest five like the ETL task page (the rest lives in the
         // change log); the trend chart below reads the window the range selector asks for.
-        List<EtlWorkflowRun> recentRuns = service.runsOf(id, EtlTrendChart.since(range),
+        Instant trendSince = EtlTrendChart.since(range);
+        List<EtlWorkflowRun> recentRuns = service.runsOf(id, trendSince,
                 trendLimit(range));
         List<EtlWorkflowRun> runs = recentRuns.stream().limit(5).toList();
         EtlWorkflowRun selected;
@@ -263,7 +266,7 @@ public class EtlWorkflowController {
         // The trend card only polls while the workflow runs; the fragment drops the URL
         // when the run finishes, which is what stops the loop.
         model.addAttribute("trendRefresh", running);
-        addTrend(model, recentRuns);
+        addTrend(model, recentRuns, trendSince, range);
         addMonitor(model, id, selected);
         model.addAttribute("running", running);
         model.addAttribute("activeRun", service.activeRun(id).orElse(null));
@@ -297,18 +300,25 @@ public class EtlWorkflowController {
         if (workflow == null) {
             model.addAttribute("wfTrendCount", 0);
         } else {
-            addTrend(model, service.runsOf(id, EtlTrendChart.since(range),
-                    trendLimit(range)));
+            Instant since = EtlTrendChart.since(range);
+            addTrend(model, service.runsOf(id, since, trendLimit(range)), since, range);
         }
         return "etl-workflow-trend :: card";
     }
 
     /**
-     * "20" is the bounded last-20 window; a date range caps at 200 points so a busy scheduler
-     * cannot grow one fragment into thousands of samples.
+     * "20" is the bounded last-20 window. A date range loads enough rows to bucket the window
+     * (hourly workflows over 90 days are ~2,000 rows); the bucket count itself is bounded, so
+     * even a truncated load still draws the requested span.
      */
     private static int trendLimit(String range) {
-        return "20".equals(range) ? 20 : 200;
+        return "20".equals(range) ? 20 : 5_000;
+    }
+
+    /** 7 days is one point per 6 hours; longer windows use one point per day. */
+    private static long bucketMillis(String range) {
+        return "7d".equals(range) ? Duration.ofHours(6).toMillis()
+                : Duration.ofDays(1).toMillis();
     }
 
     @GetMapping("/{id}/export")
@@ -383,17 +393,27 @@ public class EtlWorkflowController {
     }
 
     /**
-     * Duration and failure-rate trend over the newest runs (chronological, oldest first).
+     * Per-run trend for the bounded "last 20" window. A date range buckets instead: one point
+     * per run would either truncate the older part of the window or draw thousands of points.
      * A running run contributes no point: the line breaks rather than pretending it finished
      * in zero milliseconds. Canceled runs are excluded from the success rate but still show
      * their duration.
      */
-    private static void addTrend(Model model, List<EtlWorkflowRun> newestFirst) {
+    private static void addTrend(Model model, List<EtlWorkflowRun> newestFirst,
+                                 Instant since, String range) {
+        if (since != null) {
+            WorkflowRunTrend.View view = WorkflowRunTrend.bucketed(newestFirst, since,
+                    Instant.now(), bucketMillis(range));
+            addTrend(model, view.durations(), view.failures(), view.outcomes(),
+                    view.allDurations(), view.from(), view.to(), newestFirst.size());
+            return;
+        }
         List<EtlWorkflowRun> chronological = new ArrayList<>(newestFirst);
         Collections.reverse(chronological);
         List<Long> durations = new ArrayList<>(chronological.size());
         List<Long> failures = new ArrayList<>(chronological.size());
         List<Boolean> outcomes = new ArrayList<>(chronological.size());
+        List<Long> allDurations = new ArrayList<>(chronological.size());
         for (EtlWorkflowRun run : chronological) {
             Long duration = null;
             if (run.getStartedAt() != null && run.getFinishedAt() != null) {
@@ -401,6 +421,9 @@ public class EtlWorkflowController {
                         Duration.between(run.getStartedAt(), run.getFinishedAt()).toMillis());
             }
             durations.add(duration);
+            if (duration != null) {
+                allDurations.add(duration);
+            }
             EtlWorkflowRunStatus status = run.getStatus();
             if (status == EtlWorkflowRunStatus.SUCCESS) {
                 failures.add(0L);
@@ -414,17 +437,25 @@ public class EtlWorkflowController {
                 outcomes.add(null);
             }
         }
-        model.addAttribute("wfTrendCount", chronological.size());
+        addTrend(model, durations, failures, outcomes, allDurations,
+                newestFirst.isEmpty() ? null
+                        : newestFirst.get(newestFirst.size() - 1).getStartedAt(),
+                newestFirst.isEmpty() ? null : newestFirst.get(0).getStartedAt(),
+                chronological.size());
+    }
+
+    private static void addTrend(Model model, List<Long> durations, List<Long> failures,
+                                 List<Boolean> outcomes, List<Long> allDurations,
+                                 Instant from, Instant to, int count) {
+        model.addAttribute("wfTrendCount", count);
         model.addAttribute("wfTrendDurationPoints", EtlTrendChart.points(durations));
         model.addAttribute("wfTrendDurationArea", EtlTrendChart.area(durations));
         model.addAttribute("wfTrendDurationMax", EtlTrendChart.max(durations));
         model.addAttribute("wfTrendFailurePoints", EtlTrendChart.points(failures, 100));
         model.addAttribute("wfTrendFailureArea", EtlTrendChart.area(failures, 100));
-        model.addAttribute("wfTrendSummary", EtlTrendChart.summary(outcomes, durations));
-        model.addAttribute("wfTrendFrom", newestFirst.isEmpty() ? null
-                : newestFirst.get(newestFirst.size() - 1).getStartedAt());
-        model.addAttribute("wfTrendTo", newestFirst.isEmpty() ? null
-                : newestFirst.get(0).getStartedAt());
+        model.addAttribute("wfTrendSummary", EtlTrendChart.summary(outcomes, allDurations));
+        model.addAttribute("wfTrendFrom", from);
+        model.addAttribute("wfTrendTo", to);
     }
 
     private void emptyMonitorGraph(Model model) {
