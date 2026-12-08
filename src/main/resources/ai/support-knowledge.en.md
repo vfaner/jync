@@ -306,8 +306,21 @@ executes once when a worker becomes free.
   budget, `sync.row-count-job-timeout-seconds` (default 600 s), and a slow side is marked
   TIMEOUT independently. Stop cancels the live COUNT(*) statement. One exact batch is limited
   to 50 tables; use the estimate or re-check individual tables for more.
-- Content audit samples 50 rows every 15 minutes by default; it only reports differences and never
-  repairs the target, and requires a primary key, an incremental strategy and a finished full load.
+- There are two content checks, and neither is random sampling:
+  - The preview dialog's Content check reads the first N rows (10 / 50 / 100) of source and
+    target in primary-key order, with the same ordering on both sides, for a manual spot check;
+  - The periodic background content audit orders rows by primary key inside the synced range
+    (up to the cursor watermark), splits them into N evenly sized `NTILE` buckets and takes the
+    first row of each bucket — N deterministic keys spread across the whole key range (N
+    defaults to 50, adjustable 2–200). Those keys are fetched from source and target in full
+    and the non-key columns are compared; the same keys are sampled each cycle while the range
+    is unchanged. It never samples randomly, nor just the oldest or newest rows.
+- The background audit only reports differences and never repairs the target, and requires a
+  primary key, an incremental strategy and a finished full load. Tables without a primary key,
+  an estimate above max-rows, a sampling query that would become a full scan, a missing target
+  table/column, or a source without window functions (MySQL 5.7) are skipped with a reason.
+- Row-count check vs content audit: the former compares COUNT(*); the latter samples keys as
+  above and compares row values.
 - Settings: sync.content-audit-interval-ms (900000), sample-size (50), max-rows (2000000),
   max-tables-per-cycle (1), timeout-seconds (60).
 - LOB, JSON and XML columns are excluded by default.
