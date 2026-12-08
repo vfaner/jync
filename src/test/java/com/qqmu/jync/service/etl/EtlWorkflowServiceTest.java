@@ -129,6 +129,44 @@ class EtlWorkflowServiceTest {
         assertThat(service.nodeCounts(List.of(1L))).containsEntry(1L, 3L);
     }
 
+    @Test
+    void retryBudgetsAreClampedWhenSavedAndExported() {
+        when(tasks.findById(1L)).thenReturn(Optional.of(task(1L, "one")));
+        when(tasks.findById(2L)).thenReturn(Optional.of(task(2L, "two")));
+        EtlWorkflowForm form = form("a", "b");
+        form.getNodes().get(0).setRetry(3);
+        form.getNodes().get(1).setRetry(99);
+
+        EtlWorkflow saved = service.save(form, AccessGuard.system());
+
+        ArgumentCaptor<EtlWorkflowNode> savedNodes =
+                ArgumentCaptor.forClass(EtlWorkflowNode.class);
+        verify(nodes, times(2)).save(savedNodes.capture());
+        assertThat(savedNodes.getAllValues())
+                .extracting(EtlWorkflowNode::getRetryCount).containsExactly(3, 10);
+        when(workflows.findById(saved.getId())).thenReturn(Optional.of(saved));
+        when(nodes.findByWorkflowIdOrderByIdAsc(saved.getId()))
+                .thenReturn(savedNodes.getAllValues());
+        when(edges.findByWorkflowIdOrderByIdAsc(saved.getId())).thenReturn(List.of());
+        assertThat(service.exportJson(saved.getId()))
+                .contains("\"retry\":3").contains("\"retry\":10");
+    }
+
+    @Test
+    void importedRetryBudgetsAreStored() {
+        when(tasks.findAllByName("one")).thenReturn(List.of(task(1L, "one")));
+        when(tasks.findById(1L)).thenReturn(Optional.of(task(1L, "one")));
+        String json = "{\"name\":\"wf\",\"nodes\":[{\"key\":\"a\",\"task\":\"one\","
+                + "\"x\":10,\"y\":20,\"retry\":7}],\"edges\":[]}";
+
+        service.importJson(json, AccessGuard.system());
+
+        ArgumentCaptor<EtlWorkflowNode> savedNode =
+                ArgumentCaptor.forClass(EtlWorkflowNode.class);
+        verify(nodes).save(savedNode.capture());
+        assertThat(savedNode.getValue().getRetryCount()).isEqualTo(7);
+    }
+
     private EtlTask task(Long id, String name) {
         EtlTask task = new EtlTask();
         task.setId(id);

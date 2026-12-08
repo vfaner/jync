@@ -220,6 +220,8 @@ sync:
   etl:
     history-retention-days: 180
     workflow-retention-days: 180
+    # Delay between a failed workflow node attempt and its retry (ms); 0 retries immediately.
+    workflow-retry-delay-ms: 1000
   migration:
     history-retention-days: 180
   # JDBC batch size for incremental windows and CDC replay (live traffic; keep it small)

@@ -85,6 +85,8 @@ public class EtlWorkflowRunner {
     private final EtlTaskService taskService;
     private final EtlExecutionGuard guard;
     private final Executor nodeExecutor;
+    /** Delay between a failed node attempt and its retry; 0 in unit tests. */
+    private final long retryDelayMs;
     /**
      * Own pool, never the ETL one: a coordinator parks while its nodes occupy ETL threads, so
      * parking it there would let two waiting coordinators starve the executions they wait for.
@@ -119,7 +121,8 @@ public class EtlWorkflowRunner {
                              SyncProperties properties,
                              @Qualifier("etlExecutor") Executor nodeExecutor) {
         this(workflows, nodes, edges, runs, nodeRuns, etlRuns, tasks, taskService, guard,
-                nodeExecutor, coordinatorPool(properties.getWorkflowCoordinators()));
+                nodeExecutor, coordinatorPool(properties.getWorkflowCoordinators()),
+                properties.getWorkflowRetryDelayMs());
     }
 
     private static ExecutorService coordinatorPool(int size) {
@@ -136,6 +139,16 @@ public class EtlWorkflowRunner {
                       com.qqmu.jync.repository.EtlTaskRepository tasks,
                       EtlTaskService taskService, EtlExecutionGuard guard,
                       Executor nodeExecutor, Executor coordinators) {
+        this(workflows, nodes, edges, runs, nodeRuns, etlRuns, tasks, taskService, guard,
+                nodeExecutor, coordinators, 0L);
+    }
+
+    EtlWorkflowRunner(EtlWorkflowRepository workflows, EtlWorkflowNodeRepository nodes,
+                      EtlWorkflowEdgeRepository edges, EtlWorkflowRunRepository runs,
+                      EtlWorkflowNodeRunRepository nodeRuns, EtlRunRepository etlRuns,
+                      com.qqmu.jync.repository.EtlTaskRepository tasks,
+                      EtlTaskService taskService, EtlExecutionGuard guard,
+                      Executor nodeExecutor, Executor coordinators, long retryDelayMs) {
         this.workflows = workflows;
         this.nodes = nodes;
         this.edges = edges;
@@ -147,6 +160,7 @@ public class EtlWorkflowRunner {
         this.guard = guard;
         this.nodeExecutor = nodeExecutor;
         this.coordinators = coordinators;
+        this.retryDelayMs = Math.max(0L, retryDelayMs);
     }
 
     @PreDestroy
@@ -421,6 +435,11 @@ public class EtlWorkflowRunner {
             state = nodeRuns.findByRunIdOrderByIdAsc(runId);
             Map<Long, EtlWorkflowNodeRun> byNode = new HashMap<>();
             state.forEach(nodeRun -> byNode.put(nodeRun.getNodeId(), nodeRun));
+            Map<Long, Integer> retryByNode = new HashMap<>();
+            for (EtlWorkflowNode node : nodes.findByWorkflowIdOrderByIdAsc(workflowId)) {
+                retryByNode.put(node.getId(),
+                        node.getRetryCount() == null ? 0 : node.getRetryCount());
+            }
             Map<Long, List<Dependency>> deps = new HashMap<>();
             for (EtlWorkflowEdge edge : edges
                     .findByWorkflowIdOrderByIdAsc(run.getWorkflowId())) {
@@ -494,9 +513,11 @@ public class EtlWorkflowRunner {
                                 break;
                             }
                             try {
+                                int retries = retryByNode.getOrDefault(
+                                        nodeRun.getNodeId(), 0);
                                 futures.put(nodeRun.getNodeId(),
                                         CompletableFuture.runAsync(
-                                                () -> executeNode(nodeRun, workflowId),
+                                                () -> executeNode(nodeRun, workflowId, retries),
                                                 nodeExecutor));
                                 submitted = true;
                             } catch (java.util.concurrent.RejectedExecutionException e) {
@@ -631,7 +652,7 @@ public class EtlWorkflowRunner {
         };
     }
 
-    private void executeNode(EtlWorkflowNodeRun nodeRun, Long workflowId) {
+    private void executeNode(EtlWorkflowNodeRun nodeRun, Long workflowId, int retryLimit) {
         // A node already queued on the executor must not start after the workflow lease was
         // taken over by another node, nor after a cancel.
         if (guard.isLeaseLost(workflowKey(workflowId))) {
@@ -641,8 +662,7 @@ public class EtlWorkflowRunner {
         // A node already queued on the executor must not start its ETL task after a cancel:
         // the coordinator marks WAITING rows SKIPPED, and this future would otherwise
         // overwrite that row with RUNNING/SUCCESS and still write the target.
-        if (cancelRequested.contains(nodeRun.getRunId())
-                || runs.existsByIdAndCancelRequestedAtIsNotNull(nodeRun.getRunId())) {
+        if (cancelled(nodeRun)) {
             skip(nodeRun, CANCEL_REASON);
             return;
         }
@@ -653,36 +673,88 @@ public class EtlWorkflowRunner {
         // check and this save now cancels through the task channel (cancel() sees RUNNING),
         // and a cancel that lands after this check meets a started task. Either way the
         // coordinator's SKIPPED write can no longer be overwritten by this node.
-        if (cancelRequested.contains(nodeRun.getRunId())
-                || runs.existsByIdAndCancelRequestedAtIsNotNull(nodeRun.getRunId())) {
+        if (cancelled(nodeRun)) {
             skip(nodeRun, CANCEL_REASON);
             return;
         }
+
+        int attempts = 1 + Math.max(0, Math.min(10, retryLimit));
         String error = null;
-        boolean success = false;
-        boolean leased = guard.tryAcquireForRunningWorkflow(nodeRun.getTaskId());
-        try {
-        try {
-            if (!leased) {
-                // The task's own lease is the cross-node guard: another run (a manual one, a
-                // batch, or a node of a second DAG) already owns it.
-                error = TASK_BUSY;
-            } else {
-                EtlRunResult result = taskService.execute(nodeRun.getTaskId(),
-                        EtlRunTrigger.WORKFLOW);
-                success = result.success();
-                error = result.success() ? null
-                        : (result.errorMessage() == null
-                                ? "error.etl.workflow.nodeFailed" : result.errorMessage());
-                etlRuns.findFirstByEtlTaskIdOrderByIdDesc(nodeRun.getTaskId())
-                        .ifPresent(etlRun -> nodeRun.setEtlRunId(etlRun.getId()));
+        for (int attempt = 1; attempt <= attempts; attempt++) {
+            if (attempt > 1) {
+                if (cancelled(nodeRun)) {
+                    skip(nodeRun, CANCEL_REASON);
+                    return;
+                }
+                if (guard.isLeaseLost(workflowKey(workflowId))) {
+                    skip(nodeRun, "error.etl.workflow.leaseLost");
+                    return;
+                }
+                if (retryDelayMs > 0) {
+                    try {
+                        Thread.sleep(retryDelayMs);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        saveTerminal(nodeRun, false, INTERRUPTED);
+                        return;
+                    }
+                }
             }
-        } catch (RuntimeException e) {
-            error = e.getMessage() == null ? e.toString() : e.getMessage();
+            boolean success = false;
+            boolean terminal = false;
+            boolean leased = guard.tryAcquireForRunningWorkflow(nodeRun.getTaskId());
+            try {
+                try {
+                    if (!leased) {
+                        // The task's own lease is the cross-node guard: another run (a
+                        // manual one, a batch, or a node of a second DAG) already owns it.
+                        // A retry may find the other run finished.
+                        error = TASK_BUSY;
+                    } else {
+                        EtlRunResult result = taskService.execute(nodeRun.getTaskId(),
+                                EtlRunTrigger.WORKFLOW);
+                        success = result.success();
+                        error = result.success() ? null
+                                : (result.errorMessage() == null
+                                        ? "error.etl.workflow.nodeFailed"
+                                        : result.errorMessage());
+                        etlRuns.findFirstByEtlTaskIdOrderByIdDesc(nodeRun.getTaskId())
+                                .ifPresent(etlRun -> nodeRun.setEtlRunId(etlRun.getId()));
+                    }
+                } catch (RuntimeException e) {
+                    success = false;
+                    error = e.getMessage() == null ? e.toString() : e.getMessage();
+                }
+                terminal = success || attempt == attempts;
+                if (terminal) {
+                    // Persist the terminal state BEFORE releasing the task lease: a
+                    // concurrent cancel that still reads RUNNING would otherwise be able to
+                    // cancel a new run of the task that acquired the freed lease in the gap.
+                    saveTerminal(nodeRun, success, error);
+                }
+            } finally {
+                if (leased) {
+                    guard.release(nodeRun.getTaskId());
+                }
+            }
+            if (terminal) {
+                return;
+            }
+            log.info("Workflow node {} attempt {}/{} failed; retrying{}: {}", nodeRun.getId(),
+                    attempt, attempts,
+                    retryDelayMs > 0 ? " in " + retryDelayMs + " ms" : "",
+                    truncate(error));
         }
-        // Persist the terminal state BEFORE releasing the task lease: a concurrent cancel
-        // that still reads RUNNING would otherwise be able to cancel a new run of the same
-        // task that acquired the freed lease in the gap.
+    }
+
+    /** Cancel arrives both locally and through the shared metadata marker. */
+    private boolean cancelled(EtlWorkflowNodeRun nodeRun) {
+        return cancelRequested.contains(nodeRun.getRunId())
+                || runs.existsByIdAndCancelRequestedAtIsNotNull(nodeRun.getRunId());
+    }
+
+    /** Terminal node write; the caller releases the task lease after this returns. */
+    private void saveTerminal(EtlWorkflowNodeRun nodeRun, boolean success, String error) {
         nodeRun.setStatus(success ? EtlWorkflowNodeStatus.SUCCESS
                 : EtlWorkflowNodeStatus.FAILED);
         nodeRun.setErrorMessage(truncate(error));
@@ -696,11 +768,6 @@ public class EtlWorkflowRunner {
             log.warn("Workflow node {} terminal save failed; retrying once: {}",
                     nodeRun.getId(), firstSaveFailure.toString());
             nodeRuns.save(nodeRun);
-        }
-        } finally {
-            if (leased) {
-                guard.release(nodeRun.getTaskId());
-            }
         }
     }
 

@@ -114,6 +114,11 @@
                             th:text="#{wf.edge.always}">Always</button>
                 </div>
                 <span class="help" style="margin:0;font-size:12px" th:text="#{wf.edge.hint}">hint</span>
+                <!--/* 选中节点后可设失败重试次数；0 表示跑一次即算最终结果。 */-->
+                <span class="small" style="color:var(--ink-mute)" th:text="#{wf.node.retry}">Retries</span>
+                <input class="input" id="wf-node-retry" type="number" min="0" max="10" step="1"
+                       style="width:76px;height:32px;padding:0 8px" disabled
+                       th:attr="aria-label=#{wf.node.retry},title=#{wf.node.retryHint}">
             </div>
             <div class="wf-canvas" id="wf-canvas">
                 <div class="wf-world" id="wf-world">
@@ -136,7 +141,8 @@
         scheduled: /*[[#{wf.palette.scheduled}]]*/ 'Own schedule',
         edgeSuccess: /*[[#{wf.edge.success}]]*/ 'Success',
         edgeFailure: /*[[#{wf.edge.failure}]]*/ 'Failure',
-        edgeAlways: /*[[#{wf.edge.always}]]*/ 'Always'
+        edgeAlways: /*[[#{wf.edge.always}]]*/ 'Always',
+        retryHint: /*[[#{wf.node.retryHint}]]*/ 'Retries after a failure'
     };
 </script>
 <script th:src="@{/js/etl-workflow.js}"></script>

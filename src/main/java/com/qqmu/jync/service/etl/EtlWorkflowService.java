@@ -290,6 +290,7 @@ public class EtlWorkflowService {
             entity.setTaskId(node.getTaskId());
             entity.setPosX(node.getX());
             entity.setPosY(node.getY());
+            entity.setRetryCount(normalizeRetry(node.getRetry()));
             nodeIds.put(node.getKey(), nodes.save(entity).getId());
         }
         for (EtlWorkflowForm.Edge edge : form.getEdges()) {
@@ -368,6 +369,7 @@ public class EtlWorkflowService {
             entry.put("task", taskName);
             entry.put("x", node.getPosX());
             entry.put("y", node.getPosY());
+            entry.put("retry", node.getRetryCount() == null ? 0 : node.getRetryCount());
             nodeJson.add(entry);
         }
         List<Map<String, Object>> edgeJson = new ArrayList<>();
@@ -443,6 +445,7 @@ public class EtlWorkflowService {
             node.setTaskId(task.getId());
             node.setX(integer(nodeMap.get("x")));
             node.setY(integer(nodeMap.get("y")));
+            node.setRetry(integer(nodeMap.get("retry")));
             form.getNodes().add(node);
         }
         Object edgeValue = root.get("edges");
@@ -578,6 +581,14 @@ public class EtlWorkflowService {
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    /** Retry budget is bounded so a typo cannot turn one failure into an hour of replays. */
+    private static int normalizeRetry(Integer retry) {
+        if (retry == null) {
+            return 0;
+        }
+        return Math.max(0, Math.min(10, retry));
     }
 
     private static String blankToNull(String value) {

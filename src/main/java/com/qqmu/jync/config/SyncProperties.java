@@ -30,6 +30,7 @@ public class SyncProperties {
         maxPoolSize = clamp(maxPoolSize, 1, 100);
         etlPoolSize = clamp(etlPoolSize, 1, 32);
         workflowCoordinators = clamp(workflowCoordinators, 1, 16);
+        workflowRetryDelayMs = Math.max(0L, Math.min(60_000L, workflowRetryDelayMs));
     }
 
     private static int clamp(int value, int min, int max) {
@@ -56,6 +57,12 @@ public class SyncProperties {
      * historical fixed pool.
      */
     private volatile int workflowCoordinators = 2;
+
+    /**
+     * Delay between a failed workflow node attempt and the next attempt, in milliseconds.
+     * 0 retries immediately; clamped to 0..60000 so a typo cannot stall a DAG.
+     */
+    private volatile long workflowRetryDelayMs = 1000L;
 
     private volatile int fetchSize = 1000;
 

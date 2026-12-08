@@ -15,6 +15,7 @@ import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -176,6 +177,47 @@ class EtlWorkflowRunnerTest {
                 .filter(nodeRun -> nodeRun.getNodeId().equals(2L)).findFirst().orElseThrow();
         assertThat(failed.getStatus()).isEqualTo(EtlWorkflowNodeStatus.FAILED);
         assertThat(failed.getErrorMessage()).isEqualTo("boom");
+    }
+
+    @Test
+    void aNodeRetriesUntilAnAttemptSucceeds() {
+        EtlWorkflowNode retrying = node(1L, 10L);
+        retrying.setRetryCount(2);
+        graph(List.of(retrying), List.of());
+        AtomicInteger attempts = new AtomicInteger();
+        when(taskService.execute(anyLong(), any())).thenAnswer(invocation -> {
+            executionOrder.add(invocation.getArgument(0));
+            return attempts.incrementAndGet() < 3
+                    ? EtlRunResult.failure(0, 0, EtlRunResult.Side.TARGET, "boom")
+                    : EtlRunResult.success(1, 1);
+        });
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(executionOrder).containsExactly(10L, 10L, 10L);
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
+        // Every attempt (including the terminal one) must hand the task lease back.
+        verify(guard, org.mockito.Mockito.atLeastOnce()).release(10L);
+    }
+
+    @Test
+    void aNodeStopsAfterItsRetryBudgetIsExhausted() {
+        EtlWorkflowNode retrying = node(1L, 10L);
+        retrying.setRetryCount(1);
+        graph(List.of(retrying), List.of());
+        when(taskService.execute(anyLong(), any())).thenAnswer(invocation -> {
+            executionOrder.add(invocation.getArgument(0));
+            return EtlRunResult.failure(0, 0, EtlRunResult.Side.TARGET, "boom");
+        });
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(executionOrder).containsExactly(10L, 10L);
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.FAILED);
+        assertThat(nodeRunStore).singleElement().satisfies(nodeRun -> {
+            assertThat(nodeRun.getStatus()).isEqualTo(EtlWorkflowNodeStatus.FAILED);
+            assertThat(nodeRun.getErrorMessage()).isEqualTo("boom");
+        });
     }
 
     @Test

@@ -102,6 +102,7 @@ class EtlWorkflowViewTest {
                 .contains("data-condition=\"SUCCESS\"")
                 .contains("data-condition=\"FAILURE\"")
                 .contains("data-condition=\"ALWAYS\"")
+                .contains("id=\"wf-node-retry\"")
                 .contains("/js/etl-workflow.js")
                 .doesNotContain("??wf.");
     }

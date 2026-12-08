@@ -37,6 +37,8 @@ public class EtlWorkflowForm {
         private Long taskId;
         private Integer x;
         private Integer y;
+        /** Retries after the first failure (0..10); clamped by the service on save. */
+        private Integer retry;
     }
 
     @Getter

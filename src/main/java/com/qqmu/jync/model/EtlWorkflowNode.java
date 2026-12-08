@@ -33,4 +33,11 @@ public class EtlWorkflowNode {
 
     @Column(name = "pos_y")
     private Integer posY;
+
+    /**
+     * Retries after the first failed attempt (0..10, clamped when saved). Old rows carry
+     * null, which the engine reads as 0.
+     */
+    @Column(name = "retry_count")
+    private Integer retryCount = 0;
 }

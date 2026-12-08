@@ -37,6 +37,7 @@
   var taskKinds = {};
 
   var taskScheduled = {};
+  var retryInput = document.getElementById('wf-node-retry');
   document.querySelectorAll('#wf-palette li').forEach(function (li) {
     taskNames[li.getAttribute('data-task-id')] = li.getAttribute('data-task-name');
     taskKinds[li.getAttribute('data-task-id')] = li.getAttribute('data-task-kind');
@@ -50,7 +51,8 @@
       key: node.key || ('n' + (++seq)),
       taskId: node.taskId,
       x: Number(node.x) || 0,
-      y: Number(node.y) || 0
+      y: Number(node.y) || 0,
+      retry: normalizeRetry(node.retry)
     });
   });
   edges = (initial.edges || []).map(function (edge) {
@@ -66,6 +68,13 @@
     FAILURE: (window.wfLabels && window.wfLabels.edgeFailure) || 'Failure',
     ALWAYS: (window.wfLabels && window.wfLabels.edgeAlways) || 'Always'
   };
+
+  /** Retry budget mirrored from the server's clamp (0..10). */
+  function normalizeRetry(value) {
+    var n = parseInt(value, 10);
+    if (isNaN(n) || n < 0) { return 0; }
+    return n > 10 ? 10 : n;
+  }
 
   function nameOf(node) {
     return taskNames[node.taskId] || ('#' + node.taskId);
@@ -182,6 +191,14 @@
         sched.textContent = (window.wfLabels && window.wfLabels.scheduled) || '!';
         kind.appendChild(sched);
       }
+      if (node.retry > 0) {
+        var retryBadge = document.createElement('span');
+        retryBadge.className = 'badge badge-info';
+        retryBadge.style.marginLeft = '6px';
+        retryBadge.textContent = '\u21bb' + node.retry;
+        retryBadge.title = (window.wfLabels && window.wfLabels.retryHint) || '';
+        kind.appendChild(retryBadge);
+      }
       var title = document.createElement('div');
       title.className = 'wf-node-title';
       title.textContent = nameOf(node);
@@ -211,6 +228,13 @@
       el.classList.toggle('is-selected',
         !!value && value.type === 'node' && el.getAttribute('data-key') === value.key);
     });
+    // The toolbar's retry box follows the selected node; no node means no budget to edit.
+    if (retryInput) {
+      var picked = value && value.type === 'node'
+        ? nodes.filter(function (n) { return n.key === value.key; })[0] : null;
+      retryInput.disabled = !picked;
+      retryInput.value = picked ? String(picked.retry || 0) : '0';
+    }
     drawEdges();
     syncEdgeToolbar();
   }
@@ -463,6 +487,20 @@
     applyView();
   });
 
+  // 节点失败重试次数：作用于当前选中的节点，范围 0–10，与服务端保存时的收敛一致。
+  if (retryInput) {
+    retryInput.addEventListener('change', function () {
+      if (!selected || selected.type !== 'node') { return; }
+      var node = nodes.filter(function (n) { return n.key === selected.key; })[0];
+      if (!node) { return; }
+      node.retry = normalizeRetry(retryInput.value);
+      retryInput.value = String(node.retry);
+      var keep = selected;
+      renderNodes();
+      select(keep);
+    });
+  }
+
   // 连线类型：没有选中连线时设置“下一条连线”的类型；选中连线时直接修改它。
   document.querySelectorAll('#wf-edge-conditions .seg-btn').forEach(function (btn) {
     btn.addEventListener('click', function () {
@@ -536,7 +574,7 @@
     var x = Math.round(((event.clientX - rect.left - view.x) / view.z) / 10) * 10;
     var y = Math.round(((event.clientY - rect.top - view.y) / view.z) / 10) * 10;
     seq += 1;
-    nodes.push({ key: 'n' + Date.now() + '_' + seq, taskId: taskId, x: x, y: y });
+    nodes.push({ key: 'n' + Date.now() + '_' + seq, taskId: taskId, x: x, y: y, retry: 0 });
     render();
   });
 
@@ -566,7 +604,8 @@
       enabled: document.getElementById('wf-enabled').checked,
       clearNodeSchedules: clearSchedules,
       nodes: nodes.map(function (node) {
-        return { key: node.key, taskId: Number(node.taskId), x: node.x, y: node.y };
+        return { key: node.key, taskId: Number(node.taskId), x: node.x, y: node.y,
+                 retry: node.retry || 0 };
       }),
       edges: edges.map(function (edge) {
         return {

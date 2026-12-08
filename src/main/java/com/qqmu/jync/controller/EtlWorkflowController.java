@@ -127,6 +127,7 @@ public class EtlWorkflowController {
             entry.put("taskId", node.getTaskId());
             entry.put("x", node.getPosX());
             entry.put("y", node.getPosY());
+            entry.put("retry", node.getRetryCount() == null ? 0 : node.getRetryCount());
             entry.put("scheduled", tasks.findById(node.getTaskId())
                     .map(EtlWorkflowController::hasOwnSchedule).orElse(false));
             nodeJson.add(entry);
