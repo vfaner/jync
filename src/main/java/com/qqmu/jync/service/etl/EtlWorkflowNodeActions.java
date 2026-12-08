@@ -43,6 +43,7 @@ public class EtlWorkflowNodeActions {
     private final AlertConfigService alertConfig;
     private final AlertNotifier alertNotifier;
     private final CryptoUtil crypto;
+    private final com.qqmu.jync.repository.AppUserRepository users;
     private final int scriptTimeoutSeconds;
 
     /** Node run id -> statement currently executing, for the workflow cancel path. */
@@ -57,12 +58,14 @@ public class EtlWorkflowNodeActions {
                                   AlertConfigService alertConfig,
                                   AlertNotifier alertNotifier,
                                   CryptoUtil crypto,
+                                  com.qqmu.jync.repository.AppUserRepository users,
                                   SyncProperties properties) {
         this.databaseConfigs = databaseConfigs;
         this.dataSourceManager = dataSourceManager;
         this.alertConfig = alertConfig;
         this.alertNotifier = alertNotifier;
         this.crypto = crypto;
+        this.users = users;
         this.scriptTimeoutSeconds = properties.getEtl().getScriptTimeoutSeconds();
     }
 
@@ -70,10 +73,17 @@ public class EtlWorkflowNodeActions {
      * Executes the node's SQL on its connection and commits. A short-lived pool (one node run)
      * keeps the statement out of the real-time engine's pools, exactly like an ETL run.
      *
+     * <p>The save-time rule (the workflow author may only reference connections they can
+     * edit) is re-checked on every run: ownership can drift afterwards (a user transfer, a
+     * role change), and a scheduled fire has no request-scoped guard of its own. A missing
+     * workflow row fails closed.
+     *
      * @param nodeRunId used by {@link #cancelScript(long)} while the statement runs
      */
-    public ScriptResult runScript(EtlWorkflowNode node, Long nodeRunId) throws SQLException {
+    public ScriptResult runScript(EtlWorkflowNode node, Long nodeRunId,
+                                  com.qqmu.jync.model.EtlWorkflow workflow) throws SQLException {
         DatabaseConfig config = scriptConnection(node);
+        requireOwnerMayUse(config, workflow);
         long startedAt = System.nanoTime();
         try (EtlConnections connections = new EtlConnections(dataSourceManager);
              Connection connection = connections.open(config);
@@ -119,6 +129,37 @@ public class EtlWorkflowNodeActions {
         } catch (SQLException | RuntimeException e) {
             log.warn("Could not cancel workflow script for node run {}: {}",
                     nodeRunId, e.toString());
+        }
+    }
+
+    /**
+     * Re-applies the save-time ownership rule as the workflow's owner: an admin-owned
+     * workflow (null owner, pre-v2.4 data) may use any connection; otherwise the owner's
+     * <em>current</em> role and the connection's <em>current</em> owner decide, exactly like
+     * {@code AccessGuard.canEdit} did when the node was saved. A deleted owner user or a
+     * missing workflow row fails closed — a scheduled fire has no request-scoped guard that
+     * would otherwise catch the drift.
+     */
+    private void requireOwnerMayUse(DatabaseConfig config,
+                                    com.qqmu.jync.model.EtlWorkflow workflow) {
+        if (workflow == null) {
+            throw new IllegalStateException("error.etl.workflow.not.found");
+        }
+        String owner = workflow.getOwnerUsername();
+        if (owner == null) {
+            return; // administrator's workflow: may reference any connection
+        }
+        com.qqmu.jync.model.UserRole role = users == null ? null
+                : users.findByUsername(owner)
+                        .map(com.qqmu.jync.model.AppUser::getRole).orElse(null);
+        if (role == null) {
+            // The owner user is gone (or the store is unavailable in a unit context):
+            // fail closed rather than run SQL with nobody attributable behind it.
+            throw new IllegalStateException("error.etl.workflow.script.connectionForbidden");
+        }
+        if (!com.qqmu.jync.service.auth.AccessGuard.of(owner, role)
+                .canEdit(config.getOwnerUsername())) {
+            throw new IllegalStateException("error.etl.workflow.script.connectionForbidden");
         }
     }
 

@@ -462,7 +462,7 @@ class EtlWorkflowRunnerTest {
         graph(List.of(script), List.of());
         EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
         when(actions.runScript(org.mockito.ArgumentMatchers.eq(script),
-                org.mockito.ArgumentMatchers.anyLong()))
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any()))
                 .thenReturn(new EtlWorkflowNodeActions.ScriptResult(7, 12));
         org.springframework.test.util.ReflectionTestUtils.setField(
                 runner, "nodeActions", actions);
@@ -470,7 +470,7 @@ class EtlWorkflowRunnerTest {
         EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
 
         verify(actions).runScript(org.mockito.ArgumentMatchers.eq(script),
-                org.mockito.ArgumentMatchers.anyLong());
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any());
         // The monitor shows the outcome: an i18n key with the update count and elapsed ms.
         assertThat(nodeRunStore.get(0).getDetail()).isEqualTo("wf.node.script.result:7,12");
         assertThat(statusOf(1L)).isEqualTo(EtlWorkflowNodeStatus.SUCCESS);
@@ -488,7 +488,7 @@ class EtlWorkflowRunnerTest {
         graph(List.of(script), List.of());
         EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
         when(actions.runScript(org.mockito.ArgumentMatchers.eq(script),
-                org.mockito.ArgumentMatchers.anyLong()))
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any()))
                 .thenThrow(new java.sql.SQLException("connection refused"))
                 .thenReturn(new EtlWorkflowNodeActions.ScriptResult(3, 9));
         org.springframework.test.util.ReflectionTestUtils.setField(
@@ -515,7 +515,8 @@ class EtlWorkflowRunnerTest {
         graph(List.of(script), List.of());
         EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
         doThrow(new java.sql.SQLException("boom")).when(actions).runScript(
-                org.mockito.ArgumentMatchers.eq(script), org.mockito.ArgumentMatchers.anyLong());
+                org.mockito.ArgumentMatchers.eq(script), org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.any());
         org.springframework.test.util.ReflectionTestUtils.setField(
                 runner, "nodeActions", actions);
 
@@ -559,7 +560,7 @@ class EtlWorkflowRunnerTest {
             release.await(10, java.util.concurrent.TimeUnit.SECONDS);
             return new EtlWorkflowNodeActions.ScriptResult(0, 1);
         }).when(actions).runScript(org.mockito.ArgumentMatchers.eq(script),
-                org.mockito.ArgumentMatchers.anyLong());
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any());
         java.util.concurrent.atomic.AtomicBoolean marker =
                 new java.util.concurrent.atomic.AtomicBoolean(false);
         when(runs.existsByIdAndCancelRequestedAtIsNotNull(anyLong()))

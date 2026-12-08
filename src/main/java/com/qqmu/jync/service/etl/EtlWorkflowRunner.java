@@ -800,8 +800,12 @@ public class EtlWorkflowRunner {
                                     .ifPresent(etlRun -> nodeRun.setEtlRunId(etlRun.getId()));
                         }
                     } else if (kind == EtlWorkflowNodeKind.SCRIPT) {
+                        // The ownership re-check inside runScript needs the current owner
+                        // and role, so the row is re-read rather than trusted from start().
+                        EtlWorkflow scriptWorkflow = workflows.findById(workflowId).orElse(null);
                         EtlWorkflowNodeActions.ScriptResult result =
-                                requireActions().runScript(definition, nodeRun.getId());
+                                requireActions().runScript(definition, nodeRun.getId(),
+                                        scriptWorkflow);
                         // The monitor localizes this; a negative count means the driver
                         // reported none (DDL), and the view then shows the time alone.
                         nodeRun.setDetail("wf.node.script.result:" + result.updateCount()

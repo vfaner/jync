@@ -149,6 +149,9 @@ public class AuditDetailRenderer {
         if ("@updated".equals(arg)) {
             return label("audit.value.updated", locale, arg);
         }
+        if ("@imported".equals(arg)) {
+            return label("audit.value.imported", locale, arg);
+        }
         return arg;
     }
 

@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.time.Instant;
@@ -498,14 +499,38 @@ class EtlWorkflowViewTest {
     }
 
     private static RequestPostProcessor asAdmin() {
+        return asRole(UserRole.ADMIN);
+    }
+
+    private static RequestPostProcessor asRole(UserRole role) {
         AppUser user = new AppUser();
         user.setId(1L);
-        user.setUsername("admin");
+        user.setUsername(role.name().toLowerCase());
         user.setPasswordHash("not-checked-here");
-        user.setRole(UserRole.ADMIN);
+        user.setRole(role);
         com.qqmu.jync.service.auth.SyncUserDetails principal =
                 new com.qqmu.jync.service.auth.SyncUserDetails(user, false);
         return authentication(new UsernamePasswordAuthenticationToken(
                 principal, null, principal.getAuthorities()));
+    }
+
+    @Test
+    void theExportEndpointRefusesViewers() throws Exception {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(9L);
+        workflow.setName("secret");
+        workflow.setOwnerUsername("admin");
+        when(workflowService.findById(9L)).thenReturn(Optional.of(workflow));
+        when(workflowService.exportJson(9L)).thenReturn("{\"nodes\":[]}");
+
+        // The JSON carries script SQL in plain text; the list page only renders the export
+        // button for writers. A viewer fetching the URL directly gets the app's standard
+        // page-request denial: a redirect to the home page's "no permission" banner.
+        mvc.perform(get("/etl/workflows/9/export").with(asRole(UserRole.VIEWER)))
+                .andExpect(status().isFound())
+                .andExpect(redirectedUrl("/?denied"));
+
+        mvc.perform(get("/etl/workflows/9/export").with(asAdmin()))
+                .andExpect(status().isOk());
     }
 }

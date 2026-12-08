@@ -1,16 +1,28 @@
 package com.qqmu.jync.service.etl;
 
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.sql.Statement;
 import java.util.Map;
+import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import com.qqmu.jync.config.SyncProperties;
+import com.qqmu.jync.model.AppUser;
+import com.qqmu.jync.model.DatabaseConfig;
+import com.qqmu.jync.model.EtlWorkflow;
+import com.qqmu.jync.model.EtlWorkflowNode;
+import com.qqmu.jync.model.UserRole;
+import com.qqmu.jync.repository.AppUserRepository;
+import com.qqmu.jync.service.DatabaseConfigService;
+import com.qqmu.jync.service.connection.DataSourceManager;
 
 /** The workflow cancel path must reach a live SCRIPT statement without throwing. */
 class EtlWorkflowNodeActionsTest {
@@ -18,7 +30,7 @@ class EtlWorkflowNodeActionsTest {
     @Test
     void cancelScriptCancelsTheStatementOfThatNodeRun() throws Exception {
         EtlWorkflowNodeActions actions = new EtlWorkflowNodeActions(
-                null, null, null, null, null, new SyncProperties());
+                null, null, null, null, null, null, new SyncProperties());
         Statement statement = mock(Statement.class);
         running(actions).put(7L, statement);
 
@@ -30,7 +42,7 @@ class EtlWorkflowNodeActionsTest {
     @Test
     void aCancelFailureIsSwallowedAndAnUnknownNodeRunIsANoOp() throws Exception {
         EtlWorkflowNodeActions actions = new EtlWorkflowNodeActions(
-                null, null, null, null, null, new SyncProperties());
+                null, null, null, null, null, null, new SyncProperties());
         Statement statement = mock(Statement.class);
         doThrow(new java.sql.SQLException("driver refuses")).when(statement).cancel();
         running(actions).put(7L, statement);
@@ -38,6 +50,91 @@ class EtlWorkflowNodeActionsTest {
         actions.cancelScript(7L);
         actions.cancelScript(999L);
         actions.cancelScript(null);
+    }
+
+    @Test
+    void aScriptRefusesAConnectionItsWorkflowOwnerMayNoLongerEdit() {
+        DatabaseConfigService databaseConfigs = mock(DatabaseConfigService.class);
+        AppUserRepository users = mock(AppUserRepository.class);
+        EtlWorkflowNodeActions actions = new EtlWorkflowNodeActions(
+                databaseConfigs, null, null, null, null, users, new SyncProperties());
+        when(databaseConfigs.findById(5L)).thenReturn(Optional.of(connection("other")));
+        AppUser owner = new AppUser();
+        owner.setUsername("ops1");
+        owner.setRole(UserRole.OPS);
+        when(users.findByUsername("ops1")).thenReturn(Optional.of(owner));
+
+        // Ownership drifted after the save-time check passed (e.g. a user transfer):
+        // the run must refuse instead of executing SQL on a foreign connection.
+        assertThatThrownBy(() -> actions.runScript(scriptNode(), 1L, workflow("ops1")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("error.etl.workflow.script.connectionForbidden");
+    }
+
+    @Test
+    void aScriptFailsClosedWhenTheOwnerUserIsGone() {
+        DatabaseConfigService databaseConfigs = mock(DatabaseConfigService.class);
+        AppUserRepository users = mock(AppUserRepository.class);
+        EtlWorkflowNodeActions actions = new EtlWorkflowNodeActions(
+                databaseConfigs, null, null, null, null, users, new SyncProperties());
+        when(databaseConfigs.findById(5L)).thenReturn(Optional.of(connection("ops1")));
+        when(users.findByUsername("ops1")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> actions.runScript(scriptNode(), 1L, workflow("ops1")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("error.etl.workflow.script.connectionForbidden");
+    }
+
+    @Test
+    void anAdminOwnedWorkflowPassesTheOwnershipCheck() {
+        DatabaseConfigService databaseConfigs = mock(DatabaseConfigService.class);
+        DataSourceManager dataSourceManager = mock(DataSourceManager.class);
+        EtlWorkflowNodeActions actions = new EtlWorkflowNodeActions(
+                databaseConfigs, dataSourceManager, null, null, null, null,
+                new SyncProperties());
+        when(databaseConfigs.findById(5L)).thenReturn(Optional.of(connection("someone")));
+        when(dataSourceManager.createTransientDataSource(any()))
+                .thenThrow(new IllegalStateException("pool-factory-reached"));
+
+        // A null owner is the administrator's workflow (pre-v2.4 data): any connection is
+        // referenceable, so the failure comes from the stubbed pool factory, not the check.
+        assertThatThrownBy(() -> actions.runScript(scriptNode(), 1L, workflow(null)))
+                .hasMessage("pool-factory-reached");
+    }
+
+    @Test
+    void aScriptWithoutItsWorkflowRowFailsClosed() {
+        DatabaseConfigService databaseConfigs = mock(DatabaseConfigService.class);
+        EtlWorkflowNodeActions actions = new EtlWorkflowNodeActions(
+                databaseConfigs, null, null, null, null, null, new SyncProperties());
+        when(databaseConfigs.findById(5L)).thenReturn(Optional.of(connection("ops1")));
+
+        assertThatThrownBy(() -> actions.runScript(scriptNode(), 1L, null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("error.etl.workflow.not.found");
+    }
+
+    private static DatabaseConfig connection(String owner) {
+        DatabaseConfig config = new DatabaseConfig();
+        config.setId(5L);
+        config.setName("conn");
+        config.setOwnerUsername(owner);
+        return config;
+    }
+
+    private static EtlWorkflowNode scriptNode() {
+        EtlWorkflowNode node = new EtlWorkflowNode();
+        node.setScriptConnectionId(5L);
+        node.setScriptSql("UPDATE t SET flag = 1");
+        return node;
+    }
+
+    private static EtlWorkflow workflow(String owner) {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(3L);
+        workflow.setName("wf");
+        workflow.setOwnerUsername(owner);
+        return workflow;
     }
 
     @SuppressWarnings("unchecked")

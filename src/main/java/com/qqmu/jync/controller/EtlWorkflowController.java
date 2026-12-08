@@ -75,6 +75,7 @@ public class EtlWorkflowController {
     private final EtlTaskRepository tasks;
     private final ObjectMapper objectMapper;
     private final MessageSource messages;
+    private final com.qqmu.jync.service.AdminAuditService audit;
 
     /** Optional for unit tests; the editor's SCRIPT palette reads it when present. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -82,12 +83,14 @@ public class EtlWorkflowController {
 
     public EtlWorkflowController(EtlWorkflowService service, EtlWorkflowRunner runner,
                                  EtlTaskRepository tasks, ObjectMapper objectMapper,
-                                 MessageSource messages) {
+                                 MessageSource messages,
+                                 com.qqmu.jync.service.AdminAuditService audit) {
         this.service = service;
         this.runner = runner;
         this.tasks = tasks;
         this.objectMapper = objectMapper;
         this.messages = messages;
+        this.audit = audit;
     }
 
     @GetMapping
@@ -185,8 +188,15 @@ public class EtlWorkflowController {
     @PostMapping("/save")
     @ResponseBody
     public ResponseEntity<Map<String, Object>> save(@RequestBody EtlWorkflowForm form) {
+        boolean isNew = form.getId() == null;
         try {
             EtlWorkflow saved = service.save(form, AccessGuard.current());
+            // A SCRIPT node is arbitrary SQL on a saved connection; the trail records the
+            // node-kind shape (who changed what kind of node), never the SQL text itself —
+            // same rule as the assistant's confirmed actions.
+            audit.record(com.qqmu.jync.model.AuditAction.ETL_WORKFLOW_SAVE,
+                    saveDetail(isNew ? "@created" : "@updated", saved.getName(),
+                            kindCounts(form.getNodes())));
             return ResponseEntity.ok(Map.of("id", saved.getId()));
         } catch (IllegalArgumentException | IllegalStateException e) {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST)
@@ -194,10 +204,64 @@ public class EtlWorkflowController {
         }
     }
 
+    /** Assembles the save-detail args: marker, name, then the five counts. */
+    private static String saveDetail(String marker, String name, String[] counts) {
+        String[] args = new String[counts.length + 2];
+        args[0] = marker;
+        args[1] = name;
+        System.arraycopy(counts, 0, args, 2, counts.length);
+        return com.qqmu.jync.service.audit.AuditDetail.of("audit.detail.etlWorkflowSave", args);
+    }
+
+    /** "total,task,condition,script,notify" for the save audit detail. */
+    private static String[] kindCounts(List<EtlWorkflowForm.Node> nodes) {
+        int task = 0;
+        int condition = 0;
+        int script = 0;
+        int notify = 0;
+        for (EtlWorkflowForm.Node node : nodes == null ? List.<EtlWorkflowForm.Node>of() : nodes) {
+            switch (com.qqmu.jync.model.EtlWorkflowNodeKind.parse(node.getKind())) {
+                case TASK -> task++;
+                case CONDITION -> condition++;
+                case SCRIPT -> script++;
+                case NOTIFY -> notify++;
+            }
+        }
+        return counts(task, condition, script, notify);
+    }
+
+    /** Same shape as {@link #kindCounts} for the import path, which saves entities. */
+    private static String[] kindCountsOf(List<EtlWorkflowNode> nodes) {
+        int task = 0;
+        int condition = 0;
+        int script = 0;
+        int notify = 0;
+        for (EtlWorkflowNode node : nodes == null ? List.<EtlWorkflowNode>of() : nodes) {
+            switch (node.kindOrDefault()) {
+                case TASK -> task++;
+                case CONDITION -> condition++;
+                case SCRIPT -> script++;
+                case NOTIFY -> notify++;
+            }
+        }
+        return counts(task, condition, script, notify);
+    }
+
+    private static String[] counts(int task, int condition, int script, int notify) {
+        int total = task + condition + script + notify;
+        return new String[]{String.valueOf(total), String.valueOf(task),
+                String.valueOf(condition), String.valueOf(script), String.valueOf(notify)};
+    }
+
     @PostMapping("/{id}/delete")
     public String delete(@PathVariable Long id, RedirectAttributes flash) {
+        String name = service.findById(id).map(EtlWorkflow::getName).orElse(null);
         try {
             service.delete(id, AccessGuard.current());
+            audit.record(com.qqmu.jync.model.AuditAction.ETL_WORKFLOW_DELETE,
+                    com.qqmu.jync.service.audit.AuditDetail.of(
+                            "audit.detail.etlWorkflowDelete",
+                            name == null ? String.valueOf(id) : name));
             flash.addFlashAttribute("message", "msg.etl.workflow.deleted");
         } catch (IllegalArgumentException | IllegalStateException e) {
             flash.addFlashAttribute("error", e.getMessage());
@@ -215,6 +279,12 @@ public class EtlWorkflowController {
         AccessGuard.current().requireEditable(workflow.getOwnerUsername());
         try {
             EtlWorkflowRun run = runner.start(workflow, "MANUAL");
+            // Only hand-started runs land here; a scheduled fire goes through the runner
+            // directly and is attributable through the run row's trigger type.
+            audit.record(com.qqmu.jync.model.AuditAction.ETL_WORKFLOW_RUN,
+                    com.qqmu.jync.service.audit.AuditDetail.of(
+                            "audit.detail.etlWorkflowRun", workflow.getName(),
+                            String.valueOf(run.getId())));
             flash.addFlashAttribute("message", "msg.etl.workflow.started");
             return "redirect:/etl/workflows/" + id + "?run=" + run.getId();
         } catch (IllegalArgumentException | IllegalStateException e) {
@@ -239,6 +309,10 @@ public class EtlWorkflowController {
         }
         AccessGuard.current().requireEditable(workflow.getOwnerUsername());
         runner.cancel(runId);
+        audit.record(com.qqmu.jync.model.AuditAction.ETL_WORKFLOW_CANCEL,
+                com.qqmu.jync.service.audit.AuditDetail.of(
+                        "audit.detail.etlWorkflowCancel", workflow.getName(),
+                        String.valueOf(runId)));
         flash.addFlashAttribute("message", "msg.etl.workflow.canceling");
         return "redirect:/etl/workflows/" + run.getWorkflowId() + "?run=" + runId;
     }
@@ -346,6 +420,12 @@ public class EtlWorkflowController {
 
     @GetMapping("/{id}/export")
     public ResponseEntity<byte[]> export(@PathVariable Long id) {
+        // The JSON carries script SQL and node settings in plain text; the list page only
+        // renders the export button for writers, and the endpoint must not be looser than
+        // the UI (a viewer could otherwise fetch it by URL).
+        if (!AccessGuard.current().canWrite()) {
+            throw new org.springframework.security.access.AccessDeniedException("error.forbidden");
+        }
         String json = service.exportJson(id);
         String filename = "jync-workflow-" + id + ".json";
         return ResponseEntity.ok()
@@ -364,6 +444,9 @@ public class EtlWorkflowController {
         try {
             EtlWorkflow saved = service.importJson(
                     new String(file.getBytes(), StandardCharsets.UTF_8), AccessGuard.current());
+            audit.record(com.qqmu.jync.model.AuditAction.ETL_WORKFLOW_SAVE,
+                    saveDetail("@imported", saved.getName(),
+                            kindCountsOf(service.nodesOf(saved.getId()))));
             flash.addFlashAttribute("message", "msg.etl.workflow.imported");
             return "redirect:/etl/workflows/" + saved.getId() + "/edit";
         } catch (IOException | IllegalArgumentException e) {

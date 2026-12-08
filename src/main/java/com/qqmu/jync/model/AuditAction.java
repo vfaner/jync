@@ -95,6 +95,21 @@ public enum AuditAction {
     /** A local account was deleted (only once it owned nothing). */
     USER_DELETE,
     /**
+     * An ETL workflow (DAG) was created, updated or imported. The detail carries the
+     * node-kind counts, never script SQL or webhook material — same rule as the assistant's
+     * confirmed actions.
+     */
+    ETL_WORKFLOW_SAVE,
+    /** An ETL workflow and its run history were deleted. */
+    ETL_WORKFLOW_DELETE,
+    /**
+     * A workflow run was started by hand. Scheduled fires are not audited: they are not a
+     * user action, and the run row already carries the trigger type.
+     */
+    ETL_WORKFLOW_RUN,
+    /** A running workflow run was asked to stop. */
+    ETL_WORKFLOW_CANCEL,
+    /**
      * Legacy: the 系统配置 metadata-database connection tester wrote this before it was
      * removed. Kept so the append-only rows still load ({@code @Enumerated(STRING)} is
      * strict); nothing records it any more.
