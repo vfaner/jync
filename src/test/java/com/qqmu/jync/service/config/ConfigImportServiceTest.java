@@ -231,10 +231,12 @@ class ConfigImportServiceTest {
         EtlWorkflowNode n1 = new EtlWorkflowNode();
         n1.setWorkflowId(workflow.getId());
         n1.setTaskId(first.getId());
+        n1.setRetryCount(3);
         n1 = etlWorkflowNodes.save(n1);
         EtlWorkflowNode n2 = new EtlWorkflowNode();
         n2.setWorkflowId(workflow.getId());
         n2.setTaskId(second.getId());
+        n2.setRetryCount(1);
         n2 = etlWorkflowNodes.save(n2);
         EtlWorkflowEdge edge = new EtlWorkflowEdge();
         edge.setWorkflowId(workflow.getId());
@@ -265,7 +267,8 @@ class ConfigImportServiceTest {
                 });
         assertThat(etlWorkflows.findAll()).singleElement()
                 .satisfies(restored -> assertThat(restored.getName()).isEqualTo("nightly"));
-        assertThat(etlWorkflowNodes.findAll()).hasSize(2);
+        assertThat(etlWorkflowNodes.findAll()).extracting(EtlWorkflowNode::getRetryCount)
+                .containsExactlyInAnyOrder(3, 1);
         assertThat(etlWorkflowEdges.findAll()).singleElement()
                 .satisfies(restored -> assertThat(restored.getCondition())
                         .isEqualTo(EtlWorkflowEdgeCondition.FAILURE));

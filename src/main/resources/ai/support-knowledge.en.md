@@ -773,11 +773,11 @@ consume the JDBC pool.
   `SNAPSHOT` and then streams later changes; with it on, only changes after start are sent.
   Rebuilding the baseline republishes the snapshot. With tombstones enabled a DELETE has a
   `null` value so a compacted topic removes the key; JSON mode sends a normal DELETE event.
-- Fan-out: Kafka can be checked as an **additional business sink** on a JDBC-primary project;
-  the primary target must still be a JDBC database, and Kafka cannot be the fan-out primary.
-  Each Kafka target has its own worker, position and backlog. Editing its broker / topic / key
-  mode / snapshot switch requires stopping the project; the next start re-baselines and clears
-  stale transport events.
+- Fan-out: Kafka or RocketMQ can be checked as an **additional business sink** on a
+  JDBC-primary project; the primary target must still be a JDBC database, and an MQ target
+  cannot be the fan-out primary. Each MQ target has its own worker, position and backlog.
+  Editing a Kafka target's broker / topic / key mode / snapshot switch requires stopping the
+  project; the next start re-baselines and clears stale transport events.
 - Limits: Jync does not create business topics (create them first when broker auto-create is
   off); keyless tables are skipped by the baseline; no Schema Registry / Avro / Protobuf
   integration; Kafka is not a source; the internal fan-out transport (local queue or Redis
@@ -836,16 +836,17 @@ consume the JDBC pool.
 ## RocketMQ target and source
 
 - The MQ target form has a type selector: Kafka or RocketMQ. RocketMQ needs NameServer, topic
-  template, producer group, namespace, AccessKey/SecretKey and optional tags. Sends are
-  synchronous; DELETE is always JSON (no tombstone or compacted-topic semantics), and message
-  size is bounded by the broker.
+  template, producer group, namespace, AccessKey/SecretKey and optional tags. CDC target transactions send asynchronously (commit waits for every callback); ETL
+  writes remain one synchronous send per row. DELETE is always JSON (no tombstone or
+  compacted-topic semantics), and message size is bounded by the broker.
 - A RocketMQ source needs NameServer, topic, consumer group, tags and initial offset. The broker
   commits the consumer-group offset only after the target transaction, so delivery remains
   at-least-once. Precheck checks the NameServer, topic and target. A malformed message is
   skipped with an ERROR after its third delivery; target failures retry up to 1000 times, after
   which the broker moves the message to the DLQ for manual handling.
 - One broker + topic + consumer group may belong to one project only; after changing the target,
-  reset the RocketMQ group offsets as prompted. Fan-out currently supports Kafka targets only.
+  reset the RocketMQ group offsets as prompted. Kafka and RocketMQ targets can both be additional fan-out sinks (RocketMQ sends
+  DELETE as JSON); a RocketMQ source cannot fan out.
 
 ## ETL workflows (DAG orchestration)
 
@@ -878,7 +879,9 @@ consume the JDBC pool.
   its own schedule, so it is not a DAG node (split the tables into standalone tasks to orchestrate
   them); a task appears at most once per workflow. The detail page's "Execution flow" card always
   shows the DAG: grey "Not run" nodes without a run, colored borders once a run is selected. Deleting a task still referenced by a workflow is refused; remove the
-  node from the workflow first.
+  node from the workflow first. Each node can retry a failed attempt 0–10 times
+  (`sync.etl.workflow-retry-delay-ms`, default 1 s); success continues, exhaustion fails the
+  node and blocks its downstream.
 - Workflows export/import as JSON (nodes reference tasks by name; a missing task is an error,
   and several same-named standalone tasks the actor may reference make the import fail as
   ambiguous rather than picking one; batch members are ignored for this check); an enabled cron schedules runs and manual runs are always available.
@@ -1661,11 +1664,11 @@ When the source and target sit in two networks that cannot reach each other, two
 
 ## One source, many targets (fan-out)
 
-- **Supported sources**: log-based capture only (MySQL binlog, PostgreSQL logical decoding, Oracle / Dameng LogMiner, SQL Server CDC, YashanDB YStream). Polling and full-compare have no fan-out runner; a Redis cache target cannot be the primary target, and Kafka can only be an additional business sink, never the primary.
-- **How to configure**: on the project form, pick several targets in the single target box — the first chip is the primary, the rest are extras; the Kafka business-sink checkboxes add Kafka targets. Extra database targets must be connections the caller can edit (a direct POST naming someone else's connection is refused), with the TARGET role, and must not be the source or primary target. Changing the list requires the project to be stopped; adding a target clears the shared anchor so the next start re-runs the baseline for every target.
-- **How many**: 20 by default (1 primary + extra JDBC targets + Kafka targets); `sync.fanout.max-targets` (2–100) raises it, and an administrator can change it through the AI assistant. Later saves only; running projects are not stopped.
-- **Baseline**: the source is read once and rows are fanned out; keyless tables are skipped; each JDBC target creates its own tables and each Kafka target receives `SNAPSHOT` events. The baseline waits up to 5 minutes for each target to acknowledge the snapshot; after the timeout capture starts anyway, only acknowledged targets get the "baseline done" progress mark, and the lagging target's spool retains the snapshot and later events until it catches up. A 2 GB spool or a corrupt record stops that target and requires a re-baseline on the next start.
-- **DDL**: not applied automatically by default (same as single-target; it opens a change-log task). A single-target project may enable "Auto-add nullable CDC columns"; fan-out still requires manual execution. When an administrator runs the statement from the change log, it is rewritten for each JDBC target (schema, quoting, table mapping) and executed there; Kafka has no table structure and does not participate, and a failing JDBC target is named on the task and the task stays retryable. "Replay missing rows" also replays into every JDBC target. Cross-engine syntax differences must be adjusted by hand.
+- **Supported sources**: log-based capture only (MySQL binlog, PostgreSQL logical decoding, Oracle / Dameng LogMiner, SQL Server CDC, YashanDB YStream). Polling and full-compare have no fan-out runner; a Redis cache target cannot be the primary target, and Kafka / RocketMQ targets can only be additional business sinks, never the primary.
+- **How to configure**: on the project form, pick several targets in the single target box — the first chip is the primary, the rest are extras; the Kafka / RocketMQ business-sink checkboxes add MQ targets. Extra database targets must be connections the caller can edit (a direct POST naming someone else's connection is refused), with the TARGET role, and must not be the source or primary target. Changing the list requires the project to be stopped; adding a target clears the shared anchor so the next start re-runs the baseline for every target.
+- **How many**: 20 by default (1 primary + extra JDBC targets + Kafka / RocketMQ targets); `sync.fanout.max-targets` (2–100) raises it, and an administrator can change it through the AI assistant. Later saves only; running projects are not stopped.
+- **Baseline**: the source is read once and rows are fanned out; keyless tables are skipped; each JDBC target creates its own tables and each MQ target receives `SNAPSHOT` events. The baseline waits up to 5 minutes for each target to acknowledge the snapshot; after the timeout capture starts anyway, only acknowledged targets get the "baseline done" progress mark, and the lagging target's spool retains the snapshot and later events until it catches up. A 2 GB spool or a corrupt record stops that target and requires a re-baseline on the next start.
+- **DDL**: not applied automatically by default (same as single-target; it opens a change-log task). A single-target project may enable "Auto-add nullable CDC columns"; fan-out still requires manual execution. When an administrator runs the statement from the change log, it is rewritten for each JDBC target (schema, quoting, table mapping) and executed there; Kafka / RocketMQ targets have no table structure and do not participate, and a failing JDBC target is named on the task and the task stays retryable. "Replay missing rows" also replays into every JDBC target. Cross-engine syntax differences must be adjusted by hand.
 - **Auto-sync new tables**: with the switch on, tables created while running join per engine — MySQL binlog at start/reconnect; PG, LogMiner, SQL Server and YStream scan every minute. Oracle tables get ALL COLUMN LOGGING automatically (needs ALTER privilege); Dameng is covered by its system parameter; SQL Server creates a capture instance reusing the role of an existing one; YStream adds the table to the running service after enabling supplemental logging. An extra target creates and reloads the table on its first change.
 - **Target self-heal**: a missing **table** on an extra JDBC target is recreated from the source structure, reloaded and the buffered transaction replayed; Kafka has no table structure and needs no repair; a missing **column** is not repaired automatically — that worker stops, the backlog grows, and a replay happens after the column is aligned manually. Hitting the spool cap or an undecodable record is fatal for the run and requires a re-baseline next start.
 - **Event transport**: task detail → sync options → internal event queue. It is only for Jync capture → target workers and is not the Kafka business sink:

@@ -449,6 +449,9 @@ public class ConfigImportService {
                         entity.setTaskId(map(taskIds, node.taskId()));
                         entity.setPosX(node.x());
                         entity.setPosY(node.y());
+                        // Same 0..10 clamp as the editor/service save path.
+                        entity.setRetryCount(node.retry() == null ? 0
+                                : Math.max(0, Math.min(10, node.retry())));
                         nodeIds.put(node.id(), etlWorkflowNodes.save(entity).getId());
                     }
                 }

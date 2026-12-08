@@ -313,7 +313,8 @@ public class ConfigExportService {
             for (EtlWorkflowNode node : etlWorkflowNodes
                     .findByWorkflowIdOrderByIdAsc(workflow.getId())) {
                 nodes.add(new ConfigPackageDtos.EtlWorkflowNodeDto(node.getId(),
-                        node.getTaskId(), node.getPosX(), node.getPosY()));
+                        node.getTaskId(), node.getPosX(), node.getPosY(),
+                        node.getRetryCount() == null ? 0 : node.getRetryCount()));
             }
             java.util.List<ConfigPackageDtos.EtlWorkflowEdgeDto> edges = new java.util.ArrayList<>();
             for (EtlWorkflowEdge edge : etlWorkflowEdges

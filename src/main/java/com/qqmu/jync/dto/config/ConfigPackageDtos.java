@@ -335,7 +335,8 @@ public final class ConfigPackageDtos {
     public record EtlWorkflowNodeDto(Long id,
                                      Long taskId,
                                      Integer x,
-                                     Integer y) {
+                                     Integer y,
+                                     Integer retry) {
     }
 
     public record EtlWorkflowEdgeDto(Long fromNodeId,
