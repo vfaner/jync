@@ -58,6 +58,9 @@
     </div>
 
     <div class="wf-editor">
+        <!--/* 左栏三张卡（任务面板、内置节点、节点设置）包成一列：.wf-editor 是两列网格，
+               四张平铺的卡会被排成 2×2，画布挤进左下窄列。 */-->
+        <div class="wf-side">
         <div class="card wf-palette-card">
             <div class="card-head"><h2><svg class="ico"><use href="#list-check"/></svg>
                 <span th:text="#{wf.palette}">ETL tasks</span></h2></div>
@@ -82,7 +85,7 @@
             </div>
         </div>
 
-        <div class="card wf-palette-card" style="margin-top:14px">
+        <div class="card wf-palette-card">
             <div class="card-head"><h2><svg class="ico"><use href="#diagram-3"/></svg>
                 <span th:text="#{wf.palette.builtin}">Built-in nodes</span></h2></div>
             <div class="card-body">
@@ -104,7 +107,7 @@
             </div>
         </div>
 
-        <div class="card wf-palette-card" style="margin-top:14px" id="wf-node-config" hidden>
+        <div class="card wf-palette-card" id="wf-node-config" hidden>
             <div class="card-head"><h2><svg class="ico"><use href="#pencil"/></svg>
                 <span th:text="#{wf.node.config}">Node settings</span></h2></div>
             <div class="card-body">
@@ -113,6 +116,19 @@
                     <input class="input mono" id="wf-node-expr" maxlength="500"
                            placeholder="rowsWritten > 0">
                     <div class="help" th:text="#{wf.condition.hint}">Metric comparison.</div>
+                    <!--/* 指标名对运维是黑话：折叠展开每个指标的真实口径，
+                           默认收起以免窄栏被长文占满。 */-->
+                    <details class="wf-metrics-help">
+                        <summary th:text="#{wf.condition.metricsTitle}">Metric meanings</summary>
+                        <ul>
+                            <li th:text="#{wf.condition.metric.rowsRead}">rowsRead</li>
+                            <li th:text="#{wf.condition.metric.rowsWritten}">rowsWritten</li>
+                            <li th:text="#{wf.condition.metric.durationMs}">durationMs</li>
+                            <li th:text="#{wf.condition.metric.nodesSucceeded}">nodesSucceeded</li>
+                            <li th:text="#{wf.condition.metric.nodesFailed}">nodesFailed</li>
+                            <li th:text="#{wf.condition.metric.nodesTotal}">nodesTotal</li>
+                        </ul>
+                    </details>
                 </div>
                 <div class="field" id="wf-config-script" hidden>
                     <label for="wf-node-script-conn" th:text="#{wf.script.connection}">Connection</label>
@@ -149,6 +165,7 @@
                     <div class="help" th:text="#{wf.notify.webhookHint}">Stored encrypted.</div>
                 </div>
             </div>
+        </div>
         </div>
 
         <div class="card wf-canvas-card">

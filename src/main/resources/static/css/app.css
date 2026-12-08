@@ -372,8 +372,21 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 .wf-editor { display: grid; grid-template-columns: 280px 1fr; gap: 16px; align-items: start;
   margin-top: 18px; }
 @media (max-width: 900px) { .wf-editor { grid-template-columns: 1fr; } }
+/* 左栏包一层：任务面板 / 内置节点 / 节点设置纵向堆叠，保证 .wf-editor 的两列网格里
+   只有「左栏 + 画布」两个子项；卡片直接平铺会被排成 2×2 把画布挤进窄列。 */
+/* 左栏吸顶且有视口高度上限：任务再多时「内置节点」「节点设置」不会被顶到折叠线以下，
+   超高时左栏自己滚动，画布列照常占满右侧。 */
+.wf-side { display: flex; flex-direction: column; gap: 14px; min-width: 0;
+  position: sticky; top: calc(var(--nav-h) + 16px);
+  max-height: calc(100vh - var(--nav-h) - 32px); overflow: auto; }
 .wf-palette { list-style: none; margin: 10px 0 0; padding: 0; display: flex;
-  flex-direction: column; gap: 6px; max-height: 480px; overflow: auto; }
+  flex-direction: column; gap: 6px; max-height: 240px; overflow: auto; }
+.wf-metrics-help { margin-top: 6px; }
+.wf-metrics-help summary { cursor: pointer; color: var(--brand); font-size: 12.5px;
+  font-weight: 600; }
+.wf-metrics-help ul { list-style: none; margin: 6px 0 0; padding: 0; display: flex;
+  flex-direction: column; gap: 4px; }
+.wf-metrics-help li { font-size: 12px; color: var(--ink-mute); line-height: 1.5; }
 .wf-palette li { display: flex; gap: 8px; align-items: center; padding: 8px 10px;
   border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
   cursor: grab; font-size: 13px; }

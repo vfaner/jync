@@ -267,8 +267,14 @@
   function showNodeConfig(node) {
     if (!configCard) return;
     var builtin = node && node.kind && node.kind !== 'TASK';
+    var wasHidden = configCard.hidden;
     configCard.hidden = !builtin;
     if (!builtin) return;
+    if (wasHidden) {
+      // The settings card sits at the bottom of the left column; with a long task palette
+      // it can be below the fold when it appears, which reads as "nothing happened".
+      configCard.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
     configCondition.hidden = node.kind !== 'CONDITION';
     configScript.hidden = node.kind !== 'SCRIPT';
     configNotify.hidden = node.kind !== 'NOTIFY';
