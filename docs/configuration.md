@@ -123,6 +123,8 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.content-audit-timeout-seconds` | `60` | 单次内容校验查询的语句超时（秒） |
 | `sync.etl.run-timeout-seconds` | `0` | ETL 单次运行的总时长上限（秒）；超时请求取消当前运行，`0` 不设上限 |
 | `sync.etl.history-retention-days` | `180` | ETL 任务/批次运行历史保留天数；`0` 不自动清理 |
+| `sync.etl.workflow-retention-days` | `180` | ETL 工作流运行历史（含节点运行行）保留天数；`0` 不自动清理，运行中的执行不会被删 |
+| `sync.migration.history-retention-days` | `180` | 专属迁移运行历史（含逐索引明细）保留天数；`0` 不自动清理 |
 
 > 内容校验只报告差异，不修复目标。它要求表有主键、走增量策略、首次全量已完成，并默认排除 LOB/JSON/XML 等不可比列；抽样与排除规则见[已知限制](known-limitations.md) 3.7 节。
 

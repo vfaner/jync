@@ -32,16 +32,24 @@ public class LogRetentionTool implements SupportTool {
     private final MetricsProperties metrics;
     private final int logMaxHistoryDays;
     private final int etlHistoryDays;
+    private final int etlWorkflowHistoryDays;
+    private final int migrationHistoryDays;
 
     public LogRetentionTool(SyncProperties sync, MetricsProperties metrics,
                             @Value("${logging.logback.rollingpolicy.max-history:30}")
                             int logMaxHistoryDays,
                             @Value("${sync.etl.history-retention-days:180}")
-                            int etlHistoryDays) {
+                            int etlHistoryDays,
+                            @Value("${sync.etl.workflow-retention-days:180}")
+                            int etlWorkflowHistoryDays,
+                            @Value("${sync.migration.history-retention-days:180}")
+                            int migrationHistoryDays) {
         this.sync = sync;
         this.metrics = metrics;
         this.logMaxHistoryDays = logMaxHistoryDays;
         this.etlHistoryDays = etlHistoryDays;
+        this.etlWorkflowHistoryDays = etlWorkflowHistoryDays;
+        this.migrationHistoryDays = migrationHistoryDays;
     }
 
     public String name() {
@@ -52,10 +60,13 @@ public class LogRetentionTool implements SupportTool {
         return "Read the retention windows currently in effect: change-log days "
                 + "(sync.change-log-retention-days), audit-log days (sync.audit-retention-days), "
                 + "application-log days (logback max-history), metrics days "
-                + "(metrics.retention-days) and ETL run/batch history days "
-                + "(sync.etl.history-retention-days). Use when asked how long logs, metrics or "
-                + "ETL history are kept, why old entries disappeared, or whether a date purge is "
-                + "allowed. No arguments. Cheap; deleting logs itself is a manual action.";
+                + "(metrics.retention-days), ETL run/batch history days "
+                + "(sync.etl.history-retention-days), ETL workflow history days "
+                + "(sync.etl.workflow-retention-days) and migration history days "
+                + "(sync.migration.history-retention-days). Use when asked how long logs, "
+                + "metrics or run history are kept, why old entries disappeared, or whether a "
+                + "date purge is allowed. No arguments. Cheap; deleting logs itself is a "
+                + "manual action.";
     }
 
     public Map<String, Object> parameters() {
@@ -73,6 +84,8 @@ public class LogRetentionTool implements SupportTool {
         out.put("applicationLogDays", logMaxHistoryDays);
         out.put("metricsDays", metrics.getRetentionDays());
         out.put("etlHistoryDays", etlHistoryDays);
+        out.put("etlWorkflowHistoryDays", etlWorkflowHistoryDays);
+        out.put("migrationHistoryDays", migrationHistoryDays);
         out.put("datePurgeAllowedOn", "change log (sync / ETL task runs / ETL batch runs / "
                 + "dedicated migration), audit log and system log pages "
                 + "(up to the last completed day; today is never purgeable)");

@@ -215,6 +215,13 @@ sync:
   # Workflow coordinator threads. A coordinator parks while its nodes occupy ETL workers,
   # so this bounds concurrently active DAGs, not nodes.
   workflow-coordinators: 2
+  # Run-history retention for the daily pruners; 0 disables that store's cleanup.
+  # Workflow runs delete their node rows too, and RUNNING rows are never pruned.
+  etl:
+    history-retention-days: 180
+    workflow-retention-days: 180
+  migration:
+    history-retention-days: 180
   # JDBC batch size for incremental windows and CDC replay (live traffic; keep it small)
   batch-size: 500
   # Fetch size hint applied to incremental source result sets
