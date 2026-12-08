@@ -318,6 +318,25 @@ class ProjectServiceFanoutTest {
     }
 
     @Test
+    void rocketMqFanoutTargetsAreAcceptedToo() {
+        project(DatabaseType.MYSQL);
+        givenConfig(CaptureStrategy.BINLOG_CDC);
+        com.qqmu.jync.repository.KafkaTargetRepository kafkaRepository =
+                mock(com.qqmu.jync.repository.KafkaTargetRepository.class);
+        com.qqmu.jync.model.KafkaTarget rocket = new com.qqmu.jync.model.KafkaTarget();
+        rocket.setId(8L);
+        rocket.setName("rocket-events");
+        rocket.setMqType(com.qqmu.jync.model.MqType.ROCKETMQ);
+        when(kafkaRepository.findById(8L)).thenReturn(Optional.of(rocket));
+        org.springframework.test.util.ReflectionTestUtils.setField(service,
+                "kafkaTargetRepository", kafkaRepository);
+
+        service.configureFanout(1L, List.of(), List.of(8L), "SPOOL", null);
+
+        assertThat(savedConfig().getFanoutKafkaTargetIds()).containsExactly(8L);
+    }
+
+    @Test
     void anUnchangedTargetListDoesNotResetTheAnchor() {
         Project project = project(DatabaseType.MYSQL);
         project.setSyncConfig("{}");

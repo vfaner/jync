@@ -1009,8 +1009,7 @@ public class ProjectService {
             for (Long kafkaId : cleanKafka) {
                 com.qqmu.jync.model.KafkaTarget target = kafkaTargetRepository
                         .findById(kafkaId).orElse(null);
-                if (target == null
-                        || target.getMqTypeOrDefault() != com.qqmu.jync.model.MqType.KAFKA) {
+                if (target == null) {
                     throw new IllegalArgumentException("error.project.fanout.invalid");
                 }
             }
@@ -1827,12 +1826,10 @@ public class ProjectService {
                 }
                 com.qqmu.jync.model.KafkaTarget extra = kafkaTargetRepository == null
                         ? null : kafkaTargetRepository.findById(kafkaId).orElse(null);
-                if (extra == null
-                        || extra.getMqTypeOrDefault() != com.qqmu.jync.model.MqType.KAFKA
-                        || !actor.canEdit(extra.getOwnerUsername())) {
-                    // The fan-out applier speaks the Kafka protocol; a RocketMQ extra target
-                    // would silently never receive the shared stream. A foreign owner's
-                    // sink must not receive this project's stream either.
+                if (extra == null || !actor.canEdit(extra.getOwnerUsername())) {
+                    // Kafka and RocketMQ are both valid fan-out sinks (each applier speaks
+                    // its own protocol), but a foreign owner's sink must not receive this
+                    // project's stream.
                     throw new IllegalStateException("error.project.fanout.invalid");
                 }
             }

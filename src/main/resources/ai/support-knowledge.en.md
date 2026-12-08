@@ -838,10 +838,11 @@ consume the JDBC pool.
 - The MQ target form has a type selector: Kafka or RocketMQ. RocketMQ needs NameServer, topic
   template, producer group, namespace, AccessKey/SecretKey and optional tags. CDC target transactions send asynchronously (commit waits for every callback); ETL
   writes remain one synchronous send per row. DELETE is always JSON (no tombstone or
-  compacted-topic semantics), and message size is bounded by the broker. The target topic
-  must already exist, or the broker must enable autoCreateTopicEnable and return a route for
-  a brand-new topic immediately; otherwise the first send fails with
-  `No route info of this topic`, so create it with mqadmin updateTopic first.
+  compacted-topic semantics), and message size is bounded by the broker. The target topic may be created up front, or the broker's autoCreateTopicEnable creates it
+  on the first send. A broker that has just started may not have registered its route yet;
+  the first send then reports `No route info of this topic` and the transaction is replayed
+  at-least-once, succeeding on the next round. mqadmin updateTopic also works for pre-creating
+  the topic while troubleshooting.
 - A RocketMQ source needs NameServer, topic, consumer group, tags and initial offset. The broker
   commits the consumer-group offset only after the target transaction, so delivery remains
   at-least-once. Precheck checks the NameServer, topic and target. A malformed message is
@@ -894,7 +895,9 @@ consume the JDBC pool.
   Runs left RUNNING by a crash are swept every minute (older RUNNING rows of the same workflow,
   created after lease expiry, are closed too). Batch members cannot be nodes - a batch owns sequential execution, shared connections and
   its own schedule, so it is not a DAG node (split the tables into standalone tasks to orchestrate
-  them); a task appears at most once per workflow. The detail page's "Execution flow" card always
+  them); a task appears at most once per workflow. The trend card switches between last 20 / 7 / 30 / 90 days; long windows bucket into 6-hour
+  or daily averages so a frequent scheduler still covers the whole window. The detail page's
+  "Execution flow" card always
   shows the DAG: grey "Not run" nodes without a run, colored borders once a run is selected. Deleting a task still referenced by a workflow is refused; remove the
   node from the workflow first. Task, script and notify nodes can retry a failed attempt 0–10
   times (`sync.etl.workflow-retry-delay-ms`, default 1 s); conditions are not retried. Success
