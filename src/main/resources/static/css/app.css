@@ -526,6 +526,12 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 }
 .page-head h1 { font-size: 23px; font-weight: 800; letter-spacing: -.5px; margin: 0 0 5px; }
 .page-head .sub { font-size: 13.5px; color: var(--ink-mute); margin: 0; }
+/* 工作流入口做成副标题里的文字链：不占动作栏按钮位（那排只放本页动作），
+   又保留从任务页一键过去的路径。老内核不认 flex gap，图标与文字间距用 margin。 */
+.page-head .sub-link { display: inline-flex; align-items: center; margin-left: 10px;
+  color: var(--brand); font-weight: 600; text-decoration: none; }
+.page-head .sub-link .ico { margin-right: 4px; }
+.page-head .sub-link:hover { text-decoration: underline; }
 /* flex gap 需 Chromium 84+，老内核（360/QQ/奇安信常见旧壳）不认，按钮会贴在一起。
    下面这几条按钮条/表单条统一改用 margin 制造间距，各内核表现一致；
    .page-actions/.btn-row 末尾的负 margin 抵消换行时多出的下边距。 */

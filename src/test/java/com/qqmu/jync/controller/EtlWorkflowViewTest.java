@@ -78,6 +78,9 @@ class EtlWorkflowViewTest {
         assertThat(html).contains("ec-daily")
                 .contains("/etl/workflows/1/edit")
                 .contains("/etl/workflows/1/export")
+                // Workflows own their nav entry: the menu highlights them, not the tasks page.
+                .contains("menu-item is-active\" href=\"/etl/workflows\"")
+                .doesNotContain("menu-item is-active\" href=\"/etl\"")
                 .doesNotContain("??wf.");
     }
 

@@ -8,7 +8,13 @@
     <div class="page-head">
         <div>
             <h1 th:text="#{etl.title}">ETL tasks</h1>
-            <p class="sub" th:text="#{etl.listHint}">Copy the rows of your own extraction SQL on a schedule.</p>
+            <p class="sub">
+                <span th:text="#{etl.listHint}">Copy the rows of your own extraction SQL on a schedule.</span>
+                <a class="sub-link" th:href="@{/etl/workflows}">
+                    <svg class="ico"><use href="#diagram-3-fill"/></svg>
+                    <span th:text="#{etl.workflowEntry}">ETL workflows</span>
+                </a>
+            </p>
         </div>
         <div class="page-actions">
             <th:block th:if="${canWrite}">
@@ -24,9 +30,6 @@
                            onchange="this.form.submit()">
                 </label>
             </form>
-            <a class="btn btn-ghost btn-sm" th:href="@{/etl/workflows}">
-                <svg class="ico"><use href="#diagram-3"/></svg><span th:text="#{wf.title}">Workflows</span>
-            </a>
             <a class="btn btn-ghost btn-sm"
                th:href="@{/etl/batches/new(returnTo=${returnTo})}">
                 <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{etl.batch.new}">New batch</span>

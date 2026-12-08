@@ -88,6 +88,9 @@ class EtlListViewTest {
                 .contains("10 条/页")
                 .doesNotContain("data-role=\"etl-batches\"")
                 .contains("id=\"etl-live\"")
+                // The workflow entry lives in the page subtitle and in the sync-tasks
+                // menu, not in the action toolbar: that row is for actions on this page.
+                .contains("class=\"sub-link\" href=\"/etl/workflows\"")
                 .contains("fetch(window.location.href");
 
         when(etlBatchService.searchBatches(any(), any(), any(), any())).thenReturn(List.of(batch));

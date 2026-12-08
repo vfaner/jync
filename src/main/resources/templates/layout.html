@@ -63,6 +63,7 @@
                    里」，展开下拉时当前页对应的子项同时点亮，告诉用户自己站在哪一页。 */-->
             <div class="nav-group nav-links-group"
                  th:classappend="${activeNav == 'projects' or activeNav == 'etl'
+                                  or activeNav == 'etl-workflows'
                                   or activeNav == 'migrations'} ? 'is-active' : ''">
                 <button type="button" class="nav-trigger nav-link-trigger"
                         aria-haspopup="true" aria-expanded="false">
@@ -78,6 +79,10 @@
                     <a class="menu-item" th:href="@{/etl}" th:classappend="${activeNav == 'etl'} ? 'is-active' : ''">
                         <svg class="ico"><use href="#arrow-repeat"/></svg>
                         <span th:text="#{nav.etl}">ETL tasks</span>
+                    </a>
+                    <a class="menu-item" th:href="@{/etl/workflows}" th:classappend="${activeNav == 'etl-workflows'} ? 'is-active' : ''">
+                        <svg class="ico"><use href="#diagram-3-fill"/></svg>
+                        <span th:text="#{nav.etlWorkflows}">ETL workflows</span>
                     </a>
                     <a class="menu-item" th:href="@{/migrations}" th:classappend="${activeNav == 'migrations'} ? 'is-active' : ''">
                         <svg class="ico"><use href="#arrow-left-right"/></svg>
