@@ -465,7 +465,8 @@ class EtlWorkflowRunnerTest {
 
         EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
 
-        verify(actions).runScript(script);
+        verify(actions).runScript(org.mockito.ArgumentMatchers.eq(script),
+                org.mockito.ArgumentMatchers.anyLong());
         assertThat(statusOf(1L)).isEqualTo(EtlWorkflowNodeStatus.SUCCESS);
         assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
         // The built-in node never tries to take the task lease.
@@ -479,7 +480,8 @@ class EtlWorkflowRunnerTest {
         script.setScriptSql("UPDATE t SET flag = 1");
         graph(List.of(script), List.of());
         EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
-        doThrow(new java.sql.SQLException("boom")).when(actions).runScript(script);
+        doThrow(new java.sql.SQLException("boom")).when(actions).runScript(
+                org.mockito.ArgumentMatchers.eq(script), org.mockito.ArgumentMatchers.anyLong());
         org.springframework.test.util.ReflectionTestUtils.setField(
                 runner, "nodeActions", actions);
 

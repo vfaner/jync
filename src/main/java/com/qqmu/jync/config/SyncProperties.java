@@ -34,6 +34,7 @@ public class SyncProperties {
                 Math.min(60_000L, etl.workflowRetryDelayMs));
         etl.historyRetentionDays = Math.max(0, etl.historyRetentionDays);
         etl.workflowRetentionDays = Math.max(0, etl.workflowRetentionDays);
+        etl.scriptTimeoutSeconds = Math.max(0, Math.min(86_400, etl.scriptTimeoutSeconds));
         migration.historyRetentionDays = Math.max(0, migration.historyRetentionDays);
     }
 
@@ -83,6 +84,12 @@ public class SyncProperties {
          * 0 retries immediately; clamped to 0..60000 so a typo cannot stall a DAG.
          */
         private volatile long workflowRetryDelayMs = 1000L;
+        /**
+         * Statement timeout for a SCRIPT workflow node, in seconds; 0 leaves it to the
+         * driver. A hung SQL otherwise occupies one of the two ETL workers forever and
+         * blocks every later node in that DAG.
+         */
+        private volatile int scriptTimeoutSeconds = 300;
     }
 
     @Getter

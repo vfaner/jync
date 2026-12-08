@@ -222,6 +222,8 @@ sync:
     workflow-retention-days: 180
     # Delay between a failed workflow node attempt and its retry (ms); 0 retries immediately.
     workflow-retry-delay-ms: 1000
+    # SCRIPT node statement timeout (seconds); 0 leaves it to the driver.
+    script-timeout-seconds: 300
   migration:
     history-retention-days: 180
   # JDBC batch size for incremental windows and CDC replay (live traffic; keep it small)

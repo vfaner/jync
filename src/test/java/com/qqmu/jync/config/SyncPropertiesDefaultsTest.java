@@ -52,6 +52,33 @@ class SyncPropertiesDefaultsTest {
                 });
     }
 
+    /**
+     * These keys live under {@code sync.etl.*} / {@code sync.migration.*} in the YAML. A flat
+     * field would silently ignore them (the workflow retry delay shipped that way once), so
+     * this binds the documented paths end to end.
+     */
+    @Test
+    void nestedEtlAndMigrationKeysBind() {
+        new ApplicationContextRunner()
+                .withUserConfiguration(PropertiesConfig.class)
+                .withPropertyValues(
+                        "sync.etl.history-retention-days=30",
+                        "sync.etl.workflow-retention-days=45",
+                        "sync.etl.workflow-retry-delay-ms=2500",
+                        "sync.etl.script-timeout-seconds=120",
+                        "sync.migration.history-retention-days=60")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    SyncProperties properties = context.getBean(SyncProperties.class);
+                    assertThat(properties.getEtl().getHistoryRetentionDays()).isEqualTo(30);
+                    assertThat(properties.getEtl().getWorkflowRetentionDays()).isEqualTo(45);
+                    assertThat(properties.getEtl().getWorkflowRetryDelayMs()).isEqualTo(2500L);
+                    assertThat(properties.getEtl().getScriptTimeoutSeconds()).isEqualTo(120);
+                    assertThat(properties.getMigration().getHistoryRetentionDays())
+                            .isEqualTo(60);
+                });
+    }
+
     @Test
     void theRenamedKeyBindsToo() {
         new ApplicationContextRunner()

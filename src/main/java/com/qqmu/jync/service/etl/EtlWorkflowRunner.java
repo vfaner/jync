@@ -290,10 +290,12 @@ public class EtlWorkflowRunner {
         }
     }
 
-    /** Only TASK nodes own a task; a built-in node's run has nothing to cancel there. */
+    /** TASK nodes cancel through their task; a SCRIPT node cancels its live statement. */
     private void cancelTask(EtlWorkflowNodeRun nodeRun) {
         if (nodeRun.getTaskId() != null && nodeRun.getTaskId() > 0) {
             taskService.cancel(nodeRun.getTaskId());
+        } else if (nodeActions != null) {
+            nodeActions.cancelScript(nodeRun.getId());
         }
     }
 
@@ -760,7 +762,7 @@ public class EtlWorkflowRunner {
                                     .ifPresent(etlRun -> nodeRun.setEtlRunId(etlRun.getId()));
                         }
                     } else if (kind == EtlWorkflowNodeKind.SCRIPT) {
-                        requireActions().runScript(definition);
+                        requireActions().runScript(definition, nodeRun.getId());
                         success = true;
                     } else {
                         EtlWorkflowRun run = runs.findById(nodeRun.getRunId()).orElse(null);
