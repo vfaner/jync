@@ -881,7 +881,8 @@ consume the JDBC pool.
   shows the DAG: grey "Not run" nodes without a run, colored borders once a run is selected. Deleting a task still referenced by a workflow is refused; remove the
   node from the workflow first. Each node can retry a failed attempt 0–10 times
   (`sync.etl.workflow-retry-delay-ms`, default 1 s); success continues, exhaustion fails the
-  node and blocks its downstream.
+  node and blocks its downstream. A retry reruns the whole task: UPSERT is idempotent, while
+  APPEND-style writes may duplicate rows.
 - Workflows export/import as JSON (nodes reference tasks by name; a missing task is an error,
   and several same-named standalone tasks the actor may reference make the import fail as
   ambiguous rather than picking one; batch members are ignored for this check); an enabled cron schedules runs and manual runs are always available.
