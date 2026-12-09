@@ -1,0 +1,89 @@
+package com.qqmu.jync.service.etl;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+
+import com.qqmu.jync.model.EtlProgress;
+import com.qqmu.jync.model.EtlRunTrigger;
+import com.qqmu.jync.repository.EtlProgressRepository;
+
+class EtlRunRecoveryTest {
+
+    private final EtlProgressRepository repository = mock(EtlProgressRepository.class);
+    private final EtlTaskService tasks = mock(EtlTaskService.class);
+    private final EtlBatchService batches = mock(EtlBatchService.class);
+    private final EtlRunRecovery recovery = new EtlRunRecovery(repository, tasks, batches);
+
+    @Test
+    void staleTaskProgressIsRecordedAsFailure() {
+        EtlProgress progress = progress("task:1", 1L, null, EtlRunTrigger.SCHEDULE,
+                Instant.now().minus(Duration.ofMinutes(10)));
+        when(repository.findAll()).thenReturn(List.of(progress));
+
+        recovery.recover();
+
+        verify(tasks).recordFailure(eq(1L), contains("restart"), eq(EtlRunTrigger.SCHEDULE),
+                isNull());
+        verify(repository).deleteById("task:1");
+    }
+
+    @Test
+    void staleBatchProgressRecordsBatchCrash() {
+        EtlProgress progress = progress("batch:9", null, 9L, EtlRunTrigger.MANUAL,
+                Instant.now().minus(Duration.ofMinutes(5)));
+        when(repository.findAll()).thenReturn(List.of(progress));
+
+        recovery.recover();
+
+        verify(batches).recordCrash(eq(9L), contains("restart"), eq(EtlRunTrigger.MANUAL));
+        verify(repository).deleteById("batch:9");
+    }
+
+    @Test
+    void batchMemberProgressKeepsItsBatchRunId() {
+        EtlProgress progress = progress("task:2", 2L, 9L, EtlRunTrigger.SCHEDULE,
+                Instant.now().minus(Duration.ofMinutes(5)));
+        progress.setBatchRunId("run-9");
+        when(repository.findAll()).thenReturn(List.of(progress));
+
+        recovery.recover();
+
+        verify(tasks).recordFailure(eq(2L), contains("restart"), eq(EtlRunTrigger.SCHEDULE),
+                eq("run-9"));
+    }
+
+    @Test
+    void freshProgressFromAnotherNodeIsLeftAlone() {
+        EtlProgress progress = progress("task:3", 3L, null, EtlRunTrigger.SCHEDULE,
+                Instant.now().minusSeconds(5));
+        when(repository.findAll()).thenReturn(List.of(progress));
+
+        recovery.recover();
+
+        verify(tasks, never()).recordFailure(any(), any(), any(), any());
+        verify(repository, never()).deleteById(any());
+    }
+
+    private static EtlProgress progress(String key, Long taskId, Long batchId,
+                                        EtlRunTrigger trigger, Instant heartbeat) {
+        EtlProgress progress = new EtlProgress();
+        progress.setProgressKey(key);
+        progress.setTaskId(taskId);
+        progress.setBatchId(batchId);
+        progress.setTriggerType(trigger.name());
+        progress.setHeartbeatAt(heartbeat);
+        return progress;
+    }
+}

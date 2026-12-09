@@ -106,6 +106,17 @@ public class EtlRunner {
     public EtlRunResult run(EtlTask task, DatabaseConfig sourceConfig,
                             DatabaseConfig targetConfig, EtlConnectionProvider connections,
                             ProgressListener progress, EtlRunControl.Handle control) {
+        return run(task, sourceConfig, targetConfig, connections, progress, control, null);
+    }
+
+    /**
+     * @param leaseAlive checked between rows; false means another node has taken this task's
+     *                   lease over, so continuing would write the same target twice
+     */
+    public EtlRunResult run(EtlTask task, DatabaseConfig sourceConfig,
+                            DatabaseConfig targetConfig, EtlConnectionProvider connections,
+                            ProgressListener progress, EtlRunControl.Handle control,
+                            java.util.function.BooleanSupplier leaseAlive) {
         long rowsRead = 0;
         long rowsWritten = 0;
         // Labels of the result columns an existing target does not have. Empty when the table
@@ -339,6 +350,10 @@ public class EtlRunner {
                     }
 
                     while (true) {
+                        if (leaseAlive != null && !leaseAlive.getAsBoolean()) {
+                            return EtlRunResult.failure(rowsRead, rowsWritten, Side.PROGRAM,
+                                    "ETL lease lost; another node took this task over");
+                        }
                         if (control != null && control.isCancelled()) {
                             return EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason());
                         }

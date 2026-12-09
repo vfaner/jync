@@ -1053,6 +1053,7 @@ public class EtlBatchService {
         int skipped = 0;
         long rowsRead = 0;
         long rowsWritten = 0;
+        boolean leaseLost = false;
         try {
             // Canceled while queued: do not open the pools just to break out of the loop.
             if (!control.isCancelled()) {
@@ -1060,6 +1061,11 @@ public class EtlBatchService {
                         control.runToken());
                 try (EtlConnections connections = new EtlConnections(dataSourceManager)) {
                     for (EtlTask member : members) {
+                        if (guard.isLeaseLost(batchKey(batchId))) {
+                            // Another node owns the batch now; stop before writing beside it.
+                            leaseLost = true;
+                            break;
+                        }
                         if (control.isCancelled()) {
                             break;
                         }
@@ -1073,6 +1079,12 @@ public class EtlBatchService {
                             continue;
                         }
                         try {
+                            if (guard.isTaskLeaseLost(memberId)) {
+                                failed++;
+                                log.warn("ETL task {} inside batch {} lost its lease; skipped",
+                                        memberId, batchId);
+                                continue;
+                            }
                             EtlRunResult result = taskService.executeWithin(
                                     memberId, connections, trigger, batchRunId);
                             rowsRead += result.rowsRead();
@@ -1095,10 +1107,14 @@ public class EtlBatchService {
                 }
             }
 
+            if (leaseLost) {
+                failed = Math.max(failed, members.size() - ok - skipped);
+            }
             boolean canceled = control.isCancelled();
             recordRun(batch, batchRunId, startedAt, trigger, canceled,
                     canceled ? control.cancelReason() : null, members.size(), ok, failed,
-                    skipped, rowsRead, rowsWritten);
+                    skipped, rowsRead, rowsWritten,
+                    leaseLost ? "ETL lease lost; another node took this batch over" : null);
         } finally {
             progressStore.finishBatch(batchId);
             runControl.release(control);
@@ -1330,7 +1346,7 @@ public class EtlBatchService {
     private void recordRun(EtlBatch batch, String batchRunId, Instant startedAt,
                            EtlRunTrigger trigger, boolean canceled, String cancelReason,
                            int members, int ok, int failed, int skipped, long rowsRead,
-                           long rowsWritten) {
+                           long rowsWritten, String failureDetail) {
         // Re-read: the batch was loaded before the members ran, and a settings edit meanwhile
         // bumps @Version. Writing the pre-run snapshot would lose that edit or fail the merge,
         // turning a run that finished every member into "crashed outside the member loop".
@@ -1342,7 +1358,7 @@ public class EtlBatchService {
         }
         // A skipped member means its table was not refreshed, so the batch is not a clean success
         // even though nothing failed.
-        boolean success = failed == 0 && skipped == 0 && !canceled;
+        boolean success = failed == 0 && skipped == 0 && !canceled && failureDetail == null;
         // Nothing succeeded: the batch failed, not "partially succeeded". Keep the counts in
         // the FAILED line so the list badge and the run detail still say how much ran.
         boolean nothingSucceeded = ok == 0 && (failed > 0 || skipped > 0);
@@ -1356,7 +1372,8 @@ public class EtlBatchService {
                 ? "SUCCESS members=" + members + " read=" + rowsRead + " written=" + rowsWritten
                 : (nothingSucceeded ? "FAILED" : "PARTIAL") + " members=" + members
                 + " ok=" + ok + " failed=" + failed
-                + " skipped=" + skipped + " read=" + rowsRead + " written=" + rowsWritten);
+                + " skipped=" + skipped + " read=" + rowsRead + " written=" + rowsWritten
+                + (failureDetail == null ? "" : " error=" + failureDetail));
         batchRepository.save(batch);
 
         EtlBatchRun run = new EtlBatchRun();

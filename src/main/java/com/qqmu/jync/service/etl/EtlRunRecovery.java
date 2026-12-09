@@ -1,0 +1,95 @@
+package com.qqmu.jync.service.etl;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.stereotype.Service;
+
+import com.qqmu.jync.model.EtlProgress;
+import com.qqmu.jync.model.EtlRunTrigger;
+import com.qqmu.jync.repository.EtlProgressRepository;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * 补记进程被强杀时丢失的任务/批次终态。
+ *
+ * <p>扫描、批次成员、批次汇总都只在正常结束时写 {@code etl_run}/{@code etl_batch_run}；
+ * kill -9、容器被驱逐或 OOM 时进度行留着心跳，但历史里没有失败记录，页面继续显示上一次
+ * SUCCESS。启动时把心跳超过 {@link #STALE_AFTER} 的进度行补记为失败，与工作流的
+ * {@code recoverInterruptedRuns} 对齐；2 分钟阈值避免误伤同集群仍在运行的节点。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class EtlRunRecovery {
+
+    /** 心跳超过这个时长才视为“上一个进程留下的”；运行中的节点每几秒刷新一次。 */
+    static final Duration STALE_AFTER = Duration.ofMinutes(2);
+
+    private static final String DETAIL = "interrupted by application restart";
+
+    private final EtlProgressRepository progressRepository;
+    private final EtlTaskService taskService;
+    private final EtlBatchService batchService;
+
+    @EventListener(ApplicationReadyEvent.class)
+    public void onReady() {
+        recover();
+    }
+
+    /** 启动时调用一次；幂等（补记后删除进度行）。 */
+    public void recover() {
+        Instant cutoff = Instant.now().minus(STALE_AFTER);
+        List<EtlProgress> rows;
+        try {
+            rows = progressRepository.findAll();
+        } catch (RuntimeException e) {
+            log.warn("Could not scan stale ETL progress rows: {}", e.toString());
+            return;
+        }
+        for (EtlProgress progress : rows) {
+            if (progress.getHeartbeatAt() != null && progress.getHeartbeatAt().isAfter(cutoff)) {
+                continue;   // 可能是同集群另一个节点在跑
+            }
+            try {
+                recoverOne(progress);
+            } catch (RuntimeException e) {
+                log.warn("Could not recover interrupted ETL progress {}: {}",
+                        progress.getProgressKey(), e.toString());
+            }
+        }
+    }
+
+    private void recoverOne(EtlProgress progress) {
+        EtlRunTrigger trigger = parseTrigger(progress.getTriggerType());
+        String key = progress.getProgressKey() == null ? "" : progress.getProgressKey();
+        boolean batchAggregate = key.startsWith("batch:") && progress.getBatchId() != null;
+        if (batchAggregate) {
+            batchService.recordCrash(progress.getBatchId(), DETAIL, trigger);
+        } else if (progress.getTaskId() != null) {
+            // 批次成员的进度行也走这里：成员自己的历史同样需要一条失败记录。
+            taskService.recordFailure(progress.getTaskId(), DETAIL, trigger,
+                    progress.getBatchRunId());
+        }
+        progressRepository.deleteById(progress.getProgressKey());
+        log.warn("Recovered interrupted ETL {} ({}) as FAILED",
+                batchAggregate ? "batch " + progress.getBatchId() : "task " + progress.getTaskId(),
+                progress.getProgressKey());
+    }
+
+    private static EtlRunTrigger parseTrigger(String value) {
+        if (value == null || value.isBlank()) {
+            return EtlRunTrigger.MANUAL;
+        }
+        try {
+            return EtlRunTrigger.valueOf(value);
+        } catch (IllegalArgumentException e) {
+            return EtlRunTrigger.MANUAL;
+        }
+    }
+}

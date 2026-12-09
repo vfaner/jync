@@ -568,7 +568,11 @@ public class EtlTaskService {
                 ? provided : runControl.registerTask(id, task.getBatchId());
         EtlRunResult result;
         try {
-            if (control.isCancelled()) {
+            if (guard.isTaskLeaseLost(id)) {
+                // Another node owns this task now; running would write the same target twice.
+                result = EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM,
+                        "ETL lease lost; another node took this task over");
+            } else if (control.isCancelled()) {
                 // Canceled while queued: opening the pools and running pre-SQL would only do
                 // work the operator already stopped.
                 result = EtlRunResult.canceled(0, 0, control.cancelReason());
@@ -596,7 +600,7 @@ public class EtlTaskService {
                         result = runner.run(task, source, target, connections,
                                 (rowsRead, rowsWritten) ->
                                         progressStore.updateTask(id, rowsRead, rowsWritten),
-                                control);
+                                control, () -> !guard.isTaskLeaseLost(id));
                     }
                 } catch (IllegalArgumentException e) {
                     result = EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM, e.getMessage());
@@ -607,6 +611,11 @@ public class EtlTaskService {
             runControl.release(control);
         }
 
+        if (guard.isTaskLeaseLost(id) && result.success()) {
+            result = EtlRunResult.failure(result.rowsRead(), result.rowsWritten(),
+                    EtlRunResult.Side.PROGRAM,
+                    "ETL lease lost; another node took this task over");
+        }
         record(id, result, startedAt, trigger, batchRunId);
         return result;
     }

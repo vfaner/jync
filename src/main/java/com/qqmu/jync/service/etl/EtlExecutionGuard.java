@@ -330,6 +330,11 @@ public class EtlExecutionGuard {
         return lostLeases.contains(key);
     }
 
+    /** Task-slot convenience: {@link #isLeaseLost(String)} with the same key {@link #tryAcquire(Long)} uses. */
+    public boolean isTaskLeaseLost(Long taskId) {
+        return isLeaseLost(taskKey(taskId));
+    }
+
     /**
      * The live subset of {@code keys}: local slots plus one batched lease read. Same
      * fail-open rule as {@link #isLeased(String)} — an unreachable store reports the rest
