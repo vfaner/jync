@@ -91,7 +91,15 @@ public class CdcPositionStore {
      * cycle ends and when the run stops, so a graceful exit never leaves the newest
      * committed position only in memory.
      */
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    /**
+     * Optional transaction manager: with it, the commit happens INSIDE the try below, so a
+     * commit-time optimistic-lock failure is caught like any other flush failure instead of
+     * escaping through the proxy after the method returns. Unit-built stores fall back to
+     * the repository's own transaction.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.transaction.PlatformTransactionManager transactionManager;
+
     public void flush(Long projectId) {
         Pending pending = pendingByProject.get(projectId);
         if (pending == null) {
@@ -102,7 +110,13 @@ public class CdcPositionStore {
                 return;
             }
             try {
-                persist(projectId, pending, clock.getAsLong());
+                if (transactionManager != null) {
+                    new org.springframework.transaction.support.TransactionTemplate(transactionManager)
+                            .executeWithoutResult(status -> persist(projectId, pending,
+                                    clock.getAsLong()));
+                } else {
+                    persist(projectId, pending, clock.getAsLong());
+                }
             } catch (RuntimeException e) {
                 // The source transaction is already committed on the target and the buffer
                 // survives, so a failed flush must not fail the cycle: it retries at the

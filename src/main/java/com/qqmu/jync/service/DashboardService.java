@@ -81,10 +81,20 @@ public class DashboardService {
 
     @Transactional(readOnly = true)
     public Stats collect() {
-        return collect(Instant.now());
+        return collect(Instant.now(), true);
+    }
+
+    /** The 10-second live-stats fragment does not render the activity feed; skip its query. */
+    @Transactional(readOnly = true)
+    public Stats collectWithoutActivity() {
+        return collect(Instant.now(), false);
     }
 
     Stats collect(Instant now) {
+        return collect(now, true);
+    }
+
+    Stats collect(Instant now, boolean includeRecentChanges) {
         Stats stats = new Stats();
         stats.setProjectCount(projectRepository.count());
         stats.setEnabledProjectCount(projectRepository.countByEnabledTrue());
@@ -136,7 +146,9 @@ public class DashboardService {
                 + etlRunRepository.sumAffectedRowsBetween(windowStart, now));
 
         stats.setErrorTaskCount(taskStore.countByStatus(TaskStatus.ERROR));
-        stats.setRecentChanges(recentChanges());
+        if (includeRecentChanges) {
+            stats.setRecentChanges(recentChanges());
+        }
 
         // Only the rows actually shown (the first five) need per-project data, so slice first
         // and batch-fetch their tasks and row totals — the old code built every project's row

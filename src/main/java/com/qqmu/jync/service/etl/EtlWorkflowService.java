@@ -411,10 +411,10 @@ public class EtlWorkflowService {
             if (batch.isEmpty()) {
                 break;
             }
-            for (EtlWorkflowRun run : batch) {
-                nodeRuns.deleteByRunId(run.getId());
-                runs.delete(run);
-            }
+            // 每页两条批量语句，避免历史上千条运行时逐行 delete 的 O(N) 往返
+            List<Long> runIds = batch.stream().map(EtlWorkflowRun::getId).toList();
+            nodeRuns.deleteByRunIdIn(runIds);
+            runs.deleteByIdIn(runIds);
         }
         nodes.deleteByWorkflowId(id);
         edges.deleteByWorkflowId(id);
@@ -631,6 +631,11 @@ public class EtlWorkflowService {
             } catch (IllegalArgumentException e) {
                 throw new IllegalArgumentException("error.etl.cron.invalid");
             }
+        }
+        if (form.isEnabled()
+                && (form.getCronExpression() == null || form.getCronExpression().isBlank())) {
+            // 启用但没有 cron 的工作流不会注册触发器，页面却显示“已启用”，与任务/批次的校验对齐
+            throw new IllegalArgumentException("error.etl.cron.required");
         }
         if (form.getNodes() == null || form.getNodes().isEmpty()) {
             throw new IllegalArgumentException("error.etl.workflow.nodes.required");

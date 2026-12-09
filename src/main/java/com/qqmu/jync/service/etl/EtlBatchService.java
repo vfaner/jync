@@ -356,57 +356,65 @@ public class EtlBatchService {
         EtlBatch batch = batchRepository.findById(batchId)
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
         actor.requireEditable(batch.getOwnerUsername());
-        List<String> chosen = requireSelection(tables);
-        if (batch.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
-            return addKafkaTables(batch, chosen, actor);
-        }
-        DatabaseConfig source = EtlTaskValidation.validateConnections(databaseConfigService,
-                batch.getSourceDbId(), batch.getTargetDbId());
-        DatabaseConfig target = targetConfig(batch.getTargetDbId());
-        ConnectionCatalogService.Tables catalog = catalogService.listTables(batch.getSourceDbId());
-
-        List<EtlTask> existing = taskRepository.findByBatchIdOrderByIdAsc(batchId);
-        Set<String> taken = new LinkedHashSet<>();
-        for (EtlTask member : existing) {
-            if (member.getTargetTable() != null) {
-                taken.add(EtlSqlSupport.targetKey(target, member.getTargetTable()));
+        try (EtlExecutionGuard.MutationLease batchLease = guard.lockForMutation(batchKey(batchId))) {
+            if (!batchLease.acquired()) {
+                throw new IllegalStateException("error.etl.batch.running");
             }
-        }
-        List<String> ordered = validateTables(chosen, catalog, taken, target);
+            // 租约内重读：并发的 delete 可能已经删掉批次，直接插入成员会留下孤儿行
+            batch = batchRepository.findById(batchId)
+                    .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
+            List<String> chosen = requireSelection(tables);
+            if (batch.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
+                return addKafkaTables(batch, chosen, actor);
+            }
+            DatabaseConfig source = EtlTaskValidation.validateConnections(databaseConfigService,
+                    batch.getSourceDbId(), batch.getTargetDbId());
+            DatabaseConfig target = targetConfig(batch.getTargetDbId());
+            ConnectionCatalogService.Tables catalog = catalogService.listTables(batch.getSourceDbId());
 
-        // A new member follows the batch's intent when every existing member agrees on one
-        // mode; overwriting is the only mode that never needs per-table input, so mixed
-        // batches and range-overwrite batches keep it.
-        EtlWriteMode mode = inheritedWriteMode(existing);
-        List<String> sharedKeys = mode == EtlWriteMode.UPSERT ? sharedUpsertKeys(existing) : List.of();
-        Map<String, List<String>> derivedKeys = Map.of();
-        List<String> overwriteTables = List.of();
-        if (mode == EtlWriteMode.UPSERT && sharedKeys.isEmpty()) {
-            derivedKeys = deriveUpsertKeys(batch.getSourceDbId(), ordered, Map.of());
-            List<String> keyless = missingKeys(derivedKeys, ordered);
-            if (!keyless.isEmpty()) {
-                // Do not block the whole selection over one table without a primary key: the
-                // rest inherit upsert, the keyless ones join as overwrite (the historical
-                // default) and the flash names them.
-                overwriteTables = keyless;
-                if (keyless.size() == ordered.size()) {
-                    mode = EtlWriteMode.OVERWRITE;
-                    derivedKeys = Map.of();
+            List<EtlTask> existing = taskRepository.findByBatchIdOrderByIdAsc(batchId);
+            Set<String> taken = new LinkedHashSet<>();
+            for (EtlTask member : existing) {
+                if (member.getTargetTable() != null) {
+                    taken.add(EtlSqlSupport.targetKey(target, member.getTargetTable()));
                 }
             }
-        }
+            List<String> ordered = validateTables(chosen, catalog, taken, target);
 
-        List<EtlTask> created = buildMembers(batch, ordered, catalog.schema(), source,
-                mode, sharedKeys, derivedKeys);
-        for (EtlTask task : created) {
-            if (overwriteTables.contains(task.getTargetTable())) {
-                task.setWriteMode(EtlWriteMode.OVERWRITE);
-                task.setUpsertKeyColumns(null);
+            // A new member follows the batch's intent when every existing member agrees on one
+            // mode; overwriting is the only mode that never needs per-table input, so mixed
+            // batches and range-overwrite batches keep it.
+            EtlWriteMode mode = inheritedWriteMode(existing);
+            List<String> sharedKeys = mode == EtlWriteMode.UPSERT ? sharedUpsertKeys(existing) : List.of();
+            Map<String, List<String>> derivedKeys = Map.of();
+            List<String> overwriteTables = List.of();
+            if (mode == EtlWriteMode.UPSERT && sharedKeys.isEmpty()) {
+                derivedKeys = deriveUpsertKeys(batch.getSourceDbId(), ordered, Map.of());
+                List<String> keyless = missingKeys(derivedKeys, ordered);
+                if (!keyless.isEmpty()) {
+                    // Do not block the whole selection over one table without a primary key: the
+                    // rest inherit upsert, the keyless ones join as overwrite (the historical
+                    // default) and the flash names them.
+                    overwriteTables = keyless;
+                    if (keyless.size() == ordered.size()) {
+                        mode = EtlWriteMode.OVERWRITE;
+                        derivedKeys = Map.of();
+                    }
+                }
             }
+
+            List<EtlTask> created = buildMembers(batch, ordered, catalog.schema(), source,
+                    mode, sharedKeys, derivedKeys);
+            for (EtlTask task : created) {
+                if (overwriteTables.contains(task.getTargetTable())) {
+                    task.setWriteMode(EtlWriteMode.OVERWRITE);
+                    task.setUpsertKeyColumns(null);
+                }
+            }
+            taskRepository.saveAll(created);
+            events.publishEvent(new EtlBatchChangedEvent(batchId, false));
+            return new AddedTables(created.size(), overwriteTables);
         }
-        taskRepository.saveAll(created);
-        events.publishEvent(new EtlBatchChangedEvent(batchId, false));
-        return new AddedTables(created.size(), overwriteTables);
     }
 
     private AddedTables addKafkaTables(EtlBatch batch, List<String> chosen, AccessGuard actor) {

@@ -284,6 +284,17 @@ public class LogMinerSession implements AutoCloseable {
         boolean inDouble = false;
         for (int i = 0; i < end; i++) {
             char c = text.charAt(i);
+            // Oracle q-quote (q'[...]', q'{...}', q'!...!'): the content is verbatim and may
+            // contain apostrophes. Treating those apostrophes as string delimiters makes the
+            // statement look unterminated and the whole RS_ID gets dropped while the SCN
+            // still advances.
+            if ((c == 'q' || c == 'Q') && !inSingle && !inDouble) {
+                int qEnd = SqlRedoParser.qQuoteEnd(text, i);
+                if (qEnd > 0) {
+                    i = qEnd - 1;
+                    continue;
+                }
+            }
             if (c == '\'' && !inDouble) {
                 if (inSingle && i + 1 < text.length() && text.charAt(i + 1) == '\'') {
                     i++;                        // '' 转义，仍在字面量内部

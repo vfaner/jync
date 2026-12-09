@@ -254,6 +254,14 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 lastFailure.set(null);
                 connectedAtNs.set(0L);                             // R3b:本轮连接的存活计时从零起
                 CdcPosition resume = positionStore.find(projectId).orElse(null);
+                if (resume == null || !Boolean.TRUE.equals(resume.isBaselineDone())) {
+                    // Never connect without an anchor: the connector would start from the
+                    // source's CURRENT position and silently skip everything between the old
+                    // anchor and now (reset races, manual row deletion, meta-store outage).
+                    throw new IllegalStateException("CDC position for project " + projectId
+                            + " is missing or not baseline-done; refusing to resume from the"
+                            + " source's current position");
+                }
                 BinaryLogClient client = clientFactory.createClient(
                         ctx.getSourceConfig(), projectId, resume);
                 this.client = client;

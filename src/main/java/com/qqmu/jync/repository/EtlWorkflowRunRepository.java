@@ -58,6 +58,12 @@ public interface EtlWorkflowRunRepository extends JpaRepository<EtlWorkflowRun, 
 
     List<EtlWorkflowRun> findByStatus(EtlWorkflowRunStatus status);
 
+    /** Bulk delete used by the workflow-delete cleanup; one statement per page. */
+    @Modifying
+    @Transactional
+    @Query("delete from EtlWorkflowRun r where r.id in :ids")
+    int deleteByIdIn(@Param("ids") Collection<Long> ids);
+
     long countByWorkflowId(Long workflowId);
 
     long countByWorkflowIdAndStatus(Long workflowId, EtlWorkflowRunStatus status);

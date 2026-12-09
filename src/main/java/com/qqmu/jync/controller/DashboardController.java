@@ -97,7 +97,7 @@ public class DashboardController {
      */
     @GetMapping("/dashboard/live-stats")
     public String liveStatsFragment(Model model) {
-        model.addAttribute("stats", dashboardService.collect());
+        model.addAttribute("stats", dashboardService.collectWithoutActivity());
         return "dashboard :: liveStats";
     }
 

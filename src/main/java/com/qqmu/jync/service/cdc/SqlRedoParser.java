@@ -572,7 +572,7 @@ public class SqlRedoParser {
      * the closing quote; -1 when it is not a q-quote or is unterminated (callers then
      * fall back to plain-quote handling, exactly as before).
      */
-    static int qQuoteEnd(String s, int i) {
+    static int qQuoteEnd(CharSequence s, int i) {
         if (i + 2 >= s.length()) {
             return -1;
         }

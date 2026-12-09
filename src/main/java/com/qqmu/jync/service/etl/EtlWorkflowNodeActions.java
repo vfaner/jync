@@ -94,31 +94,38 @@ public class EtlWorkflowNodeActions {
             if (nodeRunId != null) {
                 running.put(nodeRunId, statement);
             }
+            // The pooled connection is auto-commit=true by default; a multi-statement script
+            // would then commit each statement and a later failure (or a retry) leaves half
+            // the side effects behind. Take an explicit transaction for the whole script.
+            boolean autoCommit = connection.getAutoCommit();
+            if (autoCommit) {
+                connection.setAutoCommit(false);
+            }
             try {
                 statement.execute(node.getScriptSql());
                 // -1 when the statement produced no update count (DDL, or a SELECT nobody
                 // asked for); the monitor then shows the elapsed time alone.
                 int updateCount = statement.getUpdateCount();
-                // Some drivers default to auto-commit off after a DDL/DML mix; committing here
-                // matches the ETL pre/post SQL contract and makes the node's effect durable.
-                if (!connection.getAutoCommit()) {
-                    connection.commit();
-                }
+                connection.commit();
                 return new ScriptResult(updateCount,
                         (System.nanoTime() - startedAt) / 1_000_000L);
             } catch (SQLException | RuntimeException e) {
-                // A multi-statement script can fail halfway with auto-commit off: rolling
-                // back explicitly keeps the node atomic instead of relying on the driver's
-                // close() behaviour (which varies, and logs warnings on some products).
+                // Roll back the statements already executed by this script; without this a
+                // failed/retried node would apply the prefix twice.
                 try {
-                    if (!connection.getAutoCommit()) {
-                        connection.rollback();
-                    }
+                    connection.rollback();
                 } catch (SQLException rollback) {
                     e.addSuppressed(rollback);
                 }
                 throw e;
             } finally {
+                if (autoCommit) {
+                    try {
+                        connection.setAutoCommit(true);
+                    } catch (SQLException ignored) {
+                        // The pool discards a connection whose session state cannot be reset.
+                    }
+                }
                 if (nodeRunId != null) {
                     running.remove(nodeRunId);
                 }

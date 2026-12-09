@@ -12,6 +12,15 @@
         </div>
     </div>
 
+    <div class="seg" id="sc-tabs" role="tablist" style="margin-bottom:16px">
+        <button type="button" class="seg-btn is-active" data-sc-tab="security"
+                th:text="#{systemConfig.tab.security}">Transport security</button>
+        <button type="button" class="seg-btn" data-sc-tab="package"
+                th:text="#{systemConfig.tab.package}">Configuration package</button>
+        <button type="button" class="seg-btn" data-sc-tab="ops"
+                th:text="#{systemConfig.tab.ops}">Diagnostics &amp; switches</button>
+    </div>
+
     <!--/* 导入结果：计数来自 flash，警告是 i18n key 列表（源密钥是默认值、自定义 jar 缺失、
            HTTPS 被重置）。逐条翻译后展示，未收录的键原样显示。 */-->
     <div th:if="${importDatabases != null}" class="alert alert-ok">
@@ -32,7 +41,7 @@
             <!-- TLS 证书：密钥库与口令存在数据目录（默认 ./data/tls），连接器在启动时创建，
                  所以保存后必须重启才生效。页面把「已保存」「已生效」「等待重启」「移除待重启」
                  四个事实分开显示，避免把文件状态说成运行状态。 -->
-            <div class="card">
+            <div class="card" data-sc-group="security">
                 <div class="card-head">
                     <h2><svg class="ico"><use href="#lock-fill"/></svg>
                         <span th:text="#{systemConfig.tls}">TLS certificate</span></h2>
@@ -322,7 +331,7 @@
             <!-- 强制 HTTPS：显式配置优先；页面值即时生效，但开启只能从 HTTPS 或本机发起，
                  否则一次误操作就把后续所有明文管理员请求锁在 403 里。放在右列顶部：
                  它是这一页最常用的传输安全开关。 -->
-            <div class="card">
+            <div class="card" data-sc-group="security">
                 <div class="card-head">
                     <h2><svg class="ico"><use href="#shield-check"/></svg>
                         <span th:text="#{systemConfig.https}">Require HTTPS</span></h2>
@@ -375,7 +384,7 @@
                  用目标部署的密钥重新加密，否则换库后所有 enc: 值都会解不开。
                  导出与导入共用一张卡、切成两个标签页（radio + 兄弟选择器，不依赖 JS）。
                  这一列（1fr，右侧）放短卡片；1.35fr 的左列留给 TLS 证书表单。 -->
-            <div class="card">
+            <div class="card" data-sc-group="package">
                 <div class="card-head">
                     <h2><svg class="ico"><use href="#download"/></svg>
                         <span th:text="#{systemConfig.package}">Configuration package</span></h2>
@@ -452,7 +461,7 @@
 
             <!-- 诊断包：POST 下载 zip，CSRF 由 Thymeleaf 表单自动注入。整页仅管理员可访问，
                  所以不需要再按角色判断。 -->
-            <div class="card">
+            <div class="card" data-sc-group="ops">
                 <div class="card-head">
                     <h2><svg class="ico"><use href="#download"/></svg>
                         <span th:text="#{systemConfig.diagnostics}">Diagnostics bundle</span></h2>
@@ -473,7 +482,7 @@
             <!-- 更新检查：关闭后不再向 GitHub / Gitee 发起任何请求（启动预热、导航圆点、
                  看板升级提醒一起停下）。与强制 HTTPS 不同，这个开关双向都安全：关掉只是
                  少了提示，没有可被锁死的恢复路径。配置文件显式设置时固定，页面只读。 -->
-            <div class="card">
+            <div class="card" data-sc-group="ops">
                 <div class="card-head">
                     <h2><svg class="ico"><use href="#arrow-clockwise"/></svg>
                         <span th:text="#{systemConfig.updateCheck}">Update check</span></h2>
@@ -518,7 +527,7 @@
 
             <!-- AI 总开关：关掉后菜单与转写页的 AI 入口一起隐藏，任何 AI 请求都 403。
                  sync.ai.enabled=false 是部署级硬关，优先级最高，页面开关不可覆盖。 -->
-            <div class="card">
+            <div class="card" data-sc-group="ops">
                 <div class="card-head">
                     <h2><svg class="ico"><use href="#cpu"/></svg>
                         <span th:text="#{systemConfig.ai}">AI assistant</span></h2>
@@ -556,7 +565,38 @@
 </div>
 </th:block>
 
-<!--/* 本页没有页面私有脚本：所有表单都是普通提交，禁用 JS 也能用。 */-->
-<th:block th:fragment="scripts" th:remove="tag"></th:block>
+<!--/* 页内分组标签页：只做显示切换，表单仍是普通提交；禁用 JS 时三个分组会全部展开。 */-->
+<th:block th:fragment="scripts" th:remove="tag">
+<script>
+(function () {
+  var bar = document.getElementById('sc-tabs');
+  if (!bar) return;
+  var btns = Array.prototype.slice.call(bar.querySelectorAll('[data-sc-tab]'));
+  function apply(group) {
+    btns.forEach(function (b) {
+      b.classList.toggle('is-active', b.getAttribute('data-sc-tab') === group);
+    });
+    document.querySelectorAll('[data-sc-group]').forEach(function (card) {
+      card.hidden = card.getAttribute('data-sc-group') !== group;
+    });
+    // 隐藏后若某一列没有可见卡片，把整列一起收起，并让剩下的内容占满宽度
+    document.querySelectorAll('.split.split-cols').forEach(function (split) {
+      var cols = Array.prototype.filter.call(split.children, function (el) {
+        return el.nodeType === 1;
+      });
+      var visible = cols.filter(function (col) {
+        return col.querySelector('[data-sc-group]:not([hidden])');
+      });
+      cols.forEach(function (col) { col.hidden = visible.indexOf(col) === -1; });
+      split.classList.toggle('is-single', visible.length === 1);
+    });
+  }
+  btns.forEach(function (b) {
+    b.addEventListener('click', function () { apply(b.getAttribute('data-sc-tab')); });
+  });
+  apply('security');
+})();
+</script>
+</th:block>
 </body>
 </html>

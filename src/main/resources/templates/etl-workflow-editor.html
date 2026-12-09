@@ -216,11 +216,16 @@
                             th:text="#{wf.edge.always}">Always</button>
                 </div>
                 <span class="help" style="margin:0;font-size:12px" th:text="#{wf.edge.hint}">hint</span>
-                <!--/* 选中节点后可设失败重试次数；0 表示跑一次即算最终结果。 */-->
-                <span class="small" style="color:var(--ink-mute)" th:text="#{wf.node.retry}">Retries</span>
-                <input class="input" id="wf-node-retry" type="number" min="0" max="10" step="1"
-                       style="width:76px;height:32px;padding:0 8px" disabled
-                       th:attr="aria-label=#{wf.node.retry},title=#{wf.node.retryHint}">
+                <!--/* 选中节点后可设失败重试次数；0 表示跑一次即算最终结果。
+                       条件节点是确定性判断，不展示重试输入，改为一行说明。 */-->
+                <span id="wf-retry-wrap" style="display:inline-flex;align-items:center;gap:8px">
+                    <span class="small" style="color:var(--ink-mute)" th:text="#{wf.node.retry}">Retries</span>
+                    <input class="input" id="wf-node-retry" type="number" min="0" max="10" step="1"
+                           style="width:76px;height:32px;padding:0 8px" disabled
+                           th:attr="aria-label=#{wf.node.retry},title=#{wf.node.retryHint}">
+                </span>
+                <span class="help" id="wf-retry-hint" hidden style="margin:0;font-size:12px"
+                      th:text="#{wf.node.retryConditionHint}">Condition nodes never retry</span>
             </div>
             <div class="wf-canvas" id="wf-canvas">
                 <div class="wf-world" id="wf-world">

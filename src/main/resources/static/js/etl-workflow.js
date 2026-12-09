@@ -312,8 +312,14 @@
     if (retryInput) {
       var picked = value && value.type === 'node'
         ? nodes.filter(function (n) { return n.key === value.key; })[0] : null;
-      // A condition is deterministic: a retry budget would never be used.
-      retryInput.disabled = !picked || picked.kind === 'CONDITION';
+      // A condition is deterministic: hide the input and explain instead of showing a
+      // disabled "0" that looks like a bug.
+      var isCondition = !!picked && picked.kind === 'CONDITION';
+      var retryWrap = document.getElementById('wf-retry-wrap');
+      var retryHint = document.getElementById('wf-retry-hint');
+      if (retryWrap) retryWrap.hidden = !picked || isCondition;
+      if (retryHint) retryHint.hidden = !isCondition;
+      retryInput.disabled = !picked || isCondition;
       retryInput.value = picked ? String(picked.retry || 0) : '0';
     }
     showNodeConfig(value && value.type === 'node' ? selectedNode() : null);
