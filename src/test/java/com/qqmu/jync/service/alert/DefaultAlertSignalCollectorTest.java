@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.time.Clock;
@@ -26,7 +27,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.MessageSource;
 import org.springframework.test.util.ReflectionTestUtils;
 
-import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.AlertCategory;
 import com.qqmu.jync.repository.EtlTaskRepository;
@@ -85,7 +85,7 @@ class DefaultAlertSignalCollectorTest {
         lenient().when(projectRepository.findAllById(any())).thenReturn(new ArrayList<>());
         lenient().when(databaseConfigService.findAll()).thenReturn(new ArrayList<>());
         lenient().when(healthService.check(anyList(), anyBoolean(), any(Duration.class))).thenReturn(new ArrayList<>());
-        lenient().when(etlTaskRepository.findAll()).thenReturn(new ArrayList<>());
+        lenient().when(etlTaskRepository.findAllForAlerting()).thenReturn(new ArrayList<>());
         lenient().when(etlBatchRepository.findAll()).thenReturn(new ArrayList<>());
         lenient().when(etlWorkflowRepository.findAllByOrderByNameAsc())
                 .thenReturn(new ArrayList<>());
@@ -220,15 +220,9 @@ class DefaultAlertSignalCollectorTest {
 
     @Test
     void aFailedScheduledEtlTaskBecomesAnEtlFailureAlert() {
-        EtlTask task = new EtlTask();
-        task.setId(7L);
-        task.setName("orders");
-        task.setEnabled(true);
-        task.setCronExpression("0 0 3 * * *");
-        task.setLastRunTime(T0.minus(Duration.ofMinutes(5)));
-        task.setLastRunSuccess(false);
-        task.setLastRunResult("FAILED side=TARGET error=denied");
-        when(etlTaskRepository.findAll()).thenReturn(List.of(task));
+        EtlTaskRepository.EtlAlertView task = alertView(7L, "orders", true, "0 0 3 * * *",
+                T0.minus(Duration.ofMinutes(5)), false, "FAILED side=TARGET error=denied");
+        when(etlTaskRepository.findAllForAlerting()).thenReturn(List.of(task));
 
         assertThat(collect()).anySatisfy(event -> {
             assertThat(event.category()).isEqualTo(AlertCategory.ETL_FAILURE);
@@ -239,18 +233,28 @@ class DefaultAlertSignalCollectorTest {
 
     @Test
     void anOperatorCancelIsNotReportedAsAnEtlFailure() {
-        EtlTask task = new EtlTask();
-        task.setId(7L);
-        task.setName("orders");
-        task.setEnabled(true);
-        task.setCronExpression("0 0 3 * * *");
-        task.setLastRunTime(T0.minus(Duration.ofMinutes(5)));
-        task.setLastRunSuccess(false);
-        task.setLastRunResult("CANCELED read=5 written=2 error=error.etl.cancelled");
-        when(etlTaskRepository.findAll()).thenReturn(List.of(task));
+        EtlTaskRepository.EtlAlertView task = alertView(7L, "orders", true, "0 0 3 * * *",
+                T0.minus(Duration.ofMinutes(5)), false,
+                "CANCELED read=5 written=2 error=error.etl.cancelled");
+        when(etlTaskRepository.findAllForAlerting()).thenReturn(List.of(task));
 
         assertThat(collect()).extracting(AlertEvent::category)
                 .doesNotContain(AlertCategory.ETL_FAILURE);
+    }
+
+    private static EtlTaskRepository.EtlAlertView alertView(Long id, String name, boolean enabled,
+                                                            String cron, Instant lastRunTime,
+                                                            boolean lastRunSuccess,
+                                                            String lastRunResult) {
+        EtlTaskRepository.EtlAlertView view = mock(EtlTaskRepository.EtlAlertView.class);
+        lenient().when(view.getId()).thenReturn(id);
+        lenient().when(view.getName()).thenReturn(name);
+        lenient().when(view.getEnabled()).thenReturn(enabled);
+        lenient().when(view.getCronExpression()).thenReturn(cron);
+        lenient().when(view.getLastRunTime()).thenReturn(lastRunTime);
+        lenient().when(view.getLastRunSuccess()).thenReturn(lastRunSuccess);
+        lenient().when(view.getLastRunResult()).thenReturn(lastRunResult);
+        return view;
     }
 
     private static Project project(long id, String name) {

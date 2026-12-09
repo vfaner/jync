@@ -45,7 +45,8 @@ class JsMessageMapCoverageTest {
             Path.of("src/main/java/com/qqmu/jync/controller/CdcApiController.java"),
             Path.of("src/main/java/com/qqmu/jync/controller/api/RedisRebuildApiController.java"),
             Path.of("src/main/java/com/qqmu/jync/controller/api/UpgradeApiController.java"),
-            Path.of("src/main/java/com/qqmu/jync/controller/api/TableMaintenanceApiController.java"));
+            Path.of("src/main/java/com/qqmu/jync/controller/api/TableMaintenanceApiController.java"),
+            Path.of("src/main/java/com/qqmu/jync/controller/api/DatabaseApiController.java"));
 
     /**
      * Refusals reachable from the buttons backed by the two controllers above.

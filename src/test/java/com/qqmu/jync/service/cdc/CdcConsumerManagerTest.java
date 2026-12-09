@@ -448,6 +448,10 @@ class CdcConsumerManagerTest {
         }).when(client).disconnect();
         when(client.isConnected()).thenReturn(true);   // requestStop 走 disconnect 分支
         when(clientFactory.createClient(any(), anyLong(), any())).thenReturn(client);
+        // 连接前必须先有 baseline-done 的锚点，否则消费者会被拒连并直接退出。
+        com.qqmu.jync.model.CdcPosition anchor = new com.qqmu.jync.model.CdcPosition();
+        anchor.setBaselineDone(true);
+        when(positionStore.find(9L)).thenReturn(java.util.Optional.of(anchor));
 
         manager.ensureStarted(cdcProject(9L, true));
         assertThat(connected.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();

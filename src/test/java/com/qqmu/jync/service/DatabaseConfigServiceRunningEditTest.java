@@ -175,4 +175,34 @@ class DatabaseConfigServiceRunningEditTest {
         assertThatCode(() -> service.save(incoming(5L), null, null, AccessGuard.system())).doesNotThrowAnyException();
         verify(repository).save(any());
     }
+
+    @Test
+    void anOperatorCannotPointASavedConnectionAtANewJar() {
+        DatabaseConfig existing = incoming(5L);
+        existing.setOwnerUsername("ops1");
+        DatabaseConfig submitted = incoming(5L);
+        submitted.setCustomJarPath("/opt/drivers/evil.jar");
+        when(repository.findById(5L)).thenReturn(Optional.of(existing));
+
+        assertThatThrownBy(() -> service.save(submitted, "", "",
+                AccessGuard.of("ops1", com.qqmu.jync.model.UserRole.OPS)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.connection.driver.adminOnly");
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void resavingAnUnchangedCustomJarDoesNotRequireAnAdministrator() {
+        DatabaseConfig existing = incoming(5L);
+        existing.setOwnerUsername("ops1");
+        existing.setCustomJarPath("/opt/drivers/vendor.jar");
+        DatabaseConfig submitted = incoming(5L);
+        submitted.setCustomJarPath("/opt/drivers/vendor.jar");
+        when(repository.findById(5L)).thenReturn(Optional.of(existing));
+        when(repository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        assertThatCode(() -> service.save(submitted, "", "",
+                AccessGuard.of("ops1", com.qqmu.jync.model.UserRole.OPS)))
+                .doesNotThrowAnyException();
+    }
 }

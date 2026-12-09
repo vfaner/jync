@@ -228,16 +228,19 @@
                                                 ? '/opt/drivers/' + driverJarHint
                                                 : '/opt/drivers/driver.jar'}"
                                    th:disabled="${driverCardEnabled and !mongoNative} ? null : 'disabled'">
-                            <!--/* 探测驱动读的是调用者自己填的 jar：与这张表单同一权限级（写角色），
-                                   所以不用 isAdmin 门控；访客本就打不开这张表单。 */-->
+                            <!--/* 探测要在服务进程里加载这个 jar，接口只对管理员开放；非管理员
+                                   保留只读展示，但不再给一个必然 400 的按钮。 */-->
                             <button type="button" class="btn btn-ghost" data-role="find-drivers"
                                     th:attr="data-action=@{/api/databases/discover-drivers}"
-                                    th:disabled="${driverCardEnabled and !mongoNative} ? null : 'disabled'">
+                                    th:disabled="${driverCardEnabled and !mongoNative and !customJarAdminOnly} ? null : 'disabled'">
                                 <svg class="ico"><use href="#search"/></svg>
                                 <span th:text="#{db.discoverDrivers}">Detect</span>
                             </button>
                         </div>
                         <div class="help" th:text="#{db.customJarPathHelp}">help</div>
+                        <div class="help text-danger" id="custom-jar-admin-only"
+                             th:if="${customJarAdminOnly}"
+                             th:text="#{error.connection.driver.adminOnly}">admin only</div>
                         <!--/* 占位符只在空值时可见，用户一旦输入就不再提示；这里常驻一行推荐包名。
                                包名必须带厂商要求的分发词缀（-dist / -standalone / -all），错包会让
                                驱动类加载不到依赖。切换类型时 app.js 用 type-defaults 的 jarHint 更新。 */-->

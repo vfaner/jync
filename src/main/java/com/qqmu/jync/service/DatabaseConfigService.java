@@ -181,8 +181,14 @@ public class DatabaseConfigService {
     @Transactional
     public DatabaseConfig save(DatabaseConfig config, String rawPassword,
                                String rawMinerPassword, AccessGuard actor) {
-        validate(config);
         boolean isNew = config.getId() == null;
+        DatabaseConfig existing = isNew ? null : repository.findById(config.getId())
+                .orElseThrow(() -> new IllegalArgumentException("error.connection.not.found"));
+        // 只在 jar 被新增或改写时要求管理员：库内已有的自定义驱动不能被普通运维的
+        // 无关编辑（改 JDBC 参数、改密码）挡住，否则表单保存会无缘无故失败。
+        requireAdminForCustomJar(config, existing == null ? null : existing.getCustomJarPath(),
+                actor);
+        validate(config);
         // The mining account exists only for an Oracle source: every other type/role hides
         // the two fields (so the username arrives null) and never reads them. Clearing both
         // keeps a hidden ciphertext from surviving a type/role switch and being silently
@@ -195,8 +201,6 @@ public class DatabaseConfigService {
         }
 
         if (config.getId() != null) {
-            DatabaseConfig existing = repository.findById(config.getId())
-                    .orElseThrow(() -> new IllegalArgumentException("error.connection.not.found"));
             actor.requireEditable(existing.getOwnerUsername());
             // Ownership is never the form's to set: a crafted POST must not move the resource
             // to another account, and an edit must not blank it either.
@@ -265,6 +269,25 @@ public class DatabaseConfigService {
                         "@type:" + saved.getType()));
         log.info("Saved database connection '{}' ({})", saved.getName(), saved.getType());
         return saved;
+    }
+
+    /**
+     * Loading an arbitrary jar executes its static initializers as the Jync service account.
+     * Operators may configure built-in drivers, but naming a jar file is an administrator
+     * action (the same boundary the system-config import already has).
+     */
+    private static void requireAdminForCustomJar(DatabaseConfig config, String storedJarPath,
+                                                 AccessGuard actor) {
+        if (config == null || actor == null) {
+            return;
+        }
+        String jar = config.getCustomJarPath();
+        if (jar == null || jar.isBlank()
+                || jar.trim().equals(storedJarPath == null ? null : storedJarPath.trim())
+                || actor.isAdmin()) {
+            return;
+        }
+        throw new IllegalArgumentException("error.connection.driver.adminOnly");
     }
 
     private void validate(DatabaseConfig config) {
@@ -406,6 +429,8 @@ public class DatabaseConfigService {
     public ConnectionTestService.TestResult testTransient(DatabaseConfig config, String rawPassword,
                                                          String rawMinerPassword, AccessGuard actor) {
         DatabaseConfig existing = existingForTest(config, actor);
+        requireAdminForCustomJar(config, existing == null ? null : existing.getCustomJarPath(),
+                actor);
         if (rawPassword != null && !rawPassword.isEmpty()) {
             config.setPassword(cryptoUtil.encrypt(rawPassword));
         } else if (existing != null) {

@@ -332,10 +332,12 @@ class SecurityConfigTest {
                 "/redis/targets/new"}) {
             assertThat(statusOf(get(page).with(asOps()))).as(page).isEqualTo(200);
         }
-        // Driver discovery is a helper of the connection form and reads only the jar the
-        // caller names — a path the same caller may already put on its own connection.
+        // Driver discovery instantiates classes from the named jar inside the service
+        // process, so it is an administrator action even though it merely lists class names.
         assertThat(statusOf(get("/api/databases/discover-drivers")
-                .param("jarPath", "/nonexistent/driver.jar").with(asOps()))).isEqualTo(200);
+                .param("jarPath", "/nonexistent/driver.jar").with(asOps()))).isEqualTo(400);
+        assertThat(statusOf(get("/api/databases/discover-drivers")
+                .param("jarPath", "/nonexistent/driver.jar").with(asAdmin()))).isEqualTo(200);
     }
 
     /** CPU, heap and GC describe the JVM every task shares, so no role has a reason to hide them. */

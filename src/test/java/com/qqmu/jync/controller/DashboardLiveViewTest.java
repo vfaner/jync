@@ -234,7 +234,7 @@ class DashboardLiveViewTest {
      */
     @Test
     void theLiveStatsFragmentCarriesTheTilesAndTheProjectOverview() throws Exception {
-        when(dashboardService.collect()).thenReturn(stats());
+        when(dashboardService.collectWithoutActivity()).thenReturn(stats());
 
         String fragment = mvc.perform(get("/dashboard/live-stats")
                         .locale(Locale.SIMPLIFIED_CHINESE).with(as(false)))

@@ -149,6 +149,9 @@ public class DatabaseConfigController {
         model.addAttribute("driverCardAvailable", driverCardAvailable(config.getType()));
         model.addAttribute("driverCardRequired", driverCardRequired(config.getType()));
         model.addAttribute("driverCardEnabled", driverCardEnabled(config));
+        // 探测/保存自定义 jar 都会在服务进程里加载它，只有管理员可以；表单仍允许查看
+        // 已有配置，但非管理员不再拿到一个点了必然 400 的「探测」按钮。
+        model.addAttribute("customJarAdminOnly", !AccessGuard.current().isAdmin());
         // 首屏就给出该预设的推荐 jar;切换类型时 app.js 用 type-defaults 的同名字段更新。
         model.addAttribute("driverJarHint",
                 config.getType() == null ? null : config.getType().driverJarHint());

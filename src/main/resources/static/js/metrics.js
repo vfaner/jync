@@ -10,6 +10,10 @@
 
   /* 采样是后台定时写的，页面 10 秒拉一次；隐藏标签页时停掉，回来立刻补一次。 */
   var REFRESH_INTERVAL = 10000;
+  /* 长窗口的聚合查询更重：7d 视图降到每分钟一次，其余保持 10 秒。 */
+  function refreshInterval(range) {
+    return range === '7d' ? 60000 : REFRESH_INTERVAL;
+  }
 
   /* 每张折线图的面积渐变必须有全局唯一的 id：同一文档里重复 id 时，url(#id) 只会解析到
      文档顺序中的第一个，导致项目页所有曲线（吞吐 / 延迟 / 失败）的面积都染成第一张图的颜色。 */
@@ -631,6 +635,7 @@
             segButtons[i].classList.toggle('is-active', segButtons[i] === button);
           }
           load();
+          apply();
         });
       })(segButtons[b]);
     }
@@ -694,7 +699,7 @@
         timer = null;
       }
       if (!document.hidden) {
-        timer = setInterval(load, REFRESH_INTERVAL);
+        timer = setInterval(load, refreshInterval(currentRange));
       }
     }
     document.addEventListener('visibilitychange', function () {

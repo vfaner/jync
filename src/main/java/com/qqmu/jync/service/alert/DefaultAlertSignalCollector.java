@@ -30,6 +30,7 @@ import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.repository.EtlTaskRepository;
+import com.qqmu.jync.repository.EtlTaskRepository.EtlAlertView;
 import com.qqmu.jync.repository.EtlBatchRepository;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.model.SyncTask;
@@ -178,7 +179,7 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
         Duration staleWindow = Duration.ofHours(24);
         if (etlTaskRepository != null) {
             try {
-                for (EtlTask task : etlTaskRepository.findAll()) {
+                for (EtlAlertView task : etlTaskRepository.findAllForAlerting()) {
                     if (!Boolean.TRUE.equals(task.getEnabled()) || !cron(task.getCronExpression())) {
                         continue;
                     }

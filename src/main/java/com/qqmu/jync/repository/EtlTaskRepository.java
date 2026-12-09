@@ -115,6 +115,29 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
     /** Standalone tasks only; batch members inherit their schedule from the batch. */
     List<EtlTask> findByEnabledTrueAndBatchIdIsNull();
 
+    /** Only the columns the alert evaluator reads; task SQL/variables are never loaded. */
+    interface EtlAlertView {
+        Long getId();
+
+        String getName();
+
+        Boolean getEnabled();
+
+        String getCronExpression();
+
+        java.time.Instant getLastRunTime();
+
+        Boolean getLastRunSuccess();
+
+        String getLastRunResult();
+    }
+
+    @Query("select t.id as id, t.name as name, t.enabled as enabled, "
+            + "t.cronExpression as cronExpression, t.lastRunTime as lastRunTime, "
+            + "t.lastRunSuccess as lastRunSuccess, t.lastRunResult as lastRunResult "
+            + "from EtlTask t")
+    List<EtlAlertView> findAllForAlerting();
+
     boolean existsByBatchId(Long batchId);
 
     List<EtlTask> findByBatchIdOrderByIdAsc(Long batchId);

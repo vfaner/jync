@@ -1,6 +1,9 @@
 package com.qqmu.jync.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -16,6 +19,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import com.qqmu.jync.model.ConnectionRole;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.model.UserRole;
 import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.service.auth.AccessGuard;
@@ -105,5 +109,34 @@ class DatabaseConfigServiceTransientTest {
 
         assertThat(tested.getPassword()).isEqualTo("enc-pw-2");
         assertThat(tested.getMinerPassword()).isEqualTo("enc-miner-2");
+    }
+
+    @Test
+    void anOperatorCannotTestANewCustomJar() {
+        DatabaseConfig existing = stored();
+        existing.setOwnerUsername("ops1");
+        when(repository.findById(1L)).thenReturn(Optional.of(existing));
+        DatabaseConfig form = form();
+        form.setCustomJarPath("/opt/drivers/evil.jar");
+
+        assertThatThrownBy(() -> service.testTransient(form, "", "",
+                AccessGuard.of("ops1", UserRole.OPS)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.connection.driver.adminOnly");
+        verify(connectionTestService, never()).test(any());
+    }
+
+    @Test
+    void anOperatorMayTestAnExistingJarThatWasNotChanged() {
+        DatabaseConfig existing = stored();
+        existing.setOwnerUsername("ops1");
+        existing.setCustomJarPath("/opt/drivers/vendor.jar");
+        when(repository.findById(1L)).thenReturn(Optional.of(existing));
+        DatabaseConfig form = form();
+        form.setCustomJarPath("/opt/drivers/vendor.jar");
+
+        service.testTransient(form, "", "", AccessGuard.of("ops1", UserRole.OPS));
+
+        verify(connectionTestService).test(any());
     }
 }
