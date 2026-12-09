@@ -139,15 +139,18 @@ public class DiagnoseProjectTool implements SupportTool {
         }
 
         Object alertResult = alerts.execute(mapper.createObjectNode(), ctx);
-        if (alertResult instanceof List<?> list) {
-            List<Object> mine = new ArrayList<>();
-            for (Object item : list) {
-                if (belongsTo(item, projectId)) {
-                    mine.add(item);
-                }
+        // The alerts tool answers either a bare list (no config service wired) or
+        // {channels, active}; both shapes carry the rows under inspection here.
+        List<?> alertRows = alertResult instanceof List<?> list ? list
+                : alertResult instanceof Map<?, ?> map && map.get("active") instanceof List<?> l
+                        ? l : List.of();
+        List<Object> mine = new ArrayList<>();
+        for (Object item : alertRows) {
+            if (belongsTo(item, projectId)) {
+                mine.add(item);
             }
-            out.put("alerts", mine);
         }
+        out.put("alerts", mine);
         return out;
     }
 

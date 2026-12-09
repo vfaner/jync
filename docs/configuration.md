@@ -125,7 +125,11 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.etl.run-timeout-seconds` | `0` | ETL 单次运行的总时长上限（秒）；超时请求取消当前运行，`0` 不设上限 |
 | `sync.etl.history-retention-days` | `180` | ETL 任务/批次运行历史保留天数；`0` 不自动清理 |
 | `sync.etl.workflow-retention-days` | `180` | ETL 工作流运行历史（含节点运行行）保留天数；`0` 不自动清理，运行中的执行不会被删 |
-| `sync.etl.workflow-retry-delay-ms` | `1000` | 工作流节点失败后到下一次重试的间隔（毫秒）；`0` 立即重试，上限 60000 |
+| `jync.cdc.column-recheck-ms`（JVM 参数 `-D`） | `600000` | 无 DDL 流的 CDC 引擎（PG 逻辑解码 / SQL Server / YStream）对空闲表源元数据的周期复核间隔；到点复核并自动补新增可空列 |
+| `jync.sync.shape-reverify-ms`（JVM 参数 `-D`） | `600000` | 轮询模式目标表形状复核 TTL；过期后重比源/目标列并补新增可空列（开启自动补齐时） |
+| `sync.etl-pool-size` | `2` | ETL 运行工人并发数（手动/定时任务与工作流节点共用）；产品惯例「同时最多两份拷贝」，目标库吃得消再调大；夹到 1–32 |
+| `sync.workflow-coordinators` | `2` | ETL 工作流协调线程数；协调者在其节点占用执行工人期间驻车，所以它限制的是并发活跃 DAG 数而非节点数 |
+| `sync.etl.workflow-retry-delay-ms` | `1000` | 工作流节点失败后到下一次重试的间隔（毫秒）；`0` 立即重试，上限 60000。间隔在节点线程内联等待并占用一个执行池工人：默认池 2 线程下两个节点同时以长间隔重试会推迟其它任务启动，长间隔请同时调大 `sync.etl-pool-size` |
 | `sync.etl.script-timeout-seconds` | `300` | 工作流脚本节点的语句超时（秒）；`0` 交给驱动。取消工作流会同时调用 `Statement.cancel()` |
 | `sync.migration.history-retention-days` | `180` | 专属迁移运行历史（含逐索引明细）保留天数；`0` 不自动清理 |
 

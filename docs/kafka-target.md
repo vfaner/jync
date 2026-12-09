@@ -74,6 +74,7 @@ SASL 密码与 SSL 存储密码都只保存加密后的值，编辑页留空表�
 
 - **at-least-once**：一条 CDC 事务的所有消息发送成功后才推进源位点；失败会重放，业务按 `(table, pk)` 幂等消费。
 - producer 开启 `acks=all` 与幂等发送；不启用 Kafka 事务，也不承诺 exactly-once。
+- RocketMQ 目标在 CDC 事务内异步递交、commit 等待全部回调，任一条失败整笔重放（同 at-least-once）；队列按消息 key 哈希选择，同一行的事件留在同一队列保持先后（与 Kafka 按 key 分区同口径），并发消费端不保证全局顺序。
 - 初始快照先记录源位点再读表，随后从该位点回放；快照期间发生的变更会以 `UPSERT` / `DELETE` 重放。
 - 未配置 topic 自动创建时，请先由运维创建目标 topic；Jync 不会主动创建业务 topic。
 

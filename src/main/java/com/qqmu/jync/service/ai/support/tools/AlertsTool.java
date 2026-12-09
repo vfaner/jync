@@ -32,6 +32,10 @@ public class AlertsTool implements SupportTool {
 
     private final AlertStateRepository states;
 
+    /** Optional so hand-built tool tests keep the one-arg constructor. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.alert.AlertConfigService alertConfigs;
+
     public AlertsTool(AlertStateRepository states) {
         this.states = states;
     }
@@ -43,7 +47,9 @@ public class AlertsTool implements SupportTool {
     public String description() {
         return "List the alert conditions active right now (sync failure, stuck polling, CDC "
                 + "stopped, data drift, unhealthy connection, PG slot backlog, skipped DDL) "
-                + "with the project name and when each started. No arguments. Cheap.";
+                + "with the project name and when each started, plus which notify channels "
+                + "are configured (webhook / email) so 'nobody got notified' can be answered. "
+                + "No arguments. Cheap.";
     }
 
     public Map<String, Object> parameters() {
@@ -70,7 +76,27 @@ public class AlertsTool implements SupportTool {
             row.put("notifiedAt", instant(state.getLastNotifiedAt()));
             rows.add(row);
         }
-        return rows;
+        if (alertConfigs == null) {
+            return rows;
+        }
+        // The active list alone cannot answer "why did nobody get notified": the channels
+        // are configuration, and a misconfigured SMTP host or an empty webhook looks exactly
+        // like a quiet system. Recipients are counted, never quoted.
+        com.qqmu.jync.model.AlertConfig config = alertConfigs.load();
+        Map<String, Object> channels = new LinkedHashMap<>();
+        channels.put("alertsEnabled", config.isEnabled());
+        channels.put("webhookConfigured", config.getWebhookUrl() != null
+                && !config.getWebhookUrl().isBlank());
+        channels.put("emailEnabled", config.emailEnabledOrFalse());
+        channels.put("emailConfigured", config.getSmtpHost() != null
+                && !config.getSmtpHost().isBlank());
+        channels.put("emailRecipientCount", config.getEmailRecipients() == null ? 0
+                : (int) java.util.Arrays.stream(config.getEmailRecipients().split(","))
+                        .filter(s -> !s.isBlank()).count());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("channels", channels);
+        out.put("active", rows);
+        return out;
     }
 
     private String instant(Instant value) {

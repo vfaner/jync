@@ -844,8 +844,10 @@ consume the JDBC pool.
 ## RocketMQ target and source
 
 - The MQ target form has a type selector: Kafka or RocketMQ. RocketMQ needs NameServer, topic
-  template, producer group, namespace, AccessKey/SecretKey and optional tags. CDC target transactions send asynchronously (commit waits for every callback); ETL
-  writes remain one synchronous send per row. DELETE is always JSON (no tombstone or
+  template, producer group, namespace, AccessKey/SecretKey and optional tags. CDC target transactions send asynchronously (commit waits for every callback) and pick the
+  queue by message-key hash, so one row's events stay in one queue in order (no global order
+  for concurrent consumers, same contract as Kafka's key partitioning); ETL writes remain one
+  synchronous send per row. DELETE is always JSON (no tombstone or
   compacted-topic semantics), and message size is bounded by the broker. The target topic may be created up front, or the broker's autoCreateTopicEnable creates it
   on the first send. A broker that has just started may not have registered its route yet;
   the first send then reports `No route info of this topic` and the transaction is replayed
@@ -888,6 +890,7 @@ consume the JDBC pool.
   (`sync.etl.script-timeout-seconds`; 0 leaves it to the driver), and cancelling the workflow calls `Statement.cancel()` on the live statement (the owner
   coordinator notices the shared cancel marker within about a second even when the click
   landed on another instance); a NOTIFY node has a 3-second HTTP timeout.
+- Resume: a failed or canceled run can be continued from the run history ("resume from here"): a new manual run reuses the succeeded nodes' original results (their tasks are not re-executed) and re-runs the rest over the same graph; it shares the ordinary run lease, so still one run per workflow. Like retries, the re-run part may double-write APPEND tasks and non-idempotent scripts.
 - Built-in nodes: a **condition** evaluates "metric operator number" atoms over its direct
   predecessors (rowsRead / rowsWritten / durationMs / nodesSucceeded / nodesFailed /
   nodesTotal, summed), combinable with AND / OR (&& / ||; AND binds tighter, no parentheses),
@@ -1145,7 +1148,7 @@ External users keep only a session; they are not written to app_user and have no
 
 ## Starting jync.jar or Docker with an external metadata database
 
-Without `SPRING_DATASOURCE_*`, Jync uses embedded H2 at `./data/jync.mv.db`. MySQL, PostgreSQL and Oracle are supported for production metadata.
+Without `SPRING_DATASOURCE_*`, Jync uses embedded H2 at `./data/jync.mv.db`. MySQL 8, PostgreSQL 16, Oracle 23, DM8, YashanDB 23, KingbaseES V9 (PG-compatible mode) and GaussDB (incl. openGauss) are supported for production metadata.
 
 ### Starting jync.jar
 
@@ -1598,7 +1601,7 @@ Conversion review lists a task's views, procedures and functions with a mechanic
 
 ## Running multiple instances and cluster management
 
-- Cross-host replicas need an external metadata database (MySQL, PostgreSQL or Oracle) with the
+- Cross-host replicas need an external metadata database (MySQL, PostgreSQL, Oracle, DM8, YashanDB, KingbaseES or GaussDB) with the
   same connection string on every node; H2 files only share within one host.
 - Keep versions and clocks aligned (lease TTL and heartbeats depend on the clock). Set the same
   SYNC_CRYPTO_PASSWORD / SYNC_CRYPTO_SALT on every node, or each generates its own key and cannot

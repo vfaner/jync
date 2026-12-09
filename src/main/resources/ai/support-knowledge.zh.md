@@ -567,7 +567,7 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 
 ## RocketMQ 目标与源
 
-- 消息队列目标表单的「MQ 类型」可选 Kafka / RocketMQ。RocketMQ 填 NameServer、topic 模板、生产者组、Namespace、AccessKey/SecretKey、可选 Tag；CDC 目标事务内异步发送（commit 等待全部回调），ETL 写入仍逐条同步发送；DELETE 只发 JSON（无 tombstone / compacted topic），消息大小受 Broker 限制。目标 topic 可预先创建；Broker 开启 autoCreateTopicEnable 时也会在首次发送时创建。Broker 刚启动、路由尚未注册时，首条发送可能报 `No route info of this topic`，事务会按 at-least-once 重放，下一轮即可成功；排障时也可用 mqadmin updateTopic 预先建好 topic。
+- 消息队列目标表单的「MQ 类型」可选 Kafka / RocketMQ。RocketMQ 填 NameServer、topic 模板、生产者组、Namespace、AccessKey/SecretKey、可选 Tag；CDC 目标事务内异步发送（commit 等待全部回调），队列按消息 key 哈希选择、同一行的事件留在同一队列保持先后（并发消费端不保证全局顺序，与 Kafka 按 key 分区同口径）；ETL 写入仍逐条同步发送；DELETE 只发 JSON（无 tombstone / compacted topic），消息大小受 Broker 限制。目标 topic 可预先创建；Broker 开启 autoCreateTopicEnable 时也会在首次发送时创建。Broker 刚启动、路由尚未注册时，首条发送可能报 `No route info of this topic`，事务会按 at-least-once 重放，下一轮即可成功；排障时也可用 mqadmin updateTopic 预先建好 topic。
 - 源类型可选 RocketMQ：填 NameServer、topic、消费组、Tag、初始位点；Broker 在目标事务提交后才提交消费组位点，语义仍是 at-least-once；预检会检查 NameServer、topic 与目标。格式错误的消息第三次投递后跳过并记 ERROR；目标写入失败最多重试 1000 次，之后由 Broker 转入死信队列，需要人工处理。
 - 同一 Broker + topic + 消费组只能对应一个项目；更换目标后按提示在 RocketMQ 侧重置消费组位点。Kafka 与 RocketMQ 目标都可以作为一源多目标的额外出口（RocketMQ 的 DELETE 发 JSON）；RocketMQ 源仍不能 fan-out。
 
@@ -579,6 +579,7 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 - 脚本节点默认 300 秒语句超时（`sync.etl.script-timeout-seconds`，0 交给驱动）；取消工作流时处理请求的实例会立即中断本机语句；多实例下持有执行的协调者约 1 秒内从共享取消标记发现请求并调用 `Statement.cancel()`；通知节点带 3 秒 HTTP 超时。
 - 内置节点：**条件**按「指标 运算符 数字」判断直接前驱结果（rowsRead / rowsWritten / durationMs / nodesSucceeded / nodesFailed / nodesTotal，取直接前驱之和），可用 AND / OR（&& / ||）组合、AND 优先、不支持括号，为真走成功边、为假走失败边（状态「条件不满足」，不把 run 判失败），表达式非法则节点失败；**脚本**在选定连接上执行 SQL 并提交（默认 300 秒语句超时，取消可中断），成功后监控显示影响行数与耗时；**通知**把消息发到「设置 → 告警」的 Webhook（支持 ${workflow}/${run}/${status}），也可给单个节点配自定义 Webhook——加密存储、不回显、不随 JSON 导出与配置包迁移，按通用 JSON 格式投递，校验规则与告警 Webhook 相同（含 allow-private）；未配置或投递失败时节点失败。编辑器工具栏有「自动布局」（按依赖分层重排）与「复制节点」（仅内置节点；副本不带自定义 Webhook）。
 - 监控页节点徽章：等待执行/执行中/已成功/执行失败/已阻断/已跳过/条件不满足，5 秒自动刷新；失败行给出原因并可跳任务运行历史。节点在所有前驱到终态后判断，每条入边条件都满足才执行；未满足的记「已阻断」，无关分支继续。
+- **续跑**：运行历史里失败 / 已取消的 run 可「从此续跑」：生成新的手动 run，上次成功的节点直接复用原结果（任务不重跑），其余节点按原图重新执行；与普通运行共用租约，仍只允许一个 run；APPEND 任务与非幂等脚本在重跑部分可能重复写入。
 - 同一工作流同时只允许一个 run。取消请求写入元数据库（`etl_workflow_run.cancel_requested_at`），由协调节点每轮读取，因此在任意节点点击都能停：未开始节点记跳过，在跑任务走任务取消通道；已经排队但尚未开始的节点在启动前会再检查取消标记与工作流租约，不会在取消或租约被接管后仍执行。进程崩溃残留的 `RUNNING` 由每分钟清扫按租约状态收尾，同一工作流因租约过期产生的多条旧 run 也会被收掉。协调节点若发现租约已被其他节点接管，会取消在跑任务、跳过未开始节点并把 run 记失败，避免两个 DAG 同时写目标；节点进入排空（drain）时，已启动的 run 仍会继续执行完；节点提交有并发上限；执行池队列满时会等待在跑节点完成后重试，约 60 秒仍满才把未开始节点记失败（run 不会误报成功）。节点不能是批次成员（批次自带顺序执行、共享连接与独立调度，不作为 DAG 节点；需要编排时把表拆成独立任务）；同任务在一个工作流只能出现一次；删除仍被工作流引用的任务会被拒绝，需先把节点从工作流移除。任务/脚本/通知节点可设 0–10 次失败重试（间隔由 `sync.etl.workflow-retry-delay-ms` 控制，默认 1 秒），条件节点不重试；成功即继续，用尽后按失败阻断下游。重试会重新执行整个动作：UPSERT 与幂等脚本安全，APPEND 或非幂等脚本可能重复。详情页「执行趋势」卡可切换最近 20 次 / 7 天 / 30 天 / 90 天（长窗口按 6 小时 / 1 天聚合），运行中随监控卡 5 秒刷新；「执行流」卡常驻：无运行时显示 DAG 结构与灰色「未运行」节点，有运行时节点边框按状态着色。
 - 失败 / 已取消的运行可在运行历史里「从此续跑」：上次成功的节点直接复用原结果（任务节点不重新执行，明细标注复用了哪个 run 的结果），其余节点按原图重新执行，条件节点按新一轮前驱结果重新判断；续跑生成新的手动 run，与普通运行共用同一把租约，同一工作流仍只允许一个 run。与重试同理，重新执行的部分对 APPEND 任务与非幂等脚本可能重复写入，复用节点不会再次写入。
 - 列表支持导出/导入 JSON：`TASK` 节点按任务**名称**引用（缺任务报错；多个可引用的同名独立任务（批次成员不算）时报「存在多个同名任务」，不会随机绑定），内置节点用 `kind` + 各自配置字段（conditionExpr / scriptConnectionId+scriptSql / notifyMessage）；cron 启用后按调度触发，手动「运行」随时可触发。
@@ -716,7 +717,7 @@ MongoDB 外，驱动随包内置。这些厂商需要自备 JDBC jar 并在连�
 
 ## 启动 jync.jar 或 Docker 时指定外部元数据库
 
-不设置 `SPRING_DATASOURCE_*` 时，Jync 使用内置 H2（默认 `./data/jync.mv.db`）；生产环境建议换成 MySQL / PostgreSQL / Oracle。
+不设置 `SPRING_DATASOURCE_*` 时，Jync 使用内置 H2（默认 `./data/jync.mv.db`）；生产环境建议换成外部库：MySQL 8 / PostgreSQL 16 / Oracle 23 / 达梦 DM8 / 崖山 YashanDB 23 / 人大金仓 KingbaseES V9（PG 兼容模式）/ GaussDB（含 openGauss）。
 
 ### jync.jar 启动
 
@@ -1038,7 +1039,7 @@ config/sync-settings.json；系统日志滚动保留 30 天
 
 ## 多实例与集群管理
 
-- 跨主机多副本必须使用外部元数据库（MySQL / PostgreSQL / Oracle），所有节点使用同一个连接串；H2 文件库只支持同一台主机上的多进程共享。
+- 跨主机多副本必须使用外部元数据库（MySQL / PostgreSQL / Oracle / 达梦 DM8 / 崖山 YashanDB 23 / 金仓 KingbaseES V9 / GaussDB），所有节点使用同一个连接串；H2 文件库只支持同一台主机上的多进程共享。
 - 各节点版本一致、时钟同步（租约 TTL 与心跳都依赖时钟）。两个实例连接同一源库时，相同项目 ID 会算出相同的 MySQL server_id；演示实例请先停 CDC，或修改 sync.cdc.server-id-offset。
 - 多实例需显式设置相同的 SYNC_CRYPTO_PASSWORD / SYNC_CRYPTO_SALT，否则各自生成的密钥不同，节点之间解不开对方写入的密文。
 - 「系统管理 → 集群」是管理员页：登记开关、节点列表（版本、状态、心跳、连通性）与执行租约。登记默认关闭，可在页面打开（值存共享元数据库，其他节点约 10 秒内收敛）；显式设置 `sync.cluster.enabled` 时由配置文件钉死，页面变为只读。

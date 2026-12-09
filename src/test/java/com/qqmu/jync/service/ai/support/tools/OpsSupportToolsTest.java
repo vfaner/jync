@@ -307,6 +307,38 @@ class OpsSupportToolsTest {
                 .contains("\"since\":\"2026-11-19T01:00:00Z\"");
     }
 
+    /**
+     * "Nobody got notified" is unanswerable from the active list alone: the channels are
+     * configuration. The tool reports which notify routes exist (recipients counted, never
+     * quoted) so the assistant can tell "no alert fired" from "email was never configured".
+     */
+    @Test
+    void alertsReportTheNotifyChannelsSoSilenceCanBeExplained() throws Exception {
+        var repo = mock(com.qqmu.jync.repository.AlertStateRepository.class);
+        when(repo.findByActiveTrueOrderByFirstSeenAtDesc()).thenReturn(List.of());
+        var configs = mock(com.qqmu.jync.service.alert.AlertConfigService.class);
+        com.qqmu.jync.model.AlertConfig config = new com.qqmu.jync.model.AlertConfig();
+        config.setEnabled(true);
+        config.setWebhookUrl("https://example.com/hook");
+        config.setEmailEnabled(true);
+        config.setSmtpHost("smtp.example.com");
+        config.setEmailRecipients("a@example.com, b@example.com");
+        when(configs.load()).thenReturn(config);
+
+        var tool = new AlertsTool(repo);
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                tool, "alertConfigs", configs);
+        String json = run(tool, mapper.createObjectNode());
+
+        assertThat(json).contains("\"channels\":{")
+                .contains("\"alertsEnabled\":true")
+                .contains("\"webhookConfigured\":true")
+                .contains("\"emailEnabled\":true")
+                .contains("\"emailConfigured\":true")
+                .contains("\"emailRecipientCount\":2")
+                .doesNotContain("a@example.com");
+    }
+
     // —— etl_status ——
 
     private EtlTask etlTask(long id, String name, Boolean success, String result) {

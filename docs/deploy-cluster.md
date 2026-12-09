@@ -62,7 +62,9 @@ docker compose -f deploy/cluster/docker-compose.cluster.yml up -d
 显式设置 `sync.cluster.enabled=true` 时页面锁定为开）：
 
 - 「系统管理 → 集群」显示所有登记节点（版本、状态、心跳、连通性）与执行租约
-  （实时同步 / ETL、持有节点、过期时间）；
+  （实时同步 / ETL / 专属迁移、持有节点、过期时间）；
+- 专属迁移的运行槽位同样走数据库租约（`migration:<任务 id>`）：同一迁移同一时刻只在
+  一个节点运行，节点故障后租约过期由其他节点接管，与实时同步 / ETL 同机制；
 - `GET /api/health/cluster` 供负载均衡做就绪检查：元数据库可达且节点 ACTIVE 返回 200；
   节点撤离或元数据库不可达返回 503。响应不包含主机名等敏感信息。
 
