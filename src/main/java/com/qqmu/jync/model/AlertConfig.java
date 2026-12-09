@@ -70,6 +70,40 @@ public class AlertConfig {
     @Column(name = "alert_language", length = 16)
     private String language;
 
+    /**
+     * The email channel's switch. A wrapper type on purpose: the column was added after rows
+     * existed, and a pre-column row reads as null → off (same rule as {@link #language}).
+     */
+    @Column(name = "email_enabled")
+    private Boolean emailEnabled;
+
+    @Column(name = "smtp_host", length = 255)
+    private String smtpHost;
+
+    /** Null on a pre-column row or a blank form field; reads as the security mode's default. */
+    @Column(name = "smtp_port")
+    private Integer smtpPort;
+
+    @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "smtp_security", length = 16)
+    private SmtpSecurity smtpSecurity;
+
+    @Column(name = "smtp_username", length = 255)
+    private String smtpUsername;
+
+    /** Ciphertext (see {@code CryptoUtil}); never rendered back into the form. */
+    @JdbcType(LongTextJdbcType.class)
+    @Column(name = "smtp_password", length = Integer.MAX_VALUE)
+    private String smtpPassword;
+
+    @Column(name = "email_from", length = 255)
+    private String emailFrom;
+
+    /** Comma-separated mailbox addresses. */
+    @Column(name = "email_recipients", length = 1024)
+    private String emailRecipients;
+
     @Column(name = "updated_at")
     private Instant updatedAt;
 
@@ -118,5 +152,20 @@ public class AlertConfig {
     /** The cooldown, defaulted for a pre-column row. */
     public int cooldownMinutesOrDefault() {
         return cooldownMinutes == null ? 30 : cooldownMinutes;
+    }
+
+    /** The email channel's switch, defaulted for a pre-column row. */
+    public boolean emailEnabledOrFalse() {
+        return Boolean.TRUE.equals(emailEnabled);
+    }
+
+    /** The transport security, defaulted for a pre-column row. */
+    public SmtpSecurity smtpSecurityOrDefault() {
+        return smtpSecurity == null ? SmtpSecurity.STARTTLS : smtpSecurity;
+    }
+
+    /** The port, falling back to the security mode's conventional port. */
+    public int smtpPortOrDefault() {
+        return smtpPort == null ? smtpSecurityOrDefault().defaultPort() : smtpPort;
     }
 }

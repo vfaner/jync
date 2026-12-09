@@ -43,29 +43,41 @@ public class AlertEvaluator {
     private final AlertConfigService configService;
     private final AlertSignalCollector collector;
     private final AlertNotifier notifier;
+    private final AlertEmailNotifier emailNotifier;
     private final AlertStateRepository stateRepository;
     private final MessageSource messages;
     private final Clock clock;
+
+    /** The delivery targets resolved once per round; either may be null, both null means "stay quiet". */
+    record Channels(String webhookUrl, SmtpSettings email) {
+        boolean isEmpty() {
+            return webhookUrl == null && email == null;
+        }
+    }
 
     /** Spring wires the wall clock; the test seam pins it. */
     @Autowired
     public AlertEvaluator(AlertConfigService configService,
                           AlertSignalCollector collector,
                           AlertNotifier notifier,
+                          AlertEmailNotifier emailNotifier,
                           AlertStateRepository stateRepository,
                           MessageSource messages) {
-        this(configService, collector, notifier, stateRepository, messages, Clock.systemUTC());
+        this(configService, collector, notifier, emailNotifier, stateRepository, messages,
+                Clock.systemUTC());
     }
 
     AlertEvaluator(AlertConfigService configService,
                    AlertSignalCollector collector,
                    AlertNotifier notifier,
+                   AlertEmailNotifier emailNotifier,
                    AlertStateRepository stateRepository,
                    MessageSource messages,
                    Clock clock) {
         this.configService = configService;
         this.collector = collector;
         this.notifier = notifier;
+        this.emailNotifier = emailNotifier;
         this.stateRepository = stateRepository;
         this.messages = messages;
         this.clock = clock;
@@ -75,18 +87,20 @@ public class AlertEvaluator {
             initialDelayString = "${sync.alert.initial-delay-ms:45000}")
     public void evaluate() {
         AlertConfig config;
-        String url;
+        Channels channels;
         try {
             config = configService.load();
             if (!config.isEnabled()) {
                 return;
             }
-            url = configService.webhookUrlOrNull();
+            channels = new Channels(configService.webhookUrlOrNull(),
+                    configService.emailSettingsOrNull());
         } catch (RuntimeException e) {
+            // Also covers an email password stored under a foreign crypto key.
             log.warn("Alert settings could not be read: {}", e.toString());
             return;
         }
-        if (url == null) {
+        if (channels.isEmpty()) {
             return;
         }
 
@@ -124,9 +138,9 @@ public class AlertEvaluator {
                             .orElse(null);
                 }
                 if (state == null) {
-                    announceNew(event, config, url, now);
+                    announceNew(event, config, channels, now);
                 } else {
-                    handleActive(event, state, config, url, now);
+                    handleActive(event, state, config, channels, now);
                 }
             } catch (RuntimeException e) {
                 log.warn("Alert state for {} could not be updated: {}",
@@ -139,7 +153,7 @@ public class AlertEvaluator {
                 continue;
             }
             try {
-                clearance(state, enabled, url, config, now);
+                clearance(state, enabled, channels, config, now);
             } catch (RuntimeException e) {
                 log.warn("Alert state {} could not be cleared: {}", key(state), e.toString());
             }
@@ -157,7 +171,7 @@ public class AlertEvaluator {
      * The first announcement of a fault. The insert is the claim: the unique key lets exactly
      * one node through, and the loser's save fails — it must not send.
      */
-    private void announceNew(AlertEvent event, AlertConfig config, String url, Instant now) {
+    private void announceNew(AlertEvent event, AlertConfig config, Channels channels, Instant now) {
         AlertState state = new AlertState();
         state.setCategory(event.category());
         state.setProjectId(event.projectId());
@@ -172,11 +186,26 @@ public class AlertEvaluator {
         if (!save(state)) {
             return;
         }
-        notifier.send(url, config.formatOrDefault(), message(event, config.alertLocale()));
+        Locale locale = config.alertLocale();
+        dispatch(config, channels, message(event, locale), locale);
+    }
+
+    /**
+     * Hands one announcement to every configured channel. Each channel is fire-and-forget in
+     * its own notifier; one being down never keeps the other from receiving the alert.
+     */
+    private void dispatch(AlertConfig config, Channels channels, String text, Locale locale) {
+        if (channels.webhookUrl() != null) {
+            notifier.send(channels.webhookUrl(), config.formatOrDefault(), text);
+        }
+        if (channels.email() != null) {
+            emailNotifier.send(channels.email(),
+                    messages.getMessage("alert.email.subject", null, locale), text);
+        }
     }
 
     private void handleActive(AlertEvent event, AlertState state, AlertConfig config,
-                              String url, Instant now) {
+                              Channels channels, Instant now) {
         Locale locale = config.alertLocale();
         if (!state.isActive()) {
             boolean eventCategory = event.category().isEvent();
@@ -213,10 +242,10 @@ public class AlertEvaluator {
             }
             state.setLastNotifiedAt(now);
         }
-        notifier.send(url, config.formatOrDefault(), message(event, locale));
+        dispatch(config, channels, message(event, locale), locale);
     }
 
-    private void clearance(AlertState state, Set<AlertCategory> enabled, String url,
+    private void clearance(AlertState state, Set<AlertCategory> enabled, Channels channels,
                            AlertConfig config, Instant now) {
         if (stateRepository.claimClearance(state.getId()) == 0) {
             // Another node cleared it in the same minute and sends the recovery, if any.
@@ -227,12 +256,13 @@ public class AlertEvaluator {
             return;
         }
         Locale locale = config.alertLocale();
-        notifier.send(url, config.formatOrDefault(),
+        dispatch(config, channels,
                 messages.getMessage("alert.webhook.recovery",
                         new Object[]{categoryLabel(state.getCategory(), locale),
                                 state.getSubject() == null ? "-" : state.getSubject(),
                                 display(state.getObjectKey())},
-                        locale));
+                        locale),
+                locale);
     }
 
     private String message(AlertEvent event, Locale locale) {

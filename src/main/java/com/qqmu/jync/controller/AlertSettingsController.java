@@ -22,9 +22,12 @@ import com.qqmu.jync.model.AlertCategory;
 import com.qqmu.jync.model.AlertConfig;
 import com.qqmu.jync.model.AlertWebhookFormat;
 import com.qqmu.jync.model.AuditAction;
+import com.qqmu.jync.model.SmtpSecurity;
 import com.qqmu.jync.service.AdminAuditService;
 import com.qqmu.jync.service.alert.AlertConfigService;
+import com.qqmu.jync.service.alert.AlertEmailNotifier;
 import com.qqmu.jync.service.alert.AlertNotifier;
+import com.qqmu.jync.service.alert.SmtpSettings;
 import com.qqmu.jync.service.audit.AuditDetail;
 import com.qqmu.jync.util.AuditOrigin;
 
@@ -44,15 +47,18 @@ public class AlertSettingsController {
 
     private final AlertConfigService configService;
     private final AlertNotifier notifier;
+    private final AlertEmailNotifier emailNotifier;
     private final MessageSource messages;
     private final AdminAuditService audit;
 
     public AlertSettingsController(AlertConfigService configService,
                                    AlertNotifier notifier,
+                                   AlertEmailNotifier emailNotifier,
                                    MessageSource messages,
                                    AdminAuditService audit) {
         this.configService = configService;
         this.notifier = notifier;
+        this.emailNotifier = emailNotifier;
         this.messages = messages;
         this.audit = audit;
     }
@@ -70,6 +76,14 @@ public class AlertSettingsController {
             selected.add(category.name());
         }
         form.setCategories(selected);
+        form.setEmailEnabled(config.emailEnabledOrFalse());
+        form.setSmtpHost(config.getSmtpHost());
+        form.setSmtpPort(config.getSmtpPort());
+        form.setSmtpSecurity(config.smtpSecurityOrDefault());
+        form.setSmtpUsername(config.getSmtpUsername());
+        form.setEmailFrom(config.getEmailFrom());
+        form.setEmailRecipients(config.getEmailRecipients());
+        // The stored password is ciphertext and never fills the field; blank keeps it.
         addPageModel(model, form);
         return "alert-settings";
     }
@@ -79,8 +93,8 @@ public class AlertSettingsController {
                        Model model, RedirectAttributes flash, HttpServletRequest request) {
         try {
             configService.save(form);
-            // The webhook URL is a bearer credential: the detail names the shape of the change
-            // and never the target, nor its tail.
+            // The webhook URL and the SMTP password are bearer credentials: the detail names
+            // the shape of the change and never a target, a tail or a mailbox password.
             AlertWebhookFormat format = form.getFormat() == null
                     ? AlertWebhookFormat.GENERIC : form.getFormat();
             audit.record(AuditAction.ALERT_CONFIG_SAVE,
@@ -91,15 +105,19 @@ public class AlertSettingsController {
                                     ? AlertConfigService.DEFAULT_COOLDOWN_MINUTES
                                     : form.getCooldownMinutes()),
                             String.valueOf(form.getCategories() == null
-                                    ? 0 : form.getCategories().size())));
+                                    ? 0 : form.getCategories().size()),
+                            form.isEmailEnabled()
+                                    ? "@msg:audit.value.enabled" : "@msg:audit.value.disabled"));
             flash.addFlashAttribute("message", "alert.saved");
             return "redirect:/alert-settings";
         } catch (IllegalArgumentException | IllegalStateException e) {
-            // Keep what was typed on screen — except the URL, which is a bearer credential the
-            // page promises never to render back in full. The template resolves the i18n key.
-            // Nothing was written.
+            // Keep what was typed on screen — except the two credentials (webhook URL, SMTP
+            // password), which the page promises never to render back. The template resolves
+            // the i18n key. Nothing was written.
             form.setWebhookUrl(null);
             form.setClearWebhookUrl(false);
+            form.setSmtpPassword(null);
+            form.setClearSmtpPassword(false);
             model.addAttribute("formError", e.getMessage());
             addPageModel(model, form);
             return "alert-settings";
@@ -136,6 +154,27 @@ public class AlertSettingsController {
         return "redirect:/alert-settings";
     }
 
+    /**
+     * One real email to the drafted recipients; the password field may stay blank to use the
+     * stored one. Validation errors surface as flash messages like the webhook test does.
+     */
+    @PostMapping("/test-email")
+    public String testEmail(@ModelAttribute("form") AlertConfigForm form,
+                            RedirectAttributes flash) {
+        SmtpSettings settings;
+        try {
+            settings = configService.emailSettingsForTest(form);
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            flash.addFlashAttribute("message", e.getMessage());
+            return "redirect:/alert-settings";
+        }
+        boolean sent = emailNotifier.sendNow(settings,
+                messages.getMessage("alert.email.subject", null, locale()),
+                messages.getMessage("alert.email.test", null, locale()));
+        flash.addFlashAttribute("message", sent ? "alert.testEmailSent" : "alert.testEmailFailed");
+        return "redirect:/alert-settings";
+    }
+
     private String storedUrl() {
         try {
             return configService.webhookUrlOrNull();
@@ -150,12 +189,15 @@ public class AlertSettingsController {
         model.addAttribute("form", form);
         model.addAttribute("categories", AlertCategory.values());
         model.addAttribute("formats", AlertWebhookFormat.values());
+        model.addAttribute("securities", SmtpSecurity.values());
         String masked = configService.maskedUrl();
         model.addAttribute("maskedUrl", masked);
         model.addAttribute("urlSet", masked != null);
+        model.addAttribute("smtpPasswordSet", configService.smtpPasswordStored());
         // In-memory and instance-wide: a down channel that only wrote debug logs looked
         // healthy from this page, which is the one place an operator checks.
         model.addAttribute("lastDelivery", notifier.lastDelivery());
+        model.addAttribute("lastEmailDelivery", emailNotifier.lastDelivery());
     }
 
     private static Locale locale() {

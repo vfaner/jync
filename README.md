@@ -31,7 +31,7 @@ Jync 是面向**信创迁移与异构数据集成**的开源同步工具：单�
 - **Redis 缓存投影**：选中的表投影为 Redis 缓存（前缀、TTL、值格式可选），CDC 变更同步更新或删除。
 - **消息队列双角色**：Kafka / RocketMQ 既是事件目标（按行 JSON、主题模板、初始快照），也可作为项目源把事件写回 JDBC / Redis。
 - **专属迁移**：Elasticsearch / OpenSearch → Easysearch、MongoDB → MongoDB / KingbaseES，带预检、进度与运行记录。
-- **安全、角色与告警**：三角色与资源归属、口令与密钥加密存储、CSRF、应用内 HTTPS；元数据库可换 MySQL / PostgreSQL / Oracle / 达梦 DM8 / 崖山 YashanDB / 人大金仓 KingbaseES / GaussDB；同步失败与 CDC 停摆可推送钉钉 / 企业微信 / 飞书 / Webhook。
+- **安全、角色与告警**：三角色与资源归属、口令与密钥加密存储、CSRF、应用内 HTTPS；元数据库可换 MySQL / PostgreSQL / Oracle / 达梦 DM8 / 崖山 YashanDB / 人大金仓 KingbaseES / GaussDB；同步失败与 CDC 停摆可推送钉钉 / 企业微信 / 飞书 / Webhook / 邮件（SMTP）。
 - **集成与 AI**：开放集成（API 令牌 + REST + Webhook 签名）与 CSV 批量导入；可选 AI 运维助手自然语言查状态、断流自检与任务草稿。
 
 ## 界面速览

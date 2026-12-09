@@ -23,6 +23,7 @@ import com.qqmu.jync.dto.AlertConfigForm;
 import com.qqmu.jync.model.AlertCategory;
 import com.qqmu.jync.model.AlertConfig;
 import com.qqmu.jync.model.AlertWebhookFormat;
+import com.qqmu.jync.model.SmtpSecurity;
 import com.qqmu.jync.repository.AlertConfigRepository;
 import com.qqmu.jync.util.CryptoUtil;
 
@@ -403,5 +404,213 @@ class AlertConfigServiceTest {
 
         assertThat(config.enabledCategorySet()).containsExactlyInAnyOrder(AlertCategory.values());
         verify(repository, org.mockito.Mockito.never()).save(any());
+    }
+
+    // ---- email channel: the SMTP password follows the webhook URL's stay-at-rest rules ----
+
+    private static AlertConfigForm emailForm() {
+        AlertConfigForm form = form(true);
+        form.setWebhookUrl("https://hooks.example.com/x");
+        form.setEmailEnabled(true);
+        form.setSmtpHost("smtp.example.com");
+        form.setSmtpPort(465);
+        form.setSmtpSecurity(SmtpSecurity.SSL);
+        form.setSmtpUsername("alert");
+        form.setSmtpPassword("mail-pass-123");
+        form.setEmailFrom("jync@example.com");
+        form.setEmailRecipients("ops@example.com, dba@example.com");
+        return form;
+    }
+
+    @Test
+    void enablingEmailWithoutAHostIsRefused() {
+        when(repository.findById(AlertConfigService.SINGLETON_ID)).thenReturn(Optional.empty());
+        AlertConfigForm form = emailForm();
+        form.setSmtpHost(null);
+
+        assertThatThrownBy(() -> service.save(form))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.alert.email.host.required");
+    }
+
+    @Test
+    void enablingEmailWithoutRecipientsIsRefused() {
+        when(repository.findById(AlertConfigService.SINGLETON_ID)).thenReturn(Optional.empty());
+        AlertConfigForm form = emailForm();
+        form.setEmailRecipients("  ");
+
+        assertThatThrownBy(() -> service.save(form))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.alert.email.recipients.required");
+    }
+
+    @Test
+    void aUsernameDemandsAPassword() {
+        when(repository.findById(AlertConfigService.SINGLETON_ID)).thenReturn(Optional.empty());
+        AlertConfigForm form = emailForm();
+        form.setSmtpPassword(null);
+
+        assertThatThrownBy(() -> service.save(form))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.alert.email.password.required");
+    }
+
+    @Test
+    void anAnonymousIntranetRelayNeedsNoPassword() {
+        when(repository.findById(AlertConfigService.SINGLETON_ID)).thenReturn(Optional.empty());
+        AlertConfigForm form = emailForm();
+        form.setSmtpUsername(null);
+        form.setSmtpPassword(null);
+
+        service.save(form);
+
+        ArgumentCaptor<AlertConfig> saved = ArgumentCaptor.forClass(AlertConfig.class);
+        verify(repository).save(saved.capture());
+        assertThat(saved.getValue().getSmtpUsername()).isNull();
+        assertThat(saved.getValue().getSmtpPassword()).isNull();
+    }
+
+    @Test
+    void theSmtpPasswordIsStoredEncryptedAndResolvedForDelivery() {
+        when(repository.findById(AlertConfigService.SINGLETON_ID)).thenReturn(Optional.empty());
+
+        service.save(emailForm());
+
+        ArgumentCaptor<AlertConfig> saved = ArgumentCaptor.forClass(AlertConfig.class);
+        verify(repository).save(saved.capture());
+        assertThat(saved.getValue().getSmtpPassword()).startsWith(CryptoUtil.PREFIX);
+        assertThat(saved.getValue().getSmtpPassword()).doesNotContain("mail-pass-123");
+        assertThat(saved.getValue().getEmailRecipients())
+                .isEqualTo("ops@example.com,dba@example.com");
+        assertThat(service.smtpPasswordStored()).isFalse(); // not stored until findById returns it
+
+        when(repository.findById(AlertConfigService.SINGLETON_ID))
+                .thenReturn(Optional.of(saved.getValue()));
+        SmtpSettings settings = service.emailSettingsOrNull();
+        assertThat(settings).isNotNull();
+        assertThat(settings.host()).isEqualTo("smtp.example.com");
+        assertThat(settings.port()).isEqualTo(465);
+        assertThat(settings.security()).isEqualTo(SmtpSecurity.SSL);
+        assertThat(settings.password()).isEqualTo("mail-pass-123");
+        assertThat(settings.recipients()).containsExactly("ops@example.com", "dba@example.com");
+        assertThat(service.smtpPasswordStored()).isTrue();
+    }
+
+    @Test
+    void aBlankPasswordFieldOnResaveKeepsTheStoredSecret() {
+        when(repository.findById(AlertConfigService.SINGLETON_ID)).thenReturn(Optional.empty());
+        service.save(emailForm());
+        ArgumentCaptor<AlertConfig> saved = ArgumentCaptor.forClass(AlertConfig.class);
+        verify(repository).save(saved.capture());
+        AlertConfig stored = saved.getValue();
+        when(repository.findById(AlertConfigService.SINGLETON_ID))
+                .thenReturn(Optional.of(stored));
+
+        AlertConfigForm resave = emailForm();
+        resave.setSmtpPassword(null);
+        service.save(resave);
+
+        assertThat(stored.getSmtpPassword()).startsWith(CryptoUtil.PREFIX);
+        assertThat(crypto.decrypt(stored.getSmtpPassword())).isEqualTo("mail-pass-123");
+    }
+
+    @Test
+    void theClearCheckboxDropsTheStoredPassword() {
+        when(repository.findById(AlertConfigService.SINGLETON_ID)).thenReturn(Optional.empty());
+        service.save(emailForm());
+        ArgumentCaptor<AlertConfig> saved = ArgumentCaptor.forClass(AlertConfig.class);
+        verify(repository).save(saved.capture());
+        AlertConfig stored = saved.getValue();
+        when(repository.findById(AlertConfigService.SINGLETON_ID))
+                .thenReturn(Optional.of(stored));
+
+        AlertConfigForm resave = emailForm();
+        resave.setSmtpUsername(null);
+        resave.setSmtpPassword(null);
+        resave.setClearSmtpPassword(true);
+        service.save(resave);
+
+        assertThat(stored.getSmtpPassword()).isNull();
+        assertThat(service.emailSettingsOrNull().password()).isNull();
+    }
+
+    @Test
+    void anInvalidRecipientOrFromAddressIsRefused() {
+        when(repository.findById(AlertConfigService.SINGLETON_ID)).thenReturn(Optional.empty());
+        AlertConfigForm badRecipient = emailForm();
+        badRecipient.setEmailRecipients("ops@example.com, not-an-address");
+        assertThatThrownBy(() -> service.save(badRecipient))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.alert.email.recipients.invalid");
+
+        AlertConfigForm badFrom = emailForm();
+        badFrom.setEmailFrom("jync@");
+        assertThatThrownBy(() -> service.save(badFrom))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.alert.email.from.invalid");
+    }
+
+    @Test
+    void anOutOfRangePortIsRefused() {
+        when(repository.findById(AlertConfigService.SINGLETON_ID)).thenReturn(Optional.empty());
+        AlertConfigForm form = emailForm();
+        form.setSmtpPort(70000);
+
+        assertThatThrownBy(() -> service.save(form))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.alert.email.port");
+    }
+
+    @Test
+    void aBlankPortFallsBackToTheSecurityModesConventionalPort() {
+        when(repository.findById(AlertConfigService.SINGLETON_ID)).thenReturn(Optional.empty());
+        AlertConfigForm form = emailForm();
+        form.setSmtpPort(null);
+
+        service.save(form);
+
+        ArgumentCaptor<AlertConfig> saved = ArgumentCaptor.forClass(AlertConfig.class);
+        verify(repository).save(saved.capture());
+        when(repository.findById(AlertConfigService.SINGLETON_ID))
+                .thenReturn(Optional.of(saved.getValue()));
+        assertThat(service.emailSettingsOrNull().port()).isEqualTo(465);
+    }
+
+    @Test
+    void emailSettingsStayNullWhileTheChannelIsOffOrIncomplete() {
+        when(repository.findById(AlertConfigService.SINGLETON_ID)).thenReturn(Optional.empty());
+        AlertConfigForm off = emailForm();
+        off.setEmailEnabled(false);
+        service.save(off);
+        ArgumentCaptor<AlertConfig> saved = ArgumentCaptor.forClass(AlertConfig.class);
+        verify(repository).save(saved.capture());
+        when(repository.findById(AlertConfigService.SINGLETON_ID))
+                .thenReturn(Optional.of(saved.getValue()));
+        assertThat(service.emailSettingsOrNull()).isNull();
+
+        // A hand-edited row that lost its host must not produce a half-usable channel.
+        saved.getValue().setEmailEnabled(true);
+        saved.getValue().setSmtpHost(null);
+        assertThat(service.emailSettingsOrNull()).isNull();
+    }
+
+    @Test
+    void anImportedEmailRowIsNormalizedAndHeldToTheSameRules() {
+        AlertConfig config = new AlertConfig();
+        config.setEnabled(false);
+        config.setEmailEnabled(true);
+        config.setSmtpHost("smtp.example.com");
+        config.setEmailFrom("jync@example.com");
+        config.setEmailRecipients("ops@example.com");
+        config.setSmtpUsername("alert");
+        // username without a decryptable password: the page refuses this, so must the import.
+        assertThatThrownBy(() -> service.validateImported(config))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.alert.email.password.required");
+
+        config.setSmtpUsername(null);
+        service.validateImported(config);
+        assertThat(config.getSmtpSecurity()).isEqualTo(SmtpSecurity.STARTTLS);
+        assertThat(config.emailEnabledOrFalse()).isTrue();
     }
 }

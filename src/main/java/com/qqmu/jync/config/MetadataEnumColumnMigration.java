@@ -67,6 +67,7 @@ public class MetadataEnumColumnMigration implements ApplicationRunner {
     static final List<Column> COLUMNS = List.of(
             new Column("ai_provider", "protocol"),
             new Column("ai_provider", "reasoning_effort"),
+            new Column("alert_config", "smtp_security"),
             new Column("alert_config", "webhook_format"),
             new Column("alert_state", "category"),
             new Column("app_user", "role"),

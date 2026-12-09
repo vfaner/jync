@@ -63,6 +63,13 @@
                 </exclusion>
             </exclusions>
         </dependency>
+        <!-- 邮件告警通道：只要 Jakarta Mail 的实现（angus-mail），不用 spring-boot-starter-mail
+             ——SMTP 参数存在 alert_config 里（页面运行时可改），不是 application.yml 的静态
+             配置，Session 在每次投递时现建，starter 的自动配置没有意义。 -->
+        <dependency>
+            <groupId>org.eclipse.angus</groupId>
+            <artifactId>angus-mail</artifactId>
+        </dependency>
         <!-- Optional shared HTTP sessions for multi-instance deployments, selected with
              sync.cluster.shared-sessions=true. The dependency is always on the classpath;
              Boot's SessionAutoConfiguration is excluded in application.yml, so the default

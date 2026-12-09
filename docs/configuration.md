@@ -167,7 +167,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.target-table-repair-enabled` | `true` | 回放发现目标表被删时，只重建并重灌这张（这几张）表，位点不动 |
 | `sync.cdc.target-table-repair-max-attempts` | `3` | 连续修复仍缺表的上限，达到即停车；任何成功事务都会重置计数 |
 
-> 连接密码、AI 密钥与告警 Webhook 地址以 AES-256 加密存储，`enc:` 前缀防止重复加密；密钥留空时首启自动生成并写入 `data/<库名>.key`。
+> 连接密码、AI 密钥、告警 Webhook 地址与告警邮件的 SMTP 密码以 AES-256 加密存储，`enc:` 前缀防止重复加密；密钥留空时首启自动生成并写入 `data/<库名>.key`。
 
 ## 元数据库迁移
 

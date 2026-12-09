@@ -30,6 +30,7 @@ import com.qqmu.jync.model.AlertCategory;
 import com.qqmu.jync.model.AlertConfig;
 import com.qqmu.jync.model.AlertState;
 import com.qqmu.jync.model.AlertWebhookFormat;
+import com.qqmu.jync.model.SmtpSecurity;
 import com.qqmu.jync.repository.AlertStateRepository;
 
 /**
@@ -47,6 +48,7 @@ class AlertEvaluatorTest {
     @Mock private AlertConfigService configService;
     @Mock private AlertSignalCollector collector;
     @Mock private AlertNotifier notifier;
+    @Mock private AlertEmailNotifier emailNotifier;
     @Mock private AlertStateRepository stateRepository;
     @Mock private MessageSource messages;
 
@@ -63,6 +65,7 @@ class AlertEvaluatorTest {
         config.setCategories("SYNC_FAILURE,POLL_STUCK,DATA_DRIFT");
         lenient().when(configService.load()).thenReturn(config);
         lenient().when(configService.webhookUrlOrNull()).thenReturn("https://hook.example/x");
+        lenient().when(configService.emailSettingsOrNull()).thenReturn(null);
         lenient().when(messages.getMessage(anyString(), any(), any(Locale.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
         lenient().when(stateRepository.findAll()).thenReturn(new ArrayList<>());
@@ -72,8 +75,8 @@ class AlertEvaluatorTest {
         lenient().when(stateRepository.claimRepeat(any(), any(), any())).thenReturn(1);
         lenient().when(stateRepository.claimEvent(any(), any(), any())).thenReturn(1);
         lenient().when(stateRepository.claimClearance(any())).thenReturn(1);
-        evaluator = new AlertEvaluator(configService, collector, notifier, stateRepository,
-                messages, Clock.fixed(NOW, ZoneOffset.UTC));
+        evaluator = new AlertEvaluator(configService, collector, notifier, emailNotifier,
+                stateRepository, messages, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     private static AlertEvent driftEvent(Instant occurredAt) {
@@ -367,5 +370,64 @@ class AlertEvaluatorTest {
         evaluator.evaluate();
 
         verify(notifier, never()).send(anyString(), any(), anyString());
+    }
+
+    // ---- email channel: a second, independent outlet for the same announcements ----
+
+    private static final SmtpSettings EMAIL = new SmtpSettings("smtp.example.com", 587,
+            SmtpSecurity.STARTTLS, "alert", "secret", "jync@example.com",
+            List.of("ops@example.com"));
+
+    @Test
+    void anEmailOnlyDeploymentAnnouncesWithoutAWebhook() {
+        when(configService.webhookUrlOrNull()).thenReturn(null);
+        when(configService.emailSettingsOrNull()).thenReturn(EMAIL);
+        when(collector.collect(any())).thenReturn(List.of(event(AlertCategory.SYNC_FAILURE)));
+        when(stateRepository.findByCategoryAndProjectIdAndObjectKey(
+                AlertCategory.SYNC_FAILURE, 1L, "EVENTS")).thenReturn(Optional.empty());
+
+        evaluator.evaluate();
+
+        // The messages stub answers with the key, so the subject arrives as its i18n key.
+        verify(emailNotifier).send(eq(EMAIL), eq("alert.email.subject"), anyString());
+        verify(notifier, never()).send(anyString(), any(), anyString());
+    }
+
+    @Test
+    void bothChannelsReceiveTheSameAnnouncement() {
+        when(configService.emailSettingsOrNull()).thenReturn(EMAIL);
+        when(collector.collect(any())).thenReturn(List.of(event(AlertCategory.SYNC_FAILURE)));
+        when(stateRepository.findByCategoryAndProjectIdAndObjectKey(
+                AlertCategory.SYNC_FAILURE, 1L, "EVENTS")).thenReturn(Optional.empty());
+
+        evaluator.evaluate();
+
+        sendWasCalled();
+        verify(emailNotifier).send(eq(EMAIL), eq("alert.email.subject"), anyString());
+    }
+
+    @Test
+    void withNoChannelAtAllTheRoundStaysQuiet() {
+        when(configService.webhookUrlOrNull()).thenReturn(null);
+        when(configService.emailSettingsOrNull()).thenReturn(null);
+
+        evaluator.evaluate();
+
+        verify(collector, never()).collect(any());
+        verify(notifier, never()).send(anyString(), any(), anyString());
+        verify(emailNotifier, never()).send(any(), anyString(), anyString());
+    }
+
+    @Test
+    void aRecoveryAlsoReachesTheEmailChannel() {
+        when(configService.emailSettingsOrNull()).thenReturn(EMAIL);
+        AlertState active = state(AlertCategory.SYNC_FAILURE, true, NOW.minusSeconds(60));
+        when(collector.collect(any())).thenReturn(List.of());
+        when(stateRepository.findAll()).thenReturn(List.of(active));
+
+        evaluator.evaluate();
+
+        verify(emailNotifier).send(eq(EMAIL), eq("alert.email.subject"),
+                contains("alert.webhook.recovery"));
     }
 }

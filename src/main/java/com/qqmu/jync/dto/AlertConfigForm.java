@@ -5,6 +5,7 @@ import java.util.List;
 
 import com.qqmu.jync.model.AlertConfig;
 import com.qqmu.jync.model.AlertWebhookFormat;
+import com.qqmu.jync.model.SmtpSecurity;
 
 import lombok.Getter;
 import lombok.Setter;
@@ -30,4 +31,18 @@ public class AlertConfigForm {
     private Integer cooldownMinutes = 30;
     /** {@link AlertConfig#LANGUAGE_ZH_CN} or {@link AlertConfig#LANGUAGE_EN}. */
     private String language = AlertConfig.LANGUAGE_ZH_CN;
+
+    // ---- email channel ----
+    // The SMTP password follows the webhook URL's rule: the stored ciphertext is never shown,
+    // a blank field means "keep the stored one", removal needs the explicit checkbox.
+    private boolean emailEnabled;
+    private String smtpHost;
+    private Integer smtpPort;
+    private SmtpSecurity smtpSecurity = SmtpSecurity.STARTTLS;
+    private String smtpUsername;
+    private String smtpPassword;
+    private boolean clearSmtpPassword;
+    private String emailFrom;
+    /** Comma or whitespace separated mailbox addresses. */
+    private String emailRecipients;
 }

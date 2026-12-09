@@ -5,10 +5,15 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.UnknownHostException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
+
+import jakarta.mail.internet.AddressException;
+import jakarta.mail.internet.InternetAddress;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -19,6 +24,7 @@ import com.qqmu.jync.dto.AlertConfigForm;
 import com.qqmu.jync.model.AlertCategory;
 import com.qqmu.jync.model.AlertConfig;
 import com.qqmu.jync.model.AlertWebhookFormat;
+import com.qqmu.jync.model.SmtpSecurity;
 import com.qqmu.jync.repository.AlertConfigRepository;
 import com.qqmu.jync.util.CryptoUtil;
 
@@ -43,6 +49,11 @@ public class AlertConfigService {
 
     /** Long enough for a real webhook URL; short enough not to store an unbounded blob. */
     static final int MAX_URL_LENGTH = 2048;
+
+    /** The email channel's field ceilings; an alert list is not a mailing list. */
+    static final int MAX_EMAIL_FIELD_LENGTH = 255;
+    static final int MAX_RECIPIENTS = 20;
+    private static final Pattern RECIPIENT_SPLIT = Pattern.compile("[,;\\s]+");
 
     private final AlertConfigRepository repository;
     private final CryptoUtil crypto;
@@ -152,8 +163,203 @@ public class AlertConfigService {
         } else if (form.isClearWebhookUrl()) {
             config.setWebhookUrl(null);
         }
+        applyEmail(form, config);
         config.setUpdatedAt(Instant.now());
         repository.save(config);
+    }
+
+    /**
+     * Validates the submitted email-channel fields and writes them onto the row.
+     *
+     * <p>Same rules as the webhook URL: fields are validated whenever they are present (a
+     * disabled channel must not store garbage either), presence is only demanded when the
+     * channel is switched on, and the password follows the blank-keeps-stored / checkbox-clears
+     * convention. One deliberate difference: a password is only mandatory when a username is
+     * set — an intranet relay that accepts mail anonymously is a legitimate setup.
+     */
+    private void applyEmail(AlertConfigForm form, AlertConfig config) {
+        SmtpSecurity security = form.getSmtpSecurity() == null
+                ? SmtpSecurity.STARTTLS : form.getSmtpSecurity();
+        String host = requireShortField(form.getSmtpHost(), "error.alert.email.host.invalid");
+        Integer port = form.getSmtpPort();
+        if (port != null && (port < 1 || port > 65535)) {
+            throw new IllegalArgumentException("error.alert.email.port");
+        }
+        String username = requireShortField(form.getSmtpUsername(),
+                "error.alert.email.username.invalid");
+        String from = requireShortField(form.getEmailFrom(), "error.alert.email.from.invalid");
+        List<String> recipients = parseRecipients(form.getEmailRecipients());
+        if (from != null) {
+            validateAddress(from, "error.alert.email.from.invalid");
+        }
+        if (form.isEmailEnabled()) {
+            if (host == null) {
+                throw new IllegalArgumentException("error.alert.email.host.required");
+            }
+            if (from == null) {
+                throw new IllegalArgumentException("error.alert.email.from.required");
+            }
+            if (recipients.isEmpty()) {
+                throw new IllegalArgumentException("error.alert.email.recipients.required");
+            }
+        }
+        String typedPassword = StringUtils.hasText(form.getSmtpPassword())
+                ? form.getSmtpPassword() : null;
+        boolean willHavePassword = typedPassword != null
+                || (!form.isClearSmtpPassword() && hasReadableStoredSecret(config.getSmtpPassword()));
+        if (form.isEmailEnabled() && username != null && !willHavePassword) {
+            throw new IllegalArgumentException("error.alert.email.password.required");
+        }
+
+        config.setEmailEnabled(form.isEmailEnabled());
+        config.setSmtpHost(host);
+        config.setSmtpPort(port);
+        config.setSmtpSecurity(security);
+        config.setSmtpUsername(username);
+        config.setEmailFrom(from);
+        config.setEmailRecipients(recipients.isEmpty() ? null : String.join(",", recipients));
+        // Like the webhook URL, a typed password wins over the clear checkbox.
+        if (typedPassword != null) {
+            config.setSmtpPassword(crypto.encrypt(typedPassword));
+        } else if (form.isClearSmtpPassword()) {
+            config.setSmtpPassword(null);
+        }
+    }
+
+    /**
+     * The decrypted email channel settings the notifier delivers with, or {@code null} when the
+     * channel is off or its stored row is incomplete (a half-configured channel must never be
+     * half-sent).
+     *
+     * @throws IllegalStateException when the stored password cannot be decrypted with this
+     *         instance's key; the evaluator treats that like any unreadable setting and skips
+     *         the round.
+     */
+    @Transactional(readOnly = true)
+    public SmtpSettings emailSettingsOrNull() {
+        AlertConfig config = repository.findById(SINGLETON_ID).orElse(null);
+        if (config == null || !config.emailEnabledOrFalse()) {
+            return null;
+        }
+        String host = trimToNull(config.getSmtpHost());
+        String from = trimToNull(config.getEmailFrom());
+        List<String> recipients = splitRecipients(config.getEmailRecipients());
+        if (host == null || from == null || recipients.isEmpty()) {
+            return null;
+        }
+        return new SmtpSettings(host, config.smtpPortOrDefault(), config.smtpSecurityOrDefault(),
+                trimToNull(config.getSmtpUsername()),
+                decryptOrNull(config.getSmtpPassword()),
+                from, recipients);
+    }
+
+    /**
+     * The settings the test button sends with: the typed fields, falling back to the stored
+     * password when the field is blank — the same "blank keeps stored" rule as saving.
+     *
+     * @throws IllegalArgumentException carrying an i18n key when the draft cannot send
+     */
+    @Transactional(readOnly = true)
+    public SmtpSettings emailSettingsForTest(AlertConfigForm form) {
+        SmtpSecurity security = form.getSmtpSecurity() == null
+                ? SmtpSecurity.STARTTLS : form.getSmtpSecurity();
+        String host = requireShortField(form.getSmtpHost(), "error.alert.email.host.invalid");
+        if (host == null) {
+            throw new IllegalArgumentException("error.alert.email.host.required");
+        }
+        Integer typedPort = form.getSmtpPort();
+        if (typedPort != null && (typedPort < 1 || typedPort > 65535)) {
+            throw new IllegalArgumentException("error.alert.email.port");
+        }
+        int port = typedPort == null ? security.defaultPort() : typedPort;
+        String from = requireShortField(form.getEmailFrom(), "error.alert.email.from.invalid");
+        if (from == null) {
+            throw new IllegalArgumentException("error.alert.email.from.required");
+        }
+        validateAddress(from, "error.alert.email.from.invalid");
+        List<String> recipients = parseRecipients(form.getEmailRecipients());
+        if (recipients.isEmpty()) {
+            throw new IllegalArgumentException("error.alert.email.recipients.required");
+        }
+        String username = requireShortField(form.getSmtpUsername(),
+                "error.alert.email.username.invalid");
+        String password = StringUtils.hasText(form.getSmtpPassword())
+                ? form.getSmtpPassword() : storedSmtpPasswordOrNull();
+        if (username != null && !StringUtils.hasText(password)) {
+            throw new IllegalArgumentException("error.alert.email.password.required");
+        }
+        return new SmtpSettings(host, port, security, username, password, from, recipients);
+    }
+
+    /** Whether a decryptable SMTP password is stored; drives the page's "keep blank" hint. */
+    @Transactional(readOnly = true)
+    public boolean smtpPasswordStored() {
+        return repository.findById(SINGLETON_ID)
+                .map(config -> hasReadableStoredSecret(config.getSmtpPassword()))
+                .orElse(false);
+    }
+
+    private String storedSmtpPasswordOrNull() {
+        AlertConfig config = repository.findById(SINGLETON_ID).orElse(null);
+        return config == null ? null : decryptOrNull(config.getSmtpPassword());
+    }
+
+    private static String requireShortField(String value, String errorKey) {
+        String trimmed = trimToNull(value);
+        if (trimmed != null && trimmed.length() > MAX_EMAIL_FIELD_LENGTH) {
+            throw new IllegalArgumentException(errorKey);
+        }
+        return trimmed;
+    }
+
+    private static String trimToNull(String value) {
+        return StringUtils.hasText(value) ? value.trim() : null;
+    }
+
+    /** Splits and validates a typed recipient list; refuses anything that is not an address. */
+    static List<String> parseRecipients(String raw) {
+        List<String> recipients = new ArrayList<>();
+        for (String part : splitRecipients(raw)) {
+            validateAddress(part, "error.alert.email.recipients.invalid");
+            if (recipients.size() >= MAX_RECIPIENTS) {
+                throw new IllegalArgumentException("error.alert.email.recipients.tooMany");
+            }
+            recipients.add(part);
+        }
+        return List.copyOf(recipients);
+    }
+
+    private static List<String> splitRecipients(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return List.of();
+        }
+        List<String> parts = new ArrayList<>();
+        for (String part : RECIPIENT_SPLIT.split(raw.trim())) {
+            if (!part.isBlank()) {
+                parts.add(part);
+            }
+        }
+        return parts;
+    }
+
+    private static void validateAddress(String address, String errorKey) {
+        try {
+            new InternetAddress(address, true).validate();
+        } catch (AddressException e) {
+            throw new IllegalArgumentException(errorKey);
+        }
+    }
+
+    private boolean hasReadableStoredSecret(String stored) {
+        if (stored == null || stored.isEmpty()) {
+            return false;
+        }
+        try {
+            crypto.decrypt(stored);
+            return true;
+        } catch (IllegalStateException e) {
+            return false;
+        }
     }
 
     /**
@@ -188,6 +394,32 @@ public class AlertConfigService {
         }
         if (config.isEnabled() && url == null) {
             throw new IllegalArgumentException("error.alert.url.required");
+        }
+
+        // Email channel: same lenience as the webhook — normalize what a hand-edited package
+        // may have left null, refuse only states the evaluator could not send with.
+        config.setEmailEnabled(config.emailEnabledOrFalse());
+        if (config.getSmtpSecurity() == null) {
+            config.setSmtpSecurity(SmtpSecurity.STARTTLS);
+        }
+        if (config.getSmtpPort() != null
+                && (config.getSmtpPort() < 1 || config.getSmtpPort() > 65535)) {
+            throw new IllegalArgumentException("error.alert.email.port");
+        }
+        if (config.emailEnabledOrFalse()) {
+            if (trimToNull(config.getSmtpHost()) == null) {
+                throw new IllegalArgumentException("error.alert.email.host.required");
+            }
+            if (trimToNull(config.getEmailFrom()) == null) {
+                throw new IllegalArgumentException("error.alert.email.from.required");
+            }
+            if (splitRecipients(config.getEmailRecipients()).isEmpty()) {
+                throw new IllegalArgumentException("error.alert.email.recipients.required");
+            }
+            if (trimToNull(config.getSmtpUsername()) != null
+                    && !hasReadableStoredSecret(config.getSmtpPassword())) {
+                throw new IllegalArgumentException("error.alert.email.password.required");
+            }
         }
         config.setUpdatedAt(Instant.now());
     }
@@ -283,16 +515,7 @@ public class AlertConfigService {
      * nothing can decrypt.
      */
     private boolean hasReadableStoredUrl(AlertConfig config) {
-        String stored = config.getWebhookUrl();
-        if (stored == null || stored.isEmpty()) {
-            return false;
-        }
-        try {
-            crypto.decrypt(stored);
-            return true;
-        } catch (IllegalStateException e) {
-            return false;
-        }
+        return hasReadableStoredSecret(config.getWebhookUrl());
     }
 
     private String decryptOrNull(String stored) {

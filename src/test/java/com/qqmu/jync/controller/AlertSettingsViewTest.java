@@ -29,8 +29,11 @@ import com.qqmu.jync.model.AlertConfig;
 import com.qqmu.jync.model.AlertWebhookFormat;
 import com.qqmu.jync.model.AppUser;
 import com.qqmu.jync.model.UserRole;
+import com.qqmu.jync.model.SmtpSecurity;
 import com.qqmu.jync.service.alert.AlertConfigService;
+import com.qqmu.jync.service.alert.AlertEmailNotifier;
 import com.qqmu.jync.service.alert.AlertNotifier;
+import com.qqmu.jync.service.alert.SmtpSettings;
 import com.qqmu.jync.service.auth.SyncUserDetails;
 
 /**
@@ -45,6 +48,7 @@ class AlertSettingsViewTest {
     @Autowired private MockMvc mvc;
     @MockitoBean private AlertConfigService configService;
     @MockitoBean private AlertNotifier notifier;
+    @MockitoBean private AlertEmailNotifier emailNotifier;
     @MockitoBean private com.qqmu.jync.service.AdminAuditService audit;
 
     private AlertConfig config(boolean enabled, String storedUrl) {
@@ -266,6 +270,134 @@ class AlertSettingsViewTest {
 
         verify(notifier, org.mockito.Mockito.never())
                 .sendNow(anyString(), any(), anyString());
+    }
+
+    // ---- email channel ----
+
+    private static final SmtpSettings EMAIL = new SmtpSettings("smtp.example.com", 465,
+            SmtpSecurity.SSL, "alert", "mail-pass-123", "jync@example.com",
+            java.util.List.of("ops@example.com"));
+
+    @Test
+    void thePageOffersTheEmailChannel() throws Exception {
+        String page = render();
+
+        assertThat(page).contains("邮件通知", "同时发送邮件", "SMTP 服务器", "传输安全",
+                "密码 / 授权码", "发送测试邮件");
+        assertThat(page).contains("name=\"emailEnabled\"", "name=\"smtpHost\"",
+                "name=\"emailRecipients\"");
+    }
+
+    @Test
+    void theStoredSmtpPasswordIsNeverRendered() throws Exception {
+        AlertConfig config = config(true, "enc:super-secret-token-1234");
+        config.setEmailEnabled(true);
+        config.setSmtpHost("smtp.example.com");
+        config.setSmtpUsername("alert");
+        config.setSmtpPassword("enc:mail-secret-9876");
+        config.setEmailFrom("jync@example.com");
+        config.setEmailRecipients("ops@example.com");
+        when(configService.load()).thenReturn(config);
+        when(configService.maskedUrl()).thenReturn("••••1234");
+        when(configService.smtpPasswordStored()).thenReturn(true);
+
+        String page = mvc.perform(get("/alert-settings").header("Accept-Language", "zh-CN")
+                        .with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).doesNotContain("mail-secret-9876");
+        assertThat(page).contains("已保存密码", "name=\"smtpUsername\" value=\"alert\"");
+    }
+
+    @Test
+    void savingCarriesTheEmailFieldsIntoTheService() throws Exception {
+        mvc.perform(post("/alert-settings").with(asAdmin()).with(csrf())
+                        .param("enabled", "true")
+                        .param("webhookUrl", "https://hooks.example.com/x")
+                        .param("format", "GENERIC")
+                        .param("categories", "SYNC_FAILURE")
+                        .param("cooldownMinutes", "30")
+                        .param("emailEnabled", "true")
+                        .param("smtpHost", "smtp.example.com")
+                        .param("smtpPort", "465")
+                        .param("smtpSecurity", "SSL")
+                        .param("smtpUsername", "alert")
+                        .param("smtpPassword", "mail-pass-123")
+                        .param("emailFrom", "jync@example.com")
+                        .param("emailRecipients", "ops@example.com"))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(flash().attribute("message", "alert.saved"));
+
+        org.mockito.ArgumentCaptor<AlertConfigForm> saved =
+                org.mockito.ArgumentCaptor.forClass(AlertConfigForm.class);
+        verify(configService).save(saved.capture());
+        assertThat(saved.getValue().isEmailEnabled()).isTrue();
+        assertThat(saved.getValue().getSmtpHost()).isEqualTo("smtp.example.com");
+        assertThat(saved.getValue().getSmtpPort()).isEqualTo(465);
+        assertThat(saved.getValue().getSmtpSecurity()).isEqualTo(SmtpSecurity.SSL);
+        assertThat(saved.getValue().getSmtpPassword()).isEqualTo("mail-pass-123");
+        assertThat(saved.getValue().getEmailRecipients()).isEqualTo("ops@example.com");
+    }
+
+    @Test
+    void aRejectedSaveDoesNotEchoTheTypedSmtpPassword() throws Exception {
+        when(configService.load()).thenReturn(config(true, null));
+        when(configService.maskedUrl()).thenReturn(null);
+        org.mockito.Mockito.doThrow(new IllegalArgumentException("error.alert.email.port"))
+                .when(configService).save(any(AlertConfigForm.class));
+
+        String page = mvc.perform(post("/alert-settings").with(asAdmin()).with(csrf())
+                        .header("Accept-Language", "zh-CN")
+                        .param("enabled", "true")
+                        .param("webhookUrl", "https://hooks.example.com/x")
+                        .param("categories", "SYNC_FAILURE")
+                        .param("cooldownMinutes", "30")
+                        .param("emailEnabled", "true")
+                        .param("smtpHost", "smtp.example.com")
+                        .param("smtpPort", "70000")
+                        .param("smtpPassword", "mail-pass-123"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).doesNotContain("mail-pass-123");
+        assertThat(page).contains("SMTP 端口必须在 1 到 65535 之间");
+    }
+
+    @Test
+    void theEmailTestButtonSendsThroughTheDraftedSettings() throws Exception {
+        when(configService.emailSettingsForTest(any(AlertConfigForm.class))).thenReturn(EMAIL);
+        when(emailNotifier.sendNow(eq(EMAIL), anyString(), anyString())).thenReturn(true);
+
+        mvc.perform(post("/alert-settings/test-email").with(asAdmin()).with(csrf())
+                        .header("Accept-Language", "en")
+                        .param("smtpHost", "smtp.example.com")
+                        .param("smtpSecurity", "SSL")
+                        .param("emailFrom", "jync@example.com")
+                        .param("emailRecipients", "ops@example.com"))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/alert-settings"))
+                .andExpect(flash().attribute("message", "alert.testEmailSent"));
+
+        // The slice resolves i18n for real, so match on the rendered texts, not the keys.
+        verify(emailNotifier).sendNow(eq(EMAIL),
+                org.mockito.ArgumentMatchers.contains("Jync"),
+                org.mockito.ArgumentMatchers.contains("test email"));
+    }
+
+    @Test
+    void anUnusableEmailDraftComesBackAsAFlashMessage() throws Exception {
+        when(configService.emailSettingsForTest(any(AlertConfigForm.class)))
+                .thenThrow(new IllegalArgumentException("error.alert.email.host.required"));
+
+        mvc.perform(post("/alert-settings/test-email").with(asAdmin()).with(csrf())
+                        .param("smtpSecurity", "SSL"))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/alert-settings"))
+                .andExpect(flash().attribute("message", "error.alert.email.host.required"));
+
+        verify(emailNotifier, org.mockito.Mockito.never())
+                .sendNow(any(), anyString(), anyString());
     }
 
     private static RequestPostProcessor asAdmin() {

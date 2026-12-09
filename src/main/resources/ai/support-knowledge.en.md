@@ -1246,7 +1246,16 @@ PG slot backlog, skipped DDL (a CDC statement that could not be applied automati
 repaired CDC target table. Generic JSON, DingTalk, WeCom and Feishu are supported, with cooldown and
 recovery notices. Webhook URLs are stored encrypted. Webhooks pointing at localhost or private
 networks are rejected by default (alert.webhook.allow-private=false); enable it for internal chat
-services.
+services. A separate **email channel** can run alongside the webhook or on its own: the alerts page
+takes an SMTP host, port (blank falls back to the security mode's conventional 25 / 465 / 587),
+transport security (none / SSL / STARTTLS — STARTTLS must succeed or the send fails), username,
+password or authorization code, a from address and up to 20 recipients; an anonymous intranet relay
+needs no credentials. The SMTP password follows the webhook URL's rules: stored AES-encrypted, never
+echoed, blank keeps the stored one, and a checkbox clears it. Both channels deliver asynchronously
+and keep their own "last delivery" outcome — one being down never silences the other. The "Send a
+test email" button validates the current draft immediately (using the stored password when the field
+is blank). The email body matches the webhook text with a fixed "[Jync] Alert" subject, in the
+configured alert language.
 
 ## Audit log
 
