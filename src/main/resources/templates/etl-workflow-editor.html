@@ -58,8 +58,8 @@
     </div>
 
     <div class="wf-editor">
-        <!--/* 左栏三张卡（任务面板、内置节点、节点设置）包成一列：.wf-editor 是两列网格，
-               四张平铺的卡会被排成 2×2，画布挤进左下窄列。 */-->
+        <!--/* 左栏只放任务面板一列：.wf-editor 是两列网格，子项必须恰好两个
+               （左栏 + 右列 .wf-main），平铺多张卡会被排成 2×2 把画布挤进窄列。 */-->
         <div class="wf-side">
         <div class="card wf-palette-card">
             <div class="card-head"><h2><svg class="ico"><use href="#list-check"/></svg>
@@ -84,8 +84,13 @@
                     No standalone task yet.</p>
             </div>
         </div>
+        </div>
 
-        <div class="card wf-palette-card">
+        <div class="wf-main">
+        <!--/* 内置节点与节点设置移到画布上方横条：左栏专放任务面板，任务多时能显示
+               更多行；设置卡出现时与内置卡同一行，内置选项桌面端一行并排。 */-->
+        <div class="wf-top">
+        <div class="card wf-palette-card wf-builtin-card">
             <div class="card-head"><h2><svg class="ico"><use href="#diagram-3"/></svg>
                 <span th:text="#{wf.palette.builtin}">Built-in nodes</span></h2></div>
             <div class="card-body">
@@ -107,7 +112,7 @@
             </div>
         </div>
 
-        <div class="card wf-palette-card" id="wf-node-config" hidden>
+        <div class="card wf-palette-card wf-config-card" id="wf-node-config" hidden>
             <div class="card-head"><h2><svg class="ico"><use href="#pencil"/></svg>
                 <span th:text="#{wf.node.config}">Node settings</span></h2></div>
             <div class="card-body">
@@ -224,6 +229,7 @@
                 <p class="wf-canvas-empty" id="wf-canvas-empty" th:text="#{wf.canvas.empty}">
                     Canvas is empty.</p>
             </div>
+        </div>
         </div>
     </div>
 

@@ -379,8 +379,16 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 .wf-side { display: flex; flex-direction: column; gap: 14px; min-width: 0;
   position: sticky; top: calc(var(--nav-h) + 16px);
   max-height: calc(100vh - var(--nav-h) - 32px); overflow: auto; }
+/* 右列：画布上方的横条（内置节点 + 节点设置）与画布卡纵向堆叠。 */
+.wf-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.wf-top { display: flex; gap: 14px; flex-wrap: wrap; align-items: stretch; }
+.wf-builtin-card { flex: 1 1 340px; }
+.wf-config-card { flex: 2 1 420px; }
+/* 内置节点选项桌面端一行并排；窄屏由 flex-wrap 自动换行。 */
+#wf-kind-palette { flex-direction: row; flex-wrap: wrap; max-height: none; }
+#wf-kind-palette li { flex: 1 1 110px; }
 .wf-palette { list-style: none; margin: 10px 0 0; padding: 0; display: flex;
-  flex-direction: column; gap: 6px; max-height: 240px; overflow: auto; }
+  flex-direction: column; gap: 6px; max-height: 560px; overflow: auto; }
 .wf-metrics-help { margin-top: 6px; }
 .wf-metrics-help summary { cursor: pointer; color: var(--brand); font-size: 12.5px;
   font-weight: 600; }
