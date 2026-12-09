@@ -209,6 +209,10 @@ sync:
   poll-interval: 2000
   # Max retry attempts for a failed sync unit before it is logged as an error
   max-retries: 3
+  # Startup catch-up window (hours) for cron firings missed while every instance was down
+  # (ETL tasks/batches/workflows and dedicated migrations; at most one catch-up run each).
+  # 0 disables catch-up.
+  misfire-catchup-hours: 24
   # ETL run workers (manual/scheduled tasks and workflow nodes). 2 keeps the product-wide
   # "two copies at a time" rule; raise only when the target databases can take the load.
   etl-pool-size: 2

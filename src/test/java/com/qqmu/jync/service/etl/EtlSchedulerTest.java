@@ -4,15 +4,24 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.qqmu.jync.model.EtlBatch;
+import com.qqmu.jync.model.EtlRunTrigger;
 import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.EtlWorkflow;
+import com.qqmu.jync.model.EtlWorkflowRun;
 import com.qqmu.jync.repository.EtlBatchRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
 
@@ -36,12 +45,16 @@ class EtlSchedulerTest {
     private final com.qqmu.jync.repository.EtlWorkflowRepository workflowRepository =
             mock(com.qqmu.jync.repository.EtlWorkflowRepository.class);
     private final EtlWorkflowRunner workflowRunner = mock(EtlWorkflowRunner.class);
+    private final com.qqmu.jync.repository.EtlWorkflowRunRepository workflowRuns =
+            mock(com.qqmu.jync.repository.EtlWorkflowRunRepository.class);
+    private final com.qqmu.jync.config.SyncProperties properties =
+            new com.qqmu.jync.config.SyncProperties();
     private EtlScheduler scheduler;
 
     @BeforeEach
     void setUp() {
         scheduler = new EtlScheduler(repository, taskService, batchRepository, batchService,
-                workflowRepository, workflowRunner);
+                workflowRepository, workflowRunner, workflowRuns, properties);
     }
 
     @AfterEach
@@ -110,6 +123,114 @@ class EtlSchedulerTest {
     @Test
     void anEnabledBatchWithACronIsScheduled() {
         assertThat(EtlScheduler.shouldSchedule(batch(5L))).isTrue();
+    }
+
+    /** Hourly on the hour: the last firing is at most 59 minutes ago at any wall-clock. */
+    private static final String HOURLY = "0 0 * * * *";
+
+    @Test
+    void startupCatchesUpATaskFiringMissedWhileDown() {
+        EtlTask task = task(9L);
+        task.setCronExpression(HOURLY);
+        task.setLastRunTime(Instant.now().minus(Duration.ofHours(2)));
+        when(repository.findByEnabledTrueAndBatchIdIsNull()).thenReturn(List.of(task));
+        when(repository.findById(9L)).thenReturn(Optional.of(task));
+
+        scheduler.scheduleAllOnStartup();
+
+        verify(taskService).submit(9L, EtlRunTrigger.MISFIRE);
+    }
+
+    @Test
+    void aTaskThatAlreadyRanAfterTheMissedFiringIsNotCaughtUp() {
+        EtlTask task = task(9L);
+        task.setCronExpression(HOURLY);
+        task.setLastRunTime(Instant.now());
+        when(repository.findByEnabledTrueAndBatchIdIsNull()).thenReturn(List.of(task));
+        when(repository.findById(9L)).thenReturn(Optional.of(task));
+
+        scheduler.scheduleAllOnStartup();
+
+        verify(taskService, never()).submit(eq(9L), eq(EtlRunTrigger.MISFIRE));
+    }
+
+    @Test
+    void aTaskThatNeverRanIsNotCaughtUpAtStartup() {
+        // Enabled at 10:00 with a 09:00 cron, the first firing must be the next real one —
+        // a boot must not immediately run a schedule nobody has ever started.
+        EtlTask task = task(9L);
+        task.setCronExpression(HOURLY);
+        when(repository.findByEnabledTrueAndBatchIdIsNull()).thenReturn(List.of(task));
+        when(repository.findById(9L)).thenReturn(Optional.of(task));
+
+        scheduler.scheduleAllOnStartup();
+
+        verify(taskService, never()).submit(eq(9L), eq(EtlRunTrigger.MISFIRE));
+    }
+
+    @Test
+    void aZeroCatchupWindowDisablesMisfireRuns() {
+        properties.setMisfireCatchupHours(0);
+        EtlTask task = task(9L);
+        task.setCronExpression(HOURLY);
+        task.setLastRunTime(Instant.now().minus(Duration.ofHours(2)));
+        when(repository.findByEnabledTrueAndBatchIdIsNull()).thenReturn(List.of(task));
+        when(repository.findById(9L)).thenReturn(Optional.of(task));
+
+        scheduler.scheduleAllOnStartup();
+
+        verify(taskService, never()).submit(eq(9L), eq(EtlRunTrigger.MISFIRE));
+    }
+
+    @Test
+    void startupCatchesUpABatchFiringMissedWhileDown() {
+        EtlBatch batch = batch(5L);
+        batch.setCronExpression(HOURLY);
+        batch.setLastRunTime(Instant.now().minus(Duration.ofHours(2)));
+        when(batchRepository.findByEnabledTrue()).thenReturn(List.of(batch));
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+
+        scheduler.scheduleAllOnStartup();
+
+        verify(batchService).submit(5L, EtlRunTrigger.MISFIRE);
+    }
+
+    @Test
+    void startupCatchesUpAWorkflowFiringMissedWhileDown() {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(3L);
+        workflow.setName("nightly");
+        workflow.setEnabled(true);
+        workflow.setCronExpression(HOURLY);
+        EtlWorkflowRun run = new EtlWorkflowRun();
+        run.setId(31L);
+        run.setWorkflowId(3L);
+        run.setStartedAt(Instant.now().minus(Duration.ofHours(2)));
+        when(workflowRepository.findByEnabledTrue()).thenReturn(List.of(workflow));
+        when(workflowRepository.findById(3L)).thenReturn(Optional.of(workflow));
+        when(workflowRuns.findFirstByWorkflowIdOrderByIdDesc(3L))
+                .thenReturn(Optional.of(run));
+
+        scheduler.scheduleAllOnStartup();
+
+        verify(workflowRunner).start(workflow, "MISFIRE");
+    }
+
+    @Test
+    void aWorkflowThatNeverRanIsNotCaughtUpAtStartup() {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(3L);
+        workflow.setName("nightly");
+        workflow.setEnabled(true);
+        workflow.setCronExpression(HOURLY);
+        when(workflowRepository.findByEnabledTrue()).thenReturn(List.of(workflow));
+        when(workflowRepository.findById(3L)).thenReturn(Optional.of(workflow));
+        when(workflowRuns.findFirstByWorkflowIdOrderByIdDesc(3L))
+                .thenReturn(Optional.empty());
+
+        scheduler.scheduleAllOnStartup();
+
+        verify(workflowRunner, never()).start(any(), eq("MISFIRE"));
     }
 
     private static EtlTask task(Long id) {

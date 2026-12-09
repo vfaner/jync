@@ -28,6 +28,7 @@ public class SyncProperties {
         chunkSize = Math.max(0, chunkSize);
         fullLoadParallelism = clamp(fullLoadParallelism, 1, 8);
         maxPoolSize = clamp(maxPoolSize, 1, 100);
+        misfireCatchupHours = Math.max(0, Math.min(168, misfireCatchupHours));
         etlPoolSize = clamp(etlPoolSize, 1, 32);
         workflowCoordinators = clamp(workflowCoordinators, 1, 16);
         etl.workflowRetryDelayMs = Math.max(0L,
@@ -98,6 +99,13 @@ public class SyncProperties {
         /** Days of dedicated-migration run history kept; 0 disables cleanup. */
         private volatile int historyRetentionDays = 180;
     }
+
+    /**
+     * How far back (hours) the schedulers look for a cron firing missed while every instance
+     * was down, to run it once at startup — the ETL/migration counterpart of the sync
+     * scheduler's fire-and-proceed misfire policy. 0 disables catch-up entirely.
+     */
+    private volatile int misfireCatchupHours = 24;
 
     private volatile int fetchSize = 1000;
 

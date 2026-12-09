@@ -47,6 +47,8 @@ public class EtlScheduler {
     private final EtlBatchService batchService;
     private final com.qqmu.jync.repository.EtlWorkflowRepository workflowRepository;
     private final EtlWorkflowRunner workflowRunner;
+    private final com.qqmu.jync.repository.EtlWorkflowRunRepository workflowRuns;
+    private final com.qqmu.jync.config.SyncProperties properties;
     private final Map<Long, ScheduledFuture<?>> scheduled = new ConcurrentHashMap<>();
     private final Map<Long, ScheduledFuture<?>> batchScheduled = new ConcurrentHashMap<>();
     private final Map<Long, ScheduledFuture<?>> workflowScheduled = new ConcurrentHashMap<>();
@@ -54,13 +56,17 @@ public class EtlScheduler {
     public EtlScheduler(EtlTaskRepository taskRepository, EtlTaskService taskService,
                         EtlBatchRepository batchRepository, EtlBatchService batchService,
                         com.qqmu.jync.repository.EtlWorkflowRepository workflowRepository,
-                        EtlWorkflowRunner workflowRunner) {
+                        EtlWorkflowRunner workflowRunner,
+                        com.qqmu.jync.repository.EtlWorkflowRunRepository workflowRuns,
+                        com.qqmu.jync.config.SyncProperties properties) {
         this.taskRepository = taskRepository;
         this.taskService = taskService;
         this.batchRepository = batchRepository;
         this.batchService = batchService;
         this.workflowRepository = workflowRepository;
         this.workflowRunner = workflowRunner;
+        this.workflowRuns = workflowRuns;
+        this.properties = properties;
     }
 
     private static ThreadPoolTaskScheduler createTriggerPool() {
@@ -84,13 +90,62 @@ public class EtlScheduler {
         // would also make a member with a stale enabled flag fight its batch's schedule.
         for (EtlTask task : taskRepository.findByEnabledTrueAndBatchIdIsNull()) {
             refresh(task.getId());
+            catchUpTask(task);
         }
         for (EtlBatch batch : batchRepository.findByEnabledTrue()) {
             refreshBatch(batch.getId());
+            catchUpBatch(batch);
         }
         for (com.qqmu.jync.model.EtlWorkflow workflow : workflowRepository.findByEnabledTrue()) {
             refreshWorkflow(workflow.getId());
+            catchUpWorkflow(workflow);
         }
+    }
+
+    // ── 停机错过的一次 cron 触发：启动时补跑一次（fire-and-proceed，与实时同步的
+    //    Quartz misfire 语义对齐）。多实例同时启动时由执行租约裁决，只会有一个补跑。
+
+    private boolean missedFire(String cron, Instant lastRunStart) {
+        int hours = properties.getMisfireCatchupHours();
+        if (hours <= 0) {
+            return false;
+        }
+        return com.qqmu.jync.util.CronMisfires.missedFire(cron, lastRunStart, Instant.now(),
+                java.time.Duration.ofHours(hours));
+    }
+
+    private void catchUpTask(EtlTask task) {
+        if (!shouldSchedule(task) || !missedFire(task.getCronExpression(), task.getLastRunTime())) {
+            return;
+        }
+        log.info("ETL task {} missed a cron firing while no instance was up; catching up",
+                task.getId());
+        trigger(task.getId(), EtlRunTrigger.MISFIRE);
+    }
+
+    private void catchUpBatch(EtlBatch batch) {
+        if (!shouldSchedule(batch)
+                || !missedFire(batch.getCronExpression(), batch.getLastRunTime())) {
+            return;
+        }
+        log.info("ETL batch {} missed a cron firing while no instance was up; catching up",
+                batch.getId());
+        triggerBatch(batch.getId(), EtlRunTrigger.MISFIRE);
+    }
+
+    private void catchUpWorkflow(com.qqmu.jync.model.EtlWorkflow workflow) {
+        if (!Boolean.TRUE.equals(workflow.getEnabled())
+                || !cronPresent(workflow.getCronExpression())) {
+            return;
+        }
+        Instant lastStart = workflowRuns.findFirstByWorkflowIdOrderByIdDesc(workflow.getId())
+                .map(com.qqmu.jync.model.EtlWorkflowRun::getStartedAt).orElse(null);
+        if (!missedFire(workflow.getCronExpression(), lastStart)) {
+            return;
+        }
+        log.info("ETL workflow {} missed a cron firing while no instance was up; catching up",
+                workflow.getId());
+        triggerWorkflow(workflow.getId(), EtlRunTrigger.MISFIRE.name());
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT,
@@ -151,6 +206,10 @@ public class EtlScheduler {
     }
 
     private void triggerWorkflow(Long workflowId) {
+        triggerWorkflow(workflowId, EtlRunTrigger.SCHEDULE.name());
+    }
+
+    private void triggerWorkflow(Long workflowId, String triggerType) {
         if (workflowRunner.isRunning(workflowId)) {
             log.info("ETL workflow {} schedule fired while a run is still active; skipping",
                     workflowId);
@@ -158,7 +217,7 @@ public class EtlScheduler {
         }
         workflowRepository.findById(workflowId).ifPresent(workflow -> {
             try {
-                workflowRunner.start(workflow, com.qqmu.jync.model.EtlRunTrigger.SCHEDULE.name());
+                workflowRunner.start(workflow, triggerType);
             } catch (RuntimeException e) {
                 log.warn("Scheduled ETL workflow {} could not start: {}", workflowId,
                         e.getMessage());
@@ -221,8 +280,12 @@ public class EtlScheduler {
 
     /** One cron firing. */
     void trigger(Long taskId) {
+        trigger(taskId, EtlRunTrigger.SCHEDULE);
+    }
+
+    private void trigger(Long taskId, EtlRunTrigger trigger) {
         try {
-            if (!taskService.submit(taskId, EtlRunTrigger.SCHEDULE)) {
+            if (!taskService.submit(taskId, trigger)) {
                 // The previous run has not finished. Skipping is right — a second copy would
                 // race it — but the operator should be able to see why this firing did nothing.
                 log.info("ETL task {} is still running; the scheduled run was skipped", taskId);
@@ -236,8 +299,12 @@ public class EtlScheduler {
 
     /** One cron firing of a batch. */
     void triggerBatch(Long batchId) {
+        triggerBatch(batchId, EtlRunTrigger.SCHEDULE);
+    }
+
+    private void triggerBatch(Long batchId, EtlRunTrigger trigger) {
         try {
-            if (!batchService.submit(batchId, EtlRunTrigger.SCHEDULE)) {
+            if (!batchService.submit(batchId, trigger)) {
                 log.info("ETL batch {} is still running; the scheduled run was skipped", batchId);
             }
         } catch (RuntimeException e) {

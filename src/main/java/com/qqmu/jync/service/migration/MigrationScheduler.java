@@ -37,12 +37,15 @@ public class MigrationScheduler {
     private final ThreadPoolTaskScheduler scheduler = createTriggerPool();
     private final MigrationTaskRepository taskRepository;
     private final MigrationTaskService taskService;
+    private final com.qqmu.jync.config.SyncProperties properties;
     private final Map<Long, ScheduledFuture<?>> scheduled = new ConcurrentHashMap<>();
 
     public MigrationScheduler(MigrationTaskRepository taskRepository,
-                              MigrationTaskService taskService) {
+                              MigrationTaskService taskService,
+                              com.qqmu.jync.config.SyncProperties properties) {
         this.taskRepository = taskRepository;
         this.taskService = taskService;
+        this.properties = properties;
     }
 
     private static ThreadPoolTaskScheduler createTriggerPool() {
@@ -66,7 +69,37 @@ public class MigrationScheduler {
         for (MigrationType type : MigrationType.values()) {
             for (MigrationTask task : taskRepository.findByEnabledTrueAndType(type)) {
                 refresh(task.getId());
+                catchUp(task);
             }
+        }
+    }
+
+    /**
+     * One catch-up run for a cron firing missed while every instance was down — the same
+     * fire-and-proceed semantics the ETL scheduler and Quartz use. Multi-instance restarts
+     * are deduplicated by the shared migration lease; a task that has never run is never
+     * "behind" and does not fire at startup.
+     */
+    private void catchUp(MigrationTask task) {
+        int hours = properties.getMisfireCatchupHours();
+        if (hours <= 0 || !shouldSchedule(task)) {
+            return;
+        }
+        if (!com.qqmu.jync.util.CronMisfires.missedFire(task.getCronExpression(),
+                task.getLastRunTime(), java.time.Instant.now(),
+                java.time.Duration.ofHours(hours))) {
+            return;
+        }
+        log.info("Dedicated migration {} missed a cron firing while no instance was up; "
+                + "catching up", task.getId());
+        try {
+            if (!taskService.submit(task.getId(), MigrationRunTrigger.MISFIRE)) {
+                log.info("Dedicated migration {} is still running; the catch-up was skipped",
+                        task.getId());
+            }
+        } catch (RuntimeException e) {
+            log.warn("Dedicated migration {} catch-up could not be started: {}",
+                    task.getId(), e.getMessage());
         }
     }
 

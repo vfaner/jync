@@ -6,6 +6,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ScheduledFuture;
@@ -32,7 +34,8 @@ class MigrationSchedulerTest {
 
     @BeforeEach
     void setUp() {
-        scheduler = new MigrationScheduler(taskRepository, taskService);
+        scheduler = new MigrationScheduler(taskRepository, taskService,
+                new com.qqmu.jync.config.SyncProperties());
     }
 
     @AfterEach
@@ -65,6 +68,31 @@ class MigrationSchedulerTest {
         assertThat(scheduler.isScheduled(1L)).isTrue();
         assertThat(scheduler.isScheduled(3L)).isFalse();
         verify(taskRepository, never()).findById(disabled.getId());
+    }
+
+    @Test
+    void startupCatchesUpAFiringMissedWhileDown() {
+        MigrationTask task = task(1L, true, "0 0 * * * *");
+        task.setLastRunTime(Instant.now().minus(Duration.ofHours(2)));
+        when(taskRepository.findByEnabledTrueAndType(MigrationType.ES_TO_EASYSEARCH))
+                .thenReturn(List.of(task));
+        when(taskRepository.findById(1L)).thenReturn(Optional.of(task));
+
+        scheduler.scheduleAllOnStartup();
+
+        verify(taskService).submit(1L, MigrationRunTrigger.MISFIRE);
+    }
+
+    @Test
+    void aTaskThatNeverRanIsNotCaughtUpAtStartup() {
+        MigrationTask task = task(1L, true, "0 0 * * * *");
+        when(taskRepository.findByEnabledTrueAndType(MigrationType.ES_TO_EASYSEARCH))
+                .thenReturn(List.of(task));
+        when(taskRepository.findById(1L)).thenReturn(Optional.of(task));
+
+        scheduler.scheduleAllOnStartup();
+
+        verify(taskService, never()).submit(any(), any());
     }
 
     @Test

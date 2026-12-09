@@ -244,7 +244,11 @@ interval.
 - 0 30 2 * * ?     daily at 02:30
 - 0 0 8 ? * MON-FRI    weekdays at 08:00
 Evaluation uses the server time zone, so pin -Duser.timezone or the container TZ; a missed run
-executes once when a worker becomes free.
+executes once when a worker becomes free. ETL tasks/batches/workflows and dedicated migrations run
+on the Spring scheduler: one cron firing missed while every instance was down is caught up once at
+startup (`sync.misfire-catchup-hours` look-back, default 24 h, 0 disables; a schedule that never
+ran is not caught up, the run history shows the trigger as "Catch-up", and simultaneous
+multi-instance startups are deduplicated by the execution lease).
 
 ## Incremental and CDC batching
 
