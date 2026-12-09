@@ -714,7 +714,16 @@ public class EtlWorkflowService {
     private void validateBuiltInNode(EtlWorkflowForm.Node node, EtlWorkflowNodeKind kind,
                                      AccessGuard actor) {
         switch (kind) {
-            case CONDITION -> WorkflowCondition.validate(node.getConditionExpr());
+            case CONDITION -> {
+                WorkflowCondition.validate(node.getConditionExpr());
+                // The column is varchar(500) and the import path enforces the same bound;
+                // without this check an over-long expression passes validation and fails at
+                // persist with a 500 instead of a localized error (the editor's maxlength is
+                // client-side only).
+                if (node.getConditionExpr() != null && node.getConditionExpr().length() > 500) {
+                    throw new IllegalArgumentException("error.etl.workflow.condition.tooLong");
+                }
+            }
             case SCRIPT -> {
                 if (node.getScriptConnectionId() == null) {
                     throw new IllegalArgumentException(

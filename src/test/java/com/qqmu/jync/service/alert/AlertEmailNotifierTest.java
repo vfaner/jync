@@ -130,6 +130,9 @@ class AlertEmailNotifierTest {
         assertThat(props.getProperty("mail.smtps.timeout")).isEqualTo("10000");
         assertThat(props.getProperty("mail.smtps.writetimeout")).isEqualTo("10000");
         assertThat(props).doesNotContainKey("mail.smtp.starttls.enable");
+        // Chain validation alone would accept any CA-signed certificate for any host,
+        // exposing the AUTH credentials to an on-path impersonator.
+        assertThat(props.getProperty("mail.smtps.ssl.checkserveridentity")).isEqualTo("true");
     }
 
     @Test

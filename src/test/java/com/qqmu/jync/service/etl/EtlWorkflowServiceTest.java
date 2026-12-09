@@ -224,6 +224,29 @@ class EtlWorkflowServiceTest {
                 .hasMessage("error.etl.workflow.condition.invalid");
     }
 
+    /**
+     * The column is varchar(500); an over-long but syntactically valid expression used to pass
+     * validation and die at persist with a 500. The import path already enforced the bound.
+     */
+    @Test
+    void anOverLongConditionIsRefusedBeforeSaving() {
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setName("wf");
+        EtlWorkflowForm.Node condition = new EtlWorkflowForm.Node();
+        condition.setKey("c");
+        condition.setKind("CONDITION");
+        StringBuilder expression = new StringBuilder("rowsWritten > 0");
+        while (expression.length() <= 500) {
+            expression.append(" AND rowsRead >= 0");
+        }
+        condition.setConditionExpr(expression.toString());
+        form.getNodes().add(condition);
+
+        assertThatThrownBy(() -> service.save(form, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.workflow.condition.tooLong");
+    }
+
     @Test
     void importedBuiltInNodesAreRebuiltWithoutATaskName() {
         String json = "{\"name\":\"wf\",\"nodes\":[{\"key\":\"c\",\"kind\":\"CONDITION\","

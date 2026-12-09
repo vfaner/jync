@@ -270,8 +270,9 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
             }
             Map<Long, com.qqmu.jync.model.EtlWorkflowRun> latest = new LinkedHashMap<>();
             for (com.qqmu.jync.model.EtlWorkflowRun run : etlWorkflowRunRepository
-                    .findLatestByWorkflowIds(scheduled.stream()
-                            .map(com.qqmu.jync.model.EtlWorkflow::getId).toList())) {
+                    .findLatestTerminalByWorkflowIds(scheduled.stream()
+                            .map(com.qqmu.jync.model.EtlWorkflow::getId).toList(),
+                            com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING)) {
                 latest.put(run.getWorkflowId(), run);
             }
             for (com.qqmu.jync.model.EtlWorkflow workflow : scheduled) {

@@ -153,6 +153,11 @@ public class AlertEmailNotifier {
         props.put("mail." + protocol + ".connectiontimeout", String.valueOf(TIMEOUT_MS));
         props.put("mail." + protocol + ".timeout", String.valueOf(TIMEOUT_MS));
         props.put("mail." + protocol + ".writetimeout", String.valueOf(TIMEOUT_MS));
+        // Jakarta Mail verifies the certificate chain but NOT the server's identity by
+        // default: any CA-signed certificate for any hostname would be accepted, and the
+        // SMTP AUTH credentials travel in that session. Pin hostname verification on for
+        // both implicit TLS (smtps) and the STARTTLS upgrade (smtp).
+        props.put("mail." + protocol + ".ssl.checkserveridentity", "true");
         if (settings.security() == SmtpSecurity.STARTTLS) {
             props.put("mail.smtp.starttls.enable", "true");
             props.put("mail.smtp.starttls.required", "true");

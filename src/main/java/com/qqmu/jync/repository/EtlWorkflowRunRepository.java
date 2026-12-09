@@ -38,6 +38,21 @@ public interface EtlWorkflowRunRepository extends JpaRepository<EtlWorkflowRun, 
     List<EtlWorkflowRun> findLatestByWorkflowIds(
             @Param("workflowIds") Collection<Long> workflowIds);
 
+    /**
+     * Latest <em>terminal</em> run per workflow, for the alert rules.
+     *
+     * <p>A retry that is currently RUNNING must not hide the previous FAILED outcome: the
+     * task/batch alert rules keep {@code lastRunSuccess} until the new run finishes, and the
+     * workflow rule has to behave the same — otherwise every scheduled retry of a
+     * persistently failing workflow emits a false recovery followed by a new failure.
+     */
+    @Query("select r from EtlWorkflowRun r where r.status <> :running and r.id in "
+            + "(select max(x.id) from EtlWorkflowRun x "
+            + "where x.workflowId in :workflowIds and x.status <> :running group by x.workflowId)")
+    List<EtlWorkflowRun> findLatestTerminalByWorkflowIds(
+            @Param("workflowIds") Collection<Long> workflowIds,
+            @Param("running") EtlWorkflowRunStatus running);
+
     Optional<EtlWorkflowRun> findFirstByWorkflowIdAndStatusOrderByIdDesc(
             Long workflowId, EtlWorkflowRunStatus status);
 

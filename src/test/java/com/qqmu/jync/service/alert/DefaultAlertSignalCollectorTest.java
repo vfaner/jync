@@ -100,7 +100,8 @@ class DefaultAlertSignalCollectorTest {
     void aFailedScheduledWorkflowRunBecomesAWorkflowFailureAlert() {
         com.qqmu.jync.model.EtlWorkflow workflow = workflow(3L, "nightly-dag", true);
         when(etlWorkflowRepository.findAllByOrderByNameAsc()).thenReturn(List.of(workflow));
-        when(etlWorkflowRunRepository.findLatestByWorkflowIds(List.of(3L)))
+        when(etlWorkflowRunRepository.findLatestTerminalByWorkflowIds(List.of(3L),
+                com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING))
                 .thenReturn(List.of(workflowRun(3L, 31L,
                         com.qqmu.jync.model.EtlWorkflowRunStatus.FAILED,
                         T0.minus(Duration.ofMinutes(5)))));
@@ -112,11 +113,36 @@ class DefaultAlertSignalCollectorTest {
         });
     }
 
+    /**
+     * A scheduled retry that is currently RUNNING is the newest row by id, but it must not
+     * hide the previous FAILED outcome: otherwise every retry of a persistently failing
+     * workflow clears the state (a false recovery) and re-announces the failure, minute after
+     * minute. The alert rules therefore look at the latest terminal run, like the task and
+     * batch rules keep {@code lastRunSuccess} until the new run finishes.
+     */
+    @Test
+    void aRunningRetryDoesNotHideThePreviousFailure() {
+        com.qqmu.jync.model.EtlWorkflow workflow = workflow(3L, "nightly-dag", true);
+        when(etlWorkflowRepository.findAllByOrderByNameAsc()).thenReturn(List.of(workflow));
+        when(etlWorkflowRunRepository.findLatestTerminalByWorkflowIds(List.of(3L),
+                com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING))
+                .thenReturn(List.of(workflowRun(3L, 31L,
+                        com.qqmu.jync.model.EtlWorkflowRunStatus.FAILED,
+                        T0.minus(Duration.ofMinutes(5)))));
+
+        assertThat(collect()).anySatisfy(event ->
+                assertThat(event.category()).isEqualTo(AlertCategory.WORKFLOW_FAILURE));
+        // The decision must not fall back to the all-statuses query (the RUNNING retry).
+        org.mockito.Mockito.verify(etlWorkflowRunRepository,
+                org.mockito.Mockito.never()).findLatestByWorkflowIds(any());
+    }
+
     @Test
     void aScheduledWorkflowWithoutARecentRunBecomesNotRunning() {
         com.qqmu.jync.model.EtlWorkflow workflow = workflow(3L, "nightly-dag", true);
         when(etlWorkflowRepository.findAllByOrderByNameAsc()).thenReturn(List.of(workflow));
-        when(etlWorkflowRunRepository.findLatestByWorkflowIds(List.of(3L)))
+        when(etlWorkflowRunRepository.findLatestTerminalByWorkflowIds(List.of(3L),
+                com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING))
                 .thenReturn(List.of(workflowRun(3L, 30L,
                         com.qqmu.jync.model.EtlWorkflowRunStatus.SUCCESS,
                         T0.minus(Duration.ofHours(30)))));
@@ -138,7 +164,8 @@ class DefaultAlertSignalCollectorTest {
     void aNeverRunScheduledWorkflowStaysQuiet() {
         com.qqmu.jync.model.EtlWorkflow workflow = workflow(3L, "brand-new", true);
         when(etlWorkflowRepository.findAllByOrderByNameAsc()).thenReturn(List.of(workflow));
-        when(etlWorkflowRunRepository.findLatestByWorkflowIds(List.of(3L)))
+        when(etlWorkflowRunRepository.findLatestTerminalByWorkflowIds(List.of(3L),
+                com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING))
                 .thenReturn(List.of());
 
         assertThat(collect()).extracting(AlertEvent::category)
@@ -153,7 +180,8 @@ class DefaultAlertSignalCollectorTest {
         com.qqmu.jync.model.EtlWorkflow manual = workflow(5L, "manual-dag", false);
         when(etlWorkflowRepository.findAllByOrderByNameAsc())
                 .thenReturn(List.of(canceled, healthy, manual));
-        when(etlWorkflowRunRepository.findLatestByWorkflowIds(List.of(3L, 4L)))
+        when(etlWorkflowRunRepository.findLatestTerminalByWorkflowIds(List.of(3L, 4L),
+                com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING))
                 .thenReturn(List.of(
                         workflowRun(3L, 31L,
                                 com.qqmu.jync.model.EtlWorkflowRunStatus.CANCELED,

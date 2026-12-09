@@ -118,7 +118,9 @@
                         th:text="${nodeErrors.get(nr.id) ?: (nodeDetails.get(nr.id) ?: '—')}">—</td>
                     <td class="num">
                         <div class="btn-row" style="justify-content:flex-end">
-                            <a class="btn-icon" th:href="@{/etl/{id}(id=${nr.taskId})}"
+                            <!--/* 内置节点（条件/脚本/通知）带 NO_TASK=0 哨兵，没有可打开的任务。 */-->
+                            <a class="btn-icon" th:if="${nr.taskId != null and nr.taskId > 0}"
+                               th:href="@{/etl/{id}(id=${nr.taskId})}"
                                th:title="#{wf.node.openTask}"><svg class="ico"><use href="#box-arrow-up-right"/></svg></a>
                             <a class="btn-icon" th:if="${nr.etlRunId != null}"
                                th:href="@{/etl/runs/{id}(id=${nr.etlRunId})}"

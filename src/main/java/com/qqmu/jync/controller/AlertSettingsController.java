@@ -115,9 +115,7 @@ public class AlertSettingsController {
             flash.addFlashAttribute("message", "alert.saved");
             // Land back on the tab the operator saved from; a fragment survives the
             // redirect, and the hash logic in the page re-opens the panel client-side.
-            return "categories".equals(active)
-                    ? "redirect:/alert-settings"
-                    : "redirect:/alert-settings#tab-" + active;
+            return backTo(active);
         } catch (IllegalArgumentException | IllegalStateException e) {
             // Keep what was typed on screen — except the two credentials (webhook URL, SMTP
             // password), which the page promises never to render back. The template resolves
@@ -137,12 +135,14 @@ public class AlertSettingsController {
     /** One real message to the configured endpoint; the URL is never echoed back. */
     @PostMapping("/test")
     public String test(@ModelAttribute("form") AlertConfigForm form,
+                       @RequestParam(value = "tab", required = false) String tab,
                        RedirectAttributes flash) {
+        String back = backTo(activeTab(tab));
         boolean typed = StringUtils.hasText(form.getWebhookUrl());
         String url = typed ? form.getWebhookUrl().trim() : storedUrl();
         if (url == null) {
             flash.addFlashAttribute("message", "error.alert.url.required");
-            return "redirect:/alert-settings";
+            return back;
         }
         if (typed) {
             // This button fetches the typed URL from the server, so it is the same request
@@ -153,7 +153,7 @@ public class AlertSettingsController {
                 configService.validateWebhookUrl(url);
             } catch (IllegalArgumentException e) {
                 flash.addFlashAttribute("message", e.getMessage());
-                return "redirect:/alert-settings";
+                return back;
             }
         }
         AlertWebhookFormat format = form.getFormat() == null
@@ -161,7 +161,7 @@ public class AlertSettingsController {
         boolean sent = notifier.sendNow(url, format,
                 messages.getMessage("alert.webhook.test", null, locale()));
         flash.addFlashAttribute("message", sent ? "alert.testSent" : "alert.testFailed");
-        return "redirect:/alert-settings";
+        return back;
     }
 
     /**
@@ -170,19 +170,28 @@ public class AlertSettingsController {
      */
     @PostMapping("/test-email")
     public String testEmail(@ModelAttribute("form") AlertConfigForm form,
+                            @RequestParam(value = "tab", required = false) String tab,
                             RedirectAttributes flash) {
+        String back = backTo(activeTab(tab));
         SmtpSettings settings;
         try {
             settings = configService.emailSettingsForTest(form);
         } catch (IllegalArgumentException | IllegalStateException e) {
             flash.addFlashAttribute("message", e.getMessage());
-            return "redirect:/alert-settings";
+            return back;
         }
         boolean sent = emailNotifier.sendNow(settings,
                 messages.getMessage("alert.email.subject", null, locale()),
                 messages.getMessage("alert.email.test", null, locale()));
         flash.addFlashAttribute("message", sent ? "alert.testEmailSent" : "alert.testEmailFailed");
-        return "redirect:/alert-settings";
+        return back;
+    }
+
+    /** Back to the page, reopening the tab the action came from (the fragment drives it). */
+    private static String backTo(String activeTab) {
+        return "categories".equals(activeTab)
+                ? "redirect:/alert-settings"
+                : "redirect:/alert-settings#tab-" + activeTab;
     }
 
     private String storedUrl() {

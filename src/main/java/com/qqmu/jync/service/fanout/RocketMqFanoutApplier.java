@@ -4,9 +4,11 @@ import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.apache.rocketmq.client.exception.MQClientException;
 import org.apache.rocketmq.client.producer.DefaultMQProducer;
 import org.apache.rocketmq.client.producer.SendCallback;
 import org.apache.rocketmq.client.producer.SendResult;
@@ -128,6 +130,22 @@ public final class RocketMqFanoutApplier implements EventApplier {
         Exception failure = gate.await(
                 Math.max(1_000L, producer.getSendMsgTimeout() + 5_000L));
         if (failure != null) {
+            // A message the client rejects permanently — by far the most common being a body
+            // over the broker's maximum (one oversized TEXT/BLOB row rejected synchronously)
+            // — fails identically on every replay. Restarting the worker every five minutes
+            // would leave the target stuck forever with no visible reason, so classify it as
+            // fatal and let the supervisor park the target with the error.
+            Throwable root = failure;
+            while (root != null) {
+                if (root instanceof MQClientException && root.getMessage() != null
+                        && root.getMessage().toLowerCase(Locale.ROOT)
+                                .contains("size over max")) {
+                    throw new FanoutFatalTargetException("RocketMQ fan-out target "
+                            + target.getName() + " rejected a message permanently: "
+                            + root.getMessage(), failure);
+                }
+                root = root.getCause();
+            }
             int extra = gate.extraFailures();
             throw new SQLException("RocketMQ fan-out target " + target.getName()
                     + " delivery failed: " + failure.getMessage()

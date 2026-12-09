@@ -110,6 +110,30 @@ class RocketMqFanoutApplierTest {
                 .hasMessageContaining("broker down");
     }
 
+    /**
+     * An oversized body is rejected by the client synchronously and fails identically on every
+     * replay; the fan-out supervisor must park the target as fatal instead of restarting the
+     * worker every five minutes forever.
+     */
+    @Test
+    void anOversizedBodyParksTheTargetAsFatal() throws Exception {
+        DefaultMQProducer producer = mock(DefaultMQProducer.class);
+        doAnswer(invocation -> {
+            SendCallback callback = invocation.getArgument(3);
+            callback.onException(new org.apache.rocketmq.client.exception.MQClientException(
+                    "the message body size over max value, MAX: 4194304", null));
+            return null;
+        }).when(producer).send(any(Message.class), any(MessageQueueSelector.class), any(),
+                any(SendCallback.class));
+        RocketMqFanoutApplier applier = applier(producer, false);
+
+        assertThatThrownBy(() -> applier.applyTransaction("tx:binlog:3", "binlog:3",
+                List.of(ChangeEvent.row("binlog:3", "tx:binlog:3", "shop", "orders",
+                        ChangeEvent.ChangeOperation.UPSERT, row(4L, "x"), null, 4L))))
+                .isInstanceOf(FanoutFatalTargetException.class)
+                .hasMessageContaining("size over max");
+    }
+
     private static RocketMqFanoutApplier applier(DefaultMQProducer producer,
                                                  boolean tombstone) {
         return applier(producer, tombstone, false);

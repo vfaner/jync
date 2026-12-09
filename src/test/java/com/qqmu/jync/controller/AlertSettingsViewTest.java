@@ -135,6 +135,32 @@ class AlertSettingsViewTest {
     }
 
     @Test
+    void aTestEmailReturnsToTheEmailTab() throws Exception {
+        when(configService.emailSettingsForTest(any(AlertConfigForm.class))).thenReturn(EMAIL);
+        when(emailNotifier.sendNow(eq(EMAIL), anyString(), anyString())).thenReturn(true);
+
+        mvc.perform(post("/alert-settings/test-email").with(asAdmin()).with(csrf())
+                        .param("tab", "email")
+                        .param("smtpHost", "smtp.example.com")
+                        .param("emailFrom", "jync@example.com")
+                        .param("emailRecipients", "ops@example.com"))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/alert-settings#tab-email"));
+    }
+
+    @Test
+    void aTestWebhookReturnsToTheWebhookTab() throws Exception {
+        when(notifier.sendNow(anyString(), any(), anyString())).thenReturn(true);
+
+        mvc.perform(post("/alert-settings/test").with(asAdmin()).with(csrf())
+                        .param("tab", "webhook")
+                        .param("webhookUrl", "https://hooks.example.com/x")
+                        .param("format", "GENERIC"))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/alert-settings#tab-webhook"));
+    }
+
+    @Test
     void aSuccessfulSaveReturnsToTheTabItCameFrom() throws Exception {
         mvc.perform(post("/alert-settings").with(asAdmin()).with(csrf())
                         .param("enabled", "true")
