@@ -62,6 +62,8 @@
                         <th th:text="#{wf.run.status}">Status</th>
                         <th th:text="#{wf.run.started}">Started</th>
                         <th th:text="#{wf.run.finished}">Finished</th>
+                        <th class="num" th:if="${canWrite and access.canEdit(workflow.ownerUsername)}"
+                            th:text="#{common.actions}">Actions</th>
                     </tr>
                     </thead>
                     <tbody>
@@ -83,6 +85,19 @@
                             th:text="${run.startedAt == null ? '—' : #temporals.format(run.startedAt, 'MM-dd HH:mm:ss')}">—</td>
                         <td class="muted small"
                             th:text="${run.finishedAt == null ? '—' : #temporals.format(run.finishedAt, 'MM-dd HH:mm:ss')}">—</td>
+                        <!--/* 续跑：复用已成功节点、重跑失败节点及其下游；只有失败/已取消
+                               且当前没有运行中的执行时才可用。普通表单 POST，与运行/取消同款。 */-->
+                        <td class="num" th:if="${canWrite and access.canEdit(workflow.ownerUsername)}">
+                            <form method="post" style="display:inline"
+                                  th:if="${!running and (run.status.name() == 'FAILED' or run.status.name() == 'CANCELED')}"
+                                  th:action="@{/etl/workflows/{id}/resume/{runId}(id=${workflow.id}, runId=${run.id})}">
+                                <button type="submit" class="btn btn-ghost btn-sm"
+                                        th:title="#{wf.run.resumeTip}">
+                                    <svg class="ico"><use href="#arrow-clockwise"/></svg>
+                                    <span th:text="#{wf.run.resume}">Resume</span>
+                                </button>
+                            </form>
+                        </td>
                     </tr>
                     </tbody>
                 </table>

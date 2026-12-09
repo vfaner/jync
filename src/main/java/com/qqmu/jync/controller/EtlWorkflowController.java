@@ -293,6 +293,33 @@ public class EtlWorkflowController {
         }
     }
 
+    /**
+     * Continues a FAILED/CANCELED run: succeeded nodes are reused, the rest re-executes.
+     * Same ownership rule and audit trail as a manual run.
+     */
+    @PostMapping("/{id}/resume/{runId}")
+    public String resume(@PathVariable Long id, @PathVariable Long runId,
+                         RedirectAttributes flash) {
+        EtlWorkflow workflow = service.findById(id).orElse(null);
+        if (workflow == null) {
+            flash.addFlashAttribute("error", "error.etl.workflow.not.found");
+            return "redirect:/etl/workflows";
+        }
+        AccessGuard.current().requireEditable(workflow.getOwnerUsername());
+        try {
+            EtlWorkflowRun run = runner.resume(workflow, runId);
+            audit.record(com.qqmu.jync.model.AuditAction.ETL_WORKFLOW_RUN,
+                    com.qqmu.jync.service.audit.AuditDetail.of(
+                            "audit.detail.etlWorkflowResume", workflow.getName(),
+                            String.valueOf(runId), String.valueOf(run.getId())));
+            flash.addFlashAttribute("message", "msg.etl.workflow.resumed");
+            return "redirect:/etl/workflows/" + id + "?run=" + run.getId();
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            flash.addFlashAttribute("error", e.getMessage());
+            return "redirect:/etl/workflows/" + id + "?run=" + runId;
+        }
+    }
+
     @PostMapping("/runs/{runId}/cancel")
     public String cancel(@PathVariable Long runId, RedirectAttributes flash) {
         EtlWorkflowRun run = runner.runOf(runId).orElse(null);
@@ -796,6 +823,16 @@ public class EtlWorkflowController {
                 Object[] args = count < 0
                         ? new Object[]{elapsed} : new Object[]{count, elapsed};
                 return messages.getMessage(messageKey, args,
+                        LocaleContextHolder.getLocale());
+            } catch (RuntimeException ignored) {
+                // Fall through to the generic rendering below.
+            }
+        }
+        String reusedPrefix = "wf.node.reused:";
+        if (detail.startsWith(reusedPrefix)) {
+            try {
+                long fromRunId = Long.parseLong(detail.substring(reusedPrefix.length()));
+                return messages.getMessage("wf.node.reused", new Object[]{fromRunId},
                         LocaleContextHolder.getLocale());
             } catch (RuntimeException ignored) {
                 // Fall through to the generic rendering below.

@@ -266,6 +266,95 @@ public class EtlWorkflowRunner {
         }
     }
 
+    /**
+     * Continues a finished FAILED or CANCELED run as a new run: every node that reached
+     * SUCCESS is reused as a terminal row (original times and task-run link kept, marked in
+     * its detail), everything else — the failed node, its blocked downstream, skipped and
+     * false-condition branches — executes again. Successors of reused nodes see a terminal
+     * SUCCESS immediately, so only the unfinished part of the DAG actually runs.
+     *
+     * <p>Matching is by task id for TASK nodes (saving the graph replaces node rows with new
+     * ids; the task is the stable identity, same key the monitor uses) and by node id for
+     * built-in nodes — a graph edited after the failed run therefore re-executes its built-in
+     * nodes instead of reusing a row that no longer describes them.
+     *
+     * <p>Non-idempotent writes carry the same caveat as node retries: a reused APPEND task is
+     * skipped, but a re-run one appends again.
+     */
+    public EtlWorkflowRun resume(EtlWorkflow workflow, Long fromRunId) {
+        EtlWorkflowRun previous = runs.findById(fromRunId).orElse(null);
+        if (previous == null || !previous.getWorkflowId().equals(workflow.getId())) {
+            throw new IllegalArgumentException("error.etl.workflow.run.notFound");
+        }
+        if (previous.getStatus() != EtlWorkflowRunStatus.FAILED
+                && previous.getStatus() != EtlWorkflowRunStatus.CANCELED) {
+            throw new IllegalStateException("error.etl.workflow.resume.notResumable");
+        }
+        Map<Long, EtlWorkflowNodeRun> previousByTask = new HashMap<>();
+        Map<Long, EtlWorkflowNodeRun> previousByNode = new HashMap<>();
+        for (EtlWorkflowNodeRun nodeRun : nodeRuns.findByRunIdOrderByIdAsc(fromRunId)) {
+            if (nodeRun.getTaskId() != null && nodeRun.getTaskId() > 0) {
+                previousByTask.put(nodeRun.getTaskId(), nodeRun);
+            } else {
+                previousByNode.put(nodeRun.getNodeId(), nodeRun);
+            }
+        }
+        synchronized (active) {
+            if (active.containsKey(workflow.getId())) {
+                throw new IllegalStateException("error.etl.workflow.running");
+            }
+            List<EtlWorkflowNode> nodeList = nodes
+                    .findByWorkflowIdOrderByIdAsc(workflow.getId());
+            if (nodeList.isEmpty()) {
+                throw new IllegalArgumentException("error.etl.workflow.nodes.required");
+            }
+            Long workflowId = workflow.getId();
+            if (!guard.tryAcquire(workflowKey(workflowId))) {
+                throw new IllegalStateException("error.etl.workflow.running");
+            }
+            // Same single failure domain as start(): a half-created resume run must not
+            // leave the workflow lease renewing forever.
+            EtlWorkflowRun saved = null;
+            try {
+                EtlWorkflowRun run = new EtlWorkflowRun();
+                run.setWorkflowId(workflowId);
+                run.setTriggerType(EtlRunTrigger.MANUAL.name());
+                run.setStatus(EtlWorkflowRunStatus.RUNNING);
+                run.setStartedAt(Instant.now());
+                EtlWorkflowRun persisted = runs.save(run);
+                saved = persisted;
+                for (EtlWorkflowNode node : nodeList) {
+                    EtlWorkflowNodeRun previousNode = node.isTask()
+                            ? previousByTask.get(node.getTaskId())
+                            : previousByNode.get(node.getId());
+                    EtlWorkflowNodeRun nodeRun = new EtlWorkflowNodeRun();
+                    nodeRun.setRunId(persisted.getId());
+                    nodeRun.setNodeId(node.getId());
+                    nodeRun.setTaskId(node.getTaskId());
+                    if (previousNode != null
+                            && previousNode.getStatus() == EtlWorkflowNodeStatus.SUCCESS) {
+                        nodeRun.setStatus(EtlWorkflowNodeStatus.SUCCESS);
+                        nodeRun.setStartedAt(previousNode.getStartedAt());
+                        nodeRun.setFinishedAt(previousNode.getFinishedAt());
+                        nodeRun.setEtlRunId(previousNode.getEtlRunId());
+                        nodeRun.setDetail("wf.node.reused:" + fromRunId);
+                    } else {
+                        nodeRun.setStatus(EtlWorkflowNodeStatus.WAITING);
+                    }
+                    nodeRuns.save(nodeRun);
+                }
+                active.put(workflowId, persisted.getId());
+                coordinators.execute(() -> coordinate(persisted.getId(), workflowId));
+                return persisted;
+            } catch (RuntimeException e) {
+                active.remove(workflowId);
+                closeFailedStart(saved);
+                guard.release(workflowKey(workflowId));
+                throw e;
+            }
+        }
+    }
+
     /** Asks a run to stop: waiting nodes are skipped, running tasks get the task cancel. */
     public void cancel(Long runId) {
         EtlWorkflowRun run = runs.findById(runId).orElse(null);

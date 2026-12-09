@@ -924,6 +924,12 @@ consume the JDBC pool.
   continues, exhaustion fails the node and blocks its downstream. A retry reruns the whole
   action: UPSERT and idempotent scripts are safe, while APPEND-style writes or non-idempotent
   scripts may duplicate work.
+- A failed or canceled run can be resumed from the run history ("Resume from here"): nodes that
+  succeeded in that run reuse their results (task nodes do not re-execute; the node detail records
+  which run's result was reused) while every other node reruns per the graph, with conditions
+  re-evaluated against the new round's predecessors. Resuming creates a new manual run under the
+  same workflow lease, so there is still one run at a time. As with retries, the rerun part may
+  duplicate APPEND-style writes or non-idempotent scripts; reused nodes never write twice.
 - Workflows export/import as JSON: TASK nodes reference tasks by name (a missing task is an
   error, and several same-named standalone tasks the actor may reference make the import fail
   as ambiguous rather than picking one; batch members are ignored for this check), while

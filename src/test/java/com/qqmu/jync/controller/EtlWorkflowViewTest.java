@@ -8,7 +8,9 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -512,6 +514,40 @@ class EtlWorkflowViewTest {
                 new com.qqmu.jync.service.auth.SyncUserDetails(user, false);
         return authentication(new UsernamePasswordAuthenticationToken(
                 principal, null, principal.getAuthorities()));
+    }
+
+    @Test
+    void aFailedRunOffersResumeAndTheEndpointStartsANewRun() throws Exception {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(3L);
+        workflow.setName("resume-me");
+        workflow.setOwnerUsername("admin");
+        EtlWorkflowRun failed = new EtlWorkflowRun();
+        failed.setId(9L);
+        failed.setWorkflowId(3L);
+        failed.setStatus(EtlWorkflowRunStatus.FAILED);
+        failed.setStartedAt(Instant.parse("2026-12-04T00:00:00Z"));
+        failed.setFinishedAt(Instant.parse("2026-12-04T00:05:00Z"));
+        when(workflowService.findById(3L)).thenReturn(Optional.of(workflow));
+        when(workflowService.runsOf(anyLong(),
+                org.mockito.ArgumentMatchers.<Instant>isNull(), anyInt()))
+                .thenReturn(List.of(failed));
+        when(workflowRunner.runOf(9L)).thenReturn(Optional.of(failed));
+        when(workflowService.nodeRunsOf(9L)).thenReturn(List.of());
+        when(workflowService.countRuns(3L)).thenReturn(1L);
+
+        String html = page("/etl/workflows/3?run=9");
+
+        assertThat(html).contains("/etl/workflows/3/resume/9");
+
+        EtlWorkflowRun newRun = new EtlWorkflowRun();
+        newRun.setId(10L);
+        newRun.setWorkflowId(3L);
+        when(workflowRunner.resume(any(), eq(9L))).thenReturn(newRun);
+
+        mvc.perform(post("/etl/workflows/3/resume/9").with(asAdmin()).with(csrf()))
+                .andExpect(redirectedUrl("/etl/workflows/3?run=10"));
+        verify(workflowRunner).resume(any(), eq(9L));
     }
 
     @Test

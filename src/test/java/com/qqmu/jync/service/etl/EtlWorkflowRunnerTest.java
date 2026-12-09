@@ -96,7 +96,16 @@ class EtlWorkflowRunnerTest {
             return nodeRun;
         });
         when(nodeRuns.findByRunIdOrderByIdAsc(anyLong()))
-                .thenAnswer(invocation -> new ArrayList<>(nodeRunStore));
+                .thenAnswer(invocation -> {
+                    Long runId = invocation.getArgument(0);
+                    ArrayList<EtlWorkflowNodeRun> rows = new ArrayList<>();
+                    for (EtlWorkflowNodeRun nodeRun : nodeRunStore) {
+                        if (runId.equals(nodeRun.getRunId())) {
+                            rows.add(nodeRun);
+                        }
+                    }
+                    return rows;
+                });
         // A direct executor for both pools makes a run complete inside start().
         runner = new EtlWorkflowRunner(workflows, nodes, edges, runs, nodeRuns, etlRuns,
                 tasks, taskService, guard, Runnable::run, Runnable::run);
@@ -590,6 +599,76 @@ class EtlWorkflowRunnerTest {
             startThread.shutdownNow();
             nodesPool.shutdownNow();
         }
+    }
+
+    @Test
+    void resumeReusesSucceededNodesAndRerunsTheFailedBranch() {
+        graph(List.of(node(1L, 10L), node(2L, 20L)), List.of(edge(1L, 2L)));
+        // A finished FAILED run: node 1 (task 10) succeeded, node 2 (task 20) failed.
+        EtlWorkflowRun previous = new EtlWorkflowRun();
+        previous.setId(77L);
+        previous.setWorkflowId(1L);
+        previous.setStatus(EtlWorkflowRunStatus.FAILED);
+        runStore.add(previous);
+        EtlWorkflowNodeRun succeeded = new EtlWorkflowNodeRun();
+        succeeded.setId(501L);
+        succeeded.setRunId(77L);
+        succeeded.setNodeId(1L);
+        succeeded.setTaskId(10L);
+        succeeded.setStatus(EtlWorkflowNodeStatus.SUCCESS);
+        succeeded.setEtlRunId(9L);
+        nodeRunStore.add(succeeded);
+        EtlWorkflowNodeRun failed = new EtlWorkflowNodeRun();
+        failed.setId(502L);
+        failed.setRunId(77L);
+        failed.setNodeId(2L);
+        failed.setTaskId(20L);
+        failed.setStatus(EtlWorkflowNodeStatus.FAILED);
+        nodeRunStore.add(failed);
+        when(taskService.execute(org.mockito.ArgumentMatchers.eq(20L), any()))
+                .thenReturn(EtlRunResult.success(1, 1));
+
+        EtlWorkflowRun resumed = runner.resume(workflow(), 77L);
+
+        // The succeeded task never re-runs; only the failed branch does, and the reused row
+        // keeps its task-run link plus the reuse marker for the monitor.
+        verify(taskService, org.mockito.Mockito.never())
+                .execute(org.mockito.ArgumentMatchers.eq(10L), any());
+        verify(taskService).execute(org.mockito.ArgumentMatchers.eq(20L), any());
+        assertThat(resumed.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
+        EtlWorkflowNodeRun reused = nodeRunStore.stream()
+                .filter(row -> resumed.getId().equals(row.getRunId())
+                        && row.getNodeId().equals(1L))
+                .findFirst().orElseThrow();
+        assertThat(reused.getStatus()).isEqualTo(EtlWorkflowNodeStatus.SUCCESS);
+        assertThat(reused.getEtlRunId()).isEqualTo(9L);
+        assertThat(reused.getDetail()).isEqualTo("wf.node.reused:77");
+    }
+
+    @Test
+    void resumeRefusesRunsThatDidNotFailOrGetCanceled() {
+        EtlWorkflowRun previous = new EtlWorkflowRun();
+        previous.setId(78L);
+        previous.setWorkflowId(1L);
+        previous.setStatus(EtlWorkflowRunStatus.SUCCESS);
+        runStore.add(previous);
+
+        assertThatThrownBy(() -> runner.resume(workflow(), 78L))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("error.etl.workflow.resume.notResumable");
+    }
+
+    @Test
+    void resumeRefusesARunOfAnotherWorkflow() {
+        EtlWorkflowRun previous = new EtlWorkflowRun();
+        previous.setId(79L);
+        previous.setWorkflowId(999L);
+        previous.setStatus(EtlWorkflowRunStatus.FAILED);
+        runStore.add(previous);
+
+        assertThatThrownBy(() -> runner.resume(workflow(), 79L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.workflow.run.notFound");
     }
 
     private EtlWorkflowRunner runnerWith(java.util.concurrent.Executor nodeExecutor) {
