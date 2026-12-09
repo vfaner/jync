@@ -106,6 +106,18 @@ public class EtlWorkflowNodeActions {
                 }
                 return new ScriptResult(updateCount,
                         (System.nanoTime() - startedAt) / 1_000_000L);
+            } catch (SQLException | RuntimeException e) {
+                // A multi-statement script can fail halfway with auto-commit off: rolling
+                // back explicitly keeps the node atomic instead of relying on the driver's
+                // close() behaviour (which varies, and logs warnings on some products).
+                try {
+                    if (!connection.getAutoCommit()) {
+                        connection.rollback();
+                    }
+                } catch (SQLException rollback) {
+                    e.addSuppressed(rollback);
+                }
+                throw e;
             } finally {
                 if (nodeRunId != null) {
                     running.remove(nodeRunId);

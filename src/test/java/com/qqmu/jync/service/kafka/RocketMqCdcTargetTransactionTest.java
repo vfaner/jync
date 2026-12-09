@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 
 import org.apache.rocketmq.client.producer.DefaultMQProducer;
+import org.apache.rocketmq.client.producer.MessageQueueSelector;
 import org.apache.rocketmq.client.producer.SendCallback;
 import org.apache.rocketmq.client.producer.SendResult;
 import org.apache.rocketmq.common.message.Message;
@@ -41,7 +42,8 @@ class RocketMqCdcTargetTransactionTest {
         transaction.commit();
 
         ArgumentCaptor<Message> captor = ArgumentCaptor.forClass(Message.class);
-        verify(producer).send(captor.capture(), any(SendCallback.class));
+        verify(producer).send(captor.capture(), any(MessageQueueSelector.class), any(),
+                any(SendCallback.class));
         Message message = captor.getValue();
         assertThat(message.getTopic()).isEqualTo("jync-orders");
         assertThat(message.getKeys()).contains("\"id\":7");
@@ -65,7 +67,8 @@ class RocketMqCdcTargetTransactionTest {
         transaction.commit();
 
         ArgumentCaptor<Message> captor = ArgumentCaptor.forClass(Message.class);
-        verify(producer).send(captor.capture(), any(SendCallback.class));
+        verify(producer).send(captor.capture(), any(MessageQueueSelector.class), any(),
+                any(SendCallback.class));
         assertThat(new String(captor.getValue().getBody(),
                 java.nio.charset.StandardCharsets.UTF_8)).contains("\"op\":\"DELETE\"");
     }
@@ -74,10 +77,11 @@ class RocketMqCdcTargetTransactionTest {
     void aFailedAsyncSendFailsTheCommit() throws Exception {
         DefaultMQProducer producer = mock(DefaultMQProducer.class);
         doAnswer(invocation -> {
-            SendCallback callback = invocation.getArgument(1);
+            SendCallback callback = invocation.getArgument(3);
             callback.onException(new RuntimeException("broker down"));
             return null;
-        }).when(producer).send(any(Message.class), any(SendCallback.class));
+        }).when(producer).send(any(Message.class), any(MessageQueueSelector.class), any(),
+                any(SendCallback.class));
         RocketMqCdcTargetTransaction transaction =
                 new RocketMqCdcTargetTransaction(context(), target(), producer,
                         new CdcRuntimeStats());
@@ -93,10 +97,11 @@ class RocketMqCdcTargetTransactionTest {
     private static DefaultMQProducer successfulProducer() throws Exception {
         DefaultMQProducer producer = mock(DefaultMQProducer.class);
         doAnswer(invocation -> {
-            SendCallback callback = invocation.getArgument(1);
+            SendCallback callback = invocation.getArgument(3);
             callback.onSuccess(new SendResult());
             return null;
-        }).when(producer).send(any(Message.class), any(SendCallback.class));
+        }).when(producer).send(any(Message.class), any(MessageQueueSelector.class), any(),
+                any(SendCallback.class));
         return producer;
     }
 

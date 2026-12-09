@@ -489,4 +489,51 @@ class EtlWorkflowServiceTest {
         assertThat(savedEdges.getValue().getCondition())
                 .isEqualTo(com.qqmu.jync.model.EtlWorkflowEdgeCondition.FAILURE);
     }
+
+    /**
+     * A script connection id is per-deployment: exporting it raw made cross-instance
+     * imports fail (or worse, bind a stranger's connection with the same id). The export
+     * carries the connection name and the import resolves it like a TASK node's name.
+     */
+    @Test
+    void aScriptNodeExportsItsConnectionNameAndImportsByNameAcrossInstances() {
+        com.qqmu.jync.service.DatabaseConfigService configs =
+                mock(com.qqmu.jync.service.DatabaseConfigService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                service, "databaseConfigs", configs);
+        com.qqmu.jync.model.DatabaseConfig here = new com.qqmu.jync.model.DatabaseConfig();
+        here.setId(5L);
+        here.setName("report-db");
+        when(configs.findById(5L)).thenReturn(Optional.of(here));
+
+        EtlWorkflowNode script = new EtlWorkflowNode();
+        script.setId(21L);
+        script.setWorkflowId(1L);
+        script.setKind(com.qqmu.jync.model.EtlWorkflowNodeKind.SCRIPT);
+        script.setScriptConnectionId(5L);
+        script.setScriptSql("SELECT 1");
+        when(nodes.findByWorkflowIdOrderByIdAsc(1L)).thenReturn(java.util.List.of(script));
+        when(edges.findByWorkflowIdOrderByIdAsc(1L)).thenReturn(java.util.List.of());
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(1L);
+        workflow.setName("wf");
+        when(workflows.findById(1L)).thenReturn(Optional.of(workflow));
+
+        String json = service.exportJson(1L);
+        assertThat(json).contains("\"scriptConnection\":\"report-db\"");
+
+        // Another deployment: same connection name, different id.
+        com.qqmu.jync.model.DatabaseConfig there = new com.qqmu.jync.model.DatabaseConfig();
+        there.setId(77L);
+        there.setName("report-db");
+        when(configs.findAll()).thenReturn(java.util.List.of(there));
+        when(configs.findById(5L)).thenReturn(Optional.empty());
+        when(configs.findById(77L)).thenReturn(Optional.of(there));
+
+        service.importJson(json, AccessGuard.system());
+
+        ArgumentCaptor<EtlWorkflowNode> saved = ArgumentCaptor.forClass(EtlWorkflowNode.class);
+        verify(nodes).save(saved.capture());
+        assertThat(saved.getValue().getScriptConnectionId()).isEqualTo(77L);
+    }
 }

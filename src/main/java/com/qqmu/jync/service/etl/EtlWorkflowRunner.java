@@ -112,6 +112,13 @@ public class EtlWorkflowRunner {
     /** Workflow id -> run id currently coordinated on this node. */
     private final Map<Long, Long> active = new ConcurrentHashMap<>();
     private final Set<Long> cancelRequested = ConcurrentHashMap.newKeySet();
+    /**
+     * Node runs that currently hold their task's execution lease on this node. A TASK node
+     * is marked RUNNING before it acquires the lease (the row must be cancellable once the
+     * task truly starts), so the cancel path needs this set to tell "running our task" from
+     * "waiting behind another owner": cancelling the latter would stop somebody else's run.
+     */
+    private final Set<Long> taskLeaseHolders = ConcurrentHashMap.newKeySet();
 
     /**
      * Created by the first ApplicationReadyEvent, never by a unit test: the tests build a
@@ -379,10 +386,19 @@ public class EtlWorkflowRunner {
         }
     }
 
-    /** TASK nodes cancel through their task; a SCRIPT node cancels its live statement. */
+    /**
+     * TASK nodes cancel through their task; a SCRIPT node cancels its live statement.
+     *
+     * <p>A TASK node that never acquired its lease (TASK_BUSY behind another owner) must NOT
+     * reach {@code taskService.cancel}: the task id belongs to whoever holds the lease — a
+     * manual run, a batch, or a node of a second DAG — and cancelling it would stop that
+     * unrelated execution. Such a node notices the cancel at its next retry check and skips.
+     */
     private void cancelTask(EtlWorkflowNodeRun nodeRun) {
         if (nodeRun.getTaskId() != null && nodeRun.getTaskId() > 0) {
-            taskService.cancel(nodeRun.getTaskId());
+            if (taskLeaseHolders.contains(nodeRun.getId())) {
+                taskService.cancel(nodeRun.getTaskId());
+            }
         } else if (nodeActions != null) {
             nodeActions.cancelScript(nodeRun.getId());
         }
@@ -693,6 +709,14 @@ public class EtlWorkflowRunner {
                     continue;
                 }
                 if (!anyWaiting && futures.isEmpty()) {
+                    // A cancel that landed while the last node completed inside its own
+                    // execution (its retry/skip check) would be dropped by this break and
+                    // the run would finish SUCCESS despite the request. Consume the marker
+                    // once more on the way out, same sources as the loop head.
+                    if (cancelRequested.remove(runId)
+                            || runs.existsByIdAndCancelRequestedAtIsNotNull(runId)) {
+                        canceled = true;
+                    }
                     break;
                 }
                 if (!futures.isEmpty()) {
@@ -869,6 +893,9 @@ public class EtlWorkflowRunner {
             nodeRun.setDetail(null);
             boolean leased = kind == EtlWorkflowNodeKind.TASK
                     && guard.tryAcquireForRunningWorkflow(nodeRun.getTaskId());
+            if (leased) {
+                taskLeaseHolders.add(nodeRun.getId());
+            }
             try {
                 try {
                     if (kind == EtlWorkflowNodeKind.TASK) {
@@ -921,6 +948,7 @@ public class EtlWorkflowRunner {
                     saveTerminal(nodeRun, success, error);
                 }
             } finally {
+                taskLeaseHolders.remove(nodeRun.getId());
                 if (leased) {
                     guard.release(nodeRun.getTaskId());
                 }

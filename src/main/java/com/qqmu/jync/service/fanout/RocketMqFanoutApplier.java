@@ -14,6 +14,7 @@ import org.apache.rocketmq.common.message.Message;
 
 import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.service.cdc.CdcRuntimeStats;
+import com.qqmu.jync.service.kafka.RocketMqKeyQueueSelector;
 import com.qqmu.jync.service.cdc.CdcTableBinding;
 import com.qqmu.jync.service.kafka.KafkaEventCodec;
 import com.qqmu.jync.service.kafka.RocketMqTopics;
@@ -127,8 +128,11 @@ public final class RocketMqFanoutApplier implements EventApplier {
         Exception failure = gate.await(
                 Math.max(1_000L, producer.getSendMsgTimeout() + 5_000L));
         if (failure != null) {
+            int extra = gate.extraFailures();
             throw new SQLException("RocketMQ fan-out target " + target.getName()
-                    + " delivery failed: " + failure.getMessage(), failure);
+                    + " delivery failed: " + failure.getMessage()
+                    + (extra > 0 ? " (and " + extra
+                            + " more send failure(s) in this transaction)" : ""), failure);
         }
         if (skipped > 0) {
             log.warn("RocketMQ fan-out target {} skipped {} row(s) without a complete"
@@ -145,7 +149,10 @@ public final class RocketMqFanoutApplier implements EventApplier {
     private void send(AsyncGate gate, Message message, String table) {
         gate.started();
         try {
-            producer.send(message, new SendCallback() {
+            // Key-affine queue selection, same contract as the CDC target path: events of
+            // one row stay in one queue so their order survives the async dispatch.
+            producer.send(message, RocketMqKeyQueueSelector.BY_KEY, message.getKeys(),
+                    new SendCallback() {
                 @Override
                 public void onSuccess(SendResult result) {
                     gate.done(null, table);
@@ -188,6 +195,8 @@ public final class RocketMqFanoutApplier implements EventApplier {
     private static final class AsyncGate {
         private final Object lock = new Object();
         private final AtomicReference<Exception> failure = new AtomicReference<>();
+        private final java.util.concurrent.atomic.AtomicInteger failures =
+                new java.util.concurrent.atomic.AtomicInteger();
         private int inFlight;
 
         void started() {
@@ -196,8 +205,14 @@ public final class RocketMqFanoutApplier implements EventApplier {
             }
         }
 
+        /** Failures beyond the first one kept as the cause; zero when only one send failed. */
+        int extraFailures() {
+            return Math.max(0, failures.get() - 1);
+        }
+
         void done(Throwable error, String table) {
             if (error != null) {
+                failures.incrementAndGet();
                 failure.compareAndSet(null, new SQLException(
                         "RocketMQ send failed for table " + table + ": " + error.getMessage(),
                         error));

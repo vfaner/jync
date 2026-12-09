@@ -30,7 +30,11 @@ import com.qqmu.jync.model.type.LongTextJdbcType;
 @Entity
 @Table(name = "migration_run", indexes = {
         @Index(name = "idx_migration_run_task_time",
-                columnList = "migration_task_id, started_at")
+                columnList = "migration_task_id, started_at"),
+        // The daily retention pruner deletes by started_at alone; the composite index
+        // above cannot serve that predicate (leftmost-prefix rule), so without this one
+        // the prune degrades into a full table scan as the history grows.
+        @Index(name = "idx_migration_run_time", columnList = "started_at")
 })
 @Getter
 @Setter

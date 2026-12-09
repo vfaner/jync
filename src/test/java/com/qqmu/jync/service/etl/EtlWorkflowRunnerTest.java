@@ -291,6 +291,31 @@ class EtlWorkflowRunnerTest {
         assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
     }
 
+    /**
+     * A TASK node is marked RUNNING before it acquires the task lease. A cancel that lands
+     * while the node waits behind another owner (TASK_BUSY) must NOT reach
+     * {@code taskService.cancel}: the task id belongs to whoever holds the lease — a manual
+     * run, a batch, or a second DAG — and cancelling it would stop that unrelated execution.
+     */
+    @Test
+    void aCancelWhileWaitingBehindAnotherOwnerDoesNotCancelThatOwnersTask() {
+        EtlWorkflowNode retrying = node(1L, 10L);
+        retrying.setRetryCount(1);
+        graph(List.of(retrying), List.of());
+        when(guard.tryAcquireForRunningWorkflow(10L)).thenAnswer(invocation -> {
+            // First attempt: the lease is refused AND a cancel lands in the same instant.
+            runner.cancel(1L);
+            return false;
+        });
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        verify(taskService, org.mockito.Mockito.never()).cancel(10L);
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.CANCELED);
+        assertThat(nodeRunStore.get(0).getStatus())
+                .isEqualTo(EtlWorkflowNodeStatus.SKIPPED);
+    }
+
     @Test
     void cancelSkipsWhatHasNotStarted() {
         graph(List.of(node(1L, 10L), node(2L, 20L)), List.of(edge(1L, 2L)));

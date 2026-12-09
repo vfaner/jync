@@ -69,6 +69,11 @@ public class EtlWorkflowService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.DatabaseConfigService databaseConfigs;
 
+    /** Optional so unit tests keep building the service directly; the history purge then
+     *  deletes page by page without wrapping each page in a transaction. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.transaction.PlatformTransactionManager transactionManager;
+
     /** Optional for unit tests; production wires both for the NOTIFY webhook override. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.util.CryptoUtil crypto;
@@ -239,13 +244,17 @@ public class EtlWorkflowService {
     }
 
     /**
-     * Change-log date purge: removes expired workflow runs and their node rows in one
-     * transaction. RUNNING rows are protected (a live coordinator still owns its row).
-     * Deleted in pages so a large history does not build one giant IN list.
+     * Change-log date purge: removes expired workflow runs together with their node rows.
+     * RUNNING rows are protected (a live coordinator still owns its row).
+     *
+     * <p>Each page of 500 runs is deleted in its OWN transaction: one transaction for the
+     * whole sweep would hold row locks and grow the undo log over hundreds of thousands of
+     * rows on a busy deployment, blocking new runs and coordinator updates until it commits.
+     * A crash between pages leaves older rows for the next daily sweep — the purge is
+     * idempotent, so nothing is lost.
      *
      * @param workflowIds {@code null} = every workflow; an empty list removes nothing
      */
-    @Transactional
     public int purgeRunsBefore(java.time.Instant cutoff, List<Long> workflowIds,
                                EtlWorkflowRunStatus status) {
         if (status == EtlWorkflowRunStatus.RUNNING
@@ -263,11 +272,24 @@ public class EtlWorkflowService {
                 break;
             }
             List<Long> runIds = expired.stream().map(EtlWorkflowRun::getId).toList();
-            nodeRuns.deleteByRunIdIn(runIds);
-            runs.deleteAllById(runIds);
+            deletePage(runIds);
             removed += runIds.size();
         }
         return removed;
+    }
+
+    /** One page's node rows and run rows, atomically when a transaction manager is wired. */
+    private void deletePage(List<Long> runIds) {
+        Runnable deletes = () -> {
+            nodeRuns.deleteByRunIdIn(runIds);
+            runs.deleteAllById(runIds);
+        };
+        if (transactionManager != null) {
+            new org.springframework.transaction.support.TransactionTemplate(transactionManager)
+                    .executeWithoutResult(status -> deletes.run());
+        } else {
+            deletes.run();
+        }
     }
 
     @Transactional
@@ -436,6 +458,14 @@ public class EtlWorkflowService {
                 entry.put("conditionExpr", node.getConditionExpr());
             } else if (kind == EtlWorkflowNodeKind.SCRIPT) {
                 entry.put("scriptConnectionId", node.getScriptConnectionId());
+                // Ids are per-deployment: a workflow exported from one instance and imported
+                // into another must resolve its script connection by name, exactly like TASK
+                // nodes resolve theirs. The id stays for same-instance round trips.
+                if (databaseConfigs != null && node.getScriptConnectionId() != null) {
+                    databaseConfigs.findById(node.getScriptConnectionId())
+                            .ifPresent(config -> entry.put("scriptConnection",
+                                    config.getName()));
+                }
                 entry.put("scriptSql", node.getScriptSql());
             } else {
                 entry.put("notifyMessage", node.getNotifyMessage());
@@ -495,6 +525,33 @@ public class EtlWorkflowService {
             node.setRetry(integer(nodeMap.get("retry")));
             node.setConditionExpr(text(nodeMap.get("conditionExpr")));
             node.setScriptConnectionId(longValue(nodeMap.get("scriptConnectionId")));
+            if (kind == EtlWorkflowNodeKind.SCRIPT) {
+                // Prefer the portable name (cross-instance exports); fall back to the raw
+                // id for older exports. Same ownership/ambiguity rules as TASK nodes.
+                String connectionName = text(nodeMap.get("scriptConnection"));
+                if (connectionName != null && !connectionName.isBlank()
+                        && databaseConfigs != null) {
+                    List<com.qqmu.jync.model.DatabaseConfig> named =
+                            databaseConfigs.findAll().stream()
+                                    .filter(c -> connectionName.equals(c.getName()))
+                                    .toList();
+                    List<com.qqmu.jync.model.DatabaseConfig> referenceable = named.stream()
+                            .filter(c -> actor.canEdit(c.getOwnerUsername()))
+                            .toList();
+                    if (referenceable.size() == 1) {
+                        node.setScriptConnectionId(referenceable.get(0).getId());
+                    } else if (referenceable.isEmpty()) {
+                        throw new IllegalArgumentException(named.isEmpty()
+                                ? "error.etl.workflow.script.connectionMissing:"
+                                        + connectionName
+                                : "error.ownership.reference:" + connectionName);
+                    } else {
+                        throw new IllegalArgumentException(
+                                "error.etl.workflow.script.connectionAmbiguous:"
+                                        + connectionName);
+                    }
+                }
+            }
             node.setScriptSql(text(nodeMap.get("scriptSql")));
             node.setNotifyMessage(text(nodeMap.get("notifyMessage")));
             if (kind == EtlWorkflowNodeKind.TASK) {

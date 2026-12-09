@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 
 import org.apache.rocketmq.client.producer.DefaultMQProducer;
+import org.apache.rocketmq.client.producer.MessageQueueSelector;
 import org.apache.rocketmq.client.producer.SendCallback;
 import org.apache.rocketmq.client.producer.SendResult;
 import org.apache.rocketmq.common.message.Message;
@@ -87,17 +88,19 @@ class RocketMqFanoutApplierTest {
                 ChangeEvent.row("baseline:run", "baseline:run:orders:0", "shop", "orders",
                         ChangeEvent.ChangeOperation.UPSERT, row(3L, "seed"), null, 3L)));
 
-        verify(producer, never()).send(any(Message.class), any(SendCallback.class));
+        verify(producer, never()).send(any(Message.class), any(MessageQueueSelector.class), any(),
+                any(SendCallback.class));
     }
 
     @Test
     void aFailedAsyncSendFailsTheTransaction() throws Exception {
         DefaultMQProducer producer = mock(DefaultMQProducer.class);
         doAnswer(invocation -> {
-            SendCallback callback = invocation.getArgument(1);
+            SendCallback callback = invocation.getArgument(3);
             callback.onException(new RuntimeException("broker down"));
             return null;
-        }).when(producer).send(any(Message.class), any(SendCallback.class));
+        }).when(producer).send(any(Message.class), any(MessageQueueSelector.class), any(),
+                any(SendCallback.class));
         RocketMqFanoutApplier applier = applier(producer, false);
 
         assertThatThrownBy(() -> applier.applyTransaction("tx:binlog:3", "binlog:3",
@@ -147,16 +150,18 @@ class RocketMqFanoutApplierTest {
     private static DefaultMQProducer successfulProducer() throws Exception {
         DefaultMQProducer producer = mock(DefaultMQProducer.class);
         doAnswer(invocation -> {
-            SendCallback callback = invocation.getArgument(1);
+            SendCallback callback = invocation.getArgument(3);
             callback.onSuccess(new SendResult());
             return null;
-        }).when(producer).send(any(Message.class), any(SendCallback.class));
+        }).when(producer).send(any(Message.class), any(MessageQueueSelector.class), any(),
+                any(SendCallback.class));
         return producer;
     }
 
     private static Message singleMessage(DefaultMQProducer producer) throws Exception {
         ArgumentCaptor<Message> messages = ArgumentCaptor.forClass(Message.class);
-        verify(producer).send(messages.capture(), any(SendCallback.class));
+        verify(producer).send(messages.capture(), any(MessageQueueSelector.class), any(),
+                any(SendCallback.class));
         return messages.getValue();
     }
 

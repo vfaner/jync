@@ -40,6 +40,8 @@ public final class RocketMqCdcTargetTransaction implements CdcTargetTransaction 
      */
     private final Object completion = new Object();
     private final AtomicReference<Exception> sendFailure = new AtomicReference<>();
+    private final java.util.concurrent.atomic.AtomicInteger sendFailures =
+            new java.util.concurrent.atomic.AtomicInteger();
     private int inFlight;
     private boolean committed;
     private long skipped;
@@ -89,7 +91,10 @@ public final class RocketMqCdcTargetTransaction implements CdcTargetTransaction 
         }
         Exception error = sendFailure.get();
         if (error != null) {
-            throw new SQLException(error.getMessage(), error);
+            int extra = sendFailures.get() - 1;
+            throw new SQLException(error.getMessage()
+                    + (extra > 0 ? " (and " + extra
+                            + " more send failure(s) in this transaction)" : ""), error);
         }
         upsertsByTable.forEach(stats::addTableUpserts);
         deletesByTable.forEach(stats::addTableDeletes);
@@ -161,7 +166,10 @@ public final class RocketMqCdcTargetTransaction implements CdcTargetTransaction 
             inFlight++;
         }
         try {
-            producer.send(message, new SendCallback() {
+            // Key-affine queue selection: events of one row stay in one queue, so their
+            // relative order survives (the same guarantee Kafka's partitioner gives).
+            producer.send(message, RocketMqKeyQueueSelector.BY_KEY, message.getKeys(),
+                    new SendCallback() {
                 @Override
                 public void onSuccess(SendResult result) {
                     complete();
@@ -169,18 +177,25 @@ public final class RocketMqCdcTargetTransaction implements CdcTargetTransaction 
 
                 @Override
                 public void onException(Throwable e) {
-                    sendFailure.compareAndSet(null,
-                            new SQLException("RocketMQ send failed for table "
-                                    + table + ": " + e.getMessage(), e));
+                    recordFailure(table, e);
                     complete();
                 }
             });
         } catch (Exception e) {
-            sendFailure.compareAndSet(null,
-                    new SQLException("RocketMQ send failed for table "
-                            + table + ": " + e.getMessage(), e));
+            recordFailure(table, e);
             complete();
         }
+    }
+
+    /**
+     * Keeps the first failure for the thrown cause and counts the rest: a broker-wide
+     * outage fails every send, and reporting only the first one hides the scope.
+     */
+    private void recordFailure(String table, Throwable e) {
+        sendFailures.incrementAndGet();
+        sendFailure.compareAndSet(null,
+                new SQLException("RocketMQ send failed for table "
+                        + table + ": " + e.getMessage(), e));
     }
 
     private void complete() {
