@@ -1,0 +1,144 @@
+package com.qqmu.jync.service.cdc;
+
+import java.sql.Connection;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+import com.qqmu.jync.config.SyncProperties;
+import com.qqmu.jync.model.CaptureStrategy;
+import com.qqmu.jync.service.connection.DataSourceManager;
+
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * Re-probes the sources of THIS node's running CDC projects for prerequisite drift: a DBA
+ * flipping {@code binlog_format}, {@code wal_level}, ARCHIVELOG or supplemental logging
+ * usually surfaces only later — at the next rotation, purge or restart — as a parked stream
+ * with a purged/permission verdict. The connection-page probe already answers "can this
+ * source serve CDC today"; running it again on a slow cadence against running projects turns
+ * that answer into an early warning (alert category {@code CDC_PREREQ_DRIFT}).
+ *
+ * <p>Cost is one pooled connection plus the probe's catalog queries per project per
+ * {@code sync.cdc.prereq-drift-ms} (default 10 minutes, 0 disables). The probe that opens a
+ * live replication stream ({@code BINLOG_EVENT_READABLE}) is excluded: it is a startup-time
+ * capability proof, not a drift signal, and re-opening streams on a cadence would be noise
+ * on the source. A probe that throws (source unreachable, metadata hiccup) is skipped for
+ * this round — the reachability story belongs to the existing unhealthy-connection alert.
+ *
+ * <p>Only failures count as drift: a check that was already failing when the consumer
+ * started would have stopped the start or the stream itself, so "failing now" is the signal.
+ */
+@Component
+@Slf4j
+public class CdcPrereqDriftWatcher {
+
+    /** One running project whose source currently fails at least one prerequisite check. */
+    public record Drift(long projectId, String projectName, List<String> failedChecks) {
+    }
+
+    private static final Set<String> EXCLUDED = Set.of(CdcProbeResult.BINLOG_EVENT_READABLE);
+
+    private final CdcConsumerManager manager;
+    private final DataSourceManager dataSourceManager;
+    private final BinlogCdcProbe binlogProbe;
+    private final LogMinerCdcProbe logMinerProbe;
+    private final PgLogicalReplicationCdcProbe pgProbe;
+    private final SqlServerCdcProbe sqlServerProbe;
+    private final YStreamCdcProbe yStreamProbe;
+    private final SyncProperties properties;
+
+    private final Map<Long, Drift> drift = new ConcurrentHashMap<>();
+    private final Map<Long, Long> lastScanMs = new ConcurrentHashMap<>();
+
+    public CdcPrereqDriftWatcher(CdcConsumerManager manager,
+                                 DataSourceManager dataSourceManager,
+                                 BinlogCdcProbe binlogProbe,
+                                 LogMinerCdcProbe logMinerProbe,
+                                 PgLogicalReplicationCdcProbe pgProbe,
+                                 SqlServerCdcProbe sqlServerProbe,
+                                 YStreamCdcProbe yStreamProbe,
+                                 SyncProperties properties) {
+        this.manager = manager;
+        this.dataSourceManager = dataSourceManager;
+        this.binlogProbe = binlogProbe;
+        this.logMinerProbe = logMinerProbe;
+        this.pgProbe = pgProbe;
+        this.sqlServerProbe = sqlServerProbe;
+        this.yStreamProbe = yStreamProbe;
+        this.properties = properties;
+    }
+
+    /** Projects currently drifting; the alert collector renders one event per entry. */
+    public Map<Long, Drift> currentDrift() {
+        return drift;
+    }
+
+    @Scheduled(fixedDelay = 60_000L)
+    void scan() {
+        long intervalMs = properties.getCdc().getPrereqDriftMs();
+        Map<Long, CdcConsumerManager.DriftSubject> subjects = manager.driftSubjects();
+        if (intervalMs <= 0) {
+            drift.clear();
+            lastScanMs.clear();
+            return;
+        }
+        // A stopped consumer must not keep its alert alive: the collector only clears a
+        // state whose signal disappeared, and a vanished subject emits no signal.
+        drift.keySet().retainAll(subjects.keySet());
+        lastScanMs.keySet().retainAll(subjects.keySet());
+        long now = System.currentTimeMillis();
+        for (Map.Entry<Long, CdcConsumerManager.DriftSubject> entry : subjects.entrySet()) {
+            long projectId = entry.getKey();
+            Long last = lastScanMs.get(projectId);
+            if (last != null && now - last < intervalMs) {
+                continue;
+            }
+            lastScanMs.put(projectId, now);
+            CdcConsumerManager.DriftSubject subject = entry.getValue();
+            try (Connection conn = dataSourceManager.getConnection(subject.source())) {
+                List<CdcProbeResult.Check> checks = probe(subject, conn);
+                if (checks == null) {
+                    continue;
+                }
+                List<String> failed = checks.stream()
+                        .map(CdcProbeResult.Check::getName)
+                        .filter(name -> !EXCLUDED.contains(name))
+                        .toList();
+                if (failed.isEmpty()) {
+                    drift.remove(projectId);
+                } else {
+                    drift.put(projectId,
+                            new Drift(projectId, subject.projectName(), failed));
+                }
+            } catch (Exception e) {
+                // Unreachable source or a probe that cannot answer: not a drift verdict.
+                // The unhealthy-connection alert owns reachability; retry next interval.
+                log.debug("Prerequisite drift probe skipped for project {}: {}",
+                        projectId, e.toString());
+            }
+        }
+    }
+
+    /** The same probes the connection test runs, picked by capture strategy. */
+    private List<CdcProbeResult.Check> probe(CdcConsumerManager.DriftSubject subject,
+                                             Connection conn) {
+        CaptureStrategy strategy = subject.strategy();
+        if (strategy == null) {
+            return null;
+        }
+        return switch (strategy) {
+            case BINLOG_CDC -> binlogProbe.probe(conn, subject.source(), 0L).failures();
+            case LOGMINER_CDC -> logMinerProbe.probe(conn, List.of(), subject.source())
+                    .failures();
+            case PG_LOGICAL_CDC -> pgProbe.probe(conn, List.of()).failures();
+            case SQLSERVER_CDC -> sqlServerProbe.probe(conn, List.of()).failures();
+            case YSTREAM_CDC -> yStreamProbe.probe(conn, List.of()).failures();
+            default -> null;
+        };
+    }
+}

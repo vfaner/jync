@@ -890,6 +890,7 @@ consume the JDBC pool.
   (`sync.etl.script-timeout-seconds`; 0 leaves it to the driver), and cancelling the workflow calls `Statement.cancel()` on the live statement (the owner
   coordinator notices the shared cancel marker within about a second even when the click
   landed on another instance); a NOTIFY node has a 3-second HTTP timeout.
+- CDC prerequisite drift (CDC_PREREQ_DRIFT): every sync.cdc.prereq-drift-ms (default 10 min, 0 off) each running CDC project's source is re-probed with the same readiness checks as the connection page ; the live-stream proof (BINLOG_EVENT_READABLE) still runs as a capability check but never counts as drift; any prerequisite that turned failing raises an alert naming the checks. A probe that throws is not drift; reachability stays with the unhealthy-connection alert.
 - Resume: a failed or canceled run can be continued from the run history ("resume from here"): a new manual run reuses the succeeded nodes' original results (their tasks are not re-executed) and re-runs the rest over the same graph; it shares the ordinary run lease, so still one run per workflow. Like retries, the re-run part may double-write APPEND tasks and non-idempotent scripts.
 - Built-in nodes: a **condition** evaluates "metric operator number" atoms over its direct
   predecessors (rowsRead / rowsWritten / durationMs / nodesSucceeded / nodesFailed /

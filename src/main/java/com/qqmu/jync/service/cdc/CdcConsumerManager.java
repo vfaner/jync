@@ -143,6 +143,24 @@ public class CdcConsumerManager {
 
     /** projectId -> live consumer of THIS node. Absent = not owned here (other node or stopped). */
     private final Map<Long, Registration> registry = new ConcurrentHashMap<>();
+    /**
+     * What the prerequisite-drift watcher needs per consumer this node runs: the strategy
+     * decides which probe to run, the source config where to run it. Registered together
+     * with the thread and removed on stop, so the watcher never probes a stopped project
+     * or one owned by another node.
+     */
+    private final Map<Long, DriftSubject> driftSubjects = new ConcurrentHashMap<>();
+
+    /** One running CDC consumer, as far as the drift watcher is concerned. */
+    public record DriftSubject(long projectId, String projectName,
+                               com.qqmu.jync.model.CaptureStrategy strategy,
+                               com.qqmu.jync.model.DatabaseConfig source) {
+    }
+
+    /** Live subjects on this node; empty when no CDC consumer runs here. */
+    public Map<Long, DriftSubject> driftSubjects() {
+        return driftSubjects;
+    }
 
     /**
      * projectId -> number of stops requested so far. A start acquires its lease and reads
@@ -391,6 +409,10 @@ public class CdcConsumerManager {
                 }
                 Thread thread = starter.start(consumer, "jync-cdc-" + projectId);
                 registry.put(projectId, new Registration(consumer, thread, stats, lock));
+                // The drift watcher re-probes exactly the consumers this node runs; a
+                // subject registered elsewhere would double-probe the same source.
+                driftSubjects.put(projectId, new DriftSubject(projectId, project.getName(),
+                        strategy, ctx.getSourceConfig()));
             }
             log.info("CDC consumer ({}) for project {} started on this node as {}",
                     strategy, projectId, lock.owner());
@@ -558,6 +580,7 @@ public class CdcConsumerManager {
             // out-of-monitor context build reads this on re-entry and must not register.
             stopGenerations.merge(projectId, 1L, Long::sum);
             parkedWarned.remove(projectId);                      // 停/启边界:下次启动重新提示
+            driftSubjects.remove(projectId);
             if (budgetEscalation != null) {
                 // No consumer here means no tripping transaction under a raised limit:
                 // return the project to its configured limits.

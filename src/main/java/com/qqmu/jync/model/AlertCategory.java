@@ -66,7 +66,15 @@ public enum AlertCategory {
     WORKFLOW_FAILURE("alert.category.workflowFailure"),
 
     /** An enabled scheduled ETL workflow has not run within the stale window. */
-    WORKFLOW_NOT_RUNNING("alert.category.workflowNotRunning");
+    WORKFLOW_NOT_RUNNING("alert.category.workflowNotRunning"),
+
+    /**
+     * A running CDC project's source no longer satisfies the prerequisites its engine was
+     * probed for (binlog format/row image, wal_level, ARCHIVELOG, supplemental logging,
+     * capture enabled, …). The stream usually parks only later — at the next rotation,
+     * purge or restart — so the drift is worth hearing about while it is still cheap to fix.
+     */
+    CDC_PREREQ_DRIFT("alert.category.cdcPrereqDrift");
 
     private final String messageKey;
 

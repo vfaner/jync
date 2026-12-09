@@ -107,6 +107,14 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
     private final Map<Long, Integer> healthFailureStreak = new ConcurrentHashMap<>();
     private final Set<Long> confirmedUnhealthy = ConcurrentHashMap.newKeySet();
     private final Map<Long, String> healthNames = new ConcurrentHashMap<>();
+
+    /**
+     * Prerequisite drift of running CDC sources, observed by the watcher on this node.
+     * Optional so hand-built collector tests keep their constructor: without it the
+     * category simply never fires.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.cdc.CdcPrereqDriftWatcher prereqDriftWatcher;
     private final Map<Long, String> healthMessages = new ConcurrentHashMap<>();
     private Instant lastHealthCheckAt;
 
@@ -160,7 +168,28 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
         collectConnectionHealth(now, events, locale);
         collectEtlConditions(now, events);
         collectWorkflowConditions(now, events);
+        collectPrereqDrift(now, events, locale);
         return events;
+    }
+
+    /**
+     * A running CDC stream whose source lost a prerequisite it was probed for. The check
+     * names double as i18n suffixes (cdc.check.&lt;NAME&gt;), so the detail lists the very
+     * labels the connection page shows.
+     */
+    private void collectPrereqDrift(Instant now, List<AlertEvent> events, Locale locale) {
+        if (prereqDriftWatcher == null) {
+            return;
+        }
+        for (com.qqmu.jync.service.cdc.CdcPrereqDriftWatcher.Drift drift
+                : prereqDriftWatcher.currentDrift().values()) {
+            String checks = drift.failedChecks().stream()
+                    .map(name -> messages.getMessage("cdc.check." + name, null, name, locale))
+                    .collect(java.util.stream.Collectors.joining(", "));
+            events.add(new AlertEvent(AlertCategory.CDC_PREREQ_DRIFT, drift.projectId(),
+                    drift.projectName(), "", "alert.detail.cdcPrereqDrift",
+                    new Object[]{checks}, now));
+        }
     }
 
     /** @return the INFO rows of the last {@link #DRIFT_WINDOW}, or null when the read failed */

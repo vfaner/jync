@@ -622,6 +622,14 @@ public class SyncProperties {
          * needs the room) while the retry allowance refills. Off: every trip parks as before.
          */
         private boolean autoEscalateTooLarge = true;
+        /**
+         * How often a running CDC project's source is re-probed for prerequisite drift
+         * (binlog format/row image, wal_level, ARCHIVELOG, supplemental logging, capture
+         * enabled). A DBA flipping one of these usually surfaces only later as a parked
+         * stream; the watcher raises a {@code CDC_PREREQ_DRIFT} alert while the fix is still
+         * cheap. One cheap catalog query set per project per interval; 0 disables it.
+         */
+        private long prereqDriftMs = 600_000L;
 
         /**
          * Whether a CDC project whose target table was dropped recreates and reloads that one

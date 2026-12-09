@@ -370,6 +370,9 @@ sync:
     # 两次，且要求空闲堆覆盖新增缓冲的 2 倍；成功提交后保留抬升后的上限、重置重试次数。
     # 关闭后超限即停车(旧行为)。
     auto-escalate-too-large: true
+    # 运行中的 CDC 源库前提漂移复查间隔（binlog_format/wal_level/ARCHIVELOG/补充日志等）；
+    # 漂移按告警 CDC_PREREQ_DRIFT 通知，避免 DBA 改完后要等停车才发现。0 关闭。
+    prereq-drift-ms: 600000
     # Oracle LogMiner(v1.6.0)。行外(out-of-line)LOB 在 SQL_REDO 中没有取值,无法还原:
     # skip 计数 + 限流告警后继续,fail 在第一条此类变更处停住且不推进位点。两者都会在
     # CDC 状态面板的 skippedMissingLob / missingLobByTable 中可见。
