@@ -55,6 +55,18 @@ public class BinlogCdcProbe {
     }
 
     public CdcProbeResult probe(Connection conn, DatabaseConfig config, long plannedServerId) {
+        return probe(conn, config, plannedServerId, true);
+    }
+
+    /**
+     * @param decodeEvents whether to open a throwaway replication stream and decode one event
+     *                     (non-native MySQL products only). A capability proof at start/save
+     *                     time; periodic callers (the drift watcher) pass {@code false} —
+     *                     re-opening streams on a cadence is noise on the source, and the
+     *                     decode verdict cannot drift without the variables above drifting too.
+     */
+    public CdcProbeResult probe(Connection conn, DatabaseConfig config, long plannedServerId,
+                                boolean decodeEvents) {
         BinlogPosition position = readPosition(conn);
         List<CdcProbeResult.Check> checks = new ArrayList<>();
         checks.add(checkVersion(conn));
@@ -69,7 +81,9 @@ public class BinlogCdcProbe {
         checks.add(checkGrants(conn, position));
         checks.add(checkBinlogStatus(position));
         checks.add(checkRetention(conn));
-        checks.add(checkEventDecodable(conn, config, position));
+        if (decodeEvents) {
+            checks.add(checkEventDecodable(conn, config, position));
+        }
         return CdcProbeResult.of(checks);
     }
 

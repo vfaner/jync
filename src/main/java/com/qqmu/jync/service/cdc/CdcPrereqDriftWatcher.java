@@ -131,14 +131,28 @@ public class CdcPrereqDriftWatcher {
         if (strategy == null) {
             return null;
         }
+        // Per-table prerequisite checks (supplemental logging, replica identity, capture
+        // instances) only run with the project's selected tables; an empty list would make
+        // the watcher blind to exactly the table-level drift it exists to catch.
+        java.util.List<String[]> ownerTables = CdcOperationsService.ownerTables(
+                configWithTables(subject.selectedTables()), subject.source(), conn);
         return switch (strategy) {
-            case BINLOG_CDC -> binlogProbe.probe(conn, subject.source(), 0L).failures();
-            case LOGMINER_CDC -> logMinerProbe.probe(conn, List.of(), subject.source())
+            // decodeEvents=false: opening a throwaway replication stream on the drift
+            // cadence is source noise, and the decode verdict cannot drift on its own.
+            case BINLOG_CDC -> binlogProbe.probe(conn, subject.source(), 0L, false).failures();
+            case LOGMINER_CDC -> logMinerProbe.probe(conn, ownerTables, subject.source())
                     .failures();
-            case PG_LOGICAL_CDC -> pgProbe.probe(conn, List.of()).failures();
-            case SQLSERVER_CDC -> sqlServerProbe.probe(conn, List.of()).failures();
-            case YSTREAM_CDC -> yStreamProbe.probe(conn, List.of()).failures();
+            case PG_LOGICAL_CDC -> pgProbe.probe(conn, ownerTables).failures();
+            case SQLSERVER_CDC -> sqlServerProbe.probe(conn, ownerTables).failures();
+            case YSTREAM_CDC -> yStreamProbe.probe(conn, ownerTables).failures();
             default -> null;
         };
+    }
+
+    private static com.qqmu.jync.dto.SyncConfig configWithTables(java.util.Set<String> tables) {
+        com.qqmu.jync.dto.SyncConfig config = new com.qqmu.jync.dto.SyncConfig();
+        config.setTables(tables == null
+                ? new java.util.LinkedHashSet<>() : new java.util.LinkedHashSet<>(tables));
+        return config;
     }
 }

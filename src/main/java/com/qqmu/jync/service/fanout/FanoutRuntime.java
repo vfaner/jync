@@ -151,7 +151,7 @@ public final class FanoutRuntime implements AutoCloseable {
                 queryTimeoutSeconds, batchSize);
         return targetRepair == null ? applier
                 : new RepairingEventApplier(applier, targetRepair, target.context(),
-                        sourceCtx::getConfig);
+                        sourceCtx::getConfig, stats);
     }
 
     /** Must run before the baseline so published rows are consumed immediately. */

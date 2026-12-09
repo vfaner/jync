@@ -16,6 +16,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -169,7 +170,7 @@ class CdcTargetRepairServiceTest {
     }
 
     @Test
-    void parksAfterTheConfiguredNumberOfAttemptsAndAHealthyTransactionReopensTheBudget()
+    void parksAfterTheConfiguredAttemptsAndOnlyAQuietWindowReopensTheBudget()
             throws Exception {
         properties.getCdc().setTargetTableRepairMaxAttempts(2);
         doAnswer(inv -> {
@@ -187,10 +188,30 @@ class CdcTargetRepairServiceTest {
         assertThat(capped.detail()).contains("2");
         verify(engine, org.mockito.Mockito.times(2)).runCycle(any());
 
-        // A transaction finally applied: the incident is over, a later drop gets a fresh budget.
+        // A commit right after the repairs is the repair's own retry landing, not proof of
+        // health: an external cause that drops the table between commits would otherwise
+        // spin repair→commit→repair forever, each repair paying a full reload.
+        service.resetAttempts(PROJECT_ID);
+        assertThat(service.repair(ctx(), missing("ORDERS")).status())
+                .isEqualTo(CdcTargetRepairService.Status.CAP_REACHED);
+        verify(engine, org.mockito.Mockito.times(2)).runCycle(any());
+
+        // Once the target has been quiet longer than the window, a healthy commit reopens
+        // the budget and the next drop gets a full repair allowance again.
+        ageLastRepairBeyondQuietWindow();
         service.resetAttempts(PROJECT_ID);
         assertThat(service.repair(ctx(), missing("ORDERS")).status())
                 .isEqualTo(CdcTargetRepairService.Status.REPAIRED);
+        verify(engine, org.mockito.Mockito.times(3)).runCycle(any());
+    }
+
+    @SuppressWarnings("unchecked")
+    private void ageLastRepairBeyondQuietWindow() {
+        Map<String, Long> lastRepairAt = (Map<String, Long>)
+                org.springframework.test.util.ReflectionTestUtils.getField(service, "lastRepairAt");
+        long old = System.currentTimeMillis()
+                - CdcTargetRepairService.RESET_QUIET_MS - 1_000L;
+        lastRepairAt.replaceAll((key, value) -> old);
     }
 
     @Test

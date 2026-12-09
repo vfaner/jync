@@ -237,8 +237,8 @@ public class CdcOperationsService {
      * reports (a {@code search_path} default other than {@code public} would otherwise
      * make every table look missing).
      */
-    private static List<String[]> ownerTables(SyncConfig config, DatabaseConfig source,
-                                              Connection conn) {
+    public static List<String[]> ownerTables(SyncConfig config, DatabaseConfig source,
+                                             Connection conn) {
         if (config == null || config.getTables() == null || config.getTables().isEmpty()) {
             return List.of();
         }

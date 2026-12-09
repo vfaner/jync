@@ -342,7 +342,11 @@ class LogMinerCdcConsumerTest {
         t.join(5_000);
 
         // The schema alone names every table at once; the operator needs the table.
-        verify(stateWriter).recordSkippedDdl(eq(11L), eq("ORDERS"), eq(ddl));
+        // The commit SCN rides as the event position: dedup then stays status-blind (a
+        // replayed, already-processed statement is not re-filed) while a genuinely repeated
+        // statement at a later SCN still gets its own task.
+        verify(stateWriter).recordSkippedDdl(eq(11L), eq("ORDERS"), eq(ddl),
+                eq("SCN"), org.mockito.ArgumentMatchers.anyLong());
     }
 
     /** Lock that allows {@code grants} renews, then reports the least lost. */

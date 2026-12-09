@@ -89,6 +89,16 @@ public class CdcTargetRepairService {
      */
     private final ConcurrentHashMap<String, AtomicInteger> attempts = new ConcurrentHashMap<>();
 
+    /**
+     * When each key last ran a repair. A commit only restores the budget once the target has
+     * been quiet for this long: with an unconditional reset, a cause that drops the table
+     * between commits (an external trigger, a competing job) interleaves repair→commit→repair
+     * forever and the cap — the hand-off to a human — is never reached, while every repair
+     * pays a full table reload.
+     */
+    private final ConcurrentHashMap<String, Long> lastRepairAt = new ConcurrentHashMap<>();
+    static final long RESET_QUIET_MS = 10 * 60_000L;
+
     public CdcTargetRepairService(DataSourceManager dataSourceManager, SyncEngine syncEngine,
                                   SyncStateWriter stateWriter,
                                   CdcDdlTaskReconciler ddlTaskReconciler,
@@ -156,6 +166,7 @@ public class CdcTargetRepairService {
         }
 
         used.incrementAndGet();
+        lastRepairAt.put(attemptKey(ctx), System.currentTimeMillis());
         log.warn("Project {}: target table missing during CDC replay; recreating and reloading"
                 + " {} table(s) without moving the CDC position: {}", projectId,
                 repairTables.size(), repairTables);
@@ -201,18 +212,37 @@ public class CdcTargetRepairService {
                 "recreated and reloaded " + repairTables);
     }
 
-    /** 一笔流式事务成功提交:本次故障已经过去,下一次删表应当重新获得完整预算。 */
+    /**
+     * 一笔流式事务成功提交:若距上次修复已安静足够久,本次故障算过去,下一次删表重新获得
+     * 完整预算;修复与提交交替出现(外部原因反复删表)时预算继续累计直至上限停车。
+     */
     public void resetAttempts(Long projectId) {
         if (projectId != null) {
             String prefix = projectId + ":";
-            attempts.keySet().removeIf(key -> key.startsWith(prefix));
+            resetQuietKeys(key -> key.startsWith(prefix));
         }
     }
 
     /** 只重置某一个目标的预算；多目标项目里由该目标自己的成功提交调用。 */
     public void resetAttempts(Long projectId, Long targetDbId) {
         if (projectId != null) {
-            attempts.remove(projectId + ":" + (targetDbId == null ? "default" : targetDbId));
+            String key = projectId + ":" + (targetDbId == null ? "default" : targetDbId);
+            resetQuietKeys(key::equals);
+        }
+    }
+
+    /** Drops the budget of keys whose last repair is older than the quiet window. */
+    private void resetQuietKeys(java.util.function.Predicate<String> match) {
+        long now = System.currentTimeMillis();
+        for (String key : attempts.keySet()) {
+            if (!match.test(key)) {
+                continue;
+            }
+            Long last = lastRepairAt.get(key);
+            if (last == null || now - last >= RESET_QUIET_MS) {
+                attempts.remove(key);
+                lastRepairAt.remove(key);
+            }
         }
     }
 

@@ -676,7 +676,14 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                         // ("APP") says nothing: several tables live in it.
                         String objectName = row.tableName == null || row.tableName.isBlank()
                                 ? row.segOwner : row.tableName;
-                        stateWriter.recordSkippedDdl(projectId, objectName, sql);
+                        // The commit SCN identifies the event exactly, like the binlog file/pos
+                        // does for MySQL: dedup then stays status-blind (a replayed, already
+                        // PROCESSED statement is not re-filed) while a genuinely repeated
+                        // statement at a later SCN still gets its own task. Position-less
+                        // filing could only dedup against OPEN tasks and re-filed processed
+                        // DDL on every replay overlap.
+                        stateWriter.recordSkippedDdl(projectId, objectName, sql,
+                                "SCN", row.csn);
                     } catch (RuntimeException e) {
                         log.debug("Could not file the skipped DDL in the change log: {}",
                                 e.toString());

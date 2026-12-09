@@ -151,10 +151,27 @@ public class CdcConsumerManager {
      */
     private final Map<Long, DriftSubject> driftSubjects = new ConcurrentHashMap<>();
 
-    /** One running CDC consumer, as far as the drift watcher is concerned. */
+    /**
+     * One running CDC consumer, as far as the drift watcher is concerned.
+     *
+     * @param selectedTables the source tables selected when the consumer started; the
+     *                       watcher's per-table prerequisite checks (supplemental logging,
+     *                       replica identity, capture instances) need them, and an empty
+     *                       list would silently skip exactly the checks that catch a DBA
+     *                       flipping one table's setting. A snapshot: tables auto-added
+     *                       mid-run join the watch when the consumer restarts.
+     */
     public record DriftSubject(long projectId, String projectName,
                                com.qqmu.jync.model.CaptureStrategy strategy,
-                               com.qqmu.jync.model.DatabaseConfig source) {
+                               com.qqmu.jync.model.DatabaseConfig source,
+                               java.util.Set<String> selectedTables) {
+    }
+
+    private static java.util.Set<String> selectedTables(com.qqmu.jync.service.sync.SyncContext ctx) {
+        if (ctx == null || ctx.getConfig() == null || ctx.getConfig().getTables() == null) {
+            return java.util.Set.of();
+        }
+        return java.util.Set.copyOf(ctx.getConfig().getTables());
     }
 
     /** Live subjects on this node; empty when no CDC consumer runs here. */
@@ -412,7 +429,7 @@ public class CdcConsumerManager {
                 // The drift watcher re-probes exactly the consumers this node runs; a
                 // subject registered elsewhere would double-probe the same source.
                 driftSubjects.put(projectId, new DriftSubject(projectId, project.getName(),
-                        strategy, ctx.getSourceConfig()));
+                        strategy, ctx.getSourceConfig(), selectedTables(ctx)));
             }
             log.info("CDC consumer ({}) for project {} started on this node as {}",
                     strategy, projectId, lock.owner());

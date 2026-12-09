@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.function.Supplier;
 
 import com.qqmu.jync.dto.SyncConfig;
+import com.qqmu.jync.service.cdc.CdcRuntimeStats;
 import com.qqmu.jync.service.cdc.CdcTargetRepairService;
 
 import lombok.extern.slf4j.Slf4j;
@@ -30,14 +31,21 @@ public final class RepairingEventApplier implements EventApplier {
      * with; otherwise the new table is reported as still missing after a successful cycle.
      */
     private final Supplier<SyncConfig> liveConfig;
+    /**
+     * The delegate's stats, so a successful repair drops the cached target-column set here
+     * too — the single-target path does this in {@code CdcTargetRepairGate}; without it the
+     * retried transaction projects through the pre-rebuild column list.
+     */
+    private final CdcRuntimeStats stats;
 
     public RepairingEventApplier(EventApplier delegate, CdcTargetRepairService repair,
                                  com.qqmu.jync.service.sync.SyncContext targetCtx,
-                                 Supplier<SyncConfig> liveConfig) {
+                                 Supplier<SyncConfig> liveConfig, CdcRuntimeStats stats) {
         this.delegate = delegate;
         this.repair = repair;
         this.targetCtx = targetCtx;
         this.liveConfig = liveConfig;
+        this.stats = stats;
     }
 
     @Override
@@ -63,6 +71,9 @@ public final class RepairingEventApplier implements EventApplier {
             }
             log.info("Fan-out target repair for project {} recreated {}; retrying the"
                     + " transaction", targetCtx.projectId(), outcome.repairedTables());
+            if (stats != null) {
+                stats.invalidateTargetColumns();
+            }
             // The table returned by the repair service is the source's current structure and
             // a full reload just landed; the buffered transaction replays on top of it.
             delegate.applyTransaction(transactionId, commitPosition, events);
