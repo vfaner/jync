@@ -33,6 +33,7 @@ import ch.qos.logback.core.read.ListAppender;
  */
 @SpringBootTest
 @TestPropertySource(properties = {
+        "app.tls.enabled=false",
         "app.github-url=https://example.com/repo",
         "sync.ai.enabled=false",
         "spring.datasource.url=jdbc:h2:mem:projectdelete;MODE=MySQL;DB_CLOSE_DELAY=-1",

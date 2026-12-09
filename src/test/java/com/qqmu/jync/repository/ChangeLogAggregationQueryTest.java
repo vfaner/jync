@@ -29,7 +29,11 @@ import com.qqmu.jync.model.ObjectType;
         "sync.ai.enabled=false",
         "metrics.enabled=false",
         "spring.datasource.url=jdbc:h2:mem:changelogagg;MODE=MySQL;DB_CLOSE_DELAY=-1",
-        "spring.quartz.job-store-type=memory"
+        "spring.quartz.job-store-type=memory",
+        // mem 库不触发 CryptoKeyBootstrap 的密钥注入（非 file: URL），上下文用的是内置
+        // 默认密钥；开发机 data/tls 里若有真实证书（用别的密钥加密），启动会按
+        // passphraseUndecryptable 拒绝。本测试与 TLS 无关，按惯例显式关闭。
+        "app.tls.enabled=false"
 })
 class ChangeLogAggregationQueryTest {
 

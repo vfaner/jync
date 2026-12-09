@@ -23,6 +23,7 @@ import org.springframework.test.context.TestPropertySource;
  */
 @SpringBootTest
 @TestPropertySource(properties = {
+        "app.tls.enabled=false",
         "app.github-url=https://example.com/repo",
         "sync.ai.enabled=false",
         "spring.datasource.url=jdbc:h2:mem:etlisolation;MODE=MySQL;DB_CLOSE_DELAY=-1",

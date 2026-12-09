@@ -22,6 +22,7 @@ import com.qqmu.jync.model.EtlTask;
  */
 @SpringBootTest
 @TestPropertySource(properties = {
+        "app.tls.enabled=false",
         "app.github-url=https://example.com/repo",
         "app.update-check.enabled=false",
         "sync.ai.enabled=false",

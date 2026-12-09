@@ -25,6 +25,7 @@ import com.qqmu.jync.service.auth.oa.OaAuthConfigService;
 @SpringBootTest
 @AutoConfigureMockMvc
 @TestPropertySource(properties = {
+        "app.tls.enabled=false",
         "app.github-url=https://example.com/repo",
         "sync.ai.enabled=false",
         "spring.datasource.url=jdbc:h2:mem:loginmode;MODE=MySQL;DB_CLOSE_DELAY=-1",

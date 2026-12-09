@@ -37,6 +37,7 @@ import com.qqmu.jync.service.metadata.ConnectionCatalogService;
  */
 @SpringBootTest
 @TestPropertySource(properties = {
+        "app.tls.enabled=false",
         "app.github-url=https://example.com/repo",
         "app.update-check.enabled=false",
         "sync.ai.enabled=false",

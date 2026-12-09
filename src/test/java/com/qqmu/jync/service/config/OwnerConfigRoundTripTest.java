@@ -51,6 +51,7 @@ import com.qqmu.jync.repository.SystemSettingRepository;
  */
 @SpringBootTest
 @TestPropertySource(properties = {
+        "app.tls.enabled=false",
         "app.github-url=https://example.com/repo",
         "app.update-check.enabled=false",
         "sync.ai.enabled=false",
