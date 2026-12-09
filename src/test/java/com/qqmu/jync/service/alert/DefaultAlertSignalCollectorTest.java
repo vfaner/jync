@@ -129,6 +129,23 @@ class DefaultAlertSignalCollectorTest {
                 .doesNotContain(AlertCategory.WORKFLOW_FAILURE);
     }
 
+    /**
+     * A brand-new scheduled workflow has simply not had its first fire yet; the grouped query
+     * returns no run for it, and that must not read as "quietly stopped" — the same rule the
+     * task and batch collectors apply to never-run schedulers.
+     */
+    @Test
+    void aNeverRunScheduledWorkflowStaysQuiet() {
+        com.qqmu.jync.model.EtlWorkflow workflow = workflow(3L, "brand-new", true);
+        when(etlWorkflowRepository.findAllByOrderByNameAsc()).thenReturn(List.of(workflow));
+        when(etlWorkflowRunRepository.findLatestByWorkflowIds(List.of(3L)))
+                .thenReturn(List.of());
+
+        assertThat(collect()).extracting(AlertEvent::category)
+                .doesNotContain(AlertCategory.WORKFLOW_NOT_RUNNING,
+                        AlertCategory.WORKFLOW_FAILURE);
+    }
+
     @Test
     void aCanceledOrFreshSuccessfulWorkflowRunRaisesNothing() {
         com.qqmu.jync.model.EtlWorkflow canceled = workflow(3L, "canceled-dag", true);

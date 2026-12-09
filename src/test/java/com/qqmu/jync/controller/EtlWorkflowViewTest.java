@@ -566,6 +566,13 @@ class EtlWorkflowViewTest {
                 .andExpect(status().isFound())
                 .andExpect(redirectedUrl("/?denied"));
 
+        // A writer is not free to read another owner's workflow either: exporting is as
+        // sensitive as the editor (script SQL in plain text), so it carries the same
+        // ownership gate — guessing an id must not download someone else's workflow.
+        mvc.perform(get("/etl/workflows/9/export").with(asRole(UserRole.OPS)))
+                .andExpect(status().isFound())
+                .andExpect(redirectedUrl("/?denied"));
+
         mvc.perform(get("/etl/workflows/9/export").with(asAdmin()))
                 .andExpect(status().isOk());
     }

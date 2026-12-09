@@ -130,11 +130,15 @@ public class EtlWorkflowNodeActions {
      * Asks a running SCRIPT statement to stop. The workflow coordinator owns the executor
      * thread running the script, so the cancel marker it reads every round lands here on the
      * same JVM even when the operator clicked cancel on another node.
+     *
+     * @return whether a statement was registered and the cancel was attempted; {@code false}
+     *         means the node is still opening its connection, and the coordinator must retry
+     *         on the next round instead of recording the cancel as issued
      */
-    public void cancelScript(Long nodeRunId) {
+    public boolean cancelScript(Long nodeRunId) {
         Statement statement = nodeRunId == null ? null : running.get(nodeRunId);
         if (statement == null) {
-            return;
+            return false;
         }
         try {
             statement.cancel();
@@ -142,6 +146,7 @@ public class EtlWorkflowNodeActions {
             log.warn("Could not cancel workflow script for node run {}: {}",
                     nodeRunId, e.toString());
         }
+        return true;
     }
 
     /**

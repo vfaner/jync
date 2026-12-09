@@ -394,14 +394,19 @@ public class EtlWorkflowRunner {
      * manual run, a batch, or a node of a second DAG — and cancelling it would stop that
      * unrelated execution. Such a node notices the cancel at its next retry check and skips.
      */
-    private void cancelTask(EtlWorkflowNodeRun nodeRun) {
+    private boolean cancelTask(EtlWorkflowNodeRun nodeRun) {
         if (nodeRun.getTaskId() != null && nodeRun.getTaskId() > 0) {
             if (taskLeaseHolders.contains(nodeRun.getId())) {
                 taskService.cancel(nodeRun.getTaskId());
+                return true;
             }
+            // The node flipped to RUNNING but has not acquired its lease yet; the cancel is
+            // not lost — the caller retries next round once the lease is on the books.
+            return false;
         } else if (nodeActions != null) {
-            nodeActions.cancelScript(nodeRun.getId());
+            return nodeActions.cancelScript(nodeRun.getId());
         }
+        return false;
     }
 
     /**
@@ -613,10 +618,16 @@ public class EtlWorkflowRunner {
                         if (nodeRun.getStatus() == EtlWorkflowNodeStatus.WAITING) {
                             skip(nodeRun, CANCEL_REASON);
                         } else if (nodeRun.getStatus() == EtlWorkflowNodeStatus.RUNNING
-                                && cancelIssued.add(nodeRun.getId())) {
+                                && !cancelIssued.contains(nodeRun.getId())) {
                             // The click may have landed on another instance; the owner
-                            // notices the marker here and stops its local statement.
-                            cancelTask(nodeRun);
+                            // notices the marker here and stops its local statement. Record
+                            // the cancel only when it was actually delivered: a node still
+                            // opening its connection or waiting for its lease must be
+                            // retried next round, or the statement would run to completion
+                            // while the run already reads CANCELED.
+                            if (cancelTask(nodeRun)) {
+                                cancelIssued.add(nodeRun.getId());
+                            }
                         }
                     }
                 }

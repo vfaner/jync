@@ -879,9 +879,11 @@ consume the JDBC pool.
   otherwise it is marked Blocked while unrelated branches still run.
 - Workflow save/delete/manual-run/cancel/import are written to the admin audit trail (the detail
   records the node-kind counts, never script SQL or webhook material); JSON export requires a
-  writer. A SCRIPT node re-checks on every run that the workflow owner may still edit its
-  connection, so ownership drift (transfer, role change, deleted user) fails the node with a
-  clear reason instead of running SQL on a foreign connection; scheduled fires are covered too.
+  writer and, like the editor, a workflow the caller may edit — another owner's script SQL cannot
+  be fetched by guessing an id. A SCRIPT node re-checks on every run that the workflow owner may
+  still edit its connection, so ownership drift (transfer, role change, deleted user) fails the
+  node with a clear reason instead of running SQL on a foreign connection; scheduled fires are
+  covered too.
 - A SCRIPT node defaults to a 300-second statement timeout
   (`sync.etl.script-timeout-seconds`; 0 leaves it to the driver), and cancelling the workflow calls `Statement.cancel()` on the live statement (the owner
   coordinator notices the shared cancel marker within about a second even when the click

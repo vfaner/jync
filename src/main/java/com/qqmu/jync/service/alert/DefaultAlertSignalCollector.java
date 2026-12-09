@@ -243,9 +243,12 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
 
     /**
      * Scheduled workflows get the same two rules scheduled tasks/batches get: the latest run
-     * FAILED is a fault, and an enabled cron workflow with no run inside the stale window has
-     * quietly stopped. CANCELED is the operator's own doing and RUNNING is not an outcome yet.
-     * The latest runs come from one grouped query, not one per workflow.
+     * FAILED is a fault, and an enabled cron workflow whose latest run is older than the stale
+     * window has quietly stopped. CANCELED is the operator's own doing and RUNNING is not an
+     * outcome yet. A workflow that has never run stays quiet — like a never-run task/batch, its
+     * first scheduled fire has simply not happened yet, and alerting at creation time would
+     * make every new workflow look broken. The latest runs come from one grouped query, not
+     * one per workflow.
      */
     private void collectWorkflowConditions(Instant now, List<AlertEvent> events) {
         if (etlWorkflowRepository == null || etlWorkflowRunRepository == null) {
@@ -279,8 +282,8 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
                             workflow.getName(), "etl-workflow:" + workflow.getId(),
                             "alert.detail.workflowFailure",
                             new Object[]{run.getId()}, now));
-                } else if (run == null || run.getStartedAt() == null
-                        || run.getStartedAt().isBefore(now.minus(staleWindow))) {
+                } else if (run != null && run.getStartedAt() != null
+                        && run.getStartedAt().isBefore(now.minus(staleWindow))) {
                     events.add(new AlertEvent(AlertCategory.WORKFLOW_NOT_RUNNING, 0L,
                             workflow.getName(), "etl-workflow:" + workflow.getId(),
                             "alert.detail.workflowNotRunning",

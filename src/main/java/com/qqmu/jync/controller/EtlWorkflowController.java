@@ -447,12 +447,16 @@ public class EtlWorkflowController {
 
     @GetMapping("/{id}/export")
     public ResponseEntity<byte[]> export(@PathVariable Long id) {
-        // The JSON carries script SQL and node settings in plain text; the list page only
-        // renders the export button for writers, and the endpoint must not be looser than
-        // the UI (a viewer could otherwise fetch it by URL).
+        // The JSON carries script SQL and node settings in plain text. Two gates, same as the
+        // editor: the role must be able to write at all (a viewer could otherwise fetch the
+        // URL directly), and the caller must own — or be allowed to edit — this workflow
+        // (otherwise any operator could read another owner's script SQL by guessing an id).
         if (!AccessGuard.current().canWrite()) {
             throw new org.springframework.security.access.AccessDeniedException("error.forbidden");
         }
+        EtlWorkflow workflow = service.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("error.etl.workflow.not.found"));
+        AccessGuard.current().requireEditable(workflow.getOwnerUsername());
         String json = service.exportJson(id);
         String filename = "jync-workflow-" + id + ".json";
         return ResponseEntity.ok()

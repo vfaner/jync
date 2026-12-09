@@ -34,7 +34,8 @@ class EtlWorkflowNodeActionsTest {
         Statement statement = mock(Statement.class);
         running(actions).put(7L, statement);
 
-        actions.cancelScript(7L);
+        // true = delivered; the runner records the cancel only then.
+        org.assertj.core.api.Assertions.assertThat(actions.cancelScript(7L)).isTrue();
 
         verify(statement).cancel();
     }
@@ -47,9 +48,12 @@ class EtlWorkflowNodeActionsTest {
         doThrow(new java.sql.SQLException("driver refuses")).when(statement).cancel();
         running(actions).put(7L, statement);
 
-        actions.cancelScript(7L);
-        actions.cancelScript(999L);
-        actions.cancelScript(null);
+        // A throwing driver cancel still counts as delivered (a second attempt would just
+        // throw again); only "no statement registered yet" reports false so the coordinator
+        // retries after the connection opens.
+        org.assertj.core.api.Assertions.assertThat(actions.cancelScript(7L)).isTrue();
+        org.assertj.core.api.Assertions.assertThat(actions.cancelScript(999L)).isFalse();
+        org.assertj.core.api.Assertions.assertThat(actions.cancelScript(null)).isFalse();
     }
 
     @Test

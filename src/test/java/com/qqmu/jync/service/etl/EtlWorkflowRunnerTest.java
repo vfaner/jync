@@ -626,6 +626,68 @@ class EtlWorkflowRunnerTest {
         }
     }
 
+    /**
+     * A cancel that lands while the SCRIPT node is still opening its connection finds no
+     * statement to cancel. The coordinator must retry on its next round — recording the
+     * cancel as issued on the first miss would let the SQL run to completion while the run
+     * already reads CANCELED.
+     */
+    @Test
+    void aCancelThatCannotBeDeliveredYetIsRetriedInsteadOfBeingLost() throws Exception {
+        EtlWorkflowNode script = builtin(1L, EtlWorkflowNodeKind.SCRIPT, null);
+        script.setScriptConnectionId(5L);
+        script.setScriptSql("UPDATE t SET flag = 1");
+        graph(List.of(script), List.of());
+        EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
+        java.util.concurrent.CountDownLatch entered =
+                new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release =
+                new java.util.concurrent.CountDownLatch(1);
+        doAnswer(invocation -> {
+            entered.countDown();
+            release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            return new EtlWorkflowNodeActions.ScriptResult(0, 1);
+        }).when(actions).runScript(org.mockito.ArgumentMatchers.eq(script),
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any());
+        java.util.concurrent.atomic.AtomicBoolean marker =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        when(runs.existsByIdAndCancelRequestedAtIsNotNull(anyLong()))
+                .thenAnswer(invocation -> marker.get());
+        // First delivery attempt finds no statement; the second one lands.
+        java.util.concurrent.atomic.AtomicInteger deliveries =
+                new java.util.concurrent.atomic.AtomicInteger();
+        when(actions.cancelScript(org.mockito.ArgumentMatchers.anyLong()))
+                .thenAnswer(invocation -> deliveries.incrementAndGet() > 1);
+
+        java.util.concurrent.ExecutorService nodesPool =
+                Executors.newSingleThreadExecutor();
+        java.util.concurrent.ExecutorService startThread =
+                Executors.newSingleThreadExecutor();
+        try {
+            EtlWorkflowRunner async = runnerWith(nodesPool);
+            org.springframework.test.util.ReflectionTestUtils.setField(
+                    async, "nodeActions", actions);
+            java.util.concurrent.Future<EtlWorkflowRun> started = startThread.submit(
+                    () -> async.start(workflow(), "MANUAL"));
+
+            assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            marker.set(true);
+
+            // The first attempt failed to deliver; only the retry after the coordinator's
+            // bounded wait may record the cancel.
+            verify(actions, org.mockito.Mockito.timeout(6_000).atLeast(2))
+                    .cancelScript(org.mockito.ArgumentMatchers.anyLong());
+
+            release.countDown();
+            assertThat(started.get(10, java.util.concurrent.TimeUnit.SECONDS).getStatus())
+                    .isEqualTo(EtlWorkflowRunStatus.CANCELED);
+        } finally {
+            release.countDown();
+            startThread.shutdownNow();
+            nodesPool.shutdownNow();
+        }
+    }
+
     @Test
     void resumeReusesSucceededNodesAndRerunsTheFailedBranch() {
         graph(List.of(node(1L, 10L), node(2L, 20L)), List.of(edge(1L, 2L)));

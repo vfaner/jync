@@ -103,6 +103,23 @@ class AlertEmailNotifierTest {
         notifier.shutdown();
     }
 
+    /**
+     * The transport is what actually encrypts a delivery: {@code Transport.send(message)}
+     * resolves the provider from the recipient address type (rfc822 → plain {@code smtp}),
+     * so an SSL configuration that only carries {@code mail.smtps.*} would connect in
+     * cleartext to localhost:25. The explicit protocol selection is the fix.
+     */
+    @Test
+    void sslChoosesTheSmtpsTransportWhileTheOtherModesStayPlainSmtp() {
+        assertThat(AlertEmailNotifier.transportProtocol(SETTINGS)).isEqualTo("smtps");
+        assertThat(AlertEmailNotifier.transportProtocol(new SmtpSettings(
+                "smtp.example.com", 587, SmtpSecurity.STARTTLS, null, null,
+                "jync@example.com", List.of("ops@example.com")))).isEqualTo("smtp");
+        assertThat(AlertEmailNotifier.transportProtocol(new SmtpSettings(
+                "relay.internal", 25, SmtpSecurity.NONE, null, null,
+                "jync@example.com", List.of("ops@example.com")))).isEqualTo("smtp");
+    }
+
     @Test
     void sslModeSpeaksSmtpsWithTheSharedTimeouts() {
         Properties props = AlertEmailNotifier.propsFor(SETTINGS);

@@ -114,11 +114,28 @@ public class AlertEmailNotifier {
         message.setSubject(subject, "UTF-8");
         message.setText(text, "UTF-8");
         message.setSentDate(new Date());
-        if (settings.username() != null && !settings.username().isBlank()) {
-            Transport.send(message, settings.username(), settings.password());
-        } else {
-            Transport.send(message);
+        // The transport is chosen explicitly. Transport.send(message) would resolve the
+        // provider from the recipient address type (rfc822 → the plain "smtp" provider),
+        // so an SSL/tls configuration would silently connect in cleartext to the default
+        // localhost:25 and ignore every mail.smtps.* setting.
+        String protocol = transportProtocol(settings);
+        Transport transport = session.getTransport(protocol);
+        try {
+            if (settings.username() != null && !settings.username().isBlank()) {
+                transport.connect(settings.host(), settings.port(),
+                        settings.username(), settings.password());
+            } else {
+                transport.connect(settings.host(), settings.port(), null, null);
+            }
+            transport.sendMessage(message, message.getAllRecipients());
+        } finally {
+            transport.close();
         }
+    }
+
+    /** The Jakarta Mail provider for the configured security mode: implicit TLS is smtps. */
+    static String transportProtocol(SmtpSettings settings) {
+        return settings.security() == SmtpSecurity.SSL ? "smtps" : "smtp";
     }
 
     /**
@@ -129,7 +146,7 @@ public class AlertEmailNotifier {
      * daemon thread.
      */
     static Properties propsFor(SmtpSettings settings) {
-        String protocol = settings.security() == SmtpSecurity.SSL ? "smtps" : "smtp";
+        String protocol = transportProtocol(settings);
         Properties props = new Properties();
         props.put("mail." + protocol + ".host", settings.host());
         props.put("mail." + protocol + ".port", String.valueOf(settings.port()));

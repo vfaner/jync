@@ -21,7 +21,11 @@ import com.qqmu.jync.service.sync.SyncContext;
 
 import lombok.extern.slf4j.Slf4j;
 
-/** RocketMQ flavour of the CDC target transaction. Sends are synchronous; commit is a no-op. */
+/**
+ * RocketMQ flavour of the CDC target transaction. Every message is handed to the producer
+ * asynchronously; {@link #commit()} waits for all callbacks and throws when any send failed,
+ * so the source position stays put and the whole transaction is republished (at-least-once).
+ */
 @Slf4j
 public final class RocketMqCdcTargetTransaction implements CdcTargetTransaction {
 
@@ -107,7 +111,9 @@ public final class RocketMqCdcTargetTransaction implements CdcTargetTransaction 
 
     @Override
     public void close() {
-        // Synchronous sends: a completed send is already acknowledged by the broker.
+        // commit() already waited for every callback; an aborted transaction is republished
+        // from the same source position, and the producer itself belongs to the target
+        // runtime, so there is nothing to release here.
     }
 
     private void publish(CdcTableBinding binding, List<Map<String, Object>> rows, String op)
