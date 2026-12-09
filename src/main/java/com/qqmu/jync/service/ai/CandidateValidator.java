@@ -117,10 +117,13 @@ public class CandidateValidator {
             return ValidationResult.failure("error.validate.noHeader", null, List.of());
         }
         String objectKind = matcher.group(2).toUpperCase(java.util.Locale.ROOT);
-        if ("VIEW".equals(objectKind) && hasSecondStatement(candidateSql)) {
-            // A view is one plain statement. Everything after the first top-level semicolon
-            // would run as a second statement on the real target — a "syntax check" must not
-            // become a way to execute DML/DDL outside the throwaway object.
+        // Routine bodies legitimately contain semicolons; every other kind is one statement.
+        // A trailing second statement would otherwise run on the real target under the guise
+        // of a "syntax check".
+        boolean routine = "PROCEDURE".equals(objectKind) || "FUNCTION".equals(objectKind)
+                || "TRIGGER".equals(objectKind) || "PACKAGE".equals(objectKind)
+                || "PACKAGE BODY".equals(objectKind);
+        if (!routine && hasSecondStatement(candidateSql)) {
             return ValidationResult.failure("error.validate.multiStatement", null, List.of());
         }
         String renamed = matcher.replaceFirst(Matcher.quoteReplacement(matcher.group(1) + tempName));
@@ -139,16 +142,19 @@ public class CandidateValidator {
                 objectKind, target.getName(), tempName);
 
         try (Connection conn = dataSourceManager.getConnection(target)) {
-            boolean autoCommit = conn.getAutoCommit();
-            if (autoCommit) {
+            boolean transactional = !conn.getAutoCommit();
+            if (!transactional) {
                 // Routine bodies may legitimately carry semicolons, so the check cannot parse
                 // every dialect's statement count. Roll the attempt back instead: PostgreSQL
                 // and SQL Server run a multi-statement string as a batch, and those targets
                 // are transactional — a stray DELETE must not survive the "syntax check".
+                // If the driver refuses to leave auto-commit, executing it would be unsafe.
                 try {
                     conn.setAutoCommit(false);
-                } catch (SQLException ignored) {
-                    // Driver refuses; the connection is only used for this one statement.
+                    transactional = true;
+                } catch (SQLException e) {
+                    return ValidationResult.failure("error.validate.rollbackUnavailable",
+                            tempName, caveats);
                 }
             }
             try {
@@ -171,7 +177,7 @@ public class CandidateValidator {
                             tempName, caveats);
                 }
             }
-            if (!autoCommit) {
+            if (transactional) {
                 try {
                     conn.rollback();
                 } catch (SQLException ignored) {

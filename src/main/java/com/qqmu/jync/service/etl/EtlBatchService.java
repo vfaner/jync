@@ -916,7 +916,7 @@ public class EtlBatchService {
         }
         events.publishEvent(new EtlTaskChangedEvent(taskId, true));
 
-        if (taskRepository.findByBatchIdOrderByIdAsc(batchId).isEmpty() && Boolean.TRUE.equals(batch.getEnabled())) {
+        if (!taskRepository.existsByBatchId(batchId) && Boolean.TRUE.equals(batch.getEnabled())) {
             // Nothing left to run: leaving the schedule enabled would fire an empty batch forever.
             batch.setEnabled(false);
             batchRepository.save(batch);
@@ -1195,7 +1195,7 @@ public class EtlBatchService {
             if (!CronExpression.isValidExpression(batch.getCronExpression().trim())) {
                 throw new IllegalArgumentException("error.etl.cron.invalid");
             }
-            if (taskRepository.findByBatchIdOrderByIdAsc(id).isEmpty()) {
+            if (!taskRepository.existsByBatchId(id)) {
                 throw new IllegalArgumentException("error.etl.batch.empty");
             }
         }
@@ -1434,7 +1434,7 @@ public class EtlBatchService {
                 run.setSkipped(false);
                 int members;
                 try {
-                    members = taskRepository.findByBatchIdOrderByIdAsc(batchId).size();
+                    members = (int) Math.min(Integer.MAX_VALUE, taskRepository.countByBatchId(batchId));
                 } catch (RuntimeException e) {
                     // The crash may be the metadata store itself; still leave the run row.
                     members = 0;

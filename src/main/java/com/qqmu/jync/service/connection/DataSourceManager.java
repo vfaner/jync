@@ -258,11 +258,21 @@ public class DataSourceManager {
             hikari.setInitializationFailTimeout(-1);
             hikari.setAutoCommit(true);
 
-            log.debug("Creating pool for '{}' -> {}", config.getName(), jdbcUrl);
+            log.debug("Creating pool for '{}' -> {}", config.getName(), redactJdbcUrl(jdbcUrl));
             return new HikariDataSource(hikari);
         } finally {
             thread.setContextClassLoader(previousLoader);
         }
+    }
+
+    /** Debug-log form of a JDBC URL: query credentials are masked, never written to disk. */
+    private static String redactJdbcUrl(String url) {
+        if (url == null) {
+            return null;
+        }
+        return url.replaceAll(
+                "(?i)((?:user|password|passwd|pwd|secret|token|apikey|api_key|access_token)\\s*=\\s*)[^&;\\s]+",
+                "$1***");
     }
 
     public String resolveDriverClass(DatabaseConfig config) {
@@ -637,7 +647,11 @@ public class DataSourceManager {
             // pgjdbc class-instantiation keys (the CVE-2022-21724 family) and Connector/J's
             // lifecycle interceptors: same "name a class from the URL" shape as the above.
             "SSLFACTORY", "SSLHOSTNAMEVERIFIER", "SSLPASSWORDCALLBACK",
-            "CONNECTIONLIFECYCLEINTERCEPTORS");
+            "CONNECTIONLIFECYCLEINTERCEPTORS",
+            // Credentials belong in the encrypted username/password columns; a plaintext
+            // user/password in extraParams or a custom URL would defeat the at-rest crypto.
+            "USER", "PASSWORD", "PASSWD", "PWD", "SECRET", "TOKEN", "APIKEY", "API_KEY",
+            "ACCESSTOKEN", "ACCESS_TOKEN");
 
     private String appendExtraParams(String url, DatabaseConfig config) {
         String extra = config.getExtraParams();

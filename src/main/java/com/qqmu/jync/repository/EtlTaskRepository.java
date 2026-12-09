@@ -115,6 +115,8 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
     /** Standalone tasks only; batch members inherit their schedule from the batch. */
     List<EtlTask> findByEnabledTrueAndBatchIdIsNull();
 
+    boolean existsByBatchId(Long batchId);
+
     List<EtlTask> findByBatchIdOrderByIdAsc(Long batchId);
 
     long countByEnabledTrue();

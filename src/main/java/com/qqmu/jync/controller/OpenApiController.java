@@ -146,13 +146,26 @@ public class OpenApiController {
             item.put("sourceKind", project.getSourceKindOrDefault().name());
             item.put("targetKind", project.getTargetKindOrDefault().name());
             item.put("enabled", Boolean.TRUE.equals(project.getEnabled()));
-            item.put("running", projects.isRunning(project));
+            item.put("running", isRunning(project, task));
             item.put("lastSync", task == null || task.getLastSyncTime() == null
                     ? null : task.getLastSyncTime().toString());
             item.put("lastResult", task == null ? null : task.getLastSyncResult());
             items.add(item);
         }
         return json(Map.of("page", page, "size", capped, "total", total, "items", items));
+    }
+
+    /** Same rule as {@link com.qqmu.jync.service.ProjectService#isRunning}, using the task row
+     *  already loaded for this page instead of one SELECT per project. */
+    private static boolean isRunning(Project project, SyncTask task) {
+        if (Boolean.TRUE.equals(project.getEnabled())) {
+            return true;
+        }
+        if (task == null || task.getLockOwner() == null) {
+            return false;
+        }
+        return task.getLockExpiresAt() == null
+                || task.getLockExpiresAt().isAfter(java.time.Instant.now());
     }
 
     @GetMapping("/projects/{id}")
