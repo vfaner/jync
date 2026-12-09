@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -30,85 +32,166 @@ import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
  * nothing, the same failure shape {@code IconSpriteReferenceTest} guards for icons. These
  * tests fail the build instead.
  *
- * <p>Deliberately static (no browser, no npm): the checks only assert that every referenced
- * name exists somewhere in the shipped assets, which is exactly the class of regression the
- * split introduced and the offline build philosophy allows.
+ * <p>Each check is deliberately non-vacuous: comments are stripped (prose mentioning a
+ * selector is not a definition), selector literals are removed from the definition corpus
+ * (a {@code querySelector('[data-role="x"]')} must not define its own hook), Thymeleaf
+ * {@code th:attr="data-role=…"} bindings count as definitions, resources are keyed by path
+ * (same-named templates live in several directories), and every side asserts it found the
+ * members it is supposed to find.
  */
 class FrontendWiringIntegrityTest {
 
-    private static final Pattern DATA_ROLE = Pattern.compile("data-role=\"([A-Za-z0-9_-]+)\"");
+    /**
+     * An attribute definition. Selector literals are removed before this runs and JS string
+     * escapes are normalized, so the same pattern works for markup and generated fragments.
+     */
+    private static final Pattern DATA_ROLE_QUOTED = Pattern.compile(
+            "data-role=[\"']([A-Za-z0-9_-]+)[\"']");
     private static final Pattern DATA_ROLE_SELECTOR = Pattern.compile(
-            "\\[data-role=\"([A-Za-z0-9_-]+)\"\\]");
+            "\\[data-role=[\"']([A-Za-z0-9_-]+)[\"']\\]");
+    private static final Pattern TH_ATTR = Pattern.compile("th:attr=\"([^\"]*)\"");
+    private static final Pattern TH_ATTR_LITERAL = Pattern.compile("'([A-Za-z0-9_-]+)'");
+    /** data-role names are kebab-case; the JS identifier pattern would reject them. */
+    private static final Pattern ROLE_NAME = Pattern.compile("[A-Za-z0-9_-]+");
     private static final Pattern INLINE_SCRIPT = Pattern.compile(
             "(?s)<script[^>]*>(.*?)</script>");
-    private static final Pattern JYNC_UI_BLOCK = Pattern.compile(
-            "(?s)window\\.JyncUI\\s*=\\s*\\{(.*?)};");
-    private static final Pattern JYNC_UI_MEMBER = Pattern.compile("([A-Za-z_$][\\w$]*)\\s*:");
+    private static final Pattern HTML_COMMENT = Pattern.compile("(?s)<!--.*?-->");
+    private static final Pattern JS_BLOCK_COMMENT = Pattern.compile("(?s)/\\*.*?\\*/");
+    /** A line comment; `://` (a URL inside a string) is left alone. */
+    private static final Pattern JS_LINE_COMMENT = Pattern.compile("(?<!:)//[^\\n]*");
     private static final Pattern JYNC_UI_REF = Pattern.compile(
-            "JyncUI\\s*\\.\\s*([A-Za-z_$][\\w$]*)");
+            "JyncUI\\s*\\.\\s*([A-Za-z_$][\\w$]*)"
+                    + "|\\(\\s*window\\.JyncUI\\s*\\|\\|\\s*\\{\\s*\\}\\s*\\)\\s*\\.\\s*([A-Za-z_$][\\w$]*)"
+                    + "|JyncUI\\s*\\[\\s*'([A-Za-z_$][\\w$]*)'\\s*\\]");
     private static final Pattern JYNC_DEF = Pattern.compile(
             "Jync\\.([A-Za-z_$][\\w$]*)\\s*=[^=]");
     private static final Pattern JYNC_REF = Pattern.compile(
             "Jync\\.([A-Za-z_$][\\w$]*)");
+    private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_$][\\w$]*");
 
     private final PathMatchingResourcePatternResolver resolver =
             new PathMatchingResourcePatternResolver();
 
+    /** Keyed by resource URL: templates share basenames across directories. */
     private Map<String, String> readAll(String locationPattern) throws IOException {
         Map<String, String> contents = new TreeMap<>();
         for (Resource resource : resolver.getResources(locationPattern)) {
             try (InputStream in = resource.getInputStream()) {
-                contents.put(resource.getFilename(),
+                contents.put(resource.getURL().toString(),
                         new String(in.readAllBytes(), StandardCharsets.UTF_8));
             }
         }
         return contents;
     }
 
+    private static String stripHtmlComments(String source) {
+        return HTML_COMMENT.matcher(source).replaceAll(" ");
+    }
+
+    private static String stripJsComments(String source) {
+        String noBlocks = JS_BLOCK_COMMENT.matcher(source).replaceAll(" ");
+        return JS_LINE_COMMENT.matcher(noBlocks).replaceAll(" ");
+    }
+
+    /** JS string escapes are normalized so `data-role=\"x\"` and `data-role="x"` look alike. */
+    private static String normalizeEscapes(String source) {
+        return source.replace("\\\"", "\"");
+    }
+
+    private static Set<String> rolesDefinedInMarkup(String rawTemplate) {
+        Set<String> roles = new TreeSet<>();
+        String markup = stripHtmlComments(rawTemplate);
+        // Selectors inside inline scripts are consumers, not definitions.
+        markup = INLINE_SCRIPT.matcher(markup).replaceAll(" ");
+        Matcher quoted = DATA_ROLE_QUOTED.matcher(markup);
+        while (quoted.find()) {
+            roles.add(quoted.group(1));
+        }
+        Matcher attr = TH_ATTR.matcher(markup);
+        while (attr.find()) {
+            for (String segment : attr.group(1).split(",")) {
+                String trimmed = segment.trim();
+                if (!trimmed.startsWith("data-role=")) {
+                    continue;
+                }
+                String rest = trimmed.substring("data-role=".length()).trim();
+                if (ROLE_NAME.matcher(rest).matches()) {
+                    // th:attr="data-role=ddl-open,…" — a bare attribute name.
+                    roles.add(rest);
+                } else {
+                    // th:attr="data-role=${…} ? 'polling-only' : null" — a conditional
+                    // literal; every quoted literal in the binding is a possible value.
+                    Matcher literal = TH_ATTR_LITERAL.matcher(rest);
+                    while (literal.find()) {
+                        roles.add(literal.group(1));
+                    }
+                }
+            }
+        }
+        return roles;
+    }
+
+    private static Set<String> rolesGeneratedInScript(String rawScript) {
+        String script = normalizeEscapes(stripJsComments(rawScript));
+        // A selector literal is the consumer side of the hook, never its definition.
+        script = DATA_ROLE_SELECTOR.matcher(script).replaceAll(" ");
+        Set<String> roles = new TreeSet<>();
+        Matcher matcher = DATA_ROLE_QUOTED.matcher(script);
+        while (matcher.find()) {
+            roles.add(matcher.group(1));
+        }
+        return roles;
+    }
+
+    private static Set<String> rolesSelectedAnywhere(String rawSource) {
+        Set<String> roles = new TreeSet<>();
+        Matcher matcher = DATA_ROLE_SELECTOR.matcher(normalizeEscapes(rawSource));
+        while (matcher.find()) {
+            roles.add(matcher.group(1));
+        }
+        return roles;
+    }
+
     @Test
-    @DisplayName("脚本/样式选择的每个 data-role 都有模板或脚本在定义")
+    @DisplayName("脚本/样式选择的每个 data-role 都有真实定义（不是选择器字面量在自我定义）")
     void everySelectedDataRoleHasADefinition() throws IOException {
         Map<String, String> templates = readAll("classpath*:templates/**/*.html");
         Map<String, String> scripts = readAll("classpath*:static/js/*.js");
         Map<String, String> styles = readAll("classpath*:static/css/*.css");
 
-        // Definitions: the attribute itself, in a template or in JS-generated markup.
         Set<String> defined = new TreeSet<>();
-        for (String source : templates.values()) {
-            Matcher matcher = DATA_ROLE.matcher(source);
-            while (matcher.find()) {
-                defined.add(matcher.group(1));
-            }
+        for (String template : templates.values()) {
+            defined.addAll(rolesDefinedInMarkup(template));
         }
-        for (String source : scripts.values()) {
-            Matcher matcher = DATA_ROLE.matcher(source);
-            while (matcher.find()) {
-                defined.add(matcher.group(1));
+        for (String script : scripts.values()) {
+            defined.addAll(rolesGeneratedInScript(script));
+        }
+
+        // Consumers: selectors in JS, CSS and the templates' inline scripts.
+        Set<String> selected = new TreeSet<>();
+        for (String script : scripts.values()) {
+            selected.addAll(rolesSelectedAnywhere(stripJsComments(script)));
+        }
+        for (String style : styles.values()) {
+            selected.addAll(rolesSelectedAnywhere(style));
+        }
+        for (String template : templates.values()) {
+            Matcher inline = INLINE_SCRIPT.matcher(stripHtmlComments(template));
+            while (inline.find()) {
+                selected.addAll(rolesSelectedAnywhere(inline.group(1)));
             }
         }
 
-        // Consumers: [data-role="x"] selectors in JS, CSS and the templates' inline scripts.
-        // The reverse direction (every defined role is consumed) is deliberately NOT checked:
-        // some attributes are semantic markers for humans and Thymeleaf conditions.
-        StringBuilder consumerCorpus = new StringBuilder();
-        scripts.values().forEach(consumerCorpus::append);
-        styles.values().forEach(consumerCorpus::append);
-        for (String template : templates.values()) {
-            Matcher matcher = INLINE_SCRIPT.matcher(template);
-            while (matcher.find()) {
-                consumerCorpus.append(matcher.group(1));
-            }
-        }
-        Set<String> selected = new TreeSet<>();
-        Matcher matcher = DATA_ROLE_SELECTOR.matcher(consumerCorpus);
-        while (matcher.find()) {
-            selected.add(matcher.group(1));
-        }
+        // Non-vacuity: the scans must really see both sides of the convention.
+        assertThat(defined)
+                .as("应能在模板属性里找到它，也能在 th:attr 绑定里找到它")
+                .contains("polling-only", "ddl-open");
+        assertThat(selected).as("脚本/样式应当选中一批 data-role").contains("api-btn");
 
         Set<String> dangling = new TreeSet<>(selected);
         dangling.removeAll(defined);
         assertThat(dangling)
-                .as("脚本或样式在用 [data-role=…] 选择元素，但没有任何模板/脚本定义它——"
+                .as("脚本或样式在用 [data-role=…] 选择元素，但没有任何模板/脚本生成标记在定义它——"
                         + "处理器还在、挂钩没了，对应的交互会静默失效")
                 .isEmpty();
     }
@@ -118,25 +201,29 @@ class FrontendWiringIntegrityTest {
     void everyReferencedJyncUiMemberIsExported() throws IOException {
         String appInit = readAll("classpath*:static/js/app-init.js")
                 .values().iterator().next();
-        Matcher block = JYNC_UI_BLOCK.matcher(appInit);
-        assertThat(block.find()).as("app-init.js 必须组装 window.JyncUI 导出表").isTrue();
-        Set<String> exported = new LinkedHashSet<>();
-        Matcher member = JYNC_UI_MEMBER.matcher(block.group(1));
-        while (member.find()) {
-            exported.add(member.group(1));
-        }
-        assertThat(exported).as("导出表不能为空").isNotEmpty();
+        String block = jyncUiExportBlock(appInit);
+        Set<String> exported = jyncUiMembers(block);
+
+        // The table must parse as an object literal, not stop at the first "};" — and a
+        // ternary value must not leak its operands as member names.
+        assertThat(exported).contains("toast", "t", "bindCardRefresh");
 
         Set<String> referenced = new TreeSet<>();
         Map<String, String> assets = new TreeMap<>();
         assets.putAll(readAll("classpath*:templates/**/*.html"));
         assets.putAll(readAll("classpath*:static/js/*.js"));
-        for (Map.Entry<String, String> asset : assets.entrySet()) {
-            Matcher ref = JYNC_UI_REF.matcher(asset.getValue());
+        for (String asset : assets.values()) {
+            String text = stripHtmlComments(stripJsComments(asset));
+            Matcher ref = JYNC_UI_REF.matcher(text);
             while (ref.find()) {
-                referenced.add(ref.group(1));
+                String name = ref.group(1) != null ? ref.group(1)
+                        : ref.group(2) != null ? ref.group(2) : ref.group(3);
+                referenced.add(name);
             }
         }
+        assertThat(referenced)
+                .as("页面应当真实调用这个入口；为空说明引用扫描失配")
+                .contains("toast", "bindCardRefresh");
 
         Set<String> missing = new TreeSet<>(referenced);
         missing.removeAll(exported);
@@ -151,12 +238,14 @@ class FrontendWiringIntegrityTest {
     void everyReferencedJyncNamespaceHelperIsRegistered() throws IOException {
         Map<String, String> scripts = readAll("classpath*:static/js/*.js");
         StringBuilder all = new StringBuilder();
-        scripts.values().forEach(all::append);
+        for (String script : scripts.values()) {
+            all.append(stripJsComments(script)).append('\n');
+        }
         // Templates may also call into the namespace from inline scripts.
         for (String template : readAll("classpath*:templates/**/*.html").values()) {
-            Matcher matcher = INLINE_SCRIPT.matcher(template);
-            while (matcher.find()) {
-                all.append(matcher.group(1));
+            Matcher inline = INLINE_SCRIPT.matcher(stripHtmlComments(template));
+            while (inline.find()) {
+                all.append(stripJsComments(inline.group(1))).append('\n');
             }
         }
         String corpus = all.toString();
@@ -166,6 +255,9 @@ class FrontendWiringIntegrityTest {
         while (def.find()) {
             defined.add(def.group(1));
         }
+        assertThat(defined)
+                .as("注册语句必须真实存在；为空说明扫描失配")
+                .contains("bindProtocolSelect");
 
         Set<String> missing = new TreeSet<>();
         Matcher ref = JYNC_REF.matcher(corpus);
@@ -179,5 +271,100 @@ class FrontendWiringIntegrityTest {
                 .as("脚本用 Jync.<名字> 取用共享助手，但没有任何文件注册过它——"
                         + "拆分文件间的命名空间断链会静默变成 undefined")
                 .isEmpty();
+    }
+
+    /** The object literal after {@code window.JyncUI =}, up to its matching closing brace. */
+    private static String jyncUiExportBlock(String source) {
+        String marker = "window.JyncUI = {";
+        int start = source.indexOf(marker);
+        assertThat(start)
+                .as("app-init.js 必须组装 window.JyncUI 导出表")
+                .isGreaterThanOrEqualTo(0);
+        int depth = 0;
+        for (int i = start + marker.length() - 1; i < source.length(); i++) {
+            char c = source.charAt(i);
+            if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+                if (depth == 0) {
+                    return source.substring(start + marker.length(), i);
+                }
+            }
+        }
+        throw new AssertionError("window.JyncUI 的对象字面量没有闭合");
+    }
+
+    /** Member names of an object-literal body: top-level `key: value` and shorthand keys. */
+    private static Set<String> jyncUiMembers(String block) {
+        Set<String> members = new LinkedHashSet<>();
+        for (String entry : splitTopLevel(block)) {
+            String trimmed = entry.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            int colon = topLevelColon(trimmed);
+            String key = colon >= 0 ? trimmed.substring(0, colon).trim() : trimmed;
+            if (IDENTIFIER.matcher(key).matches()) {
+                members.add(key);
+            }
+        }
+        return members;
+    }
+
+    private static List<String> splitTopLevel(String text) {
+        List<String> parts = new ArrayList<>();
+        int depth = 0;
+        char quote = 0;
+        int start = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (quote != 0) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '\'' || c == '"') {
+                quote = c;
+            } else if (c == '(' || c == '{' || c == '[') {
+                depth++;
+            } else if (c == ')' || c == '}' || c == ']') {
+                depth--;
+            } else if (c == ',' && depth == 0) {
+                parts.add(text.substring(start, i));
+                start = i + 1;
+            }
+        }
+        parts.add(text.substring(start));
+        return parts;
+    }
+
+    private static int topLevelColon(String text) {
+        int depth = 0;
+        char quote = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (quote != 0) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '\'' || c == '"') {
+                quote = c;
+            } else if (c == '(' || c == '{' || c == '[') {
+                depth++;
+            } else if (c == ')' || c == '}' || c == ']') {
+                depth--;
+            } else if (c == ':' && depth == 0) {
+                return i;
+            }
+        }
+        return -1;
     }
 }
