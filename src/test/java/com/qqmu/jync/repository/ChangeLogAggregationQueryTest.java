@@ -2,7 +2,6 @@ package com.qqmu.jync.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 
@@ -93,7 +92,7 @@ class ChangeLogAggregationQueryTest {
         repository.flush();
 
         List<Object[]> rows = repository.topChangedObjects(PROJECT,
-                Timestamp.from(BASE.minusSeconds(60)), Timestamp.from(BASE.plusSeconds(300)),
+                BASE.minusSeconds(60), BASE.plusSeconds(300),
                 PageRequest.of(0, 1));
 
         assertThat(rows).singleElement().satisfies(row -> {
@@ -112,7 +111,7 @@ class ChangeLogAggregationQueryTest {
         repository.flush();
 
         List<Object[]> rows = repository.topChangedObjects(PROJECT,
-                Timestamp.from(BASE.minusSeconds(60)), Timestamp.from(BASE.plusSeconds(300)),
+                BASE.minusSeconds(60), BASE.plusSeconds(300),
                 PageRequest.of(0, 10));
 
         assertThat(rows).extracting(row -> row[0]).containsExactly("orders");

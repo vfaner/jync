@@ -153,7 +153,7 @@ Spring 的 relaxed binding 让所有配置项都能用环境变量覆盖，无�
 | `JYN_TLS_KEYSTORE_PATH` / `JYN_TLS_KEYSTORE_PASSWORD` | `app.tls.keystore-path` / `app.tls.keystore-password` | 配置文件模式：挂载的密钥库路径与口令。指定后启动即读取、页面只读，容器重建不丢；与 PEM 二选一 |
 | `JYN_TLS_PEM_CERT_PATH` / `JYN_TLS_PEM_KEY_PATH` | `app.tls.pem-cert-path` / `app.tls.pem-key-path` | 配置文件模式：PEM 证书链与（可选的）私钥路径；启动时在内存封装成临时 PKCS#12，明文私钥不落盘 |
 | `JYN_TLS_HTTPS_PORT` / `JYN_TLS_REDIRECT_HTTP` | `app.tls.https-port` / `app.tls.redirect-http` | 配置文件模式下的 HTTPS 端口（默认 8443）与 HTTP→HTTPS 跳转（默认 `true`） |
-| `SPRING_DATASOURCE_URL` | `spring.datasource.url` | 换外部元数据库（多实例的前提；已验证 MySQL 8 / PostgreSQL 16 / Oracle 23 / 达梦 DM8 / openGauss 5.0）。换库后按[元数据库迁移](configuration.md#元数据库迁移)导入配置包，否则新库是空的 |
+| `SPRING_DATASOURCE_URL` | `spring.datasource.url` | 换外部元数据库（多实例的前提；已验证 MySQL 8 / PostgreSQL 16 / Oracle 23 / 达梦 DM8 / openGauss 5.0 / 崖山 YashanDB 23 / 人大金仓 KingbaseES V9）。换库后按[元数据库迁移](configuration.md#元数据库迁移)导入配置包，否则新库是空的 |
 | `SPRING_DATASOURCE_USERNAME` / `SPRING_DATASOURCE_PASSWORD` | 同上 | 元数据库账号 |
 | `SPRING_DATASOURCE_DRIVER_CLASS_NAME` | `spring.datasource.driver-class-name` | 驱动类；能按 URL 推断时可省略 |
 | `SYNC_METADATA_DRIVER_JAR` | `sync.metadata.driver-jar` | 元数据库驱动 jar 或目录；商业 GaussDB 必填（`gaussdbjdbc.jar`），达梦 / openGauss 可省略。多个路径用 `:` 分隔 |
@@ -174,7 +174,7 @@ Spring 的 relaxed binding 让所有配置项都能用环境变量覆盖，无�
 
 Jync 的同步正确性不依赖单实例，依赖的是**共享元数据库**：
 
-1. **换外部元数据库**：H2 文件库的 `AUTO_SERVER=TRUE` 只支持同一台主机上的多进程共享；跨主机多副本必须把 `SPRING_DATASOURCE_URL` 指到外部数据库。已验证组合为 MySQL 8、PostgreSQL 16、Oracle 23、达梦 DM8、openGauss 5.0（MySQL 建库用 `CREATE DATABASE jync DEFAULT CHARACTER SET utf8mb4;`），首启由 `ddl-auto: update` 自动建表。
+1. **换外部元数据库**：H2 文件库的 `AUTO_SERVER=TRUE` 只支持同一台主机上的多进程共享；跨主机多副本必须把 `SPRING_DATASOURCE_URL` 指到外部数据库。已验证组合为 MySQL 8、PostgreSQL 16、Oracle 23、达梦 DM8、openGauss 5.0、崖山 YashanDB 23、人大金仓 KingbaseES V9（PG 兼容模式，容器镜像需 `DB_MODE=pg` 且 `ENABLE_CI=no`）（MySQL 建库用 `CREATE DATABASE jync DEFAULT CHARACTER SET utf8mb4;`），首启由 `ddl-auto: update` 自动建表。
 2. **调度对账**：Quartz 用的是每节点内存调度（RAMJobStore）。在任意节点上启动/停用项目后，其余节点的 `ScheduleReconciler` 会在 `sync.reconcile-interval-ms`（默认 30 秒）内把本地调度对齐到数据库里的 `enabled` 标志；调度触发时 `SyncJob` 还会再查一次开关，停用项目不会在任何节点偷跑。
 3. **执行互斥**：同一项目同一时刻只会在一个节点执行——每轮同步前抢数据库里的分布式锁（`sync_task` 表的 `lock_owner` / `lock_expires_at` 字段，带 TTL，节点崩溃后锁自动过期，也可在界面上强制解锁），抢不到的节点跳过本轮。
 4. 把 `deployment.yaml` 的 `replicas` 调大即可（此时 PVC 除日志外只剩应用内 TLS 证书目录，可换 emptyDir 并使用 Ingress 终止 TLS）。

@@ -1198,19 +1198,28 @@ After editing Compose environment variables, run `docker compose up -d` to recre
 - Changes made on the source while Jync is down are caught up from the cursor or CDC position.
 - Do not replace the bundled H2 version (fixed at 2.1.214) or an old database file may fail to open.
 
-## Metadata store support (Dameng / GaussDB)
+## Metadata store support (Dameng / GaussDB / YashanDB / KingbaseES)
 
 - External metadata stores: H2 (default), MySQL 8, PostgreSQL 16, Oracle 23, Dameng DM8,
-  GaussDB (including openGauss).
-- The Dameng and openGauss drivers are bundled. Commercial GaussDB needs `gaussdbjdbc.jar`
-  on the server and `SYNC_METADATA_DRIVER_JAR` (plus `SYNC_METADATA_DRIVER_CLASS` when the
-  jar advertises several drivers); Jync loads it before the DataSource, so the launch
-  classpath does not have to be edited.
+  YashanDB 23, KingbaseES V9 (PG compatibility mode), GaussDB (including openGauss).
+- The Dameng, openGauss, YashanDB (`jdbc:yasdb:` prefix) and KingbaseES (`jdbc:kingbase8:`
+  prefix) drivers are bundled and the dialect is selected from the URL prefix. Commercial
+  GaussDB needs `gaussdbjdbc.jar` on the server and `SYNC_METADATA_DRIVER_JAR` (plus
+  `SYNC_METADATA_DRIVER_CLASS` when the jar advertises several drivers); Jync loads it before
+  the DataSource, so the launch classpath does not have to be edited.
 - Dameng/GaussDB metadata use the built-in `JyncDmDialect` / `JyncGaussDialect`; the schema is
   created on first start and evolves through `ddl-auto: update`. Enum CHECK constraints are
   removed at startup.
-- Shared sessions (`SYNC_CLUSTER_SHARED_SESSIONS`) are not available on Dameng/GaussDB yet;
-  keep the default in-memory sessions.
+- YashanDB uses the built-in `JyncYasDialect` (Oracle 19 semantics): the Yashan driver ignores
+  the UTC calendar when writing timestamps and converts with the JVM zone, so the dialect pins
+  plain `timestamp(6)` columns plus literal `LocalDateTime` binding — the stored wall clock is
+  always UTC and the SQL calendar bucketing on the dashboard/metrics pages is independent of
+  server and session time zones.
+- A KingbaseES instance must be initialized in PG compatibility mode (container images need
+  `DB_MODE=pg` and `ENABLE_CI=no`); the "KingbaseES" product name is pinned to the PostgreSQL
+  dialect by URL prefix, and everything else behaves like a PostgreSQL metadata store.
+- Shared sessions (`SYNC_CLUSTER_SHARED_SESSIONS`) are not available on Dameng/GaussDB/
+  YashanDB/KingbaseES yet; keep the default in-memory sessions.
 - Moving existing metadata to these stores still uses the configuration package export/import.
 
 ## Upgrading a PostgreSQL metadata store (2.6)

@@ -37,6 +37,10 @@ public class MetadataStoreBootstrap implements EnvironmentPostProcessor {
 
     static final String DM_DIALECT = "com.qqmu.jync.config.JyncDmDialect";
     static final String GAUSS_DIALECT = "com.qqmu.jync.config.JyncGaussDialect";
+    static final String YAS_DIALECT = "com.qqmu.jync.config.JyncYasDialect";
+    /** KingbaseES in PG-compatibility mode speaks PG 12; Hibernate cannot infer that from
+     *  the "KingbaseES" product name, so the platform is pinned here. */
+    static final String KINGBASE_DIALECT = "org.hibernate.dialect.PostgreSQLDialect";
 
     @Override
     public void postProcessEnvironment(ConfigurableEnvironment environment,
@@ -128,6 +132,10 @@ public class MetadataStoreBootstrap implements EnvironmentPostProcessor {
             driver = "org.postgresql.Driver";
         } else if (url.startsWith("jdbc:oracle:")) {
             driver = "oracle.jdbc.OracleDriver";
+        } else if (url.startsWith("jdbc:yasdb:")) {
+            driver = "com.yashandb.jdbc.Driver";
+        } else if (url.startsWith("jdbc:kingbase8:")) {
+            driver = "com.kingbase8.Driver";
         } else if (url.startsWith("jdbc:gaussdb:")) {
             for (String candidate : new String[] {
                     "com.huawei.gaussdb.jdbc.Driver",
@@ -173,6 +181,10 @@ public class MetadataStoreBootstrap implements EnvironmentPostProcessor {
             dialect = DM_DIALECT;
         } else if (url.startsWith("jdbc:gaussdb:") || url.startsWith("jdbc:opengauss:")) {
             dialect = GAUSS_DIALECT;
+        } else if (url.startsWith("jdbc:yasdb:")) {
+            dialect = YAS_DIALECT;
+        } else if (url.startsWith("jdbc:kingbase8:")) {
+            dialect = KINGBASE_DIALECT;
         }
         if (dialect != null) {
             environment.getPropertySources().addFirst(new MapPropertySource("jyncMetadataDialect",

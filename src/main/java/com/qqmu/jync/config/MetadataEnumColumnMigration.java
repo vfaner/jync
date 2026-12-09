@@ -183,9 +183,10 @@ public class MetadataEnumColumnMigration implements ApplicationRunner {
             } else if (isPostgres(product)) {
                 widenPostgres();
                 dropPostgresEnumChecks();
-            } else if (isDameng(product)) {
-                // DM before Oracle: some DM builds include "Oracle compatible" in the product
-                // name but do not expose Oracle 23's SEARCH_CONDITION_VC column.
+            } else if (isDameng(product) || isYashan(product)) {
+                // DM and Yashan before Oracle: both expose Oracle's USER_CONSTRAINTS with
+                // SEARCH_CONDITION but not Oracle 23's SEARCH_CONDITION_VC column (verified
+                // on YashanDB 23.4.7.100), and some DM builds advertise "Oracle compatible".
                 dropDamengEnumChecks();
             } else if (isOracle(product)) {
                 dropOracleEnumChecks();
@@ -441,8 +442,15 @@ public class MetadataEnumColumnMigration implements ApplicationRunner {
             return false;
         }
         String normalized = productName.toLowerCase(Locale.ROOT);
-        // openGauss reports "PostgreSQL"; commercial GaussDB reports its own product name.
-        return normalized.contains("postgresql") || normalized.contains("gauss");
+        // openGauss reports "PostgreSQL"; commercial GaussDB and KingbaseES (PG mode)
+        // report their own product names but share the PG catalogs.
+        return normalized.contains("postgresql") || normalized.contains("gauss")
+                || normalized.contains("kingbase");
+    }
+
+    /** YashanDB reports its own product name but speaks the Oracle catalog dialect. */
+    static boolean isYashan(String productName) {
+        return productName != null && productName.toLowerCase(Locale.ROOT).contains("yashan");
     }
 
     static boolean isOracle(String productName) {

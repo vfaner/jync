@@ -171,9 +171,9 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 
 ## 元数据库迁移
 
-Jync 的元数据（连接、同步任务、ETL 任务 / 批次 / 工作流、专属迁移、用户、系统设置）默认存在内置 H2 文件里。要换到 MySQL / PostgreSQL / Oracle / 达梦 DM8 / GaussDB（含 openGauss），只改 `SPRING_DATASOURCE_*` 是不够的：新库是空的，而且新部署通常有自己的一套 `sync.crypto-*` 密钥——旧库里的 `enc:` 密文在新密钥下全部解不开。**导出配置包就是补上这一步。**
+Jync 的元数据（连接、同步任务、ETL 任务 / 批次 / 工作流、专属迁移、用户、系统设置）默认存在内置 H2 文件里。要换到 MySQL / PostgreSQL / Oracle / 达梦 DM8 / 崖山 YashanDB / 人大金仓 KingbaseES / GaussDB（含 openGauss），只改 `SPRING_DATASOURCE_*` 是不够的：新库是空的，而且新部署通常有自己的一套 `sync.crypto-*` 密钥——旧库里的 `enc:` 密文在新密钥下全部解不开。**导出配置包就是补上这一步。**
 
-GaussDB 商业版没有内置驱动：把 `gaussdbjdbc.jar` 放到服务器，设置 `SYNC_METADATA_DRIVER_JAR=/path/gaussdbjdbc.jar`，必要时再设置 `SYNC_METADATA_DRIVER_CLASS`；达梦与 openGauss 使用随包驱动。达梦/GaussDB 元数据库暂不支持共享会话（保持默认内存会话）。
+GaussDB 商业版没有内置驱动：把 `gaussdbjdbc.jar` 放到服务器，设置 `SYNC_METADATA_DRIVER_JAR=/path/gaussdbjdbc.jar`，必要时再设置 `SYNC_METADATA_DRIVER_CLASS`；达梦、openGauss、崖山（`jdbc:yasdb:`）与金仓（`jdbc:kingbase8:`）使用随包驱动，方言按 URL 前缀自动选定（崖山用 Oracle 兼容的 `JyncYasDialect`，金仓用 PostgreSQL 方言；金仓实例需以 PG 兼容模式初始化）。达梦/GaussDB/崖山/金仓元数据库暂不支持共享会话（保持默认内存会话）。
 
 流程：
 

@@ -769,12 +769,14 @@ docker run -d --name jync -p 8080:8080 \
 - 停机期间源库的变更由游标或 CDC 位点在重启后自动补齐。
 - 不要更换内嵌 H2 的版本（固定 2.1.214），否则旧库文件可能无法打开。
 
-## 元数据库支持（达梦 / GaussDB）
+## 元数据库支持（达梦 / GaussDB / 崖山 / 金仓）
 
-- 外部元数据库支持 H2（默认）、MySQL 8、PostgreSQL 16、Oracle 23、达梦 DM8、GaussDB（含 openGauss）。
-- 达梦与 openGauss 的驱动随包；商业 GaussDB 需把 `gaussdbjdbc.jar` 放到服务器，设置 `SYNC_METADATA_DRIVER_JAR`（jar 内有多个驱动时再设 `SYNC_METADATA_DRIVER_CLASS`），Jync 会在 DataSource 创建前加载它，不需要改启动脚本的 classpath。
+- 外部元数据库支持 H2（默认）、MySQL 8、PostgreSQL 16、Oracle 23、达梦 DM8、崖山 YashanDB 23、人大金仓 KingbaseES V9（PG 兼容模式）、GaussDB（含 openGauss）。
+- 达梦、openGauss、崖山（`jdbc:yasdb:` 前缀）与金仓（`jdbc:kingbase8:` 前缀）的驱动随包，方言按 URL 前缀自动选定；商业 GaussDB 需把 `gaussdbjdbc.jar` 放到服务器，设置 `SYNC_METADATA_DRIVER_JAR`（jar 内有多个驱动时再设 `SYNC_METADATA_DRIVER_CLASS`），Jync 会在 DataSource 创建前加载它，不需要改启动脚本的 classpath。
 - 达梦 / GaussDB 元数据库使用内置的 `JyncDmDialect` / `JyncGaussDialect`，首次启动自动建表，升级时 `ddl-auto: update` 自动演进；枚举 CHECK 会在启动时清理。
-- 共享会话（`SYNC_CLUSTER_SHARED_SESSIONS`）暂不支持达梦 / GaussDB，请保持默认内存会话。
+- 崖山使用内置 `JyncYasDialect`（Oracle 19 语义）：崖山驱动写时间戳会忽略 UTC 日历、按 JVM 时区换算，方言层改用普通 `timestamp(6)` 列 + `LocalDateTime` 字面绑定，保证库内墙钟始终为 UTC，看板/性能页的 SQL 分桶不受服务器与会话时区影响。
+- 金仓实例必须以 PG 兼容模式初始化（容器镜像需 `DB_MODE=pg` 且 `ENABLE_CI=no`），产品名 KingbaseES 按前缀钉到 PostgreSQL 方言，其余行为与 PostgreSQL 元数据库一致。
+- 共享会话（`SYNC_CLUSTER_SHARED_SESSIONS`）暂不支持达梦 / GaussDB / 崖山 / 金仓，请保持默认内存会话。
 - 从 H2 或旧元数据库迁移到这些库，仍用「系统管理 → 系统配置 → 配置包」导出/导入。
 
 ## PostgreSQL 元数据库升级（2.6）

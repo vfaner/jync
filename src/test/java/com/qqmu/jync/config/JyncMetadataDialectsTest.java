@@ -31,4 +31,14 @@ class JyncMetadataDialectsTest {
         assertThat(dialect.getAggregateSupport()).isNotNull();
         assertThat(dialect.getIdentityColumnSupport().supportsIdentityColumns()).isTrue();
     }
+
+    @Test
+    void yashanReusesOracleDdlSemantics() {
+        JyncYasDialect dialect = new JyncYasDialect();
+
+        assertThat(dialect.getIdentityColumnSupport().supportsIdentityColumns()).isTrue();
+        assertThat(dialect.getDropTableString("project")).contains("cascade constraints");
+        // Oracle 族默认 timestamp(9)（崖山探针验证过 timestamp(9) 可用），区别于 DM 的 6。
+        assertThat(dialect.getDefaultTimestampPrecision()).isEqualTo(9);
+    }
 }

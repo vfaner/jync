@@ -50,6 +50,8 @@ Jync 自身的元数据（连接、任务、游标、变更日志等）走 Hiber
 | MariaDB 11.4 | 容器契约测试通过（MySQL 协议族） | `MetadataStoreMariaDbIT` |
 | 达梦 DM8（8.1.2.128） | 容器契约测试通过 | `ConfigMigrationDmIT`：建表、BIGINT IDENTITY、CLOB、枚举、启动重启 |
 | openGauss 5.0 / GaussDB | 容器契约测试通过（openGauss 5.0） | `ConfigMigrationGaussIT`：bigserial、text、枚举、启动重启；商业 GaussDB 走同一方言 + 外置驱动 jar |
+| 崖山 YashanDB 23（23.4.7.100） | 容器契约测试通过 | `MetadataStoreYashanIT`：`JyncYasDialect`（Oracle 19 语义）、`timestamp(6)` + UTC 墙钟字面绑定（驱动写时间戳忽略 UTC 日历的适配）、identity 回填、CLOB、图表聚合 |
+| 人大金仓 KingbaseES V9（PG 兼容模式） | 容器契约测试通过 | `MetadataStoreKingbaseIT`：镜像需 `DB_MODE=pg` + `ENABLE_CI=no`，PostgreSQL 方言，枚举 CHECK 走 pg_constraint 清理 |
 
 契约测试指 `AbstractMetadataStoreIT`：空库首启建表、管理员播种、定时任务读写、`@Lob` 字段、看板/指标的按小时、分钟聚合，以及 CDC 跳过 DDL 待办的登记、去重、查询与清理。最后一项曾经只在 PostgreSQL 上失败：`details` 早期在 PG 上建成 `oid`，`= ?` 静默查不到、`like` 直接报类型错误；2.6 起改为 `text` 并在启动时迁移旧 `oid`，语句身份走 `details_hash`，待办标记走 `resolution_status`，与方言无关。
 

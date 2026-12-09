@@ -149,6 +149,34 @@ class MetadataStoreBootstrapTest {
     }
 
     @Test
+    void aYashanMetadataUrlSelectsTheYashanDialectAndBundledDriver() {
+        MockEnvironment environment = environment();
+        environment.setProperty("spring.datasource.url", "jdbc:yasdb://db.example:1688/yashan");
+        environment.setProperty("spring.datasource.driver-class-name", "org.h2.Driver");
+
+        bootstrap(environment);
+
+        assertThat(environment.getProperty("spring.jpa.database-platform"))
+                .isEqualTo(MetadataStoreBootstrap.YAS_DIALECT);
+        assertThat(environment.getProperty("spring.datasource.driver-class-name"))
+                .isEqualTo("com.yashandb.jdbc.Driver");
+    }
+
+    @Test
+    void aKingbaseMetadataUrlSelectsThePostgresDialectAndBundledDriver() {
+        MockEnvironment environment = environment();
+        environment.setProperty("spring.datasource.url", "jdbc:kingbase8://db.example:54321/test");
+        environment.setProperty("spring.datasource.driver-class-name", "org.h2.Driver");
+
+        bootstrap(environment);
+
+        assertThat(environment.getProperty("spring.jpa.database-platform"))
+                .isEqualTo(MetadataStoreBootstrap.KINGBASE_DIALECT);
+        assertThat(environment.getProperty("spring.datasource.driver-class-name"))
+                .isEqualTo("com.kingbase8.Driver");
+    }
+
+    @Test
     void aJarPathWithoutADriverClassRejectsAnEmptyDiscovery() {
         MockEnvironment environment = environment();
         environment.setProperty("spring.datasource.url", "jdbc:gaussdb://db.example:8000/jync");

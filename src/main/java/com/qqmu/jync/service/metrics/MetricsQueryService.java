@@ -1,6 +1,5 @@
 package com.qqmu.jync.service.metrics;
 
-import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -271,8 +270,11 @@ public class MetricsQueryService {
 
     private List<SeriesPoint> hotObjects(long projectId, Instant from, Instant to) {
         List<SeriesPoint> hot = new ArrayList<>();
-        for (Object[] row : changeLogs.topChangedObjects(projectId, Timestamp.from(from),
-                Timestamp.from(to), PageRequest.of(0, HOT_OBJECT_LIMIT))) {
+        // Instant 而不是 java.sql.Timestamp：Instant 参数走 TIMESTAMP_UTC 描述符，
+        // 崖山元数据库上由 JyncYasDialect 钉成 UTC 墙钟；裸 Timestamp 走通用 JDBC
+        // TIMESTAMP 描述符，崖山驱动绑定时会忽略 UTC 日历、按 JVM 时区写墙钟，窗口会漂。
+        for (Object[] row : changeLogs.topChangedObjects(projectId, from,
+                to, PageRequest.of(0, HOT_OBJECT_LIMIT))) {
             hot.add(new SeriesPoint(String.valueOf(row[0]), number((Number) row[1])));
         }
         return hot;

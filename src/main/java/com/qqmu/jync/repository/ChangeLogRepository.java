@@ -90,8 +90,8 @@ public interface ChangeLogRepository extends JpaRepository<ChangeLog, Long> {
             + "group by object_name order by count(*) desc",
             nativeQuery = true)
     List<Object[]> topChangedObjects(@Param("projectId") Long projectId,
-                                     @Param("since") java.sql.Timestamp since,
-                                     @Param("until") java.sql.Timestamp until,
+                                     @Param("since") Instant since,
+                                     @Param("until") Instant until,
                                      Pageable pageable);
 
     long countByProjectId(Long projectId);

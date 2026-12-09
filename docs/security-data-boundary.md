@@ -8,7 +8,7 @@ Jync 是自托管单体进程：业务数据只在「源库 → Jync 进程内�
 
 | 数据 | 默认位置 | 说明 |
 |---|---|---|
-| 元数据（项目、任务、连接配置、审计、告警地址） | `./data/jync.mv.db`，或 `SPRING_DATASOURCE_*` 指定的外部数据库 | H2 文件库或 MySQL 8 / PostgreSQL 16 / Oracle 23 / 达梦 DM8 / GaussDB（含 openGauss）；连接密码与 Webhook 地址以 `enc:` 密文保存 |
+| 元数据（项目、任务、连接配置、审计、告警地址） | `./data/jync.mv.db`，或 `SPRING_DATASOURCE_*` 指定的外部数据库 | H2 文件库或 MySQL 8 / PostgreSQL 16 / Oracle 23 / 达梦 DM8 / 崖山 YashanDB 23 / 人大金仓 KingbaseES V9 / GaussDB（含 openGauss）；连接密码与 Webhook 地址以 `enc:` 密文保存 |
 | 加密密钥 | `./data/jync.key`（H2 形态下首次启动生成） | 所有 `enc:` 密文的解密密钥；POSIX 系统上以仅属主可读写（`0600`）创建 |
 | 应用内 TLS 证书与私钥 | `./data/tls`（`JYN_TLS_DIRECTORY`） | 目录 `0700`、文件 `0600`；密钥库口令以 `enc:` 密文写在同目录边车里 |
 | 运行日志 | `./logs/jync.log` | 不含密码、API Key 或完整 Webhook 地址；含库名、表名、错误摘要 |

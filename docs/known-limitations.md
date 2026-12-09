@@ -414,10 +414,12 @@ Redis 是**实时同步的目标端**，不是数据库连接的一种：它只�
 
 ## 16. 元数据库
 
-- **支持范围**：内置 H2 文件库；外部 MySQL 8、PostgreSQL 16、Oracle 23、达梦 DM8、GaussDB（含 openGauss）。「能做同步源/目标」不等于「能做元数据库」，两套方言层独立。
+- **支持范围**：内置 H2 文件库；外部 MySQL 8、PostgreSQL 16、Oracle 23、达梦 DM8、崖山 YashanDB 23、人大金仓 KingbaseES V9（PG 兼容模式）、GaussDB（含 openGauss）。「能做同步源/目标」不等于「能做元数据库」，两套方言层独立。
 - **达梦**：使用内置 `JyncDmDialect`（Oracle 兼容方言 + BIGINT `identity(1,1)` + `timestamp(6)` + `boolean → number(1,0)`）。随包驱动即可。
+- **崖山**：使用内置 `JyncYasDialect`（Oracle 19 语义；产品名 "YashanDB" Hibernate 认不出，启动时按 `jdbc:yasdb:` 前缀钉住方言与随包驱动）。崖山驱动写时间戳时忽略 UTC 日历、按 JVM 时区换算墙钟，方言层改用 `LocalDateTime` 字面量绑定，保证库内墙钟始终为 UTC（看板/性能页的 SQL 按小时/分钟分桶依赖这一点）。枚举 CHECK 清理与达梦同路（目录只有 `SEARCH_CONDITION`，没有 `SEARCH_CONDITION_VC`）。真库契约由 `MetadataStoreYashanIT` 验证。
+- **金仓**：实例必须以 PG 兼容模式初始化（镜像方式：`DB_MODE=pg` 且 `ENABLE_CI=no`）；产品名 "KingbaseES" 按 `jdbc:kingbase8:` 前缀钉到 PostgreSQL 方言，随包驱动，DDL/自增主键/目录查询与 PG 同路。真库契约由 `MetadataStoreKingbaseIT` 验证。
 - **GaussDB / openGauss**：使用内置 `JyncGaussDialect`（社区 GaussDB 方言 + 聚合支持修正 + JDBC 元数据提取器）。openGauss 随包驱动；商业 GaussDB 需自备 `gaussdbjdbc.jar`，设置 `SYNC_METADATA_DRIVER_JAR`（必要时 `SYNC_METADATA_DRIVER_CLASS`），Jync 在 DataSource 创建前加载。
-- **共享会话**：Spring Session JDBC 没有达梦/GaussDB 的建表脚本，`SYNC_CLUSTER_SHARED_SESSIONS` 不适用于这两种元数据库，保持默认内存会话。
+- **共享会话**：Spring Session JDBC 没有达梦/GaussDB/崖山/金仓的建表脚本，`SYNC_CLUSTER_SHARED_SESSIONS` 不适用于这些元数据库，保持默认内存会话。
 - **升级**：元数据表结构由 `ddl-auto: update` 自动演进；启动时还会清理旧枚举 CHECK。PostgreSQL 旧 `oid` 列的迁移见部署文档。
 
 ## 17. AI 运维助手
