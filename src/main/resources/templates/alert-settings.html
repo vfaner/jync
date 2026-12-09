@@ -12,6 +12,13 @@
                 Send a webhook when a sync, CDC stream or connection stops behaving.
             </p>
         </div>
+        <!--/* 保存是全局动作（一次写入三个页签与通用卡的全部字段），放在页头右上角；
+               按钮在表单外，靠 form 属性提交下面的表单。 */-->
+        <div class="page-actions">
+            <button type="submit" form="alert-settings-form" class="btn btn-primary">
+                <svg class="ico"><use href="#check-lg"/></svg><span th:text="#{alert.save}">Save</span>
+            </button>
+        </div>
     </div>
 
     <div style="max-width:1180px">
@@ -27,15 +34,12 @@
 
         <form id="alert-settings-form" method="post" th:action="@{/alert-settings}" th:object="${form}">
 
-          <!-- 桌面宽屏两卡并排；1100px 以下由 .split 的媒体查询退回单列。
-               每张卡各包一层 div：否则 .card + .card 会在右卡上加 margin-top，
-               单列时和网格间距叠加成双倍行距。 -->
-          <div class="split split-cols">
-            <div>
+            <!--/* 总开关与两个通道共用的参数放在页签之上：语言决定告警与恢复消息的措辞，
+                   冷却决定重复提醒节奏，都对 Webhook 与邮件同时生效。 */-->
             <div class="card">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#activity"/></svg>
-                        <span th:text="#{alert.deliveryCard}">Delivery</span></h2>
+                    <h2><svg class="ico"><use href="#sliders"/></svg>
+                        <span th:text="#{alert.generalCard}">General</span></h2>
                 </div>
                 <div class="card-body">
                     <div class="field">
@@ -50,31 +54,6 @@
                             When off, nothing is evaluated and nothing is sent.
                         </div>
                     </div>
-
-                    <div class="field">
-                        <label for="webhookUrl" th:text="#{alert.webhookUrl}">Webhook URL</label>
-                        <input type="text" class="input" id="webhookUrl" th:field="*{webhookUrl}"
-                               maxlength="2048" autocomplete="off"
-                               th:placeholder="${urlSet} ? ${maskedUrl} : 'https://hooks.example.com/...'">
-                        <div class="help" th:if="${urlSet}" th:text="#{alert.webhookUrlSaved}">
-                            A URL is already saved; leave this blank to keep it.
-                        </div>
-                        <div class="help" th:text="#{alert.webhookUrlHelp}">
-                            The URL is stored encrypted and never shown again in full.
-                        </div>
-                    </div>
-
-                    <div class="field" th:if="${urlSet}">
-                        <label class="switch">
-                            <input type="checkbox" id="clearWebhookUrl"
-                                   th:field="*{clearWebhookUrl}">
-                            <span class="track"></span>
-                            <span class="switch-text">
-                                <strong th:text="#{alert.clearWebhookUrl}">Clear the stored URL</strong>
-                            </span>
-                        </label>
-                    </div>
-
                     <div class="grid-2">
                         <div class="field">
                             <label for="language" th:text="#{alert.language}">Message language</label>
@@ -87,16 +66,6 @@
                             </div>
                         </div>
                         <div class="field">
-                            <label for="format" th:text="#{alert.format}">Payload format</label>
-                            <select class="select" id="format" th:field="*{format}">
-                                <option th:each="f : ${formats}" th:value="${f.name()}"
-                                        th:text="${#messages.msg(f.messageKey())}">Generic</option>
-                            </select>
-                            <div class="help" th:text="#{alert.formatHelp}">
-                                WeCom, DingTalk and Feishu expect their own text envelope.
-                            </div>
-                        </div>
-                        <div class="field">
                             <label for="cooldownMinutes" th:text="#{alert.cooldown}">Repeat every (minutes)</label>
                             <input type="number" class="input" id="cooldownMinutes"
                                    th:field="*{cooldownMinutes}" min="5" max="1440" step="1">
@@ -105,175 +74,281 @@
                             </div>
                         </div>
                     </div>
-
-                    <!-- 最近一次投递：只有进程内记忆，重启后从"尚未投递"重新开始。
-                         平台返回 200 但业务拒绝的情况也在这里可见。 -->
-                    <div class="help" th:if="${lastDelivery}">
-                        <strong th:text="#{alert.lastDelivery}">Last delivery</strong>
-                        <span th:text="${#temporals.format(lastDelivery.at(), 'yyyy-MM-dd HH:mm:ss')}">2026-11-14 10:00:00</span>
-                        —
-                        <span th:if="${lastDelivery.ok()}" th:text="#{alert.lastDeliveryOk}">succeeded</span>
-                        <span th:unless="${lastDelivery.ok()}"
-                              th:text="#{alert.lastDeliveryFailed}">failed</span>
-                        <span th:unless="${lastDelivery.ok()}"
-                              th:text="|(${lastDelivery.detail()})|">reason</span>
-                    </div>
                 </div>
             </div>
+
+            <!--/* 三个页签只是显示分组：整页仍是同一个 POST 表单，保存一次写全部字段，
+                   页签状态不影响提交内容。seg/seg-btn 复用变更日志页的分段按钮样式。
+                   当前页签记录在隐藏字段里随表单提交：保存校验失败重渲染时服务端据此
+                   展开同一面板（POST 没有 fragment，客户端 hash 恢复不到）。 */-->
+            <input type="hidden" name="tab" id="alert-active-tab" th:value="${activeTab}">
+            <div class="seg" role="tablist" data-role="alert-tabs" style="margin:16px 0">
+                <button type="button" class="seg-btn" role="tab"
+                        data-alert-tab="categories"
+                        th:classappend="${activeTab == 'categories'} ? 'is-active' : ''"
+                        th:attr="aria-selected=${activeTab == 'categories'} ? 'true' : 'false'"
+                        th:text="#{alert.tab.categories}">Categories</button>
+                <button type="button" class="seg-btn" role="tab"
+                        data-alert-tab="webhook"
+                        th:classappend="${activeTab == 'webhook'} ? 'is-active' : ''"
+                        th:attr="aria-selected=${activeTab == 'webhook'} ? 'true' : 'false'"
+                        th:text="#{alert.tab.webhook}">Webhook</button>
+                <button type="button" class="seg-btn" role="tab"
+                        data-alert-tab="email"
+                        th:classappend="${activeTab == 'email'} ? 'is-active' : ''"
+                        th:attr="aria-selected=${activeTab == 'email'} ? 'true' : 'false'"
+                        th:text="#{alert.tab.email}">Email</button>
             </div>
 
-            <div>
-            <div class="card">
-                <div class="card-head">
-                    <h2><svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
-                        <span th:text="#{alert.categoriesCard}">Categories</span></h2>
-                </div>
-                <div class="card-body">
-                    <div class="help" th:text="#{alert.categoriesHelp}">
-                        Only the checked categories are evaluated and notified.
+            <section data-alert-panel="categories" th:hidden="${activeTab != 'categories'}">
+                <div class="card">
+                    <div class="card-head">
+                        <h2><svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+                            <span th:text="#{alert.categoriesCard}">Categories</span></h2>
                     </div>
-
-                    <div class="field" th:each="c : ${categories}">
-                        <label class="switch">
-                            <input type="checkbox" name="categories" th:value="${c.name()}"
-                                   th:checked="${#lists.contains(form.categories, c.name())}">
-                            <span class="track"></span>
-                            <span class="switch-text">
-                                <strong th:text="${#messages.msg(c.messageKey())}">Category</strong>
-                            </span>
-                        </label>
-                    </div>
-
-                </div>
-            </div>
-            </div>
-          </div>
-
-            <!-- 邮件通道：与 Webhook 平行的第二出口，可同时开启。SMTP 口令与 Webhook URL
-                 同一套规则——密文落库、永不回显；输入框留空表示保留已存口令。 -->
-            <div class="card" style="margin-top:18px">
-                <div class="card-head">
-                    <h2><svg class="ico"><use href="#inbox"/></svg>
-                        <span th:text="#{alert.emailCard}">Email</span></h2>
-                </div>
-                <div class="card-body">
-                    <div class="field">
-                        <label class="switch">
-                            <input type="checkbox" id="emailEnabled" th:field="*{emailEnabled}">
-                            <span class="track"></span>
-                            <span class="switch-text">
-                                <strong th:text="#{alert.emailEnabled}">Also send email</strong>
-                            </span>
-                        </label>
-                        <div class="help" th:text="#{alert.emailEnabledHelp}">
-                            Alerts go to the webhook and the mailbox at the same time; either channel alone is fine.
+                    <div class="card-body">
+                        <div class="help" th:text="#{alert.categoriesHelp}">
+                            Only the checked categories are evaluated and notified.
+                        </div>
+                        <!--/* 分类多且彼此独立，一列一行的开关清单在宽屏上拉出很长一屏；
+                               桌面按可用宽度排成多列，窄屏自动回到单列。 */-->
+                        <div class="cat-grid">
+                            <div class="field" th:each="c : ${categories}">
+                                <label class="switch">
+                                    <input type="checkbox" name="categories" th:value="${c.name()}"
+                                           th:checked="${#lists.contains(form.categories, c.name())}">
+                                    <span class="track"></span>
+                                    <span class="switch-text">
+                                        <strong th:text="${#messages.msg(c.messageKey())}">Category</strong>
+                                    </span>
+                                </label>
+                            </div>
                         </div>
                     </div>
+                </div>
+            </section>
 
-                    <div class="grid-2">
+            <section data-alert-panel="webhook" th:hidden="${activeTab != 'webhook'}">
+                <div class="card">
+                    <div class="card-head">
+                        <h2><svg class="ico"><use href="#activity"/></svg>
+                            <span th:text="#{alert.deliveryCard}">Delivery</span></h2>
+                    </div>
+                    <div class="card-body">
                         <div class="field">
-                            <label for="smtpHost" th:text="#{alert.smtpHost}">SMTP host</label>
-                            <input type="text" class="input" id="smtpHost" th:field="*{smtpHost}"
-                                   maxlength="255" autocomplete="off" placeholder="smtp.example.com">
-                        </div>
-                        <div class="field">
-                            <label for="smtpPort" th:text="#{alert.smtpPort}">Port</label>
-                            <input type="number" class="input" id="smtpPort" th:field="*{smtpPort}"
-                                   min="1" max="65535" step="1">
-                            <div class="help" th:text="#{alert.smtpPortHelp}">
-                                Blank uses the security mode's conventional port (25 / 465 / 587).
+                            <label for="webhookUrl" th:text="#{alert.webhookUrl}">Webhook URL</label>
+                            <input type="text" class="input" id="webhookUrl" th:field="*{webhookUrl}"
+                                   maxlength="2048" autocomplete="off"
+                                   th:placeholder="${urlSet} ? ${maskedUrl} : 'https://hooks.example.com/...'">
+                            <div class="help" th:if="${urlSet}" th:text="#{alert.webhookUrlSaved}">
+                                A URL is already saved; leave this blank to keep it.
+                            </div>
+                            <div class="help" th:text="#{alert.webhookUrlHelp}">
+                                The URL is stored encrypted and never shown again in full.
                             </div>
                         </div>
-                        <div class="field">
-                            <label for="smtpSecurity" th:text="#{alert.smtpSecurity}">Transport security</label>
-                            <select class="select" id="smtpSecurity" th:field="*{smtpSecurity}">
-                                <option th:each="s : ${securities}" th:value="${s.name()}"
-                                        th:text="${#messages.msg(s.messageKey())}">STARTTLS</option>
-                            </select>
-                        </div>
-                        <div class="field">
-                            <label for="smtpUsername" th:text="#{alert.smtpUsername}">Username</label>
-                            <input type="text" class="input" id="smtpUsername" th:field="*{smtpUsername}"
-                                   maxlength="255" autocomplete="off">
-                            <div class="help" th:text="#{alert.smtpUsernameHelp}">
-                                Leave blank for an anonymous intranet relay.
-                            </div>
-                        </div>
-                        <div class="field">
-                            <label for="smtpPassword" th:text="#{alert.smtpPassword}">Password / authorization code</label>
-                            <input type="password" class="input" id="smtpPassword" th:field="*{smtpPassword}"
-                                   maxlength="255" autocomplete="new-password"
-                                   th:placeholder="${smtpPasswordSet} ? '••••••••' : ''">
-                            <div class="help" th:if="${smtpPasswordSet}" th:text="#{alert.smtpPasswordSaved}">
-                                A password is already saved; leave this blank to keep it.
-                            </div>
-                            <div class="help" th:text="#{alert.smtpPasswordHelp}">
-                                Stored encrypted and never shown again. Most mailboxes require an app-specific authorization code here.
-                            </div>
-                        </div>
-                        <div class="field" th:if="${smtpPasswordSet}">
+
+                        <div class="field" th:if="${urlSet}">
                             <label class="switch">
-                                <input type="checkbox" id="clearSmtpPassword"
-                                       th:field="*{clearSmtpPassword}">
+                                <input type="checkbox" id="clearWebhookUrl"
+                                       th:field="*{clearWebhookUrl}">
                                 <span class="track"></span>
                                 <span class="switch-text">
-                                    <strong th:text="#{alert.clearSmtpPassword}">Clear the stored password</strong>
+                                    <strong th:text="#{alert.clearWebhookUrl}">Clear the stored URL</strong>
                                 </span>
                             </label>
                         </div>
-                        <div class="field">
-                            <label for="emailFrom" th:text="#{alert.emailFrom}">From address</label>
-                            <input type="text" class="input" id="emailFrom" th:field="*{emailFrom}"
-                                   maxlength="255" autocomplete="off" placeholder="jync@example.com">
-                        </div>
-                        <div class="field">
-                            <label for="emailRecipients" th:text="#{alert.emailRecipients}">Recipients</label>
-                            <input type="text" class="input" id="emailRecipients" th:field="*{emailRecipients}"
-                                   maxlength="1024" autocomplete="off" placeholder="ops@example.com, dba@example.com">
-                            <div class="help" th:text="#{alert.emailRecipientsHelp}">
-                                Up to 20 addresses, separated by commas or spaces.
+
+                        <div class="grid-2">
+                            <div class="field">
+                                <label for="format" th:text="#{alert.format}">Payload format</label>
+                                <select class="select" id="format" th:field="*{format}">
+                                    <option th:each="f : ${formats}" th:value="${f.name()}"
+                                            th:text="${#messages.msg(f.messageKey())}">Generic</option>
+                                </select>
+                                <div class="help" th:text="#{alert.formatHelp}">
+                                    WeCom, DingTalk and Feishu expect their own text envelope.
+                                </div>
                             </div>
                         </div>
-                    </div>
 
-                    <div class="help" th:if="${lastEmailDelivery}">
-                        <strong th:text="#{alert.lastEmailDelivery}">Last email</strong>
-                        <span th:text="${#temporals.format(lastEmailDelivery.at(), 'yyyy-MM-dd HH:mm:ss')}">2026-12-09 10:00:00</span>
-                        —
-                        <span th:if="${lastEmailDelivery.ok()}" th:text="#{alert.lastDeliveryOk}">succeeded</span>
-                        <span th:unless="${lastEmailDelivery.ok()}"
-                              th:text="#{alert.lastDeliveryFailed}">failed</span>
-                        <span th:unless="${lastEmailDelivery.ok()}"
-                              th:text="|(${lastEmailDelivery.detail()})|">reason</span>
+                        <!-- 最近一次投递：只有进程内记忆，重启后从"尚未投递"重新开始。
+                             平台返回 200 但业务拒绝的情况也在这里可见。 -->
+                        <div class="help" th:if="${lastDelivery}">
+                            <strong th:text="#{alert.lastDelivery}">Last delivery</strong>
+                            <span th:text="${#temporals.format(lastDelivery.at(), 'yyyy-MM-dd HH:mm:ss')}">2026-11-14 10:00:00</span>
+                            —
+                            <span th:if="${lastDelivery.ok()}" th:text="#{alert.lastDeliveryOk}">succeeded</span>
+                            <span th:unless="${lastDelivery.ok()}"
+                                  th:text="#{alert.lastDeliveryFailed}">failed</span>
+                            <span th:unless="${lastDelivery.ok()}"
+                                  th:text="|(${lastDelivery.detail()})|">reason</span>
+                        </div>
+
+                        <div class="btn-row">
+                            <button type="submit" class="btn btn-ghost"
+                                    th:formaction="@{/alert-settings/test}"
+                                    th:formnovalidate="true">
+                                <svg class="ico"><use href="#activity"/></svg>
+                                <span th:text="#{alert.test}">Send a test message</span>
+                            </button>
+                        </div>
                     </div>
                 </div>
-            </div>
+            </section>
 
-            <!-- 按钮留在同一个表单里：保存写两个通道，两个测试按钮各测各的 -->
-            <div class="btn-row">
-                <button type="submit" class="btn btn-primary">
-                    <svg class="ico"><use href="#check-lg"/></svg>
-                    <span th:text="#{alert.save}">Save</span>
-                </button>
-                <button type="submit" class="btn btn-ghost"
-                        th:formaction="@{/alert-settings/test}"
-                        th:formnovalidate="true">
-                    <svg class="ico"><use href="#activity"/></svg>
-                    <span th:text="#{alert.test}">Send a test message</span>
-                </button>
-                <button type="submit" class="btn btn-ghost"
-                        th:formaction="@{/alert-settings/test-email}"
-                        th:formnovalidate="true">
-                    <svg class="ico"><use href="#send"/></svg>
-                    <span th:text="#{alert.testEmail}">Send a test email</span>
-                </button>
-            </div>
+            <section data-alert-panel="email" th:hidden="${activeTab != 'email'}">
+                <!-- 邮件通道：与 Webhook 平行的第二出口，可同时开启。SMTP 口令与 Webhook URL
+                     同一套规则——密文落库、永不回显；输入框留空表示保留已存口令。 -->
+                <div class="card">
+                    <div class="card-head">
+                        <h2><svg class="ico"><use href="#inbox"/></svg>
+                            <span th:text="#{alert.emailCard}">Email</span></h2>
+                    </div>
+                    <div class="card-body">
+                        <div class="field">
+                            <label class="switch">
+                                <input type="checkbox" id="emailEnabled" th:field="*{emailEnabled}">
+                                <span class="track"></span>
+                                <span class="switch-text">
+                                    <strong th:text="#{alert.emailEnabled}">Also send email</strong>
+                                </span>
+                            </label>
+                            <div class="help" th:text="#{alert.emailEnabledHelp}">
+                                Alerts go to the webhook and the mailbox at the same time; either channel alone is fine.
+                            </div>
+                        </div>
+
+                        <div class="grid-2">
+                            <div class="field">
+                                <label for="smtpHost" th:text="#{alert.smtpHost}">SMTP host</label>
+                                <input type="text" class="input" id="smtpHost" th:field="*{smtpHost}"
+                                       maxlength="255" autocomplete="off" placeholder="smtp.example.com">
+                            </div>
+                            <div class="field">
+                                <label for="smtpPort" th:text="#{alert.smtpPort}">Port</label>
+                                <input type="number" class="input" id="smtpPort" th:field="*{smtpPort}"
+                                       min="1" max="65535" step="1">
+                                <div class="help" th:text="#{alert.smtpPortHelp}">
+                                    Blank uses the security mode's conventional port (25 / 465 / 587).
+                                </div>
+                            </div>
+                            <div class="field">
+                                <label for="smtpSecurity" th:text="#{alert.smtpSecurity}">Transport security</label>
+                                <select class="select" id="smtpSecurity" th:field="*{smtpSecurity}">
+                                    <option th:each="s : ${securities}" th:value="${s.name()}"
+                                            th:text="${#messages.msg(s.messageKey())}">STARTTLS</option>
+                                </select>
+                            </div>
+                            <div class="field">
+                                <label for="smtpUsername" th:text="#{alert.smtpUsername}">Username</label>
+                                <input type="text" class="input" id="smtpUsername" th:field="*{smtpUsername}"
+                                       maxlength="255" autocomplete="off">
+                                <div class="help" th:text="#{alert.smtpUsernameHelp}">
+                                    Leave blank for an anonymous intranet relay.
+                                </div>
+                            </div>
+                            <div class="field">
+                                <label for="smtpPassword" th:text="#{alert.smtpPassword}">Password / authorization code</label>
+                                <input type="password" class="input" id="smtpPassword" th:field="*{smtpPassword}"
+                                       maxlength="255" autocomplete="new-password"
+                                       th:placeholder="${smtpPasswordSet} ? '••••••••' : ''">
+                                <div class="help" th:if="${smtpPasswordSet}" th:text="#{alert.smtpPasswordSaved}">
+                                    A password is already saved; leave this blank to keep it.
+                                </div>
+                                <div class="help" th:text="#{alert.smtpPasswordHelp}">
+                                    Stored encrypted and never shown again. Most mailboxes require an app-specific authorization code here.
+                                </div>
+                            </div>
+                            <div class="field" th:if="${smtpPasswordSet}">
+                                <label class="switch">
+                                    <input type="checkbox" id="clearSmtpPassword"
+                                           th:field="*{clearSmtpPassword}">
+                                    <span class="track"></span>
+                                    <span class="switch-text">
+                                        <strong th:text="#{alert.clearSmtpPassword}">Clear the stored password</strong>
+                                    </span>
+                                </label>
+                            </div>
+                            <div class="field">
+                                <label for="emailFrom" th:text="#{alert.emailFrom}">From address</label>
+                                <input type="text" class="input" id="emailFrom" th:field="*{emailFrom}"
+                                       maxlength="255" autocomplete="off" placeholder="jync@example.com">
+                            </div>
+                            <div class="field">
+                                <label for="emailRecipients" th:text="#{alert.emailRecipients}">Recipients</label>
+                                <input type="text" class="input" id="emailRecipients" th:field="*{emailRecipients}"
+                                       maxlength="1024" autocomplete="off" placeholder="ops@example.com, dba@example.com">
+                                <div class="help" th:text="#{alert.emailRecipientsHelp}">
+                                    Up to 20 addresses, separated by commas or spaces.
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="help" th:if="${lastEmailDelivery}">
+                            <strong th:text="#{alert.lastEmailDelivery}">Last email</strong>
+                            <span th:text="${#temporals.format(lastEmailDelivery.at(), 'yyyy-MM-dd HH:mm:ss')}">2026-12-09 10:00:00</span>
+                            —
+                            <span th:if="${lastEmailDelivery.ok()}" th:text="#{alert.lastDeliveryOk}">succeeded</span>
+                            <span th:unless="${lastEmailDelivery.ok()}"
+                                  th:text="#{alert.lastDeliveryFailed}">failed</span>
+                            <span th:unless="${lastEmailDelivery.ok()}"
+                                  th:text="|(${lastEmailDelivery.detail()})|">reason</span>
+                        </div>
+
+                        <div class="btn-row">
+                            <button type="submit" class="btn btn-ghost"
+                                    th:formaction="@{/alert-settings/test-email}"
+                                    th:formnovalidate="true">
+                                <svg class="ico"><use href="#send"/></svg>
+                                <span th:text="#{alert.testEmail}">Send a test email</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
         </form>
     </div>
 
 </div>
 </th:block>
 
-<th:block th:fragment="scripts" th:remove="tag"></th:block>
+<th:block th:fragment="scripts" th:remove="tag">
+<script>
+    (function () {
+        // 页签只切换显示：三个面板都在同一个表单里，隐藏面板的字段照常提交。
+        var bar = document.querySelector('[data-role="alert-tabs"]');
+        if (!bar) return;
+        function show(name) {
+            bar.querySelectorAll('.seg-btn').forEach(function (b) {
+                var on = b.getAttribute('data-alert-tab') === name;
+                b.classList.toggle('is-active', on);
+                b.setAttribute('aria-selected', on ? 'true' : 'false');
+            });
+            document.querySelectorAll('[data-alert-panel]').forEach(function (panel) {
+                panel.hidden = panel.getAttribute('data-alert-panel') !== name;
+            });
+            // 随表单提交，保存失败重渲染时服务端展开同一页签。
+            var field = document.getElementById('alert-active-tab');
+            if (field) field.value = name;
+        }
+        bar.addEventListener('click', function (e) {
+            var btn = e.target.closest('.seg-btn');
+            if (!btn) return;
+            var name = btn.getAttribute('data-alert-tab');
+            show(name);
+            // 记住位置：刷新或把链接发给同事后仍停在同一条通道上。
+            if (history.replaceState) history.replaceState(null, '', '#tab-' + name);
+        });
+        // 白名单校验：hash 来自地址栏，不能直接拼进选择器。
+        var names = ['categories', 'webhook', 'email'];
+        var initial = (location.hash || '').replace('#tab-', '');
+        if (names.indexOf(initial) >= 0) {
+            show(initial);
+        }
+    })();
+</script>
+</th:block>
 </body>
 </html>

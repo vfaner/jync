@@ -1243,7 +1243,11 @@ After editing Compose environment variables, run `docker compose up -d` to recre
 
 Alerts cover sync failures, stalled polling, idle projects, stopped CDC, drift, connection health,
 PG slot backlog, skipped DDL (a CDC statement that could not be applied automatically) and a
-repaired CDC target table. Generic JSON, DingTalk, WeCom and Feishu are supported, with cooldown and
+repaired CDC target table. The page groups its settings into three tabs — Alert categories, Webhook,
+Email — inside one form (a single save writes everything): the master switch, message language and
+repeat interval sit in the General card above the tabs and apply to both channels, the category
+switches flow into multiple columns on wide screens, and each channel's "send a test" button lives
+in its own tab. Generic JSON, DingTalk, WeCom and Feishu are supported, with cooldown and
 recovery notices. Webhook URLs are stored encrypted. Webhooks pointing at localhost or private
 networks are rejected by default (alert.webhook.allow-private=false); enable it for internal chat
 services. A separate **email channel** can run alongside the webhook or on its own: the alerts page

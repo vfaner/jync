@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
 import com.qqmu.jync.dto.AlertConfigForm;
@@ -64,7 +65,8 @@ public class AlertSettingsController {
     }
 
     @GetMapping
-    public String form(Model model) {
+    public String form(@RequestParam(value = "tab", required = false) String tab,
+                       Model model) {
         AlertConfig config = configService.load();
         AlertConfigForm form = new AlertConfigForm();
         form.setEnabled(config.isEnabled());
@@ -84,13 +86,15 @@ public class AlertSettingsController {
         form.setEmailFrom(config.getEmailFrom());
         form.setEmailRecipients(config.getEmailRecipients());
         // The stored password is ciphertext and never fills the field; blank keeps it.
-        addPageModel(model, form);
+        addPageModel(model, form, activeTab(tab));
         return "alert-settings";
     }
 
     @PostMapping
     public String save(@ModelAttribute("form") AlertConfigForm form,
+                       @RequestParam(value = "tab", required = false) String tab,
                        Model model, RedirectAttributes flash, HttpServletRequest request) {
+        String active = activeTab(tab);
         try {
             configService.save(form);
             // The webhook URL and the SMTP password are bearer credentials: the detail names
@@ -109,7 +113,11 @@ public class AlertSettingsController {
                             form.isEmailEnabled()
                                     ? "@msg:audit.value.enabled" : "@msg:audit.value.disabled"));
             flash.addFlashAttribute("message", "alert.saved");
-            return "redirect:/alert-settings";
+            // Land back on the tab the operator saved from; a fragment survives the
+            // redirect, and the hash logic in the page re-opens the panel client-side.
+            return "categories".equals(active)
+                    ? "redirect:/alert-settings"
+                    : "redirect:/alert-settings#tab-" + active;
         } catch (IllegalArgumentException | IllegalStateException e) {
             // Keep what was typed on screen — except the two credentials (webhook URL, SMTP
             // password), which the page promises never to render back. The template resolves
@@ -119,7 +127,9 @@ public class AlertSettingsController {
             form.setSmtpPassword(null);
             form.setClearSmtpPassword(false);
             model.addAttribute("formError", e.getMessage());
-            addPageModel(model, form);
+            // Re-render the tab the fields came from: the failing field is on it, and a POST
+            // has no fragment for the client-side hash logic to restore.
+            addPageModel(model, form, active);
             return "alert-settings";
         }
     }
@@ -185,8 +195,9 @@ public class AlertSettingsController {
         }
     }
 
-    private void addPageModel(Model model, AlertConfigForm form) {
+    private void addPageModel(Model model, AlertConfigForm form, String activeTab) {
         model.addAttribute("form", form);
+        model.addAttribute("activeTab", activeTab);
         model.addAttribute("categories", AlertCategory.values());
         model.addAttribute("formats", AlertWebhookFormat.values());
         model.addAttribute("securities", SmtpSecurity.values());
@@ -198,6 +209,11 @@ public class AlertSettingsController {
         // healthy from this page, which is the one place an operator checks.
         model.addAttribute("lastDelivery", notifier.lastDelivery());
         model.addAttribute("lastEmailDelivery", emailNotifier.lastDelivery());
+    }
+
+    /** The page's three panels; anything else falls back to the default tab. */
+    static String activeTab(String value) {
+        return "webhook".equals(value) || "email".equals(value) ? value : "categories";
     }
 
     private static Locale locale() {

@@ -2706,6 +2706,14 @@ table.tbl a.truncate.project-name { display: inline-block; vertical-align: top; 
 .seg-btn.is-active { background: var(--bg); color: var(--brand); box-shadow: var(--shadow-sm); }
 .seg-btn .badge { margin-left: 6px; }
 
+/* 告警分类：十几个开关一列排开在宽屏上拉出很长一屏，按可用宽度自动排成多列
+   （约 230px 一列），窄屏自然回落到单列；开关行之间保留竖排时的呼吸感。 */
+.cat-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 4px 22px; margin-top: 10px;
+}
+.cat-grid .field { margin-bottom: 10px; }
+
 /* 实时活动流：固定高度，超出的条目靠轮播循环；上下边缘做淡出，切边不显得生硬。
    align-self:start 是关键 —— 默认按整行拉伸时，卡片高度由最高的一列决定，而活动流
    条目越多卡片越高，列表于是永远正好铺满自己撑出来的高度，底下没有任何一行是

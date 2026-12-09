@@ -104,26 +104,78 @@ class AlertSettingsViewTest {
     }
 
     /**
-     * A desktop window is wide enough for both cards; stacking them in one 860px column left
-     * half the screen empty. The two cards share one grid, and the single POST form still
-     * wraps both of them plus the action row — the buttons may leave the category card, but
-     * they must not leave the form.
+     * The failing field is on the tab the operator was editing; a POST carries no fragment,
+     * so the tab must travel as a form field and the server must re-render that panel open.
      */
     @Test
-    void theCardsSitSideBySideInOneForm() throws Exception {
+    void aRejectedSaveReopensTheTabItCameFrom() throws Exception {
+        when(configService.load()).thenReturn(config(true, null));
+        when(configService.maskedUrl()).thenReturn(null);
+        org.mockito.Mockito.doThrow(new IllegalArgumentException("error.alert.email.port"))
+                .when(configService).save(any(AlertConfigForm.class));
+
+        String page = mvc.perform(post("/alert-settings").with(asAdmin()).with(csrf())
+                        .header("Accept-Language", "zh-CN")
+                        .param("enabled", "true")
+                        .param("webhookUrl", "https://hooks.example.com/x")
+                        .param("categories", "SYNC_FAILURE")
+                        .param("cooldownMinutes", "30")
+                        .param("tab", "email")
+                        .param("emailEnabled", "true")
+                        .param("smtpHost", "smtp.example.com")
+                        .param("smtpPort", "70000"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("id=\"alert-active-tab\" value=\"email\"");
+        // The email panel is the open one; the other two are collapsed.
+        assertThat(page).doesNotContain("data-alert-panel=\"email\" hidden");
+        assertThat(page).contains("data-alert-panel=\"webhook\" hidden",
+                "data-alert-panel=\"categories\" hidden");
+    }
+
+    @Test
+    void aSuccessfulSaveReturnsToTheTabItCameFrom() throws Exception {
+        mvc.perform(post("/alert-settings").with(asAdmin()).with(csrf())
+                        .param("enabled", "true")
+                        .param("webhookUrl", "https://hooks.example.com/x")
+                        .param("categories", "SYNC_FAILURE")
+                        .param("cooldownMinutes", "30")
+                        .param("tab", "email"))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/alert-settings#tab-email"));
+    }
+
+    /**
+     * The page is one POST form split into three client-side tabs (categories / webhook /
+     * email): hiding a panel must never drop its fields from the submit, so all three panels
+     * and the action row stay inside the single form, and only the inactive panels carry
+     * {@code hidden}. The tab bar is the project's seg control with its own data-role hook.
+     */
+    @Test
+    void theThreeTabsLiveInsideOneForm() throws Exception {
         String page = render();
 
-        assertThat(page).contains("class=\"split split-cols\"");
         int form = page.indexOf("id=\"alert-settings-form\"");
-        int split = page.indexOf("class=\"split split-cols\"");
-        int delivery = page.indexOf("推送设置");
-        int categories = page.indexOf("告警分类");
-        int save = page.indexOf(">保存</span>");
+        int tabs = page.indexOf("data-role=\"alert-tabs\"");
+        int categories = page.indexOf("data-alert-panel=\"categories\"");
+        int webhook = page.indexOf("data-alert-panel=\"webhook\" hidden");
+        int email = page.indexOf("data-alert-panel=\"email\" hidden");
         assertThat(form).isGreaterThanOrEqualTo(0);
-        assertThat(split).isGreaterThan(form);
-        assertThat(delivery).isGreaterThan(split);
-        assertThat(categories).isGreaterThan(delivery);
-        assertThat(save).isGreaterThan(categories);
+        assertThat(tabs).isGreaterThan(form);
+        assertThat(categories).isGreaterThan(tabs);
+        assertThat(webhook).isGreaterThan(categories);
+        assertThat(email).isGreaterThan(webhook);
+        // Saving is one global action, so the button sits in the page head and submits the
+        // form from outside it via the form attribute — not at the bottom of one tab.
+        int save = page.indexOf("form=\"alert-settings-form\"");
+        assertThat(save).isGreaterThanOrEqualTo(0).isLessThan(form);
+        assertThat(page.substring(save)).contains(">保存</span>");
+        assertThat(page).contains("data-alert-tab=\"categories\"",
+                "data-alert-tab=\"webhook\"", "data-alert-tab=\"email\"",
+                "告警分类", "Webhook 通知", "邮件通知");
+        // The default-visible panel is the categories one; it lays the switches out in a grid.
+        assertThat(page).contains("class=\"cat-grid\"");
     }
 
     @Test
