@@ -680,6 +680,10 @@ MongoDB 外，驱动随包内置。这些厂商需要自备 JDBC jar 并在连�
   JYN_COOKIE_SECURE=true。
 - 在「配置管理 → 系统信息」确认「连接加密」显示 HTTPS 已加密。
 - 不要开启 server.forward-headers-strategy=framework，否则客户端可伪造来源地址。
+- **国密 TLS（TLCP）不内置**：由国密网关 / 国密 nginx 在前端终止（双证书在网关侧），
+  向后转发时 Jync 侧配置与反向代理方式完全相同（trusted-proxies / require-https /
+  Secure Cookie 不变，网关要传 X-Forwarded-Proto: https）。应用内 TLS 只支持标准 TLS。
+  连接密码等存储加密仍是 AES-256-GCM，未内置 SM4——密评要求存储国密算法时需单独评估。
 
 ## HTTPS 方式二：应用内证书
 

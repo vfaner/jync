@@ -376,6 +376,26 @@ app:
 - `require-https` 用 403 而不是重定向：它不知道 HTTPS 端口在哪，也不该拿可伪造的 `Host` 去拼跳转目标。应用内 TLS 的重定向（307）只在证书已加载且上传时勾选后生效，主机名只取连接的本机地址或 `app.tls.redirect-host`，不采信可伪造的 `Host` 与 `X-Forwarded-Host`，非法值返回 400。反向代理部署的 HTTP→HTTPS 301 仍由上面的 Nginx 完成。
 - **反向代理不要开启 `server.forward-headers-strategy=framework`** 之类的全局转发头解析：那会让客户端自带的 `X-Forwarded-For` 改写 `getRemoteAddr()`，绕过登录失败锁定与审计里的真实来源。
 
+### 国密 TLS（TLCP）：由国密网关终止
+
+等保三级 / 密评场景常要求浏览器到服务的链路段使用国密 TLS（TLCP：SM2 证书 + SM3 摘要 + SM4 套件，签名证书与加密证书**双证书**）。Jync **不内置 TLCP**，推荐在部署层由国密网关终止：
+
+- **为什么不内置**：TLCP 不是标准 TLS，OpenJDK 不支持，需要国密 JVM（如龙井 JDK）或国密 JSSE provider，内置的 Tomcat 连接器才会跟着说 TLCP——等于把产品绑死在特定运行时上。网关方案对 Jync 零依赖，且证书与国密策略集中在网关一处管理。
+- **部署形态**：国密网关 / 国密 nginx（如 Tongsuo 国密版、Tengine 国密版等）在 443 上终止 TLCP 并持有双证书，向 Jync 用标准 HTTP（回环/内网）或普通 TLS 转发。Jync 侧配置与上面的「反向代理终止 TLS」**完全相同**：
+
+  ```bash
+  # 以网关地址为例：网关 → Jync 走明文回环
+  JYN_TRUSTED_PROXIES=127.0.0.1          # 换成实际的网关地址 / CIDR
+  JYN_REQUIRE_HTTPS=true                 # 判定非 TLS 请求一律 403
+  JYN_COOKIE_SECURE=true                 # 会话 Cookie 带 Secure
+  ```
+
+  网关必须向下游传 `Host`、`X-Forwarded-For`、`X-Forwarded-Proto: https`——网关是唯一被采信 `X-Forwarded-Proto` 的请求来源（见 `trusted-proxies` 规则）；不传该头时 Jync 会把请求按明文处理，`require-https` 打开后直接 403。
+- **验证**：以浏览器经网关访问 `/login`，进「配置管理 → 系统信息」确认「连接加密」显示 **HTTPS 已加密**；网关侧用国密工具（如 Tongsuo 的 `s_client -tlcp`）验证 TLCP 握手与双证书链。
+- **Jync 看不到也管不到国密证书**：双证书、套件与证书轮换全部留在网关上；Jync 的「系统配置 → TLS 证书」页保持空置（那里是应用内标准 TLS 的口子，两者不要同时用于同一入口）。
+- **存储层加密不受影响**：连接密码、AI Key、告警 Webhook 与 SMTP 口令仍以 **AES-256-GCM** 加密落盘（`sync.crypto-*`，见文首密钥说明）。密评如果要求存储层也使用国密算法（SM4），当前版本**未内置**，需按客户要求单独评估，不要向测评方宣称已支持。
+- **同样禁止 `forward-headers-strategy=framework`**：与上一条同理，网关转发的请求头由 `trusted-proxies` 白名单控制，不要让框架无条件采信客户端自带的转发头。
+
 ## 日志 CDC 前提
 
 六种源库可按任务切换日志 CDC，直接解析源库日志。启动前会逐项探测以下前提：

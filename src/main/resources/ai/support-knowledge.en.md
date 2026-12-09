@@ -1101,6 +1101,11 @@ External users keep only a session; they are not written to app_user and have no
 - Enable app.security.require-https (JYN_REQUIRE_HTTPS=true) and JYN_COOKIE_SECURE=true.
 - Configuration → System info should show the connection as HTTPS encrypted.
 - Do not enable server.forward-headers-strategy=framework; clients could forge their address.
+- **ShangMi TLS (TLCP) is not built in**: terminate it at a ShangMi gateway / GM-TLS nginx
+  (dual certificates stay there) and forward to Jync with exactly the reverse-proxy settings
+  above (trusted-proxies / require-https / Secure Cookie unchanged; the gateway must send
+  X-Forwarded-Proto: https). In-app TLS is standard TLS only. Stored secrets remain
+  AES-256-GCM encrypted; SM4 is not built in — assess separately if a review demands it.
 
 ## HTTPS with in-app certificates
 
