@@ -56,6 +56,7 @@ class DataSyncServiceRowDriftRepairTest {
         table.setName("ITEMS");
         table.setPrimaryKeys(java.util.List.of("ID"));
         ctx = SyncContext.builder()
+                .project(project(7L))
                 .config(new SyncConfig())
                 .sourceDialect(new GenericSqlDialect())
                 .targetDialect(new GenericSqlDialect())
@@ -306,5 +307,12 @@ class DataSyncServiceRowDriftRepairTest {
         try (Statement st = conn.createStatement()) {
             st.execute(sql);
         }
+    }
+
+    private static com.qqmu.jync.model.Project project(Long id) {
+        com.qqmu.jync.model.Project project = new com.qqmu.jync.model.Project();
+        project.setId(id);
+        project.setName("audit-fixture");
+        return project;
     }
 }

@@ -81,7 +81,10 @@ public final class KafkaFanoutApplier implements EventApplier {
             }
             ColumnCleanser cleanser = cleansers.computeIfAbsent(binding.getTable(),
                     table -> ColumnCleanser.forTable(sourceCtx.getConfig(), table));
-            Map<String, Object> row = cleanser.apply(new java.util.LinkedHashMap<>(source));
+            // The copy exists only because apply() mutates: with no rules for this table the
+            // shared event row can go straight to the codec (fan-out targets only read it).
+            Map<String, Object> row = cleanser.isNoOp()
+                    ? source : cleanser.apply(new java.util.LinkedHashMap<>(source));
             boolean delete = event.operation() == ChangeEvent.ChangeOperation.DELETE;
             String key;
             String value;

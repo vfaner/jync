@@ -47,6 +47,7 @@ class DataSyncServiceRowCountAuditTest {
         table = new TableMeta();
         table.setName("ITEMS");
         ctx = SyncContext.builder()
+                .project(project(7L))
                 .config(new SyncConfig())
                 .sourceDialect(new GenericSqlDialect())
                 .targetDialect(new GenericSqlDialect())
@@ -214,5 +215,12 @@ class DataSyncServiceRowCountAuditTest {
         try (Statement st = conn.createStatement()) {
             st.execute(sql);
         }
+    }
+
+    private static com.qqmu.jync.model.Project project(Long id) {
+        com.qqmu.jync.model.Project project = new com.qqmu.jync.model.Project();
+        project.setId(id);
+        project.setName("audit-fixture");
+        return project;
     }
 }

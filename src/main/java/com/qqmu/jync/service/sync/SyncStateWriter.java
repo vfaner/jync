@@ -239,6 +239,24 @@ public class SyncStateWriter {
                 .ifPresent(this::clearCursor);
     }
 
+    /**
+     * Every TABLE progress row of one project in a single query, keyed by the stored object
+     * name. The polling cycle reads one row per table per cycle; at 100 tables and a 2 s
+     * interval that was 50 indexed SELECTs a second against the metadata store for state that
+     * a single batch read serves. First-sight tables fall back to {@link
+     * #loadOrCreateProgress}.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
+    public java.util.Map<String, SyncProgress> loadProgressByTable(Long projectId) {
+        java.util.Map<String, SyncProgress> byTable = new java.util.HashMap<>();
+        for (SyncProgress row : progressRepository.findByProjectId(projectId)) {
+            if (row.getObjectType() == ObjectType.TABLE && row.getObjectName() != null) {
+                byTable.putIfAbsent(row.getObjectName(), row);
+            }
+        }
+        return byTable;
+    }
+
     /** Loads a table's progress row, creating a fresh one on first sight. */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public SyncProgress loadOrCreateProgress(Long projectId, String tableName) {

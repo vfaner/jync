@@ -1160,10 +1160,20 @@ public class SyncEngine {
                 knownTargetTables = null;
             }
 
+            // One batched read of the cycle's cursor state instead of one SELECT per table;
+            // the structure phase (and its created-table progress resets) already ran.
+            java.util.Map<String, SyncProgress> progressByTable =
+                    new java.util.concurrent.ConcurrentHashMap<>();
+            java.util.Map<String, SyncProgress> loaded =
+                    stateWriter.loadProgressByTable(ctx.projectId());
+            if (loaded != null) {
+                progressByTable.putAll(loaded);
+            }
+
             int concurrentTables = effectiveTableConcurrency(ctx);
             if (concurrentTables > 1 && !hasUnresolvedForeignKeys(sourceMeta.getTables())
                     && syncTablesConcurrently(sourceMeta.getTables(), ctx, result, blockedTables,
-                            knownTargetTables, auditBudget, concurrentTables)) {
+                            knownTargetTables, auditBudget, concurrentTables, progressByTable)) {
                 return;
             }
             // Parent-first order is derived from the source foreign-key dictionary; a data-only
@@ -1186,7 +1196,7 @@ public class SyncEngine {
                 ctx.requireLease();
                 try {
                     syncOneTable(table, source, target, ctx, result, blockedTables,
-                            knownTargetTables, auditBudget);
+                            knownTargetTables, auditBudget, progressByTable);
                 } catch (StopRequestedException | LockLostException | PoolContentionException e) {
                     // Not a table failure: the whole cycle must stop here (a pool that ran
                     // dry mid-table defers the run, it does not fail the table).
@@ -1346,7 +1356,9 @@ public class SyncEngine {
                                            SyncResult result, Set<String> blockedTables,
                                            Set<String> knownTargetTables,
                                            ContentAuditService.CycleBudget auditBudget,
-                                           int concurrency) throws SQLException {
+                                           int concurrency,
+                                           java.util.Map<String, SyncProgress> progressByTable)
+            throws SQLException {
         List<TableMeta> selected = allTables.stream()
                 .filter(table -> ctx.getConfig().includesTable(table.getName()))
                 .toList();
@@ -1371,7 +1383,7 @@ public class SyncEngine {
                 List<Future<TableOutcome>> futures = new ArrayList<>(level.size());
                 for (TableMeta table : level) {
                     futures.add(pool.submit(() -> syncTableTask(table, ctx, blockedTables,
-                            knownTargetTables, auditBudget)));
+                            knownTargetTables, auditBudget, progressByTable)));
                 }
                 for (Future<TableOutcome> future : futures) {
                     TableOutcome outcome;
@@ -1403,13 +1415,14 @@ public class SyncEngine {
     /** One table on its own pair of pooled connections; safe to run beside another table. */
     private TableOutcome syncTableTask(TableMeta table, SyncContext ctx,
                                        Set<String> blockedTables, Set<String> knownTargetTables,
-                                       ContentAuditService.CycleBudget auditBudget) {
+                                       ContentAuditService.CycleBudget auditBudget,
+                                       java.util.Map<String, SyncProgress> progressByTable) {
         SyncResult local = new SyncResult();
         try (Connection source = ctx.getConnectionProvider().openWaiting(ctx.getSourceConfig());
              Connection target = ctx.getConnectionProvider().openWaiting(ctx.getTargetConfig())) {
             ctx.requireLease();
             syncOneTable(table, source, target, ctx, local, blockedTables, knownTargetTables,
-                    auditBudget);
+                    auditBudget, progressByTable);
             return new TableOutcome(local, null);
         } catch (StopRequestedException | LockLostException | PoolContentionException e) {
             return new TableOutcome(local, e);
@@ -1506,9 +1519,12 @@ public class SyncEngine {
     private void syncOneTable(TableMeta table, Connection sourceConn, Connection targetConn,
                               SyncContext ctx, SyncResult result, Set<String> blockedTables,
                               Set<String> knownTargetTables,
-                              ContentAuditService.CycleBudget auditBudget) {
+                              ContentAuditService.CycleBudget auditBudget,
+                              java.util.Map<String, SyncProgress> progressByTable) {
         long tableStart = System.currentTimeMillis();
-        SyncProgress progress = stateWriter.loadOrCreateProgress(ctx.projectId(), table.getName());
+        // The cycle's batched read; only a table first seen mid-cycle hits the repository.
+        SyncProgress progress = progressByTable.computeIfAbsent(table.getName(),
+                name -> stateWriter.loadOrCreateProgress(ctx.projectId(), name));
         CursorStrategy strategy = cursorResolver.resolve(table, ctx.getConfig());
         if (strategy.getKind() == CursorStrategy.Kind.NONE
                 && table.getApproximateRowCount() == null) {
@@ -1667,6 +1683,7 @@ public class SyncEngine {
                                 + " advancing: {}", table.getName(), e.getMessage());
                         progress = stateWriter.loadOrCreateProgress(ctx.projectId(),
                                 table.getName());
+                        progressByTable.put(table.getName(), progress);
                         stateWriter.advanceCursor(progress, tableResult, strategy);
                     }
                 }
@@ -1720,6 +1737,7 @@ public class SyncEngine {
             log.warn("Cursor row for {} was written concurrently; re-reading before advancing: {}",
                     table.getName(), e.getMessage());
             progress = stateWriter.loadOrCreateProgress(ctx.projectId(), table.getName());
+            progressByTable.put(table.getName(), progress);
             stateWriter.advanceCursor(progress, tableResult, strategy);
         }
 

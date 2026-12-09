@@ -139,6 +139,11 @@ public final class ColumnCleanser {
      * Returns the same row map with configured columns transformed. Keys are matched
      * case-insensitively, like the database identifiers they came from.
      */
+    /** Whether this table has no rules at all: callers can then skip copying the row. */
+    public boolean isNoOp() {
+        return rules.isEmpty();
+    }
+
     public Map<String, Object> apply(Map<String, Object> row) {
         if (row == null || rules.isEmpty()) {
             return row;

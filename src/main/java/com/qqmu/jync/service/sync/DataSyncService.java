@@ -152,6 +152,32 @@ public class DataSyncService {
     }
 
     /**
+     * The cursor column's DECIMAL_DIGITS only changes with DDL, but the row-count audit read
+     * it from the target catalog every 60 s per table (twice on MySQL-flavoured targets when
+     * the first lookup misses). A long TTL for a real scale, a short one for a failed read so
+     * a transient catalog hiccup does not leave the audit untruncated for ten minutes.
+     */
+    private final Map<String, CachedScale> cursorScales =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long CURSOR_SCALE_TTL_MS = 10 * 60_000L;
+    private static final long CURSOR_SCALE_FAILED_TTL_MS = 60_000L;
+
+    private record CachedScale(int scale, long at) {
+    }
+
+    /**
+     * The target's A-compatibility blob columns (OpenGauss/GaussDB bind path) are DDL-shaped
+     * too; without a cache every busy cycle paid one catalog read per binary-column table.
+     * Same window as the guard verdicts: a stale answer degrades to the bytea bind every
+     * earlier release did unconditionally.
+     */
+    private final Map<String, CachedBlobColumns> blobColumnsByTable =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private record CachedBlobColumns(Set<String> names, long at) {
+    }
+
+    /**
      * Drops everything cached for one project. Called from the engine's
      * evictProjectCaches on reset/delete; without it these maps lived for the whole process
      * and a schema/endpoint switch could reuse a spelling or size computed elsewhere.
@@ -169,6 +195,8 @@ public class DataSyncService {
         targetColumnSpellings.keySet().removeIf(key -> key.startsWith(pipePrefix));
         tableStats.keySet().removeIf(key -> key.startsWith(pipePrefix));
         guardVerdicts.keySet().removeIf(key -> key.startsWith(pipePrefix));
+        cursorScales.keySet().removeIf(key -> key.startsWith(pipePrefix));
+        blobColumnsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
     }
 
     /** Cached schema-wide table sizes, used only to size a full-load chunk. */
@@ -1160,12 +1188,12 @@ public class DataSyncService {
                                 CursorStrategy strategy, Object cursor) {
         Object bound = cursor;
         if (cursor instanceof Timestamp) {
-            int scale = targetCursorScale(targetConn, ctx.getTargetSchema(),
+            int scale = targetCursorScale(targetConn, ctx.projectId(), ctx.getTargetSchema(),
                     ctx.getConfig().targetTableName(table.getName()), strategy.getColumn(),
                     mysqlFamily(ctx));
             bound = truncateToScale((Timestamp) cursor, scale);
         } else if (cursor instanceof LocalDateTime) {
-            int scale = targetCursorScale(targetConn, ctx.getTargetSchema(),
+            int scale = targetCursorScale(targetConn, ctx.projectId(), ctx.getTargetSchema(),
                     ctx.getConfig().targetTableName(table.getName()), strategy.getColumn(),
                     mysqlFamily(ctx));
             bound = truncateToScale((LocalDateTime) cursor, scale);
@@ -1532,11 +1560,21 @@ public class DataSyncService {
      * 要么把真实缺口藏起来(截多了),要么让刚同步的行永远"缺失"(截少了),后者会每个审计
      * 周期清游标整表重载。先按目标族选对槽位,再退到另一种布局兜底。
      */
-    private int targetCursorScale(Connection targetConn, String schema, String table,
-                                  String column, boolean mysqlFamily) {
+    private int targetCursorScale(Connection targetConn, Long projectId, String schema,
+                                  String table, String column, boolean mysqlFamily) {
+        String key = projectId + "|" + (schema == null ? "" : schema) + "|"
+                + table.toUpperCase(java.util.Locale.ROOT) + "|"
+                + column.toUpperCase(java.util.Locale.ROOT);
+        long now = System.currentTimeMillis();
+        CachedScale cached = cursorScales.get(key);
+        if (cached != null && now - cached.at()
+                < (cached.scale() >= 0 ? CURSOR_SCALE_TTL_MS : CURSOR_SCALE_FAILED_TTL_MS)) {
+            return cached.scale();
+        }
+        int scale;
         try {
             DatabaseMetaData md = targetConn.getMetaData();
-            int scale = mysqlFamily
+            scale = mysqlFamily
                     ? columnScale(md, schema, null, table, column)
                     : columnScale(md, null, schema, table, column);
             if (scale < 0) {
@@ -1544,11 +1582,12 @@ public class DataSyncService {
                         ? columnScale(md, null, schema, table, column)
                         : columnScale(md, schema, null, table, column);
             }
-            return scale;
         } catch (SQLException e) {
             log.debug("Cannot read cursor column scale for {}.{}: {}", table, column, e.getMessage());
-            return -1;
+            scale = -1;
         }
+        cursorScales.put(key, new CachedScale(scale, now));
+        return scale;
     }
 
     private int columnScale(DatabaseMetaData md, String catalog, String schema,
@@ -2502,6 +2541,8 @@ public class DataSyncService {
         int before = targetColumnSpellings.size();
         targetColumnSpellings.keySet().removeIf(key -> key.startsWith(prefix));
         guardVerdicts.keySet().removeIf(key -> key.startsWith(prefix));
+        cursorScales.keySet().removeIf(key -> key.startsWith(prefix));
+        blobColumnsByTable.keySet().removeIf(key -> key.startsWith(prefix));
         if (targetColumnSpellings.size() != before) {
             log.info("Dropped the cached column spellings of {} after the target rejected them;"
                     + " the next cycle re-reads the catalog", targetTable);
@@ -2700,22 +2741,32 @@ public class DataSyncService {
      * <p>Unreadable metadata (or a dialect without the blob/bytea split) yields an empty set:
      * every binary value then keeps the bytea bind, which is what previous releases did.
      */
-    private static Set<String> blobColumnNames(Connection targetConn, SyncContext ctx,
-                                               String targetTable, SqlDialect targetDialect,
-                                               List<Integer> jdbcTypes) {
+    private Set<String> blobColumnNames(Connection targetConn, SyncContext ctx,
+                                        String targetTable, SqlDialect targetDialect,
+                                        List<Integer> jdbcTypes) {
         if (!targetDialect.bindsACompatibilityBlobColumns()
                 || !hasBinaryColumn(jdbcTypes)) {
             return Set.of();
         }
+        String key = ctx.projectId() + "|" + ctx.getTargetSchema() + "|"
+                + targetTable.toUpperCase(java.util.Locale.ROOT);
+        long now = System.currentTimeMillis();
+        CachedBlobColumns cached = blobColumnsByTable.get(key);
+        if (cached != null && now - cached.at() < GUARD_VERDICT_TTL_MS) {
+            return cached.names();
+        }
+        Set<String> names;
         try {
-            return TargetTableVerifier.aCompatibilityBlobColumns(targetConn,
+            names = TargetTableVerifier.aCompatibilityBlobColumns(targetConn,
                     ctx.getTargetSchema(), targetTable,
                     ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase());
         } catch (SQLException | RuntimeException e) {
             log.debug("Could not read the target column types of {} ({}); binary values keep"
                     + " the bytea bind", targetTable, e.toString());
-            return Set.of();
+            names = Set.of();
         }
+        blobColumnsByTable.put(key, new CachedBlobColumns(names, now));
+        return names;
     }
 
     /**

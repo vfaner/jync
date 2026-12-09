@@ -88,6 +88,7 @@ class DataSyncServiceTargetCursorScaleTest {
         when(countRows.getLong(1)).thenReturn(0L);
 
         SyncContext ctx = SyncContext.builder()
+                .project(project(7L))
                 .config(new SyncConfig())
                 .targetType(DatabaseType.MYSQL)
                 .targetSchema("db_b")
@@ -123,5 +124,12 @@ class DataSyncServiceTargetCursorScaleTest {
         try (Statement st = conn.createStatement()) {
             st.execute(sql);
         }
+    }
+
+    private static com.qqmu.jync.model.Project project(Long id) {
+        com.qqmu.jync.model.Project project = new com.qqmu.jync.model.Project();
+        project.setId(id);
+        project.setName("audit-fixture");
+        return project;
     }
 }

@@ -87,7 +87,10 @@ public final class RocketMqFanoutApplier implements EventApplier {
             }
             ColumnCleanser cleanser = cleansers.computeIfAbsent(binding.getTable(),
                     table -> ColumnCleanser.forTable(sourceCtx.getConfig(), table));
-            Map<String, Object> row = cleanser.apply(new java.util.LinkedHashMap<>(source));
+            // Same rule as the Kafka applier: the copy only protects the shared event row
+            // from apply()'s mutation; with no rules for this table the row goes as-is.
+            Map<String, Object> row = cleanser.isNoOp()
+                    ? source : cleanser.apply(new java.util.LinkedHashMap<>(source));
             boolean delete = event.operation() == ChangeEvent.ChangeOperation.DELETE;
             String key;
             String value;

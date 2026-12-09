@@ -182,17 +182,11 @@ public final class KafkaEventCodec {
     }
 
     private static ColumnMeta column(CdcTableBinding binding, String name) {
-        if (binding == null || binding.getMeta() == null
-                || binding.getMeta().getColumns() == null) {
+        if (binding == null) {
             return null;
         }
-        for (ColumnMeta column : binding.getMeta().getColumns()) {
-            if (column != null && column.getName() != null
-                    && column.getName().equalsIgnoreCase(name)) {
-                return column;
-            }
-        }
-        return null;
+        // Cached case-insensitive lookup on the binding: this runs per cell per row.
+        return binding.columnByName(name);
     }
 
     private static boolean isTemporal(int type, String typeName) {

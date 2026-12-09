@@ -85,7 +85,10 @@ public final class CdcRowMapper {
                             + plans.size() + " columns (stale binding after DDL?)");
         }
         boolean[] pkFlags = binding.pkColumnFlags();
-        Map<String, Object> row = new LinkedHashMap<>();
+        // PK-only rows carry one to three cells; a LinkedHashMap's ordering is never observed
+        // downstream (the fold and the binders look columns up by name), so the lighter map
+        // with room to spare avoids rehashing on the per-row delete/before-image path.
+        Map<String, Object> row = new java.util.HashMap<>(4);
         for (int i = 0; i < binlogRow.length; i++) {
             if (pkFlags[i]) {
                 ColumnPlan plan = plans.get(i);

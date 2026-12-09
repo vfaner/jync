@@ -222,9 +222,12 @@ final class CdcTransactionBuffer {
         Map<CdcTableBinding, List<Map<String, Object>>> full = new LinkedHashMap<>();
         upserts.forEach((binding, buffered) -> {
             List<Map<String, Object>> rows = new ArrayList<>(buffered.size());
-            for (Map<String, Object> row : buffered.values()) {
-                if (!isPartial(binding, CdcPrimaryKey.of(row, binding))) {
-                    rows.add(row);
+            // The buffered map is keyed by the row's primary key, so the partial check reads
+            // the entry key straight — rebuilding the PK from the row for every buffered row
+            // (100k allocations per large transaction) bought nothing.
+            for (Map.Entry<List<Object>, Map<String, Object>> entry : buffered.entrySet()) {
+                if (!isPartial(binding, entry.getKey())) {
+                    rows.add(entry.getValue());
                 }
             }
             if (!rows.isEmpty()) {

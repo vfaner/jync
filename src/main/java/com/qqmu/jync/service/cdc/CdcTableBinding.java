@@ -5,6 +5,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -64,6 +65,8 @@ public final class CdcTableBinding {
     private volatile List<CdcRowMapper.ColumnPlan> columnPlans;
     /** PK membership in {@link #columnPlans()} order, cached for the per-row key decoder. */
     private volatile boolean[] pkColumnFlags;
+    /** Case-insensitive column lookup, cached: the MQ codec canonicalizes every cell. */
+    private volatile Map<String, ColumnMeta> columnByUpperName;
 
     private CdcTableBinding(String database, String table, TableMeta meta, String targetTable,
                             Map<String, String> charsetByUpperColumn,
@@ -163,6 +166,29 @@ public final class CdcTableBinding {
      * column name and the type name several times per cell. A layout change rebuilds the
      * binding, so the plan cannot outlive the schema it describes.
      */
+    /**
+     * The column metadata for a case-insensitive name, or null. The MQ codec canonicalizes
+     * every cell of every row it writes; a linear scan over a wide table's columns per cell
+     * made that O(columns²) per row.
+     */
+    public ColumnMeta columnByName(String name) {
+        if (name == null || meta == null || meta.getColumns() == null) {
+            return null;
+        }
+        Map<String, ColumnMeta> byName = columnByUpperName;
+        if (byName == null) {
+            Map<String, ColumnMeta> built = new HashMap<>();
+            for (ColumnMeta column : meta.getColumns()) {
+                if (column != null && column.getName() != null) {
+                    built.putIfAbsent(column.getName().toUpperCase(Locale.ROOT), column);
+                }
+            }
+            byName = Map.copyOf(built);
+            columnByUpperName = byName;
+        }
+        return byName.get(name.toUpperCase(Locale.ROOT));
+    }
+
     public List<CdcRowMapper.ColumnPlan> columnPlans() {
         List<CdcRowMapper.ColumnPlan> plans = columnPlans;
         if (plans == null) {
