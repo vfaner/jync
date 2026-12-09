@@ -87,6 +87,32 @@ class EtlRunRecoveryTest {
                 eq("run-9"));
     }
 
+    /**
+     * On a multi-instance deployment another node may already have started a new run of the
+     * same batch; its fresh progress rows carry a different run id and must not be adopted
+     * as the crashed run's id (that would collide with the live run).
+     */
+    @Test
+    void aNewRunStartedByAnotherNodeIsNotAdoptedAsTheCrashedRunId() {
+        EtlProgress aggregate = progress("batch:9", null, 9L, EtlRunTrigger.MANUAL,
+                Instant.now().minus(Duration.ofMinutes(5)));
+        EtlProgress staleMember = progress("task:2", 2L, 9L, EtlRunTrigger.MANUAL,
+                Instant.now().minus(Duration.ofMinutes(5)));
+        staleMember.setBatchRunId("run-old");
+        EtlProgress freshMember = progress("task:3", 3L, 9L, EtlRunTrigger.MANUAL,
+                Instant.now());
+        freshMember.setBatchRunId("run-new");
+        when(repository.findAll()).thenReturn(List.of(aggregate, staleMember, freshMember));
+
+        recovery.recover();
+
+        verify(batches).recordCrash(eq(9L), contains("restart"), eq(EtlRunTrigger.MANUAL),
+                eq("run-old"));
+        verify(tasks).recordFailure(eq(2L), contains("restart"), eq(EtlRunTrigger.MANUAL),
+                eq("run-old"));
+        verify(tasks, never()).recordFailure(eq(3L), any(), any(), any());
+    }
+
     @Test
     void freshProgressFromAnotherNodeIsLeftAlone() {
         EtlProgress progress = progress("task:3", 3L, null, EtlRunTrigger.SCHEDULE,

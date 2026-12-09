@@ -831,6 +831,9 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
             // whole cursor was consumed, so the safe resume SCN is persisted. It is normally
             // the session high-water, but remains capped at an open transaction's start SCN
             // so a later COMMIT can still be mined from the files holding its DML.
+            // Lease first, like flushTransaction: a node that lost ownership mid-drain must
+            // not move the position the takeover node resumes from.
+            ctx.requireLease();
             positionStore.advanceScn(projectId, session.safeResumeScn());
         }
         return applied;

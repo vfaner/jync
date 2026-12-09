@@ -840,6 +840,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 }
                 if (rowsThisCall == 0 && batchSize > 0 && idleFlushLsn != null) {
                     try {
+                        // Same invariant as the commit path: a node that lost the lease mid-
+                        // drain must not move the shared slot (or the stored position) — the
+                        // takeover node may still need the WAL this would release.
+                        ctx.requireLease();
                         advanceSlot(conn, slotName, idleFlushLsn);
                         positionStore.advanceLsn(projectId, idleFlushLsn);
                         committedLsn = idleFlushLsn;

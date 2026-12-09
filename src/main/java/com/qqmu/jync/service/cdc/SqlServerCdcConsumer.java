@@ -860,6 +860,9 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         // advanceLsn is monotonic and a no-op when a flush in this window already wrote a
         // later LSN, so data-first order is preserved (flushTransaction runs above).
         if (running && !Thread.currentThread().isInterrupted()) {
+            // Lease first, like flushTransaction: a node that lost ownership mid-scan must
+            // not move the position the takeover node resumes from.
+            ctx.requireLease();
             // Not necessarily maxLsn: a scan that stopped at its row budget leaves the
             // interval above its last complete transaction for the next cycle. Persisting
             // maxLsn would silently skip it after a restart.

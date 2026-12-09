@@ -57,7 +57,7 @@ public class EtlRunRecovery {
                 continue;   // 可能是同集群另一个节点在跑
             }
             try {
-                recoverOne(progress);
+                recoverOne(progress, rows, cutoff);
             } catch (RuntimeException e) {
                 log.warn("Could not recover interrupted ETL progress {}: {}",
                         progress.getProgressKey(), e.toString());
@@ -65,7 +65,7 @@ public class EtlRunRecovery {
         }
     }
 
-    private void recoverOne(EtlProgress progress) {
+    private void recoverOne(EtlProgress progress, List<EtlProgress> rows, Instant cutoff) {
         EtlRunTrigger trigger = parseTrigger(progress.getTriggerType());
         String key = progress.getProgressKey() == null ? "" : progress.getProgressKey();
         boolean batchAggregate = key.startsWith("batch:") && progress.getBatchId() != null;
@@ -74,7 +74,7 @@ public class EtlRunRecovery {
             // wrote the EtlBatchRun row (that happens at the end). Reuse that id for the
             // recovered run so the members' history links to it instead of a phantom.
             batchService.recordCrash(progress.getBatchId(), DETAIL, trigger,
-                    interruptedRunId(progress.getBatchId()));
+                    interruptedRunId(progress.getBatchId(), rows, cutoff));
         } else if (progress.getTaskId() != null) {
             // 批次成员的进度行也走这里：成员自己的历史同样需要一条失败记录。
             taskService.recordFailure(progress.getTaskId(), DETAIL, trigger,
@@ -86,18 +86,24 @@ public class EtlRunRecovery {
                 progress.getProgressKey());
     }
 
-    /** The run id the interrupted batch had assigned to its member progress rows, if any. */
-    private String interruptedRunId(Long batchId) {
-        try {
-            for (com.qqmu.jync.model.EtlProgress other : progressRepository.findAll()) {
-                if (batchId.equals(other.getBatchId()) && other.getBatchRunId() != null
-                        && !other.getBatchRunId().isBlank()) {
-                    return other.getBatchRunId();
-                }
+    /**
+     * The run id the interrupted batch had assigned to its member progress rows, if any.
+     *
+     * <p>Only STALE rows count: on a multi-instance deployment another node may already have
+     * started a new run of the same batch, and adopting that run's id would collide with the
+     * live run while this node's member records keep pointing at the crashed one. The rows
+     * are the ones {@link #recover()} already loaded — no second table scan.
+     */
+    private static String interruptedRunId(Long batchId, List<EtlProgress> rows,
+                                           Instant cutoff) {
+        for (EtlProgress other : rows) {
+            if (!batchId.equals(other.getBatchId()) || other.getBatchRunId() == null
+                    || other.getBatchRunId().isBlank()) {
+                continue;
             }
-        } catch (RuntimeException e) {
-            log.debug("Could not read the interrupted batch {} run id: {}",
-                    batchId, e.getMessage());
+            if (other.getHeartbeatAt() == null || !other.getHeartbeatAt().isAfter(cutoff)) {
+                return other.getBatchRunId();
+            }
         }
         return null;
     }

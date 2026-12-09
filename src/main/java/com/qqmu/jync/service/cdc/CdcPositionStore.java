@@ -527,7 +527,17 @@ public class CdcPositionStore {
                 return true;
             }
             try {
-                persist(projectId, pending, clock.getAsLong());
+                // Same boundary as flush(): persist() is on this bean, so its REQUIRES_NEW
+                // annotation never proxies through a self-call. Without the template the
+                // writes ride whatever the pool's auto-commit happens to be — fine by
+                // default, a silent loss on a deployment that turned auto-commit off.
+                if (transactionManager != null) {
+                    new org.springframework.transaction.support.TransactionTemplate(transactionManager)
+                            .executeWithoutResult(status -> persist(projectId, pending,
+                                    clock.getAsLong()));
+                } else {
+                    persist(projectId, pending, clock.getAsLong());
+                }
                 return true;
             } catch (RuntimeException e) {
                 log.warn("CDC position for project {} could not be persisted before an"
