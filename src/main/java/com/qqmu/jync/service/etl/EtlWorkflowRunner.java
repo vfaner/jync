@@ -893,6 +893,17 @@ public class EtlWorkflowRunner {
                         return;
                     }
                 }
+                // A cancel (or a lease takeover) that lands during the delay must stop the
+                // next attempt here — waiting for the coordinator's ~1s poll can be too late
+                // for a non-idempotent SCRIPT that would otherwise commit after the click.
+                if (cancelled(nodeRun)) {
+                    skip(nodeRun, CANCEL_REASON);
+                    return;
+                }
+                if (guard.isLeaseLost(workflowKey(workflowId))) {
+                    skip(nodeRun, "error.etl.workflow.leaseLost");
+                    return;
+                }
             }
             boolean success = false;
             boolean terminal = false;

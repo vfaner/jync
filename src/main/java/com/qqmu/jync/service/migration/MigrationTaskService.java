@@ -87,6 +87,11 @@ public class MigrationTaskService {
         return guard.isRunning(id);
     }
 
+    /** Batch form for the list page: one lease read for every row. */
+    public java.util.Set<Long> runningIds(java.util.Collection<Long> ids) {
+        return guard.runningIds(ids);
+    }
+
     @Transactional
     public MigrationTask save(MigrationTaskForm form, ObjectNode formOptions,
                               AccessGuard actor) {

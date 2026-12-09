@@ -58,6 +58,28 @@ public class MigrationExecutionGuard {
         return running.containsKey(taskId) || leases.isLeased(migrationKey(taskId));
     }
 
+    /**
+     * The running subset of {@code taskIds} for a list page: local slots plus one batched
+     * lease read, instead of a lease SELECT per row.
+     */
+    public java.util.Set<Long> runningIds(java.util.Collection<Long> taskIds) {
+        if (taskIds == null || taskIds.isEmpty()) {
+            return java.util.Set.of();
+        }
+        Map<String, Long> byKey = new java.util.HashMap<>();
+        for (Long taskId : taskIds) {
+            byKey.put(migrationKey(taskId), taskId);
+        }
+        java.util.Set<Long> live = new java.util.HashSet<>();
+        for (String key : leases.liveKeys(byKey.keySet())) {
+            Long taskId = byKey.get(key);
+            if (taskId != null) {
+                live.add(taskId);
+            }
+        }
+        return live;
+    }
+
     /** Returns the token for a locally running task, or null when this node has no run. */
     public MigrationCancellation cancellation(Long taskId) {
         return running.get(taskId);

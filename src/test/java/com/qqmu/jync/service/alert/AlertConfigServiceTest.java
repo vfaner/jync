@@ -550,6 +550,31 @@ class AlertConfigServiceTest {
                 .hasMessage("error.alert.email.from.invalid");
     }
 
+    /**
+     * The CSV lands in a varchar(1024): a few long-but-valid addresses would otherwise pass
+     * validation and die at persist with a 500, saving nothing.
+     */
+    @Test
+    void aRecipientListLongerThanTheColumnIsRefused() {
+        when(repository.findById(AlertConfigService.SINGLETON_ID)).thenReturn(Optional.empty());
+        AlertConfigForm form = emailForm();
+        StringBuilder addresses = new StringBuilder();
+        String domain = "@example.com";
+        String local = "x".repeat(60);
+        for (int i = 0; i < 15; i++) {
+            if (i > 0) {
+                addresses.append(',');
+            }
+            addresses.append(i).append(local + i).append(domain);
+        }
+        assertThat(addresses.length()).isGreaterThan(AlertConfigService.MAX_RECIPIENTS_LENGTH);
+        form.setEmailRecipients(addresses.toString());
+
+        assertThatThrownBy(() -> service.save(form))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.alert.email.recipients.tooLong");
+    }
+
     @Test
     void anOutOfRangePortIsRefused() {
         when(repository.findById(AlertConfigService.SINGLETON_ID)).thenReturn(Optional.empty());

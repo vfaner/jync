@@ -733,6 +733,16 @@ class ConfigImportServiceTest {
         config.setId(1L);
         config.setEnabled(true);
         config.setWebhookUrl(cryptoUtil.encrypt("https://hook.example.com/one"));
+        // The email channel travels with the singleton, password included (re-encrypted
+        // under the target instance's key — same rule as the webhook secret).
+        config.setEmailEnabled(true);
+        config.setSmtpHost("smtp.example.com");
+        config.setSmtpPort(465);
+        config.setSmtpSecurity(com.qqmu.jync.model.SmtpSecurity.SSL);
+        config.setSmtpUsername("alert");
+        config.setSmtpPassword(cryptoUtil.encrypt("mail-pass-123"));
+        config.setEmailFrom("jync@example.com");
+        config.setEmailRecipients("ops@example.com");
         alertConfig.save(config);
 
         byte[] pkg = export(false).bytes();
@@ -749,6 +759,15 @@ class ConfigImportServiceTest {
                     assertThat(restored.isEnabled()).isTrue();
                     assertThat(cryptoUtil.decrypt(restored.getWebhookUrl()))
                             .isEqualTo("https://hook.example.com/one");
+                    assertThat(restored.emailEnabledOrFalse()).isTrue();
+                    assertThat(restored.getSmtpHost()).isEqualTo("smtp.example.com");
+                    assertThat(restored.getSmtpPort()).isEqualTo(465);
+                    assertThat(restored.getSmtpSecurity())
+                            .isEqualTo(com.qqmu.jync.model.SmtpSecurity.SSL);
+                    assertThat(restored.getEmailFrom()).isEqualTo("jync@example.com");
+                    assertThat(restored.getEmailRecipients()).isEqualTo("ops@example.com");
+                    assertThat(cryptoUtil.decrypt(restored.getSmtpPassword()))
+                            .isEqualTo("mail-pass-123");
                 });
     }
 

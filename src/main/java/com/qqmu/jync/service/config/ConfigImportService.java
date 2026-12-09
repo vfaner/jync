@@ -530,7 +530,7 @@ public class ConfigImportService {
             aiProviders.save(provider);
         }
 
-        saveAlertConfig(content.alertConfig(), secrets.alertWebhook);
+        saveAlertConfig(content.alertConfig(), secrets.alertWebhook, secrets.alertSmtpPassword);
         saveOaAuthConfig(content.oaAuthConfig(), secrets.oaSecret);
 
         int[] userCounts = mergeUsers(content.users());
@@ -833,12 +833,17 @@ public class ConfigImportService {
         }
         secrets.alertWebhook = translator.toTargetKey(content.alertConfig().webhookUrl(),
                 sourcePassword, sourceSalt);
+        // Same credential rule as the webhook: the SMTP password travels as ciphertext under
+        // the package's key and is re-encrypted under this instance's before it can be used.
+        secrets.alertSmtpPassword = translator.toTargetKey(
+                content.alertConfig().smtpPassword(), sourcePassword, sourceSalt);
         secrets.oaSecret = translator.toTargetKey(content.oaAuthConfig().secretHeaderValue(),
                 sourcePassword, sourceSalt);
         return secrets;
     }
 
-    private void saveAlertConfig(ConfigPackageDtos.AlertConfigDto dto, String webhook) {
+    private void saveAlertConfig(ConfigPackageDtos.AlertConfigDto dto, String webhook,
+                                 String smtpPassword) {
         AlertConfig config = alertConfig.findById(SINGLETON_ID).orElseGet(() -> {
             // The singleton's id is assigned by hand; there is no sequence to generate it.
             AlertConfig fresh = new AlertConfig();
@@ -851,6 +856,14 @@ public class ConfigImportService {
         config.setCategories(dto.categories());
         config.setCooldownMinutes(dto.cooldownMinutes());
         config.setLanguage(dto.language());
+        config.setEmailEnabled(dto.emailEnabled());
+        config.setSmtpHost(dto.smtpHost());
+        config.setSmtpPort(dto.smtpPort());
+        config.setSmtpSecurity(dto.smtpSecurity());
+        config.setSmtpUsername(dto.smtpUsername());
+        config.setSmtpPassword(smtpPassword);
+        config.setEmailFrom(dto.emailFrom());
+        config.setEmailRecipients(dto.emailRecipients());
         // The import writes through the repository, bypassing AlertConfigService.save, so the
         // page's rules are applied here instead. The key is all the page learns: the values in
         // the package (including the webhook) must not reach a view or a log.
@@ -1124,6 +1137,7 @@ public class ConfigImportService {
         private final Map<Long, String> migrationApiKey = new HashMap<>();
         private final Map<Long, String> aiApiKey = new HashMap<>();
         private String alertWebhook;
+        private String alertSmtpPassword;
         private String oaSecret;
     }
 

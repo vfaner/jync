@@ -356,10 +356,12 @@ public class EtlWorkflowController {
         }
         // The table keeps the newest five like the ETL task page (the rest lives in the
         // change log); the trend chart below reads the window the range selector asks for.
+        // The two loads are separate on purpose: filtering the table by the trend window
+        // emptied it whenever an idle workflow's last run fell outside the range.
         Instant trendSince = EtlTrendChart.since(range);
+        List<EtlWorkflowRun> runs = service.runsOf(id, (Instant) null, 5);
         List<EtlWorkflowRun> recentRuns = service.runsOf(id, trendSince,
                 trendLimit(range));
-        List<EtlWorkflowRun> runs = recentRuns.stream().limit(5).toList();
         EtlWorkflowRun selected;
         if (run == null) {
             selected = runs.isEmpty() ? null : runs.get(0);

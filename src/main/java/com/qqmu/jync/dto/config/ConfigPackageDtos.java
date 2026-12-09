@@ -7,6 +7,7 @@ import com.qqmu.jync.model.AiProtocol;
 import com.qqmu.jync.model.AiReasoningEffort;
 import com.qqmu.jync.model.AlertCategory;
 import com.qqmu.jync.model.AlertWebhookFormat;
+import com.qqmu.jync.model.SmtpSecurity;
 import com.qqmu.jync.model.ConnectionRole;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlTargetKind;
@@ -239,7 +240,17 @@ public final class ConfigPackageDtos {
                                  AlertWebhookFormat format,
                                  String categories,
                                  Integer cooldownMinutes,
-                                 String language) {
+                                 String language,
+                                 // Email channel; every field is nullable so packages written
+                                 // before it existed still parse (email reads as off).
+                                 Boolean emailEnabled,
+                                 String smtpHost,
+                                 Integer smtpPort,
+                                 SmtpSecurity smtpSecurity,
+                                 String smtpUsername,
+                                 String smtpPassword,
+                                 String emailFrom,
+                                 String emailRecipients) {
     }
 
     public record OaAuthConfigDto(boolean enabled,

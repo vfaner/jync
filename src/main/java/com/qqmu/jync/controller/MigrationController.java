@@ -90,9 +90,13 @@ public class MigrationController {
             return "redirect:/migrations";
         }
         List<MigrationTask> tasks = taskService.findByType(resolved);
+        // One batched lease read for the whole list (isRunning per row would issue one
+        // SELECT per task on every page load).
+        java.util.Set<Long> live = taskService.runningIds(
+                tasks.stream().map(MigrationTask::getId).toList());
         Map<Long, Boolean> running = new HashMap<>();
         for (MigrationTask task : tasks) {
-            running.put(task.getId(), taskService.isRunning(task.getId()));
+            running.put(task.getId(), live.contains(task.getId()));
         }
         model.addAttribute("type", resolved);
         model.addAttribute("tasks", tasks);

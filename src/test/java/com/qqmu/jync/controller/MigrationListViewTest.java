@@ -46,8 +46,8 @@ class MigrationListViewTest {
         when(taskService.findByType(MigrationType.ES_TO_EASYSEARCH))
                 .thenReturn(List.of(task(9L, "nightly", "0 0 3 * * *"),
                         task(10L, "idle", "0 0 4 * * *")));
-        when(taskService.isRunning(9L)).thenReturn(true);
-        when(taskService.isRunning(10L)).thenReturn(false);
+        // The list now asks once for the running subset (one batched lease read), not per row.
+        when(taskService.runningIds(List.of(9L, 10L))).thenReturn(java.util.Set.of(9L));
 
         String page = mvc.perform(get("/migrations/es-to-easysearch").with(asAdmin()))
                 .andExpect(status().isOk())

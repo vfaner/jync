@@ -53,6 +53,8 @@ public class AlertConfigService {
     /** The email channel's field ceilings; an alert list is not a mailing list. */
     static final int MAX_EMAIL_FIELD_LENGTH = 255;
     static final int MAX_RECIPIENTS = 20;
+    /** Matches the email_recipients column; the joined CSV must fit or the save dies at persist. */
+    static final int MAX_RECIPIENTS_LENGTH = 1024;
     private static final Pattern RECIPIENT_SPLIT = Pattern.compile("[,;\\s]+");
 
     private final AlertConfigRepository repository;
@@ -319,10 +321,15 @@ public class AlertConfigService {
     /** Splits and validates a typed recipient list; refuses anything that is not an address. */
     static List<String> parseRecipients(String raw) {
         List<String> recipients = new ArrayList<>();
+        int joinedLength = 0;
         for (String part : splitRecipients(raw)) {
             validateAddress(part, "error.alert.email.recipients.invalid");
             if (recipients.size() >= MAX_RECIPIENTS) {
                 throw new IllegalArgumentException("error.alert.email.recipients.tooMany");
+            }
+            joinedLength += part.length() + (recipients.isEmpty() ? 0 : 1);
+            if (joinedLength > MAX_RECIPIENTS_LENGTH) {
+                throw new IllegalArgumentException("error.alert.email.recipients.tooLong");
             }
             recipients.add(part);
         }

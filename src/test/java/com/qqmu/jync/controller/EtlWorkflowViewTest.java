@@ -516,6 +516,34 @@ class EtlWorkflowViewTest {
                 principal, null, principal.getAuthorities()));
     }
 
+    /**
+     * The range selector only re-windows the trend chart. A workflow whose last run is older
+     * than the selected window must still show that run in the history table and the monitor.
+     */
+    @Test
+    void theRangeSelectorDoesNotEmptyTheRunTable() throws Exception {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(3L);
+        workflow.setName("idle");
+        workflow.setOwnerUsername("admin");
+        when(workflowService.findById(3L)).thenReturn(Optional.of(workflow));
+        EtlWorkflowRun old = new EtlWorkflowRun();
+        old.setId(9L);
+        old.setWorkflowId(3L);
+        old.setStatus(EtlWorkflowRunStatus.SUCCESS);
+        old.setStartedAt(Instant.parse("2026-11-01T00:00:00Z"));
+        when(workflowService.runsOf(eq(3L), org.mockito.ArgumentMatchers.<Instant>isNull(),
+                anyInt())).thenReturn(List.of(old));
+        // The trend window (7d) has nothing: the run is a month old.
+        when(workflowService.runsOf(eq(3L),
+                org.mockito.ArgumentMatchers.any(Instant.class),
+                anyInt())).thenReturn(List.of());
+
+        String html = page("/etl/workflows/3?range=7d");
+
+        assertThat(html).contains("idle", "#9");
+    }
+
     @Test
     void aFailedRunOffersResumeAndTheEndpointStartsANewRun() throws Exception {
         EtlWorkflow workflow = new EtlWorkflow();
