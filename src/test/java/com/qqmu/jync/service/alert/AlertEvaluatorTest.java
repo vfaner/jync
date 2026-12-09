@@ -406,6 +406,21 @@ class AlertEvaluatorTest {
         verify(emailNotifier).send(eq(EMAIL), eq("alert.email.subject"), anyString());
     }
 
+    /** A secret stored under a foreign crypto key disables just that channel, not both. */
+    @Test
+    void anUnreadableEmailSecretDoesNotSilenceTheWebhook() {
+        when(configService.emailSettingsOrNull())
+                .thenThrow(new IllegalStateException("stored password cannot be decrypted"));
+        when(collector.collect(any())).thenReturn(List.of(event(AlertCategory.SYNC_FAILURE)));
+        when(stateRepository.findByCategoryAndProjectIdAndObjectKey(
+                AlertCategory.SYNC_FAILURE, 1L, "EVENTS")).thenReturn(Optional.empty());
+
+        evaluator.evaluate();
+
+        sendWasCalled();
+        verify(emailNotifier, never()).send(any(), anyString(), anyString());
+    }
+
     @Test
     void withNoChannelAtAllTheRoundStaysQuiet() {
         when(configService.webhookUrlOrNull()).thenReturn(null);

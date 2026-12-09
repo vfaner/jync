@@ -766,7 +766,16 @@ public class DataSourceManager {
     }
 
     /** Refuses dangerous driver properties anywhere in the assembled URL (custom or preset). */
-    private void rejectDangerousUrlProperties(String url, String connectionName) {
+    /**
+     * Save-time gate for a typed custom URL: the same rule {@link #buildJdbcUrl} enforces at
+     * open time, applied while the operator is still on the form (instead of the connection
+     * failing later with a less obvious context).
+     */
+    public static void validateCustomUrl(String url, String connectionName) {
+        rejectDangerousUrlProperties(url, connectionName);
+    }
+
+    private static void rejectDangerousUrlProperties(String url, String connectionName) {
         if (url == null) {
             return;
         }

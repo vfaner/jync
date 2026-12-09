@@ -575,6 +575,58 @@ class AlertConfigServiceTest {
                 .hasMessage("error.alert.email.recipients.tooLong");
     }
 
+    /**
+     * Either channel alone may carry the alerts: a deployment that only has a mailbox (no
+     * chat webhook) must be able to switch alerting on.
+     */
+    @Test
+    void emailAloneMayCarryTheAlerts() {
+        when(repository.findById(AlertConfigService.SINGLETON_ID)).thenReturn(Optional.empty());
+        AlertConfigForm form = emailForm();
+        form.setWebhookUrl(null);
+
+        service.save(form);
+
+        ArgumentCaptor<AlertConfig> saved = ArgumentCaptor.forClass(AlertConfig.class);
+        verify(repository).save(saved.capture());
+        assertThat(saved.getValue().isEnabled()).isTrue();
+        assertThat(saved.getValue().getWebhookUrl()).isNull();
+        assertThat(saved.getValue().emailEnabledOrFalse()).isTrue();
+    }
+
+    /** With no webhook, an incomplete email draft fails with its own precise key. */
+    @Test
+    void anIncompleteEmailDraftFailsWithItsOwnKey() {
+        when(repository.findById(AlertConfigService.SINGLETON_ID)).thenReturn(Optional.empty());
+        AlertConfigForm form = emailForm();
+        form.setWebhookUrl(null);
+        form.setSmtpHost(null);
+
+        assertThatThrownBy(() -> service.save(form))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.alert.email.host.required");
+    }
+
+    /**
+     * The test button must mirror the save rule: ticking "clear the stored password" means
+     * the next save has none, so a test that silently used the stored one would report a
+     * success the save then rejects.
+     */
+    @Test
+    void theEmailTestIgnoresTheStoredPasswordWhenTheClearBoxIsTicked() {
+        when(repository.findById(AlertConfigService.SINGLETON_ID)).thenReturn(Optional.empty());
+        service.save(emailForm());
+
+        AlertConfigForm testForm = emailForm();
+        testForm.setSmtpPassword(null);
+        testForm.setSmtpUsername(null); // anonymous relay: no password is legitimate
+        testForm.setClearSmtpPassword(true);
+
+        // The clear box wins over the stored secret: the draft sends anonymously, and a
+        // subsequent save would drop the credential too.
+        assertThat(service.emailSettingsForTest(testForm).password()).isNull();
+    }
+
     @Test
     void anOutOfRangePortIsRefused() {
         when(repository.findById(AlertConfigService.SINGLETON_ID)).thenReturn(Optional.empty());

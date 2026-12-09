@@ -286,7 +286,7 @@ class AlertSettingsViewTest {
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
 
-        assertThat(page).contains("启用告警时必须填写 Webhook 地址");
+        assertThat(page).contains("启用告警时必须配置 Webhook 地址或邮件通道");
     }
 
     /**

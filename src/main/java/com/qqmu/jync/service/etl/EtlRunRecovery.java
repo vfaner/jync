@@ -70,7 +70,11 @@ public class EtlRunRecovery {
         String key = progress.getProgressKey() == null ? "" : progress.getProgressKey();
         boolean batchAggregate = key.startsWith("batch:") && progress.getBatchId() != null;
         if (batchAggregate) {
-            batchService.recordCrash(progress.getBatchId(), DETAIL, trigger);
+            // The killed process assigned a run id to its member progress rows but never
+            // wrote the EtlBatchRun row (that happens at the end). Reuse that id for the
+            // recovered run so the members' history links to it instead of a phantom.
+            batchService.recordCrash(progress.getBatchId(), DETAIL, trigger,
+                    interruptedRunId(progress.getBatchId()));
         } else if (progress.getTaskId() != null) {
             // 批次成员的进度行也走这里：成员自己的历史同样需要一条失败记录。
             taskService.recordFailure(progress.getTaskId(), DETAIL, trigger,
@@ -80,6 +84,22 @@ public class EtlRunRecovery {
         log.warn("Recovered interrupted ETL {} ({}) as FAILED",
                 batchAggregate ? "batch " + progress.getBatchId() : "task " + progress.getTaskId(),
                 progress.getProgressKey());
+    }
+
+    /** The run id the interrupted batch had assigned to its member progress rows, if any. */
+    private String interruptedRunId(Long batchId) {
+        try {
+            for (com.qqmu.jync.model.EtlProgress other : progressRepository.findAll()) {
+                if (batchId.equals(other.getBatchId()) && other.getBatchRunId() != null
+                        && !other.getBatchRunId().isBlank()) {
+                    return other.getBatchRunId();
+                }
+            }
+        } catch (RuntimeException e) {
+            log.debug("Could not read the interrupted batch {} run id: {}",
+                    batchId, e.getMessage());
+        }
+        return null;
     }
 
     private static EtlRunTrigger parseTrigger(String value) {

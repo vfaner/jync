@@ -228,6 +228,55 @@ class EtlWorkflowServiceTest {
      * The column is varchar(500); an over-long but syntactically valid expression used to pass
      * validation and die at persist with a 500. The import path already enforced the bound.
      */
+    /**
+     * The runner re-checks a SCRIPT node's connection against the workflow OWNER, so an
+     * admin editing another user's workflow must not bind a connection that owner's
+     * scheduled runs will always refuse — the save must fail, not the run.
+     */
+    @Test
+    void anAdminCannotBindAConnectionTheWorkflowOwnerCannotUse() {
+        com.qqmu.jync.model.EtlWorkflow existing = new com.qqmu.jync.model.EtlWorkflow();
+        existing.setId(3L);
+        existing.setName("owned-by-ops");
+        existing.setOwnerUsername("ops");
+        when(workflows.findById(3L)).thenReturn(java.util.Optional.of(existing));
+
+        com.qqmu.jync.model.DatabaseConfig adminConnection =
+                new com.qqmu.jync.model.DatabaseConfig();
+        adminConnection.setId(5L);
+        adminConnection.setName("admin-db");
+        adminConnection.setType(com.qqmu.jync.model.DatabaseType.MYSQL);
+        adminConnection.setOwnerUsername("admin");
+        com.qqmu.jync.service.DatabaseConfigService configs =
+                mock(com.qqmu.jync.service.DatabaseConfigService.class);
+        when(configs.findById(5L)).thenReturn(java.util.Optional.of(adminConnection));
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                service, "databaseConfigs", configs);
+
+        com.qqmu.jync.model.AppUser opsUser = new com.qqmu.jync.model.AppUser();
+        opsUser.setUsername("ops");
+        opsUser.setRole(com.qqmu.jync.model.UserRole.OPS);
+        com.qqmu.jync.repository.AppUserRepository users =
+                mock(com.qqmu.jync.repository.AppUserRepository.class);
+        when(users.findByUsername("ops")).thenReturn(java.util.Optional.of(opsUser));
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "users", users);
+
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setId(3L);
+        form.setName("owned-by-ops");
+        EtlWorkflowForm.Node script = new EtlWorkflowForm.Node();
+        script.setKey("s");
+        script.setKind("SCRIPT");
+        script.setScriptConnectionId(5L);
+        script.setScriptSql("UPDATE t SET a = 1");
+        form.getNodes().add(script);
+
+        assertThatThrownBy(() -> service.save(form,
+                AccessGuard.of("admin", com.qqmu.jync.model.UserRole.ADMIN)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.ownership.reference:admin-db");
+    }
+
     @Test
     void anOverLongConditionIsRefusedBeforeSaving() {
         EtlWorkflowForm form = new EtlWorkflowForm();

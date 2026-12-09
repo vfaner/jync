@@ -1412,6 +1412,17 @@ public class EtlBatchService {
     }
 
     void recordCrash(Long batchId, String detail, EtlRunTrigger trigger) {
+        recordCrash(batchId, detail, trigger, null);
+    }
+
+    /**
+     * Crash history for a run the killed process never persisted.
+     *
+     * @param runId the id the killed run had assigned to its member rows, so their history
+     *              links to this recovered run instead of a phantom row; {@code null} mints
+     *              a fresh one
+     */
+    void recordCrash(Long batchId, String detail, EtlRunTrigger trigger, String runId) {
         try {
             batchRepository.findById(batchId).ifPresent(batch -> {
                 Instant now = Instant.now();
@@ -1423,7 +1434,8 @@ public class EtlBatchService {
                 // A crash before the member loop still has to appear in history and in the
                 // failure views; the batch row alone is not a run.
                 EtlBatchRun run = new EtlBatchRun();
-                run.setRunId(UUID.randomUUID().toString());
+                run.setRunId(runId == null || runId.isBlank()
+                        ? UUID.randomUUID().toString() : runId);
                 run.setBatchId(batchId);
                 run.setStartedAt(now);
                 run.setFinishedAt(now);

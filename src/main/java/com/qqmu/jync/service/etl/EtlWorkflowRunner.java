@@ -690,7 +690,30 @@ public class EtlWorkflowRunner {
                 if (submitted) {
                     queueFullDeadline = 0L;
                 }
-                futures.values().removeIf(CompletableFuture::isDone);
+                // Observe completed futures before dropping them: a node that threw before
+                // persisting its terminal row (the terminal write failed twice) completes
+                // exceptionally, and silently discarding it would let finish() see no
+                // FAILED row and report the run SUCCESS with the row still RUNNING.
+                var done = futures.entrySet().iterator();
+                while (done.hasNext()) {
+                    var entry = done.next();
+                    if (!entry.getValue().isDone()) {
+                        continue;
+                    }
+                    try {
+                        entry.getValue().join();
+                    } catch (java.util.concurrent.CompletionException e) {
+                        Throwable cause = e.getCause();
+                        if (cause instanceof RuntimeException runtime) {
+                            throw runtime;
+                        }
+                        if (cause == null) {
+                            throw new IllegalStateException(e.toString());
+                        }
+                        throw new IllegalStateException(cause);
+                    }
+                    done.remove();
+                }
                 boolean anyWaiting = state.stream().anyMatch(nodeRun
                         -> nodeRun.getStatus() == EtlWorkflowNodeStatus.WAITING);
                 if (rejected && futures.isEmpty() && anyWaiting) {
@@ -1125,7 +1148,11 @@ public class EtlWorkflowRunner {
         }
         boolean anyFailed = false;
         for (EtlWorkflowNodeRun nodeRun : nodeRuns.findByRunIdOrderByIdAsc(runId)) {
-            if (nodeRun.getStatus() == EtlWorkflowNodeStatus.FAILED) {
+            if (nodeRun.getStatus() == EtlWorkflowNodeStatus.FAILED
+                    // A row still RUNNING/WAITING at finish means the coordinator lost track
+                    // of it (e.g. an exceptional future); reporting SUCCESS would hide it.
+                    || nodeRun.getStatus() == EtlWorkflowNodeStatus.RUNNING
+                    || nodeRun.getStatus() == EtlWorkflowNodeStatus.WAITING) {
                 anyFailed = true;
             }
         }

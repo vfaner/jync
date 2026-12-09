@@ -137,7 +137,10 @@ public class AlertConfigService {
         }
         boolean willHaveUrl = typed != null || (!form.isClearWebhookUrl()
                 && hasReadableStoredUrl(config));
-        if (form.isEnabled() && !willHaveUrl) {
+        // Either channel alone may carry the alerts: the evaluator sends them independently.
+        // With email switched on, the fields are validated by applyEmail below with precise
+        // error keys; the gate here only refuses "enabled with no channel at all".
+        if (form.isEnabled() && !willHaveUrl && !form.isEmailEnabled()) {
             throw new IllegalArgumentException("error.alert.url.required");
         }
 
@@ -285,8 +288,12 @@ public class AlertConfigService {
         }
         String username = requireShortField(form.getSmtpUsername(),
                 "error.alert.email.username.invalid");
+        // Mirror the save rule: an explicit "clear the stored password" wins over the stored
+        // one, so testing after ticking the box cannot report success with a credential the
+        // next save would reject or drop.
         String password = StringUtils.hasText(form.getSmtpPassword())
-                ? form.getSmtpPassword() : storedSmtpPasswordOrNull();
+                ? form.getSmtpPassword()
+                : (form.isClearSmtpPassword() ? null : storedSmtpPasswordOrNull());
         if (username != null && !StringUtils.hasText(password)) {
             throw new IllegalArgumentException("error.alert.email.password.required");
         }

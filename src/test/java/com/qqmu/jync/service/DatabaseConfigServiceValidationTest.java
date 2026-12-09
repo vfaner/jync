@@ -162,6 +162,22 @@ class DatabaseConfigServiceValidationTest {
         verify(repository).save(any());
     }
 
+    /**
+     * A custom URL can carry driver properties the extra-param blacklist never sees —
+     * plaintext credentials above all. It must be refused on the form, not fail the
+     * connection on every open after an upgrade.
+     */
+    @Test
+    void aCustomUrlCarryingPlaintextCredentialsIsRefusedAtSave() {
+        DatabaseConfig c = preset(DatabaseType.TDENGINE, null);
+        c.setCustomUrl("jdbc:TAOS://localhost:6030?user=root&password=plain");
+
+        assertThatThrownBy(() -> service.save(c, null, null, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.connection.url.unsafe");
+        verify(repository, never()).save(any());
+    }
+
     @Test
     void missingRoleIsRejected() {
         DatabaseConfig c = preset(DatabaseType.MYSQL, null);

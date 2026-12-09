@@ -189,6 +189,13 @@ public class DatabaseConfigService {
         requireAdminForCustomJar(config, existing == null ? null : existing.getCustomJarPath(),
                 actor);
         validate(config);
+        // A custom URL can carry driver properties the extra-param blacklist never sees
+        // (plaintext credentials above all). Refuse it here, on the form, instead of letting
+        // the connection fail on every open with a runtime-only error.
+        if (org.springframework.util.StringUtils.hasText(config.getCustomUrl())) {
+            com.qqmu.jync.service.connection.DataSourceManager.validateCustomUrl(
+                    config.getCustomUrl().trim(), config.getName());
+        }
         // The mining account exists only for an Oracle source: every other type/role hides
         // the two fields (so the username arrives null) and never reads them. Clearing both
         // keeps a hidden ciphertext from surviving a type/role switch and being silently

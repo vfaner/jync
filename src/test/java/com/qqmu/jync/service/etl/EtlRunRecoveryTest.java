@@ -47,8 +47,31 @@ class EtlRunRecoveryTest {
 
         recovery.recover();
 
-        verify(batches).recordCrash(eq(9L), contains("restart"), eq(EtlRunTrigger.MANUAL));
+        verify(batches).recordCrash(eq(9L), contains("restart"), eq(EtlRunTrigger.MANUAL),
+                isNull());
         verify(repository).deleteById("batch:9");
+    }
+
+    /**
+     * The killed process assigned a run id to its member progress rows but never persisted
+     * the EtlBatchRun row; the recovered run must adopt that id, or every member's history
+     * links to a phantom run.
+     */
+    @Test
+    void recoveredBatchRunAdoptsTheInterruptedRunId() {
+        EtlProgress aggregate = progress("batch:9", null, 9L, EtlRunTrigger.MANUAL,
+                Instant.now().minus(Duration.ofMinutes(5)));
+        EtlProgress member = progress("task:2", 2L, 9L, EtlRunTrigger.MANUAL,
+                Instant.now().minus(Duration.ofMinutes(5)));
+        member.setBatchRunId("run-9");
+        when(repository.findAll()).thenReturn(List.of(aggregate, member));
+
+        recovery.recover();
+
+        verify(batches).recordCrash(eq(9L), contains("restart"), eq(EtlRunTrigger.MANUAL),
+                eq("run-9"));
+        verify(tasks).recordFailure(eq(2L), contains("restart"), eq(EtlRunTrigger.MANUAL),
+                eq("run-9"));
     }
 
     @Test

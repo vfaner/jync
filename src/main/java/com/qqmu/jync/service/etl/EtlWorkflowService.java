@@ -81,6 +81,11 @@ public class EtlWorkflowService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.alert.AlertConfigService alertConfigs;
 
+    /** Optional so unit tests keep building the service directly; the save-time SCRIPT
+     *  ownership check then runs as the workflow owner, exactly like the runner does. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.AppUserRepository users;
+
     /**
      * Structure snapshot (definition + node/edge rows + task names) for the workflow monitor.
      * The 5-second card refresh only needs the live node rows; the structure changes on save /
@@ -298,12 +303,19 @@ public class EtlWorkflowService {
             // A JSON body with "edges": null is an empty graph, not a 500 from the validator.
             form.setEdges(new ArrayList<>());
         }
-        validate(form, actor);
         EtlWorkflow workflow = form.getId() == null
                 ? new EtlWorkflow() : workflows.findById(form.getId())
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.workflow.not.found"));
-        if (form.getId() != null) {
+        if (form.getId() == null) {
+            workflow.setOwnerUsername(actor.username());
+        } else {
             actor.requireEditable(workflow.getOwnerUsername());
+        }
+        // Validate against the identity the runner re-checks as (the workflow owner), not
+        // the editing actor: an admin editing another user's workflow must not bind a
+        // connection that owner's scheduled runs will always refuse.
+        validate(form, actor, workflow.getOwnerUsername());
+        if (form.getId() != null) {
             // Hold the same workflow lease the runner uses across the whole replacement:
             // a start racing this save would otherwise have its node/edge rows deleted. The
             // lease is released by the transaction's afterCompletion.
@@ -315,8 +327,6 @@ public class EtlWorkflowService {
             if (hasRunningRun(workflow.getId())) {
                 throw new IllegalStateException("error.etl.workflow.running");
             }
-        } else {
-            workflow.setOwnerUsername(actor.username());
         }
         workflow.setName(form.getName().trim());
         workflow.setDescription(blankToNull(form.getDescription()));
@@ -610,7 +620,7 @@ public class EtlWorkflowService {
         return save(form, actor);
     }
 
-    private void validate(EtlWorkflowForm form, AccessGuard actor) {
+    private void validate(EtlWorkflowForm form, AccessGuard actor, String owner) {
         if (form.getName() == null || form.getName().isBlank()) {
             throw new IllegalArgumentException("error.etl.workflow.name.required");
         }
@@ -652,7 +662,7 @@ public class EtlWorkflowService {
             }
             EtlWorkflowNodeKind kind = EtlWorkflowNodeKind.parse(node.getKind());
             if (kind != EtlWorkflowNodeKind.TASK) {
-                validateBuiltInNode(node, kind, actor);
+                validateBuiltInNode(node, kind, actor, owner);
                 continue;
             }
             if (node.getTaskId() == null || !taskIds.add(node.getTaskId())) {
@@ -717,7 +727,7 @@ public class EtlWorkflowService {
 
     /** Kind-specific validation for CONDITION / SCRIPT / NOTIFY nodes. */
     private void validateBuiltInNode(EtlWorkflowForm.Node node, EtlWorkflowNodeKind kind,
-                                     AccessGuard actor) {
+                                     AccessGuard actor, String owner) {
         switch (kind) {
             case CONDITION -> {
                 WorkflowCondition.validate(node.getConditionExpr());
@@ -746,7 +756,7 @@ public class EtlWorkflowService {
                             .orElseThrow(() -> new IllegalArgumentException(
                                     "error.etl.workflow.script.connectionMissing"));
                     Ownership.requireReferenceable(config.getOwnerUsername(),
-                            config.getName(), actor);
+                            config.getName(), referenceGuard(owner, actor));
                     if (config.effectiveType()
                             == com.qqmu.jync.model.DatabaseType.MONGODB_NATIVE) {
                         // No JDBC connection exists behind a native Mongo source.
@@ -767,6 +777,29 @@ public class EtlWorkflowService {
                 // TASK is handled by the caller.
             }
         }
+    }
+
+    /**
+     * The identity the runner's run-time re-check uses for a SCRIPT node: the workflow owner.
+     * A null owner is a legacy administrator-owned workflow and may reference any connection
+     * (the runner returns early for it too). Unit contexts without the user store keep the
+     * editing actor's check; when the store IS wired and the owner row is gone, fail closed —
+     * the scheduled run would refuse the node anyway.
+     */
+    private AccessGuard referenceGuard(String owner, AccessGuard actor) {
+        if (owner == null || java.util.Objects.equals(owner, actor.username())) {
+            return actor;
+        }
+        if (users == null) {
+            return actor;
+        }
+        com.qqmu.jync.model.UserRole role = users.findByUsername(owner)
+                .map(com.qqmu.jync.model.AppUser::getRole).orElse(null);
+        if (role == null) {
+            throw new IllegalArgumentException(
+                    "error.etl.workflow.script.connectionForbidden");
+        }
+        return AccessGuard.of(owner, role);
     }
 
     /**
