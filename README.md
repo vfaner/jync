@@ -26,9 +26,8 @@ Jync 是面向**信创迁移与异构数据集成**的开源同步工具：单�
 ## 核心亮点
 
 - **一个 JAR 就够**：Spring Boot 单体 + Thymeleaf SSR + 内嵌 H2，零外部依赖，内网离线可用。
-- **全量快而稳**：主键 keyset 分块、单表并行、流式读取、逐块提交与检查点；实测 1000 万行约 40 秒；停机、断网、进程被杀都可从检查点续传，写入幂等。
+- **全量快而稳**：主键 keyset 分块、单表并行、流式读取、逐块提交与检查点；实测 1000 万行约 40 秒；停机、断网、进程被杀都可从检查点续传，写入幂等；单笔源事务超限时按堆余量自动抬升上限并重放（有界），到硬顶才停车并给出建议值。
 - **增量很轻**：轮询只读游标之后的变化；六类源库可切换日志 CDC，秒级延迟。
-- **大事务不压垮堆**：单笔源事务超限时先按堆余量自动抬升上限并重放（有界，最多两次），到硬顶或堆不足才停车并给出建议值。
 - **结构与数据一起走**：缺表自动建表、索引、视图与存储过程，内置各方言类型映射与函数转换。
 - **一源多目标**：一份源数据分发到多个目标，各自独立位点与补数。
 - **ETL 与工作流**：按 SQL 取数写入 JDBC / 消息队列（覆盖 / 追加 / 区间覆盖 / UPSERT，断点续跑与预检）；任务可编排成 DAG，按成功 / 失败 / 始终分流，提供拖拽画布、运行监控与 JSON 导入导出。
@@ -90,22 +89,18 @@ Jync 是面向**信创迁移与异构数据集成**的开源同步工具：单�
 
 AI 只做**助手**，不参与同步链路：未启用供应商时不产生任何外部请求，`sync.ai.enabled=false` 可整体移除。
 
+<!-- 三图长宽比不同（1.44 / 1.68 / 2.11），按长宽比给宽度属性，渲染高度即齐平。 -->
 <table>
   <tr>
-    <td align="center" width="50%"><a href="docs/images/jync_ai_kefu.png" target="_blank" rel="noopener"><img src="docs/images/jync_ai_kefu.png" alt="AI 智能体" width="100%"></a><br><sub><b>AI 智能体</b> · 自然语言查状态、诊断与自检</sub></td>
-    <td align="center"><a href="docs/images/jync_xiangmu_suoyin_ai.png" target="_blank" rel="noopener"><img src="docs/images/jync_xiangmu_suoyin_ai.png" alt="AI 起草" width="100%"></a><br><sub><b>结构转换 AI 起草</b> · 候选 SQL 人工审阅后保存</sub></td>
-  </tr>
-  <tr>
-    <td align="center" width="50%"><a href="docs/images/jync_ai.png" target="_blank" rel="noopener"><img src="docs/images/jync_ai.png" alt="AI 配置" width="100%"></a><br><sub><b>AI 配置</b> · 协议、模型与深度思考</sub></td>
-    <td align="center"><a href="docs/images/jync_ai_add.png" target="_blank" rel="noopener"><img src="docs/images/jync_ai_add.png" alt="新增供应商" width="100%"></a><br><sub><b>新增供应商</b> · 探测端点，密钥加密存储</sub></td>
+    <td align="center" width="33%"><a href="docs/images/jync_ai_kefu.png" target="_blank" rel="noopener"><img src="docs/images/jync_ai_kefu.png" alt="AI 智能体" width="68%"></a><br><sub><b>AI 智能体</b> · 自然语言查状态、诊断与自检</sub></td>
+    <td align="center" width="33%"><a href="docs/images/jync_xiangmu_suoyin_ai.png" target="_blank" rel="noopener"><img src="docs/images/jync_xiangmu_suoyin_ai.png" alt="AI 起草" width="79%"></a><br><sub><b>结构转换 AI 起草</b> · 候选 SQL 人工审阅后保存</sub></td>
+    <td align="center" width="33%"><a href="docs/images/jync_ai.png" target="_blank" rel="noopener"><img src="docs/images/jync_ai.png" alt="AI 配置" width="100%"></a><br><sub><b>AI 配置</b> · 协议、模型与深度思考 · <a href="docs/images/jync_ai_add.png" target="_blank" rel="noopener">新增供应商</a></sub></td>
   </tr>
 </table>
 
-- **问状态不用翻页面**：任务状态、进度与吞吐、源/目标行数、数据库指标、当前告警、ETL 最近结果、CDC 事务缓冲上限与抬升状态，都有对应的只读工具。
-- **排障成体系**：CDC 断流时逐项自检前提（连接、权限、位点、跳过计数），按「告警 → 任务 → 日志流 → 自检 → 文档」给出依据明确的结论。
-- **运行态变更由页面完成**：AI 负责准备动作与影响说明，真正执行由页面按钮发起，并再次校验角色与资源归属；AI 不执行 SQL、不改上述调优以外的配置、不删任务；连接只改 JDBC extraParams，主机/账号/密码/URL 与 10 项白名单以外的 application.yml 设置仍只给建议。
-- **知识库随包**：产品用法、参数前提与已知限制来自随包文档，不联网检索；没有的就说没查到，不编造。
-- **接入任意模型**：OpenAI 兼容（含多数国产端点与自建服务）、Anthropic、Ollama（原生 / 兼容层）；密钥加密存储，页面不回显。
+- **问状态不用翻页面**：任务状态、进度与吞吐、源/目标行数、数据库指标、当前告警、ETL 最近结果、CDC 缓冲上限与抬升状态都有只读工具；CDC 断流时逐项自检前提，按「告警 → 任务 → 日志流 → 自检 → 文档」给依据明确的结论。
+- **运行态变更由页面完成**：AI 准备动作与影响说明，执行由页面按钮发起并再次校验角色与归属；AI 不执行 SQL、不删任务、不改白名单外配置。
+- **知识库随包、模型任选**：用法与已知限制来自随包文档，不联网检索、查不到就说查不到；OpenAI 兼容（含国产端点与自建）、Anthropic、Ollama，密钥加密存储、页面不回显。
 
 ## 支持的数据库
 

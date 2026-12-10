@@ -862,6 +862,13 @@ consume the JDBC pool.
   reset the RocketMQ group offsets as prompted. Kafka and RocketMQ targets can both be additional fan-out sinks (RocketMQ sends
   DELETE as JSON); a RocketMQ source cannot fan out.
 
+## Multi-hop relay (middle database / jump host / message queue)
+
+- Two cross-network relay shapes: (1) **middle-database relay** - put an intermediate database on a jump host both sites can reach (a temporary instance is enough); the source-side project writes it as a JDBC target and the destination-side project reads it as a source (CDC can even run against it). The middle database is the only meeting point; the two hop instances never connect to each other. (2) **message-queue relay** - put the broker in a zone both sites reach; the source side publishes row events (UPSERT / DELETE / SNAPSHOT, initial snapshot included) to Kafka / RocketMQ and the destination side consumes them as an MQ source into a database or Redis; the second hop auto-creates tables from the first event (pre-create the table when native time / binary types matter), at-least-once.
+- Tiered deployment is middle-database relay with more hops: every tier is an independent project and the middle database is the upper tier's target and the lower tier's source; each extra hop adds one level of end-to-end latency; HTTPS serves each node's management UI only - Jync nodes never exchange data directly.
+- The spool-disk / Redis relay inside fan-out is **intra-instance** buffering (source-side reading decoupled from target-side writing), not a cross-network relay; a slow target accumulates and replays on its own without stalling the source or the other targets.
+- Relay trade-offs (unchanged updates propagate linearly hop by hop, different `sync.cdc.server-id-offset` values when two hops share one MySQL instance, MQ relay carries row events only - no indexes / views / procedures) are documented in the bundled `docs/known-limitations.md` section 22.
+
 ## ETL workflows (DAG orchestration)
 
 - ETL tasks -> Workflows composes existing standalone tasks and built-in condition/script/notify
@@ -975,6 +982,36 @@ consume the JDBC pool.
   TYPE), PG arrays of special elements, Oracle INTERVAL/ROWID/LONG, SQL Server XML/SQL_VARIANT/
   ROWVERSION, and everything cross-family. Conversion happens only when the target truly lacks
   the type.
+- Scope and gate: preservation is decided by "same dialect family" (not same product:
+  MySQL→MariaDB and PG→KingbaseES use the same path as same-product); it applies only to DDL
+  for newly created tables/columns — existing target columns are never re-typed, structure
+  sync only adds missing tables/columns; anything not preserved falls back to the generic
+  JDBC-category mapping.
+- When a user asks "why is the target type different from the source", answer from this
+  intentional-conversion list:
+  - MySQL source TIMESTAMP → target DATETIME(p): the reader hands over a session wall-clock
+    string; landing it in TIMESTAMP lets the target server reinterpret that wall clock in its
+    own session zone and shift the instant. DATETIME keeps the wall-clock value.
+  - Oracle source DATE → DM target TIMESTAMP: DM's DATE stores only the calendar day and would
+    truncate the time; YashanDB's DATE keeps the time of day, so Yashan preserves DATE.
+  - Types outside the preservation whitelist land portably: Oracle INTERVAL/ROWID/LONG, SQL
+    Server XML/SQL_VARIANT/ROWVERSION, PG arrays of special elements, user-defined enums — the
+    target has no equivalent or the bind semantics differ.
+  - Width/precision convergence: Oracle-family text past 1000 characters becomes CLOB
+    (VARCHAR2 caps at 4000 bytes); CHAR past 500 becomes VARCHAR semantics; decimal precision
+    is clamped to the target ceiling (DB2 31); MySQL-family temporal precision caps at 6.
+  - Declaration rewritten, semantics kept: Oracle-family VARCHAR2(100) becomes
+    VARCHAR2(100 CHAR) so CJK text is measured in characters, not bytes.
+  - Defaults and identity are a separate track: source nextval(...) defaults are dropped (the
+    target has no such sequence); auto-increment is rebuilt with the target's syntax
+    (IDENTITY / AUTO_INCREMENT / sequence+trigger) — not part of type translation.
+  - Product capability gates: PG-family uuid/json/jsonb are preserved only when the target
+    product declares support (real PG, openGauss, KingbaseES, …); shared-family dialects
+    (Vastbase, Oscar) use the portable landing; DM does not preserve BINARY_FLOAT (lands
+    FLOAT), YashanDB does not preserve NCHAR/NVARCHAR2/XMLTYPE (real-instance binds failed).
+- If the user insists on the source declaration verbatim: the supported route is creating the
+  target table/column by hand beforehand (Jync never alters existing columns), or filing it as
+  a request; do not suggest a sync setting — type mapping has no per-column override.
 
 ## Open integration (Open API / webhooks)
 
@@ -984,6 +1021,7 @@ consume the JDBC pool.
   lifecycle events or `*`, HMAC-SHA256 X-Jync-Signature header, two retries, no durable outbox;
   "send test" is queued asynchronously and says so when the queue is full) and API docs (with an
   OpenAPI JSON download).
+- The API docs page embeds an **online debug** tab (swagger-style): endpoint list on the left, an editable request on the right (path / query parameters hinted from the spec, blank means omitted; creation endpoints provide an editable JSON skeleton), JSON-highlighted request body and response, and a read-only Content-Type shown only for endpoints with a body; the token stays in this page's memory - never stored, never sent to a third party. Debug sends real requests: POST creates objects or triggers runs, and the page warns about it.
 - `/open-api/v1/**` is all-JSON: read projects/ETL/batches/workflows (edges carry
   `condition`: SUCCESS/FAILURE/ALWAYS)/connections/MQ endpoints
   (never credentials), trigger start/stop/sync-now/run/cancel, create projects/ETL tasks/
@@ -1711,6 +1749,15 @@ When the source and target schemas differ (for example `public` → `app`), sche
 - Contents of single-quoted strings and comments are left alone; no rewrite happens when the schemas are equal.
 - A saved DDL override runs verbatim and is not rewritten; its header schema must equal the project's target schema, or schema sync refuses to run it and explains why.
 - When automatic conversion of the view or routine is judged unsafe, Jync refuses it and lists the reasons; the rewrite does not bypass that safety check. Edit the source object or provide an override instead.
+
+## Upgrading to 2.7.1
+
+- External metadata stores add YashanDB 23 and KingbaseES V9 (PG-compatible mode); migrating away from H2 still goes through the config-package export / import - changing the connection string alone does not work.
+- New SMTP e-mail alert channel (alongside Webhook or on its own); the alert page now has three tabs (categories / Webhook / e-mail) with one save button in the page head writing all tabs.
+- ETL workflow editor gains auto layout, node duplication (built-in nodes only; copies carry neither edges nor custom webhooks), AND / OR condition expressions, per-node custom webhooks and script affected-rows / elapsed time in the monitor; failed or cancelled runs can resume from where they stopped.
+- Cron triggers missed while stopped are caught up once at startup (look-back window `sync.misfire-catchup-hours`, default 24h, 0 disables); dedicated migrations take a distributed lease in multi-instance deployments - one executor per task.
+- The open-integration docs page gains the online debug tab; RocketMQ targets no longer accept the tombstone flag at save time (no compaction semantics). Existing rows with the flag keep running unaffected (DELETE stays a JSON event) but the flag must be switched off before the next saved edit.
+- Metadata schema evolves automatically on first start (`ddl-auto: update`); back up the metadata database and the data directory before upgrading.
 
 ## Upgrading to 2.7.0
 

@@ -1,10 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 780" font-family="system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1080" font-family="system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif">
   <defs>
     <marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
       <path d="M0,0 L8,4 L0,8 z" fill="#8b93c8"/>
     </marker>
   </defs>
-  <rect x="0" y="0" width="1200" height="780" rx="16" fill="#12142b"/>
+  <rect x="0" y="0" width="1200" height="1080" rx="16" fill="#12142b"/>
 
   <!-- ① 同步链路 -->
   <rect x="20" y="16" width="1160" height="356" rx="14" fill="#1b1e3a" stroke="#2c3160"/>
@@ -94,4 +94,33 @@
   <line x1="580" y1="628" x2="540" y2="598" stroke="#8b93c8" stroke-width="2" marker-end="url(#ar)"/>
   <text x="700" y="652" fill="#9aa3d8" font-size="12">按成功 / 失败 / 始终分流；</text>
   <text x="700" y="672" fill="#9aa3d8" font-size="12">条件节点聚合直接前驱指标（AND / OR）</text>
+
+  <!-- ③ 事件驱动 · MQ 源回写（MQ 中继的接收端） -->
+  <rect x="20" y="784" width="1160" height="280" rx="14" fill="#1b1e3a" stroke="#2c3160"/>
+  <text x="44" y="822" fill="#ffffff" font-size="20" font-weight="600">③ 事件驱动 · 消息队列源回写（MQ 中继接收端）</text>
+
+  <rect x="60" y="870" width="160" height="64" rx="10" fill="#0f766e"/>
+  <text x="140" y="896" fill="#ffffff" font-size="14" text-anchor="middle">Kafka / RocketMQ</text>
+  <text x="140" y="916" fill="#d1fae5" font-size="10.5" text-anchor="middle">UPSERT / DELETE / SNAPSHOT</text>
+  <line x1="225" y1="902" x2="292" y2="902" stroke="#8b93c8" stroke-width="2" marker-end="url(#ar)"/>
+
+  <rect x="300" y="870" width="210" height="64" rx="12" fill="#3f6fd8"/>
+  <text x="405" y="896" fill="#ffffff" font-size="15" font-weight="600" text-anchor="middle">Jync · MQ 源</text>
+  <text x="405" y="916" fill="#dfe4ff" font-size="10.5" text-anchor="middle">消费组位点 = 目标事务提交后</text>
+  <line x1="515" y1="890" x2="612" y2="862" stroke="#8b93c8" stroke-width="2" marker-end="url(#ar)"/>
+  <line x1="515" y1="914" x2="612" y2="936" stroke="#8b93c8" stroke-width="2" marker-end="url(#ar)"/>
+
+  <g>
+    <rect x="620" y="832" width="120" height="56" fill="#4a7dd6"/>
+    <ellipse cx="680" cy="888" rx="60" ry="13" fill="#4a7dd6"/>
+    <ellipse cx="680" cy="832" rx="60" ry="13" fill="#6d9ce8"/>
+    <text x="680" y="866" fill="#ffffff" font-size="13" text-anchor="middle">目标库</text>
+  </g>
+  <rect x="620" y="916" width="120" height="44" rx="10" fill="#6d28d9"/>
+  <text x="680" y="943" fill="#ffffff" font-size="13" text-anchor="middle">Redis 投影</text>
+
+  <text x="790" y="862" fill="#9aa3d8" font-size="12">事件契约：op / pk / after / schema / table / at；</text>
+  <text x="790" y="884" fill="#9aa3d8" font-size="12">缺表按首条事件自动建（时间/二进制要原生类型先建表）。</text>
+  <text x="790" y="916" fill="#9aa3d8" font-size="12">崩溃重放靠幂等 upsert / delete 去重（at-least-once）；</text>
+  <text x="790" y="938" fill="#9aa3d8" font-size="12">MQ 中继的接收端就是这一面板，发送端见面板 ①。</text>
 </svg>

@@ -571,6 +571,13 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 - 源类型可选 RocketMQ：填 NameServer、topic、消费组、Tag、初始位点；Broker 在目标事务提交后才提交消费组位点，语义仍是 at-least-once；预检会检查 NameServer、topic 与目标。格式错误的消息第三次投递后跳过并记 ERROR；目标写入失败最多重试 1000 次，之后由 Broker 转入死信队列，需要人工处理。
 - 同一 Broker + topic + 消费组只能对应一个项目；更换目标后按提示在 RocketMQ 侧重置消费组位点。Kafka 与 RocketMQ 目标都可以作为一源多目标的额外出口（RocketMQ 的 DELETE 发 JSON）；RocketMQ 源仍不能 fan-out。
 
+## 多跳中继（中间库 / 跳板机 / 消息队列）
+
+- 跨网络中继两种：①**中间库中继**——在双方都可达的跳板机放一个中间库（临时实例即可），源侧项目把它当 JDBC 目标写、目的侧项目把它当源读（还可对中间库开 CDC），中间库是唯一交汇点，两跳实例之间不互连；②**消息队列中继**——Broker 放双方均可达区，源侧把行事件（UPSERT / DELETE / SNAPSHOT，含初始快照）发布到 Kafka / RocketMQ，目的侧以 MQ 源消费写回 DB / Redis，第二跳按首条事件自动建表（时间 / 二进制要原生类型需先建表），at-least-once。
+- 分级部署就是中间库中继的多跳：每级都是独立项目，中间库既是上一级目标、也是下一级源库；每多一跳端到端延迟叠加一级；HTTPS 只用于各节点管理界面，Jync 节点之间不直传数据。
+- fan-out 内部的 spool 磁盘 / Redis 中继是**实例内**缓冲（源侧读取与目标侧写入解耦），不是跨网络中继；慢目标自己积压、自己重放，不拖源库与其他目标。
+- 中继取舍（无变化更新线性跨跳传播、两跳共用同一 MySQL 实例时需错开 `sync.cdc.server-id-offset`、MQ 中继只走行事件不走索引/视图/存储过程）见随包 `docs/known-limitations.md` §22。
+
 ## ETL 工作流（DAG 编排）
 
 - 【同步任务 → ETL 工作流】（ETL 任务页副标题亦有文字链）把现有独立任务与内置**条件/脚本/通知**节点编排成 DAG：边表示依赖（前驱成功后后继才跑），无依赖分支并行（受全局 2 线程 ETL 池限制）。编辑器是拖拽画布（左栏任务面板与「内置节点」面板拖入、输出点→输入点连线、滚轮缩放；选中内置节点后在「节点设置」里填条件表达式、脚本连接与 SQL、或通知内容）；保存提交整图 JSON。
@@ -593,10 +600,21 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 - 达梦与崖山目标（任意源族：MySQL / PG / SQL Server 等）使用各自原生类型名：`TINYINT`/`SMALLINT`/`INT`/`BIGINT`、`VARCHAR(n CHAR)`、`DECIMAL(p,s)`、`CLOB`/`BLOB`，不再建 `NUMBER`/`VARCHAR2`；超过 1000 字符的变长文本转 CLOB；达梦整数主键自增列用 `AUTO_INCREMENT`，崖山的自增仍走序列+触发器模拟（IDENTITY 语法未做真库验证）；浮点与二进制映射保持不变。OpenGauss/GaussDB/Kingbase/瀚高/Vastbase 等 PG 协议产品使用 PostgreSQL 类型名（本就是它们的原生写法）。
 - Oracle→崖山的同源保真（真库 23.4.7.100 探测）：保留 `NUMBER(p,s)`、`DATE`（崖山 DATE 保留时分秒）、`FLOAT`、`TIMESTAMP` 三种形态、`BINARY_FLOAT`/`BINARY_DOUBLE`；`NCHAR`/`NVARCHAR2` 能建表但绑定失败（YAS-00218）、`XMLTYPE` 拒绝字符串绑定且无法查询（YAS-04401），这三类改走可移植落地（按字符计长的 CHAR/VARCHAR 等）。
 - 故意走可移植落地的：用户自定义枚举/扩展类型（目标库没有该 TYPE）、PG 特殊元素数组、Oracle INTERVAL/ROWID/LONG、SQL Server XML/SQL_VARIANT/ROWVERSION、跨族的一切特殊类型。跨族或目标真没有时才转换。
+- **判定口径与生效范围**：是否保留按「源与目标是否同方言族」判定（不按产品：MySQL→MariaDB、PG→KingbaseES 与同产品走同一条保留路径）；保留只作用于新建表/新增列的 DDL，**已存在的目标列永远不会被改类型**，结构同步只补缺失表/缺失列；未命中保留的按 JDBC 类别通用映射收敛。
+- **用户问「目标类型为什么和源不一样」时，逐条对照以下有意为之的转换回答**：
+  - MySQL 源 `TIMESTAMP` → 目标 `DATETIME(p)`：同步读取端交的是会话墙钟字符串，落 TIMESTAMP 会被目标服务器按自身会话时区重新解释、瞬间偏移；DATETIME 原样保存墙钟值。
+  - Oracle 源 `DATE` → 达梦目标 `TIMESTAMP`：达梦 DATE 只存日期、截掉时分秒；崖山 DATE 含时分秒，故崖山保留 DATE。
+  - 白名单外类型走可移植落地：Oracle INTERVAL/ROWID/LONG、SQL Server XML/SQL_VARIANT/ROWVERSION、PG 特殊元素数组、用户自定义枚举等——目标没有等价类型或绑定语义不符，以文本等落地。
+  - 宽度/精度收敛：Oracle 族超 1000 字符的变长文本转 CLOB（VARCHAR2 上限 4000 字节）；CHAR 超 500 改 VARCHAR 语义；decimal 精度按目标上限夹紧（如 DB2 31）；MySQL 族时间精度夹到 6。
+  - 声明改写但语义保留：Oracle 族 `VARCHAR2(100)` → `VARCHAR2(100 CHAR)`，按字符计长防中文按字节溢出。
+  - 默认值与自增另轨：源端 `nextval(...)` 默认值被丢弃（目标没有该序列）；自增按目标语法重建（IDENTITY / AUTO_INCREMENT / 序列+触发器），不属于类型平移。
+  - 产品能力门控：PG 族 uuid/json/jsonb 等仅目标产品声明支持时保留（真 PG/openGauss/KingbaseES 等），Vastbase/神通 Oscar 等共享方言走可移植落地；达梦不保留 BINARY_FLOAT（落 FLOAT），崖山不保留 NCHAR/NVARCHAR2/XMLTYPE（真库实测绑定失败）。
+- **用户坚持要源声明原样**：现有办法是提前手工建好目标表/列（Jync 不改已存在的列），或作为需求反馈；不要建议改同步配置——类型映射没有逐列覆盖开关。
 
 ## 开放集成（Open API / Webhook）
 
 - 【系统管理 → 开放集成】三页：API 令牌（Bearer `jync_…`，SHA-256 存储、明文仅一次、作用域 read/run/write、每令牌限流 100/10s、每客户端 2000/10s；创建时带 enabled/start 触发运行还需 run 作用域）、Webhook 推送（四类运行生命周期事件或 `*`，HMAC-SHA256 签名头 X-Jync-Signature，10s 未 2xx 重试 2 次、无持久发件箱；「发送测试」异步入队，队列满会明确提示未排队）、API 文档（含 OpenAPI JSON 下载）。
+- API 文档页内置「在线调试」页签（swagger 式）：左侧接口列表、右侧可编辑请求（路径 / 查询参数按 spec 提示、留空不传；创建类接口直接给可编辑 JSON 骨架），请求体与响应均 JSON 高亮，只读 Content-Type 仅在带请求体的接口显示；令牌只留本页内存、不存储不上送第三方。调试发送真实请求，POST 会创建对象或触发运行，页面有醒目警告。
 - `/open-api/v1/**` 全 JSON：读项目/ETL/批次/工作流（边的 `condition` 为 SUCCESS/FAILURE/ALWAYS）/连接/MQ 端点（不含口令），触发 start/stop/sync-now/run/cancel，创建项目/ETL/工作流（字段名与 CSV 模板、画布保存体一致；创建工作流必须省略 id，带 id 返回 400）。令牌等同持有人权限并过 Ownership；401/403/404/409/429 均 JSON 错误体（i18n key）。
 - `project.run.finished` 只推送有变更或失败的周期，空闲秒轮不推送；Kafka / RocketMQ 源按轮询批次消费，不按批推送 `project.run.finished`（否则会刷爆 Webhook 队列）；基线完成推 `project.baseline.done`。
 
@@ -1121,6 +1139,15 @@ config/sync-settings.json；系统日志滚动保留 30 天
 - 单引号字符串与注释里的内容不改写；源 schema 与目标 schema 相同时不做任何改写。
 - 手工保存的 DDL 覆盖按原文执行，不参与自动改写；覆盖头里写的 schema 必须等于项目目标 schema，否则结构同步会拒绝执行并给出原因。
 - 视图 / 存储过程自动转换被判定为不安全时，Jync 会拒绝执行并列出原因，此时应修改源对象或提供 DDL 覆盖；改写本身不会绕过这个安全判断。
+
+## 升级到 2.7.1 的注意点
+
+- 外部元数据库新增崖山 YashanDB 23 与人大金仓 KingbaseES V9（PG 兼容模式）；从 H2 迁移仍走配置包导出 / 导入，只改连接串不行。
+- 新增 SMTP 邮件告警通道（可与 Webhook 同时或单独开启）；告警页改为「告警分类 / Webhook 通知 / 邮件通知」三页签，保存按钮在页头、一次写入全部页签。
+- ETL 工作流编辑器新增自动布局、复制节点（仅内置节点，副本不带自定义 Webhook 与连线）、条件表达式 AND / OR、通知节点独立 Webhook、监控显示脚本影响行数与耗时；失败 / 已取消的 run 可「从此续跑」。
+- 停机期间错过的 ETL / 迁移 cron 触发在启动时补跑一次（回看窗口 `sync.misfire-catchup-hours`，默认 24 小时，0 关闭）；专属迁移多实例走分布式租约，同一任务单执行者。
+- 开放集成文档页新增在线调试页签；RocketMQ 目标保存时不再允许开启 tombstone 开关（无压缩语义），存量已开启的配置运行不受影响（DELETE 仍发 JSON 事件），但编辑保存时需先关闭。
+- 元数据结构随首次启动自动演进（`ddl-auto: update`）；升级前备份元数据库与 data 目录。
 
 ## 升级到 2.7.0 的注意点
 

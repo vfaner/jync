@@ -158,32 +158,27 @@ decoding, SQL Server CDC and YashanDB YStream; prerequisites are listed under
 AI is only an **assistant** and never part of the sync path: with no provider enabled it makes
 no outbound request, and `sync.ai.enabled=false` removes the feature entirely.
 
+<!-- The three shots have different aspect ratios (1.44 / 1.68 / 2.11); width attributes
+     proportional to the aspect make their rendered heights line up. -->
 <table>
   <tr>
-    <td align="center" width="50%"><a href="docs/images/jync_ai_kefu.png" target="_blank" rel="noopener"><img src="docs/images/jync_ai_kefu.png" alt="AI agent" width="100%"></a><br><sub><b>AI agent</b> · ask, diagnose and self-check</sub></td>
-    <td align="center"><a href="docs/images/jync_xiangmu_suoyin_ai.png" target="_blank" rel="noopener"><img src="docs/images/jync_xiangmu_suoyin_ai.png" alt="AI draft" width="100%"></a><br><sub><b>AI-drafted conversion</b> · candidate SQL, reviewed before saving</sub></td>
-  </tr>
-  <tr>
-    <td align="center" width="50%"><a href="docs/images/jync_ai.png" target="_blank" rel="noopener"><img src="docs/images/jync_ai.png" alt="AI providers" width="100%"></a><br><sub><b>AI providers</b> · protocol, model and reasoning effort</sub></td>
-    <td align="center"><a href="docs/images/jync_ai_add.png" target="_blank" rel="noopener"><img src="docs/images/jync_ai_add.png" alt="Add provider" width="100%"></a><br><sub><b>Add provider</b> · endpoint probe, encrypted key</sub></td>
+    <td align="center" width="33%"><a href="docs/images/jync_ai_kefu.png" target="_blank" rel="noopener"><img src="docs/images/jync_ai_kefu.png" alt="AI agent" width="68%"></a><br><sub><b>AI agent</b> · ask, diagnose and self-check</sub></td>
+    <td align="center" width="33%"><a href="docs/images/jync_xiangmu_suoyin_ai.png" target="_blank" rel="noopener"><img src="docs/images/jync_xiangmu_suoyin_ai.png" alt="AI draft" width="79%"></a><br><sub><b>AI-drafted conversion</b> · candidate SQL, reviewed before saving</sub></td>
+    <td align="center" width="33%"><a href="docs/images/jync_ai.png" target="_blank" rel="noopener"><img src="docs/images/jync_ai.png" alt="AI providers" width="100%"></a><br><sub><b>AI providers</b> · protocol, model and reasoning effort · <a href="docs/images/jync_ai_add.png" target="_blank" rel="noopener">add provider</a></sub></td>
   </tr>
 </table>
 
 - **Ask instead of clicking**: task details, per-table progress, throughput, row counts,
-  database metrics, active alerts and the latest ETL result all have read-only tools.
-- **Structured troubleshooting**: for a stalled CDC stream it checks every prerequisite
-  (connection, privileges, position, skip counters) and answers evidence-first.
+  database metrics, active alerts and the latest ETL result all have read-only tools; for a
+  stalled CDC stream it checks every prerequisite (connection, privileges, position, skip
+  counters) and answers evidence-first.
 - **Runtime changes stay on the page**: the agent prepares the action and its impact; execution
   is started from the page button and re-checks role and ownership. It can tune project
-  parameters (batch size, parallelism, poll interval, CDC idle poll, cursor columns, cron) and a
-  connection's JDBC extraParams on stopped tasks via confirmation cards, and administrators can
-  override ten system performance parameters (batch/fetch/chunk/retry); it cannot run SQL, edit
-  other configuration or delete tasks, and connection identity fields and non-whitelisted
-  application.yml properties are advice only.
-- **Knowledge ships with the jar**: parameters, prerequisites and known limits come from the
-  bundled documentation, never from the internet.
-- **Any model**: OpenAI-compatible (including self-hosted), Anthropic, Ollama (native and
-  compatible). Keys are encrypted at rest and never echoed.
+  parameters and a connection's JDBC extraParams on stopped tasks via confirmation cards; it
+  cannot run SQL, edit other configuration or delete tasks.
+- **Knowledge ships with the jar, any model plugs in**: parameters, prerequisites and known
+  limits come from the bundled documentation, never from the internet; OpenAI-compatible
+  (including self-hosted), Anthropic and Ollama keys are encrypted at rest and never echoed.
 
 ## Supported databases
 
