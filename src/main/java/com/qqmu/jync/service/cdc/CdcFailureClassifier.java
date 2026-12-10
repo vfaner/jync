@@ -351,6 +351,33 @@ public final class CdcFailureClassifier {
     }
 
     /** Root-cause message, capped for storage in sync_task.last_sync_result and UI display. */
+    /**
+     * Connectivity loss to an endpoint (process down, refused, link failure): the failure
+     * mode a target outage produces. Callers use it to keep outages out of strike-out
+     * budgets — a closed door retried with backoff self-heals, while counting it would park
+     * the project through the outage and keep it parked after recovery. Matched on the
+     * cause chain so a driver wrapping the socket error still counts.
+     */
+    public static boolean isTargetConnectivity(Throwable failure) {
+        for (Throwable c = failure; c != null; c = c.getCause() == c ? null : c.getCause()) {
+            if (c instanceof java.net.ConnectException
+                    || c instanceof java.sql.SQLTransientConnectionException
+                    || c instanceof java.sql.SQLNonTransientConnectionException
+                    || c.getClass().getName().endsWith("CommunicationsException")) {
+                return true;
+            }
+            String message = c.getMessage();
+            if (message != null) {
+                String low = message.toLowerCase(java.util.Locale.ROOT);
+                if (low.contains("connection refused")
+                        || low.contains("communications link failure")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     public static String describe(Throwable t) {
         Throwable root = t;
         while (root.getCause() != null && root.getCause() != root) {

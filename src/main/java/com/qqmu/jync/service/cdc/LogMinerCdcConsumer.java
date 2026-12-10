@@ -314,7 +314,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     // and only an APPLY failure escalates: a connect/open failure is the
                     // source being unreachable for a few seconds, which backoff-retry
                     // fixes (and is how the MySQL consumer already behaves).
-                    if (applyFailedThisCycle) {
+                    if (applyFailedThisCycle && !CdcFailureClassifier.isTargetConnectivity(e)) {
                         applyFailures.incrementAndGet();
                     }
                     lastFailure.compareAndSet(null, e);

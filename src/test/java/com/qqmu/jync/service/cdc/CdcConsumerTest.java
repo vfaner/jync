@@ -789,7 +789,7 @@ class CdcConsumerTest {
         when(lock.renew()).thenReturn(true);
         Connection target = mock(Connection.class);
         when(target.getAutoCommit()).thenReturn(true);
-        doThrow(new SQLException("Communications link failure")).when(target).commit();
+        doThrow(new SQLException("Data too long for column 'name'")).when(target).commit();
         SyncContext ctx = SyncContext.builder()
                 .project(project)
                 .config(new SyncConfig())
@@ -842,7 +842,7 @@ class CdcConsumerTest {
         assertThat(detail.getValue())
                 .startsWith("APPLY_STRIKE_OUT:")
                 .doesNotContain("DESERIALIZATION")
-                .contains("Communications link failure");
+                .contains("Data too long");
     }
 
     @Test
@@ -1285,4 +1285,73 @@ class CdcConsumerTest {
         verify(positionStore).advance(eq(14L), eq("mysql-bin.000010"), eq(250L),
                 eq("uuid:1-7"), any(), eq(false));
     }
+
+    @Test
+    void aDownTargetRetriesInsteadOfStrikingOutSoRecoveryNeedsNoHuman() throws Exception {
+        // The incident shape from the field: the target process is gone, every replay cycle
+        // meets "connection refused". Striking those out parked projects through the outage
+        // and kept them parked after recovery; connectivity loss must ride the backoff loop.
+        Project project = project(24L);
+        SyncLockService.LockHandle lock = mock(SyncLockService.LockHandle.class);
+        when(lock.renew()).thenReturn(true);
+        Connection target = mock(Connection.class);
+        when(target.getAutoCommit()).thenReturn(true);
+        doThrow(new SQLException("Communications link failure",
+                new java.net.ConnectException("Connection refused")))
+                .when(target).commit();
+        SyncContext ctx = SyncContext.builder()
+                .project(project)
+                .config(new SyncConfig())
+                .targetDialect(new GenericSqlDialect())
+                .batchSize(100)
+                .connectionProvider(config -> target)
+                .build();
+        AtomicBoolean connected = new AtomicBoolean();
+        AtomicReference<CdcConsumer> consumerRef = new AtomicReference<>();
+        BinaryLogClient client = mock(BinaryLogClient.class);
+        AtomicReference<BinaryLogClient.LifecycleListener> lifecycle = new AtomicReference<>();
+        doAnswer(inv -> {
+            lifecycle.set(inv.getArgument(0));
+            return null;
+        }).when(client).registerLifecycleListener(any());
+        when(client.isConnected()).thenAnswer(inv -> connected.get());
+        doAnswer(inv -> {
+            connected.set(true);
+            lifecycle.get().onConnect(client);
+            try {
+                consumerRef.get().sinkForTest().apply(List.of(),
+                        new CdcPositionMark("mysql-bin.000009", 700L, null));
+            } finally {
+                connected.set(false);
+            }
+            return null;
+        }).when(client).connect(anyLong());
+        BinlogClientFactory factory = mock(BinlogClientFactory.class);
+        when(factory.createClient(any(), anyLong(), any())).thenReturn(client);
+        SyncTaskStore taskStore = mock(SyncTaskStore.class);
+        SyncProperties props = new SyncProperties();
+        props.getCdc().setReconnectBackoffMs(1L);
+        props.getCdc().setReconnectBackoffMaxMs(1L);
+        CdcPositionStore positionStore = mock(CdcPositionStore.class);
+        when(positionStore.find(24L)).thenReturn(
+                Optional.of(baselineDonePosition(24L, "mysql-bin.000009")));
+        CdcConsumer consumer = new CdcConsumer(project, lock, ctx, factory, positionStore,
+                mock(CdcBaselineService.class), taskStore, mock(SyncStateWriter.class),
+                mock(DataSourceManager.class), new CdcRuntimeStats(), props);
+        consumerRef.set(consumer);
+
+        Thread thread = new Thread(consumer, "cdc-test-24");
+        thread.start();
+        try {
+            // Plenty of cycles for the old strike budget (5) to have parked it.
+            Thread.sleep(1500);
+            assertThat(thread.isAlive()).isTrue();
+            verify(taskStore, never()).recordCdcFailure(eq(24L), anyString());
+        } finally {
+            consumer.requestStop();
+            thread.join(10_000);
+        }
+        assertThat(thread.isAlive()).isFalse();
+    }
+
 }

@@ -360,7 +360,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     }
                     lastFailure.compareAndSet(null, e);
                     rowsDrained = 0;
-                    if (applyFailedThisCycle) {
+                    if (applyFailedThisCycle && !CdcFailureClassifier.isTargetConnectivity(e)) {
                         applyFailures.incrementAndGet();
                     }
                     // The poll loop opens a connection per cycle, so "connected" cannot be tied

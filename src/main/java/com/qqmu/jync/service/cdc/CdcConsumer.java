@@ -526,10 +526,14 @@ public final class CdcConsumer implements ManagedCdcConsumer {
      * column (connection loss, deadlock victim, full disk, constraint violation). The
      * binlog side is healthy — reconnecting replays the same transaction into the same
      * wall, so after the escalation budget the project parks under APPLY_STRIKE_OUT.
+     * Connectivity loss to the target is deliberately NOT one of those walls: it does not
+     * increment the counter (see the apply catch), so an outage retries and self-heals.
      */
     private boolean applyStrikeOut() {
         return applyFailures.get() > MAX_APPLY_FAILURES;
     }
+
+
 
     /** Whether the failure is the sentinel the applier raises for a missing target column. */
     private static boolean isSchemaMismatch(Throwable failure) {
@@ -793,8 +797,15 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                     // projection on, so the replayed transaction gets that column projected
                     // away; a successful transaction clears the counter below.
                     schemaMismatchFailures.incrementAndGet();
+                } else if (CdcFailureClassifier.isTargetConnectivity(e)) {
+                    // Target process down / connection refused: every replay cycle meets the
+                    // same closed door, and counting those strikes would park the project
+                    // through the outage AND keep it parked after the target recovers — the
+                    // exact incident users read as "the sync died and never came back".
+                    // Connectivity loss rides the capped-backoff reconnect instead: the task
+                    // shows 异常 with the last error meanwhile and resumes on its own.
                 } else {
-                    // Any other apply failure (connection loss, deadlock, disk full) is a
+                    // Any other apply failure (deadlock, disk full, value rejected) is a
                     // target problem, not a binlog one; parked under its own verdict.
                     applyFailures.incrementAndGet();
                 }

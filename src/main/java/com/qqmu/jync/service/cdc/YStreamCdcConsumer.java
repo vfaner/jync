@@ -280,7 +280,9 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                     applied = drain(adapter);
                 } catch (Exception e) {
                     // JDK Errors must kill this thread, not loop on unchanged state.
-                    if (applyFailedThisCycle) {
+                    // A target outage (refused / link failure) rides the backoff loop like
+                    // on the MySQL engine: same failure mode, same self-healing behaviour.
+                    if (applyFailedThisCycle && !CdcFailureClassifier.isTargetConnectivity(e)) {
                         applyFailures.incrementAndGet();
                     }
                     lastFailure.compareAndSet(null, e);

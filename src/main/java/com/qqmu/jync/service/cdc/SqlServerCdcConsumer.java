@@ -320,7 +320,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                         break;
                     }
                     fromLsn = newestPersistedLsn(projectId, fromLsn);
-                    if (applyFailedThisCycle) {
+                    if (applyFailedThisCycle && !CdcFailureClassifier.isTargetConnectivity(e)) {
                         applyFailures.incrementAndGet();
                     }
                     lastFailure.compareAndSet(null, e);
