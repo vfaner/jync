@@ -167,6 +167,10 @@ public class RocketMqSourceManager {
             });
             consumer.setConsumeThreadMin(1);
             consumer.setConsumeThreadMax(1);
+            // One target transaction per message (the default batch of 1) turns every event
+            // into a commit round trip. A pull batch comes from a single queue, so a bigger
+            // batch keeps per-key order while amortizing the commit.
+            consumer.setConsumeMessageBatchMaxSize(64);
             consumer.setMaxReconsumeTimes(MAX_RECONSUME_TIMES);
             try {
                 consumer.start();

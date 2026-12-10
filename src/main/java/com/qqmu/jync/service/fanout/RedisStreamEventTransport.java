@@ -56,6 +56,8 @@ public final class RedisStreamEventTransport implements EventTransport {
     private final long maxLen;
     /** Set after an XTRIM failure so an unsupported command cannot fail every publish. */
     private volatile boolean trimDisabled;
+    /** Publishes since the last XTRIM; guarded by publishLock like the trim itself. */
+    private long publishesSinceTrim;
     /** Last id appended by this transport; trimming waits for every group to ack it. */
     private volatile String lastPublishedId;
     private final StatefulRedisConnection<String, byte[]> publisher;
@@ -115,7 +117,12 @@ public final class RedisStreamEventTransport implements EventTransport {
             lastPublishedId = publisher.sync().xadd(streamKey, Map.of("e", bytes));
             boolean baselineEvent = event.transactionId() != null
                     && event.transactionId().startsWith("baseline");
-            if (safeToTrim && maxLen > 0L && !trimDisabled && !baselineEvent) {
+            // In steady state every group is caught up, so an unthrottled check would put
+            // a second synchronous round trip (XTRIM) on the capture thread per event.
+            // MAXLEN is approximate anyway, so trimming every 256 publishes is exact enough.
+            if (safeToTrim && maxLen > 0L && !trimDisabled && !baselineEvent
+                    && ++publishesSinceTrim >= 256) {
+                publishesSinceTrim = 0;
                 try {
                     // Approximate trimming is deliberate: exact MAXLEN is O(stream) and
                     // Redis recommends ~. 0 means the operator chose never to trim.
