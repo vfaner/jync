@@ -165,7 +165,15 @@ public class EtlRunner {
                     ? jdbc.connection() : null;
             if (EtlDatabaseIdentity.sameDatabase(sourceConnection, target,
                     sourceConfig, targetConfig)) {
-                throw new EtlProgramException("error.etl.same.database");
+                // Two containers from one image can answer with an identical weak identity
+                // (no V$DATABASE access, DB_UNIQUE_NAME both FREE). What actually loops is
+                // reading the table being written, so the overlap decides — not the identity.
+                if (EtlTableReferences.reads(task.getSourceSql(), task.getTargetTable())) {
+                    throw new EtlProgramException("error.etl.same.table");
+                }
+                log.info("ETL task {} reads and writes inside one database; source query does "
+                        + "not touch target table '{}', proceeding", task.getId(),
+                        task.getTargetTable());
             }
             target.setAutoCommit(false);
 
@@ -613,7 +621,7 @@ public class EtlRunner {
             // Connection rows can be edited after save or installed by a config import, so
             // re-check identity on every run. OVERWRITE would otherwise delete the rows the
             // extraction is about to read.
-            EtlTaskValidation.rejectSameEndpoint(sourceConfig, targetConfig);
+            EtlTaskValidation.rejectSelfRead(task, sourceConfig, targetConfig);
         } catch (IllegalArgumentException e) {
             throw new EtlProgramException(e.getMessage());
         }

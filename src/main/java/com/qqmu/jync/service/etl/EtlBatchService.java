@@ -236,6 +236,7 @@ public class EtlBatchService {
         DatabaseConfig source = EtlTaskValidation.validateConnections(databaseConfigService,
                 form.getSourceDbId(), form.getTargetDbId());
         DatabaseConfig target = targetConfig(form.getTargetDbId());
+        EtlTaskValidation.rejectSameEndpointForBatch(source, target);
         if (writeMode == EtlWriteMode.UPSERT
                 && target.effectiveType() == DatabaseType.TDENGINE) {
             throw new IllegalArgumentException("error.etl.tdengine.upsert");
@@ -370,6 +371,7 @@ public class EtlBatchService {
             DatabaseConfig source = EtlTaskValidation.validateConnections(databaseConfigService,
                     batch.getSourceDbId(), batch.getTargetDbId());
             DatabaseConfig target = targetConfig(batch.getTargetDbId());
+            EtlTaskValidation.rejectSameEndpointForBatch(source, target);
             ConnectionCatalogService.Tables catalog = catalogService.listTables(batch.getSourceDbId());
 
             List<EtlTask> existing = taskRepository.findByBatchIdOrderByIdAsc(batchId);
@@ -834,8 +836,10 @@ public class EtlBatchService {
         } else {
             // Restore the same connection validation create() uses: a same-database or
             // read-only/unsupported target clone would otherwise save an un-runnable batch.
-            EtlTaskValidation.validateConnections(databaseConfigService, sourceId, targetId);
+            DatabaseConfig cloneSource = EtlTaskValidation.validateConnections(
+                    databaseConfigService, sourceId, targetId);
             DatabaseConfig target = targetConfig(targetId);
+            EtlTaskValidation.rejectSameEndpointForBatch(cloneSource, target);
             // A clone is a standing instruction exactly like the original; the new pair must be
             // referenceable by whoever is making the copy.
             Ownership.requireReferenceable(source.getOwnerUsername(), source.getName(), actor);
@@ -1152,6 +1156,7 @@ public class EtlBatchService {
                 DatabaseConfig source = EtlTaskValidation.validateConnections(
                         databaseConfigService, form.getSourceDbId(), form.getTargetDbId());
                 DatabaseConfig target = targetConfig(form.getTargetDbId());
+                EtlTaskValidation.rejectSameEndpointForBatch(source, target);
                 // The create branch is a second way into a new batch. A batch is a standing
                 // instruction to read one side and write the other with the stored credentials,
                 // so it obeys the same reference rule as createWithTables.

@@ -43,11 +43,15 @@ final class EtlTaskValidation {
             // accepted here and fail on its first write, after a run had already started.
             throw new IllegalArgumentException("error.etl.target.readOnly");
         }
-        if (Objects.equals(sourceDbId, targetDbId) || sameEndpoint(source, target)) {
-            // Two connection rows to the same physical database/table are just as
-            // destructive: an OVERWRITE task would delete the rows it is about to read.
+        if (Objects.equals(sourceDbId, targetDbId)) {
+            // The same connection row on both sides is a configuration mistake, not a
+            // direction: no table choice can make it meaningful.
             throw new IllegalArgumentException("error.etl.same.database");
         }
+        // Two rows for one physical endpoint are NOT refused here any more: same database,
+        // different tables is a legitimate cleaning direction. The task-aware guard
+        // (rejectSelfRead) asks whether the query reads the table it writes; batches, which
+        // copy table->table under the same name, keep the strict endpoint check.
         return source;
     }
 
@@ -56,6 +60,39 @@ final class EtlTaskValidation {
      * but a connection edit or config import can bypass it; the runner must re-check before
      * an OVERWRITE deletes rows from the source it is about to read.
      */
+    /**
+     * The task-aware version of the same-endpoint guard: an identical endpoint only matters
+     * when the source query reads the very table being written. Refusing every same-endpoint
+     * task also refused 清洗旧表写新表, which is a normal use of ETL.
+     */
+    static void rejectSelfRead(com.qqmu.jync.model.EtlTask task,
+                               DatabaseConfig source, DatabaseConfig target) {
+        // The run path must repeat the id check: a task installed by a configuration import
+        // never went through save validation, and "same connection row on both sides" is
+        // wrong for every query, not only the overlapping ones.
+        Long sourceId = task.getSourceDbId();
+        Long targetId = task.getTargetDbId();
+        if (sourceId != null && targetId != null && sourceId.equals(targetId)) {
+            throw new IllegalArgumentException("error.etl.same.database");
+        }
+        if (source == null || target == null || !sameEndpoint(source, target)) {
+            return;
+        }
+        if (EtlTableReferences.reads(task.getSourceSql(), task.getTargetTable())) {
+            throw new IllegalArgumentException("error.etl.same.table");
+        }
+    }
+
+    /**
+     * Batches copy each table into the table of the same name, so an identical endpoint is
+     * always a self-copy; the strict guard stays for them.
+     */
+    static void rejectSameEndpointForBatch(DatabaseConfig source, DatabaseConfig target) {
+        if (source != null && target != null && sameEndpoint(source, target)) {
+            throw new IllegalArgumentException("error.etl.same.database");
+        }
+    }
+
     static void rejectSameEndpoint(DatabaseConfig source, DatabaseConfig target) {
         if (source != null && target != null && sameEndpoint(source, target)) {
             throw new IllegalArgumentException("error.etl.same.database");
@@ -84,12 +121,17 @@ final class EtlTaskValidation {
                 && normalized(target.getHost()).isEmpty()) {
             return false;
         }
-        return sameHost(source.getHost(), target.getHost())
-                && Objects.equals(source.getPort(), target.getPort())
-                && normalized(source.getDatabaseName()).equals(
-                        normalized(target.getDatabaseName()))
-                && normalized(source.getSchemaName()).equals(
-                        normalized(target.getSchemaName()));
+        if (!sameHost(source.getHost(), target.getHost())
+                || !Objects.equals(source.getPort(), target.getPort())
+                || !normalized(source.getDatabaseName()).equals(
+                        normalized(target.getDatabaseName()))) {
+            return false;
+        }
+        // 同一库里的两个 schema 是合法方向：源 SQL 读 A.orders、写到 B.orders 不会自我覆盖，
+        // 所以 schema 是身份的一部分。空值与显式值按不等处理（默认 schema 解析到哪一侧未知，
+        // 交给运行时的 CURRENT_SCHEMA 身份判定，而不是在配置层猜）。
+        return normalized(source.getSchemaName()).equals(
+                normalized(target.getSchemaName()));
     }
 
     /**
@@ -160,6 +202,8 @@ final class EtlTaskValidation {
         // asked for keys that would never be used.
         DatabaseConfig target = configs.findById(task.getTargetDbId())
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.target.missing"));
+        // Same endpoint is fine as long as the query does not read the target table.
+        rejectSelfRead(task, source, target);
         // The target schema is concatenated raw into every statement; an operator-supplied
         // quote/comment/semicolon there would be SQL injection, not just a naming error.
         String schema = target.getSchemaName();

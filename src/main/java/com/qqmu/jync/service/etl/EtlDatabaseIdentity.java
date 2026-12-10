@@ -115,20 +115,15 @@ final class EtlDatabaseIdentity {
                             + "NAME || '/' || SYS_CONTEXT('USERENV','CON_NAME'), "
                             + "SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM V$DATABASE");
         } catch (SQLException e) {
-            // V$DATABASE may not be readable by a minimal ETL account. SERVER_HOST differs
-            // between containers, so it still separates two same-named instances.
-            try {
-                return query(connection,
-                        "SELECT SYS_CONTEXT('USERENV','SERVER_HOST') || '/' "
-                                + "|| SYS_CONTEXT('USERENV','DB_NAME') || '/' "
-                                + "|| COALESCE(NULLIF(SYS_CONTEXT('USERENV','DB_UNIQUE_NAME'), ''), "
-                                + "SYS_CONTEXT('USERENV','DB_NAME')) || '/' "
-                                + "|| SYS_CONTEXT('USERENV','CON_NAME'), "
-                                + "SYS_CONTEXT('USERENV','DB_NAME'), "
-                                + "SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual");
-            } catch (SQLException ignored) {
-                return null;
-            }
+            // V$DATABASE unreadable (minimal ETL account): there is no privileged-free
+            // value that separates two same-image containers — SERVER_HOST turned out to be
+            // the connect-time host, so it is 127.0.0.1 for every container, and DB_NAME /
+            // DB_UNIQUE_NAME are both FREE. A fabricated identity made those containers look
+            // like one database and refused legitimate cross-instance runs; unknown is the
+            // only honest answer. The configured endpoint (host/port/database/schema) is
+            // still compared first by EtlTaskValidation, and the table-overlap guard only
+            // fires on a confident identity.
+            return null;
         }
     }
 

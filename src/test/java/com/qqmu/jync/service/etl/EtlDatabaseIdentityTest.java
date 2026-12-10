@@ -3,6 +3,8 @@ package com.qqmu.jync.service.etl;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
@@ -45,6 +47,26 @@ class EtlDatabaseIdentityTest {
     void twoAliasesOfTheSameOracleDatabaseMatchByDbid() throws Exception {
         assertThat(EtlDatabaseIdentity.sameDatabase(oracle("111"), oracle("111"),
                 oracleConfig(), oracleConfig())).isTrue();
+    }
+
+    /** 读不到 V$DATABASE 时身份按未知处理：同镜像容器不再被编造出一个"相同"的身份。 */
+    @Test
+    void anOracleAccountWithoutDictionaryAccessYieldsAnUnknownIdentity() throws Exception {
+        Connection first = oracleWithoutDictionary();
+        Connection second = oracleWithoutDictionary();
+
+        assertThat(EtlDatabaseIdentity.sameDatabase(first, second,
+                oracleConfig(), oracleConfig())).isFalse();
+        verify(first, times(1)).createStatement();
+    }
+
+    private static Connection oracleWithoutDictionary() throws Exception {
+        Connection connection = mock(Connection.class);
+        Statement statement = mock(Statement.class);
+        when(connection.createStatement()).thenReturn(statement);
+        when(statement.executeQuery(anyString()))
+                .thenThrow(new java.sql.SQLException("ORA-00942"));
+        return connection;
     }
 
     private static Connection oracle(String dbid) throws Exception {

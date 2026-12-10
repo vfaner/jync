@@ -73,12 +73,47 @@ public class CdcPrereqDriftWatcher {
         this.properties = properties;
     }
 
+    /**
+     * Probes run here, never on the shared scheduler thread: one unreachable source can hold
+     * a connection attempt for the driver's connect timeout, and the scheduler is otherwise a
+     * single thread that also supervises CDC consumers, samples metrics and writes cluster
+     * heartbeats. The flag collapses overlapping triggers — a scan that outlives its 60-second
+     * tick is simply not queued twice.
+     */
+    private final java.util.concurrent.ExecutorService probeExecutor =
+            java.util.concurrent.Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "jync-prereq-drift");
+                thread.setDaemon(true);
+                return thread;
+            });
+    private final java.util.concurrent.atomic.AtomicBoolean running =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
     /** Projects currently drifting; the alert collector renders one event per entry. */
     public Map<Long, Drift> currentDrift() {
         return drift;
     }
 
     @Scheduled(fixedDelay = 60_000L)
+    void tick() {
+        if (running.compareAndSet(false, true)) {
+            probeExecutor.submit(() -> {
+                try {
+                    scan();
+                } catch (RuntimeException e) {
+                    log.warn("Prerequisite drift scan failed; retrying next interval", e);
+                } finally {
+                    running.set(false);
+                }
+            });
+        }
+    }
+
+    @jakarta.annotation.PreDestroy
+    void shutdown() {
+        probeExecutor.shutdownNow();
+    }
+
     void scan() {
         long intervalMs = properties.getCdc().getPrereqDriftMs();
         Map<Long, CdcConsumerManager.DriftSubject> subjects = manager.driftSubjects();
