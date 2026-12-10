@@ -406,6 +406,14 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                 + " LSN", projectId, repair.detail());
                         continue;
                     }
+                    if (!lock.renew()) {
+                        log.warn("PG consumer for project {} stopping: lease lost (a"
+                                + " takeover owns the position); not parking the shared task",
+                                projectId);
+                        stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
+                                ChangeType.INFO, "PG consumer stopped: lease lost", true, 0L);
+                        break;
+                    }
                     fatalStop(projectId, new SQLException("targeted repair "
                             + repair.status() + ": " + repair.detail()),
                             CdcFailureClassifier.Kind.TARGET_TABLE_MISSING);
@@ -423,6 +431,14 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 }
                 if (kind != CdcFailureClassifier.Kind.TRANSIENT
                         || parseStrikeOut() || applyStrikeOut()) {
+                    if (!lock.renew()) {
+                        log.warn("PG consumer for project {} stopping: lease lost (a"
+                                + " takeover owns the position); not parking the shared task",
+                                projectId);
+                        stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
+                                ChangeType.INFO, "PG consumer stopped: lease lost", true, 0L);
+                        break;
+                    }
                     fatalStop(projectId, failure, kind);
                     break;
                 }
@@ -617,7 +633,11 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                     try {
                                         flushTransaction(projectId, commitLsn, tx);
                                     } catch (Exception e) {
-                                        applyFailedThisCycle = true; // 写目标端失败才计入熔断
+                                        // 租约被接管不是目标写失败：不计入熔断，由 LockLost
+                                        // 分支安静退出，避免换主时误熔断停车。
+                                        if (!(e instanceof LockLostException)) {
+                                            applyFailedThisCycle = true; // 写目标端失败才计入熔断
+                                        }
                                         throw e;
                                     }
                                     tx.clear();

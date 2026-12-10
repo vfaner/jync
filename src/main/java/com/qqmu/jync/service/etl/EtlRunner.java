@@ -1126,7 +1126,15 @@ public class EtlRunner {
         if (!resumable || keyValue == null) {
             return;
         }
-        checkpointStore.save(task.getId(), keyType, keyValue);
+        try {
+            checkpointStore.save(task.getId(), keyType, keyValue);
+        } catch (RuntimeException e) {
+            // The batch is already committed to the target; losing the marker only means
+            // the next resume replays from the previous key (idempotent upsert absorbs it).
+            // Propagating would record a fully delivered run as failed in history/trends.
+            log.warn("ETL task {} checkpoint save failed; resume replays the last batch: {}",
+                    task.getId(), e.toString());
+        }
     }
 
     // --- helpers ------------------------------------------------------------------------

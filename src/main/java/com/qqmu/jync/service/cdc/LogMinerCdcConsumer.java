@@ -867,6 +867,9 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
         }
         lastAutoSyncCheckMs = now;
         try {
+            // 与 PG/SqlServer/YStream 对齐：源端新增的可空列要自动补到目标，
+            // 否则该列的变更会被投影裁剪后默默丢弃。
+            baselineService.recheckMissingColumns(ctx);
             baselineService.reconcileAutoSync(ctx);
         } catch (Exception e) {
             log.warn("Project {}: auto-sync reconciliation failed; existing tables keep"

@@ -837,7 +837,10 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             try {
                 flushTransaction(projectId, e.getKey(), e.getValue());
             } catch (Exception ex) {
-                applyFailedThisCycle = true;            // 写目标端失败才计入熔断
+                // 租约被接管不是目标写失败：不计入熔断（与 LogMiner/YStream 口径一致）。
+                if (!(ex instanceof LockLostException)) {
+                    applyFailedThisCycle = true;        // 写目标端失败才计入熔断
+                }
                 throw ex;
             }
         }

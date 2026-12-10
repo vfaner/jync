@@ -100,6 +100,15 @@ public class KafkaEtlRunner {
                 }
                 CdcTableBinding binding = binding(sourceConfig, resolved, columns, resolvedKeys);
                 Producer<String, String> producer = kafkaClients.producer(target);
+                // Header payloads are per-task constants; encoding them once keeps the
+                // per-row path allocation-free on the Kafka extract loop.
+                byte[] opHeader = KafkaEventCodec.OP_UPSERT.getBytes(StandardCharsets.UTF_8);
+                byte[] tableHeader = nullSafe(resolved.getTargetTable())
+                        .getBytes(StandardCharsets.UTF_8);
+                byte[] schemaHeader = nullSafe(sourceConfig.getSchemaName())
+                        .getBytes(StandardCharsets.UTF_8);
+                byte[] taskHeader = String.valueOf(taskId(resolved))
+                        .getBytes(StandardCharsets.UTF_8);
                 AtomicReference<Exception> failure = new AtomicReference<>();
                 stage = EtlRunResult.Side.TARGET;
                 try {
@@ -125,14 +134,10 @@ public class KafkaEtlRunner {
                         throw new EtlProgramException("error.etl.kafka.encode.failed");
                     }
                     ProducerRecord<String, String> record = new ProducerRecord<>(topic, key, value);
-                    record.headers().add("jync-op",
-                            KafkaEventCodec.OP_UPSERT.getBytes(StandardCharsets.UTF_8));
-                    record.headers().add("jync-table", nullSafe(resolved.getTargetTable())
-                            .getBytes(StandardCharsets.UTF_8));
-                    record.headers().add("jync-schema", nullSafe(sourceConfig.getSchemaName())
-                            .getBytes(StandardCharsets.UTF_8));
-                    record.headers().add("jync-etl-task",
-                            String.valueOf(taskId(resolved)).getBytes(StandardCharsets.UTF_8));
+                    record.headers().add("jync-op", opHeader);
+                    record.headers().add("jync-table", tableHeader);
+                    record.headers().add("jync-schema", schemaHeader);
+                    record.headers().add("jync-etl-task", taskHeader);
                     try {
                         producer.send(record, (metadata, exception) -> {
                             if (exception != null) {

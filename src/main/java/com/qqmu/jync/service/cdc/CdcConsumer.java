@@ -621,6 +621,9 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         }
         lastAutoSyncCheckMs = now;
         try {
+            // 与 PG/SqlServer/YStream 对齐：源端新增的可空列要自动补到目标，
+            // 否则该列的变更会被投影裁剪后默默丢弃。
+            baselineService.recheckMissingColumns(ctx);
             baselineService.reconcileAutoSync(ctx);
         } catch (Exception e) {
             // The baseline service already rolled the additions back; the next reconnect
