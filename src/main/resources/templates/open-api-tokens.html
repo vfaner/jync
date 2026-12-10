@@ -19,7 +19,10 @@
         </div>
     </div>
 
-    <div class="grid-2">
+    <!--/* 同 open-api-docs：grid-2 行距为 0 且 .card + .card 给右卡加 margin-top，
+           包一层 div 两卡顶部才对齐。 */-->
+    <div class="grid-2" style="gap:18px 16px">
+        <div>
         <div class="card">
             <div class="card-head"><h2><svg class="ico"><use href="#key"/></svg>
                 <span th:text="#{openapi.tokens.new}">New token</span></h2></div>
@@ -56,7 +59,8 @@
                 </form>
             </div>
         </div>
-
+        </div>
+        <div>
         <div class="card">
             <div class="card-head"><h2><svg class="ico"><use href="#list-ul"/></svg>
                 <span th:text="#{openapi.tokens.title}">Tokens</span></h2></div>
@@ -83,10 +87,16 @@
                             </td>
                             <td class="mono small" th:text="${token.prefix} + '…'">jync_…</td>
                             <td>
-                                <span class="badge badge-brand"
-                                      th:each="scope : ${#strings.arraySplit(token.scopes, ',')}"
-                                      th:title="${scope}"
-                                      th:text="#{${'openapi.tokens.scope.' + scope}}">read</span>
+                                <!--/* 作用域徽章按域着色（读=蓝、跑=橙、写=青）并拉开间距，
+                                       一眼能看出令牌能干什么。 */-->
+                                <span class="scope-badges">
+                                    <span class="badge"
+                                          th:each="scope : ${#strings.arraySplit(token.scopes, ',')}"
+                                          th:classappend="${scope == 'read'} ? 'badge-brand'
+                                                        : (${scope == 'run'} ? 'badge-warn' : 'badge-info')"
+                                          th:title="${scope}"
+                                          th:text="#{${'openapi.tokens.scope.' + scope}}">read</span>
+                                </span>
                             </td>
                             <td class="muted small"
                                 th:text="${token.lastUsedAt == null ? '—' : #temporals.format(token.lastUsedAt, 'yyyy-MM-dd HH:mm')}">—</td>
@@ -116,6 +126,7 @@
                     </table>
                 </div>
             </div>
+        </div>
         </div>
     </div>
 

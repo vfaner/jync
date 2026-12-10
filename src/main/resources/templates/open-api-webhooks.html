@@ -19,7 +19,10 @@
         </div>
     </div>
 
-    <div class="grid-2">
+    <!--/* 同 open-api-docs：grid-2 行距为 0 且 .card + .card 会给右卡加 margin-top，
+           不包一层 div 两张卡顶部就错开。 */-->
+    <div class="grid-2" style="gap:18px 16px">
+        <div>
         <div class="card">
             <div class="card-head"><h2><svg class="ico"><use href="#send"/></svg>
                 <span th:text="#{openapi.webhooks.new}">New subscription</span></h2></div>
@@ -51,7 +54,8 @@
                 </form>
             </div>
         </div>
-
+        </div>
+        <div>
         <div class="card">
             <div class="card-head"><h2><svg class="ico"><use href="#list-ul"/></svg>
                 <span th:text="#{openapi.webhooks.title}">Subscriptions</span></h2></div>
@@ -113,6 +117,7 @@
                     </table>
                 </div>
             </div>
+        </div>
         </div>
     </div>
 

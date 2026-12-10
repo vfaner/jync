@@ -182,8 +182,20 @@ public class OpenApiManageController {
         return "redirect:/system/open-api/webhooks";
     }
 
+    /**
+     * One page, two tabs: the endpoint catalogue and the swagger-style console (endpoint
+     * list, editable request with parameters hinted from the same catalog the spec is
+     * generated from, highlighted response). The token never leaves the browser.
+     */
     @GetMapping("/docs")
     public String docsPage(Model model) {
+        model.addAttribute("endpoints", endpointRows());
+        model.addAttribute("webhookEvents", OpenApiCatalog.WEBHOOK_EVENTS);
+        model.addAttribute("specJson", openApiJson());
+        return "open-api-docs";
+    }
+
+    private List<Map<String, String>> endpointRows() {
         List<Map<String, String>> rows = new ArrayList<>();
         for (OpenApiCatalog.Endpoint endpoint : OpenApiCatalog.ENDPOINTS) {
             Map<String, String> row = new LinkedHashMap<>();
@@ -192,11 +204,13 @@ public class OpenApiManageController {
             row.put("scope", endpoint.scope());
             row.put("summary", messages.getMessage(endpoint.summaryKey(), null,
                     endpoint.summaryKey(), LocaleContextHolder.getLocale()));
+            // The debug console shows the body contract in the page's language.
+            row.put("bodyHint", endpoint.bodyHintKey() == null ? null
+                    : messages.getMessage(endpoint.bodyHintKey(), null,
+                            endpoint.bodyHintKey(), LocaleContextHolder.getLocale()));
             rows.add(row);
         }
-        model.addAttribute("endpoints", rows);
-        model.addAttribute("webhookEvents", OpenApiCatalog.WEBHOOK_EVENTS);
-        return "open-api-docs";
+        return rows;
     }
 
     /** OpenAPI 3.0 document generated from the same catalog the docs page renders. */
@@ -232,6 +246,8 @@ public class OpenApiManageController {
                         .append(endpoint.method().toLowerCase(java.util.Locale.ROOT))
                         .append("\":{")
                         .append("\"summary\":\"").append(escape(summary)).append("\",")
+                        .append(parametersJson(endpoint))
+                        .append(requestBodyJson(endpoint))
                         .append("\"security\":[{\"bearerAuth\":[]}],")
                         .append("\"responses\":{\"200\":{\"description\":\"OK\"},")
                         .append("\"401\":{\"description\":\"Missing or invalid token\"},")
@@ -245,6 +261,71 @@ public class OpenApiManageController {
                 + "\"components\":{\"securitySchemes\":{\"bearerAuth\":"
                 + "{\"type\":\"http\",\"scheme\":\"bearer\"}}},"
                 + "\"paths\":" + paths + "}";
+    }
+
+    /** Declared parameters, so generated clients and the docs page's debug modal can prompt. */
+    private String parametersJson(OpenApiCatalog.Endpoint endpoint) {
+        if (endpoint.parameters().isEmpty()) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder("\"parameters\":[");
+        boolean first = true;
+        for (OpenApiCatalog.Param param : endpoint.parameters()) {
+            if (!first) {
+                out.append(',');
+            }
+            first = false;
+            out.append("{\"name\":\"").append(escape(param.name()))
+                    .append("\",\"in\":\"").append(param.in())
+                    .append("\",\"required\":").append(param.required())
+                    .append(",\"schema\":{\"type\":\"").append(param.type()).append("\"}");
+            if (param.defaultValue() != null) {
+                out.append(",\"description\":\"default ")
+                        .append(escape(param.defaultValue())).append('"');
+            }
+            out.append('}');
+        }
+        return out.append("],").toString();
+    }
+
+    /**
+     * The creation endpoints take a JSON body; the schema lists its fields so generated
+     * clients — and the docs page's debug console, which builds an editable skeleton from
+     * it — know the contract instead of reading prose.
+     */
+    private String requestBodyJson(OpenApiCatalog.Endpoint endpoint) {
+        if (endpoint.bodyHintKey() == null) {
+            return "";
+        }
+        String hint = messages.getMessage(endpoint.bodyHintKey(), null,
+                endpoint.bodyHintKey(), java.util.Locale.ENGLISH);
+        StringBuilder schema = new StringBuilder(
+                "\"requestBody\":{\"required\":true,\"description\":\"" + escape(hint)
+                        + "\",\"content\":{\"application/json\":{\"schema\":{\"type\":\"object\"");
+        if (!endpoint.bodyFields().isEmpty()) {
+            schema.append(",\"properties\":{");
+            boolean first = true;
+            StringBuilder required = new StringBuilder();
+            for (OpenApiCatalog.BodyField field : endpoint.bodyFields()) {
+                if (!first) {
+                    schema.append(',');
+                }
+                first = false;
+                schema.append('"').append(escape(field.name()))
+                        .append("\":{\"type\":\"").append(field.type()).append("\"}");
+                if (field.required()) {
+                    if (required.length() > 0) {
+                        required.append(',');
+                    }
+                    required.append('"').append(escape(field.name())).append('"');
+                }
+            }
+            schema.append('}');
+            if (required.length() > 0) {
+                schema.append(",\"required\":[").append(required).append(']');
+            }
+        }
+        return schema.append("}}}},").toString();
     }
 
     private static String escape(String value) {

@@ -18,59 +18,473 @@
         </div>
     </div>
 
-    <div class="card">
-        <div class="card-head"><h2><svg class="ico"><use href="#code-square"/></svg>
-            <span th:text="#{openapi.docs.title}">Endpoints</span></h2></div>
-        <div class="card-body tight">
-            <div class="tbl-wrap">
-                <table class="tbl">
-                    <thead><tr>
-                        <th style="width:80px">Method</th>
-                        <th>Path</th>
-                        <th style="width:90px" th:text="#{openapi.tokens.scopes}">Scope</th>
-                        <th th:text="#{common.description}">Description</th>
-                    </tr></thead>
-                    <tbody>
-                    <tr th:each="ep : ${endpoints}">
-                        <td><span class="badge"
-                                  th:classappend="${ep.method == 'GET'} ? 'badge-brand' : 'badge-ok'"
-                                  th:text="${ep.method}">GET</span></td>
-                        <td class="mono small" th:text="${ep.path}">/open-api/v1/projects</td>
-                        <td><span class="badge badge-mute"
-                                  th:title="${ep.scope}"
-                                  th:text="#{${'openapi.tokens.scope.' + ep.scope}}">read</span></td>
-                        <td class="small" th:text="${ep.summary}">summary</td>
-                    </tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
+    <!--/* 文档与在线调试同页两个 tab：调试要带着文档看参数契约，分成两个菜单页
+           反而来回跳。纯客户端切换，hash 记忆位置。 */-->
+    <div class="seg" role="tablist" data-role="openapi-tabs" style="margin-bottom:16px">
+        <button type="button" class="seg-btn is-active" role="tab" aria-selected="true"
+                data-openapi-tab="docs" th:text="#{openapi.tab.docs}">API docs</button>
+        <button type="button" class="seg-btn" role="tab" aria-selected="false"
+                data-openapi-tab="debug" th:text="#{openapi.tab.debug}">Debug console</button>
     </div>
 
-    <div class="grid-2">
+    <section data-openapi-panel="docs">
         <div class="card">
-            <div class="card-head"><h2><svg class="ico"><use href="#send"/></svg>
-                <span th:text="#{openapi.docs.events}">Events</span></h2></div>
-            <div class="card-body">
-                <ul class="small" style="margin:0;padding-left:18px">
-                    <li th:each="event : ${webhookEvents}" th:title="${event}"
-                        th:text="#{${'openapi.event.' + event}}">event</li>
-                </ul>
-                <div class="help" th:text="#{openapi.docs.signature}">Signature header.</div>
+            <div class="card-head"><h2><svg class="ico"><use href="#code-square"/></svg>
+                <span th:text="#{openapi.docs.title}">Endpoints</span></h2></div>
+            <div class="card-body tight">
+                <div class="tbl-wrap">
+                    <table class="tbl">
+                        <thead><tr>
+                            <th style="width:80px" th:text="#{openapi.docs.method}">Method</th>
+                            <th th:text="#{openapi.docs.path}">Path</th>
+                            <th style="width:90px" th:text="#{openapi.tokens.scopes}">Scope</th>
+                            <th th:text="#{common.description}">Description</th>
+                            <th style="width:70px" th:text="#{common.actions}">Actions</th>
+                        </tr></thead>
+                        <tbody>
+                        <tr th:each="ep : ${endpoints}">
+                            <td><span class="badge"
+                                      th:classappend="${ep.method == 'GET'} ? 'badge-brand' : 'badge-ok'"
+                                      th:text="${ep.method}">GET</span></td>
+                            <td class="mono small" th:text="${ep.path}">/open-api/v1/projects</td>
+                            <td><span class="badge"
+                                      th:classappend="${ep.scope == 'read'} ? 'badge-brand'
+                                                    : (${ep.scope == 'run'} ? 'badge-warn' : 'badge-info')"
+                                      th:title="${ep.scope}"
+                                      th:text="#{${'openapi.tokens.scope.' + ep.scope}}">read</span></td>
+                            <td class="small" th:text="${ep.summary}">summary</td>
+                            <td class="num">
+                                <button type="button" class="btn btn-ghost btn-sm"
+                                        data-goto-debug="1"
+                                        th:attr="data-debug-method=${ep.method},data-debug-path=${ep.path}"
+                                        th:title="#{openapi.docs.debug}">
+                                    <svg class="ico"><use href="#play-fill"/></svg>
+                                    <span th:text="#{openapi.docs.debug}">Debug</span>
+                                </button>
+                            </td>
+                        </tr>
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </div>
+
+        <!--/* grid-2 的行距为 0、且 .card + .card 会给右卡加 margin-top：不包一层 div
+               两卡顶部就会错开，与上一张卡之间也没有间距（认证/事件两卡同理）。 */-->
+        <div class="grid-2" style="margin-top:18px;gap:18px 16px">
+            <div>
+            <div class="card">
+                <div class="card-head"><h2><svg class="ico"><use href="#send"/></svg>
+                    <span th:text="#{openapi.docs.events}">Events</span></h2></div>
+                <div class="card-body">
+                    <ul class="small" style="margin:0;padding-left:18px">
+                        <li th:each="event : ${webhookEvents}" th:title="${event}"
+                            th:text="#{${'openapi.event.' + event}}">event</li>
+                    </ul>
+                    <div class="help" th:text="#{openapi.docs.signature}">Signature header.</div>
+                </div>
+            </div>
+            </div>
+            <div>
+            <div class="card">
+                <div class="card-head"><h2><svg class="ico"><use href="#key"/></svg>
+                    <span th:text="#{openapi.docs.auth}">Authentication</span></h2></div>
+                <div class="card-body">
+                    <pre class="code-block">Authorization: Bearer jync_…</pre>
+                    <div class="help" th:text="#{openapi.docs.authHint}">Create tokens on the tokens page.</div>
+                </div>
+            </div>
+            </div>
+        </div>
+    </section>
+
+    <section data-openapi-panel="debug" hidden>
         <div class="card">
             <div class="card-head"><h2><svg class="ico"><use href="#key"/></svg>
-                <span th:text="#{openapi.docs.auth}">Authentication</span></h2></div>
+                <span th:text="#{openapi.docs.debugToken}">API token</span></h2></div>
             <div class="card-body">
-                <pre class="code-block">Authorization: Bearer jync_…</pre>
-                <div class="help" th:text="#{openapi.docs.authHint}">Create tokens on the tokens page.</div>
+                <div class="field" style="max-width:560px;margin-bottom:0">
+                    <input type="password" class="input mono" id="dbg-token"
+                           autocomplete="off" placeholder="jync_…">
+                    <div class="help" th:text="#{openapi.docs.debugTokenHint}">
+                        The plaintext is shown once at creation.
+                    </div>
+                </div>
             </div>
         </div>
-    </div>
+
+        <!--/* 左列表右请求/响应：swagger-ui 的同款骨架，窄屏折成单列。 */-->
+        <div class="debug-split" style="margin-top:18px">
+            <div class="card">
+                <div class="card-head"><h2><svg class="ico"><use href="#code-square"/></svg>
+                    <span th:text="#{openapi.debug.endpoints}">Endpoints</span></h2></div>
+                <div class="card-body tight">
+                    <div class="debug-list">
+                        <button type="button" class="debug-ep" th:each="ep : ${endpoints}"
+                                th:attr="data-debug-method=${ep.method},data-debug-path=${ep.path},data-debug-bodyhint=${ep.bodyHint} ?: ''"
+                                th:title="${ep.summary}">
+                            <span class="badge"
+                                  th:classappend="${ep.method == 'GET'} ? 'badge-brand' : 'badge-ok'"
+                                  th:text="${ep.method}">GET</span>
+                            <span class="mono small" th:text="${ep.path}">/open-api/v1/projects</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <div>
+                <div class="card">
+                    <div class="card-head"><h2><svg class="ico"><use href="#send"/></svg>
+                        <span th:text="#{openapi.debug.request}">Request</span></h2></div>
+                    <div class="card-body">
+                        <div class="empty" id="dbg-empty">
+                            <h3 th:text="#{openapi.debug.empty}">Choose an endpoint on the left.</h3>
+                        </div>
+                        <div id="dbg-form" hidden>
+                            <!--/* 头部与左侧接口列表同款徽章：方法有色、路径等宽。 */-->
+                            <p style="margin:0 0 12px;display:flex;align-items:center;gap:8px">
+                                <span class="badge" id="dbg-method-badge">GET</span>
+                                <span class="mono small" id="dbg-endpoint"></span>
+                            </p>
+                            <!--/* 只读 GET 不写任何东西，警告只对会创建/触发的请求显示。 */-->
+                            <div class="alert alert-warn" id="dbg-warn" hidden>
+                                <div class="alert-body small" th:text="#{openapi.docs.debugWarn}">
+                                    Debug sends real requests.
+                                </div>
+                            </div>
+                            <!--/* Content-Type 只读且只在带请求体的接口出现：
+                                   无请求体的接口根本不发该头，字段也就不必出现。 */-->
+                            <div class="field" id="dbg-content-type-field" style="max-width:260px" hidden>
+                                <label for="dbg-content-type" th:text="#{openapi.debug.contentType}">Content-Type</label>
+                                <input type="text" class="input mono" id="dbg-content-type" readonly>
+                                <div class="help" th:text="#{openapi.debug.contentTypeHint}">
+                                    The body is sent under this header.
+                                </div>
+                            </div>
+                            <div id="dbg-pathvars"></div>
+                            <div id="dbg-query"></div>
+                            <span id="dbg-omit-hint" hidden th:text="#{openapi.debug.omit}">
+                                Leave blank to omit.
+                            </span>
+                            <div class="help" id="dbg-noquery" hidden th:text="#{openapi.debug.noParams}">
+                                This endpoint takes no parameters.
+                            </div>
+                            <div class="field" id="dbg-body-field" hidden>
+                                <label for="dbg-body" th:text="#{openapi.docs.debugBody}">Request body (JSON)</label>
+                                <!--/* 高亮层垫在透明文字的 textarea 下面：编辑手感是纯文本
+                                       输入框，看到的是与响应窗口同款的 JSON 高亮。 */-->
+                                <div class="body-editor">
+                                    <pre class="code-block body-highlight" id="dbg-body-highlight"
+                                         aria-hidden="true"></pre>
+                                    <textarea class="input mono body-input" id="dbg-body" rows="10"
+                                              spellcheck="false"></textarea>
+                                </div>
+                                <div class="help" id="dbg-body-hint"></div>
+                                <div class="btn-row" style="margin-top:8px">
+                                    <button type="button" class="btn btn-ghost btn-sm" id="dbg-beautify">
+                                        <svg class="ico"><use href="#code-square"/></svg>
+                                        <span th:text="#{openapi.debug.beautify}">Format</span>
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="btn-row" style="margin-top:14px">
+                                <button type="button" class="btn btn-primary" id="dbg-run">
+                                    <svg class="ico"><use href="#play-fill"/></svg>
+                                    <span th:text="#{openapi.docs.debugRun}">Send request</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card" style="margin-top:18px" id="dbg-result-card" hidden>
+                    <div class="card-head"><h2><svg class="ico"><use href="#activity"/></svg>
+                        <span th:text="#{openapi.docs.debugResult}">Response</span>
+                        <span class="badge badge-mute" id="dbg-status" style="margin-left:8px"></span></h2></div>
+                    <div class="card-body">
+                        <pre class="code-block" id="dbg-result"
+                             style="max-height:420px;overflow:auto;margin:0"></pre>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
 
 </div>
 </th:block>
-<th:block th:fragment="scripts" th:remove="tag"></th:block>
+<th:block th:fragment="scripts" th:remove="tag">
+<script th:inline="javascript">
+    (function () {
+        // 同域生成的 openapi.json：查询参数的名字、类型与默认值提示都从它来。
+        var SPEC = JSON.parse(/*[[${specJson}]]*/ '{}');
+
+        // ── 页签 ─────────────────────────────────────────────
+        var tabBar = document.querySelector('[data-role="openapi-tabs"]');
+        function showTab(name) {
+            tabBar.querySelectorAll('.seg-btn').forEach(function (b) {
+                var on = b.getAttribute('data-openapi-tab') === name;
+                b.classList.toggle('is-active', on);
+                b.setAttribute('aria-selected', on ? 'true' : 'false');
+            });
+            document.querySelectorAll('[data-openapi-panel]').forEach(function (panel) {
+                panel.hidden = panel.getAttribute('data-openapi-panel') !== name;
+            });
+            if (history.replaceState) history.replaceState(null, '', '#tab-' + name);
+        }
+        tabBar.addEventListener('click', function (e) {
+            var btn = e.target.closest('.seg-btn');
+            if (btn) showTab(btn.getAttribute('data-openapi-tab'));
+        });
+
+        // ── 在线调试 ─────────────────────────────────────────
+        var list = document.querySelector('.debug-list');
+        var empty = document.getElementById('dbg-empty');
+        var form = document.getElementById('dbg-form');
+        var endpointLabel = document.getElementById('dbg-endpoint');
+        var tokenInput = document.getElementById('dbg-token');
+        var pathVars = document.getElementById('dbg-pathvars');
+        var queryBox = document.getElementById('dbg-query');
+        var noQuery = document.getElementById('dbg-noquery');
+        var bodyField = document.getElementById('dbg-body-field');
+        var bodyInput = document.getElementById('dbg-body');
+        var bodyHint = document.getElementById('dbg-body-hint');
+        var bodyHighlight = document.getElementById('dbg-body-highlight');
+        var methodBadge = document.getElementById('dbg-method-badge');
+        var contentTypeField = document.getElementById('dbg-content-type-field');
+        var contentTypeInput = document.getElementById('dbg-content-type');
+        var resultCard = document.getElementById('dbg-result-card');
+        var resultBox = document.getElementById('dbg-result');
+        var statusBar = document.getElementById('dbg-status');
+        var current = null;
+
+        function field(wrap, name, hint, required) {
+            var box = document.createElement('div');
+            box.className = 'field';
+            var label = document.createElement('label');
+            label.textContent = name + (required ? ' *' : '') + (hint ? ' (' + hint + ')' : '');
+            box.appendChild(label);
+            var input = document.createElement('input');
+            input.className = 'input mono';
+            input.setAttribute('data-param', name);
+            input.autocomplete = 'off';
+            box.appendChild(input);
+            if (!required) {
+                var help = document.createElement('div');
+                help.className = 'help';
+                var omit = document.getElementById('dbg-omit-hint');
+                help.textContent = omit ? omit.textContent : '';
+                box.appendChild(help);
+            }
+            wrap.appendChild(box);
+            return input;
+        }
+        function clear(node) {
+            while (node.firstChild) node.removeChild(node.firstChild);
+        }
+        function operation(method, path) {
+            if (!SPEC || !SPEC.paths) return null;
+            var item = SPEC.paths[path];
+            // 方括号与圆括号之间留空格：连写的方括号+圆括号会被 Thymeleaf 当内联表达式。
+            return item ? item[ (method || '').toLowerCase() ] || null : null;
+        }
+        // 可编辑骨架：字段名与类型来自 spec 的 schema，占位值（空串/0/false/[]）只是
+        // 起点，使用者改内容即可；切走的端点草稿按 method+path 记住，切回来不丢。
+        var bodyDrafts = {};
+        function skeleton(content) {
+            var schema = (content && content.schema) || {};
+            var props = schema.properties || {};
+            var names = Object.keys(props);
+            if (!names.length) {
+                return '{}';
+            }
+            var out = {};
+            names.forEach(function (n) {
+                var type = props[n].type;
+                out[n] = type === 'integer' ? 0
+                        : type === 'boolean' ? false
+                        : type === 'array' ? []
+                        : type === 'object' ? {} : '';
+            });
+            return JSON.stringify(out, null, 2);
+        }
+        function highlight(text) {
+            var escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            return escaped.replace(
+                /("(?:\\u[a-fA-F0-9]{4}|\\[^u]|[^\\"])*"(?:\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g,
+                function (match) {
+                    var cls = 'tok-num';
+                    if (/^"/.test(match)) {
+                        cls = /:$/.test(match) ? 'tok-key' : 'tok-str';
+                    } else if (/true|false/.test(match)) {
+                        cls = 'tok-bool';
+                    } else if (/null/.test(match)) {
+                        cls = 'tok-null';
+                    }
+                    return '<span class="' + cls + '">' + match + '</span>';
+                });
+        }
+        // 请求体高亮层：textarea 文字透明、只留光标，高亮 pre 垫在下面同步内容与滚动，
+        // 编辑体验与响应窗口一致的 JSON 配色。
+        function refreshBodyHighlight() {
+            bodyHighlight.innerHTML = highlight(bodyInput.value || '');
+            bodyHighlight.scrollTop = bodyInput.scrollTop;
+            bodyHighlight.scrollLeft = bodyInput.scrollLeft;
+        }
+        bodyInput.addEventListener('input', refreshBodyHighlight);
+        bodyInput.addEventListener('scroll', refreshBodyHighlight);
+
+        function select(btn) {
+            var previous = current;
+            list.querySelectorAll('.debug-ep').forEach(function (b) {
+                b.classList.toggle('is-active', b === btn);
+            });
+            current = {
+                method: btn.getAttribute('data-debug-method'),
+                path: btn.getAttribute('data-debug-path')
+            };
+            empty.hidden = true;
+            form.hidden = false;
+            resultCard.hidden = true;
+            // 头部徽章与左侧列表同一套配色：GET 蓝紫、其余绿色；路径跟在徽章后面。
+            methodBadge.textContent = current.method;
+            methodBadge.className = 'badge '
+                    + (current.method === 'GET' ? 'badge-brand' : 'badge-ok');
+            endpointLabel.textContent = current.path;
+            document.getElementById('dbg-warn').hidden = current.method === 'GET';
+            clear(pathVars); clear(queryBox);
+            var pathVar = /\{([^}]+)\}/g;
+            var match;
+            while ((match = pathVar.exec(current.path)) !== null) {
+                field(pathVars, match[1], 'integer', true);
+            }
+            var op = operation(current.method, current.path);
+            var queryParams = ((op && op.parameters) || []).filter(function (p) {
+                return p.in === 'query';
+            });
+            queryParams.forEach(function (p) {
+                var hint = (p.schema && p.schema.type) || '';
+                if (p.description) {
+                    hint = hint ? hint + ', ' + p.description : p.description;
+                }
+                field(queryBox, p.name, hint, false);
+            });
+            var hasBody = !!(op && op.requestBody);
+            // 与发送逻辑一致：无请求体的接口不发该头，字段整个隐藏。
+            contentTypeField.hidden = !hasBody;
+            contentTypeInput.value = hasBody ? 'application/json' : '';
+            // 「没有参数」只在该接口连路径/查询/请求体都没有时才说，创建类接口的参数
+            // 都在请求体骨架里。
+            noQuery.hidden = queryParams.length > 0 || pathVars.childElementCount > 0
+                    || hasBody;
+            bodyField.hidden = !hasBody;
+            bodyHint.textContent = hasBody
+                    ? (btn.getAttribute('data-debug-bodyhint') || '') : '';
+            if (hasBody) {
+                if (previous) {
+                    var prevKey = previous.method + ' ' + previous.path;
+                    if (bodyDrafts[prevKey] === undefined) {
+                        bodyDrafts[prevKey] = bodyInput.value;
+                    }
+                }
+                var draftKey = current.method + ' ' + current.path;
+                bodyInput.value = bodyDrafts[draftKey] !== undefined
+                        ? bodyDrafts[draftKey]
+                        : skeleton((op.requestBody.content
+                                || {})['application/json']);
+                refreshBodyHighlight();
+            }
+        }
+        function gotoEndpoint(method, path) {
+            showTab('debug');
+            var target = list.querySelector('.debug-ep[data-debug-method="' + method
+                    + '"][data-debug-path="' + path + '"]');
+            if (target) select(target);
+        }
+
+        list.addEventListener('click', function (e) {
+            var btn = e.target.closest('.debug-ep');
+            if (btn) select(btn);
+        });
+        // 文档表每行的「调试」：切到调试 tab 并选中同一接口。
+        document.querySelectorAll('[data-goto-debug]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                gotoEndpoint(btn.getAttribute('data-debug-method'),
+                        btn.getAttribute('data-debug-path'));
+            });
+        });
+
+        document.getElementById('dbg-beautify').addEventListener('click', function () {
+            try {
+                bodyInput.value = JSON.stringify(JSON.parse(bodyInput.value), null, 2);
+            } catch (ignored) {
+                // 不是合法 JSON 就原样留着，发送时由服务端报错。
+            }
+            refreshBodyHighlight();
+        });
+
+        document.getElementById('dbg-run').addEventListener('click', function () {
+            if (!current) return;
+            var token = tokenInput.value.trim();
+            var url = current.path;
+            pathVars.querySelectorAll('[data-param]').forEach(function (input) {
+                url = url.split('{' + input.getAttribute('data-param') + '}')
+                        .join(encodeURIComponent(input.value.trim()));
+            });
+            var query = [];
+            queryBox.querySelectorAll('[data-param]').forEach(function (input) {
+                if (input.value.trim() !== '') {
+                    query.push(encodeURIComponent(input.getAttribute('data-param'))
+                            + '=' + encodeURIComponent(input.value.trim()));
+                }
+            });
+            if (query.length) {
+                url += (url.indexOf('?') >= 0 ? '&' : '?') + query.join('&');
+            }
+            var headers = {Accept: 'application/json'};
+            if (token) headers.Authorization = 'Bearer ' + token;
+            var options = {method: current.method, headers: headers};
+            if (!bodyField.hidden && bodyInput.value.trim() !== '') {
+                headers['Content-Type'] = 'application/json';
+                options.body = bodyInput.value.trim();
+            }
+            resultCard.hidden = false;
+            statusBar.textContent = '…';
+            resultBox.textContent = '…';
+            fetch(url, options).then(function (response) {
+                return response.text().then(function (text) {
+                    statusBar.textContent = response.status + ' ' + response.statusText;
+                    statusBar.className = 'badge '
+                            + (response.ok ? 'badge-ok' : 'badge-danger');
+                    var pretty = text;
+                    var isJson = false;
+                    try {
+                        pretty = JSON.stringify(JSON.parse(text), null, 2);
+                        isJson = true;
+                    } catch (ignored) { /* 非 JSON 原样展示 */ }
+                    if (isJson) {
+                        resultBox.innerHTML = highlight(pretty);
+                    } else {
+                        resultBox.textContent = pretty;
+                    }
+                });
+            }).catch(function (e) {
+                statusBar.textContent = 'network error';
+                statusBar.className = 'badge badge-danger';
+                resultBox.textContent = String(e);
+            });
+        });
+
+        // 入口：hash 记忆页签；?method=&path= 直接落到调试 tab 的对应接口。
+        var params = new URLSearchParams(location.search);
+        var wantMethod = params.get('method');
+        var wantPath = params.get('path');
+        if (wantMethod && wantPath) {
+            gotoEndpoint(wantMethod, wantPath);
+        } else if (location.hash === '#tab-debug') {
+            showTab('debug');
+        }
+    })();
+</script>
+</th:block>
 </body>
 </html>

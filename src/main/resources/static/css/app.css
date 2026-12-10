@@ -882,6 +882,56 @@ table.tbl th.num { text-align: right; }
 .badge-danger { background: var(--fb-danger-12); background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
 .badge-info   { background: var(--fb-info-13);   background: color-mix(in srgb, var(--info) 13%, transparent);   color: var(--info); }
 .badge-mute   { background: var(--bg-tint); color: var(--ink-mute); }
+/* 令牌作用域一枚以上时拉开间距并允许换行，避免徽章贴在一起读不出几个域。 */
+.scope-badges { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+
+/* 在线调试页：左接口列表右请求/响应，窄屏折单列；列表可滚动以免长目录撑爆页面。 */
+.debug-split { display: grid; grid-template-columns: 320px 1fr; gap: 16px; align-items: start; }
+@media (max-width: 900px) { .debug-split { grid-template-columns: 1fr; } }
+.debug-list { display: flex; flex-direction: column; gap: 4px;
+  max-height: 560px; overflow: auto; padding: 10px; }
+.debug-ep { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  border: 0; background: transparent; border-radius: 8px; padding: 6px 8px;
+  cursor: pointer; font-family: inherit; }
+.debug-ep:hover { background: var(--bg-tint); }
+.debug-ep.is-active { background: color-mix(in srgb, var(--brand) 12%, transparent); }
+.debug-ep .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 请求体高亮编辑层：高亮 pre 垫底，textarea 文字透明只留光标。两层必须共享
+   同一套字体/行高/内边距/换行规则，差一像素文字就会错位。 */
+.body-editor { position: relative; }
+.body-editor .body-highlight,
+.body-editor .body-input {
+  box-sizing: border-box; width: 100%;
+  font-family: var(--mono); font-size: 13px; line-height: 1.55;
+  padding: 9px 12px; margin: 0;
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  white-space: pre-wrap; word-break: break-word; overflow-wrap: break-word;
+}
+.body-editor .body-highlight {
+  position: absolute; inset: 0; max-height: none;
+  overflow: auto; pointer-events: none;
+  color: var(--ink); background: var(--bg);
+}
+.body-editor .body-input {
+  position: relative; display: block; min-height: 220px; resize: vertical;
+  background: transparent; color: transparent; caret-color: var(--ink);
+}
+.body-editor .body-input:focus { border-color: var(--brand); }
+.body-editor .body-input::selection {
+  color: transparent;
+  background: color-mix(in srgb, var(--brand) 28%, transparent);
+}
+
+/* 调试页响应/请求体的 JSON 语法高亮：键、串、数、布尔、null 五色，暗色主题下提亮。 */
+.code-block .tok-key  { color: var(--brand); font-weight: 600; }
+.code-block .tok-str  { color: var(--ok); }
+.code-block .tok-num  { color: var(--warn); }
+.code-block .tok-bool { color: #7c3aed; }
+.code-block .tok-null { color: var(--ink-mute); }
+[data-theme="dark"] .code-block .tok-key  { color: #a5b4fc; }
+[data-theme="dark"] .code-block .tok-str  { color: #6ee7b7; }
+[data-theme="dark"] .code-block .tok-num  { color: #fcd34d; }
+[data-theme="dark"] .code-block .tok-bool { color: #c4b5fd; }
 [data-theme="dark"] .badge-warn { color: #fbbf24; }
 /* ETL 最近一次运行的结果：错误详情可能很长，徽章必须自己限宽并省略，否则会把
    所在表格列（以及右侧操作按钮）整体撑开。完整内容走 data-error-tip 气泡，可停留、
