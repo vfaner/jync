@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<!-- Jync README 头图海报源文件。改版本/文案后重渲染（仓库根目录执行）：
+     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --screenshot=docs/images/jync.png --window-size=1200,900 --force-device-scale-factor=2 --hide-scrollbars "file://$PWD/docs/poster.html" -->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 1200px; height: 900px; overflow: hidden; }
+  body {
+    font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: radial-gradient(1200px 500px at 85% -10%, #1d2340 0%, #0b0d1a 55%), #0b0d1a;
+    color: #e8eaf6; padding: 40px 48px 0;
+  }
+  .wrap { display: grid; grid-template-columns: 555px 1fr; gap: 36px; height: 740px; }
+  .chips-line { display: flex; gap: 10px; }
+  .pill {
+    border: 1px solid #343a68; border-radius: 999px; color: #a5b4fc;
+    font-size: 12px; padding: 5px 12px; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .pill .dot { width: 6px; height: 6px; border-radius: 50%; background: #8b5cf6; }
+  h1 { font-size: 64px; font-weight: 800; margin: 26px 0 18px; letter-spacing: 1px; }
+  h1 .grad { background: linear-gradient(100deg, #8b5cf6, #c4b5fd 60%, #ffffff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .slogan { font-size: 30px; font-weight: 700; line-height: 1.45; }
+  .slogan .jar { color: #8b5cf6; }
+  .sub { margin-top: 20px; font-size: 14px; line-height: 2.05; color: #c7cbf4; }
+  .tags { margin-top: 16px; display: flex; flex-wrap: wrap; gap: 9px; max-width: 545px; }
+  .tag { border: 1px solid #343a68; border-radius: 999px; color: #c7cbf4; font-size: 12px; padding: 5px 12px; }
+  .tag.hot { background: #262a4d; border-color: #4b5296; color: #dfe4ff; }
+  .ai {
+    margin-top: 22px; border: 1px solid #3d3670; border-radius: 14px; padding: 14px 16px;
+    background: linear-gradient(95deg, #221d43, #171a2e 70%); display: flex; gap: 12px;
+  }
+  .ai .badge { width: 38px; height: 38px; border-radius: 10px; background: #6d28d9; color: #fff;
+    font-weight: 700; font-size: 15px; display: flex; align-items: center; justify-content: center; flex: none; }
+  .ai b { font-size: 14px; display: block; margin-bottom: 5px; }
+  .ai span { font-size: 11.5px; color: #9aa3d8; line-height: 1.7; display: block; }
+  .stats { margin-top: 16px; font-size: 12px; color: #8f96c9; }
+  .col { display: flex; flex-direction: column; gap: 10px; }
+  .card { border: 1px solid #2c3160; border-radius: 12px; background: #14172a; padding: 10px 14px; }
+  .card .k { font-size: 10px; letter-spacing: 2px; font-weight: 700; }
+  .card .k small { letter-spacing: 1px; color: #8f96c9; font-weight: 500; }
+  .card h3 { font-size: 16px; margin: 4px 0 5px; }
+  .card p { font-size: 11px; color: #9aa3d8; line-height: 1.65; }
+  .card .row { display: flex; gap: 7px; margin-top: 8px; flex-wrap: wrap; }
+  .card .row i { font-style: normal; font-size: 10.5px; color: #c7cbf4; border: 1px solid #343a68; border-radius: 6px; padding: 3px 8px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .c-blue .k { color: #7ea6e8; } .c-purple .k { color: #a78bfa; } .c-teal .k { color: #5eead4; }
+  .c-amber .k { color: #fcd34d; } .c-violet .k { color: #c4b5fd; }
+  .c-blue { border-color: #2b3a67; } .c-purple { border-color: #3d3670; } .c-teal { border-color: #1d4a44; }
+  .c-amber { border-color: #4a3d1d; } .c-violet { border-color: #3d3670; }
+  .new ul { list-style: none; columns: 2; column-gap: 18px; margin-top: 6px; }
+  .new li { font-size: 10.5px; color: #c7cbf4; line-height: 1.9; break-inside: avoid; }
+  .new li::before { content: "◆"; color: #8b5cf6; font-size: 9px; margin-right: 6px; }
+  .mig .line { display: flex; justify-content: space-between; font-size: 11.5px; color: #c7cbf4; line-height: 2.1; }
+  .mig .line small { color: #8f96c9; font-size: 10.5px; }
+  footer {
+    margin: 0 -48px; padding: 14px 48px 16px; border-top: 1px solid #23274a;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  footer .l { font-size: 12px; font-weight: 700; letter-spacing: 1px; }
+  footer .l small { display: block; font-weight: 400; letter-spacing: 0; color: #8f96c9; font-size: 10.5px; margin-top: 4px; }
+  footer .m { font-size: 10.5px; color: #8f96c9; letter-spacing: 1px; }
+  footer .r { font-size: 10.5px; color: #8f96c9; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div>
+    <div class="chips-line">
+      <span class="pill"><span class="dot"></span>开源 · 信创迁移工具</span>
+      <span class="pill">v2.7.1</span>
+    </div>
+    <h1><span class="grad">Jync</span> 捷同</h1>
+    <div class="slogan">一个 <span class="jar">JAR</span> 包，<br>搞定一整套基础设施</div>
+    <div class="sub">
+      轻量、实时的单 JAR 异构数据库同步引擎<br>
+      Kafka / RocketMQ 可选，零代码让数据库持续流动<br>
+      全量分块并行 · 6 类日志 CDC · ETL 与工作流 · 消息队列 · Redis 缓存投影
+    </div>
+    <div class="tags">
+      <span class="tag hot">35 种数据库</span><span class="tag">25 内置驱动</span>
+      <span class="tag">19 种国产库</span><span class="tag">6 种日志 CDC</span>
+      <span class="tag">ETL 与工作流</span><span class="tag">消息队列 Kafka / RocketMQ</span>
+      <span class="tag">开放集成 API / Webhook</span><span class="tag">专属迁移 · 3 条链路</span>
+      <span class="tag">Redis 缓存投影</span><span class="tag">Prometheus 指标</span>
+      <span class="tag">21 万行/秒</span>
+    </div>
+    <div class="ai">
+      <div class="badge">AI</div>
+      <div>
+        <b>AI 智能体 · 可选接入</b>
+        <span>自然语言查任务状态、性能与告警 · 诊断 CDC · 按描述生成任务草稿<br>
+        v2.7.1：工作流 / 消息队列 / 开放集成知识，确认后执行</span>
+      </div>
+    </div>
+    <div class="stats">7832 项测试 · Apache-2.0 开源</div>
+  </div>
+
+  <div class="col">
+    <div class="card c-blue">
+      <div class="k">SOURCE <small>· 实时读取</small></div>
+      <h3>源数据库</h3>
+      <p>Oracle · MySQL · SQL Server · 达梦 · PostgreSQL · SAP HANA<br>
+         消息队列源：Kafka · RocketMQ（消费事件写 JDBC / Redis）</p>
+      <div class="row"><i>分块并行</i><i>增量轮询</i><i>日志 CDC</i><i>全量比对</i></div>
+    </div>
+    <div class="card c-purple">
+      <div class="k">SYNC ENGINE <small>· 实时同步中</small></div>
+      <h3>Jync 同步引擎</h3>
+      <p>分块并行 · 幂等写入 · 断点续传 · 秒级延迟</p>
+      <div class="row"><i>轮询 / 日志 CDC</i><i>结构 + 数据同步</i><i>同步前检查</i><i>CDC 延迟告警</i><i>Spring Boot 4.1</i></div>
+    </div>
+    <div class="two">
+      <div class="card c-teal">
+        <div class="k">TARGET <small>· 自动建表</small></div>
+        <h3>目标数据库</h3>
+        <p>MySQL · PostgreSQL · 达梦 · 金仓 · openGauss · SAP HANA<br>消息队列目标：Kafka · RocketMQ</p>
+        <div class="row"><i>结构迁移</i><i>幂等 upsert</i></div>
+      </div>
+      <div class="card c-amber">
+        <div class="k">CACHE TARGET <small>· CDC 投影</small></div>
+        <h3>Redis 缓存</h3>
+        <p>行级投影 · JSON / HASH</p>
+        <div class="row"><i>TTL</i><i>前缀重建</i><i>不走 JDBC</i></div>
+      </div>
+    </div>
+    <div class="card c-violet mig">
+      <div class="k">DEDICATED MIGRATION <small>· 不走 JDBC</small></div>
+      <h3>专属迁移 · 3 条链路</h3>
+      <div class="line"><span>Elasticsearch / OpenSearch → Easysearch</span><small>settings / mappings / alias</small></div>
+      <div class="line"><span>MongoDB → MongoDB</span><small>集合选项 · 索引 · 保留 _id</small></div>
+      <div class="line"><span>MongoDB → KingbaseES</span><small>采样推断 · 建表 · upsert</small></div>
+    </div>
+    <div class="card c-blue new">
+      <div class="k">WHAT'S NEW <small>· V2.7.1</small></div>
+      <h3>新增能力</h3>
+      <ul>
+        <li>多实例集群 · 数据库租约仲裁</li>
+        <li>崖山 / 金仓元数据库</li>
+        <li>SMTP 邮件告警通道</li>
+        <li>工作流五件套：自动布局 / 复制 / AND-OR / 独立 Webhook / 脚本行数</li>
+        <li>OpenAPI 在线调试控制台</li>
+        <li>CDC 加固、停机补跑与热路径性能</li>
+      </ul>
+    </div>
+  </div>
+</div>
+<footer>
+  <div class="l">ONE JAR · KAFKA OPTIONAL · NO ZOOKEEPER · ZERO CODE
+    <small>github.com/vfaner/jync · gitee.com/super_rgh/jync · jync.qqmu.com</small></div>
+  <div class="m">35 DB · 6 CDC · ETL · MQ · MIGRATION · REDIS</div>
+  <div class="r">支持开源 · Apache-2.0 协议</div>
+</footer>
+</body>
+</html>

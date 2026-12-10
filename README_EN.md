@@ -14,7 +14,9 @@
 [![GitHub star](https://img.shields.io/github/stars/vfaner/jync?label=GitHub%20star)](https://github.com/vfaner/jync)
 [![Gitee star](https://gitee.com/super_rgh/jync/badge/star.svg?theme=dark)](https://gitee.com/super_rgh/jync)
 
-![Jync · real-time heterogeneous database synchronization](docs/images/jync.png)
+<p align="center">
+  <a href="docs/images/jync.png" target="_blank" rel="noopener"><img src="docs/images/jync.png" alt="Jync · real-time heterogeneous database synchronization" width="760"></a>
+</p>
 
 Jync is an open-source tool for **database migration and heterogeneous data integration**:
 start one jar, open the browser, and build continuous **schema + data** synchronization between
@@ -62,8 +64,8 @@ operations assistant.
   MongoDB → KingbaseES, with their own connection model, precheck, progress/cancel and run history.
 - **Security and HTTPS**: admin / operator / viewer with ownership isolation; BCrypt passwords,
   encrypted connection passwords and webhook URLs, CSRF protection; in-app TLS 1.2/1.3 or a
-  reverse proxy; the metadata store can be MySQL / PostgreSQL / Oracle / DM8 / GaussDB
-  (openGauss); offline-ready.
+  reverse proxy; the metadata store can be MySQL / PostgreSQL / Oracle / DM8 / YashanDB /
+  KingbaseES / GaussDB (openGauss); offline-ready.
 - **Resumable by design**: stop, network loss or kill -9 all resume from checkpoints; writes are
   idempotent and changes made while down are replayed on restart.
 - **Roles and alerts**: admin / operator / viewer with ownership isolation; failures, CDC stalls
@@ -75,17 +77,76 @@ operations assistant.
 - **Optional AI agent**: natural-language status, per-table progress and diagnostics, pasted-log
   analysis, task drafts and confirmation-card tuning.
 
+## Architecture and data paths
+
+<p align="center">
+  <a href="docs/images/topo-pipelines.svg" target="_blank" rel="noopener"><img src="docs/images/topo-pipelines.svg" alt="Jync data paths: sync pipelines and ETL orchestration" width="860"></a>
+</p>
+
+| Path | Source requirement | Latency | Fits |
+|---|---|---|---|
+| Full baseline | read-only account | one-off | initial load, backfill, reconciliation baseline |
+| Polling increment | read-only account + cursor column | seconds–minutes (schedule) | no log access, zero intrusion |
+| Log CDC | binlog / archive / logical decoding prerequisites | seconds | production realtime without triggers or polling load |
+| Redis cache projection | rides along with sync / CDC | per row | hot-table cache, session and profile reads |
+| Message-queue dual role | Kafka / RocketMQ optional | seconds | event fan-out downstream, event write-back |
+| ETL task / workflow / batch | SQL-driven | per schedule | reporting extracts, cross-db fetch, DAG orchestration |
+
+Six log-CDC engines: MySQL binlog, Oracle LogMiner, DM LogMiner, PostgreSQL-family logical
+decoding, SQL Server CDC and YashanDB YStream; prerequisites are listed under
+[CDC prerequisites](#cdc-prerequisites-checked-by-the-task-page-self-check).
+
+## Multi-target, cluster and relay
+
+<p align="center">
+  <a href="docs/images/topo-cluster.svg" target="_blank" rel="noopener"><img src="docs/images/topo-cluster.svg" alt="Multi-instance cluster, fan-out relay and tiered deployment topology" width="860"></a>
+</p>
+
+- **One-source-many-target fan-out (recommended)**: one primary target plus up to 19 extra
+  targets (configurable 2–100); each target keeps its own position, relay and progress, so one
+  failing target never blocks the others. Fits one source feeding several downstreams
+  (reporting, query, DR, sharded copies).
+- **Relay transport**: fan-out decouples source-side reading from target-side writing through a
+  relay (spool disk or Redis); a slow target accumulates and replays on its own without stalling
+  the source or other targets.
+- **Multi-instance cluster**: several instances share one external metadata database behind a
+  load balancer; database leases guarantee a single executor per project / task, and an expired
+  lease is taken over by another instance after a node failure. Compose examples and K8s
+  manifests: [multi-instance HA deployment](docs/deploy-cluster.md).
+- **Tiered deployment (intermediate database relay)**: every tier is an independent Jync
+  project; the intermediate database is the upper tier's target and the lower tier's source at
+  the same time. Jync nodes never exchange data directly — HTTPS serves each node's management
+  UI only. Each extra hop adds one level of end-to-end latency; fits headquarters / branch
+  tiered aggregation or distribution.
+- **Relay between two sites with no direct network**: put an intermediate database (a temporary
+  instance is enough) on a jump host both sites can reach; the source-side Jync writes it as a
+  target and the destination-side Jync reads it as a source — the intermediate database is the
+  only meeting point and the two hop instances never connect to each other. For example, when
+  Xi'an and Nanjing cannot reach each other but both reach the jump host, the chain becomes
+  Xi'an → jump-host intermediate DB → Nanjing (topology panel ④).
+- **A message queue works as the meeting point too**: put the broker in a zone both sites can
+  reach; the source-side Jync publishes log-CDC / ETL row events (UPSERT / DELETE / SNAPSHOT,
+  initial snapshot included) to Kafka / RocketMQ and the destination-side Jync consumes them as
+  an MQ source into a database or Redis. The second hop can auto-create tables from the first
+  event (pre-create the target table when native time / binary types matter), and consumer
+  offsets commit only after the target transaction (at-least-once). Compared with the
+  intermediate-database relay it saves you from running a database instance in the jump zone,
+  at the cost of carrying row events only — no indexes / views / procedures (topology panel ⑤).
+
 ## Screenshots
 
+<!-- Two rows of three equal-width cells; screenshots with close aspect ratios share a row,
+     so equal width also means equal height — no thumbnail copies to maintain. -->
 <table>
   <tr>
     <td align="center" width="33%"><a href="docs/images/jync_kanban.png" target="_blank" rel="noopener"><img src="docs/images/jync_kanban.png" alt="Dashboard" width="100%"></a><br><sub><b>Dashboard</b> · resources, tasks and a 24h trend</sub></td>
-    <td align="center"><a href="docs/images/jync_xiangmu.png" target="_blank" rel="noopener"><img src="docs/images/jync_xiangmu.png" alt="Sync tasks" width="100%"></a><br><sub><b>Sync tasks</b> · state, last sync and details</sub></td>
-    <td align="center"><a href="docs/images/jync_db.png" target="_blank" rel="noopener"><img src="docs/images/jync_db.png" alt="Connections" width="100%"></a><br><sub><b>Connections</b> · source and target side by side</sub></td>
+    <td align="center" width="33%"><a href="docs/images/jync_db.png" target="_blank" rel="noopener"><img src="docs/images/jync_db.png" alt="Connections" width="100%"></a><br><sub><b>Connections</b> · source and target side by side</sub></td>
+    <td align="center" width="33%"><a href="docs/images/jync_xiangmu.png" target="_blank" rel="noopener"><img src="docs/images/jync_xiangmu.png" alt="Sync tasks" width="100%"></a><br><sub><b>Sync tasks</b> · state, last sync and details</sub></td>
   </tr>
   <tr>
-    <td align="center" width="50%"><a href="docs/images/jync_mq.png" target="_blank" rel="noopener"><img src="docs/images/jync_mq.png" alt="Message queue" width="100%"></a><br><sub><b>Message queue</b> · Kafka / RocketMQ target and source</sub></td>
-    <td align="center"><a href="docs/images/jync_api.png" target="_blank" rel="noopener"><img src="docs/images/jync_api.png" alt="Open integration" width="100%"></a><br><sub><b>Open integration</b> · API tokens, REST and webhooks</sub></td>
+    <td align="center"><a href="docs/images/jync_mq.png" target="_blank" rel="noopener"><img src="docs/images/jync_mq.png" alt="Message queue" width="100%"></a><br><sub><b>Message queue</b> · Kafka / RocketMQ target and source</sub></td>
+    <td align="center"><a href="docs/images/jync_etl_workflow_edit.png" target="_blank" rel="noopener"><img src="docs/images/jync_etl_workflow_edit.png" alt="ETL workflow canvas" width="100%"></a><br><sub><b>ETL workflow</b> · drag DAG canvas with condition branches</sub></td>
+    <td align="center"><a href="docs/images/jync_docs_api.png" target="_blank" rel="noopener"><img src="docs/images/jync_docs_api.png" alt="Open integration" width="100%"></a><br><sub><b>Open integration</b> · API docs and tokens · <a href="docs/images/jync_docs_api_debug.png" target="_blank" rel="noopener">debug console</a></sub></td>
   </tr>
 </table>
 
@@ -161,7 +222,7 @@ and the separate dedicated-migration chains.
 
 ## Quick start
 
-Jync runs as a single `jync.jar` with embedded H2 by default. MySQL, PostgreSQL, Oracle, DM8 or GaussDB (openGauss) are recommended for production metadata.
+Jync runs as a single `jync.jar` with embedded H2 by default. MySQL, PostgreSQL, Oracle, DM8, YashanDB, KingbaseES or GaussDB (openGauss) are recommended for production metadata.
 
 | Item | Requirement |
 |---|---|
@@ -246,7 +307,8 @@ Kubernetes manifests live under `deploy/k8s/`; HTTPS, metadata migration, upgrad
 ## Stack and architecture
 
 **Stack**: Java 17 · Spring Boot 4.1 · Spring Data JPA / Hibernate · Quartz · H2 / MySQL /
-PostgreSQL metadata store · Thymeleaf SSR · vanilla JavaScript (no CDN, no frontend build).
+PostgreSQL / Oracle / DM8 / YashanDB / KingbaseES / GaussDB metadata store · Thymeleaf SSR ·
+vanilla JavaScript (no CDN, no frontend build).
 
 ```text
 com.qqmu.jync
@@ -270,13 +332,14 @@ com.qqmu.jync
 - **Message-queue event target (Kafka / RocketMQ)**: [docs/kafka-target.md](docs/kafka-target.md)
 - **Message-queue source (Kafka / RocketMQ)**: [docs/kafka-source.md](docs/kafka-source.md)
 - **Open integration (API tokens / REST v1 / webhooks)**: [docs/open-api.md](docs/open-api.md)
+- **Multi-instance HA deployment (cluster / leases / load balancing)**: [docs/deploy-cluster.md](docs/deploy-cluster.md)
 - **Container deployment**: [docs/deploy-container.md](docs/deploy-container.md)
 - **Security and data boundary**: [docs/security-data-boundary.md](docs/security-data-boundary.md)
 - **Known limitations**: [docs/known-limitations.md](docs/known-limitations.md)
 - **Verification matrix**: [docs/verification-matrix.md](docs/verification-matrix.md)
 - **Release notes**: [docs/release-notes/](docs/release-notes/)
 
-`mvn test` runs 7604 unit tests (7603 pass; 1 Linux-only case is skipped on macOS) covering
+`mvn test` runs 7832 unit tests (7831 pass; 1 Linux-only case is skipped on macOS) covering
 dialect and SQL rewriting, full loads and resume, the six CDC engines, Redis projection, Kafka /
 RocketMQ event targets and sources, ETL and workflows, open integration, dedicated migration,
 alerts, ownership, the AI assistant and security.

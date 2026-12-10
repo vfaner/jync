@@ -13,11 +13,15 @@
 [![GitHub star](https://img.shields.io/github/stars/vfaner/jync?label=GitHub%20star)](https://github.com/vfaner/jync)
 [![Gitee star](https://gitee.com/super_rgh/jync/badge/star.svg?theme=dark)](https://gitee.com/super_rgh/jync)
 
-![Jync 捷同 · 异构数据库实时同步工具](docs/images/jync.png)
+<p align="center">
+  <a href="docs/images/jync.png" target="_blank" rel="noopener"><img src="docs/images/jync.png" alt="Jync 捷同 · 异构数据库实时同步工具" width="760"></a>
+</p>
 
 Jync 是面向**信创迁移与异构数据集成**的开源同步工具：单个 jar 启动，浏览器完成建连接、选表、配调度与启动；在 **35 种数据库（另支持自定义 JDBC 类型）** 之间持续同步**结构与数据**，另有三条不走 JDBC 的专属迁移链路（Elasticsearch / OpenSearch → Easysearch、MongoDB → MongoDB、MongoDB → KingbaseES）。
 
 自身不依赖 Kafka、Flink、ZooKeeper，也不需要编写作业代码；如需事件驱动，可把日志 CDC / ETL 结果发布到 Kafka / RocketMQ，也可以从 Kafka / RocketMQ 消费事件写入数据库或 Redis（均为可选）。Apache-2.0 协议，可完全私有化部署、内网离线运行。覆盖全量、轮询、日志 CDC、ETL 与工作流、Redis 缓存投影、Kafka / RocketMQ 事件目标与源、一源多目标分发，并提供可选 AI 运维助手。
+
+**目录** · [核心亮点](#核心亮点) · [架构与数据通路](#架构与数据通路) · [多目标集群与中继](#多目标集群与中继) · [界面速览](#界面速览) · [AI 智能体](#ai-智能体可选) · [支持的数据库](#支持的数据库) · [快速开始](#快速开始) · [技术栈与架构](#技术栈与架构) · [文档与测试](#文档与测试) · [参与贡献](#参与贡献) · [开源协议](#开源协议)
 
 ## 核心亮点
 
@@ -34,17 +38,49 @@ Jync 是面向**信创迁移与异构数据集成**的开源同步工具：单�
 - **安全、角色与告警**：三角色与资源归属、口令与密钥加密存储、CSRF、应用内 HTTPS；元数据库可换 MySQL / PostgreSQL / Oracle / 达梦 DM8 / 崖山 YashanDB / 人大金仓 KingbaseES / GaussDB；同步失败与 CDC 停摆可推送钉钉 / 企业微信 / 飞书 / Webhook / 邮件（SMTP）。
 - **集成与 AI**：开放集成（API 令牌 + REST + Webhook 签名）与 CSV 批量导入；可选 AI 运维助手自然语言查状态、断流自检与任务草稿。
 
+## 架构与数据通路
+
+<p align="center">
+  <a href="docs/images/topo-pipelines.svg" target="_blank" rel="noopener"><img src="docs/images/topo-pipelines.svg" alt="Jync 数据通路总览：同步链路与取数编排" width="860"></a>
+</p>
+
+| 通路 | 源侧要求 | 延迟 | 适用 |
+|---|---|---|---|
+| 全量基线 | 只读账号 | 一次性 | 首播、补数、对账基线 |
+| 轮询增量 | 只读账号 + 游标列 | 秒～分钟（按调度） | 无日志权限、不允许任何侵入 |
+| 日志 CDC | binlog / 归档 / 逻辑解码等前提 | 秒级 | 生产库实时同步，零触发器零轮询压力 |
+| Redis 缓存投影 | 随同步 / CDC 附带 | 随行 | 热点表缓存、会话与画像读取 |
+| 消息队列双角色 | Kafka / RocketMQ 可选 | 秒级 | 事件分发下游、跨系统事件回写 |
+| ETL 任务 / 工作流 / 批次 | 按 SQL 取数 | 按调度 | 报表加工、跨库取数、DAG 编排与批量执行 |
+
+六类日志 CDC：MySQL binlog、Oracle LogMiner、达梦 LogMiner、PostgreSQL 系逻辑解码、SQL Server CDC、崖山 YStream；前提清单见下文 [CDC 前提](#cdc-前提任务页自检逐项检查)。
+
+## 多目标、集群与中继
+
+<p align="center">
+  <a href="docs/images/topo-cluster.svg" target="_blank" rel="noopener"><img src="docs/images/topo-cluster.svg" alt="多实例集群、fan-out 中继与分级部署拓扑" width="860"></a>
+</p>
+
+- **一源多目标 fan-out（推荐）**：默认 1 个主目标 + 最多 19 个额外目标（可配 2–100）；每个目标独立位点、独立中继、独立进度，一个目标故障不影响其他目标。适合一个源库多个下游（报表库、查询库、灾备库、分库）。
+- **中继传输**：fan-out 的源侧读取与目标侧写入之间隔一层中继（spool 磁盘或 Redis），慢目标自己积压、自己重放，不拖住源库与其他目标。
+- **多实例集群**：多个实例共享同一外部元数据库、前置负载均衡；数据库租约保证同一项目 / 任务只有一个执行者，节点故障租约过期即由其他实例接管。组合示例与 K8s 清单见 [多实例高可用部署](docs/deploy-cluster.md)。
+- **分级部署（中间库中转）**：每一级都是独立 Jync 项目，中间库既是上一级目标、也是下一级源库；Jync 节点之间不直传数据，HTTPS 仅用于各节点管理界面。分级每多一跳，端到端延迟叠加一级；适合总部 / 分支机构分级汇聚或分发。
+- **两地网络不通也能中继**：在双方都可达的跳板机上放一个中间库（临时实例即可），源侧 Jync 把它当目标写、目的侧 Jync 把它当源读——中间库是唯一交汇点，两跳实例之间不互连。例如西安 ⇄ 南京直连不通、但各自到跳板机可达时，西安 → 跳板机中间库 → 南京即成链路（拓扑图面板 ④）。
+- **消息队列也能当交汇点**：Broker 放在双方均可达区，源侧 Jync 把日志 CDC / ETL 的行事件（UPSERT / DELETE / SNAPSHOT，含初始快照）发布到 Kafka / RocketMQ，目的侧 Jync 以 MQ 源消费写回数据库或 Redis；第二跳可按首条事件自动建表（时间 / 二进制要原生类型就先建好目标表），目标事务提交后才提交消费位点（at-least-once）。与中间库中继相比，免去在跳板区养一个数据库实例，代价是只走行事件、不走索引 / 视图 / 存储过程等完整结构（拓扑图面板 ⑤）。
+
 ## 界面速览
 
+<!-- 两行三列等宽；同行选长宽比接近的截图，等宽下高度自然齐平，无需维护缩略图副本。 -->
 <table>
   <tr>
     <td align="center" width="33%"><a href="docs/images/jync_kanban.png" target="_blank" rel="noopener"><img src="docs/images/jync_kanban.png" alt="看板" width="100%"></a><br><sub><b>看板</b> · 资源、任务与 24h 趋势</sub></td>
-    <td align="center"><a href="docs/images/jync_xiangmu.png" target="_blank" rel="noopener"><img src="docs/images/jync_xiangmu.png" alt="实时同步任务" width="100%"></a><br><sub><b>实时同步任务</b> · 状态、上次同步与详情</sub></td>
-    <td align="center"><a href="docs/images/jync_db.png" target="_blank" rel="noopener"><img src="docs/images/jync_db.png" alt="连接管理" width="100%"></a><br><sub><b>连接管理</b> · 源 / 目标分栏</sub></td>
+    <td align="center" width="33%"><a href="docs/images/jync_db.png" target="_blank" rel="noopener"><img src="docs/images/jync_db.png" alt="连接管理" width="100%"></a><br><sub><b>连接管理</b> · 源 / 目标分栏</sub></td>
+    <td align="center" width="33%"><a href="docs/images/jync_xiangmu.png" target="_blank" rel="noopener"><img src="docs/images/jync_xiangmu.png" alt="实时同步任务" width="100%"></a><br><sub><b>实时同步任务</b> · 状态、上次同步与详情</sub></td>
   </tr>
   <tr>
-    <td align="center" width="50%"><a href="docs/images/jync_mq.png" target="_blank" rel="noopener"><img src="docs/images/jync_mq.png" alt="消息队列目标" width="100%"></a><br><sub><b>消息队列</b> · Kafka / RocketMQ 事件目标与源</sub></td>
-    <td align="center"><a href="docs/images/jync_api.png" target="_blank" rel="noopener"><img src="docs/images/jync_api.png" alt="开放集成" width="100%"></a><br><sub><b>开放集成</b> · API 令牌、REST 与 Webhook</sub></td>
+    <td align="center"><a href="docs/images/jync_mq.png" target="_blank" rel="noopener"><img src="docs/images/jync_mq.png" alt="消息队列目标" width="100%"></a><br><sub><b>消息队列</b> · Kafka / RocketMQ 事件目标与源</sub></td>
+    <td align="center"><a href="docs/images/jync_etl_workflow_edit.png" target="_blank" rel="noopener"><img src="docs/images/jync_etl_workflow_edit.png" alt="ETL 工作流画布" width="100%"></a><br><sub><b>ETL 工作流</b> · 拖拽 DAG 画布与条件分流</sub></td>
+    <td align="center"><a href="docs/images/jync_docs_api.png" target="_blank" rel="noopener"><img src="docs/images/jync_docs_api.png" alt="开放集成" width="100%"></a><br><sub><b>开放集成</b> · API 文档与令牌 · <a href="docs/images/jync_docs_api_debug.png" target="_blank" rel="noopener">在线调试</a></sub></td>
   </tr>
 </table>
 
@@ -156,7 +192,7 @@ docker compose -f docker-compose.release.yml up -d
 
 ### 4. Docker + 外部元数据库
 
-Jync 镜像本身不包含数据库服务。最简方式是在 `docker-compose.release.yml` 的 `environment` 下取消 MySQL / PostgreSQL / Oracle 对应注释，填入真实地址和密码；保持与 `TZ` 相同的 6 个空格缩进，不要使用 Tab。然后执行：
+Jync 镜像本身不包含数据库服务。最简方式是在 `docker-compose.release.yml` 的 `environment` 下取消 MySQL / PostgreSQL / Oracle 对应注释，填入真实地址和密码；保持与 `TZ` 相同的 6 空格缩进，不要使用 Tab。然后执行：
 
 ```bash
 docker compose -f docker-compose.release.yml up -d
@@ -177,7 +213,7 @@ Kubernetes 清单在 `deploy/k8s/`；HTTPS、外部元数据库迁移、升级�
 
 ## 技术栈与架构
 
-**技术栈**：Java 17 · Spring Boot 4.1 · Spring Data JPA / Hibernate · Quartz · H2 / MySQL / PostgreSQL 元数据库 · Thymeleaf 服务端渲染 · 原生 JavaScript（无 CDN、无前端构建）。
+**技术栈**：Java 17 · Spring Boot 4.1 · Spring Data JPA / Hibernate · Quartz · H2 / MySQL / PostgreSQL / Oracle / 达梦 DM8 / 崖山 YashanDB / 人大金仓 KingbaseES / GaussDB 元数据库 · Thymeleaf 服务端渲染 · 原生 JavaScript（无 CDN、无前端构建）。
 
 ```text
 com.qqmu.jync
@@ -199,6 +235,7 @@ com.qqmu.jync
 - **消息队列事件目标（Kafka / RocketMQ）**：[docs/kafka-target.md](docs/kafka-target.md)
 - **消息队列源（Kafka / RocketMQ）**：[docs/kafka-source.md](docs/kafka-source.md)
 - **开放集成（API 令牌 / REST v1 / Webhook）**：[docs/open-api.md](docs/open-api.md)
+- **多实例高可用部署（集群 / 租约 / 负载均衡）**：[docs/deploy-cluster.md](docs/deploy-cluster.md)
 - **容器部署**：[docs/deploy-container.md](docs/deploy-container.md)
 - **安全与数据边界**：[docs/security-data-boundary.md](docs/security-data-boundary.md)
 - **已知限制**：[docs/known-limitations.md](docs/known-limitations.md)
