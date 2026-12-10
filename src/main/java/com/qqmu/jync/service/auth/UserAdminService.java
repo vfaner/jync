@@ -50,6 +50,12 @@ public class UserAdminService {
     private final MigrationConnectionRepository migrationConnections;
     private final AdminAuditService audit;
     private final PasswordEncoder passwordEncoder;
+    /** Optional so hand-built tests keep their constructor; absent = legacy 6-char rule. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.settings.SecurityPolicyService securityPolicy;
+    /** 口令历史：管理员建号/重置与用户自改共用同一条防重用规则。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.PasswordHistoryRepository passwordHistory;
 
     public UserAdminService(AppUserRepository users, ProjectRepository projects,
                             DatabaseConfigRepository databases, RedisTargetRepository redisTargets,
@@ -194,9 +200,14 @@ public class UserAdminService {
         });
         AppUser user = new AppUser();
         user.setUsername(username);
-        user.setPasswordHash(passwordEncoder.encode(checkedPassword(rawPassword)));
+        String cleanPassword = validatePassword(rawPassword);
+        user.setPasswordHash(passwordEncoder.encode(cleanPassword));
+        user.setPasswordChangedAt(java.time.Instant.now());
         user.setRole(role == null ? UserRole.VIEWER : role);
         users.saveAndFlush(user);
+        // 记入历史：之后任何一次改密/重置都不能复用建号时的口令。
+        PasswordHistoryGuard.remember(passwordHistory, user.getId(),
+                user.getPasswordHash(), historyDepth());
         audit.record(AuditAction.USER_CREATE, AuditDetail.of("audit.detail.userCreate",
                 username, "@role:" + user.getRole().name()), actor);
         return user;
@@ -234,8 +245,17 @@ public class UserAdminService {
     public void resetPassword(long userId, String rawPassword, String actor) {
         AppUser user = users.findById(userId)
                 .orElseThrow(() -> new IllegalArgumentException("error.user.notFound"));
-        user.setPasswordHash(passwordEncoder.encode(checkedPassword(rawPassword)));
+        String cleanPassword = validatePassword(rawPassword);
+        int depth = historyDepth();
+        if (PasswordHistoryGuard.reused(passwordHistory, passwordEncoder, user.getId(),
+                cleanPassword, depth)) {
+            throw new IllegalArgumentException("account.error.reused");
+        }
+        String retired = user.getPasswordHash();
+        user.setPasswordHash(passwordEncoder.encode(cleanPassword));
+        user.setPasswordChangedAt(java.time.Instant.now());
         users.saveAndFlush(user);
+        PasswordHistoryGuard.remember(passwordHistory, user.getId(), retired, depth);
         audit.record(AuditAction.USER_PASSWORD_RESET,
                 AuditDetail.of("audit.detail.userPasswordReset", user.getUsername()), actor);
     }
@@ -268,6 +288,24 @@ public class UserAdminService {
         users.flush();
         audit.record(AuditAction.USER_DELETE,
                 AuditDetail.of("audit.detail.userDelete", name), actor);
+    }
+
+    private int historyDepth() {
+        com.qqmu.jync.service.settings.SecurityPolicyService.Policy policy =
+                securityPolicy == null ? null : securityPolicy.policy();
+        return policy == null ? 0 : policy.passwordHistoryCount();
+    }
+
+    /** 校验管理员设定/重置的口令：沿用 6 位基线，再叠加安全加固里的长度与复杂度策略。 */
+    private String validatePassword(String raw) {
+        String clean = checkedPassword(raw);
+        com.qqmu.jync.service.settings.SecurityPolicyService.Policy policy =
+                securityPolicy == null ? null : securityPolicy.policy();
+        com.qqmu.jync.service.settings.PasswordPolicyCheck.validate(policy, clean)
+                .ifPresent(key -> {
+                    throw new IllegalArgumentException(key);
+                });
+        return clean;
     }
 
     /** At least six characters and not empty; never trimmed, a password may contain spaces. */

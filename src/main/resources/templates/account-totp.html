@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: page(~{::content}, ~{::scripts}, 'account', 'account.totp.title')}">
+<body>
+<th:block th:fragment="content" th:remove="tag">
+<div th:remove="tag">
+
+    <div class="page-head">
+        <div>
+            <h1 th:text="#{account.totp.title}">Two-factor authentication</h1>
+            <p class="sub" th:text="#{account.totp.hint}">A TOTP code from your authenticator app protects this account in addition to the password.</p>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-head">
+            <h2><svg class="ico"><use href="#lock-fill"/></svg>
+                <span th:text="#{account.totp.status}">Status</span></h2>
+        </div>
+        <div class="card-body">
+            <span class="chip chip-ok chip-nowrap" th:if="${totpEnabled}"
+                  th:text="#{account.totp.on}">Enabled</span>
+            <span class="chip chip-nowrap" th:unless="${totpEnabled}"
+                  th:text="#{account.totp.off}">Not enabled</span>
+            <span class="chip chip-warn chip-nowrap" style="margin-left:8px"
+                  th:if="${!totpEnabled and mfaPolicy == 'REQUIRED'}"
+                  th:text="#{account.totp.required}">Required by policy</span>
+
+            <div th:if="${pendingSecret != null}" style="margin-top:16px">
+                <p class="help" th:text="#{account.totp.pendingHelp}">Add this secret to your authenticator (manual entry), then confirm with a generated code. It is shown only this once.</p>
+                <div class="mono" th:text="${pendingSecret}" style="word-break:break-all"></div>
+                <div class="mono small" th:text="${otpauthUri}" style="word-break:break-all;margin-top:6px"></div>
+                <form method="post" th:action="@{/account/totp/confirm}" style="margin-top:12px">
+                    <div class="field">
+                        <label for="otpConfirm" th:text="#{account.totp.code}">Code from the app</label>
+                        <input class="input mono" id="otpConfirm" name="code"
+                               inputmode="numeric" maxlength="6" required/>
+                    </div>
+                    <div class="btn-row" style="margin-top:12px">
+                        <button class="btn btn-primary btn-sm" type="submit"
+                                th:text="#{account.totp.confirm}">Confirm and enable</button>
+                    </div>
+                </form>
+            </div>
+
+            <ul th:if="${recoveryCodes != null}" style="margin-top:16px">
+                <li th:each="code : ${recoveryCodes}"><code class="mono" th:text="${code}">ABCD-EFGH</code></li>
+            </ul>
+            <p class="help" th:if="${recoveryCodes != null}" th:text="#{account.totp.recoveryHelp}">Store these recovery codes offline now; each works once and they are never shown again.</p>
+
+            <form method="post" th:action="@{/account/totp/start}" th:unless="${totpEnabled}" style="margin-top:16px">
+                <div class="field">
+                    <label for="pwStart" th:text="#{account.totp.password}">Current password</label>
+                    <input class="input" type="password" id="pwStart" name="password" required autocomplete="current-password"/>
+                </div>
+                <div class="btn-row" style="margin-top:12px">
+                    <button class="btn btn-primary btn-sm" type="submit"
+                            th:text="#{account.totp.start}">Generate a secret</button>
+                </div>
+            </form>
+
+            <form method="post" th:action="@{/account/totp/disable}" th:if="${totpEnabled}" style="margin-top:16px">
+                <div class="field">
+                    <label for="pwDisable" th:text="#{account.totp.password}">Current password</label>
+                    <input class="input" type="password" id="pwDisable" name="password" required autocomplete="current-password"/>
+                </div>
+                <div class="btn-row" style="margin-top:12px">
+                    <button class="btn btn-ghost btn-sm" type="submit"
+                            th:text="#{account.totp.disable}">Disable two-factor</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+</th:block>
+<th:block th:fragment="scripts" th:remove="tag"></th:block>
+</body>
+</html>

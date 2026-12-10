@@ -58,6 +58,28 @@ class UserAdminServiceTest {
     private UserAdminService service;
     private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
 
+    @Autowired private com.qqmu.jync.repository.PasswordHistoryRepository passwordHistory;
+
+    /** 打开历史深度并把仓库/策略注进可选字段（@DataJpaTest 不做字段注入）。 */
+    private void wireHistoryPolicy(int depth) {
+        com.qqmu.jync.service.settings.SecurityPolicyService policy =
+                org.mockito.Mockito.mock(com.qqmu.jync.service.settings.SecurityPolicyService.class);
+        org.mockito.Mockito.when(policy.policy()).thenReturn(
+                new com.qqmu.jync.service.settings.SecurityPolicyService.Policy(
+                        8, true, 0, depth, 0, false, false, "", "udp",
+                        com.qqmu.jync.service.settings.SecurityPolicyService.MfaPolicy.OFF));
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                service, "securityPolicy", policy);
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                service, "passwordHistory", passwordHistory);
+    }
+
+    private AppUser userWithPassword(String name, String raw) {
+        AppUser user = user(name, UserRole.OPS);
+        user.setPasswordHash(encoder.encode(raw));
+        return user;
+    }
+
     @BeforeEach
     void setUp() {
         service = new UserAdminService(users, projects, databases, redisTargets, kafkaTargets, etlTasks,
@@ -206,6 +228,20 @@ class UserAdminServiceTest {
         assertThat(users.findById(admin.getId()).orElseThrow().getRole())
                 .isEqualTo(UserRole.ADMIN);
         assertThat(lastAuditAction()).isEqualTo(AuditAction.USER_ROLE);
+    }
+
+    /** 缺口一：管理员重置也纳入防重用——重置回历史口令要被拒。 */
+    @Test
+    void resetPasswordRefusesARecentlyUsedPassword() {
+        AppUser ops = users.save(userWithPassword("ops", "Original-1!x"));
+        wireHistoryPolicy(5);
+
+        service.resetPassword(ops.getId(), "Second-2!y", "admin");
+        flushAndClear();
+
+        assertThatThrownBy(() -> service.resetPassword(ops.getId(), "Original-1!x", "admin"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("account.error.reused");
     }
 
     @Test

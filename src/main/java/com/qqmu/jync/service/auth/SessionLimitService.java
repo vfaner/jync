@@ -1,0 +1,82 @@
+package com.qqmu.jync.service.auth;
+
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+import jakarta.servlet.http.HttpSession;
+import jakarta.servlet.http.HttpSessionEvent;
+import jakarta.servlet.http.HttpSessionListener;
+
+import org.springframework.stereotype.Component;
+
+import com.qqmu.jync.service.settings.SecurityPolicyService;
+
+/**
+ * Enforces the per-user session cap from 系统配置 → 安全加固 (0 = unlimited).
+ *
+ * <p>A map of live sessions per user, populated at sign-in and pruned on logout/destruction.
+ * When the cap is reached the oldest session is invalidated — the new sign-in wins, which is
+ * the least surprising rule for an administrator who just authenticated. The cap is read at
+ * sign-in time, so changing it applies to the next login rather than retroactively.
+ */
+@Component
+public class SessionLimitService implements HttpSessionListener {
+
+    private final Map<String, Deque<HttpSession>> sessions = new ConcurrentHashMap<>();
+    private final SecurityPolicyService policy;
+
+    public SessionLimitService(SecurityPolicyService policy) {
+        this.policy = policy;
+    }
+
+    /** Registers the session and expires the oldest ones when the cap is exceeded. */
+    public void onLogin(HttpSession session, String username) {
+        if (username == null || session == null) {
+            return;
+        }
+        int max = policy.policy().maxSessionsPerUser();
+        if (max <= 0) {
+            return;
+        }
+        Deque<HttpSession> deque = sessions.computeIfAbsent(username, k -> new ArrayDeque<>());
+        synchronized (deque) {
+            deque.removeIf(s -> s.equals(session) || !isAlive(s));
+            while (deque.size() >= max) {
+                HttpSession oldest = deque.pollFirst();
+                if (oldest != null && !oldest.equals(session)) {
+                    try {
+                        oldest.invalidate();
+                    } catch (IllegalStateException alreadyGone) {
+                        // Another thread invalidated it between the poll and the call.
+                    }
+                }
+            }
+            deque.addLast(session);
+        }
+    }
+
+    /** Removes a destroyed session from every user's list. */
+    public void forget(HttpSession session) {
+        sessions.values().forEach(deque -> {
+            synchronized (deque) {
+                deque.remove(session);
+            }
+        });
+    }
+
+    @Override
+    public void sessionDestroyed(HttpSessionEvent event) {
+        forget(event.getSession());
+    }
+
+    private static boolean isAlive(HttpSession session) {
+        try {
+            session.getCreationTime();
+            return true;
+        } catch (IllegalStateException invalidated) {
+            return false;
+        }
+    }
+}

@@ -3,7 +3,10 @@ package com.qqmu.jync.controller;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.flash;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.time.Instant;
@@ -513,5 +516,19 @@ class SystemConfigViewTest {
         assertThat(page).containsPattern("type=\"password\"[^>]*autocomplete=\"new-password\"");
         // Export, its confirmation, and import each get a field.
         assertThat(page.split("autocomplete=\"new-password\"", -1)).hasSizeGreaterThanOrEqualTo(4);
+    }
+
+    /**
+     * With the chain off there are no hashed rows at all: an empty verify loop must not
+     * flash the green 「校验通过」 — users read that as a vacuous assurance.
+     */
+    @org.junit.jupiter.api.Test
+    void verifyingAnEmptyChainWarnsInsteadOfClaimingSuccess() throws Exception {
+        when(adminAuditService.verifyChain(500))
+                .thenReturn(new AdminAuditService.ChainCheck(true, 0, null));
+
+        mvc.perform(post("/system-config/audit-verify").with(as(UserRole.ADMIN)).with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(flash().attribute("warning", "msg.systemConfig.auditChainNothing"));
     }
 }

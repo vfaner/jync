@@ -56,6 +56,10 @@ public enum AuditAction {
     MIGRATION_TASK_DELETE,
     /** A system setting was changed from the 系统配置 page (currently the HTTPS switch). */
     SYSTEM_SETTING_SAVE,
+    /** A user enabled TOTP two-factor authentication on their own account. */
+    TOTP_ENABLE,
+    /** A user disabled TOTP two-factor authentication on their own account. */
+    TOTP_DISABLE,
     /**
      * A masked connection endpoint was revealed on the connections list. Recorded because the
      * masking policy exists for audit: "who looked at the production address" is the whole point.

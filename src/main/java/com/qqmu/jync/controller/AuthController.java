@@ -30,6 +30,11 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class AuthController {
 
+    /** Optional so MVC slice tests keep their constructors; absent = raw keys in JSON. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.context.MessageSource messages;
+
+
     private final AppUserService userService;
     private final OaAuthConfigService configService;
 
@@ -116,7 +121,7 @@ public class AuthController {
      * cheapest way to keep that flag truthful.
      */
     @PostMapping("/account/password")
-    public String changePassword(@AuthenticationPrincipal SyncUserDetails principal,
+    public Object changePassword(@AuthenticationPrincipal SyncUserDetails principal,
                                  @RequestParam String currentPassword,
                                  @RequestParam String newPassword,
                                  @RequestParam String confirmPassword,
@@ -125,13 +130,19 @@ public class AuthController {
         if (isExternal(principal)) {
             return "redirect:/?denied";
         }
+        boolean json = "application/json".equals(request.getHeader("Accept"));
         try {
             userService.changeOwnPassword(principal.getUsername(), currentPassword, newPassword,
                     confirmPassword);
         } catch (IllegalArgumentException e) {
             // Re-render rather than redirect: a flash attribute would need the session we are
             // about to invalidate on the success path, and two different mechanisms for the two
-            // outcomes is more moving parts than this page deserves.
+            // outcomes is more moving parts than this page deserves. The modal submits with
+            // Accept: application/json and shows the localized reason in place instead.
+            if (json) {
+                return org.springframework.http.ResponseEntity.ok(java.util.Map.of(
+                        "success", false, "message", localize(e.getMessage(), request)));
+            }
             model.addAttribute("errorKey", e.getMessage());
             return "account-password";
         }
@@ -141,7 +152,20 @@ public class AuthController {
             session.invalidate();
         }
         SecurityContextHolder.clearContext();
+        if (json) {
+            return org.springframework.http.ResponseEntity.ok(java.util.Map.of(
+                    "success", true, "redirect", "/login?changed"));
+        }
         return "redirect:/login?changed";
+    }
+
+    private String localize(String key, HttpServletRequest request) {
+        if (messages == null || key == null) {
+            return key == null ? "error.unexpected" : key;
+        }
+        return messages.getMessage(key, null, key,
+                org.springframework.web.servlet.support.RequestContextUtils
+                        .getLocale(request));
     }
 
     /** OA principals have no local password; both handlers refuse them before touching the DB. */

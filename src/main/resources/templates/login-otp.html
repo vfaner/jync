@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:lang="${#locale.toString().startsWith('zh')} ? 'zh-CN' : 'en'"
+      data-theme="light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title th:text="|#{login.otp.title} · #{app.title}|">Two-factor · Jync</title>
+    <script th:replace="~{fragments/theme-bootstrap :: script}"></script>
+    <link rel="icon" type="image/svg+xml" th:href="@{/vendor/favicon.svg}">
+    <link rel="stylesheet" th:href="@{/css/app.css(v=${appVersion})}">
+</head>
+<body class="login-body">
+<th:block th:replace="~{fragments/icons :: sprite}"></th:block>
+<main class="login-wrap">
+    <div class="login-brand">
+        <span class="login-mark"><svg class="ico" viewBox="0 0 32 32" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><g fill="none"><path d="M12.5 8h9"/><path d="M20 8v11.5a5.5 5.5 0 0 1-5.5 5.5h-1.6a4.4 4.4 0 0 1-4.4-4.4v-1.4"/><path d="M6.1 21.4 8.5 18.7l2.4 2.7"/></g></svg></span>
+        <h1 th:text="#{app.title}">Jync</h1>
+        <p th:text="#{login.otp.tagline}">Second step: enter the code from your authenticator.</p>
+    </div>
+    <div class="login-card">
+        <div class="alert alert-danger" th:if="${error}">
+            <svg class="ico"><use href="#x-circle-fill"/></svg>
+            <div class="alert-body" th:text="${#messages.msgOrNull(error) ?: error}">Invalid code.</div>
+        </div>
+        <form method="post" th:action="@{/login/otp}" autocomplete="off">
+            <div class="field">
+                <label for="code" th:text="#{login.otp.code}">6-digit code or recovery code</label>
+                <input class="input mono" id="code" name="code" required autofocus
+                       maxlength="32" inputmode="numeric"/>
+            </div>
+            <div class="btn-row" style="margin-top:16px">
+                <button class="btn btn-primary" type="submit"
+                        th:text="#{login.otp.submit}">Verify</button>
+                <a class="btn btn-ghost" th:href="@{/logout}" th:text="#{login.otp.signOut}">Sign out</a>
+            </div>
+        </form>
+    </div>
+</main>
+</body>
+</html>

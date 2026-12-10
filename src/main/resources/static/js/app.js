@@ -556,7 +556,45 @@
   function bindGenericModals() {
     // 强制改密弹窗由服务端直接渲染成打开状态，没走 setModalOpen，
     // 这里补上背景滚动锁，否则弹窗后面还能滚。
-    document.querySelectorAll('.modal.open[data-forced]').forEach(function (modal) {
+    /* 改密表单（强制弹窗与账户页共用）：先按安全加固的口令策略本地校验，不达标不发请求、
+     错误就地显示；弹窗表单达标后走 fetch 提交，失败把服务端原因写回弹窗内，
+     不再出现「弹窗关闭 → 跳转 /account/password」的打断式流程。 */
+  document.addEventListener('submit', function (e) {
+    var form = e.target;
+    if (!form.matches || !form.matches('form[action$="/account/password"]')) return;
+    var min = parseInt(form.getAttribute('data-pw-min') || '6', 10);
+    var complex = form.getAttribute('data-pw-complex') === 'true';
+    var nw = form.querySelector('[name="newPassword"]');
+    var cf = form.querySelector('[name="confirmPassword"]');
+    var box = form.querySelector('[data-role="pw-error"]');
+    function show(key) {
+      if (box) { box.hidden = false; box.textContent = t(key); }
+      e.preventDefault();
+    }
+    if (box) box.hidden = true;
+    var value = nw ? nw.value : '';
+    if (value.length < min) { show('account.error.tooShort'); return; }
+    if (complex && !/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).+$/.test(value)) {
+      show('account.error.complexity'); return;
+    }
+    if (cf && cf.value !== value) { show('account.error.mismatch'); return; }
+    if (form.closest('.modal')) {
+      e.preventDefault();
+      postJson(form.getAttribute('action'), new URLSearchParams(new FormData(form)))
+        .then(function (res) {
+          if (res && res.success) {
+            window.location.href = res.redirect || '/login?changed';
+            return;
+          }
+          if (box) {
+            box.hidden = false;
+            box.textContent = t((res && res.message) || 'error.unexpected');
+          }
+        });
+    }
+  }, true);
+
+  document.querySelectorAll('.modal.open[data-forced]').forEach(function (modal) {
       document.body.style.overflow = 'hidden';
       // The forced password modal is rendered open by the server; it never went through
       // setModalOpen, so give it the same initial focus.

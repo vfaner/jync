@@ -15,6 +15,8 @@
     <div class="seg" id="sc-tabs" role="tablist" style="margin-bottom:16px">
         <button type="button" class="seg-btn is-active" data-sc-tab="security"
                 th:text="#{systemConfig.tab.security}">Transport security</button>
+        <button type="button" class="seg-btn" data-sc-tab="hardening"
+                th:text="#{systemConfig.tab.hardening}">Hardening</button>
         <button type="button" class="seg-btn" data-sc-tab="package"
                 th:text="#{systemConfig.tab.package}">Configuration package</button>
         <button type="button" class="seg-btn" data-sc-tab="ops"
@@ -325,6 +327,167 @@
                     </div>
                 </div>
             </div>
+            <!-- 审计完整性：开启后新写入的审计行带哈希链，可校验"自开启时刻起未被改动"。 -->
+            <div class="card" data-sc-group="hardening">
+                <div class="card-head">
+                    <h2><svg class="ico"><use href="#list-check"/></svg>
+                        <span th:text="#{systemConfig.auditChain}">Audit integrity</span></h2>
+                </div>
+                <div class="card-body">
+                    <dl class="dl pairs">
+                        <div class="kv">
+                            <dt th:text="#{systemConfig.connectionDetailsCurrent}">Current state</dt>
+                            <dd>
+                                <span class="chip chip-ok chip-nowrap" th:if="${securityPolicy != null and securityPolicy.auditChain}"
+                                      th:text="#{systemConfig.auditChainOn}">On</span>
+                                <span class="chip chip-nowrap" th:unless="${securityPolicy != null and securityPolicy.auditChain}"
+                                      th:text="#{systemConfig.auditChainOff}">Off</span>
+                            </dd>
+                        </div>
+                    </dl>
+                    <p class="help" th:text="#{systemConfig.auditChainHelp}">When on, each new audit row stores a hash chained to the previous one. Enable it now; rows written before that moment cannot be retro-chained.</p>
+                    <div class="btn-row" style="margin-top:12px">
+                        <form method="post" th:action="@{/system-config/audit-chain}">
+                            <input type="hidden" name="enabled"
+                                   th:value="${securityPolicy == null or not securityPolicy.auditChain}"/>
+                            <button class="btn btn-sm" type="submit"
+                                    th:classappend="${securityPolicy != null and securityPolicy.auditChain} ? 'btn-ghost' : 'btn-primary'"
+                                    th:text="${securityPolicy != null and securityPolicy.auditChain} ? #{systemConfig.auditChainDisable} : #{systemConfig.auditChainEnable}">Enable</button>
+                        </form>
+                        <form method="post" th:action="@{/system-config/audit-verify}">
+                            <button class="btn btn-ghost btn-sm" type="submit"
+                                    th:text="#{systemConfig.auditChainVerify}">Verify chain</button>
+                        </form>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 连接信息展示：三档脱敏。viewer 无论选哪档都只看得到脱敏值，
+                 开关决定 operator / admin 在列表、性能页、只读 API 与诊断包里看到什么。
+                 「暂时显示」按钮按需回显一次并写审计。 -->
+            <div class="card" data-sc-group="hardening">
+                <div class="card-head">
+                    <h2><svg class="ico"><use href="#shield-check"/></svg>
+                        <span th:text="#{systemConfig.connectionDetails}">Connection endpoints</span></h2>
+                </div>
+                <div class="card-body">
+                    <dl class="dl pairs">
+                        <div class="kv">
+                            <dt th:text="#{systemConfig.connectionDetailsCurrent}">Current level</dt>
+                            <dd>
+                                <span class="chip chip-nowrap" th:if="${connectionDetailsLevel == 'FULL'}"
+                                      th:text="#{systemConfig.connectionDetailsFull}">Full</span>
+                                <span class="chip chip-warn chip-nowrap" th:if="${connectionDetailsLevel == 'MASKED'}"
+                                      th:text="#{systemConfig.connectionDetailsMasked}">Masked</span>
+                                <span class="chip chip-ok chip-nowrap" th:if="${connectionDetailsLevel == 'STRICT'}"
+                                      th:text="#{systemConfig.connectionDetailsStrict}">Strict</span>
+                            </dd>
+                        </div>
+                    </dl>
+                    <p class="help" th:text="#{systemConfig.connectionDetailsHelp}">Masked hides host, port and account on lists, the performance header, read APIs and diagnostics; the edit form keeps the real values, and a per-row reveal is audited.</p>
+                    <form method="post" th:action="@{/system-config/connection-details}"
+                          style="margin-top:14px">
+                        <div class="radio-row">
+                            <label class="radio-inline">
+                                <input type="radio" name="level" value="FULL"
+                                       th:checked="${connectionDetailsLevel == 'FULL'}">
+                                <span th:text="#{systemConfig.connectionDetailsFull}">Full</span>
+                            </label>
+                            <label class="radio-inline">
+                                <input type="radio" name="level" value="MASKED"
+                                       th:checked="${connectionDetailsLevel == 'MASKED'}">
+                                <span th:text="#{systemConfig.connectionDetailsMasked}">Masked</span>
+                            </label>
+                            <label class="radio-inline">
+                                <input type="radio" name="level" value="STRICT"
+                                       th:checked="${connectionDetailsLevel == 'STRICT'}">
+                                <span th:text="#{systemConfig.connectionDetailsStrict}">Strict</span>
+                            </label>
+                        </div>
+                        <p class="help" th:text="#{systemConfig.connectionDetailsStrictHelp}"
+                           th:if="${connectionDetailsLevel == 'STRICT'}">Revealing an endpoint asks for your password again; every reveal is recorded in the audit log.</p>
+                        <div class="btn-row" style="margin-top:12px">
+                            <button class="btn btn-primary btn-sm" type="submit"
+                                    th:text="#{systemConfig.connectionDetailsSave}">Save</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+            <!-- 口令策略：默认等于历史行为（6 位、无复杂度、不轮换）；开启后对新设与修改生效。 -->
+            <div class="card" data-sc-group="hardening">
+                <div class="card-head">
+                    <h2><svg class="ico"><use href="#lock-fill"/></svg>
+                        <span th:text="#{systemConfig.passwordPolicy}">Password policy</span></h2>
+                </div>
+                <div class="card-body">
+                    <form method="post" th:action="@{/system-config/password-policy}">
+                        <div class="field">
+                            <label for="pwMin" th:text="#{systemConfig.password.minLength}">Minimum length</label>
+                            <input class="input" type="number" id="pwMin" name="minLength" min="6" max="64"
+                                   th:value="${securityPolicy != null ? securityPolicy.passwordMinLength : 6}"/>
+                        </div>
+                        <div class="radio-row" style="margin-top:10px">
+                            <label class="radio-inline">
+                                <input type="checkbox" name="complexity" value="true"
+                                       th:checked="${securityPolicy != null and securityPolicy.passwordComplexity}"/>
+                                <span th:text="#{systemConfig.password.complexity}">Require upper, lower, digit and symbol</span>
+                            </label>
+                        </div>
+                        <div class="field" style="margin-top:10px">
+                            <label for="pwRotate" th:text="#{systemConfig.password.rotation}">Rotation days (0 = never)</label>
+                            <input class="input" type="number" id="pwRotate" name="rotationDays" min="0" max="365"
+                                   th:value="${securityPolicy != null ? securityPolicy.passwordRotationDays : 0}"/>
+                        </div>
+                        <div class="field" style="margin-top:10px">
+                            <label for="pwHistory" th:text="#{systemConfig.password.history}">Remember old passwords</label>
+                            <input class="input" type="number" id="pwHistory" name="history" min="0" max="24"
+                                   th:value="${securityPolicy != null ? securityPolicy.passwordHistoryCount : 0}"/>
+                        </div>
+                        <div class="btn-row" style="margin-top:12px">
+                            <button class="btn btn-primary btn-sm" type="submit"
+                                    th:text="#{systemConfig.connectionDetailsSave}">Save</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
+            <!-- 日志外送：syslog UDP/TCP 或 HTTP JSON，把审计行副本送往 SIEM；异步、失败不影响本地审计。 -->
+            <div class="card" data-sc-group="hardening">
+                <div class="card-head">
+                    <h2><svg class="ico"><use href="#send"/></svg>
+                        <span th:text="#{systemConfig.auditForward}">Audit forwarding</span></h2>
+                </div>
+                <div class="card-body">
+                    <form method="post" th:action="@{/system-config/audit-forward}">
+                        <div class="radio-row">
+                            <label class="radio-inline">
+                                <input type="checkbox" name="enabled" value="true"
+                                       th:checked="${securityPolicy != null and securityPolicy.auditForwardEnabled}"/>
+                                <span th:text="#{systemConfig.auditForwardEnabled}">Forward audit events</span>
+                            </label>
+                        </div>
+                        <div class="field" style="margin-top:10px">
+                            <label for="forwardProtocol" th:text="#{systemConfig.auditForwardProtocol}">Protocol</label>
+                            <select class="input" id="forwardProtocol" name="protocol">
+                                <option value="udp" th:selected="${securityPolicy == null or securityPolicy.auditForwardProtocol == 'udp'}">syslog UDP</option>
+                                <option value="tcp" th:selected="${securityPolicy != null and securityPolicy.auditForwardProtocol == 'tcp'}">syslog TCP</option>
+                                <option value="http" th:selected="${securityPolicy != null and securityPolicy.auditForwardProtocol == 'http'}">HTTP JSON</option>
+                            </select>
+                        </div>
+                        <div class="field" style="margin-top:10px">
+                            <label for="forwardTarget" th:text="#{systemConfig.auditForwardTarget}">Receiver (host:port or URL)</label>
+                            <input class="input mono" id="forwardTarget" name="target" maxlength="512"
+                                   th:value="${securityPolicy != null ? securityPolicy.auditForwardTarget : ''}"
+                                   placeholder="siem.internal:514 / http://siem/api/events"/>
+                        </div>
+                        <div class="btn-row" style="margin-top:12px">
+                            <button class="btn btn-primary btn-sm" type="submit"
+                                    th:text="#{systemConfig.connectionDetailsSave}">Save</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
         </div>
 
         <div>
@@ -559,60 +722,32 @@
                 </div>
             </div>
 
-            <!-- 连接信息展示：三档脱敏。viewer 无论选哪档都只看得到脱敏值，
-                 开关决定 operator / admin 在列表、性能页、只读 API 与诊断包里看到什么。
-                 「暂时显示」按钮按需回显一次并写审计。 -->
-            <div class="card" data-sc-group="security">
+            <!-- 基线自检：只读清单 + 一键套用推荐值。不宣称"符合等保三级"，只列出软件侧可开启的技术点。 -->
+            <div class="card" data-sc-group="hardening">
                 <div class="card-head">
                     <h2><svg class="ico"><use href="#shield-check"/></svg>
-                        <span th:text="#{systemConfig.connectionDetails}">Connection endpoints</span></h2>
+                        <span th:text="#{systemConfig.baseline}">Security baseline</span></h2>
                 </div>
                 <div class="card-body">
-                    <dl class="dl pairs">
-                        <div class="kv">
-                            <dt th:text="#{systemConfig.connectionDetailsCurrent}">Current level</dt>
-                            <dd>
-                                <span class="chip chip-ok" th:if="${connectionDetailsLevel == 'FULL'}"
-                                      th:text="#{systemConfig.connectionDetailsFull}">Full</span>
-                                <span class="chip" th:if="${connectionDetailsLevel == 'MASKED'}"
-                                      th:text="#{systemConfig.connectionDetailsMasked}">Masked</span>
-                                <span class="chip" th:if="${connectionDetailsLevel == 'STRICT'}"
-                                      th:text="#{systemConfig.connectionDetailsStrict}">Strict</span>
-                            </dd>
-                        </div>
-                    </dl>
-                    <p class="help" th:text="#{systemConfig.connectionDetailsHelp}">Masked hides host, port and account on lists, the performance header, read APIs and diagnostics; the edit form keeps the real values, and a per-row reveal is audited.</p>
-                    <form method="post" th:action="@{/system-config/connection-details}"
-                          style="margin-top:14px">
-                        <div class="radio-row">
-                            <label class="radio-inline">
-                                <input type="radio" name="level" value="FULL"
-                                       th:checked="${connectionDetailsLevel == 'FULL'}">
-                                <span th:text="#{systemConfig.connectionDetailsFull}">Full</span>
-                            </label>
-                            <label class="radio-inline">
-                                <input type="radio" name="level" value="MASKED"
-                                       th:checked="${connectionDetailsLevel == 'MASKED'}">
-                                <span th:text="#{systemConfig.connectionDetailsMasked}">Masked</span>
-                            </label>
-                            <label class="radio-inline">
-                                <input type="radio" name="level" value="STRICT"
-                                       th:checked="${connectionDetailsLevel == 'STRICT'}">
-                                <span th:text="#{systemConfig.connectionDetailsStrict}">Strict</span>
-                            </label>
-                        </div>
-                        <p class="help" th:text="#{systemConfig.connectionDetailsStrictHelp}"
-                           th:if="${connectionDetailsLevel == 'STRICT'}">Revealing an endpoint asks for your password again; every reveal is recorded in the audit log.</p>
-                        <div class="btn-row" style="margin-top:12px">
-                            <button class="btn btn-primary btn-sm" type="submit"
-                                    th:text="#{systemConfig.connectionDetailsSave}">Save</button>
-                        </div>
+                    <ul class="baseline-grid">
+                        <li th:each="check : ${baselineChecks}">
+                            <span class="chip chip-ok chip-nowrap" th:if="${check.ok}"
+                                  th:text="#{systemConfig.baselineOk}">OK</span>
+                            <span class="chip chip-warn chip-nowrap" th:unless="${check.ok}"
+                                  th:text="#{systemConfig.baselineMissing}">Missing</span>
+                            <span style="margin-left:8px" th:text="${#messages.msg(check.label)}">item</span>
+                        </li>
+                    </ul>
+                    <p class="help" th:text="#{systemConfig.baselineHelp}">Applying the baseline tightens password policy, session limit, audit hash chain and endpoint masking. It does not claim 等保三级 compliance by itself; MFA, log forwarding, a crypto gateway or HSM are deployment decisions.</p>
+                    <form method="post" th:action="@{/system-config/security-baseline}" style="margin-top:12px">
+                        <button class="btn btn-primary btn-sm" type="submit"
+                                th:text="#{systemConfig.baselineApply}">Apply baseline</button>
                     </form>
                 </div>
             </div>
             <!-- 加密套件：运行时可切换，保存后下一次写入即生效（解析器 5 秒缓存 + 写后失效）。
                  存量 enc: 值按前缀识别、令牌双摘要验证，切换不需要迁移数据。 -->
-            <div class="card" data-sc-group="security">
+            <div class="card" data-sc-group="hardening">
                 <div class="card-head">
                     <h2><svg class="ico"><use href="#key"/></svg>
                         <span th:text="#{systemConfig.cryptoSuite}">Encryption suite</span></h2>
@@ -622,9 +757,9 @@
                         <div class="kv">
                             <dt th:text="#{systemConfig.cryptoSuiteCurrent}">Current suite</dt>
                             <dd>
-                                <span class="chip chip-ok" th:if="${cryptoSuite == 'gm'}"
+                                <span class="chip chip-ok chip-nowrap" th:if="${cryptoSuite == 'gm'}"
                                       th:text="#{systemConfig.cryptoSuiteGm}">SM4-GCM / SM3 (national crypto)</span>
-                                <span class="chip" th:unless="${cryptoSuite == 'gm'}"
+                                <span class="chip chip-nowrap" th:unless="${cryptoSuite == 'gm'}"
                                       th:text="#{systemConfig.cryptoSuiteDefault}">AES-256-GCM / SHA-256</span>
                             </dd>
                         </div>
@@ -650,6 +785,39 @@
                     </form>
                 </div>
             </div>
+
+            <!-- 会话与双因素：会话上限在登录时生效；TOTP 由用户在自己账户页注册，策略决定可用/强制。 -->
+            <div class="card" data-sc-group="hardening">
+                <div class="card-head">
+                    <h2><svg class="ico"><use href="#person"/></svg>
+                        <span th:text="#{systemConfig.sessionPolicy}">Sign-in and sessions</span></h2>
+                </div>
+                <div class="card-body">
+                    <form method="post" th:action="@{/system-config/session-policy}">
+                        <div class="field">
+                            <label for="maxSessions" th:text="#{systemConfig.session.maxSessions}">Max sessions per user (0 = unlimited)</label>
+                            <input class="input" type="number" id="maxSessions" name="maxSessions" min="0" max="100"
+                                   th:value="${securityPolicy != null ? securityPolicy.maxSessionsPerUser : 0}"/>
+                        </div>
+                        <div class="field" style="margin-top:10px">
+                            <label for="mfaPolicy" th:text="#{systemConfig.session.mfa}">Two-factor (TOTP)</label>
+                            <select class="input" id="mfaPolicy" name="mfa">
+                                <option value="off" th:selected="${securityPolicy != null and securityPolicy.mfa.name() == 'OFF'}"
+                                        th:text="#{systemConfig.session.mfaOff}">Off</option>
+                                <option value="optional" th:selected="${securityPolicy != null and securityPolicy.mfa.name() == 'OPTIONAL'}"
+                                        th:text="#{systemConfig.session.mfaOptional}">Optional (users enrol)</option>
+                                <option value="required" th:selected="${securityPolicy != null and securityPolicy.mfa.name() == 'REQUIRED'}"
+                                        th:text="#{systemConfig.session.mfaRequired}">Required</option>
+                            </select>
+                        </div>
+                        <div class="btn-row" style="margin-top:12px">
+                            <button class="btn btn-primary btn-sm" type="submit"
+                                    th:text="#{systemConfig.connectionDetailsSave}">Save</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
 
         </div>
     </div>

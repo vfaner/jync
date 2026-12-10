@@ -36,7 +36,11 @@ class AppUserServiceTest {
     @BeforeEach
     void setUp() {
         service = new AppUserService(repository, new BCryptPasswordEncoder(),
-                new SystemSettingService(systemSettings));
+                new SystemSettingService(systemSettings),
+                org.mockito.Mockito.mock(
+                        com.qqmu.jync.service.settings.SecurityPolicyService.class),
+                org.mockito.Mockito.mock(
+                        com.qqmu.jync.repository.PasswordHistoryRepository.class));
     }
 
     // ── Seeding ────────────────────────────────────────────────────────────────
@@ -220,7 +224,11 @@ class AppUserServiceTest {
         org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder encoder =
                 org.mockito.Mockito.spy(new BCryptPasswordEncoder());
         AppUserService svc = new AppUserService(repository, encoder,
-                new SystemSettingService(systemSettings));
+                new SystemSettingService(systemSettings),
+                org.mockito.Mockito.mock(
+                        com.qqmu.jync.service.settings.SecurityPolicyService.class),
+                org.mockito.Mockito.mock(
+                        com.qqmu.jync.repository.PasswordHistoryRepository.class));
 
         assertThatThrownBy(() -> svc.loadUserByUsername("ghost"))
                 .isInstanceOf(UsernameNotFoundException.class);

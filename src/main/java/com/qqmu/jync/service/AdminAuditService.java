@@ -32,6 +32,12 @@ public class AdminAuditService {
     static final int MAX_DETAIL = 1024;
 
     private final AuditEventRepository repository;
+    /** Optional so hand-built tests keep the one-arg constructor (absent = chain off). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.settings.SecurityPolicyService securityPolicy;
+    /** 可选：安全加固开启日志外送时把审计行副本发往 SIEM。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.audit.AuditForwarder auditForwarder;
 
     public AdminAuditService(AuditEventRepository repository) {
         this.repository = repository;
@@ -49,9 +55,79 @@ public class AdminAuditService {
      * the form, which is why it gets sanitized here.
      */
     @Transactional
-    public void record(AuditAction action, String detail, String actor) {
-        repository.save(AuditEvent.of(clean(actor, MAX_ACTOR, "system"),
-                action, clean(detail, MAX_DETAIL, null)));
+    public synchronized void record(AuditAction action, String detail, String actor) {
+        AuditEvent event = AuditEvent.of(clean(actor, MAX_ACTOR, "system"),
+                action, clean(detail, MAX_DETAIL, null));
+        appendChain(event);
+        AuditEvent saved = repository.save(event);
+        if (auditForwarder != null) {
+            auditForwarder.forward(saved == null ? event : saved);
+        }
+    }
+
+    /**
+     * 审计哈希链：开启后每行记录前一行摘要与自身摘要，篡改/删除中间行会让后续校验失败。
+     *
+     * <p>Only meaningful in a single JVM writing the trail; a clustered deployment can interleave
+     * two nodes and fork the chain, which the verification endpoint reports as a broken link
+     * rather than a tampering verdict. Rows written before the switch are deliberately left
+     * unchained.
+     */
+    private void appendChain(AuditEvent event) {
+        if (securityPolicy == null || !securityPolicy.policy().auditChain()) {
+            return;
+        }
+        String previous = repository.findFirstByEntryHashIsNotNullOrderByIdDesc()
+                .map(AuditEvent::getEntryHash)
+                .orElse(GENESIS);
+        event.setPrevHash(previous);
+        event.setEntryHash(chainHash(previous, event));
+    }
+
+    private static final String GENESIS = "0".repeat(64);
+
+    private static String chainHash(String previous, AuditEvent event) {
+        String material = previous + "|" + event.getAction().name() + "|"
+                + (event.getDetail() == null ? "" : event.getDetail()) + "|"
+                + event.getActor() + "|" + event.getOccurredAt().toEpochMilli();
+        try {
+            byte[] raw = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(material.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(raw.length * 2);
+            for (byte b : raw) {
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is unavailable", e);
+        }
+    }
+
+    /**
+     * Verifies the last {@code limit} chained rows: each entry hash must match its content and
+     * each prev hash must point at the row before it. The window's first row is the anchor; a
+     * deletion inside the window breaks the link that follows it.
+     */
+    public record ChainCheck(boolean ok, int checked, Long brokenAt) {
+    }
+
+    public ChainCheck verifyChain(int limit) {
+        var rows = new java.util.ArrayList<>(repository.findByEntryHashIsNotNullOrderByIdDesc(
+                org.springframework.data.domain.PageRequest.of(0, Math.max(1, Math.min(limit, 2000)))));
+        java.util.Collections.reverse(rows);
+        String previous = null;
+        for (AuditEvent row : rows) {
+            if (previous != null && !previous.equals(row.getPrevHash())) {
+                return new ChainCheck(false, rows.indexOf(row), row.getId());
+            }
+            if (!chainHash(row.getPrevHash() == null ? GENESIS : row.getPrevHash(), row)
+                    .equals(row.getEntryHash())) {
+                return new ChainCheck(false, rows.indexOf(row), row.getId());
+            }
+            previous = row.getEntryHash();
+        }
+        return new ChainCheck(true, rows.size(), null);
     }
 
     public long count() {

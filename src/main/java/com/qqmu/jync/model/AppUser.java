@@ -59,6 +59,35 @@ public class AppUser {
     @Column(nullable = false, length = 16)
     private UserRole role = UserRole.VIEWER;
 
+    /**
+     * When the password was last set. Rotation policy (系统配置 → 安全加固) measures from
+     * here; null means "written before this column existed", treated as expired when rotation
+     * is on so every account re-sets once after upgrading.
+     */
+    @Column(name = "password_changed_at")
+    private Instant passwordChangedAt;
+
+    /** TOTP secret, encrypted with {@code CryptoUtil} (enc:/enc:sm4:); null until enrolled. */
+    @Column(name = "totp_secret", length = 512)
+    private String totpSecret;
+
+    /**
+     * Nullable on purpose: {@code ddl-auto=update} adds this column to tables that already
+     * hold rows, and an ADD COLUMN ... NOT NULL without a default is refused by H2/MySQL on
+     * a non-empty table — which left upgraded installs unable to sign in. A missing value
+     * reads as "not enrolled".
+     */
+    @Column(name = "totp_enabled")
+    private Boolean totpEnabled;
+
+    public boolean isTotpEnabled() {
+        return Boolean.TRUE.equals(totpEnabled);
+    }
+
+    /** Comma-separated SHA-256 digests of unused recovery codes; never the codes. */
+    @Column(name = "recovery_hashes", length = 1024)
+    private String recoveryHashes;
+
     @Column(name = "created_at")
     private Instant createdAt;
 

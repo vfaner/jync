@@ -46,7 +46,12 @@ public class DashboardController {
      */
     @GetMapping({"/", "/dashboard"})
     public String dashboard(@AuthenticationPrincipal SyncUserDetails principal, Model model) {
-        if (principal == null || !principal.isUsingDefaultPassword()) {
+        // Both gates render the shell without statistics: a default-password account and a
+        // rotation-expired one are limited to the home page until they change it, and an empty
+        // shell also means no live poller binds — a bound poller whose fragment request gets
+        // bounced by the gate is exactly what used to reload the page forever.
+        if (principal == null
+                || (!principal.isUsingDefaultPassword() && !principal.isPasswordExpired())) {
             DashboardService.Stats stats = dashboardService.collect();
             model.addAttribute("stats", stats);
             // Same list, two names: the feed fragment is also rendered on its own (below),

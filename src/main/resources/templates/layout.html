@@ -264,6 +264,13 @@
                         <svg class="ico"><use href="#key"/></svg>
                         <span th:text="#{account.title}">Change password</span>
                     </button>
+                    <!--/* 双因素认证：本地账号才有；点进账户页自助注册或关闭 */-->
+                    <a class="menu-item" th:href="@{/account/totp}"
+                       th:if="${externalUser == null or !externalUser}"
+                       th:title="#{account.totp.title}">
+                        <svg class="ico"><use href="#lock-fill"/></svg>
+                        <span th:text="#{account.totp.title}">Two-factor</span>
+                    </a>
                     <button type="button" class="menu-item is-danger" id="logout-btn"
                             th:title="#{nav.logout}">
                         <svg class="ico"><use href="#box-arrow-in-down-left"/></svg>
@@ -294,10 +301,13 @@
 
        横幅和它的脚本共用一个 th:if：条件只写一处，口令改掉之后连那段
        「检查有没有被关过」的脚本也一起消失，不留无事可做的代码。 */-->
-<th:block th:if="${usingDefaultPassword}">
+<th:block th:if="${usingDefaultPassword or passwordExpired}">
     <div class="default-pw-banner" id="default-pw-banner">
         <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
-        <span th:text="#{warn.defaultPassword(${currentUsername})}">You are still using the default password.</span>
+        <span th:if="${usingDefaultPassword}"
+              th:text="#{warn.defaultPassword(${currentUsername})}">You are still using the default password.</span>
+        <span th:unless="${usingDefaultPassword}"
+              th:text="#{warn.passwordExpired}">Your password has expired; change it now.</span>
         <!--/* 就地打开改密弹窗，不再跳 /account/password 页面 —— 横幅要的是
                「立刻改」，多一次跳转只会给人「稍后再说」的机会。 */-->
         <button type="button" class="banner-action" data-open-modal="cp-modal"
@@ -372,6 +382,15 @@
         <div class="alert-body"
              th:text="${okHead != null} ? ${okHead + (#strings.isEmpty(okSuffix) ? '' : ' ' + okSuffix)}
                                         : ${#messages.msgOrNull(ok) ?: ok}">Saved</div>    </div>
+    <!--/* 警示通道：语义介于成功与失败之间（如「链未开启，无可校验内容」），
+           不能借用绿色 message 以免造成空通过的错觉。 */-->
+    <!--/* 刻意不带 data-auto-dismiss：app-init.js 只把 ok/danger 提升为弹窗，
+           警示是信息性的，留在页顶横幅即可，属性写了反而是不兑现的承诺。 */-->
+    <div th:if="${warning}" class="alert alert-warn"
+         th:with="w=${warning.toString()}">
+        <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+        <div class="alert-body" th:text="${#messages.msgOrNull(w) ?: w}">Warning</div>
+    </div>
     <!--/* 服务端抛出的错误可能是「i18n key:附加上下文」（如被占用的项目名列表），
            msgOrNull 对整串取不到时，退而解析冒号前的 key 前缀，再把上下文拼回。
            注意：Thymeleaf 的 #strings.substringBefore 在「找不到分隔符」时返回 null
@@ -427,9 +446,9 @@
        能关掉的「强制」改密只会让人以为可以稍后再说。 */-->
 <div class="modal" id="cp-modal" role="dialog" aria-modal="true"
      th:aria-label="#{account.title}"
-     th:classappend="${usingDefaultPassword} ? ' open'"
-     th:aria-hidden="${usingDefaultPassword} ? 'false' : 'true'"
-     th:attr="data-forced=${usingDefaultPassword} ? 'true' : null">
+     th:classappend="${(usingDefaultPassword or passwordExpired)} ? ' open'"
+     th:aria-hidden="${(usingDefaultPassword or passwordExpired)} ? 'false' : 'true'"
+     th:attr="data-forced=${(usingDefaultPassword or passwordExpired)} ? 'true' : null">
     <div class="modal-mask"
          th:attr="data-close-modal=${usingDefaultPassword} ? null : 'cp-modal'"></div>
     <div class="modal-dialog">
@@ -445,7 +464,9 @@
                 the app.
             </p>
         </div>
-        <form method="post" th:action="@{/account/password}" autocomplete="off">
+        <form method="post" th:action="@{/account/password}" autocomplete="off"
+              th:attr="data-pw-min=${passwordMinLength},data-pw-complex=${passwordComplexity}">
+            <div class="pw-error" data-role="pw-error" hidden></div>
             <div class="field">
                 <label for="cp-current">
                     <span th:text="#{account.current}">Current password</span><span class="req">*</span>
@@ -458,15 +479,18 @@
                     <span th:text="#{account.new}">New password</span><span class="req">*</span>
                 </label>
                 <input type="password" class="input" id="cp-new" name="newPassword"
-                       autocomplete="new-password" minlength="6" required>
-                <div class="help" th:text="#{account.newHelp}">At least 6 characters.</div>
+                       autocomplete="new-password" th:minlength="${passwordMinLength}" required>
+                <div class="help" th:if="${passwordComplexity}"
+                     th:text="#{account.newHelpComplex(${passwordMinLength})}">At least 8 characters, with upper, lower, digit and symbol.</div>
+                <div class="help" th:unless="${passwordComplexity}"
+                     th:text="#{account.newHelp(${passwordMinLength})}">At least 6 characters.</div>
             </div>
             <div class="field">
                 <label for="cp-confirm">
                     <span th:text="#{account.confirm}">Confirm new password</span><span class="req">*</span>
                 </label>
                 <input type="password" class="input" id="cp-confirm" name="confirmPassword"
-                       autocomplete="new-password" minlength="6" required>
+                       autocomplete="new-password" th:minlength="${passwordMinLength}" required>
             </div>
             <div class="modal-actions">
                 <button type="button" class="btn btn-ghost" data-close-modal="cp-modal"
@@ -667,6 +691,11 @@ docker compose up -d</pre>
 <script th:inline="javascript">
     /* 服务端返回 i18n key，这里把解析好的文案暴露给 JS 使用 */
     window.JyncMessages = {
+        'account.error.tooShort': /*[[#{account.error.tooShort}]]*/ '',
+        'account.error.complexity': /*[[#{account.error.complexity}]]*/ '',
+        'account.error.mismatch': /*[[#{account.error.mismatch}]]*/ '',
+        'account.error.reused': /*[[#{account.error.reused}]]*/ '',
+        'account.error.wrongCurrent': /*[[#{account.error.wrongCurrent}]]*/ '',
         'msg.sync.started': /*[[#{msg.sync.started}]]*/ '',
         'msg.sync.stopped': /*[[#{msg.sync.stopped}]]*/ '',
         'msg.sync.completed': /*[[#{msg.sync.completed}]]*/ '',

@@ -126,9 +126,15 @@
         .then(function (html) {
           var fresh = new DOMParser().parseFromString(html, 'text/html');
           var freshGrid = fresh.getElementById('stat-grid');
-          // 片段里没有统计块 = 会话过期换成登录页，整页重载交给安全层
+          // 片段里没有统计块有两种可能：真被换成了登录页（没有应用外壳 #nav），
+          // 或者安全门把首页渲染成空壳（有 #nav、无统计块）。前者才重载交给安全层；
+          // 后者重载一万次也拿不到统计块，只会变成刷新循环。
           if (!freshGrid) {
-            window.location.reload();
+            // The app shell always renders header.nav (even as an empty gated home);
+            // the login page never does.
+            if (!fresh.querySelector('header.nav')) {
+              window.location.reload();
+            }
             return;
           }
           // 屏幕上的数字要在换掉 innerHTML 之前读：换完就只能拿到新值，滚动起点就丢了

@@ -45,6 +45,7 @@ import com.qqmu.jync.service.auth.ExternalSessionSignIn;
 import com.qqmu.jync.service.auth.ForcePasswordChangeFilter;
 import com.qqmu.jync.service.auth.LoginAttemptService;
 import com.qqmu.jync.service.auth.LoginLockoutFilter;
+import com.qqmu.jync.service.auth.SessionLimitService;
 import com.qqmu.jync.service.auth.SsoHeaderAuthenticationFilter;
 import com.qqmu.jync.service.auth.SyncUserDetails;
 import com.qqmu.jync.service.auth.TransportSecurityFilter;
@@ -257,6 +258,21 @@ public class SecurityConfig {
         return new ForcePasswordChangeFilter();
     }
 
+    /** TOTP gate: same lifecycle rules as the force-password filter (chain only, once). */
+    @Bean
+    public com.qqmu.jync.service.auth.MfaGateFilter mfaGateFilter() {
+        return new com.qqmu.jync.service.auth.MfaGateFilter();
+    }
+
+    @Bean
+    public FilterRegistrationBean<com.qqmu.jync.service.auth.MfaGateFilter>
+            mfaGateFilterRegistration(com.qqmu.jync.service.auth.MfaGateFilter filter) {
+        FilterRegistrationBean<com.qqmu.jync.service.auth.MfaGateFilter> registration =
+                new FilterRegistrationBean<>(filter);
+        registration.setEnabled(false);
+        return registration;
+    }
+
     /** Same reason as the lockout filter: it belongs to the security chain, not a second one. */
     @Bean
     public FilterRegistrationBean<ForcePasswordChangeFilter> forcePasswordChangeFilterRegistration(
@@ -343,9 +359,12 @@ public class SecurityConfig {
                                            SsoHeaderAuthenticationFilter ssoHeaderAuthenticationFilter,
                                            com.qqmu.jync.service.auth.OpenApiAuthFilter openApiAuthFilter,
                                            ForcePasswordChangeFilter forcePasswordChangeFilter,
+                                           com.qqmu.jync.service.auth.MfaGateFilter mfaGateFilter,
                                            TransportSecurityFilter transportSecurityFilter,
                                            AdminAuditService auditService,
-                                           OaAuthConfigService configService) throws Exception {
+                                           OaAuthConfigService configService,
+                                           com.qqmu.jync.service.auth.SessionLimitService
+                                                   sessionLimitService) throws Exception {
         http
                 // First in the chain: an HTTP request is refused before it can authenticate,
                 // and the headers land even on the 401/403 Spring Security writes itself.
@@ -357,6 +376,9 @@ public class SecurityConfig {
                 // After authentication, because it reads the principal. The success handler below
                 // sends the first request of a seeded account straight here as well; this filter
                 // is what covers every request after it.
+                .addFilterAfter(mfaGateFilter,
+                        org.springframework.security.web.authentication
+                                .UsernamePasswordAuthenticationFilter.class)
                 .addFilterAfter(forcePasswordChangeFilter,
                         UsernamePasswordAuthenticationFilter.class)
 
@@ -372,11 +394,16 @@ public class SecurityConfig {
                         // above the blanket POST rule below, which would otherwise demand an
                         // admin role from the very person trying to log in.
                         .requestMatchers(HttpMethod.POST, "/login/oa").permitAll()
+                        .requestMatchers("/login/otp").permitAll()
 
                         // Both roles must be able to POST here. This has to precede the blanket
                         // POST rule below, or a viewer would be shown a password form they are
                         // forbidden to submit.
                         .requestMatchers("/account/password").authenticated()
+                        // 双因素自助注册与关闭：和改密一样属于「自己的账户」，VIEWER 也能用。
+                        .requestMatchers(HttpMethod.POST, "/account/totp/start",
+                                "/account/totp/confirm", "/account/totp/disable")
+                        .authenticated()
 
                         .requestMatchers(HttpMethod.GET, ADMIN_ONLY_GET).hasRole("ADMIN")
 
@@ -398,7 +425,8 @@ public class SecurityConfig {
                 .formLogin(form -> form
                         .loginPage("/login")
                         .loginProcessingUrl("/login")
-                        .successHandler(authenticationSuccessHandler(attemptService, auditService))
+                        .successHandler(authenticationSuccessHandler(attemptService, auditService,
+                                sessionLimitService))
                         .failureHandler(authenticationFailureHandler(attemptService, auditService))
                         .permitAll())
 
@@ -436,13 +464,17 @@ public class SecurityConfig {
      */
     private org.springframework.security.web.authentication.AuthenticationSuccessHandler
             authenticationSuccessHandler(LoginAttemptService attemptService,
-                                         AdminAuditService auditService) {
+                                         AdminAuditService auditService,
+                                         SessionLimitService sessionLimit) {
         SavedRequestAwareAuthenticationSuccessHandler delegate =
                 new SavedRequestAwareAuthenticationSuccessHandler();
         delegate.setDefaultTargetUrl("/");
         delegate.setRequestCache(new DeniedFreeRequestCache());
         return (request, response, authentication) -> {
             attemptService.recordSuccess(attemptKey(request));
+            if (sessionLimit != null) {
+                sessionLimit.onLogin(request.getSession(), authentication.getName());
+            }
             // Audit before the redirect: a failure here must not lose the sign-in record,
             // and the delegate commits the response.
             auditService.record(AuditAction.LOGIN,

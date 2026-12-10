@@ -55,6 +55,16 @@ public class AuditEvent {
     @Column(length = 1024)
     private String detail;
 
+    /**
+     * Hash-chain columns (审计完整性). Null on rows written while the chain was off; the chain
+     * starts at the first row written after it was enabled and cannot cover earlier history.
+     */
+    @Column(name = "prev_hash", length = 64)
+    private String prevHash;
+
+    @Column(name = "entry_hash", length = 64)
+    private String entryHash;
+
     public static AuditEvent of(String actor, AuditAction action, String detail) {
         AuditEvent event = new AuditEvent();
         event.actor = actor;

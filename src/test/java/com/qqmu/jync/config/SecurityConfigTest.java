@@ -71,7 +71,9 @@ class SecurityConfigTest {
      * {@code /login/oa} is how a session is started, not a mutation of application state, and is
      * {@code permitAll} exactly like {@code POST /login}.
      */
-    private static final Set<String> VIEWER_MAY_POST = Set.of("/account/password", "/login/oa",
+    private static final Set<String> VIEWER_MAY_POST = Set.of("/account/password",
+            "/account/totp/start", "/account/totp/confirm", "/account/totp/disable",
+            "/login/oa", "/login/otp",
             // No session exists at drain time: a pod hook calls it on loopback with a shared
             // secret (X-Jync-Drain-Token). Blank secret = endpoint disabled (404).
             "/api/cluster/drain");

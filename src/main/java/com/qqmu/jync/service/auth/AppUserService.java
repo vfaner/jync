@@ -48,12 +48,18 @@ public class AppUserService implements UserDetailsService {
 
     private final AppUserRepository repository;
     private final PasswordEncoder passwordEncoder;
+    private final com.qqmu.jync.service.settings.SecurityPolicyService securityPolicy;
+    private final com.qqmu.jync.repository.PasswordHistoryRepository passwordHistory;
     private final SystemSettingService settings;
 
     public AppUserService(AppUserRepository repository, PasswordEncoder passwordEncoder,
-                          SystemSettingService settings) {
+                          SystemSettingService settings,
+                         com.qqmu.jync.service.settings.SecurityPolicyService securityPolicy,
+                         com.qqmu.jync.repository.PasswordHistoryRepository passwordHistory) {
         this.repository = repository;
         this.passwordEncoder = passwordEncoder;
+        this.securityPolicy = securityPolicy;
+        this.passwordHistory = passwordHistory;
         this.settings = settings;
     }
 
@@ -125,7 +131,15 @@ public class AppUserService implements UserDetailsService {
         }
         // Resolved here, at sign-in, and carried on the principal for the life of the session.
         boolean isDefault = passwordEncoder.matches(DEFAULT_PASSWORD, user.getPasswordHash());
-        return new SyncUserDetails(user, isDefault);
+        boolean enrolled = user.isTotpEnabled();
+        com.qqmu.jync.service.settings.SecurityPolicyService.Policy currentPolicy =
+                securityPolicy == null ? null : securityPolicy.policy();
+        boolean enrollRequired = !enrolled && currentPolicy != null
+                && currentPolicy.mfa()
+                        == com.qqmu.jync.service.settings.SecurityPolicyService
+                                .MfaPolicy.REQUIRED;
+        return new SyncUserDetails(user, isDefault, passwordExpired(user, isDefault),
+                enrolled, enrollRequired);
     }
 
     /**
@@ -139,6 +153,14 @@ public class AppUserService implements UserDetailsService {
      *     the user's language rather than showing an English sentence from the server
      */
     @Transactional
+    /** Re-checks the signed-in account's password (TOTP enrolment and disable). */
+    public boolean matchesPassword(String username, String raw) {
+        return username != null && raw != null && !raw.isEmpty()
+                && repository.findByUsername(username)
+                        .map(user -> passwordEncoder.matches(raw, user.getPasswordHash()))
+                        .orElse(false);
+    }
+
     public void changeOwnPassword(String username, String currentPassword, String newPassword,
                                   String confirmPassword) {
         AppUser user = repository.findByUsername(username)
@@ -148,14 +170,23 @@ public class AppUserService implements UserDetailsService {
                 || !passwordEncoder.matches(currentPassword, user.getPasswordHash())) {
             throw new IllegalArgumentException("account.error.wrongCurrent");
         }
-        if (newPassword == null || newPassword.length() < 6) {
-            throw new IllegalArgumentException("account.error.tooShort");
-        }
+        // 口令策略（系统配置 → 安全加固）：默认仍是 6 位、无复杂度、不记历史。
+        com.qqmu.jync.service.settings.SecurityPolicyService.Policy policy =
+                securityPolicy == null ? null : securityPolicy.policy();
+        com.qqmu.jync.service.settings.PasswordPolicyCheck.validate(policy, newPassword)
+                .ifPresent(key -> {
+                    throw new IllegalArgumentException(key);
+                });
         if (!newPassword.equals(confirmPassword)) {
             throw new IllegalArgumentException("account.error.mismatch");
         }
         if (passwordEncoder.matches(newPassword, user.getPasswordHash())) {
             throw new IllegalArgumentException("account.error.sameAsCurrent");
+        }
+        if (policy != null && policy.passwordHistoryCount() > 0
+                && passwordHistory != null && reusedRecently(user.getId(), newPassword,
+                        policy.passwordHistoryCount())) {
+            throw new IllegalArgumentException("account.error.reused");
         }
         // The seeded password is public knowledge; picking it back would restore exactly the
         // state the forced-change gate exists to end.
@@ -163,8 +194,42 @@ public class AppUserService implements UserDetailsService {
             throw new IllegalArgumentException("account.error.defaultPassword");
         }
 
+        rememberPrevious(user, policy);
         user.setPasswordHash(passwordEncoder.encode(newPassword));
+        user.setPasswordChangedAt(java.time.Instant.now());
         repository.save(user);
         log.info("Password changed for user '{}'", username);
     }
+
+    /**
+     * Whether the rotation policy has expired this account's password. A null timestamp means
+     * the column predates the policy: treat it as expired once so every account re-sets — the
+     * default-password flag already gates the seeded accounts, so they are reported by that.
+     */
+    private boolean passwordExpired(AppUser user, boolean isDefault) {
+        if (isDefault || securityPolicy == null) {
+            return false;
+        }
+        com.qqmu.jync.service.settings.SecurityPolicyService.Policy currentPolicy =
+                securityPolicy.policy();
+        int days = currentPolicy == null ? 0 : currentPolicy.passwordRotationDays();
+        if (days <= 0) {
+            return false;
+        }
+        java.time.Instant changed = user.getPasswordChangedAt();
+        return changed == null || changed.plusSeconds(days * 86_400L)
+                .isBefore(java.time.Instant.now());
+    }
+
+    private boolean reusedRecently(Long userId, String candidate, int count) {
+        return PasswordHistoryGuard.reused(passwordHistory, passwordEncoder, userId,
+                candidate, count);
+    }
+
+    private void rememberPrevious(AppUser user, com.qqmu.jync.service.settings
+            .SecurityPolicyService.Policy policy) {
+        PasswordHistoryGuard.remember(passwordHistory, user.getId(), user.getPasswordHash(),
+                policy == null ? 0 : policy.passwordHistoryCount());
+    }
+
 }

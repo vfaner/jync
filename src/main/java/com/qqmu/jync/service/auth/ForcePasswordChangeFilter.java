@@ -38,6 +38,8 @@ public class ForcePasswordChangeFilter extends OncePerRequestFilter {
 
     /** Message-bundle key the JSON refusal carries to the browser. */
     static final String MESSAGE_KEY = "account.error.mustChangePassword";
+    /** The password is older than the rotation policy allows. */
+    static final String EXPIRED_KEY = "account.error.passwordExpired";
 
     /**
      * Requests the home page needs in order to render. Without these the redirect target
@@ -70,10 +72,16 @@ public class ForcePasswordChangeFilter extends OncePerRequestFilter {
             response.setContentType(MediaType.APPLICATION_JSON_VALUE);
             response.setCharacterEncoding("UTF-8");
             response.getWriter().write(
-                    "{\"success\":false,\"message\":\"" + MESSAGE_KEY + "\"}");
+                    "{\"success\":false,\"message\":\""
+                            + messageKey(gatedPrincipal()) + "\"}");
         } else {
             response.sendRedirect(request.getContextPath() + HOME_PATH);
         }
+    }
+
+    private static String messageKey(SyncUserDetails principal) {
+        return principal != null && principal.isPasswordExpired()
+                && !principal.isUsingDefaultPassword() ? EXPIRED_KEY : MESSAGE_KEY;
     }
 
     private static SyncUserDetails gatedPrincipal() {
@@ -85,7 +93,8 @@ public class ForcePasswordChangeFilter extends OncePerRequestFilter {
             return null;
         }
         SyncUserDetails principal = (SyncUserDetails) auth.getPrincipal();
-        return principal.isUsingDefaultPassword() ? principal : null;
+        return principal.isUsingDefaultPassword() || principal.isPasswordExpired()
+                ? principal : null;
     }
 
     private static boolean isAllowed(String path) {

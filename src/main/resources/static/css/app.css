@@ -2887,6 +2887,27 @@ table.tbl a.truncate.project-name { display: inline-block; vertical-align: top; 
 
 .chip.chip-ok { color: var(--ok); background: var(--fb-ok-13); }
 .chip.chip-danger { color: var(--danger); background: var(--fb-danger-13); }
+.chip.chip-warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 13%, transparent); }
+/* 基础 .chip 为窄格里的长串准备的是 break-all；安全加固这类单行取值要显式关掉。 */
+.chip.chip-nowrap { white-space: nowrap; word-break: normal; }
+/* 改密表单的内联错误：故意不用 .alert-danger —— 错误页钉死了「页面里不得出现第二条
+   危险横幅」，app.js 也会把主壳里的 .alert-danger 提为阻断弹窗。 */
+.pw-error {
+  margin: 0 0 12px; padding: 8px 12px; border-radius: 8px;
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger); font-size: 13.5px; line-height: 1.6;
+}
+/* 安全加固基线自检：一行多列的小格，chip + 文案同一行。 */
+.baseline-grid {
+  list-style: none; margin: 0; padding: 0;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 10px 14px;
+}
+.baseline-grid li {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 10px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--bg-soft); font-size: 13.5px; color: var(--ink-soft);
+}
 /* 状态卡的大字标签：与邻卡数字同字号（27px/800），去掉小徽章胶囊感，实心红/绿。
    currentColor 覆盖 stat-n 继承的透明 text-fill，让状态字可见。 */
 .stat-n .chip {

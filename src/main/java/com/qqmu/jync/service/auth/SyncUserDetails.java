@@ -40,6 +40,15 @@ public class SyncUserDetails implements UserDetails, Serializable {
     private final UserRole role;
     private final boolean usingDefaultPassword;
 
+    /** True when the rotation policy says the password is older than allowed. */
+    private final boolean passwordExpired;
+
+    /** The user enrolled TOTP; the gate requires a code before pages render. */
+    private final boolean totpEnrolled;
+
+    /** The hardening policy requires TOTP and this user has not enrolled yet. */
+    private final boolean totpEnrollRequired;
+
     /**
      * True for a principal that came from the OA sign-in endpoint. External principals exist only
      * for the life of their session: they have no row in {@code app_user}, so they can neither
@@ -48,11 +57,23 @@ public class SyncUserDetails implements UserDetails, Serializable {
     private final boolean external;
 
     public SyncUserDetails(AppUser user, boolean usingDefaultPassword) {
+        this(user, usingDefaultPassword, false);
+    }
+
+    public SyncUserDetails(AppUser user, boolean usingDefaultPassword, boolean passwordExpired) {
+        this(user, usingDefaultPassword, passwordExpired, false, false);
+    }
+
+    public SyncUserDetails(AppUser user, boolean usingDefaultPassword, boolean passwordExpired,
+                           boolean totpEnrolled, boolean totpEnrollRequired) {
         this.id = user.getId();
         this.username = user.getUsername();
         this.password = user.getPasswordHash();
         this.role = user.getRole();
         this.usingDefaultPassword = usingDefaultPassword;
+        this.passwordExpired = passwordExpired;
+        this.totpEnrolled = totpEnrolled;
+        this.totpEnrollRequired = totpEnrollRequired;
         this.external = false;
     }
 
@@ -63,12 +84,27 @@ public class SyncUserDetails implements UserDetails, Serializable {
         this.password = password;
         this.role = role;
         this.usingDefaultPassword = usingDefaultPassword;
+        this.passwordExpired = false;
+        this.totpEnrolled = false;
+        this.totpEnrollRequired = false;
         this.external = external;
     }
 
     /** An OA-authenticated user for this session only. */
     public static SyncUserDetails forExternalUser(String username, UserRole role) {
         return new SyncUserDetails(null, username, "", role, false, true);
+    }
+
+    public boolean isPasswordExpired() {
+        return passwordExpired;
+    }
+
+    public boolean isTotpEnrolled() {
+        return totpEnrolled;
+    }
+
+    public boolean isTotpEnrollRequired() {
+        return totpEnrollRequired;
     }
 
     public boolean isAdmin() {

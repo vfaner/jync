@@ -27,6 +27,12 @@ public interface AuditEventRepository extends Repository<AuditEvent, Long> {
     @Transactional
     AuditEvent save(AuditEvent event);
 
+    /** Tip of the hash chain (null when the chain has never been enabled). */
+    java.util.Optional<AuditEvent> findFirstByEntryHashIsNotNullOrderByIdDesc();
+
+    /** Most recent chained rows, newest first, for the verification endpoint. */
+    java.util.List<AuditEvent> findByEntryHashIsNotNullOrderByIdDesc(Pageable pageable);
+
     /** Latest audit row for one project (the detail starts with the project id argument). */
     java.util.Optional<AuditEvent> findFirstByActionAndDetailContainingOrderByOccurredAtDesc(
             com.qqmu.jync.model.AuditAction action, String detail);

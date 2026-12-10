@@ -51,6 +51,9 @@ public class SystemConfigController {
     /** 运行时可切换的加密套件；缺席时按 yml 的 sync.crypto-suite 展示。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.settings.CryptoSuiteResolver cryptoSuiteResolver;
+    /** 安全加固页签的参数（口令、会话、审计链、日志外送、MFA）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.settings.SecurityPolicyService securityPolicy;
 
     public SystemConfigController(RequireHttpsResolver requireHttps,
                                   UpdateCheckResolver updateCheck,
@@ -93,6 +96,10 @@ public class SystemConfigController {
         model.addAttribute("cryptoSuite", cryptoSuiteResolver != null
                 ? (cryptoSuiteResolver.gm() ? "gm" : "default")
                 : (syncProperties == null ? "default" : syncProperties.getCryptoSuite()));
+        com.qqmu.jync.service.settings.SecurityPolicyService.Policy policy =
+                securityPolicy == null ? null : securityPolicy.policy();
+        model.addAttribute("securityPolicy", policy);
+        model.addAttribute("baselineChecks", baselineChecks(policy, https, request));
         return "system-config";
     }
 
@@ -120,6 +127,162 @@ public class SystemConfigController {
                         previous.orElse(""), normalized));
         flash.addFlashAttribute("message", "msg.systemConfig.cryptoSuite.saved");
         return "redirect:/system-config";
+    }
+
+    /** 口令策略：长度、复杂度、轮换天数、历史个数；默认值等于旧行为。 */
+    @PostMapping("/system-config/password-policy")
+    public String savePasswordPolicy(@RequestParam(defaultValue = "6") int minLength,
+                                     @RequestParam(defaultValue = "false") boolean complexity,
+                                     @RequestParam(defaultValue = "0") int rotationDays,
+                                     @RequestParam(defaultValue = "0") int history,
+                                     HttpServletRequest request, RedirectAttributes flash) {
+        if (minLength < 6 || minLength > 64 || rotationDays < 0 || rotationDays > 365
+                || history < 0 || history > 24) {
+            flash.addFlashAttribute("error", "error.systemConfig.setting.invalid");
+            return "redirect:/system-config";
+        }
+        saveSecurityValue(com.qqmu.jync.service.settings.SecurityPolicyService.KEY_MIN_LENGTH,
+                String.valueOf(minLength), request);
+        saveSecurityValue(com.qqmu.jync.service.settings.SecurityPolicyService.KEY_COMPLEXITY,
+                String.valueOf(complexity), request);
+        saveSecurityValue(com.qqmu.jync.service.settings.SecurityPolicyService.KEY_ROTATION_DAYS,
+                String.valueOf(rotationDays), request);
+        saveSecurityValue(com.qqmu.jync.service.settings.SecurityPolicyService.KEY_HISTORY,
+                String.valueOf(history), request);
+        flash.addFlashAttribute("message", "msg.systemConfig.security.saved");
+        return "redirect:/system-config";
+    }
+
+    /** 会话并发上限与双因素策略。 */
+    @PostMapping("/system-config/session-policy")
+    public String saveSessionPolicy(@RequestParam(defaultValue = "0") int maxSessions,
+                                    @RequestParam(defaultValue = "off") String mfa,
+                                    HttpServletRequest request, RedirectAttributes flash) {
+        String normalizedMfa = mfa == null ? "off" : mfa.trim().toLowerCase(java.util.Locale.ROOT);
+        if (maxSessions < 0 || maxSessions > 100
+                || !java.util.Set.of("off", "optional", "required").contains(normalizedMfa)) {
+            flash.addFlashAttribute("error", "error.systemConfig.setting.invalid");
+            return "redirect:/system-config";
+        }
+        saveSecurityValue(com.qqmu.jync.service.settings.SecurityPolicyService.KEY_MAX_SESSIONS,
+                String.valueOf(maxSessions), request);
+        saveSecurityValue(com.qqmu.jync.service.settings.SecurityPolicyService.KEY_MFA,
+                normalizedMfa, request);
+        flash.addFlashAttribute("message", "msg.systemConfig.security.saved");
+        return "redirect:/system-config";
+    }
+
+    /** 审计哈希链开关。 */
+    @PostMapping("/system-config/audit-chain")
+    public String saveAuditChain(@RequestParam(defaultValue = "false") boolean enabled,
+                                 HttpServletRequest request, RedirectAttributes flash) {
+        saveSecurityValue(com.qqmu.jync.service.settings.SecurityPolicyService.KEY_AUDIT_CHAIN,
+                String.valueOf(enabled), request);
+        flash.addFlashAttribute("message", "msg.systemConfig.security.saved");
+        return "redirect:/system-config";
+    }
+
+    /** 校验最近 500 条审计记录的哈希链。 */
+    @PostMapping("/system-config/audit-verify")
+    public String verifyAuditChain(RedirectAttributes flash) {
+        com.qqmu.jync.service.AdminAuditService.ChainCheck check = audit.verifyChain(500);
+        if (check.ok() && check.checked() == 0) {
+            // A vacuous pass: with the chain off (or right after enabling) not one hashed
+            // row exists, and an empty loop verifies nothing — reporting 「校验通过」 there
+            // is the false reassurance users flagged.
+            flash.addFlashAttribute("warning", "msg.systemConfig.auditChainNothing");
+        } else {
+            flash.addFlashAttribute(check.ok() ? "message" : "error", check.ok()
+                    ? "msg.systemConfig.auditChainVerified"
+                    : "error.systemConfig.auditChainBroken");
+        }
+        return "redirect:/system-config";
+    }
+
+    /** 审计日志外送（syslog UDP/TCP 或 HTTP JSON）。 */
+    @PostMapping("/system-config/audit-forward")
+    public String saveAuditForward(@RequestParam(defaultValue = "false") boolean enabled,
+                                   @RequestParam(required = false) String target,
+                                   @RequestParam(defaultValue = "udp") String protocol,
+                                   HttpServletRequest request, RedirectAttributes flash) {
+        String normalizedProtocol = protocol == null ? "udp"
+                : protocol.trim().toLowerCase(java.util.Locale.ROOT);
+        String cleanTarget = target == null ? "" : target.trim();
+        if (!java.util.Set.of("udp", "tcp", "http").contains(normalizedProtocol)
+                || (enabled && cleanTarget.isEmpty())) {
+            flash.addFlashAttribute("error", "error.systemConfig.setting.invalid");
+            return "redirect:/system-config";
+        }
+        saveSecurityValue(com.qqmu.jync.service.settings.SecurityPolicyService.KEY_FORWARD,
+                String.valueOf(enabled), request);
+        saveSecurityValue(com.qqmu.jync.service.settings.SecurityPolicyService.KEY_FORWARD_TARGET,
+                cleanTarget, request);
+        saveSecurityValue(com.qqmu.jync.service.settings.SecurityPolicyService.KEY_FORWARD_PROTOCOL,
+                normalizedProtocol, request);
+        flash.addFlashAttribute("message", "msg.systemConfig.security.saved");
+        return "redirect:/system-config";
+    }
+
+    /**
+     * 一键套用等保三级推荐基线：更严的口令策略、单会话、审计哈希链、连接信息脱敏。
+     * 双因素与外送不强制（前者需要用户逐个注册，后者需要运维提供接收端）。
+     */
+    @PostMapping("/system-config/security-baseline")
+    public String applyBaseline(HttpServletRequest request, RedirectAttributes flash) {
+        saveSecurityValue(com.qqmu.jync.service.settings.SecurityPolicyService.KEY_MIN_LENGTH,
+                "8", request);
+        saveSecurityValue(com.qqmu.jync.service.settings.SecurityPolicyService.KEY_COMPLEXITY,
+                "true", request);
+        saveSecurityValue(com.qqmu.jync.service.settings.SecurityPolicyService.KEY_ROTATION_DAYS,
+                "90", request);
+        saveSecurityValue(com.qqmu.jync.service.settings.SecurityPolicyService.KEY_HISTORY,
+                "5", request);
+        saveSecurityValue(com.qqmu.jync.service.settings.SecurityPolicyService.KEY_MAX_SESSIONS,
+                "1", request);
+        saveSecurityValue(com.qqmu.jync.service.settings.SecurityPolicyService.KEY_AUDIT_CHAIN,
+                "true", request);
+        saveSecurityValue(SystemSettingKey.SECURITY_CONNECTION_DETAILS.key(), "masked", request);
+        flash.addFlashAttribute("message", "msg.systemConfig.security.baselineApplied");
+        return "redirect:/system-config";
+    }
+
+    private void saveSecurityValue(String key, String value, HttpServletRequest request) {
+        java.util.Optional<String> previous = settings.findValue(key);
+        settings.putValue(key, value);
+        audit.record(AuditAction.SYSTEM_SETTING_SAVE,
+                AuditDetail.of("audit.detail.systemSettingSave", AuditOrigin.of(request),
+                        key, previous.orElse(""), value));
+    }
+
+    /** 基线自检：逐项显示是否满足推荐的等保三级技术点（不替代测评）。 */
+    private java.util.List<java.util.Map<String, Object>> baselineChecks(
+            com.qqmu.jync.service.settings.SecurityPolicyService.Policy policy,
+            RequireHttpsResolver.Effective https, HttpServletRequest request) {
+        java.util.List<java.util.Map<String, Object>> checks = new java.util.ArrayList<>();
+        check(checks, "systemConfig.baseline.password", policy != null
+                && policy.passwordComplexity() && policy.passwordMinLength() >= 8);
+        check(checks, "systemConfig.baseline.rotation", policy != null
+                && policy.passwordRotationDays() > 0);
+        check(checks, "systemConfig.baseline.session", policy != null
+                && policy.maxSessionsPerUser() > 0);
+        check(checks, "systemConfig.baseline.masking",
+                connectionDetails.level() != com.qqmu.jync.service.settings
+                        .ConnectionDetailsPolicy.Level.FULL);
+        check(checks, "systemConfig.baseline.auditChain", policy != null
+                && policy.auditChain());
+        check(checks, "systemConfig.baseline.forward", policy != null
+                && policy.auditForwardEnabled());
+        check(checks, "systemConfig.baseline.mfa", policy != null
+                && policy.mfa() != com.qqmu.jync.service.settings
+                        .SecurityPolicyService.MfaPolicy.OFF);
+        check(checks, "systemConfig.baseline.transport",
+                https.required() || HttpsSupport.isSecure(request));
+        return checks;
+    }
+
+    private static void check(java.util.List<java.util.Map<String, Object>> checks,
+                              String labelKey, boolean ok) {
+        checks.add(java.util.Map.of("label", labelKey, "ok", ok));
     }
 
     /**

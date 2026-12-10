@@ -32,6 +32,11 @@ import com.qqmu.jync.service.settings.UpdateCheckResolver;
 @ControllerAdvice
 public class GlobalModelAdvice {
 
+    /** Optional so MVC slice tests keep their constructors; absent = legacy 6-char rule. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.settings.SecurityPolicyService securityPolicy;
+
+
     private static final DateTimeFormatter BUILD_TIME_FORMATTER =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm 'UTC'xxx");
     /** Stable for one JVM run, different after every IDE restart (no build-info). */
@@ -306,6 +311,26 @@ public class GlobalModelAdvice {
         return auth != null
                 && auth.getPrincipal() instanceof SyncUserDetails
                 && ((SyncUserDetails) auth.getPrincipal()).isExternal();
+    }
+
+    /** Drives the forced password modal when the rotation policy expired the password. */
+    @ModelAttribute("passwordExpired")
+    public boolean passwordExpired() {
+        Authentication auth = authentication();
+        return auth != null
+                && auth.getPrincipal() instanceof SyncUserDetails
+                && ((SyncUserDetails) auth.getPrincipal()).isPasswordExpired();
+    }
+
+    /** 安全加固的口令策略：改密弹窗/页面在提交前就显示真实要求。 */
+    @ModelAttribute("passwordMinLength")
+    public int passwordMinLength() {
+        return securityPolicy == null ? 6 : securityPolicy.policy().passwordMinLength();
+    }
+
+    @ModelAttribute("passwordComplexity")
+    public boolean passwordComplexity() {
+        return securityPolicy != null && securityPolicy.policy().passwordComplexity();
     }
 
     /** Drives the banner nagging about the seeded password. */
