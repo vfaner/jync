@@ -464,7 +464,9 @@ multi-instance startups are deduplicated by the execution lease).
   parsing redo; 23.4.7 was measured not to emit savepoint LCRs). A row carrying a chunked LOB
   cannot be assembled and parks the project: exclude that table or switch it to polling.
 
-## CDC positions, leases and multiple instances
+## CDC positions, leases and multi
+
+- Target process-level outages (Connection refused / Communications link failure) do NOT accrue APPLY_STRIKE_OUT: the consumer retries with capped backoff, the task shows 异常 with the last error, and it resumes on its own once the target is back; deterministic write failures (deadlock, disk full, value rejected) still park after five consecutive strikes. Many tasks abnormal at once plus refused ⇒ check the target host first (OOM kill / restart / disk full / firewall).ple instances
 
 - The flow is: record the position → chunked full-load baseline → long-running replay thread.
 - Multiple instances use a database lease; after the lock holder dies, another node usually takes
@@ -1052,6 +1054,17 @@ consume the JDBC pool.
 - Within Database connections, source and target connections are separate tabs with a name
   search and independent pagination.
 
+- The real-time-sync template now downloads as **Excel (.xlsx)** by default: the source
+  kind, target kind, initial offset, capture strategy and enabled columns carry in-cell
+  pick-lists; the strategy list is localized (Polling / Full compare / Binlog CDC / ...) and
+  the importer accepts both the localized label and the enum name. `?format=csv` still serves
+  the plain-text template, and import accepts .csv as well as .xlsx. The example row fills
+  every column with reference values.
+- The real-time-sync project detail page offers "Export config CSV"; the tables / views cells are semicolon- or comma-separated, so **a table name that itself contains a semicolon or comma cannot round-trip through the CSV channel** (it splits into two names) — pick such tables in the form instead: one template-shaped row
+  describing the project (tables semicolon-joined), ready to edit and re-import or to copy the
+  row style across thousands of tables. For very large catalogs the bulk wizard
+  (real-time tasks -> Bulk) bins every source table into N tasks automatically — no per-table
+  picking anywhere.
 ## Column cleaning rules
 
 - Runs before writing to the target; the source is untouched. Rules are per table and column and
@@ -1172,6 +1185,7 @@ External users keep only a session; they are not written to app_user and have no
   X-Frame-Options.
 - Embedding in an iframe needs HTTPS plus JYN_COOKIE_SECURE=true and JYN_COOKIE_SAME_SITE=None.
 
+- Hardening tab (系统配置): endpoint masking (three levels), crypto suite (AES/SM4), password policy (length, complexity, rotation days, reuse history), per-user session cap, two-factor TOTP (off/optional/required; users enrol on the Two-factor page and get one-time recovery codes), audit hash chain (verified from the moment it is enabled) and audit forwarding (syslog UDP/TCP or HTTP JSON). Every item defaults to the old behaviour; one click applies the recommended baseline (password, sessions, chain, masking) and the checklist shows met / not-enabled — which is not a claim of 等保三级 compliance.
 - Connection-info masking (系统配置 → Security): the endpoint display can be Full, Masked or Strict. When masked, database/Redis/MQ target lists, project-detail target cards, the performance header, Kafka-source pages, read APIs and diagnostics show host, port and account partially (e.g. 10.20.*.*:****) while the edit form keeps real values; a per-row "reveal" returns one audited glimpse (audit action CONNECTION_DETAILS_REVEAL), and in strict mode the list offers no reveal at all — real endpoints are seen on the edit form only. A viewer never sees real endpoints regardless of the setting.
 - National crypto phase 1 (SM4/SM3): the suite is switchable on 系统配置 → Security (default AES-256-GCM / SHA-256; switch to SM4-GCM / SM3 and the next write uses it — no restart, sync.crypto-suite in application.yml is only the default). New connection passwords and AI keys are stored with SM4-GCM (enc:sm4: prefix), API token digests use SM3, and webhooks send an additional X-Jync-Signature-V2: sm3=... header (the SHA-256 header stays). Existing enc: values and old tokens keep working under either suite, so no data migration is needed. SM2 is unused and national-crypto TLS is terminated by a fronting gateway, not in-app.
 
