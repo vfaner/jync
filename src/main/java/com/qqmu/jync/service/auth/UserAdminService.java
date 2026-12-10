@@ -50,6 +50,7 @@ public class UserAdminService {
     private final MigrationConnectionRepository migrationConnections;
     private final AdminAuditService audit;
     private final PasswordEncoder passwordEncoder;
+    private final SessionLimitService sessions;
     /** Optional so hand-built tests keep their constructor; absent = legacy 6-char rule. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.settings.SecurityPolicyService securityPolicy;
@@ -63,7 +64,9 @@ public class UserAdminService {
                             EtlBatchRepository etlBatches,
                             MigrationTaskRepository migrationTasks,
                             MigrationConnectionRepository migrationConnections,
-                            AdminAuditService audit, PasswordEncoder passwordEncoder) {
+                            AdminAuditService audit, PasswordEncoder passwordEncoder,
+                            SessionLimitService sessions) {
+        this.sessions = sessions;
         this.users = users;
         this.projects = projects;
         this.databases = databases;
@@ -256,6 +259,9 @@ public class UserAdminService {
         user.setPasswordChangedAt(java.time.Instant.now());
         users.saveAndFlush(user);
         PasswordHistoryGuard.remember(passwordHistory, user.getId(), retired, depth);
+        // A reset is the compromise response: sessions minted under the old credential must
+        // not outlive it. The administrator's own session is untouched (different username).
+        sessions.forgetUser(user.getUsername(), null);
         audit.record(AuditAction.USER_PASSWORD_RESET,
                 AuditDetail.of("audit.detail.userPasswordReset", user.getUsername()), actor);
     }

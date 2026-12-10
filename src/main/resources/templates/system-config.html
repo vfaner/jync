@@ -466,6 +466,7 @@
                                 <span th:text="#{systemConfig.auditForwardEnabled}">Forward audit events</span>
                             </label>
                         </div>
+                        <div class="help" th:text="#{systemConfig.auditForwardHelp}">Best-effort forwarding.</div>
                         <div class="field" style="margin-top:10px">
                             <label for="forwardProtocol" th:text="#{systemConfig.auditForwardProtocol}">Protocol</label>
                             <select class="input" id="forwardProtocol" name="protocol">
@@ -798,6 +799,7 @@
                             <label for="maxSessions" th:text="#{systemConfig.session.maxSessions}">Max sessions per user (0 = unlimited)</label>
                             <input class="input" type="number" id="maxSessions" name="maxSessions" min="0" max="100"
                                    th:value="${securityPolicy != null ? securityPolicy.maxSessionsPerUser : 0}"/>
+                            <div class="help" th:text="#{systemConfig.session.maxSessionsHelp}">Per-node cap.</div>
                         </div>
                         <div class="field" style="margin-top:10px">
                             <label for="mfaPolicy" th:text="#{systemConfig.session.mfa}">Two-factor (TOTP)</label>

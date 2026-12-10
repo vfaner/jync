@@ -33,8 +33,6 @@ import com.qqmu.jync.util.AuditOrigin;
 @Controller
 public class TotpController {
 
-    private static final int MAX_ATTEMPTS = 5;
-
     private final AppUserRepository users;
     private final com.qqmu.jync.service.auth.AppUserService appUsers;
     private final TotpService totp;
@@ -71,9 +69,9 @@ public class TotpController {
         if (user == null || !user.isTotpEnabled()) {
             return "redirect:/logout";
         }
-        int attempts = session.getAttribute("jync.otp.attempts") == null ? 0
-                : (Integer) session.getAttribute("jync.otp.attempts");
-        if (attempts >= MAX_ATTEMPTS) {
+        // Per-user, cross-session lock: a session-scoped counter reset on every logout,
+        // so an attacker could farm 6-digit codes five attempts per session at a time.
+        if (totp.isOtpLocked(username)) {
             flash.addFlashAttribute("error", "account.error.mfaLocked");
             return "redirect:/login/otp";
         }
@@ -88,11 +86,11 @@ public class TotpController {
             }
         }
         if (!ok) {
-            session.setAttribute("jync.otp.attempts", attempts + 1);
+            totp.registerOtpFailure(username);
             flash.addFlashAttribute("error", "account.error.mfaInvalid");
             return "redirect:/login/otp";
         }
-        session.removeAttribute("jync.otp.attempts");
+        totp.clearOtpFailures(username);
         session.setAttribute(MfaGateFilter.SESSION_FLAG, Boolean.TRUE);
         return "redirect:/";
     }

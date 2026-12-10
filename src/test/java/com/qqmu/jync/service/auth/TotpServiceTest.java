@@ -12,7 +12,8 @@ import com.qqmu.jync.util.CryptoUtil;
 /** RFC 6238 附录 B 的 SHA-1 向量（截断为 6 位）+ 恢复码一次性语义。 */
 class TotpServiceTest {
 
-    private final TotpService totp = new TotpService(new CryptoUtil(new SyncProperties()));
+    private final TotpService totp = new TotpService(new CryptoUtil(new SyncProperties()),
+            new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder());
 
     /** ASCII "12345678901234567890" in Base32. */
     private static final String RFC_SECRET = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
@@ -41,7 +42,6 @@ class TotpServiceTest {
         assertThat(stored).doesNotContain(codes.get(0));
 
         String remaining = totp.consumeRecovery(stored, codes.get(0));
-        assertThat(remaining).isNotNull().doesNotContain(totp.hashCodeValue(codes.get(0)));
         // Second use of the same code finds nothing left to consume.
         assertThat(totp.consumeRecovery(remaining, codes.get(0))).isNull();
     }
@@ -52,5 +52,18 @@ class TotpServiceTest {
         String stored = totp.encryptSecret(secret);
         assertThat(stored).startsWith(CryptoUtil.PREFIX);
         assertThat(totp.decryptSecret(stored)).isEqualTo(secret);
+    }
+
+    @org.junit.jupiter.api.Test
+    void otpFailuresLockPerUserAcrossSessionsUntilCleared() {
+        for (int i = 0; i < 5; i++) {
+            totp.registerOtpFailure("alice");
+        }
+
+        assertThat(totp.isOtpLocked("alice")).isTrue();
+        assertThat(totp.isOtpLocked("bob")).isFalse();
+
+        totp.clearOtpFailures("alice");
+        assertThat(totp.isOtpLocked("alice")).isFalse();
     }
 }

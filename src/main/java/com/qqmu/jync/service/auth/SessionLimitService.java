@@ -57,6 +57,35 @@ public class SessionLimitService implements HttpSessionListener {
         }
     }
 
+    /**
+     * Invalidates every live session of a user — after an administrator resets a password a
+     * suspected hijacker's session must not outlive the new credential. {@code keep} excludes
+     * one session (the administrator's own, when resetting from inside a session).
+     */
+    public void forgetUser(String username, HttpSession keep) {
+        Deque<HttpSession> deque = sessions.remove(username);
+        if (deque == null) {
+            return;
+        }
+        Deque<HttpSession> kept = new ArrayDeque<>();
+        synchronized (deque) {
+            for (HttpSession session : deque) {
+                if (keep != null && session.equals(keep)) {
+                    kept.addLast(session);
+                    continue;
+                }
+                try {
+                    session.invalidate();
+                } catch (IllegalStateException alreadyGone) {
+                    // Destroyed between the snapshot and the invalidation.
+                }
+            }
+        }
+        if (!kept.isEmpty()) {
+            sessions.put(username, kept);
+        }
+    }
+
     /** Removes a destroyed session from every user's list. */
     public void forget(HttpSession session) {
         sessions.values().forEach(deque -> {

@@ -45,6 +45,14 @@ public class MfaGateFilter extends OncePerRequestFilter {
             filterChain.doFilter(request, response);
             return;
         }
+        // Priority chain: a password that must change wins over the TOTP gate. Without this
+        // yield, required-MFA plus a default/expired password bounces
+        // /account/totp -> / -> /account/totp forever, because the force-change filter only
+        // lets its own pages through and the gate only lets the enrol page through.
+        if (principal.isUsingDefaultPassword() || principal.isPasswordExpired()) {
+            filterChain.doFilter(request, response);
+            return;
+        }
         HttpSession session = request.getSession(false);
         boolean verified = session != null
                 && Boolean.TRUE.equals(session.getAttribute(SESSION_FLAG));

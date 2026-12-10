@@ -27,7 +27,8 @@ public final class PasswordHistoryGuard {
         if (repository == null || userId == null || candidate == null || count <= 0) {
             return false;
         }
-        var rows = repository.findTop25ByUserIdOrderByCreatedAtDesc(userId);
+        var rows = repository.findByUserIdOrderByCreatedAtDesc(userId,
+                org.springframework.data.domain.PageRequest.of(0, Math.max(1, count)));
         if (rows == null) {
             return false;
         }
@@ -55,7 +56,11 @@ public final class PasswordHistoryGuard {
         row.setPasswordHash(retiredHash);
         row.setCreatedAt(Instant.now());
         repository.save(row);
-        var rows = repository.findTop25ByUserIdOrderByCreatedAtDesc(userId);
+        // keep <= 0 sweeps everything, hence the wide page; otherwise keep plus headroom
+        // is enough because remember() runs on every retirement.
+        var rows = repository.findByUserIdOrderByCreatedAtDesc(userId,
+                org.springframework.data.domain.PageRequest.of(0,
+                        keep <= 0 ? 10_000 : keep + 100));
         if (rows == null) {
             return;
         }

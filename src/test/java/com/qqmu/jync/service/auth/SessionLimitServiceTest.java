@@ -69,4 +69,24 @@ class SessionLimitServiceTest {
         service.onLogin(second, "admin");
         verify(first, never()).invalidate();
     }
+
+    @Test
+    void forgetUserInvalidatesEverySessionOfThatUserOnly() {
+        SecurityPolicyService policyService = mock(SecurityPolicyService.class);
+        when(policyService.policy()).thenReturn(policy(5));
+        SessionLimitService service = new SessionLimitService(policyService);
+
+        HttpSession alice1 = session();
+        HttpSession alice2 = session();
+        HttpSession bob = session();
+        service.onLogin(alice1, "alice");
+        service.onLogin(alice2, "alice");
+        service.onLogin(bob, "bob");
+
+        service.forgetUser("alice", null);
+
+        verify(alice1).invalidate();
+        verify(alice2).invalidate();
+        verify(bob, never()).invalidate();
+    }
 }

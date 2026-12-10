@@ -84,7 +84,7 @@ class UserAdminServiceTest {
     void setUp() {
         service = new UserAdminService(users, projects, databases, redisTargets, kafkaTargets, etlTasks,
                 etlBatches, migrationTasks, migrationConnections,
-                new AdminAuditService(auditEvents), encoder);
+                new AdminAuditService(auditEvents), encoder, org.mockito.Mockito.mock(SessionLimitService.class));
     }
 
     @Test

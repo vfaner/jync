@@ -10,7 +10,8 @@ import com.qqmu.jync.model.PasswordHistory;
 @Transactional(readOnly = true)
 public interface PasswordHistoryRepository extends JpaRepository<PasswordHistory, Long> {
 
-    List<PasswordHistory> findTop25ByUserIdOrderByCreatedAtDesc(Long userId);
+    List<PasswordHistory> findByUserIdOrderByCreatedAtDesc(
+            Long userId, org.springframework.data.domain.Pageable page);
 
     @Transactional
     void deleteByUserIdAndIdNotIn(Long userId, List<Long> keep);

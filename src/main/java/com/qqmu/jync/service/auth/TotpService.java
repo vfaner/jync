@@ -1,11 +1,11 @@
 package com.qqmu.jync.service.auth;
 
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -17,7 +17,7 @@ import com.qqmu.jync.util.CryptoUtil;
 /**
  * RFC 6238 TOTP (SHA-1, 30-second step, 6 digits) and the recovery codes shown once at
  * enrolment. Secrets are stored encrypted with the same {@link CryptoUtil} as other secrets,
- * so 国密 mode protects them too; recovery codes are stored as digests only.
+ * so 国密 mode protects them too; recovery codes are stored as BCrypt hashes.
  */
 @Component
 public class TotpService {
@@ -31,7 +31,16 @@ public class TotpService {
     private final CryptoUtil crypto;
     private final SecureRandom random = new SecureRandom();
 
-    public TotpService(CryptoUtil crypto) {
+    /** OTP brute-force lock: per user, across sessions, 15 minutes from the last failure. */
+    private static final int OTP_MAX_ATTEMPTS = 5;
+    private static final long OTP_LOCK_MS = 15 * 60_000L;
+    private final Map<String, long[]> otpFailures = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private final org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
+
+    public TotpService(CryptoUtil crypto,
+                       org.springframework.security.crypto.password.PasswordEncoder encoder) {
+        this.passwordEncoder = encoder;
         this.crypto = crypto;
     }
 
@@ -87,20 +96,16 @@ public class TotpService {
         return codes;
     }
 
-    public String hashCodeValue(String code) {
-        return keyedDigest(code);
-    }
-
     /** Removes a used recovery code from the stored list; null when the code is unknown. */
     public String consumeRecovery(String storedHashes, String code) {
         if (storedHashes == null || storedHashes.isBlank() || code == null) {
             return null;
         }
-        String candidate = keyedDigest(code.trim().toUpperCase(java.util.Locale.ROOT));
+        String candidate = code.trim().toUpperCase(java.util.Locale.ROOT);
         List<String> remaining = new ArrayList<>();
         boolean matched = false;
         for (String hash : storedHashes.split(",")) {
-            if (hash.equals(candidate)) {
+            if (!matched && !hash.isBlank() && passwordEncoder.matches(candidate, hash)) {
                 matched = true;
             } else if (!hash.isBlank()) {
                 remaining.add(hash);
@@ -109,27 +114,44 @@ public class TotpService {
         return matched ? String.join(",", remaining) : null;
     }
 
+    /**
+     * Recovery codes are a second factor in their own right, so they get the same treatment
+     * as passwords: a slow hash per code instead of a flat SHA-256 an offline attacker with a
+     * database dump could brute-force (the code space is only ~2^40).
+     */
     public String storeRecovery(List<String> codes) {
         List<String> hashes = new ArrayList<>(codes.size());
         for (String code : codes) {
-            hashes.add(keyedDigest(code.toUpperCase(java.util.Locale.ROOT)));
+            hashes.add(passwordEncoder.encode(code.toUpperCase(java.util.Locale.ROOT)));
         }
         return String.join(",", hashes);
     }
 
-    private static String keyedDigest(String value) {
-        try {
-            byte[] raw = MessageDigest.getInstance("SHA-256")
-                    .digest(value.getBytes(StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder(raw.length * 2);
-            for (byte b : raw) {
-                sb.append(Character.forDigit((b >> 4) & 0xF, 16));
-                sb.append(Character.forDigit(b & 0xF, 16));
-            }
-            return sb.toString();
-        } catch (java.security.NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 is unavailable", e);
+    public boolean isOtpLocked(String username) {
+        long[] state = otpFailures.get(username);
+        if (state == null) {
+            return false;
         }
+        synchronized (state) {
+            if (System.currentTimeMillis() - state[1] > OTP_LOCK_MS) {
+                otpFailures.remove(username, state);
+                return false;
+            }
+            return state[0] >= OTP_MAX_ATTEMPTS;
+        }
+    }
+
+    public void registerOtpFailure(String username) {
+        long[] state = otpFailures.computeIfAbsent(username,
+                k -> new long[] {0L, System.currentTimeMillis()});
+        synchronized (state) {
+            state[0] += 1;
+            state[1] = System.currentTimeMillis();
+        }
+    }
+
+    public void clearOtpFailures(String username) {
+        otpFailures.remove(username);
     }
 
     private static String hotp(String secret, long counter) {
