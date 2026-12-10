@@ -1039,9 +1039,11 @@ public class EtlWorkflowRunner {
      * the ETL run each predecessor produced (affected rows for rowsWritten); built-in
      * predecessors contribute only duration and their own success/failure counts.
      */
-    private Map<String, Long> predecessorMetrics(EtlWorkflowNodeRun nodeRun,
-                                                 Map<Long, EtlWorkflowNodeRun> byNode,
-                                                 Map<Long, List<Long>> predecessorIds) {
+    // Package-private so the aggregation semantics (skipped predecessors count in the
+    // total only, durations sum) stay test-covered.
+    Map<String, Long> predecessorMetrics(EtlWorkflowNodeRun nodeRun,
+                                         Map<Long, EtlWorkflowNodeRun> byNode,
+                                         Map<Long, List<Long>> predecessorIds) {
         // The graph and the run rows are already in memory; asking the database per condition
         // (edges, all node runs, one query per predecessor ETL run) was O(conditions x nodes).
         List<Long> ids = predecessorIds.getOrDefault(nodeRun.getNodeId(), List.of());

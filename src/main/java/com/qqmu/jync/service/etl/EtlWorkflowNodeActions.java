@@ -103,9 +103,7 @@ public class EtlWorkflowNodeActions {
             }
             try {
                 statement.execute(node.getScriptSql());
-                // -1 when the statement produced no update count (DDL, or a SELECT nobody
-                // asked for); the monitor then shows the elapsed time alone.
-                int updateCount = statement.getUpdateCount();
+                int updateCount = sumUpdateCounts(statement);
                 connection.commit();
                 return new ScriptResult(updateCount,
                         (System.nanoTime() - startedAt) / 1_000_000L);
@@ -195,6 +193,39 @@ public class EtlWorkflowNodeActions {
         return databaseConfigs.findById(node.getScriptConnectionId())
                 .orElseThrow(() -> new IllegalArgumentException(
                         "error.etl.workflow.script.connectionMissing"));
+    }
+
+    /**
+     * Sums the update counts of every statement result: drivers that accept a
+     * multi-statement script report one count per statement behind {@code getMoreResults},
+     * and showing only the first understates what the script did. Returns -1 when no
+     * result carried a count at all (DDL, or a SELECT nobody asked for), so the monitor
+     * keeps showing the elapsed time alone. A driver that refuses to walk past the first
+     * result keeps that count instead of failing the node.
+     */
+    static int sumUpdateCounts(Statement statement) throws SQLException {
+        int total = 0;
+        boolean sawCount = false;
+        int count = statement.getUpdateCount();
+        if (count != -1) {
+            total += count;
+            sawCount = true;
+        }
+        try {
+            while (true) {
+                if (!statement.getMoreResults()) {
+                    count = statement.getUpdateCount();
+                    if (count == -1) {
+                        break;
+                    }
+                    total += count;
+                    sawCount = true;
+                }
+            }
+        } catch (SQLException cannotWalk) {
+            // The first count stands; losing the tail is better than failing the run.
+        }
+        return sawCount ? total : -1;
     }
 
     /**

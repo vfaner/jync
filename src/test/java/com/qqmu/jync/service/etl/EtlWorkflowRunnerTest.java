@@ -10,8 +10,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -21,6 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import com.qqmu.jync.model.EtlRun;
 import com.qqmu.jync.model.EtlWorkflow;
 import com.qqmu.jync.model.EtlWorkflowEdge;
 import com.qqmu.jync.model.EtlWorkflowNode;
@@ -486,6 +489,46 @@ class EtlWorkflowRunnerTest {
         assertThat(statusOf(3L)).isEqualTo(EtlWorkflowNodeStatus.SUCCESS);
         assertThat(statusOf(4L)).isEqualTo(EtlWorkflowNodeStatus.BLOCKED);
         assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
+    }
+
+    /**
+     * The documented metric semantics, pinned: skipped/condition-false predecessors count
+     * in nodesTotal only (succeeded + failed may stay below total), parallel predecessors'
+     * durations sum, and rows come from each predecessor's ETL run.
+     */
+    @Test
+    void theConditionMetricsCountSkippedPredecessorsInTotalOnlyAndSumDurations() {
+        EtlWorkflowNodeRun current = new EtlWorkflowNodeRun();
+        current.setNodeId(5L);
+        EtlWorkflowNodeRun ok = nodeRun(1L, EtlWorkflowNodeStatus.SUCCESS, 100, 91L);
+        EtlWorkflowNodeRun skipped = nodeRun(2L, EtlWorkflowNodeStatus.SKIPPED, 50, null);
+        EtlRun etl = new EtlRun();
+        etl.setId(91L);
+        etl.setRowsRead(7L);
+        etl.setAffectedRows(3);
+        when(etlRuns.findAllById(any())).thenReturn(List.of(etl));
+
+        Map<String, Long> metrics = runner.predecessorMetrics(current,
+                Map.of(1L, ok, 2L, skipped), Map.of(5L, List.of(1L, 2L)));
+
+        assertThat(metrics).containsEntry("nodestotal", 2L)
+                .containsEntry("nodessucceeded", 1L)
+                .containsEntry("nodesfailed", 0L)
+                .containsEntry("durationms", 150L)
+                .containsEntry("rowsread", 7L)
+                .containsEntry("rowswritten", 3L);
+    }
+
+    private static EtlWorkflowNodeRun nodeRun(long id, EtlWorkflowNodeStatus status,
+                                              long millis, Long etlRunId) {
+        EtlWorkflowNodeRun run = new EtlWorkflowNodeRun();
+        run.setId(id);
+        run.setStatus(status);
+        Instant start = Instant.parse("2026-01-01T00:00:00Z");
+        run.setStartedAt(start);
+        run.setFinishedAt(start.plusMillis(millis));
+        run.setEtlRunId(etlRunId);
+        return run;
     }
 
     @Test

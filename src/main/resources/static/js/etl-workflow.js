@@ -708,15 +708,25 @@
    * 复制出来的节点保存时必然报错，不如在这里就说清楚。自定义 Webhook 是密文、
    * 前端拿不到，副本不携带，回退到告警通道。
    */
+  function toast(message, kind) {
+    if (window.JyncUI && window.JyncUI.toast && message) {
+      window.JyncUI.toast(message, kind || 'warn');
+    }
+  }
+  function label(name) {
+    return (window.wfLabels && window.wfLabels[name]) || '';
+  }
+
   function duplicateSelected() {
-    if (!selected || selected.type !== 'node') return;
+    // 静默无反应会让用户以为按钮坏了：没选中节点（或选中的是连线）都说一声。
+    if (!selected || selected.type !== 'node') {
+      toast(label('noSelectionNode'));
+      return;
+    }
     var src = selectedNode();
     if (!src) return;
     if (!src.kind || src.kind === 'TASK') {
-      if (window.JyncUI && window.JyncUI.toast) {
-        window.JyncUI.toast(
-          (window.wfLabels && window.wfLabels.duplicateTaskRefused) || '', 'warn');
-      }
+      toast(label('duplicateTaskRefused'));
       return;
     }
     disarm();
@@ -736,6 +746,10 @@
     nodes.push(copy);
     render();
     select({ type: 'node', key: copy.key });
+    // 密文不下发浏览器，副本拿不到自定义 Webhook：不说一声用户会以为带过来了。
+    if (src.notifyWebhookSet) {
+      toast(label('duplicateWebhookNotCopied'));
+    }
   }
 
   document.getElementById('wf-auto-layout').addEventListener('click', autoLayout);
@@ -753,7 +767,10 @@
   });
 
   function deleteSelected() {
-    if (!selected) return;
+    if (!selected) {
+      toast(label('noSelection'));
+      return;
+    }
     // A link started from the node about to disappear must not stay armed: the next
     // input-port release would otherwise push an edge whose source no longer exists.
     disarm();

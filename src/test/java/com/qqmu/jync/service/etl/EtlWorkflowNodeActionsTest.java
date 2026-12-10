@@ -1,5 +1,6 @@
 package com.qqmu.jync.service.etl;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
@@ -54,6 +55,37 @@ class EtlWorkflowNodeActionsTest {
         org.assertj.core.api.Assertions.assertThat(actions.cancelScript(7L)).isTrue();
         org.assertj.core.api.Assertions.assertThat(actions.cancelScript(999L)).isFalse();
         org.assertj.core.api.Assertions.assertThat(actions.cancelScript(null)).isFalse();
+    }
+
+    /** A multi-statement script reports one count per statement; the monitor shows the sum. */
+    @Test
+    void multiStatementScriptsSumEveryUpdateCount() throws Exception {
+        Statement statement = mock(Statement.class);
+        when(statement.getUpdateCount()).thenReturn(1, 2, -1);
+        when(statement.getMoreResults()).thenReturn(true, false, false);
+
+        assertThat(EtlWorkflowNodeActions.sumUpdateCounts(statement)).isEqualTo(3);
+    }
+
+    /** DDL/SELECT results carry no count: keep the -1 sentinel the monitor relies on. */
+    @Test
+    void aScriptWithoutAnyUpdateCountKeepsTheNoCountSentinel() throws Exception {
+        Statement statement = mock(Statement.class);
+        when(statement.getUpdateCount()).thenReturn(-1, -1);
+        when(statement.getMoreResults()).thenReturn(false);
+
+        assertThat(EtlWorkflowNodeActions.sumUpdateCounts(statement)).isEqualTo(-1);
+    }
+
+    /** A driver that refuses to walk past the first result keeps that count, not an error. */
+    @Test
+    void aDriverThatCannotWalkResultsKeepsTheFirstCount() throws Exception {
+        Statement statement = mock(Statement.class);
+        when(statement.getUpdateCount()).thenReturn(4);
+        when(statement.getMoreResults())
+                .thenThrow(new java.sql.SQLException("single result only"));
+
+        assertThat(EtlWorkflowNodeActions.sumUpdateCounts(statement)).isEqualTo(4);
     }
 
     @Test

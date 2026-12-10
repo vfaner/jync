@@ -191,7 +191,7 @@
                         <span th:text="#{wf.autoLayout}">Auto layout</span>
                     </button>
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-duplicate-selected"
-                            th:title="#{wf.duplicate}">
+                            th:title="#{wf.duplicateHint}">
                         <svg class="ico"><use href="#plus-lg"/></svg>
                         <span th:text="#{wf.duplicate}">Duplicate</span>
                     </button>
@@ -256,6 +256,9 @@
         script: /*[[#{wf.kind.SCRIPT}]]*/ 'Script',
         notify: /*[[#{wf.kind.NOTIFY}]]*/ 'Notify',
         duplicateTaskRefused: /*[[#{wf.duplicate.taskRefused}]]*/ 'Tasks cannot be duplicated',
+        duplicateWebhookNotCopied: /*[[#{wf.duplicate.webhookNotCopied}]]*/ 'Copy uses the global alert channel',
+        noSelection: /*[[#{wf.noSelection}]]*/ 'Select a node or an edge first',
+        noSelectionNode: /*[[#{wf.noSelectionNode}]]*/ 'Select a node first',
         webhookSetPlaceholder: /*[[#{wf.notify.webhookSetPlaceholder}]]*/ 'A webhook is stored'
     };
 </script>
