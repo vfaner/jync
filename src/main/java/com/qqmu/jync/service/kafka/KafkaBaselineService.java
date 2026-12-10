@@ -355,11 +355,12 @@ public class KafkaBaselineService {
         }
     }
 
-    private static final class RocketMqPublisher implements Publisher {
+    // Package-private so the key-affine selector use stays test-pinned.
+    static final class RocketMqPublisher implements Publisher {
         private final KafkaTarget target;
         private final org.apache.rocketmq.client.producer.DefaultMQProducer producer;
 
-        private RocketMqPublisher(KafkaTarget target,
+        RocketMqPublisher(KafkaTarget target,
                                   org.apache.rocketmq.client.producer.DefaultMQProducer producer) {
             this.target = target;
             this.producer = producer;
@@ -378,7 +379,10 @@ public class KafkaBaselineService {
             message.putUserProperty("jync-schema", nullSafe(schema));
             message.putUserProperty("jync-project", nullSafe(projectId));
             try {
-                producer.send(message);
+                // Key-affine like the CDC and fan-out paths: without the selector an
+                // UPDATE and the DELETE that follows it could land in different queues
+                // and reach the next hop out of causal order.
+                producer.send(message, RocketMqKeyQueueSelector.BY_KEY, message.getKeys());
             } catch (Exception e) {
                 throw new IllegalStateException("RocketMQ baseline delivery failed: "
                         + e.getMessage(), e);

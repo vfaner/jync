@@ -124,6 +124,12 @@
                                     th:text="#{project.kafkaSource.offset.latest}">Latest</option>
                         </select>
                         <div class="help" th:text="#{project.kafkaSource.offsetHint}">Used only when the group has no committed offset.</div>
+                        <!--/* RocketMQ 位点在 Broker 上，本节点改不了：更换目标后的手动重置
+                               必须在页面上说清楚，不能只躺在日志里。 */-->
+                        <div class="help" th:if="${mqType == 'ROCKETMQ'}"
+                             th:text="#{project.mqSource.rocketmqResetHint}">
+                            After changing the target, reset the group offsets in RocketMQ first.
+                        </div>
                     </div>
                     <div class="field">
                         <label for="kafkaSourceTags" th:text="#{project.mqSource.tags}">RocketMQ tags (optional)</label>

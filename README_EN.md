@@ -339,7 +339,7 @@ com.qqmu.jync
 - **Verification matrix**: [docs/verification-matrix.md](docs/verification-matrix.md)
 - **Release notes**: [docs/release-notes/](docs/release-notes/)
 
-`mvn test` runs 7832 unit tests (7831 pass; 1 Linux-only case is skipped on macOS) covering
+`mvn test` runs 7834 unit tests (7833 pass; 1 Linux-only case is skipped on macOS) covering
 dialect and SQL rewriting, full loads and resume, the six CDC engines, Redis projection, Kafka /
 RocketMQ event targets and sources, ETL and workflows, open integration, dedicated migration,
 alerts, ownership, the AI assistant and security.

@@ -83,6 +83,9 @@ import com.qqmu.jync.service.auth.oa.OaAuthConfigService;
 @Service
 public class ConfigImportService {
 
+    private static final org.slf4j.Logger log =
+            org.slf4j.LoggerFactory.getLogger(ConfigImportService.class);
+
     /** Both singleton configuration rows are created with this id; there is no sequence. */
     private static final long SINGLETON_ID = 1L;
 
@@ -296,7 +299,17 @@ public class ConfigImportService {
             target.setSaslUsername(dto.saslUsername());
             target.setSaslPasswordEnc(secrets.kafkaPassword.get(dto.id()));
             target.setSkipFullLoad(dto.skipFullLoad());
-            target.setTombstoneDeletes(dto.tombstoneDeletes());
+            // RocketMQ has no tombstone semantics and the form refuses the flag; an
+            // imported package must not smuggle it in past that validation either.
+            if (dto.tombstoneDeletes() && (dto.mqType() == null
+                    ? com.qqmu.jync.model.MqType.KAFKA : dto.mqType())
+                    == com.qqmu.jync.model.MqType.ROCKETMQ) {
+                log.warn("Imported Kafka target id {} carried tombstoneDeletes for RocketMQ;"
+                        + " cleared it (RocketMQ DELETE is always a JSON event)", dto.id());
+                target.setTombstoneDeletes(false);
+            } else {
+                target.setTombstoneDeletes(dto.tombstoneDeletes());
+            }
             target.setKeyMode(dto.keyMode());
             target.setCompressionType(dto.compressionType());
             target.setLingerMs(dto.lingerMs());

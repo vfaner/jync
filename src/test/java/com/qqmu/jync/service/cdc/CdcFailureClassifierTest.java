@@ -111,6 +111,17 @@ class CdcFailureClassifierTest {
     }
 
     @Test
+    void aRocketMqSizeOverMaxParksInsteadOfReconnectingForever() {
+        // The single-target RocketMQ CDC path wraps the broker refusal in a SQLException;
+        // without this rule the consumer retries a message that can never fit, forever.
+        assertThat(CdcFailureClassifier.classify(new java.sql.SQLException(
+                "RocketMQ send failed",
+                new org.apache.rocketmq.client.exception.MQClientException(
+                        "the message size over max value, 4194304", null))))
+                .isEqualTo(CdcFailureClassifier.Kind.TRANSACTION_TOO_LARGE);
+    }
+
+    @Test
     void xaOrderingViolationIsFatalNotTransient() {
         // 源端在 XA 分支准备期间提交了别的被跟踪事务/分支交错:重连只会重放同一段流、
         // 再次命中同一处,退避热重连毫无意义。必须一次性停机等人处置(改用轮询或让

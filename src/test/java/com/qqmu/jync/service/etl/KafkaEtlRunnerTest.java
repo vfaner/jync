@@ -82,6 +82,48 @@ class KafkaEtlRunnerTest {
         verify(producer).flush();
     }
 
+    /** Rows whose async send callback failed never reached the broker: not "written". */
+    @Test
+    void aFailedAsyncSendIsNotCountedAsWrittenInTheFailureResult() throws Exception {
+        EtlTask task = task(EtlWriteMode.UPSERT);
+        DatabaseConfig source = source();
+        KafkaTarget target = target("etl.orders");
+        when(kafkaTargets.find(10L)).thenReturn(Optional.of(target));
+
+        EtlSource etlSource = mock(EtlSource.class);
+        EtlSourceCursor cursor = mock(EtlSourceCursor.class);
+        when(sourceFactory.open(eq(source), any())).thenReturn(etlSource);
+        when(etlSource.query(any(), any())).thenReturn(cursor);
+        when(cursor.columns()).thenReturn(List.of(
+                new EtlSourceColumn("id", Types.INTEGER, "INTEGER", null, null, false),
+                new EtlSourceColumn("name", Types.VARCHAR, "VARCHAR", 64, null, true)));
+        when(cursor.next()).thenReturn(true, true, false);
+        when(cursor.getObject(1)).thenReturn(7, 8);
+        when(cursor.getObject(2)).thenReturn("widget", "gadget");
+
+        @SuppressWarnings("unchecked")
+        Producer<String, String> producer = mock(Producer.class);
+        when(kafkaClients.producer(target)).thenReturn(producer);
+        java.util.concurrent.atomic.AtomicInteger sends =
+                new java.util.concurrent.atomic.AtomicInteger();
+        when(producer.send(any(), any())).thenAnswer(invocation -> {
+            org.apache.kafka.clients.producer.Callback callback = invocation.getArgument(1);
+            if (sends.incrementAndGet() == 1) {
+                callback.onCompletion(null, null);
+            } else {
+                callback.onCompletion(null, new RuntimeException("broker disk full"));
+            }
+            return null;
+        });
+
+        EtlRunResult result = runner.run(task, source, 10L,
+                mock(EtlConnectionProvider.class), null, null);
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.rowsRead()).isEqualTo(2);
+        assertThat(result.rowsWritten()).isEqualTo(1);
+    }
+
     @Test
     void aDatabaseOnlyWriteModeNeverOpensTheSource() throws Exception {
         EtlTask task = task(EtlWriteMode.OVERWRITE);

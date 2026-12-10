@@ -59,7 +59,7 @@ SASL 密码与 SSL 存储密码都只保存加密后的值，编辑页留空表�
   "table": "orders",
   "op": "UPSERT",
   "pk": {"ID": 42},
-  "after": {"ID": 42, "NAME": "widget", "AMOUNT": "12.50"},
+  "after": {"ID": 42, "NAME": "widget", "AMOUNT": 12.50},
   "at": "2026-12-04T06:00:00Z"
 }
 ```
@@ -68,7 +68,8 @@ SASL 密码与 SSL 存储密码都只保存加密后的值，编辑页留空表�
 - `op=DELETE`：删除，只带 `pk`，不带旧行（即使源引擎的日志镜像包含完整旧行）。开启 tombstone 后 value 为 `null`，只保留 key 与消息头；compacted topic 会据此删除该 key。
 - `op=SNAPSHOT`：初始全量快照行。
 - 消息头另带 `jync-op`、`jync-schema`、`jync-table`、`jync-project`。当前版本不把源位点写进事件；需要位点时请以源表主键和 `at` 为准，后续版本再加。
-- 二进制列按 Base64 字符串、`DECIMAL` 按普通十进制字符串输出，避免浮点丢精度。
+- 二进制列按 Base64 字符串；`DECIMAL` 按**不带引号的 JSON 数字**输出并保留标度（如 `12.50`），避免浮点丢精度，也保证 Jync 源中继时列型推断稳定；时间列按 ISO-8601 字符串。
+- `at` 是 Jync 的**发布时间**（ISO-8601），不是源库提交时间；初始快照各行的 `at` 大致相同。需要源侧时间请把时间列放进 `after`。
 
 ## 投递语义
 
@@ -77,6 +78,9 @@ SASL 密码与 SSL 存储密码都只保存加密后的值，编辑页留空表�
 - RocketMQ 目标在 CDC 事务内异步递交、commit 等待全部回调，任一条失败整笔重放（同 at-least-once）；队列按消息 key 哈希选择，同一行的事件留在同一队列保持先后（与 Kafka 按 key 分区同口径），并发消费端不保证全局顺序。
 - 初始快照先记录源位点再读表，随后从该位点回放；快照期间发生的变更会以 `UPSERT` / `DELETE` 重放。
 - 未配置 topic 自动创建时，请先由运维创建目标 topic；Jync 不会主动创建业务 topic。
+- `maxRequestBytes` 只是生产者侧上限：若大于 Broker 的 `message.max.bytes`（RocketMQ 为 Broker 最大消息体），超大记录会被 Broker 拒收，项目 / 目标以「记录超大」停机待人工处理（不会无限重试）；两侧限额请保持一致。
+- RocketMQ 没有 tombstone / 日志压缩语义：DELETE 一律发 JSON 事件，表单对 RocketMQ 拒绝开启 tombstone 开关。
+- Kafka 生产者开启幂等（`enable.idempotence=true` 且 `max.in.flight=5`），要求 **Broker ≥ 2.8**（KIP-679）；更旧的 broker 会在连接期报错，请升级 broker 或改用 RocketMQ / JDBC 目标。
 
 ## ETL 写入 Kafka
 

@@ -54,6 +54,25 @@ class RocketMqCdcTargetTransactionTest {
         assertThat(message.getUserProperty("jync-project")).isEqualTo("9");
     }
 
+    /** Tags configured on the target must reach the wire, or broker-side tag filters drop every event. */
+    @Test
+    void configuredTagsReachTheMessageSoBrokerTagFiltersKeepWorking() throws Exception {
+        DefaultMQProducer producer = successfulProducer();
+        KafkaTarget target = target();
+        target.setTags("jync-sync");
+
+        RocketMqCdcTargetTransaction transaction =
+                new RocketMqCdcTargetTransaction(context(), target, producer,
+                        new CdcRuntimeStats());
+        transaction.applyUpserts(binding(), List.of(Map.of("id", 7, "name", "widget")));
+        transaction.commit();
+
+        ArgumentCaptor<Message> captor = ArgumentCaptor.forClass(Message.class);
+        verify(producer).send(captor.capture(), any(MessageQueueSelector.class), any(),
+                any(SendCallback.class));
+        assertThat(captor.getValue().getTags()).isEqualTo("jync-sync");
+    }
+
     @Test
     void aTombstoneSettingStillUsesJsonDeleteOnRocketMq() throws Exception {
         DefaultMQProducer producer = successfulProducer();

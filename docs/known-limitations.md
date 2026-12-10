@@ -503,7 +503,7 @@ Redis 是**实时同步的目标端**，不是数据库连接的一种：它只�
 
 ## 21. 消息队列（RocketMQ）与批量导入
 
-- **RocketMQ 目标发送**：`targetKind=KAFKA` 的目标行在表单里把「MQ 类型」选为 RocketMQ。CDC 目标事务内改为异步递交（按消息 key 哈希选队列，同一行的事件留在同一队列、保持先后），commit 等待全部回调，任一条失败则整笔事务失败、位点不动并重放（at-least-once）；顺序保证只到「同一 key 同一队列」，并发消费端不保证全局顺序（与 Kafka 的按 key 分区同口径）；ETL 写入 RocketMQ 仍是逐条同步发送。没有 Kafka 的 linger / 批量压缩，单条事件仍是一次 broker 请求，吞吐低于 Kafka。
+- **RocketMQ 目标发送**：`targetKind=KAFKA` 的目标行在表单里把「MQ 类型」选为 RocketMQ。CDC 目标事务内改为异步递交（按消息 key 哈希选队列，同一行的事件留在同一队列、保持先后），commit 等待全部回调，任一条失败则整笔事务失败、位点不动并重放（at-least-once）；顺序保证只到「同一 key 同一队列」，并发消费端不保证全局顺序（与 Kafka 的按 key 分区同口径）；ETL 写入 RocketMQ 与 CDC / fan-out 同口径：异步递交 + 在途屏障（结束前等全部回调落定），按消息 key 哈希选队列。没有 Kafka 的 linger / 批量压缩，单条事件仍是一次 broker 请求，吞吐低于 Kafka。
 - **没有 tombstone / compacted topic**：RocketMQ 的 DELETE 一律发送 JSON 删除事件（`op=DELETE`），下游需按 `jync-op` 处理；Kafka 目标的「删除发 tombstone」选项对 RocketMQ 无效。
 - **异步递交超时的重放会重复**：commit 等待回调超时（发送超时 + 5 秒）抛错后位点不动、整笔重放；超时前已被 broker 接受的消息仍会送达，重放再发一遍即出现重复——这是 at-least-once 的固有窗口（与接管/崩溃重放同口径），下游如需严格一次请按事件幂等去重。
 - **消费位点在 Broker**：RocketMQ 源在目标事务提交后才返回 `CONSUME_SUCCESS`，由 Broker 记录消费组位点。Jync 的「位点」页面只对 Kafka 源显示；更换目标后需要在 RocketMQ 侧重置该消费组位点，Jync 只能在日志里提示，无法远程重置。
@@ -512,3 +512,10 @@ Redis 是**实时同步的目标端**，不是数据库连接的一种：它只�
 - **fan-out 的额外 MQ 目标**：Kafka 与 RocketMQ 目标都可以作为一源多目标的额外出口；事件契约与单目标一致（SNAPSHOT/UPSERT/DELETE），RocketMQ 的 DELETE 一律是 JSON（没有 tombstone），目标上的 tombstone 开关对它无效。RocketMQ 源仍不能 fan-out。
 - **批量导入**：连接、ETL 任务、实时同步任务各有一个 CSV 模板（UTF-8，可带 BOM，RFC 4180 引号）。模板表头跟随当前界面语言（中文/英文），导入时两种表头都认；模板自带一条以 `#` 开头的示例行，导入时自动跳过（页面用红字展示同一条示例）。连接按 `role` 建为 SOURCE/TARGET；ETL 任务按连接**名称**引用源/目标；实时同步任务按名称引用源/目标连接、消息队列目标与 Redis 目标，只覆盖新建表单首屏的字段（捕获策略、表/视图选择、Cron、MQ 源主题等），`enabled=true` 的行导入后立即启动，启动失败保留为已停止并在错误列表说明。不支持导入 ETL 批次。单文件最多 5000 行；逐行报错，成功的行会保留。
 - **文本列的 `nextval` 默认值**：自动建表时，PostgreSQL 把 `varchar`/文本列上报为自增（驱动行为）。Jync 现在只把整数/精确小数当作自增，文本列按文本建表并丢弃不可移植的序列默认值；已存在的目标表不受影响。
+
+## 22. 多跳中继（中间库 / 消息队列）
+
+- **无变化更新也会跨跳传播**：第一跳 CDC 的 upsert 不做「无变化行」守卫，源端一次值未变的 UPDATE 仍会在中间库写一行并产生 binlog 事件，第二跳按同阶事件量继续消费（线性传递，不会逐跳放大）。高频且多为无变化更新的业务，请先评估事件量再选中继拓扑。
+- **server_id 按实例配置**：CDC 的 server_id = `sync.cdc.server-id-offset` + projectId。中继两跳若把中间库与源库放在**同一 MySQL 实例**上，且两跳 projectId 相同，会以同一 server_id 连同一实例并互踢；此种部署请给其中一跳配置不同的 offset（默认 612000）。中间库独立实例时不受影响。
+- **中间库前提漂移同样受监控**：第二跳对中间库开 CDC 时，前提漂移告警（binlog_format / wal_level / 归档 / 补充日志被改）与直连源库同口径生效，不会静默断流。
+- **MQ 中继只走行事件**：第二跳 MQ 源按首条事件自动建表，索引 / 视图 / 存储过程不过去；列型按首条事件推断（Jync 目标的 DECIMAL 保标度发布，推断稳定；外部生产者类型混合时请先建表）。Broker 留存即中继缓冲，慢目标自己积压重放。

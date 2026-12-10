@@ -14,7 +14,11 @@ import org.apache.rocketmq.client.producer.MessageQueueSelector;
  */
 public final class RocketMqKeyQueueSelector {
 
-    /** {@code arg} is the message key; a null key spreads evenly instead of pinning. */
+    /**
+     * {@code arg} is the message key. Jync producers never emit a null key (rows without a
+     * complete primary key are skipped before publishing), so the null branch is defensive
+     * only: it pins to queue 0 rather than spreading, keeping one key on one queue always.
+     */
     public static final MessageQueueSelector BY_KEY = (queues, message, arg) -> {
         int hash = arg == null ? 0 : arg.hashCode();
         return queues.get(Math.floorMod(hash, queues.size()));

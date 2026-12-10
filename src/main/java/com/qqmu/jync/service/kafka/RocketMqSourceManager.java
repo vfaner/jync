@@ -138,15 +138,18 @@ public class RocketMqSourceManager {
                     if (!processor.renewLease()) {
                         // Another instance may own the project now; stop this consumer so it
                         // cannot split the topic with the new owner. Shut down off the consume
-                        // thread (shutdown waits for the listener to return).
-                        processor.stopped.set(true);
-                        processor.lastError = "lost the project lease";
-                        log.warn("RocketMQ source project {} lost its lease; stopping the"
-                                + " consumer", projectId);
-                        Thread stopper = new Thread(() -> ensureStopped(projectId),
-                                "jync-rocketmq-lease-" + projectId);
-                        stopper.setDaemon(true);
-                        stopper.start();
+                        // thread (shutdown waits for the listener to return). The broker may
+                        // redeliver before shutdown lands, so only the thread that flips the
+                        // flag spawns the stopper — otherwise every redelivery adds one.
+                        if (processor.stopped.compareAndSet(false, true)) {
+                            processor.lastError = "lost the project lease";
+                            log.warn("RocketMQ source project {} lost its lease; stopping the"
+                                    + " consumer", projectId);
+                            Thread stopper = new Thread(() -> ensureStopped(projectId),
+                                    "jync-rocketmq-lease-" + projectId);
+                            stopper.setDaemon(true);
+                            stopper.start();
+                        }
                         return ConsumeConcurrentlyStatus.RECONSUME_LATER;
                     }
                     processor.lastError = null;
@@ -329,7 +332,10 @@ public class RocketMqSourceManager {
         /** Same per-record skip policy as the Kafka source, applied to normalization. */
         private boolean skipNormalization(String table, java.util.Map<String, Object> pk,
                                           KafkaSourceFormatException e) {
-            String key = "norm:" + table.toLowerCase(java.util.Locale.ROOT) + ":" + pk;
+            // TreeMap: same identity must hash to the same key no matter what JSON field
+            // order the producer emitted (parity with the Kafka source's poison tracking).
+            String key = "norm:" + table.toLowerCase(java.util.Locale.ROOT) + ":"
+                    + new java.util.TreeMap<>(pk);
             if (poisonSkipped.contains(key)) {
                 return true;
             }

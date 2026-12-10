@@ -156,6 +156,10 @@ public class KafkaClients {
         props.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
         props.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG,
                 "LATEST".equalsIgnoreCase(autoOffsetReset) ? "latest" : "earliest");
+        // One poll batch becomes one target transaction: the default 500 records can pin
+        // hundreds of megabytes of heap when messages are wide, and piles the same volume
+        // onto the target in a single commit. 200 keeps both peaks bounded.
+        props.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, 200);
         props.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG,
                 StringDeserializer.class.getName());
         props.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG,

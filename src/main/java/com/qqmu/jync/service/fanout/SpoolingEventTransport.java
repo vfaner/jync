@@ -122,11 +122,17 @@ public final class SpoolingEventTransport implements EventTransport {
         private volatile boolean closed;
         /** Set when this target can no longer accept events (cap reached, disk full). */
         private volatile RuntimeException failure;
+        /** One early warning per fall-behind episode, rearmed once the spool drains. */
+        private boolean capWarned;
 
         SpoolSubscription(String group) throws IOException {
             this.group = group;
             this.logPath = directory.resolve(group + ".log");
             this.offsetPath = directory.resolve(group + ".offset");
+            // A crash between the tmp write and the atomic rename leaves one orphan beside
+            // the offset file; nothing ever reads it again, so drop it at open.
+            Files.deleteIfExists(
+                    offsetPath.resolveSibling(offsetPath.getFileName() + ".tmp"));
             this.spool = new RandomAccessFile(logPath.toFile(), "rw");
             long ack = readOffset();
             this.ackPosition = Math.min(ack, spool.length());
@@ -197,6 +203,14 @@ public final class SpoolingEventTransport implements EventTransport {
                     throw new IllegalStateException("fan-out spool for target '" + group
                             + "' reached its " + maxBytesPerTarget + "-byte cap; the target is"
                             + " too far behind (or dead) — fix it, then restart the group");
+                }
+                // Headroom warning: the cap failure arrives with no notice otherwise, and
+                // by then the target's spool must be reset and re-baselined.
+                if (!capWarned && size > maxBytesPerTarget * 4 / 5) {
+                    capWarned = true;
+                    log.warn("Fan-out spool for target '{}' passed 80% of its {}-byte cap"
+                            + " ({} byte(s)); the target is falling behind", group,
+                            maxBytesPerTarget, size);
                 }
                 spool.seek(size);
                 spool.writeInt(bytes.length);
@@ -295,7 +309,17 @@ public final class SpoolingEventTransport implements EventTransport {
             }
             ackPosition = readPosition;
             try {
-                Files.writeString(offsetPath, Long.toString(ackPosition));
+                // A crash mid-write must not leave a half-number offset file: write beside
+                // it and rename atomically, falling back to a plain replace where the file
+                // system refuses atomic moves.
+                Path tmp = offsetPath.resolveSibling(offsetPath.getFileName() + ".tmp");
+                Files.writeString(tmp, Long.toString(ackPosition));
+                try {
+                    Files.move(tmp, offsetPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                } catch (java.nio.file.AtomicMoveNotSupportedException noAtomic) {
+                    Files.move(tmp, offsetPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
                 // Caught up: the whole file is acknowledged, so truncating it cannot drop
                 // unread events and keeps a long-running spool from growing forever.
                 if (ackPosition == spool.length() && ackPosition > 0) {
@@ -304,7 +328,16 @@ public final class SpoolingEventTransport implements EventTransport {
                     ackPosition = 0;
                     Files.writeString(offsetPath, "0");
                 }
+                if (capWarned && spool.length() < maxBytesPerTarget / 2) {
+                    capWarned = false;
+                }
             } catch (IOException e) {
+                try {
+                    Files.deleteIfExists(
+                            offsetPath.resolveSibling(offsetPath.getFileName() + ".tmp"));
+                } catch (IOException cleanup) {
+                    e.addSuppressed(cleanup);
+                }
                 throw new IllegalStateException("could not persist the fan-out offset for '"
                         + group, e);
             }

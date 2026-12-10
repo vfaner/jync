@@ -123,6 +123,17 @@ class KafkaTargetServiceTest {
         verify(positions, never()).delete(any(Long.class));
     }
 
+    /** RocketMQ has no tombstone semantics; saving the flag would promise what the wire cannot show. */
+    @Test
+    void aRocketMqTargetRefusesTheTombstoneFlagItCanNeverHonour() {
+        KafkaTargetForm form = form(null);
+        form.setMqType(com.qqmu.jync.model.MqType.ROCKETMQ);
+        form.setTombstoneDeletes(true);
+
+        assertThatThrownBy(() -> service.save(form, null, actor))
+                .hasMessage("error.kafka.target.tombstone.rocketmq");
+    }
+
     @Test
     void tombstoneDeletesRequireATableAwareKey() {
         KafkaTargetForm form = form(target());

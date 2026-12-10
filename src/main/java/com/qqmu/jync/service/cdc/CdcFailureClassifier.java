@@ -209,7 +209,15 @@ public final class CdcFailureClassifier {
             // cannot help. Park it with a verdict naming the limits and the remedies.
             if (message.contains("cdc transaction exceeds the configured buffer limit")
                     || message.contains("kafka event cannot encode")
-                    || typeName.contains("recordtoolargeexception")) {
+                    || typeName.contains("recordtoolargeexception")
+                    // RocketMQ words its broker-side ceiling differently (MQClientException
+                    // "the message size over max value"); without this the single-target CDC
+                    // path would reconnect forever on a row that can never fit. Tightened to
+                    // RocketMQ's wording (or its exception type) so an unrelated "size over
+                    // max" wording elsewhere never parks a project.
+                    || message.contains("message size over max")
+                    || (message.contains("size over max")
+                            && typeName.contains("mqclientexception"))) {
                 // A record Jync cannot encode, or one above the broker/producer message ceiling,
                 // fails identically on every retry. Re-baselining forever would only republish
                 // the rows before it; park the project with the actionable message.

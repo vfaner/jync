@@ -383,7 +383,11 @@ public class KafkaSourceManager {
          */
         private boolean skipNormalization(String table, Map<String, Object> pk,
                                           KafkaSourceFormatException e) {
-            String key = "norm:" + table.toLowerCase(java.util.Locale.ROOT) + ":" + pk;
+            // TreeMap: the pk map's iteration order is the JSON field order, which two
+            // equivalent events from different producers may not share; the poison counter
+            // must track the identity, not the ordering.
+            String key = "norm:" + table.toLowerCase(java.util.Locale.ROOT) + ":"
+                    + new java.util.TreeMap<>(pk);
             if (poisonSkipped.contains(key)) {
                 return true;
             }

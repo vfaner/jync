@@ -260,6 +260,12 @@ public class KafkaTargetService {
             }
         }
         healthCache.remove(saved.getId());
+        // A saved edit may change broker or credentials; drop the cached producers so the
+        // next publish reconnects with the new settings instead of idling on old sockets.
+        clients.evict(saved.getId());
+        if (rocketMqClients != null) {
+            rocketMqClients.evict(saved.getId());
+        }
         auditService.record(AuditAction.KAFKA_TARGET_SAVE,
                 AuditDetail.of("audit.detail.kafkaTargetSave",
                         isNew ? "@created" : "@updated", saved.getName()));
@@ -556,6 +562,11 @@ public class KafkaTargetService {
         if (form.getBootstrapServers().trim().length() > 512) {
             throw new IllegalArgumentException("error.kafka.target.bootstrap.too.long");
         }
+        if (!form.getBootstrapServers().trim()
+                .matches("[\\w.-]+:\\d{1,5}(,[\\w.-]+:\\d{1,5})*")) {
+            // A typo here otherwise surfaces only at connect time, on every project start.
+            throw new IllegalArgumentException("error.kafka.target.bootstrap.invalid");
+        }
         if (form.getClientId() != null && form.getClientId().trim().length() > 128) {
             throw new IllegalArgumentException("error.kafka.target.clientId.too.long");
         }
@@ -573,6 +584,15 @@ public class KafkaTargetService {
                 && form.getSslKeystoreLocation().trim().length() > 512) {
             throw new IllegalArgumentException("error.kafka.target.ssl.path.too.long");
         }
+        for (String storePath : new String[] {form.getSslTruststoreLocation(),
+                form.getSslKeystoreLocation()}) {
+            if (storePath != null && !storePath.isBlank() && !java.nio.file.Files.isReadable(
+                    java.nio.file.Path.of(storePath.trim()))) {
+                // The keystores live on this server; an unreadable path can only fail at
+                // connect time otherwise, once per project start.
+                throw new IllegalArgumentException("error.kafka.target.ssl.path.unreadable");
+            }
+        }
         if (!STORE_TYPES.contains(normalizeStoreType(form.getSslStoreType()))) {
             throw new IllegalArgumentException("error.kafka.target.ssl.storeType.invalid");
         }
@@ -582,6 +602,12 @@ public class KafkaTargetService {
         com.qqmu.jync.model.MqType mqType = form.getMqType() == null
                 ? com.qqmu.jync.model.MqType.KAFKA : form.getMqType();
         if (mqType == com.qqmu.jync.model.MqType.ROCKETMQ) {
+            if (form.isTombstoneDeletes()) {
+                // RocketMQ has no tombstone / log-compaction semantics: every DELETE goes
+                // out as a JSON event. Saving the flag anyway would promise compaction
+                // behaviour the wire can never show, so refuse it up front.
+                throw new IllegalArgumentException("error.kafka.target.tombstone.rocketmq");
+            }
             RocketMqTopics.sample(form.getTopicTemplate());
             if (normalizeKeyMode(form.getKeyMode()) == com.qqmu.jync.model.KafkaKeyMode.PK_ONLY
                     && !form.getTopicTemplate().contains("{table}")) {
@@ -592,6 +618,16 @@ public class KafkaTargetService {
             if (form.getProducerGroup() != null
                     && form.getProducerGroup().trim().length() > 128) {
                 throw new IllegalArgumentException("error.kafka.target.producerGroup.tooLong");
+            }
+            // RocketMQ rejects group / namespace names outside this alphabet at startup;
+            // catch it in the form instead of on every project start.
+            if (form.getProducerGroup() != null && !form.getProducerGroup().isBlank()
+                    && !form.getProducerGroup().trim().matches("[A-Za-z0-9_-]{1,128}")) {
+                throw new IllegalArgumentException("error.mq.rocketmq.group.invalid");
+            }
+            if (form.getNamespace() != null && !form.getNamespace().isBlank()
+                    && !form.getNamespace().trim().matches("[A-Za-z0-9_-]{1,128}")) {
+                throw new IllegalArgumentException("error.mq.rocketmq.group.invalid");
             }
             if (form.getAccessKey() != null && form.getAccessKey().trim().length() > 128) {
                 throw new IllegalArgumentException("error.kafka.target.accessKey.tooLong");
