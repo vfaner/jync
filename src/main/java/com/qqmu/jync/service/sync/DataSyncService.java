@@ -1190,12 +1190,12 @@ public class DataSyncService {
         if (cursor instanceof Timestamp) {
             int scale = targetCursorScale(targetConn, ctx.projectId(), ctx.getTargetSchema(),
                     ctx.getConfig().targetTableName(table.getName()), strategy.getColumn(),
-                    mysqlFamily(ctx));
+                    mysqlFamily(ctx), targetDbId(ctx));
             bound = truncateToScale((Timestamp) cursor, scale);
         } else if (cursor instanceof LocalDateTime) {
             int scale = targetCursorScale(targetConn, ctx.projectId(), ctx.getTargetSchema(),
                     ctx.getConfig().targetTableName(table.getName()), strategy.getColumn(),
-                    mysqlFamily(ctx));
+                    mysqlFamily(ctx), targetDbId(ctx));
             bound = truncateToScale((LocalDateTime) cursor, scale);
         }
         return bound;
@@ -1561,10 +1561,14 @@ public class DataSyncService {
      * 周期清游标整表重载。先按目标族选对槽位,再退到另一种布局兜底。
      */
     private int targetCursorScale(Connection targetConn, Long projectId, String schema,
-                                  String table, String column, boolean mysqlFamily) {
+                                  String table, String column, boolean mysqlFamily,
+                                  Long targetDbId) {
+        // The connection id is part of the identity: repointing the project at another
+        // instance changes the column scale, and a 10-minute stale answer would truncate
+        // cursors at the wrong precision until the TTL expires.
         String key = projectId + "|" + (schema == null ? "" : schema) + "|"
                 + table.toUpperCase(java.util.Locale.ROOT) + "|"
-                + column.toUpperCase(java.util.Locale.ROOT);
+                + column.toUpperCase(java.util.Locale.ROOT) + "|" + targetDbId;
         long now = System.currentTimeMillis();
         CachedScale cached = cursorScales.get(key);
         if (cached != null && now - cached.at()
@@ -1588,6 +1592,10 @@ public class DataSyncService {
         }
         cursorScales.put(key, new CachedScale(scale, now));
         return scale;
+    }
+
+    private static Long targetDbId(SyncContext ctx) {
+        return ctx.getProject() == null ? null : ctx.getProject().getTargetDbId();
     }
 
     private int columnScale(DatabaseMetaData md, String catalog, String schema,
@@ -2748,8 +2756,10 @@ public class DataSyncService {
                 || !hasBinaryColumn(jdbcTypes)) {
             return Set.of();
         }
+        // Connection id in the key: the blob-column set is a property of the target
+        // instance, not of the project alone (same reasoning as the cursor-scale cache).
         String key = ctx.projectId() + "|" + ctx.getTargetSchema() + "|"
-                + targetTable.toUpperCase(java.util.Locale.ROOT);
+                + targetTable.toUpperCase(java.util.Locale.ROOT) + "|" + targetDbId(ctx);
         long now = System.currentTimeMillis();
         CachedBlobColumns cached = blobColumnsByTable.get(key);
         if (cached != null && now - cached.at() < GUARD_VERDICT_TTL_MS) {

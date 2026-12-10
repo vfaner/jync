@@ -1523,8 +1523,30 @@ public class SyncEngine {
                               java.util.Map<String, SyncProgress> progressByTable) {
         long tableStart = System.currentTimeMillis();
         // The cycle's batched read; only a table first seen mid-cycle hits the repository.
-        SyncProgress progress = progressByTable.computeIfAbsent(table.getName(),
-                name -> stateWriter.loadOrCreateProgress(ctx.projectId(), name));
+        SyncProgress progress = progressByTable.get(table.getName());
+        if (progress == null) {
+            // Case-sensitive miss: stored row and source metadata normally agree, but on a
+            // case-sensitive store an odd casing must reuse the row, not create a second one.
+            // A unique ignore-case match only; two rows differing solely by case stay apart.
+            SyncProgress ignoreCase = null;
+            for (java.util.Map.Entry<String, SyncProgress> entry : progressByTable.entrySet()) {
+                if (entry.getKey().equalsIgnoreCase(table.getName())) {
+                    if (ignoreCase != null) {
+                        ignoreCase = null;
+                        break;
+                    }
+                    ignoreCase = entry.getValue();
+                }
+            }
+            progress = ignoreCase;
+            if (progress != null) {
+                progressByTable.put(table.getName(), progress);
+            }
+        }
+        if (progress == null) {
+            progress = stateWriter.loadOrCreateProgress(ctx.projectId(), table.getName());
+            progressByTable.put(table.getName(), progress);
+        }
         CursorStrategy strategy = cursorResolver.resolve(table, ctx.getConfig());
         if (strategy.getKind() == CursorStrategy.Kind.NONE
                 && table.getApproximateRowCount() == null) {

@@ -138,6 +138,19 @@ class SyncEngineProgressBatchLoadTest {
         verify(stateWriter, never()).loadOrCreateProgress(PROJECT_ID, "ORDERS");
     }
 
+    @Test
+    void aCaseMismatchedStoredRowIsReusedInsteadOfDuplicated() throws Exception {
+        // The stored rows spell "orders" / "items" while this cycle's source metadata says
+        // ORDERS / ITEMS: on a case-sensitive store a second progress row would scramble
+        // the cursor, so the unique ignore-case match must reuse the stored row.
+        when(stateWriter.loadProgressByTable(PROJECT_ID))
+                .thenReturn(Map.of("orders", progress("orders"), "items", progress("items")));
+
+        engine.runCycle(ctx());
+
+        verify(stateWriter, never()).loadOrCreateProgress(any(), anyString());
+    }
+
     private SyncProgress progress(String table) {
         SyncProgress progress = new SyncProgress();
         progress.setProjectId(PROJECT_ID);
