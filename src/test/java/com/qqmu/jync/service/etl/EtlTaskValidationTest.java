@@ -12,11 +12,11 @@ import com.qqmu.jync.model.EtlTask;
 class EtlTaskValidationTest {
 
     @Test
-    void localhostAndLoopbackAddressesAreTheSameEndpoint() {
+    void localhostAndLoopbackAddressesAreTheSameEndpointForABatch() {
         DatabaseConfig source = config("localhost");
         DatabaseConfig target = config("127.0.0.1");
 
-        assertThatThrownBy(() -> EtlTaskValidation.rejectSameEndpoint(source, target))
+        assertThatThrownBy(() -> EtlTaskValidation.rejectSameEndpointForBatch(source, target))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("error.etl.same.database");
     }
@@ -27,7 +27,7 @@ class EtlTaskValidationTest {
         DatabaseConfig target = config("localhost");
         target.setDatabaseName("other_db");
 
-        assertThatCode(() -> EtlTaskValidation.rejectSameEndpoint(source, target))
+        assertThatCode(() -> EtlTaskValidation.rejectSameEndpointForBatch(source, target))
                 .doesNotThrowAnyException();
     }
 

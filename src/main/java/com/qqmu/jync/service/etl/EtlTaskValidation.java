@@ -56,12 +56,10 @@ final class EtlTaskValidation {
     }
 
     /**
-     * Same-endpoint guard for the run path. Save/precheck uses {@link #validateConnections},
-     * but a connection edit or config import can bypass it; the runner must re-check before
-     * an OVERWRITE deletes rows from the source it is about to read.
-     */
-    /**
-     * The task-aware version of the same-endpoint guard: an identical endpoint only matters
+     * The task-aware same-endpoint guard, used by save, precheck and every run: a connection
+     * edit or config import can bypass the save path, so the runner re-checks before an
+     * OVERWRITE deletes rows from the source it is about to read. An identical endpoint only
+     * matters
      * when the source query reads the very table being written. Refusing every same-endpoint
      * task also refused 清洗旧表写新表, which is a normal use of ETL.
      */
@@ -93,11 +91,6 @@ final class EtlTaskValidation {
         }
     }
 
-    static void rejectSameEndpoint(DatabaseConfig source, DatabaseConfig target) {
-        if (source != null && target != null && sameEndpoint(source, target)) {
-            throw new IllegalArgumentException("error.etl.same.database");
-        }
-    }
 
     /**
      * Same physical endpoint and schema, ignoring credentials. Different schemas are a
