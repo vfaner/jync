@@ -25,8 +25,8 @@
                   style="display:inline">
                 <label class="btn btn-ghost btn-sm" style="cursor:pointer">
                     <svg class="ico"><use href="#box-arrow-up-right"/></svg>
-                    <span th:text="#{csv.import}">Import CSV</span>
-                    <input type="file" name="file" accept=".csv,text/csv" hidden
+                    <span th:text="#{csv.import.any}">Import CSV</span>
+                    <input type="file" name="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden
                            onchange="this.form.submit()">
                 </label>
             </form>

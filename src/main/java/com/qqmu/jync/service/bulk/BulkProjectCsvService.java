@@ -7,6 +7,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -69,6 +70,145 @@ public class BulkProjectCsvService {
         return CsvTemplate.header(COLUMNS, ZH, locale);
     }
 
+    /**
+     * The Excel template: same columns as the CSV, one fully filled example row, and
+     * in-cell pick-lists on every closed-vocabulary column (source / target kind, initial
+     * offset, capture strategy in the UI language, enabled), so a 2000-table import is a
+     * matter of filling names and pasting a table list instead of guessing spellings.
+     */
+    public static byte[] templateXlsx(Locale locale) {
+        List<String> headers = new ArrayList<>();
+        boolean zh = CsvTemplate.chinese(locale);
+        for (String column : COLUMNS) {
+            headers.add(zh ? ZH.getOrDefault(column, column) : column);
+        }
+        List<String> example = List.of(
+                "# demo-sync",
+                zh ? "示例行：导入时自动跳过，可整行删除或照抄改写" : "example row: skipped on import, delete or rewrite it",
+                "JDBC", "demo-src", "", "jync-changes", "jync-group", "EARLIEST", "",
+                "JDBC", "demo-tgt", "", "",
+                strategyLabel(CaptureStrategy.POLLING, locale),
+                "orders;items", "", "0 0 2 * * ?", "TRUE");
+        Map<Integer, List<String>> dropdowns = new java.util.LinkedHashMap<>();
+        dropdowns.put(COLUMNS.indexOf("sourceKind"), List.of("JDBC", "KAFKA", "ROCKETMQ"));
+        dropdowns.put(COLUMNS.indexOf("sourceOffsetReset"), List.of("EARLIEST", "LATEST"));
+        dropdowns.put(COLUMNS.indexOf("targetKind"), List.of("JDBC", "REDIS", "KAFKA"));
+        dropdowns.put(COLUMNS.indexOf("captureStrategy"), zh
+                ? List.copyOf(STRATEGY_LABELS_ZH.values())
+                : List.copyOf(STRATEGY_LABELS_ZH.keySet()));
+        dropdowns.put(COLUMNS.indexOf("enabled"), List.of("TRUE", "FALSE"));
+        return XlsxIO.workbook(headers, List.of(example), dropdowns);
+    }
+
+    /**
+     * One re-importable row describing an existing project: the detail page's 「导出配置」
+     * hands this to the user as a filled template — edit the cells and import it back, or
+     * copy the row style for the other 2000 tables.
+     */
+    public String exportCsv(Project project, Locale locale) {
+        SyncConfig config = parseStoredConfig(project);
+        SyncSourceKind sourceKind = project.getSourceKindOrDefault();
+        SyncTargetKind targetKind = project.getTargetKindOrDefault();
+        String sourceName = sourceKind == SyncSourceKind.JDBC
+                ? connections.findById(project.getSourceDbId())
+                        .map(DatabaseConfig::getName)
+                        .orElse(missingRef("connection", project.getSourceDbId()))
+                : kafkaTargets.find(project.getSourceKafkaId())
+                        .map(KafkaTarget::getName)
+                        .orElse(missingRef("mq-target", project.getSourceKafkaId()));
+        String targetName = targetKind == SyncTargetKind.JDBC
+                ? connections.findById(project.getTargetDbId())
+                        .map(DatabaseConfig::getName)
+                        .orElse(missingRef("connection", project.getTargetDbId())) : "";
+        String redisName = targetKind == SyncTargetKind.REDIS
+                ? (redisTargets == null ? ""
+                        : redisTargets.findById(project.getTargetRedisId())
+                                .map(com.qqmu.jync.model.RedisTarget::getName)
+                                .orElse(missingRef("redis-target", project.getTargetRedisId())))
+                : "";
+        // A RocketMQ target is a KafkaTarget row whose mqType says ROCKETMQ, so the kind
+        // column stays KAFKA and the referenced name carries the product.
+        String mqTargetName = targetKind == SyncTargetKind.KAFKA
+                ? kafkaTargets.find(project.getTargetKafkaId())
+                        .map(KafkaTarget::getName)
+                        .orElse(missingRef("mq-target", project.getTargetKafkaId())) : "";
+        List<String> values = List.of(
+                project.getName(),
+                project.getDescription() == null ? "" : project.getDescription(),
+                sourceKind.name(),
+                sourceKind == SyncSourceKind.JDBC ? sourceName : "",
+                sourceKind == SyncSourceKind.JDBC ? "" : sourceName,
+                nullToEmpty(config.getKafkaSourceTopic()),
+                nullToEmpty(config.getKafkaSourceConsumerGroup()),
+                nullToEmpty(config.getKafkaSourceOffsetReset()),
+                nullToEmpty(config.getKafkaSourceTags()),
+                targetKind.name(),
+                targetName,
+                redisName,
+                mqTargetName,
+                strategyLabel(config.getCaptureStrategyOrDefault(), locale),
+                // Sorted, not storage order: the declared type is Set, so the export must
+                // not leak whichever implementation order the deserializer happened to use.
+                String.join(";", config.getTables() == null ? List.of()
+                        : new java.util.TreeSet<>(config.getTables())),
+                String.join(";", config.getViews() == null ? List.of()
+                        : new java.util.TreeSet<>(config.getViews())),
+                nullToEmpty(config.getCronExpression()),
+                Boolean.TRUE.equals(project.getEnabled()) ? "TRUE" : "FALSE");
+        StringBuilder row = new StringBuilder();
+        for (int i = 0; i < values.size(); i++) {
+            if (i > 0) {
+                row.append(',');
+            }
+            row.append(csvCell(values.get(i)));
+        }
+        return header(locale) + "\r\n" + row + "\r\n";
+    }
+
+    /** Shared: mapper construction scans annotations, and export can run per project. */
+    private static final tools.jackson.databind.ObjectMapper EXPORT_MAPPER =
+            tools.jackson.databind.json.JsonMapper.builder()
+                    .disable(tools.jackson.databind.DeserializationFeature
+                            .FAIL_ON_UNKNOWN_PROPERTIES)
+                    .build();
+
+    private static SyncConfig parseStoredConfig(Project project) {
+        String json = project.getSyncConfig();
+        if (json == null || json.isBlank()) {
+            return new SyncConfig();
+        }
+        try {
+            return EXPORT_MAPPER.readValue(json, SyncConfig.class);
+        } catch (RuntimeException e) {
+            // A corrupt row must not turn 「导出配置」 into a 500; the exported row then
+            // simply carries no table list, which the detail page already shows as empty.
+            return new SyncConfig();
+        }
+    }
+
+    /**
+     * A dangling reference must not export as a blank cell: blank re-imports as a confusing
+     * 「missing:」 with an empty name, while the marker names the dead id in the row error.
+     */
+    private static String missingRef(String kind, Long id) {
+        return "#deleted-" + kind + ":" + id;
+    }
+
+    private static String nullToEmpty(String value) {
+        return value == null ? "" : value;
+    }
+
+    /** RFC 4180 quoting, so a description carrying a comma survives the round trip. */
+    private static String csvCell(String value) {
+        if (value == null || value.isEmpty()) {
+            return "";
+        }
+        boolean needsQuotes = value.indexOf(',') >= 0 || value.indexOf('"') >= 0
+                || value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0;
+        return needsQuotes
+                ? '"' + value.replace("\"", "\"\"") + '"' : value;
+    }
+
     private static final int MAX_ROWS = 5000;
 
     private final ProjectService projects;
@@ -88,7 +228,7 @@ public class BulkProjectCsvService {
     }
 
     public BulkImportResult importCsv(InputStream input, AccessGuard actor) throws IOException {
-        CsvRows csv = CsvRows.parse(input)
+        CsvRows csv = readRows(input)
                 .mapHeaders(header -> CsvTemplate.canonical(header, ZH));
         requireHeaders(csv);
         if (csv.rows().size() > MAX_ROWS) {
@@ -162,7 +302,7 @@ public class BulkProjectCsvService {
             project.setTargetDbId(target.getId());
         } else if (targetKind == SyncTargetKind.REDIS) {
             if (redisTargets == null) {
-                throw new IllegalStateException("Redis target repository is not wired");
+                throw new IllegalArgumentException("error.csv.redisDisabled");
             }
             project.setTargetRedisId(redisTargets.findByName(row.trimmed("redisTarget"))
                     .orElseThrow(() -> new IllegalArgumentException(
@@ -176,7 +316,7 @@ public class BulkProjectCsvService {
         }
 
         SyncConfig config = new SyncConfig();
-        String strategy = row.trimmed("captureStrategy");
+        String strategy = canonicalStrategy(row.trimmed("captureStrategy"));
         if (!strategy.isEmpty()) {
             config.setCaptureStrategy(parseEnum(CaptureStrategy.class, strategy, null,
                     "error.csv.captureStrategy.invalid"));
@@ -230,8 +370,54 @@ public class BulkProjectCsvService {
         }
     }
 
+    /**
+     * The xlsx template offers the strategy as a Chinese pick-list, so the importer speaks
+     * both spellings; enum names keep working for hand-written CSV and older templates.
+     */
+    /**
+     * One ordered structure serves all three needs: the dropdown list (values, in this
+     * order), the export label (get by enum name) and the import reverse lookup (entries).
+     * LinkedHashMap, not Map.of: dropdown order must be stable across runs.
+     */
+    static final Map<String, String> STRATEGY_LABELS_ZH;
+    static {
+        Map<String, String> labels = new java.util.LinkedHashMap<>();
+        labels.put("POLLING", "轮询");
+        labels.put("FULL_COMPARE", "全量比对");
+        labels.put("BINLOG_CDC", "Binlog CDC");
+        labels.put("LOGMINER_CDC", "LogMiner CDC");
+        labels.put("PG_LOGICAL_CDC", "PostgreSQL 逻辑解码");
+        labels.put("SQLSERVER_CDC", "SQL Server CDC");
+        labels.put("YSTREAM_CDC", "YStream CDC");
+        STRATEGY_LABELS_ZH = java.util.Collections.unmodifiableMap(labels);
+    }
+
+    static String strategyLabel(CaptureStrategy strategy, Locale locale) {
+        return CsvTemplate.chinese(locale)
+                ? STRATEGY_LABELS_ZH.getOrDefault(strategy.name(), strategy.name())
+                : strategy.name();
+    }
+
+    private static String canonicalStrategy(String value) {
+        if (value == null || value.isBlank()) {
+            return value;
+        }
+        for (Map.Entry<String, String> entry : STRATEGY_LABELS_ZH.entrySet()) {
+            if (entry.getValue().equalsIgnoreCase(value.trim())) {
+                return entry.getKey();
+            }
+        }
+        return value;
+    }
+
+    /** The xlsx template (zip magic) and the legacy CSV template share one import path. */
+    private static CsvRows readRows(InputStream input) throws IOException {
+        return CsvRows.parseAny(input);
+    }
+
     private static boolean parseBoolean(String value) {
-        return "true".equalsIgnoreCase(value) || "1".equals(value) || "yes".equalsIgnoreCase(value);
+        return "true".equalsIgnoreCase(value) || "1".equals(value) || "yes".equalsIgnoreCase(value)
+                || "是".equals(value.trim()) || "启用".equals(value.trim());
     }
 
     private static BulkImportResult.RowError error(int line, String name, RuntimeException e) {

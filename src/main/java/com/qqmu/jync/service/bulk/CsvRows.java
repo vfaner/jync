@@ -74,33 +74,61 @@ public final class CsvRows {
                 current.add(cell.toString());
                 records.add(current);
             }
-            if (records.isEmpty()) {
-                return new CsvRows(List.of(), List.of());
-            }
-            List<String> header = new ArrayList<>();
-            for (String value : records.get(0)) {
-                header.add(value.trim().toLowerCase(Locale.ROOT));
-            }
-            List<Row> rows = new ArrayList<>();
-            for (int i = 1; i < records.size(); i++) {
-                List<String> values = records.get(i);
-                if (values.stream().allMatch(v -> v == null || v.isBlank())) {
-                    continue;
-                }
-                // The downloadable templates carry one commented example row. Only the
-                // "# " marker is a comment: a legitimate name such as "#prod-db" must still
-                // import instead of disappearing without a row error.
-                if (values.get(0).trim().startsWith("# ")) {
-                    continue;
-                }
-                Map<String, String> byHeader = new LinkedHashMap<>();
-                for (int c = 0; c < header.size(); c++) {
-                    byHeader.put(header.get(c), c < values.size() ? values.get(c) : "");
-                }
-                rows.add(new Row(i + 1, byHeader));
-            }
-            return new CsvRows(List.copyOf(header), List.copyOf(rows));
+            return fromRecords(records);
         }
+    }
+
+    /**
+     * Same conventions as {@link #parse} for records that arrived from elsewhere (the xlsx
+     * template reader): first record is the header, blank records and "# " comment records
+     * are skipped, headers are lower-cased.
+     */
+    public static CsvRows of(List<List<String>> records) {
+        return fromRecords(records);
+    }
+
+    /** Shared record-to-rows tail: header lower-casing, blank and "# " comment skipping. */
+    private static CsvRows fromRecords(List<List<String>> records) {
+        if (records.isEmpty()) {
+            return new CsvRows(List.of(), List.of());
+        }
+        List<String> header = new ArrayList<>();
+        for (String value : records.get(0)) {
+            header.add(value.trim().toLowerCase(Locale.ROOT));
+        }
+        List<Row> rows = new ArrayList<>();
+        for (int i = 1; i < records.size(); i++) {
+            List<String> values = records.get(i);
+            if (values.stream().allMatch(v -> v == null || v.isBlank())) {
+                continue;
+            }
+            if (values.get(0).trim().startsWith("# ")) {
+                continue;
+            }
+            Map<String, String> byHeader = new LinkedHashMap<>();
+            for (int c = 0; c < header.size(); c++) {
+                byHeader.put(header.get(c), c < values.size() ? values.get(c) : "");
+            }
+            rows.add(new Row(i + 1, byHeader));
+        }
+        return new CsvRows(List.copyOf(header), List.copyOf(rows));
+    }
+
+
+    /**
+     * Sniffs the four-byte zip signature and routes to the xlsx reader or the CSV parser,
+     * so every import endpoint accepts both template flavours and a stray .xlsx upload
+     * never reaches the text parser as binary garbage.
+     */
+    public static CsvRows parseAny(java.io.InputStream input) throws java.io.IOException {
+        java.io.PushbackInputStream peek = new java.io.PushbackInputStream(input, 4);
+        byte[] magic = peek.readNBytes(4);
+        peek.unread(magic);
+        // Exact signatures only: local header, empty archive, spanned part, spanned header.
+        boolean zip = magic.length == 4 && magic[0] == 'P' && magic[1] == 'K'
+                && ((magic[2] == 3 && magic[3] == 4) || (magic[2] == 5 && magic[3] == 6)
+                        || (magic[2] == 6 && magic[3] == 6) || (magic[2] == 7 && magic[3] == 8));
+        return zip ? of(XlsxIO.read(peek)) : parse(peek);
     }
 
     public List<String> headers() {

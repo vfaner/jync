@@ -75,7 +75,7 @@ public class BulkEtlCsvService {
     }
 
     public BulkImportResult importCsv(InputStream input, AccessGuard actor) throws IOException {
-        CsvRows csv = CsvRows.parse(input)
+        CsvRows csv = CsvRows.parseAny(input)
                 .mapHeaders(header -> CsvTemplate.canonical(header, ZH));
         requireHeaders(csv);
         if (csv.rows().size() > MAX_ROWS) {

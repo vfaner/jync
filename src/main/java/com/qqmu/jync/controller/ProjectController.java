@@ -186,15 +186,60 @@ public class ProjectController {
      * left blank on purpose: writing the same tables to the same database is exactly what a
      * second project must not do, and the create form already requires a target.
      */
+    /**
+     * The Excel template carries in-cell pick-lists on every closed-vocabulary column;
+     * {@code ?format=csv} keeps the legacy plain-text template for scripts.
+     */
     @GetMapping("/import/template")
-    public ResponseEntity<byte[]> importTemplate() {
-        byte[] body = ("\uFEFF"
-                + BulkProjectCsvService.header(LocaleContextHolder.getLocale()) + "\n"
-                + "# " + BulkProjectCsvService.EXAMPLE_ROW + "\n")
-                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    public ResponseEntity<byte[]> importTemplate(
+            @RequestParam(required = false) String format) {
+        java.util.Locale locale = LocaleContextHolder.getLocale();
+        if ("csv".equalsIgnoreCase(format)) {
+            byte[] csv = ("\uFEFF"
+                    + BulkProjectCsvService.header(locale) + "\n"
+                    + "# " + BulkProjectCsvService.EXAMPLE_ROW + "\n")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            return ResponseEntity.ok()
+                    .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                            .filename("jync-sync-projects.csv",
+                                    java.nio.charset.StandardCharsets.UTF_8)
+                            .build().toString())
+                    .contentType(MediaType.parseMediaType("text/csv;charset=UTF-8"))
+                    .body(csv);
+        }
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
-                        .filename("jync-sync-projects.csv",
+                        .filename("jync-sync-projects.xlsx",
+                                java.nio.charset.StandardCharsets.UTF_8)
+                        .build().toString())
+                .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-"
+                        + "officedocument.spreadsheetml.sheet"))
+                .body(BulkProjectCsvService.templateXlsx(locale));
+    }
+
+    /**
+     * One re-importable row describing this project \u2014 a filled template the user can edit
+     * (or copy the row style across their other two thousand tables) and import back.
+     */
+    /**
+     * Read-only and secret-free (connection names, table list, cron \u2014 everything the detail
+     * page already shows), so it stays open to exactly whoever can open that page, VIEWER
+     * included; ownership-gated actions remain gated where they mutate or probe.
+     */
+    @GetMapping("/{id}/export-csv")
+    public ResponseEntity<byte[]> exportCsv(@PathVariable Long id) {
+        com.qqmu.jync.model.Project project = projectService.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("error.project.not.found"));
+        byte[] body = ("\uFEFF"
+                + projectCsvImport.exportCsv(project, LocaleContextHolder.getLocale()))
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        // Deny-list, not allow-list: CJK punctuation (\u00B7\u3010\u300D\u2026) and extension-A hanzi are all
+        // harmless in a filename, so only the characters a filesystem rejects get replaced.
+        String name = (project.getName() == null ? "project" : project.getName())
+                .replaceAll("[\\p{Cntrl}\"*/:<>?\\\\|]", "_");
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename("jync-" + name + ".csv",
                                 java.nio.charset.StandardCharsets.UTF_8)
                         .build().toString())
                 .contentType(MediaType.parseMediaType("text/csv;charset=UTF-8"))

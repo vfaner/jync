@@ -8,6 +8,12 @@
         <p class="sub" th:if="${project.description}" th:text="${project.description}">description</p>
     </div>
     <div class="page-actions">
+        <!--/* 导出配置 CSV：一行可直接改后再导入的模板，2000 张表不必重头填 */-->
+        <a class="btn btn-ghost btn-sm"
+           th:href="@{/projects/{id}/export-csv(id=${project.id})}">
+            <svg class="ico"><use href="#download"/></svg>
+            <span th:text="#{project.exportCsv}">Export config CSV</span>
+        </a>
         <!--/* 转换复审入口：只在项目已配好两端时才有意义 */-->
         <a class="btn btn-ghost btn-sm"
            th:if="${project.sourceDbId != null and project.targetDbId != null}"

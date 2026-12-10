@@ -56,7 +56,7 @@ public class BulkConnectionCsvService {
     }
 
     public BulkImportResult importCsv(InputStream input, AccessGuard actor) throws IOException {
-        CsvRows csv = CsvRows.parse(input)
+        CsvRows csv = CsvRows.parseAny(input)
                 .mapHeaders(header -> CsvTemplate.canonical(header, ZH));
         requireHeaders(csv);
         if (csv.rows().size() > MAX_ROWS) {
@@ -120,15 +120,16 @@ public class BulkConnectionCsvService {
         if (value == null || value.isBlank()) {
             return type.getDefaultPort();
         }
+        int port;
         try {
-            int port = Integer.parseInt(value.trim());
-            if (port < 1 || port > 65535) {
-                throw new IllegalArgumentException("error.csv.port.invalid:" + value);
-            }
-            return port;
+            port = Integer.parseInt(value.trim());
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("error.csv.port.invalid:" + value);
         }
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException("error.csv.port.invalid:" + value);
+        }
+        return port;
     }
 
     private static BulkImportResult.RowError error(int line, String name, RuntimeException e) {
