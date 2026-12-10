@@ -110,6 +110,12 @@ public class DiagnosticBundleService {
     private final ObjectMapper mapper;
     private final DiagnosticRedactor redactor;
     private final SyncProperties properties;
+    /**
+     * 安全加固开启时把连接地址写进诊断包也要脱敏——"不暴露端口"不能只覆盖页面，
+     * 诊断包是最容易被转发的工件。缺席时按 FULL 处理（手工构造的测试）。
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.settings.ConnectionDetailsPolicy connectionDetails;
     private final String version;
     private final int port;
     private final long maxTotalBytes;
@@ -277,11 +283,18 @@ public class DiagnosticBundleService {
             map.put("type", name(c.getType()));
             map.put("dialectFamily", name(c.getDialectFamily()));
             map.put("role", name(c.getRole()));
-            map.put("host", c.getHost());
-            map.put("port", c.getPort());
+            boolean masked = connectionDetails != null
+                    && connectionDetails.level()
+                            != com.qqmu.jync.service.settings.ConnectionDetailsPolicy.Level.FULL;
+            map.put("host", masked
+                    ? com.qqmu.jync.util.ConnectionMask.host(c.getHost()) : c.getHost());
+            map.put("port", masked
+                    ? (c.getPort() == null ? null : "****") : c.getPort());
             map.put("databaseName", c.getDatabaseName());
             map.put("schemaName", c.getSchemaName());
-            map.put("username", c.getUsername());
+            map.put("username", masked
+                    ? com.qqmu.jync.util.ConnectionMask.username(c.getUsername())
+                    : c.getUsername());
             map.put("createdAt", c.getCreatedAt());
             map.put("updatedAt", c.getUpdatedAt());
             out.add(map);

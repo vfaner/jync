@@ -72,6 +72,8 @@ class SystemConfigViewTest {
     private UpdateCheckResolver updateCheckResolver;
     @MockitoBean
     private AiAvailability aiAvailability;
+    @MockitoBean
+    private com.qqmu.jync.service.settings.ConnectionDetailsPolicy connectionDetailsPolicy;
 
     private static RequestPostProcessor as(UserRole role) {
         AppUser user = new AppUser();
@@ -97,6 +99,8 @@ class SystemConfigViewTest {
         when(updateCheckResolver.isConfigControlled()).thenReturn(false);
         when(aiAvailability.isEnabled()).thenReturn(true);
         when(aiAvailability.isHardDisabled()).thenReturn(false);
+        when(connectionDetailsPolicy.level()).thenReturn(
+                com.qqmu.jync.service.settings.ConnectionDetailsPolicy.Level.FULL);
     }
 
     private String render(UserRole role, TlsPageState tls) throws Exception {

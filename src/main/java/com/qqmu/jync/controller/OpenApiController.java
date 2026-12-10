@@ -85,6 +85,9 @@ public class OpenApiController {
     private final BulkEtlCsvService etlBuilder;
     private final EtlBatchService batchService;
     private final ObjectMapper objectMapper;
+    /** Optional so the controller's unit tests keep their constructor (absent = FULL). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.settings.ConnectionDetailsPolicy connectionDetails;
 
     public OpenApiController(ProjectService projects, EtlTaskService etlTasks,
                              EtlTaskRepository etlTaskRepository, EtlRunRepository etlRuns,
@@ -407,8 +410,14 @@ public class OpenApiController {
             item.put("name", config.getName());
             item.put("type", config.getType().name());
             item.put("role", config.getRole() == null ? null : config.getRole().name());
-            item.put("host", config.getHost());
-            item.put("port", config.getPort());
+            // 安全加固开启后与页面同口径脱敏：接口消费方拿到的也是部分遮蔽的地址。
+            boolean masked = connectionDetails != null
+                    && connectionDetails.maskedFor(AccessGuard.current().role());
+            item.put("host", masked
+                    ? com.qqmu.jync.util.ConnectionMask.host(config.getHost())
+                    : config.getHost());
+            item.put("port", masked
+                    ? (config.getPort() == null ? null : "****") : config.getPort());
             item.put("databaseName", config.getDatabaseName());
             items.add(item);
         }
@@ -424,7 +433,12 @@ public class OpenApiController {
             item.put("id", target.getId());
             item.put("name", target.getName());
             item.put("mqType", target.getMqTypeOrDefault().name());
-            item.put("bootstrapServers", target.getBootstrapServers());
+            boolean masked = connectionDetails != null
+                    && connectionDetails.maskedFor(AccessGuard.current().role());
+            item.put("bootstrapServers", masked
+                    ? com.qqmu.jync.util.ConnectionMask.bootstrapServers(
+                            target.getBootstrapServers())
+                    : target.getBootstrapServers());
             item.put("topicTemplate", target.getTopicTemplate());
             items.add(item);
         }

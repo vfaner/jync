@@ -69,7 +69,10 @@
                     <tbody>
                     <tr th:each="target : ${targets}">
                         <td style="font-weight:600" th:text="${target.name}">events</td>
-                        <td class="mono small" th:text="${target.bootstrapServers}">localhost:9092</td>
+                        <td class="mono small"
+                            th:text="${maskDetails}
+                                     ? ${T(com.qqmu.jync.util.ConnectionMask).bootstrapServers(target.bootstrapServers)}
+                                     : ${target.bootstrapServers}">localhost:9092</td>
                         <td class="mono small" th:text="${target.topicTemplate}">jync-changes</td>
                         <td class="small">
                             <span class="badge badge-brand" th:text="${target.mqTypeOrDefault.name()}">KAFKA</span>

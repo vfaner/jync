@@ -244,6 +244,13 @@
 
         <!-- Tool's own metadata store -->
         <dependency>
+            <!-- 国密一期：SM4-GCM 存储加密与 SM3 摘要/HMAC 走 BouncyCastle，
+                 缺它时分发层与服务层都无法编译；版本钉在 1.80.2（本地仓库已有）。 -->
+            <groupId>org.bouncycastle</groupId>
+            <artifactId>bcprov-jdk18on</artifactId>
+            <version>1.80.2</version>
+        </dependency>
+        <dependency>
             <groupId>com.h2database</groupId>
             <artifactId>h2</artifactId>
             <scope>runtime</scope>

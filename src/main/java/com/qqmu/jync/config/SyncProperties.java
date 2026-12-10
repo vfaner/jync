@@ -37,6 +37,7 @@ public class SyncProperties {
         etl.workflowRetentionDays = Math.max(0, etl.workflowRetentionDays);
         etl.scriptTimeoutSeconds = Math.max(0, Math.min(86_400, etl.scriptTimeoutSeconds));
         migration.historyRetentionDays = Math.max(0, migration.historyRetentionDays);
+        cryptoSuite = "gm".equalsIgnoreCase(cryptoSuite) ? "gm" : "default";
     }
 
     private static int clamp(int value, int min, int max) {
@@ -412,6 +413,12 @@ public class SyncProperties {
     public static final String DEFAULT_CRYPTO_PASSWORD = "synctool-default-key-change-me";
 
     public static final String DEFAULT_CRYPTO_SALT = "5c0744940b5c369b";
+
+    /**
+     * 存储加密与摘要套件：{@code default}（AES-256-GCM / SHA-256）或 {@code gm}
+     * （SM4-GCM / SM3）。只影响新写入；存量 {@code enc:} 值按前缀自行识别，两种套件下都能读。
+     */
+    private String cryptoSuite = "default";
 
     private String cryptoPassword = DEFAULT_CRYPTO_PASSWORD;
 

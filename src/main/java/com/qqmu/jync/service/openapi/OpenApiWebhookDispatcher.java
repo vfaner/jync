@@ -48,12 +48,23 @@ import tools.jackson.databind.ObjectMapper;
 public class OpenApiWebhookDispatcher {
 
     public static final String SIGNATURE_HEADER = "X-Jync-Signature";
+    /**
+     * 国密套件下并行发出的 HMAC-SM3 签名头。旧头保持不变：开关一开就悄悄换签名会让所有
+     * 现有消费方立刻验签失败，所以两个头同时存在，由消费方自行选择。
+     */
+    public static final String SIGNATURE_HEADER_V2 = "X-Jync-Signature-V2";
     public static final String EVENT_HEADER = "X-Jync-Event";
     public static final String DELIVERY_HEADER = "X-Jync-Delivery";
     private static final long[] BACKOFF_MS = {500L, 2_000L};
 
     private final ApiWebhookRepository webhooks;
     private final CryptoUtil crypto;
+    /** Optional so hand-built tests keep their constructor; absent reads as the default suite. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.config.SyncProperties properties;
+    /** Runtime suite switch (系统配置); absent reads the yml value. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.settings.CryptoSuiteResolver suiteResolver;
     private final ObjectMapper objectMapper;
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5)).build();
@@ -218,6 +229,13 @@ public class OpenApiWebhookDispatcher {
                     .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
             if (secret != null && !secret.isBlank()) {
                 builder.header(SIGNATURE_HEADER, sign(body, secret));
+                com.qqmu.jync.service.settings.CryptoSuiteResolver resolver = suiteResolver;
+                boolean gm = resolver != null ? resolver.gm()
+                        : properties != null
+                                && "gm".equalsIgnoreCase(properties.getCryptoSuite());
+                if (gm) {
+                    builder.header(SIGNATURE_HEADER_V2, "sm3=" + signSm3(body, secret));
+                }
             }
             HttpResponse<Void> response = http.send(builder.build(),
                     HttpResponse.BodyHandlers.discarding());
@@ -228,6 +246,26 @@ public class OpenApiWebhookDispatcher {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return -1;
+        }
+    }
+
+    /** HMAC-SM3 in hex; the v2 header prefixes it with {@code sm3=} so consumers can tell. */
+    public static String signSm3(String body, String secret) {
+        com.qqmu.jync.util.CryptoProviders.ensure();
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSM3",
+                    org.bouncycastle.jce.provider.BouncyCastleProvider.PROVIDER_NAME);
+            mac.init(new javax.crypto.spec.SecretKeySpec(
+                    secret.getBytes(StandardCharsets.UTF_8), "HmacSM3"));
+            byte[] raw = mac.doFinal(body.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(raw.length * 2);
+            for (byte b : raw) {
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            throw new IllegalStateException("HMAC-SM3 is unavailable", e);
         }
     }
 

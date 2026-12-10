@@ -25,7 +25,8 @@
                             <tr><td class="muted" th:text="#{common.name}">Name</td>
                                 <td th:text="${kafkaTarget.name}">events</td></tr>
                             <tr><td class="muted" th:text="#{kafka.target.form.bootstrap}">Broker</td>
-                                <td class="mono small" th:text="${kafkaTarget.bootstrapServers}">localhost:9092</td></tr>
+                                <td class="mono small"
+                                    th:text="${kafkaTargetBootstrap ?: kafkaTarget.bootstrapServers}">localhost:9092</td></tr>
                             <tr><td class="muted" th:text="#{kafka.target.form.topic}">Topic</td>
                                 <td class="mono small" th:text="${kafkaTarget.topicTemplate}">jync-changes</td></tr>
                             <tr><td class="muted" th:text="#{kafka.targets.snapshot}">Sync mode</td>

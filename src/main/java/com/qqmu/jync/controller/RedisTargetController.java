@@ -25,6 +25,10 @@ import com.qqmu.jync.service.projection.redis.VerifyResult;
 @RequestMapping("/redis/targets")
 public class RedisTargetController {
 
+    /** Optional so the controller's view tests keep their constructor (absent = FULL). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.settings.ConnectionDetailsPolicy connectionDetails;
+
     private final RedisTargetService service;
 
     public RedisTargetController(RedisTargetService service) {
@@ -34,6 +38,9 @@ public class RedisTargetController {
     @GetMapping
     public String list(Model model) {
         model.addAttribute("targets", service.findAll());
+        // Redis 目标与 MQ 目标同一口径：安全加固开启或 viewer 视角下只显示部分地址。
+        model.addAttribute("maskDetails", connectionDetails != null
+                && connectionDetails.maskedFor(AccessGuard.current().role()));
         return "redis-targets";
     }
 

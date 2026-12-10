@@ -47,6 +47,9 @@ class KafkaTargetViewTest {
     @MockitoBean
     private KafkaTargetService kafkaTargets;
 
+    @MockitoBean
+    private com.qqmu.jync.service.settings.ConnectionDetailsPolicy connectionDetails;
+
     @Test
     void theListShowsTheTargetButNeverTheStoredSecret() throws Exception {
         KafkaTarget target = target();
@@ -59,6 +62,17 @@ class KafkaTargetViewTest {
         assertThat(page).contains("events").contains("kafka1:9092")
                 .doesNotContain("top-secret-cipher").doesNotContain("enc:");
         assertThat(KAFKA_TAB_ACTIVE.matcher(page).find()).isTrue();
+    }
+
+    @Test
+    void theBrokerAddressIsMaskedWhenTheSecurityPolicyAsksForIt() throws Exception {
+        when(kafkaTargets.findAll()).thenReturn(List.of(target()));
+        when(connectionDetails.maskedFor(any())).thenReturn(true);
+
+        String page = html(mvc.perform(get("/kafka/targets").with(as(UserRole.ADMIN)))
+                .andExpect(status().isOk()));
+
+        assertThat(page).contains("kafka1.***:****").doesNotContain("kafka1:9092");
     }
 
     @Test

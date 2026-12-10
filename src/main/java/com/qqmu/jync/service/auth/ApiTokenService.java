@@ -36,6 +36,16 @@ public class ApiTokenService {
     private static final long LAST_USED_THROTTLE_MS = 60_000L;
 
     private final ApiTokenRepository tokens;
+    /**
+     * 国密模式下新令牌用 SM3 摘要存储。可选注入：手工构造的测试与历史路径没有该配置，
+     * 按 SHA-256 处理；验证端两种摘要都会尝试，所以切换套件不会让旧令牌失效。
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.config.SyncProperties properties;
+    /** Runtime suite switch (系统配置); absent reads the yml value. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.settings.CryptoSuiteResolver suiteResolver;
+
     private final SecureRandom random = new SecureRandom();
     private final Map<Long, Long> lastUsedWrite = new ConcurrentHashMap<>();
 
@@ -64,7 +74,7 @@ public class ApiTokenService {
         ApiToken token = new ApiToken();
         token.setName(cleanName);
         token.setPrefix(plaintext.substring(0, 12));
-        token.setTokenHash(sha256(plaintext));
+        token.setTokenHash(hashFor(plaintext));
         token.setScopes(String.join(",", cleanScopes));
         token.setOwnerUsername(actor.username());
         token.setCreatedAt(Instant.now());
@@ -105,7 +115,11 @@ public class ApiTokenService {
         if (plaintext == null || !plaintext.startsWith(PREFIX_LITERAL)) {
             return Optional.empty();
         }
+        // Both digests are tried: tokens issued before a suite switch carry the other one.
         Optional<ApiToken> found = tokens.findByTokenHash(sha256(plaintext));
+        if (found.isEmpty()) {
+            found = tokens.findByTokenHash(sm3(plaintext));
+        }
         if (found.isEmpty()) {
             return Optional.empty();
         }
@@ -171,12 +185,35 @@ public class ApiTokenService {
         return hex(bytes);
     }
 
+    /** The digest new tokens are stored under: SM3 when the runtime suite is {@code gm}. */
+    private String hashFor(String value) {
+        com.qqmu.jync.service.settings.CryptoSuiteResolver resolver = suiteResolver;
+        boolean gm = resolver != null ? resolver.gm()
+                : properties != null && "gm".equalsIgnoreCase(properties.getCryptoSuite());
+        return gm ? sm3(value) : sha256(value);
+    }
+
     public static String sha256(String value) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             return hex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
         } catch (java.security.NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is unavailable", e);
+        }
+    }
+
+    /**
+     * SM3 digest, 256 bits — the same hex length as SHA-256, so the existing hash column and
+     * its unique index need no migration.
+     */
+    public static String sm3(String value) {
+        com.qqmu.jync.util.CryptoProviders.ensure();
+        try {
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance(
+                    "SM3", org.bouncycastle.jce.provider.BouncyCastleProvider.PROVIDER_NAME);
+            return hex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            throw new IllegalStateException("SM3 is unavailable", e);
         }
     }
 

@@ -45,9 +45,25 @@ public class DatabaseConfigController {
     private final DatabaseConfigService service;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private BulkConnectionCsvService csvImport;
+    /**
+     * Optional so the hand-built controller tests keep their one-arg constructor: without the
+     * policy no masking happens, which is exactly the FULL behaviour they were written for.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.settings.ConnectionDetailsPolicy connectionDetails;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.AdminAuditService audit;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.context.MessageSource messages;
 
     public DatabaseConfigController(DatabaseConfigService service) {
         this.service = service;
+    }
+
+    /** Masking state for the current caller, shared by the list and the reveal endpoint. */
+    private boolean maskDetails() {
+        return connectionDetails != null
+                && connectionDetails.maskedFor(AccessGuard.current().role());
     }
 
     @GetMapping
@@ -66,7 +82,54 @@ public class DatabaseConfigController {
         model.addAttribute("targetCount", service.countByRole(ConnectionRole.TARGET));
         model.addAttribute("sourcePage", sourcePage);
         model.addAttribute("targetPage", targetPage);
+        model.addAttribute("maskDetails", maskDetails());
+        // STRICT offers no reveal on the list at all: the edit form is the deliberate path.
+        model.addAttribute("strictReveal", connectionDetails != null
+                && connectionDetails.strictFor(AccessGuard.current().role()));
         return "database-configs";
+    }
+
+    /**
+     * Reveals one masked endpoint to the current caller and records who looked.
+     *
+     * <p>A one-click POST in MASKED mode, plus the signed-in account's password in STRICT mode.
+     * The value is flashed back to the list as a one-shot message rather than being re-rendered
+     * into the row — the next page load is masked again, which is what makes the reveal
+     * "temporary" instead of "off".
+     */
+    @PostMapping("/{id}/reveal")
+    public String reveal(@PathVariable Long id, RedirectAttributes flash) {
+        com.qqmu.jync.service.auth.AccessGuard guard = AccessGuard.current();
+        DatabaseConfig config = service.findById(id).orElse(null);
+        if (config == null) {
+            flash.addFlashAttribute("error", "error.connection.missing");
+            return "redirect:/databases";
+        }
+        guard.requireEditable(config.getOwnerUsername());
+        String back = config.getRole() == ConnectionRole.TARGET
+                ? "redirect:/databases?view=TARGET" : "redirect:/databases?view=SOURCE";
+        if (connectionDetails == null || !connectionDetails.maskedFor(guard.role())) {
+            return back;   // nothing is masked for this caller
+        }
+        if (connectionDetails.strictFor(guard.role())) {
+            // No reveal on the list in STRICT mode; the button is not rendered, and a hand-made
+            // POST is answered with the same silent redirect rather than an error loop.
+            return back;
+        }
+        if (audit != null) {
+            audit.record(com.qqmu.jync.model.AuditAction.CONNECTION_DETAILS_REVEAL,
+                    com.qqmu.jync.service.audit.AuditDetail.of(
+                            "audit.detail.connectionReveal", config.getName()));
+        }
+        String address = config.getHost() == null || config.getHost().isBlank() ? ""
+                : config.getHost() + (config.getPort() == null ? "" : ":" + config.getPort());
+        String notice = messages == null
+                ? "msg.connection.revealed"
+                : messages.getMessage("msg.connection.revealed",
+                        new Object[]{config.getName(), address},
+                        org.springframework.context.i18n.LocaleContextHolder.getLocale());
+        flash.addFlashAttribute("message", notice);
+        return back;
     }
 
     @GetMapping("/import/template")

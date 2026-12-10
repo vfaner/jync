@@ -9,6 +9,19 @@ public enum SystemSettingKey {
     /** Whether Jync asks GitHub/Gitee for newer releases; see {@code UpdateCheckResolver}. */
     UPDATE_CHECK_ENABLED("update-check.enabled"),
 
+    /**
+     * How much of a connection's endpoint is shown: {@code full} / {@code masked} /
+     * {@code strict}; see {@link ConnectionDetailsPolicy}. Stored as a raw string because the
+     * boolean accessors of this enum cannot express three states.
+     */
+    SECURITY_CONNECTION_DETAILS("security.connection-details"),
+
+    /**
+     * 存储加密与摘要套件：{@code default} 或 {@code gm}；见 {@link CryptoSuiteResolver}。
+     * Raw string for the same reason as the connection-details level.
+     */
+    SECURITY_CRYPTO_SUITE("security.crypto-suite"),
+
     /** Whether the AI assistant is on; see {@code AiAvailability}. */
     AI_ENABLED("ai.enabled"),
 

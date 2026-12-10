@@ -15,7 +15,7 @@
 
         <div class="field" th:if="${redisTarget != null}">
             <label th:text="#{redis.projection.target}">Redis target</label>
-            <div class="mono" th:text="|${redisTarget.name} · ${redisTarget.host}:${redisTarget.port}|">cache-1 · redis.local:6379</div>
+            <div class="mono" th:text="${redisTargetDisplay}">cache-1 · redis.local:6379</div>
         </div>
 
         <div class="field">

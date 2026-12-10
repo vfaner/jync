@@ -19,6 +19,10 @@ import com.qqmu.jync.service.kafka.KafkaTargetService;
 @RequestMapping("/kafka/targets")
 public class KafkaTargetController {
 
+    /** Optional so the controller's view tests keep their constructor (absent = FULL). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.settings.ConnectionDetailsPolicy connectionDetails;
+
     /** Upper bound on one health request, so a crafted id list cannot become a scan. */
     private static final int MAX_HEALTH_IDS = 40;
 
@@ -57,6 +61,9 @@ public class KafkaTargetController {
     @GetMapping
     public String list(Model model) {
         model.addAttribute("targets", service.findAll());
+        // Broker 地址与数据库地址同一口径：安全加固开启或 viewer 视角下部分遮蔽。
+        model.addAttribute("maskDetails", connectionDetails != null
+                && connectionDetails.maskedFor(AccessGuard.current().role()));
         return "kafka-targets";
     }
 

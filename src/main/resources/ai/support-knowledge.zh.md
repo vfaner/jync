@@ -420,6 +420,7 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 修改取数 SQL 或变量定义后从 0 重新开始。适合按运行次数推进窗口的取数，
 例如 `WHERE slot = ${runIndex}` 或 `WHERE ts >= DATE_SUB('${datetime}', INTERVAL 1 HOUR)`。
 
+- **源与目标「看起来同库」**：同一个连接行不能同时当源和目标（保存即拒绝）。两个连接行指向同一库、不同 schema、甚至两台实例上的同名表都是允许的——清洗旧表写新表这类方向只要**源 SQL 不读取目标表**就能跑；只有「确认是同一个库 + 源 SQL 读了写入表」才拒绝（`error.etl.same.table`）。批量任务按同名表复制，因此同端点仍然整体拒绝。Oracle 账号读不到 `V$DATABASE` 时物理身份按未知处理（不再退回可比字段），避免同镜像容器被误判为同一个库。
 ## ETL 运行方式与断点续跑
 
 - 写入方式：覆盖（清空重写）、追加、范围覆盖（按范围条件删除后写入）、主键更新（按 upsert_key_columns 存在则更新，否则插入）。
@@ -721,6 +722,9 @@ MongoDB 外，驱动随包内置。这些厂商需要自备 JDBC jar 并在连�
 - 直接暴露 8080 又没上传证书时不要开启强制 HTTPS，否则除本机回环外全部 403。
 - HTTPS 生效时响应带 HSTS；所有响应带 CSP、Referrer-Policy、Permissions-Policy 与 X-Frame-Options。
 - 嵌入 iframe 需要 HTTPS，并同时设置 JYN_COOKIE_SECURE=true 与 JYN_COOKIE_SAME_SITE=None。
+
+- **连接信息脱敏（安全加固）**：系统配置 → 安全加固 可把连接信息展示设为「完整 / 脱敏 / 严格」。脱敏后数据库连接 / Redis 与消息队列目标列表、项目详情中的目标卡片、性能页头部、Kafka 源项目页、只读 API 与诊断包里的主机、端口与账号只显示部分内容（如 `10.20.*.*:****`），编辑表单仍显示真实值；列表行上的「暂时显示」回显一次并写入审计 `CONNECTION_DETAILS_REVEAL`；严格档列表不提供揭示入口，真实地址只在编辑页可见；viewer 角色无论设置哪一档都只看脱敏值。
+- **国密一期（SM4/SM3）**：系统配置 → 安全加固 的「加密套件」可直接切换（默认 AES-256-GCM / SHA-256，切到国密即 SM4-GCM / SM3，保存后下一次写入生效，无需重启；application.yml 的 `sync.crypto-suite` 只作默认值）。新写入的连接密码 / AI 密钥用 SM4-GCM（`enc:sm4:` 前缀），API 令牌摘要用 SM3，Webhook 额外发出 `X-Jync-Signature-V2: sm3=…` 并行签名头（旧 SHA-256 头保留）；存量 `enc:` 值与旧令牌两种套件下都能读，切换无需迁移数据。SM2 未使用，国密 TLS 不在应用内终结（由前置网关承担）。
 
 ## 元数据库迁移与配置包
 

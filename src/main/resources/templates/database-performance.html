@@ -19,7 +19,9 @@
             <h1 th:text="${config.name}">Connection</h1>
             <p class="sub">
                 <span th:text="${config.type}">MYSQL</span>
-                <span th:text="|· ${config.host}:${config.port}|">· host:port</span>
+                <span th:text="${maskDetails}
+                               ? |· ${T(com.qqmu.jync.util.ConnectionMask).address(config.host, config.port)}|
+                               : |· ${config.host}:${config.port}|">· host:port</span>
             </p>
         </div>
         <div class="page-actions">

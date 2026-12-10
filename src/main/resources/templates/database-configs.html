@@ -134,11 +134,21 @@
                             <span class="badge badge-brand"
                                   th:text="#{${'db.type.' + config.type.name()}}">MySQL</span>
                         </td>
+                        <!-- 系统配置 → 安全加固 打开脱敏后，地址与账号按 ConnectionMask 部分遮蔽；
+                             真实值经「暂时显示」按钮（审计）回显一次。viewer 无论开关如何都脱敏。 -->
                         <td class="mono small"
-                            th:text="${config.host != null and !config.host.isEmpty()}
-                                     ? |${config.host}:${config.port}| : '—'">host</td>
+                            th:text="${config.host == null or #strings.isEmpty(config.host)}
+                                     ? '—'
+                                     : (${maskDetails}
+                                        ? ${T(com.qqmu.jync.util.ConnectionMask).address(config.host, config.port)}
+                                        : ${config.host + (config.port == null ? '' : ':' + config.port)})">host</td>
                         <td class="mono small" th:text="${config.databaseName ?: '—'}">db</td>
-                        <td class="mono small" th:text="${config.username ?: '—'}">user</td>
+                        <td class="mono small"
+                            th:text="${config.username == null or #strings.isEmpty(config.username)}
+                                     ? '—'
+                                     : (${maskDetails}
+                                        ? ${T(com.qqmu.jync.util.ConnectionMask).username(config.username)}
+                                        : ${config.username})">user</td>
                         <td th:if="${canWrite}">
                             <div class="btn-row" style="justify-content:flex-end"
                                  th:if="${access.canEdit(config.ownerUsername)}">
@@ -148,6 +158,15 @@
                                         th:title="#{common.test}">
                                     <svg class="ico"><use href="#plug"/></svg>
                                 </button>
+                                <!-- 脱敏档才有揭示入口：一次点击回显真实地址并写审计；STRICT 档
+                                     列表不提供揭示，真实值只在编辑页可见。 -->
+                                <form method="post" style="display:inline"
+                                      th:if="${maskDetails and not strictReveal}"
+                                      th:action="@{/databases/{id}/reveal(id=${config.id})}">
+                                    <button type="submit" class="btn-icon" th:title="#{db.reveal}">
+                                        <svg class="ico"><use href="#eye"/></svg>
+                                    </button>
+                                </form>
                                 <a class="btn-icon" th:href="@{/databases/{id}/performance(id=${config.id})}"
                                    th:title="#{metrics.openDb}"><svg class="ico"><use href="#graph-up"/></svg></a>
                                 <a class="btn-icon" th:href="@{/databases/{id}/edit(id=${config.id})}"

@@ -39,6 +39,17 @@ class OpenApiWebhookDispatcherTest {
         assertThat(signature).isNotEqualTo(signatureOf("body2", "secret"));
     }
 
+    /** 国密套件并行发出的第二个签名头：同长度 hex、随 body 与密钥变化，旧头不受影响。 */
+    @Test
+    void theSm3SignatureIsStableAndIndependentOfTheSha256One() {
+        String sm3 = OpenApiWebhookDispatcher.signSm3("body", "secret");
+
+        assertThat(sm3).hasSize(64).isEqualTo(
+                OpenApiWebhookDispatcher.signSm3("body", "secret"));
+        assertThat(sm3).isNotEqualTo(OpenApiWebhookDispatcher.signSm3("body2", "secret"));
+        assertThat(sm3).isNotEqualTo(OpenApiWebhookDispatcher.sign("body", "secret"));
+    }
+
     @Test
     void aTestDeliveryReachesALocalReceiverWithTheSignatureHeader() throws Exception {
         List<String> signatures = new ArrayList<>();

@@ -42,6 +42,9 @@ public class DatabasePerformanceController {
 
     private final DatabaseConfigService databaseConfigService;
     private final MetricsQueryService metricsQueryService;
+    /** Optional so the view tests keep their two-arg constructor (absent = FULL). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.settings.ConnectionDetailsPolicy connectionDetails;
 
     public DatabasePerformanceController(DatabaseConfigService databaseConfigService,
                                          MetricsQueryService metricsQueryService) {
@@ -64,6 +67,9 @@ public class DatabasePerformanceController {
         model.addAttribute("config", config);
         model.addAttribute("metrics", view);
         model.addAttribute("metricsRange", window.key());
+        // 与连接列表同一条口径：viewer 永远脱敏，「安全加固」开启后管理员也脱敏。
+        model.addAttribute("maskDetails", connectionDetails != null
+                && connectionDetails.maskedFor(AccessGuard.current().role()));
         // Drives the placeholder: with none of the four runtime figures readable, the page says
         // so instead of drawing four zeros that would claim a perfectly idle database.
         model.addAttribute("runtimeSupported", hasRuntimeFigures(view));

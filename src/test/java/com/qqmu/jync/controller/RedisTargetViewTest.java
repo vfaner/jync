@@ -60,6 +60,9 @@ class RedisTargetViewTest {
     @MockitoBean
     private DatabaseConfigService databaseConfigs;
 
+    @MockitoBean
+    private com.qqmu.jync.service.settings.ConnectionDetailsPolicy connectionDetails;
+
     @Test
     void theListShowsTheTargetButNeverTheStoredSecret() throws Exception {
         RedisTarget target = target();
@@ -72,6 +75,17 @@ class RedisTargetViewTest {
         assertThat(page).contains("cache-1").contains("127.0.0.1")
                 .doesNotContain("top-secret-cipher")
                 .doesNotContain("enc:");
+    }
+
+    @Test
+    void theEndpointIsMaskedWhenTheSecurityPolicyAsksForIt() throws Exception {
+        when(redisTargets.findAll()).thenReturn(List.of(target()));
+        when(connectionDetails.maskedFor(any())).thenReturn(true);
+
+        String page = html(mvc.perform(get("/redis/targets").with(as(UserRole.ADMIN)))
+                .andExpect(status().isOk()));
+
+        assertThat(page).contains("127.0.*.*:****").doesNotContain("127.0.0.1:6379");
     }
 
     @Test

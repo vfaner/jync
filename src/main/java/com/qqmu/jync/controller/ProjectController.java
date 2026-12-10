@@ -76,6 +76,15 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class ProjectController {
 
+    /** Optional so the controller's view tests keep their constructor (absent = FULL). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.settings.ConnectionDetailsPolicy connectionDetails;
+
+    private boolean maskEndpoints() {
+        return connectionDetails != null
+                && connectionDetails.maskedFor(AccessGuard.current().role());
+    }
+
     /** Project names cap at 128 in the service; a clone's suffix must not push past it. */
     private static final int PROJECT_NAME_MAX_LENGTH = 128;
 
@@ -480,6 +489,14 @@ public class ProjectController {
                 || kafkaTargetService == null ? null
                 : kafkaTargetService.find(project.getSourceKafkaId()).orElse(null);
         model.addAttribute("sourceKafka", source);
+        // 显示串在服务端拼好：脱敏时 Broker 地址走 ConnectionMask，模板不必再写分支。
+        boolean masked = connectionDetails != null
+                && connectionDetails.maskedFor(AccessGuard.current().role());
+        model.addAttribute("sourceKafkaDisplay", source == null ? null
+                : source.getName() + " · " + (masked
+                        ? com.qqmu.jync.util.ConnectionMask.bootstrapServers(
+                                source.getBootstrapServers())
+                        : source.getBootstrapServers()));
         model.addAttribute("mqType", project.getSourceKindOrDefault().name()
                 .equals("ROCKETMQ") ? "ROCKETMQ" : "KAFKA");
         String targetName = null;
@@ -774,6 +791,17 @@ public class ProjectController {
                 && project.getTargetKafkaId() != null && kafkaTargetService != null
                 ? kafkaTargetService.find(project.getTargetKafkaId()).orElse(null) : null;
         model.addAttribute("kafkaTarget", kafkaTarget);
+        // 详情页同样遵守安全加固：viewer 在任何档位下都不应看到目标端真实地址。
+        boolean masked = maskEndpoints();
+        model.addAttribute("redisTargetDisplay", redisTarget == null ? null
+                : redisTarget.getName() + " · " + (masked
+                        ? com.qqmu.jync.util.ConnectionMask.address(
+                                redisTarget.getHost(), redisTarget.getPort())
+                        : redisTarget.getHost() + ":" + redisTarget.getPort()));
+        model.addAttribute("kafkaTargetBootstrap", kafkaTarget == null ? null
+                : (masked ? com.qqmu.jync.util.ConnectionMask.bootstrapServers(
+                        kafkaTarget.getBootstrapServers())
+                        : kafkaTarget.getBootstrapServers()));
         // Drives the disabled state of start/sync-now plus the reason shown on the page.
         model.addAttribute("noSyncWorkMessage", noSyncWorkMessage(project, config));
         model.addAttribute("startBlockedMessage", startBlockedMessage(project, config));
@@ -1272,8 +1300,15 @@ public class ProjectController {
                             ? "ROCKETMQ" : "KAFKA")
                     : (target == null || target.getType() == null
                             ? null : target.getType().name()));
-            row.put("endpoint", kafka != null ? kafka.getBootstrapServers()
-                    : (target == null ? null : target.getHost() + ":" + target.getPort()));
+            String endpoint = kafka != null ? kafka.getBootstrapServers()
+                    : (target == null ? null : target.getHost() + ":" + target.getPort());
+            if (endpoint != null && maskEndpoints()) {
+                endpoint = kafka != null
+                        ? com.qqmu.jync.util.ConnectionMask.bootstrapServers(endpoint)
+                        : com.qqmu.jync.util.ConnectionMask.address(
+                                target.getHost(), target.getPort());
+            }
+            row.put("endpoint", endpoint);
             row.put("primary", targetId > 0
                     && java.util.Objects.equals(targetId, project.getTargetDbId()));
             row.put("ageSeconds", null);
@@ -1435,9 +1470,14 @@ public class ProjectController {
                 && project.getTargetKindOrDefault() == SyncTargetKind.KAFKA;
         model.addAttribute("project", project);
         model.addAttribute("isKafkaTarget", isKafkaTarget);
-        model.addAttribute("kafkaTarget", isKafkaTarget && project.getTargetKafkaId() != null
-                && kafkaTargetService != null
-                ? kafkaTargetService.find(project.getTargetKafkaId()).orElse(null) : null);
+        com.qqmu.jync.model.KafkaTarget cardKafka = isKafkaTarget
+                && project.getTargetKafkaId() != null && kafkaTargetService != null
+                ? kafkaTargetService.find(project.getTargetKafkaId()).orElse(null) : null;
+        model.addAttribute("kafkaTarget", cardKafka);
+        model.addAttribute("kafkaTargetBootstrap", cardKafka == null ? null
+                : (maskEndpoints() ? com.qqmu.jync.util.ConnectionMask.bootstrapServers(
+                        cardKafka.getBootstrapServers())
+                        : cardKafka.getBootstrapServers()));
         CdcRuntimeStats stats = isKafkaTarget ? cdcConsumerManager.statsFor(id) : null;
         model.addAttribute("cdcStats", stats == null ? null : stats.snapshot());
         return "project-detail/mq-target :: mq-card";

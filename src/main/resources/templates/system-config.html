@@ -559,6 +559,98 @@
                 </div>
             </div>
 
+            <!-- 连接信息展示：三档脱敏。viewer 无论选哪档都只看得到脱敏值，
+                 开关决定 operator / admin 在列表、性能页、只读 API 与诊断包里看到什么。
+                 「暂时显示」按钮按需回显一次并写审计。 -->
+            <div class="card" data-sc-group="security">
+                <div class="card-head">
+                    <h2><svg class="ico"><use href="#shield-check"/></svg>
+                        <span th:text="#{systemConfig.connectionDetails}">Connection endpoints</span></h2>
+                </div>
+                <div class="card-body">
+                    <dl class="dl pairs">
+                        <div class="kv">
+                            <dt th:text="#{systemConfig.connectionDetailsCurrent}">Current level</dt>
+                            <dd>
+                                <span class="chip chip-ok" th:if="${connectionDetailsLevel == 'FULL'}"
+                                      th:text="#{systemConfig.connectionDetailsFull}">Full</span>
+                                <span class="chip" th:if="${connectionDetailsLevel == 'MASKED'}"
+                                      th:text="#{systemConfig.connectionDetailsMasked}">Masked</span>
+                                <span class="chip" th:if="${connectionDetailsLevel == 'STRICT'}"
+                                      th:text="#{systemConfig.connectionDetailsStrict}">Strict</span>
+                            </dd>
+                        </div>
+                    </dl>
+                    <p class="help" th:text="#{systemConfig.connectionDetailsHelp}">Masked hides host, port and account on lists, the performance header, read APIs and diagnostics; the edit form keeps the real values, and a per-row reveal is audited.</p>
+                    <form method="post" th:action="@{/system-config/connection-details}"
+                          style="margin-top:14px">
+                        <div class="radio-row">
+                            <label class="radio-inline">
+                                <input type="radio" name="level" value="FULL"
+                                       th:checked="${connectionDetailsLevel == 'FULL'}">
+                                <span th:text="#{systemConfig.connectionDetailsFull}">Full</span>
+                            </label>
+                            <label class="radio-inline">
+                                <input type="radio" name="level" value="MASKED"
+                                       th:checked="${connectionDetailsLevel == 'MASKED'}">
+                                <span th:text="#{systemConfig.connectionDetailsMasked}">Masked</span>
+                            </label>
+                            <label class="radio-inline">
+                                <input type="radio" name="level" value="STRICT"
+                                       th:checked="${connectionDetailsLevel == 'STRICT'}">
+                                <span th:text="#{systemConfig.connectionDetailsStrict}">Strict</span>
+                            </label>
+                        </div>
+                        <p class="help" th:text="#{systemConfig.connectionDetailsStrictHelp}"
+                           th:if="${connectionDetailsLevel == 'STRICT'}">Revealing an endpoint asks for your password again; every reveal is recorded in the audit log.</p>
+                        <div class="btn-row" style="margin-top:12px">
+                            <button class="btn btn-primary btn-sm" type="submit"
+                                    th:text="#{systemConfig.connectionDetailsSave}">Save</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+            <!-- 加密套件：运行时可切换，保存后下一次写入即生效（解析器 5 秒缓存 + 写后失效）。
+                 存量 enc: 值按前缀识别、令牌双摘要验证，切换不需要迁移数据。 -->
+            <div class="card" data-sc-group="security">
+                <div class="card-head">
+                    <h2><svg class="ico"><use href="#key"/></svg>
+                        <span th:text="#{systemConfig.cryptoSuite}">Encryption suite</span></h2>
+                </div>
+                <div class="card-body">
+                    <dl class="dl pairs">
+                        <div class="kv">
+                            <dt th:text="#{systemConfig.cryptoSuiteCurrent}">Current suite</dt>
+                            <dd>
+                                <span class="chip chip-ok" th:if="${cryptoSuite == 'gm'}"
+                                      th:text="#{systemConfig.cryptoSuiteGm}">SM4-GCM / SM3 (national crypto)</span>
+                                <span class="chip" th:unless="${cryptoSuite == 'gm'}"
+                                      th:text="#{systemConfig.cryptoSuiteDefault}">AES-256-GCM / SHA-256</span>
+                            </dd>
+                        </div>
+                    </dl>
+                    <p class="help" th:text="#{systemConfig.cryptoSuiteHelp}">Applies to new writes only: connection passwords and AI keys, API token digests and the webhook signature header. Existing ciphertext keeps decrypting and old tokens keep verifying, so switching needs no migration.</p>
+                    <form method="post" th:action="@{/system-config/crypto-suite}" style="margin-top:14px">
+                        <div class="radio-row">
+                            <label class="radio-inline">
+                                <input type="radio" name="suite" value="default"
+                                       th:checked="${cryptoSuite != 'gm'}">
+                                <span th:text="#{systemConfig.cryptoSuiteDefault}">AES-256-GCM / SHA-256</span>
+                            </label>
+                            <label class="radio-inline">
+                                <input type="radio" name="suite" value="gm"
+                                       th:checked="${cryptoSuite == 'gm'}">
+                                <span th:text="#{systemConfig.cryptoSuiteGm}">SM4-GCM / SM3 (national crypto)</span>
+                            </label>
+                        </div>
+                        <div class="btn-row" style="margin-top:12px">
+                            <button class="btn btn-primary btn-sm" type="submit"
+                                    th:text="#{systemConfig.connectionDetailsSave}">Save</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
         </div>
     </div>
 

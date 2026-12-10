@@ -54,7 +54,9 @@
                     <tr th:each="target : ${targets}">
                         <td style="font-weight:600" th:text="${target.name}">cache-1</td>
                         <td class="mono small"
-                            th:text="${target.host} + ':' + ${target.port}">127.0.0.1:6379</td>
+                            th:text="${maskDetails}
+                                     ? ${T(com.qqmu.jync.util.ConnectionMask).address(target.host, target.port)}
+                                     : ${target.host + ':' + target.port}">127.0.0.1:6379</td>
                         <td>
                             <span class="badge badge-brand" th:if="${target.clusterMode}"
                                   th:text="#{redis.targets.mode.cluster}">Cluster</span>

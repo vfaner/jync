@@ -88,6 +88,8 @@ class ConfigPackageControllerTest {
     /** The AI card shares this controller; its own switch is covered by SystemConfigViewTest. */
     @MockitoBean
     private AiAvailability aiAvailability;
+    @MockitoBean
+    private com.qqmu.jync.service.settings.ConnectionDetailsPolicy connectionDetailsPolicy;
 
     // --- export --------------------------------------------------------------------------
 

@@ -31,7 +31,7 @@
             <table class="tbl"><tbody>
             <tr>
                 <td class="muted" th:text="#{project.mqSource.broker}">Broker / NameServer</td>
-                <td class="mono" th:text="${sourceKafka != null ? sourceKafka.name + ' · ' + sourceKafka.bootstrapServers : '—'}">—</td>
+                <td class="mono" th:text="${sourceKafkaDisplay ?: '—'}">—</td>
             </tr>
             <tr>
                 <td class="muted" th:text="#{project.kafkaSource.topic}">Topic</td>

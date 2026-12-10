@@ -44,19 +44,29 @@ public class SystemConfigController {
     private final AdminAuditService audit;
     private final TlsCertificateService tls;
     private final AiAvailability aiAvailability;
+    private final com.qqmu.jync.service.settings.ConnectionDetailsPolicy connectionDetails;
+    /** Optional so the WebMvcTest slice keeps working; absent reads as the default suite. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.config.SyncProperties syncProperties;
+    /** 运行时可切换的加密套件；缺席时按 yml 的 sync.crypto-suite 展示。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.settings.CryptoSuiteResolver cryptoSuiteResolver;
 
     public SystemConfigController(RequireHttpsResolver requireHttps,
                                   UpdateCheckResolver updateCheck,
                                   SystemSettingService settings,
                                   AdminAuditService audit,
                                   TlsCertificateService tls,
-                                  AiAvailability aiAvailability) {
+                                  AiAvailability aiAvailability,
+                                  com.qqmu.jync.service.settings.ConnectionDetailsPolicy
+                                          connectionDetails) {
         this.requireHttps = requireHttps;
         this.updateCheck = updateCheck;
         this.settings = settings;
         this.audit = audit;
         this.tls = tls;
         this.aiAvailability = aiAvailability;
+        this.connectionDetails = connectionDetails;
     }
 
     @GetMapping("/system-config")
@@ -79,7 +89,64 @@ public class SystemConfigController {
         model.addAttribute("updateCheckConfigControlled", updateCheck.isConfigControlled());
         model.addAttribute("aiEnabled", aiAvailability.isEnabled());
         model.addAttribute("aiHardDisabled", aiAvailability.isHardDisabled());
+        model.addAttribute("connectionDetailsLevel", connectionDetails.level().name());
+        model.addAttribute("cryptoSuite", cryptoSuiteResolver != null
+                ? (cryptoSuiteResolver.gm() ? "gm" : "default")
+                : (syncProperties == null ? "default" : syncProperties.getCryptoSuite()));
         return "system-config";
+    }
+
+    /**
+     * Saves the storage-crypto suite (default / gm). Takes effect on the next write: the
+     * resolvers cache for a few seconds and are invalidated by the settings revision, so no
+     * restart is needed. Existing ciphertext keeps decrypting (prefix tells the algorithm),
+     * and API tokens are verified against both digests.
+     */
+    @PostMapping("/system-config/crypto-suite")
+    public String saveCryptoSuite(@RequestParam(required = false) String suite,
+                                  HttpServletRequest request,
+                                  RedirectAttributes flash) {
+        String normalized = suite == null ? "" : suite.trim().toLowerCase(
+                java.util.Locale.ROOT);
+        if (!java.util.Set.of("default", "gm").contains(normalized)) {
+            flash.addFlashAttribute("error", "error.systemConfig.setting.invalid");
+            return "redirect:/system-config";
+        }
+        Optional<String> previous = settings.find(SystemSettingKey.SECURITY_CRYPTO_SUITE);
+        settings.putValue(SystemSettingKey.SECURITY_CRYPTO_SUITE.key(), normalized);
+        audit.record(AuditAction.SYSTEM_SETTING_SAVE,
+                AuditDetail.of("audit.detail.systemSettingSave", AuditOrigin.of(request),
+                        SystemSettingKey.SECURITY_CRYPTO_SUITE.key(),
+                        previous.orElse(""), normalized));
+        flash.addFlashAttribute("message", "msg.systemConfig.cryptoSuite.saved");
+        return "redirect:/system-config";
+    }
+
+    /**
+     * Saves the connection-details level (full / masked / strict).
+     *
+     * <p>No lock-out: lowering the level is always allowed, and raising it cannot strand the
+     * administrator the way forced HTTPS can — the edit form keeps showing real endpoints, and
+     * the reveal endpoint re-checks the caller each time.
+     */
+    @PostMapping("/system-config/connection-details")
+    public String saveConnectionDetails(@RequestParam(required = false) String level,
+                                        HttpServletRequest request,
+                                        RedirectAttributes flash) {
+        String normalized = level == null ? "" : level.trim().toUpperCase(java.util.Locale.ROOT);
+        if (!java.util.Set.of("FULL", "MASKED", "STRICT").contains(normalized)) {
+            flash.addFlashAttribute("error", "error.systemConfig.setting.invalid");
+            return "redirect:/system-config";
+        }
+        Optional<String> previous = settings.find(SystemSettingKey.SECURITY_CONNECTION_DETAILS);
+        settings.putValue(SystemSettingKey.SECURITY_CONNECTION_DETAILS.key(),
+                normalized.toLowerCase(java.util.Locale.ROOT));
+        audit.record(AuditAction.SYSTEM_SETTING_SAVE,
+                AuditDetail.of("audit.detail.systemSettingSave", AuditOrigin.of(request),
+                        SystemSettingKey.SECURITY_CONNECTION_DETAILS.key(),
+                        previous.orElse(""), normalized));
+        flash.addFlashAttribute("message", "msg.systemConfig.connectionDetails.saved");
+        return "redirect:/system-config";
     }
 
     /**

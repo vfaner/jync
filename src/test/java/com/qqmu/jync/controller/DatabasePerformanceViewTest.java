@@ -65,6 +65,7 @@ class DatabasePerformanceViewTest {
     @Autowired private MockMvc mvc;
     @MockitoBean private DatabaseConfigService databaseConfigService;
     @MockitoBean private MetricsQueryService metricsQueryService;
+    @MockitoBean private com.qqmu.jync.service.settings.ConnectionDetailsPolicy connectionDetails;
 
     @Test
     void aViewerIsRefusedThePage() throws Exception {
@@ -77,6 +78,25 @@ class DatabasePerformanceViewTest {
     void aViewerIsRefusedTheJson() throws Exception {
         mvc.perform(get("/databases/{id}/metrics", CONNECTION).with(as(UserRole.VIEWER)))
                 .andExpect(status().is3xxRedirection());
+    }
+
+    @Test
+    void theHeaderAddressIsMaskedWhenTheSecurityPolicyAsksForIt() throws Exception {
+        DatabaseConfig config = new DatabaseConfig();
+        config.setId(CONNECTION);
+        config.setName("orders-prod");
+        config.setType(DatabaseType.MYSQL);
+        config.setRole(ConnectionRole.SOURCE);
+        config.setHost("10.20.30.40");
+        config.setPort(3306);
+        when(databaseConfigService.findById(CONNECTION)).thenReturn(Optional.of(config));
+        when(connectionDetails.maskedFor(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(true);
+        givenSample(true, null, 12, 30.0, 99.5, 0);
+
+        String html = page();
+
+        assertThat(html).contains("10.20.*.*:****").doesNotContain("10.20.30.40:3306");
     }
 
     @Test

@@ -431,6 +431,10 @@ sync:
   # stored secret under a generated key, promoting it to <name>.key once the rows commit.
   crypto-password: synctool-default-key-change-me
   crypto-salt: 5c0744940b5c369b
+  # 存储加密与摘要套件：default（AES-256-GCM / SHA-256）或 gm（SM4-GCM / SM3）。
+  # 只影响新写入；存量 enc: 值与旧 API 令牌按前缀/双摘要识别，两种套件下都能读，
+  # 切换后无需迁移数据。改动需重启。
+  crypto-suite: default
   ai:
     # AI-assisted procedure conversion. This is the only feature that can talk to anything
     # outside the two databases, and it stays inert until a provider is configured AND

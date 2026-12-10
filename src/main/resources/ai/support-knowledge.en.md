@@ -566,6 +566,7 @@ on save, precheck and run.
 unchanged by a failure (a retry reads the same value), and back to 0 after the extraction SQL or its
 variables change. It suits a window that advances by run, e.g. `WHERE slot = ${runIndex}`.
 
+- "Looks like the same database": one connection row cannot be source and target (refused at save). Two rows pointing at one database, at different schemas, or at same-named tables in two instances are all allowed — cleaning an old table into a new one only needs the source query to stay away from the target table. Only "confidently the same database AND the query reads the table it writes" is refused (error.etl.same.table). Batches copy table-to-table under the same name, so they keep the strict endpoint refusal. When an Oracle account cannot read V$DATABASE the physical identity is treated as unknown instead of falling back to comparable fields, so same-image containers are no longer mistaken for one database.
 ## ETL run modes and resume
 
 - Write modes: overwrite (clear and rewrite), append, range overwrite (delete by a range
@@ -1170,6 +1171,9 @@ External users keep only a session; they are not written to app_user and have no
 - HTTPS responses carry HSTS; all responses carry CSP, Referrer-Policy, Permissions-Policy and
   X-Frame-Options.
 - Embedding in an iframe needs HTTPS plus JYN_COOKIE_SECURE=true and JYN_COOKIE_SAME_SITE=None.
+
+- Connection-info masking (系统配置 → Security): the endpoint display can be Full, Masked or Strict. When masked, database/Redis/MQ target lists, project-detail target cards, the performance header, Kafka-source pages, read APIs and diagnostics show host, port and account partially (e.g. 10.20.*.*:****) while the edit form keeps real values; a per-row "reveal" returns one audited glimpse (audit action CONNECTION_DETAILS_REVEAL), and in strict mode the list offers no reveal at all — real endpoints are seen on the edit form only. A viewer never sees real endpoints regardless of the setting.
+- National crypto phase 1 (SM4/SM3): the suite is switchable on 系统配置 → Security (default AES-256-GCM / SHA-256; switch to SM4-GCM / SM3 and the next write uses it — no restart, sync.crypto-suite in application.yml is only the default). New connection passwords and AI keys are stored with SM4-GCM (enc:sm4: prefix), API token digests use SM3, and webhooks send an additional X-Jync-Signature-V2: sm3=... header (the SHA-256 header stays). Existing enc: values and old tokens keep working under either suite, so no data migration is needed. SM2 is unused and national-crypto TLS is terminated by a fronting gateway, not in-app.
 
 ## Metadata database migration and config package
 

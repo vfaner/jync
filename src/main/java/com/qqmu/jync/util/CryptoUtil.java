@@ -1,5 +1,14 @@
 package com.qqmu.jync.util;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.springframework.security.crypto.encrypt.TextEncryptor;
 import org.springframework.stereotype.Component;
 
@@ -32,13 +41,53 @@ public class CryptoUtil {
     private static final String DEFAULT_CRYPTO_PASSWORD = "synctool-default-key-change-me";
     private static final String DEFAULT_CRYPTO_SALT = "5c0744940b5c369b";
 
+    /**
+     * Versioned marker for SM4-GCM ciphertext. The bare {@code enc:} prefix stays AES: every
+     * value written before 国密一期 keeps decrypting, and the two formats are told apart by
+     * prefix rather than by trial decryption.
+     */
+    public static final String SM4_PREFIX = "enc:sm4:";
+
+    private static final int GCM_IV_BYTES = 12;
+    private static final int GCM_TAG_BITS = 128;
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    static {
+        CryptoProviders.ensure();
+    }
+
     private volatile TextEncryptor encryptor;
 
     /** True while the encryptor is still the publicly shipped default. */
     private volatile boolean usingDefaultKey;
 
+    /**
+     * The yml default, used only while no {@link CryptoSuiteResolver} is wired (early startup,
+     * hand-built tests). At runtime the 系统配置 switch decides, per write.
+     */
+    private final boolean configuredGm;
+
+    /**
+     * Runtime suite switch; optional so hand-built tests and very early beans fall back to the
+     * yml value. Cached inside the resolver, so this is a volatile read, not a query.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.settings.CryptoSuiteResolver suiteResolver;
+
+    /**
+     * 16-byte SM4 key derived from the same password/salt pair as the AES encryptor.
+     * Volatile for the same reason {@link #encryptor} is: key rotation rewrites it while
+     * sync threads may be encrypting, and a stale array would decrypt with the old key.
+     */
+    private volatile byte[] sm4Key;
+
     public CryptoUtil(SyncProperties properties) {
+        this.configuredGm = "gm".equalsIgnoreCase(properties.getCryptoSuite());
         applyKey(properties.getCryptoPassword(), properties.getCryptoSalt());
+        if (configuredGm) {
+            log.info("Crypto suite is set to gm: new secrets are written with SM4-GCM/SM3. "
+                    + "Existing enc: values keep decrypting with AES-256-GCM.");
+        }
         if (usingDefaultKey) {
             // Same treatment as the default-login-password banner: the built-in key is public
             // source, so anything "encrypted" with it is merely obfuscated.
@@ -52,6 +101,7 @@ public class CryptoUtil {
         // AES-256 GCM with a random IV per value, hex-encoded (the format legacy
         // Encryptors.delux wrote, so existing rows keep decrypting).
         this.encryptor = DeluxTextEncryptor.create(password, salt);
+        this.sm4Key = deriveSm4Key(password, salt);
         this.usingDefaultKey = DEFAULT_CRYPTO_PASSWORD.equals(password)
                 || DEFAULT_CRYPTO_SALT.equals(salt);
     }
@@ -84,8 +134,11 @@ public class CryptoUtil {
         // A user-typed plaintext slipping through here would have to start with the prefix
         // AND carry a valid AES-GCM tag for the current key, which the authentication tag
         // makes cryptographically negligible; canDecrypt is what makes the shortcut safe.
-        if (isEncrypted(plain) && canDecrypt(plain, current)) {
+        if (isEncrypted(plain) && canDecrypt(plain)) {
             return plain;
+        }
+        if (smSuite()) {
+            return SM4_PREFIX + sm4Encrypt(plain);
         }
         return PREFIX + current.encrypt(plain);
     }
@@ -97,6 +150,15 @@ public class CryptoUtil {
         if (!isEncrypted(stored)) {
             // Written before encryption was enabled, or the key changed. Use as-is.
             return stored;
+        }
+        if (stored.startsWith(SM4_PREFIX)) {
+            try {
+                return sm4Decrypt(stored.substring(SM4_PREFIX.length()));
+            } catch (Exception e) {
+                log.error("Failed to decrypt an SM4 value; the crypto key may have changed "
+                        + "since it was saved. Re-enter the password for this connection.");
+                throw new IllegalStateException("password.decrypt.failed", e);
+            }
         }
         TextEncryptor current = encryptor;
         try {
@@ -124,7 +186,7 @@ public class CryptoUtil {
         }
         String plain;
         try {
-            plain = encryptor.decrypt(stored.substring(PREFIX.length()));
+            plain = decrypt(stored);
         } catch (Exception e) {
             log.error("Failed to migrate a stored password; the crypto key does not match "
                     + "the ciphertext. Re-enter the password for this connection.");
@@ -137,12 +199,91 @@ public class CryptoUtil {
         return value != null && value.startsWith(PREFIX);
     }
 
-    private static boolean canDecrypt(String stored, TextEncryptor encryptor) {
+    /** Prefix-aware: an SM4 value is probed with SM4, a legacy value with AES. */
+    private boolean canDecrypt(String stored) {
         try {
-            encryptor.decrypt(stored.substring(PREFIX.length()));
+            if (stored.startsWith(SM4_PREFIX)) {
+                sm4Decrypt(stored.substring(SM4_PREFIX.length()));
+            } else {
+                encryptor.decrypt(stored.substring(PREFIX.length()));
+            }
             return true;
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /** Whether new values are written with the national-crypto suite right now. */
+    public boolean smSuite() {
+        com.qqmu.jync.service.settings.CryptoSuiteResolver resolver = suiteResolver;
+        return resolver != null ? resolver.gm() : configuredGm;
+    }
+
+    /**
+     * SM4 key = first 16 bytes of SM3(password + "|" + salt). The same password/salt pair
+     * already seeds the AES encryptor, so switching suites needs no extra key management.
+     */
+    private static byte[] deriveSm4Key(String password, String salt) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SM3", BouncyCastleProvider.PROVIDER_NAME)
+                    .digest((password + "|" + salt).getBytes(StandardCharsets.UTF_8));
+            byte[] key = new byte[16];
+            System.arraycopy(digest, 0, key, 0, key.length);
+            return key;
+        } catch (Exception e) {
+            throw new IllegalStateException("SM3 is unavailable", e);
+        }
+    }
+
+    private String sm4Encrypt(String plain) {
+        try {
+            byte[] iv = new byte[GCM_IV_BYTES];
+            RANDOM.nextBytes(iv);
+            Cipher cipher = Cipher.getInstance("SM4/GCM/NoPadding",
+                    BouncyCastleProvider.PROVIDER_NAME);
+            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(sm4Key, "SM4"),
+                    new GCMParameterSpec(GCM_TAG_BITS, iv));
+            byte[] ciphertext = cipher.doFinal(plain.getBytes(StandardCharsets.UTF_8));
+            byte[] out = new byte[iv.length + ciphertext.length];
+            System.arraycopy(iv, 0, out, 0, iv.length);
+            System.arraycopy(ciphertext, 0, out, iv.length, ciphertext.length);
+            return hex(out);
+        } catch (Exception e) {
+            throw new IllegalStateException("SM4 encryption failed", e);
+        }
+    }
+
+    private String sm4Decrypt(String hexCiphertext) throws Exception {
+        byte[] raw = unhex(hexCiphertext);
+        if (raw.length <= GCM_IV_BYTES) {
+            throw new IllegalArgumentException("ciphertext too short");
+        }
+        Cipher cipher = Cipher.getInstance("SM4/GCM/NoPadding",
+                BouncyCastleProvider.PROVIDER_NAME);
+        cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(sm4Key, "SM4"),
+                new GCMParameterSpec(GCM_TAG_BITS, raw, 0, GCM_IV_BYTES));
+        byte[] plain = cipher.doFinal(raw, GCM_IV_BYTES, raw.length - GCM_IV_BYTES);
+        return new String(plain, StandardCharsets.UTF_8);
+    }
+
+    private static String hex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+            sb.append(Character.forDigit(b & 0xF, 16));
+        }
+        return sb.toString();
+    }
+
+    private static byte[] unhex(String hex) {
+        int len = hex.length();
+        if ((len & 1) != 0) {
+            throw new IllegalArgumentException("odd hex length");
+        }
+        byte[] out = new byte[len / 2];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = (byte) Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16);
+        }
+        return out;
     }
 }
