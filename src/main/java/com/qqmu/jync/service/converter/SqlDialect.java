@@ -409,6 +409,20 @@ public interface SqlDialect {
     }
 
     /**
+     * Decorates a plain batched INSERT so the server loads it through its direct-path (above
+     * the high-water mark, buffer-cache bypassing) channel. Advisory by design: engines that
+     * cannot honour the hint ignore it and keep the conventional path, so the decorated
+     * statement never fails where the plain one would have worked. The default is a no-op.
+     *
+     * <p>Direct-path loading skips INSERT triggers and takes an exclusive table lock until
+     * commit — acceptable on a first-pass baseline into a quiescent target, which is the
+     * only shape this is ever applied to.
+     */
+    default String directPathInsertSql(String insertSql) {
+        return insertSql;
+    }
+
+    /**
      * Translates a source column's type into this dialect.
      *
      * @param column     the source column, including size and scale

@@ -448,6 +448,9 @@ sync:
   pg-copy-baseline: true
   # SQL Server 基线 SQLServerBulkCopy 快路径；段失败自动回落批量 upsert。
   mssql-bulk-baseline: true
+  # Oracle 基线首趟 INSERT 附加 APPEND_VALUES 直接路径提示（绕过缓冲区缓存，大表快数倍）。
+  # 注意：直接路径跳过 INSERT 触发器并在提交前持表级排他锁，目标表带触发器时请关闭。
+  oracle-direct-path-baseline: true
   ai:
     # AI-assisted procedure conversion. This is the only feature that can talk to anything
     # outside the two databases, and it stays inert until a provider is configured AND

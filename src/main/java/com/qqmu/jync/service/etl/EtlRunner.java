@@ -1154,7 +1154,9 @@ public class EtlRunner {
         } catch (Exception e) {
             log.warn("ETL task {} PG COPY segment failed; replaying {} buffered row(s) through "
                     + "the batched insert: {}", task.getId(), buffered.size(), e.toString());
-            target.rollback();
+            // The COPY may have failed because the connection died; a raw rollback() would
+            // then throw from inside this catch and mask the batched replay's own failure.
+            safeRollback(target);
             for (Object[] row : buffered) {
                 bindRow(insert, writeTypes, row, targetDialect, lobTracker, writeBlobFlags);
                 insert.addBatch();

@@ -827,6 +827,25 @@ public class OracleDialect extends AbstractSqlDialect {
         return getUpsertSql(schema, table, columns, pkColumns, types, false);
     }
 
+    /**
+     * APPEND_VALUES is the array-insert form of Oracle's direct-path load: rows land above
+     * the high-water mark straight into new blocks, bypassing the buffer cache — 2-5x on
+     * million-row baselines. Advisory like every hint: a shape Oracle cannot load directly
+     * (an IOT, a same-transaction read) silently degrades to the conventional insert.
+     *
+     * <p>Only ever applied to the first-pass INSERT shortcut (empty target, commit per
+     * batch): the exclusive table lock a direct-path load holds until COMMIT and the
+     * trigger bypass (direct-path skips INSERT triggers by design) are both acceptable
+     * exactly there and nowhere else. DM inherits this dialect but not the gate — its
+     * APPEND semantics differ, so 达梦 keeps batched inserts.
+     */
+    @Override
+    public String directPathInsertSql(String insertSql) {
+        return insertSql != null && insertSql.startsWith("INSERT INTO ")
+                ? "INSERT /*+ APPEND_VALUES */" + insertSql.substring("INSERT".length())
+                : insertSql;
+    }
+
     @Override
     public String getUpsertSql(String schema, String table, List<String> columns,
                                List<String> pkColumns, java.util.Map<String, Integer> types,

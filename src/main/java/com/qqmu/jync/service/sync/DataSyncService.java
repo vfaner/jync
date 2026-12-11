@@ -2508,13 +2508,17 @@ public class DataSyncService {
                     // its extra log line for a replayed row) instead.
                     boolean guardEmulated = guardReplayedRows && canGuard;
                     // COPY 快路径只在「首趟 INSERT 捷径 + 非模拟 upsert + 无流式 LOB 列 +
-                // 方言提供 COPY 语句 + 连接真是 pgjdbc」时启用；段失败回落批量 upsert，
-                // 块级重试仍走原生 upsert 吸收重复（insertFirst 只给 attempt 0）。
-                // commitEachBatch 为真（有主键）才走 COPY：无主键表整块一个事务，
-                // 段失败回滚会吞掉同块已 COPY 未提交的段，回落批量也补不回来。
+                // 方言提供 COPY 语句 + 配置类型就是原生 PG + 连接真是 pgjdbc」时启用；
+                // 段失败回落批量 upsert，块级重试仍走原生 upsert 吸收重复（insertFirst
+                // 只给 attempt 0）。commitEachBatch 为真（有主键）才走 COPY：无主键表
+                // 整块一个事务，段失败回滚会吞掉同块已 COPY 未提交的段，回落批量也补
+                // 不回来。类型闸不可省：RaseSQL/SeaboxSQL 等 PG 系预设直接复用
+                // org.postgresql.Driver，isWrapperFor 分不出来（与 ETL 路径同口径）。
                 String copySql = properties.isPgCopyBaseline() && insertFirst && !emulated
                         && commitEachBatch
                         && blobColumns.isEmpty() && !hasStreamLobType(typeByColumn)
+                        && ctx.getTargetConfig() != null
+                        && ctx.getTargetConfig().effectiveType() == DatabaseType.POSTGRESQL
                         ? ctx.getTargetDialect().getCopyInSql(
                                 ctx.getTargetSchema(), targetTable, sqlColumns)
                         : null;
@@ -2528,6 +2532,16 @@ public class DataSyncService {
                         && ctx.getTargetConfig() != null
                         && ctx.getTargetConfig().effectiveType() == DatabaseType.SQLSERVER
                         && SqlServerBulkCopyBridge.available(targetConn);
+                // Oracle 直接路径：装饰首趟 INSERT 捷径语句为 APPEND_VALUES（提示是建议
+                // 性的，不适用时优化器自动忽略）。目标表带 INSERT 触发器的部署应关闭
+                // sync.oracle-direct-path-baseline——直接路径按设计跳过触发器。达梦同族
+                // 方言但语义不同，类型闸只放原生 Oracle。
+                if (properties.isOracleDirectPathBaseline() && insertFirst && !emulated
+                        && commitEachBatch
+                        && ctx.getTargetConfig() != null
+                        && ctx.getTargetConfig().effectiveType() == DatabaseType.ORACLE) {
+                    upsertSql = ctx.getTargetDialect().directPathInsertSql(upsertSql);
+                }
                 total = pgCopy
                         // 渲染顺序与 COPY 列清单同源（sqlColumns），不跟 bindOrder 走：
                         // 今天 PG 的两者相同，但未来某个方言覆写 bindOrder 时 COPY 不能静默错位。

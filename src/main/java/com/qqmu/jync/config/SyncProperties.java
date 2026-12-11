@@ -437,6 +437,13 @@ public class SyncProperties {
      * 有主键、无流式 LOB 列）；段失败回落批量 upsert。关闭即全走批量。
      */
     private boolean mssqlBulkBaseline = true;
+    /**
+     * Oracle 基线的首趟 INSERT 捷径附加 /*+ APPEND_VALUES *&#47; 直接路径提示（仅原生
+     * Oracle 预置、有主键）：绕过缓冲区缓存直写高水位线之上，大表基线可快数倍。提示是
+     * 建议性的，不适用时优化器自动忽略；但直接路径会跳过 INSERT 触发器并在提交前持有
+     * 表级排他锁——目标表带触发器的场景应关闭本项。达梦虽同族但语义不同，不套用。
+     */
+    private boolean oracleDirectPathBaseline = true;
 
     private String cryptoPassword = DEFAULT_CRYPTO_PASSWORD;
 
