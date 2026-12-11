@@ -11,7 +11,8 @@
             <p class="sub" th:text="#{project.listHint}">Source-to-target synchronization projects</p>
         </div>
         <div class="page-actions" th:if="${canWrite}">
-            <a class="btn btn-ghost btn-sm" th:href="@{/projects/import/template}">
+            <a class="btn btn-ghost btn-sm" th:href="@{/projects/import/template}"
+               th:title="#{csv.template.xlsxHint}">
                 <svg class="ico"><use href="#download"/></svg><span th:text="#{csv.template.xlsx}">Template</span>
             </a>
             <form method="post" enctype="multipart/form-data" th:action="@{/projects/import}"
