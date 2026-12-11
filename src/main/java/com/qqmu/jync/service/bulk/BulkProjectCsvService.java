@@ -284,11 +284,12 @@ public class BulkProjectCsvService {
         SyncTargetKind targetKind = parseEnum(SyncTargetKind.class,
                 row.trimmed("targetKind"), SyncTargetKind.JDBC, "error.csv.targetKind.invalid");
         project.setTargetKind(targetKind);
+        DatabaseConfig jdbcSource = null;
         if (sourceKind == SyncSourceKind.JDBC) {
-            DatabaseConfig source = connections.findByName(row.trimmed("sourceConnection"))
+            jdbcSource = connections.findByName(row.trimmed("sourceConnection"))
                     .orElseThrow(() -> new IllegalArgumentException(
                             "error.csv.connection.missing:" + row.trimmed("sourceConnection")));
-            project.setSourceDbId(source.getId());
+            project.setSourceDbId(jdbcSource.getId());
         } else {
             MqType expected = sourceKind == SyncSourceKind.KAFKA
                     ? MqType.KAFKA : MqType.ROCKETMQ;
@@ -326,12 +327,11 @@ public class BulkProjectCsvService {
             if (com.qqmu.jync.service.CaptureStrategyParser.CDC_ALIAS
                     .equalsIgnoreCase(strategy.trim())) {
                 // 别名在导入时刻解析成该源唯一的日志引擎；源没有日志引擎则逐行报错。
-                DatabaseConfig src = connections.findByName(row.trimmed("sourceConnection"))
-                        .orElse(null);
+                // source 上面已经按名字解析过一次，这里直接复用，不再打第二次库。
                 config.setCaptureStrategy(
                         com.qqmu.jync.service.CaptureStrategyParser.resolveLogCdc(
-                                src == null ? null : src.effectiveType(),
-                                src == null ? null : src.resolvedFamily()));
+                                jdbcSource == null ? null : jdbcSource.effectiveType(),
+                                jdbcSource == null ? null : jdbcSource.resolvedFamily()));
             } else {
                 config.setCaptureStrategy(parseEnum(CaptureStrategy.class, strategy, null,
                         "error.csv.captureStrategy.invalid"));

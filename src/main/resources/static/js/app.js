@@ -607,6 +607,17 @@
             box.hidden = false;
             box.textContent = t((res && res.message) || 'error.unexpected');
           }
+        })
+        .catch(function () {
+          // 网络失败时 postJson 会 reject：不恢复按钮，弹窗就永远点不动。
+          form.dataset.pwBusy = '';
+          form.querySelectorAll('button[type="submit"]').forEach(function (b) {
+            b.disabled = false;
+          });
+          if (box) {
+            box.hidden = false;
+            box.textContent = t('error.unexpected');
+          }
         });
     }
   }, true);
