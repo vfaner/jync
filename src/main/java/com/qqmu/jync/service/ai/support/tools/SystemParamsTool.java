@@ -26,6 +26,11 @@ public class SystemParamsTool implements SupportTool {
         this.tuning = tuning;
     }
 
+    @Override
+    public boolean adminOnly() {
+        return true;
+    }
+
     public String name() {
         return "system_params";
     }

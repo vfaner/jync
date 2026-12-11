@@ -36,7 +36,7 @@ class SupportAssistantServiceTest {
     private SupportAssistantService service() {
         when(providers.activeProvider()).thenReturn(Optional.of(provider));
         when(providers.decryptKey(provider)).thenReturn("k");
-        when(registry.definitions()).thenReturn(List.of(Map.of(
+        when(registry.definitions(org.mockito.ArgumentMatchers.any())).thenReturn(List.of(Map.of(
                 "type", "function",
                 "function", Map.of(
                         "name", "search_docs",

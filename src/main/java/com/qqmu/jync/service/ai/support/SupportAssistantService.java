@@ -570,7 +570,7 @@ public class SupportAssistantService {
             turns.add(AiChatClient.Turn.user(message));
             ToolContext ctx = new ToolContext(actor, language);
 
-            List<AiChatClient.ToolSpec> tools = specs();
+            List<AiChatClient.ToolSpec> tools = specs(actor);
             boolean toolMode = !tools.isEmpty();
             boolean announcedFallback = false;
             boolean nudged = false;
@@ -1027,9 +1027,9 @@ public class SupportAssistantService {
         return call.id() == null || call.id().isBlank() ? call.name() + "#" + index : call.id();
     }
 
-    private List<AiChatClient.ToolSpec> specs() {
+    private List<AiChatClient.ToolSpec> specs(AccessGuard actor) {
         List<AiChatClient.ToolSpec> specs = new ArrayList<>();
-        for (Map<String, Object> def : registry.definitions()) {
+        for (Map<String, Object> def : registry.definitions(actor)) {
             @SuppressWarnings("unchecked")
             Map<String, Object> fn = (Map<String, Object>) def.get("function");
             @SuppressWarnings("unchecked")

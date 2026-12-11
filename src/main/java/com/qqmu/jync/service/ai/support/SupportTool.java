@@ -8,6 +8,16 @@ import tools.jackson.databind.JsonNode;
 /** One read-only capability the support assistant may invoke. */
 public interface SupportTool {
 
+    /**
+     * Tools that only ADMIN may even see: their schema is filtered out of the model's tool
+     * list for other roles (the execute-time check stays as the authoritative gate). A
+     * viewer otherwise pays the description's prompt tokens and can burn a turn on a call
+     * that can only answer "access denied".
+     */
+    default boolean adminOnly() {
+        return false;
+    }
+
     String name();
 
     /** English description shown to the model; not a user-facing string. */

@@ -57,6 +57,11 @@ public class ClusterStatusTool implements SupportTool {
         this.nodeState = nodeState;
     }
 
+    @Override
+    public boolean adminOnly() {
+        return true;
+    }
+
     public String name() {
         return "cluster_status";
     }

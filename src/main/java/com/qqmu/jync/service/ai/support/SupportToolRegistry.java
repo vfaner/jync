@@ -39,8 +39,18 @@ public class SupportToolRegistry {
     }
 
     public List<Map<String, Object>> definitions() {
+        return definitions(null);
+    }
+
+    /** Role-filtered schema list: admin-only tools are invisible to other roles. */
+    public List<Map<String, Object>> definitions(
+            com.qqmu.jync.service.auth.AccessGuard actor) {
+        boolean admin = actor != null && actor.isAdmin();
         List<Map<String, Object>> defs = new ArrayList<>();
         for (SupportTool tool : tools.values()) {
+            if (tool.adminOnly() && !admin) {
+                continue;
+            }
             defs.add(Map.of(
                     "type", "function",
                     "function", Map.of(

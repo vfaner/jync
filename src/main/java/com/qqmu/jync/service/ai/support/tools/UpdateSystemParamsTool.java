@@ -37,6 +37,11 @@ public class UpdateSystemParamsTool implements SupportTool {
         this.actions = actions;
     }
 
+    @Override
+    public boolean adminOnly() {
+        return true;
+    }
+
     public String name() {
         return "update_system_params";
     }
