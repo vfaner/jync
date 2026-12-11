@@ -145,7 +145,19 @@ lsof -nP -p <pid> -iTCP -sTCP:ESTABLISHED
 - **密码模块合规**：JVM 内实现的 AES-256-GCM / SM4-GCM（BouncyCastle）与 JSSE 属于软件密码模块；密评要求「密码算法、密码模块均合规」时，仍需由外部密码机或国密网关承担密钥托管与密码运算，应用侧只承诺算法可切换与数据可互读。
 - **脱敏与审计**：连接信息脱敏是展示层策略，不是访问控制——拿到编辑权的账号仍能看到真实值；「不暴露端口」的边界由「暂时显示」的审计记录与 viewer 的强制脱敏共同保证。
 
-## 6. 相关文档
+## 6. 依赖审计（2026-12 对账 GitHub Advisory）
+
+| 依赖 | 版本 | 结论 |
+|---|---|---|
+| kafka-clients | 3.9.2 | 已修 GHSA-5qcv（<3.9.2 的缓冲池竞态） |
+| mysql-connector-j | 8.4.0 | 已修 GHSA-m6vm（<8.2.0）；真库冒烟验证元数据/时间精度/binlog 探测行为不变 |
+| bcprov-jdk18on | 1.87 | 已修 GHSA-9pwp/qp49（<1.85）；本品仅用 SM4/SM3，证书链/ASN.1 路径不使用 |
+| commons-beanutils | 1.11.0（钉） | 已修 GHSA-wxr5（≤1.10.1）；经 rocketmq-common→commons-validator 传入 |
+| h2 | 2.3.232（v2.7.2 起） | 在榜公告已清；2.1 存量库首启自动迁移（旧引擎导出→新引擎重放→行数校验→原子替换，备份 `*.mv.db.backup-2.1`），随包内置旧引擎 2–3 个版本后移除 |
+| tomcat-embed / spring-boot / spring / spring-security / jackson(2&3) / netty / logback / log4j / postgresql / thymeleaf / quartz / snakeyaml / rocketmq / httpclient5 / hibernate | 当前版本 | 逐条比对公告范围，均不受影响（多为修复版或更晚） |
+| commons-compress 1.24.0 | 仅 test 域（testcontainers） | 不随包发布；medium 级，未处理 |
+
+## 7. 相关文档
 
 - 配置细节与列清洗规则表：[configuration.md](configuration.md)
 - 容器部署、环境变量与多实例：[deploy-container.md](deploy-container.md)

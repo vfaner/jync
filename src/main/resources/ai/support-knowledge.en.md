@@ -19,6 +19,7 @@ The repository file docs/configuration.md is the authoritative list of configura
 tuning and CDC prerequisites.
 
 ## Creating a sync task
+- Bulk import/template "capture strategy" accepts the alias CDC: at import it resolves to the source family's one log engine (MySQL binlog, Oracle/DM LogMiner, PG-family logical decoding, SQL Server CDC, Yashan YStream); sources without a log engine fail that row with a hint to use polling/full compare. Concrete engine names remain accepted for round-trips, and exports keep writing the concrete name. The Open API create endpoint accepts CDC too.
 
 Open Sync tasks → Real-time sync → New task. Pick a SOURCE connection and a TARGET connection,
 save, then choose tables and a strategy on the detail page. Use a Redis cache target by choosing
@@ -195,6 +196,7 @@ Useful sync.* settings (restart to apply):
 - full-load-fetch-size: 2000 (1000–5000). Source result batch; lower it for wide fields.
 - full-load-parallelism: 2 (1–4). Workers per table; 1→2 gains most.
 - chunk-size: 100000 (50k–200k). Rows per chunk and the most a crash re-reads; 0 disables it.
+- max-concurrent-tables: 1 (tables sequential). Libraries with dozens of tables benefit from 2-4; tables load in foreign-key waves and stay bounded by the connection pool. small-table-fast-path-rows: 50000; keyed tables at or below the approximate row count skip sampling and per-chunk checkpoints for one streamed pass (a retry replays the whole table). Both, like full-load-parallelism, are hot-tunable through the AI confirmation card in the system performance parameters.
 A 10M-row table took about 40 seconds in our test (~250k rows/s). Row width, indexes, network,
 target write capacity and concurrent load all affect the result.
 Raise parallelism first, then batch; deferring secondary indexes usually still helps, but
@@ -1567,9 +1569,10 @@ Conversion review lists a task's views, procedures and functions with a mechanic
   prepared for tasks the caller may edit (administrators may edit anything). Each card lists the
   old and new values; nothing is written until Confirm, the change takes effect on the next start,
   and the audit row carries the field names and new values.
-- Administrators can read and override ten system performance parameters
-  (system_params / update_system_params): batch, fetch, chunk sizing and retry count, all with
-  the sync. prefix, as strings; set overrides, reset restores the application.yml base. The change
+- Administrators can read and override twelve system performance parameters
+  (system_params / update_system_params): batch, fetch, chunk sizing, retry count, per-table
+  full-load parallelism and max concurrent tables, all with the sync. prefix, as strings;
+  set overrides, reset restores the application.yml base. The change
   applies to subsequent sync rounds and converges across nodes in about 30 seconds; administrator
   only. Reset restores each node's own application.yml value, so keep those bases consistent
   across a cluster. Pool sizes, timeouts, threads, retention, comparison/delete semantics, CDC transaction
