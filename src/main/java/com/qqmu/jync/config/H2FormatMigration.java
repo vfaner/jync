@@ -166,13 +166,31 @@ public class H2FormatMigration implements EnvironmentPostProcessor {
         return out.toString();
     }
 
+    /**
+     * Where the legacy engine comes from, in order: an explicit
+     * {@code -Djync.h2.legacy-jar=/path/h2-2.1.214.jar} (IDE runs compile into target/classes
+     * without running the maven plugin that bundles the jar, so a dev startup that hits a
+     * 2.1 store would otherwise abort), then the copy bundled inside the application jar.
+     */
     static Path extractLegacyJar() throws Exception {
+        String external = System.getProperty("jync.h2.legacy-jar");
+        if (external != null && !external.isBlank()) {
+            Path path = Path.of(external);
+            if (Files.isRegularFile(path)) {
+                return path;
+            }
+            throw new IllegalStateException("-Djync.h2.legacy-jar points at a missing file: "
+                    + external);
+        }
         Path tmp = Files.createTempFile("jync-h2-legacy-", ".jar");
         tmp.toFile().deleteOnExit();
         try (InputStream in = H2FormatMigration.class.getResourceAsStream(LEGACY_JAR_RESOURCE)) {
             if (in == null) {
                 throw new IllegalStateException("legacy H2 jar missing from the application jar: "
-                        + LEGACY_JAR_RESOURCE);
+                        + LEGACY_JAR_RESOURCE + ". Packaged jars always carry it; an IDE run "
+                        + "does not compile resources through maven — run `mvn "
+                        + "process-resources` once, or point -Djync.h2.legacy-jar at a "
+                        + "h2-2.1.214.jar.");
             }
             Files.copy(in, tmp, StandardCopyOption.REPLACE_EXISTING);
         }
