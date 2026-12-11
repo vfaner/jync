@@ -14,14 +14,27 @@ import java.util.Map;
  * accepts in CSV input unquoted; temporals use their ISO-ish {@code toString}, which the
  * server parses for timestamp/date/time columns; booleans and numbers print as-is.
  */
-final class PgCopyRenderer {
+public final class PgCopyRenderer {
 
     private static final byte[] NEWLINE = {'\n'};
 
     private PgCopyRenderer() {
     }
 
-    static byte[] renderRow(Map<String, Object> row, List<String> bindOrder,
+    /** ETL variant: positional values with parallel JDBC types. */
+    public static byte[] renderRow(Object[] values, List<Integer> types) {
+        StringBuilder line = new StringBuilder(64);
+        for (int i = 0; i < values.length; i++) {
+            if (i > 0) {
+                line.append(',');
+            }
+            line.append(renderField(values[i], types.get(i)));
+        }
+        line.append('\n');
+        return line.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    public static byte[] renderRow(Map<String, Object> row, List<String> bindOrder,
                             Map<String, Integer> typeByColumn) {
         StringBuilder line = new StringBuilder(64);
         for (int i = 0; i < bindOrder.size(); i++) {

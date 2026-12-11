@@ -1,0 +1,141 @@
+package com.qqmu.jync.service.sync;
+
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.sql.Connection;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Reflection bridge to mssql-jdbc's {@code SQLServerBulkCopy} — SQL Server's analogue of the
+ * PG COPY fast path for baselines. The driver ships in runtime scope, so neither the bulk
+ * copy class nor {@code ISQLServerBulkData} may appear on the compile classpath; the row
+ * source is a dynamic proxy over the interface (seven methods, all answered from the
+ * buffered segment).
+ *
+ * <p>Same safety shape as {@link PgCopyBridge}: the caller buffers one segment, and a failed
+ * bulk copy leaves the transaction aborted for the caller to roll back and replay through
+ * the batched path.
+ */
+public final class SqlServerBulkCopyBridge {
+
+    private SqlServerBulkCopyBridge() {
+    }
+
+    private static volatile Handles HANDLES;
+
+    private static final class Handles {
+        final Class<?> connectionClass;
+        final java.lang.reflect.Constructor<?> newCopy;
+        final Method setDestination;
+        final Method addColumnMapping;
+        final Method writeToServer;
+        final Class<?> dataInterface;
+
+        Handles() throws Exception {
+            connectionClass = Class.forName("com.microsoft.sqlserver.jdbc.SQLServerConnection");
+            Class<?> copyType = Class.forName("com.microsoft.sqlserver.jdbc.SQLServerBulkCopy");
+            newCopy = copyType.getConstructor(Connection.class);
+            setDestination = copyType.getMethod("setDestinationTableName", String.class);
+            addColumnMapping = copyType.getMethod("addColumnMapping", int.class, String.class);
+            writeToServer = copyType.getMethod("writeToServer",
+                    Class.forName("com.microsoft.sqlserver.jdbc.ISQLServerBulkData"));
+            dataInterface = Class.forName("com.microsoft.sqlserver.jdbc.ISQLServerBulkData");
+        }
+    }
+
+    private static Handles handles() throws Exception {
+        Handles current = HANDLES;
+        if (current == null) {
+            synchronized (SqlServerBulkCopyBridge.class) {
+                current = HANDLES;
+                if (current == null) {
+                    HANDLES = current = new Handles();
+                }
+            }
+        }
+        return current;
+    }
+
+    /** True only when the live connection really is mssql-jdbc. */
+    public static boolean available(Connection conn) {
+        try {
+            return conn.isWrapperFor(handles().connectionClass);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * Streams the buffered rows through bulk copy. {@code columns} are raw names in row
+     * order; the driver quotes them for the destination mapping.
+     */
+    public static void bulkCopyRows(Connection conn, String qualifiedTable, List<String> columns,
+                             Map<String, Integer> typeByColumn,
+                             List<Map<String, Object>> rows) throws Exception {
+        Handles h = handles();
+        Object copy = h.newCopy.newInstance(conn);
+        h.setDestination.invoke(copy, qualifiedTable);
+        for (int i = 0; i < columns.size(); i++) {
+            h.addColumnMapping.invoke(copy, i + 1, columns.get(i));
+        }
+        Object data = Proxy.newProxyInstance(h.dataInterface.getClassLoader(),
+                new Class<?>[]{h.dataInterface}, new RowSource(columns, typeByColumn, rows));
+        h.writeToServer.invoke(copy, data);
+    }
+
+    /** Answers the seven ISQLServerBulkData methods straight from the buffered segment. */
+    private static final class RowSource implements InvocationHandler {
+        private final List<String> columns;
+        private final List<Integer> types;
+        private final Iterator<Map<String, Object>> iterator;
+        private Object[] current;
+        private final Set<Integer> ordinals = new HashSet<>();
+
+        RowSource(List<String> columns, Map<String, Integer> typeByColumn,
+                  List<Map<String, Object>> rows) {
+            this.columns = columns;
+            this.iterator = rows.iterator();
+            this.types = columns.stream().map(typeByColumn::get).toList();
+            for (int i = 1; i <= columns.size(); i++) {
+                ordinals.add(i);
+            }
+        }
+
+        @Override
+        public Object invoke(Object proxy, Method method, Object[] args) {
+            switch (method.getName()) {
+                case "getColumnOrdinals":
+                    return ordinals;
+                case "getColumnName":
+                    return columns.get((Integer) args[0] - 1);
+                case "getColumnType":
+                    return types.get((Integer) args[0] - 1);
+                case "getPrecision":
+                    return 0;
+                case "getScale":
+                    return 0;
+                case "next":
+                    if (!iterator.hasNext()) {
+                        current = null;
+                        return false;
+                    }
+                    Map<String, Object> row = iterator.next();
+                    Object[] values = new Object[columns.size()];
+                    for (int i = 0; i < columns.size(); i++) {
+                        values[i] = row.get(columns.get(i));
+                    }
+                    current = values;
+                    return true;
+                case "getRowData":
+                    return current;
+                default:
+                    throw new UnsupportedOperationException(method.getName());
+            }
+        }
+    }
+}

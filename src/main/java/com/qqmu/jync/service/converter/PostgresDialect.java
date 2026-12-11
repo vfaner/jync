@@ -68,6 +68,18 @@ public class PostgresDialect extends AbstractSqlDialect {
     }
 
     @Override
+    public String getCopyInSqlQualified(String qualifiedTable, List<String> columns) {
+        StringBuilder sb = new StringBuilder("COPY ").append(qualifiedTable).append(" (");
+        for (int i = 0; i < columns.size(); i++) {
+            if (i > 0) {
+                sb.append(", ");
+            }
+            sb.append(quoteIdentifier(columns.get(i)));
+        }
+        return sb.append(") FROM STDIN CSV").toString();
+    }
+
+    @Override
     public String mapType(ColumnMeta column, DatabaseType sourceType) {
         if (preservesPgOnlyTypes() && sourceType != null
                 && sourceType.getFamily() == DatabaseType.DialectFamily.POSTGRES

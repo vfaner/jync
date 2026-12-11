@@ -14,13 +14,13 @@ import java.sql.Connection;
  * INSERTs. Only native PostgreSQL presets are bridged; every other PG-family product fails
  * {@link #available} and keeps the batch path.
  */
-final class PgCopyBridge {
+public final class PgCopyBridge {
 
     private PgCopyBridge() {
     }
 
     /** True only when the live connection really is pgjdbc and exposes the copy API. */
-    static boolean available(Connection conn) {
+    public static boolean available(Connection conn) {
         try {
             Class<?> pgConnection = Class.forName("org.postgresql.core.BaseConnection");
             return conn.isWrapperFor(pgConnection);
@@ -69,8 +69,21 @@ final class PgCopyBridge {
         return current;
     }
 
+    /** COPY renders values into CSV text; streamed LOBs cannot be materialised that way. */
+    public static boolean hasStreamLobType(java.util.Collection<Integer> types) {
+        for (int type : types) {
+            if (type == java.sql.Types.BLOB || type == java.sql.Types.CLOB
+                    || type == java.sql.Types.NCLOB || type == java.sql.Types.LONGVARCHAR
+                    || type == java.sql.Types.LONGNVARCHAR
+                    || type == java.sql.Types.LONGVARBINARY) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Streams CSV lines through {@code COPY ... FROM STDIN CSV}; returns the row count. */
-    static long copyInCsv(Connection conn, String sql, Iterable<byte[]> lines) throws Exception {
+    public static long copyInCsv(Connection conn, String sql, Iterable<byte[]> lines) throws Exception {
         Handles h = handles();
         Object pgConn = conn.unwrap(h.baseConnection);
         Object manager = h.newManager.newInstance(pgConn);

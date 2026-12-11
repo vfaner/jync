@@ -401,6 +401,14 @@ public interface SqlDialect {
     }
 
     /**
+     * COPY statement for an already-qualified table name (the ETL path builds its qualified
+     * name itself). {@code null} when this dialect has no bridged bulk protocol.
+     */
+    default String getCopyInSqlQualified(String qualifiedTable, List<String> columns) {
+        return null;
+    }
+
+    /**
      * Translates a source column's type into this dialect.
      *
      * @param column     the source column, including size and scale

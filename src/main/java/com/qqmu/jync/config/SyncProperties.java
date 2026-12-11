@@ -424,6 +424,11 @@ public class SyncProperties {
      * LOB 列时）；COPY 段失败自动回落批量 upsert，逐行错误粒度不丢。关闭即全走批量。
      */
     private boolean pgCopyBaseline = true;
+    /**
+     * SQL Server 基线走 SQLServerBulkCopy 快路径（与 PG COPY 同口径：首趟 INSERT 捷径、
+     * 有主键、无流式 LOB 列）；段失败回落批量 upsert。关闭即全走批量。
+     */
+    private boolean mssqlBulkBaseline = true;
 
     private String cryptoPassword = DEFAULT_CRYPTO_PASSWORD;
 

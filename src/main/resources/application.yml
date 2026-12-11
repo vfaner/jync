@@ -443,6 +443,8 @@ sync:
   crypto-suite: default
   # PG 族基线 COPY 快路径（仅原生 PostgreSQL 预置生效）；段失败自动回落批量 upsert。
   pg-copy-baseline: true
+  # SQL Server 基线 SQLServerBulkCopy 快路径；段失败自动回落批量 upsert。
+  mssql-bulk-baseline: true
   ai:
     # AI-assisted procedure conversion. This is the only feature that can talk to anything
     # outside the two databases, and it stays inert until a provider is configured AND

@@ -31,6 +31,8 @@ import com.qqmu.jync.service.converter.SqlDialectFactory;
 import com.qqmu.jync.service.converter.VendorTypeMap;
 import com.qqmu.jync.service.etl.EtlRunResult.Side;
 import com.qqmu.jync.service.lob.LobBinder;
+import com.qqmu.jync.service.sync.PgCopyBridge;
+import com.qqmu.jync.service.sync.PgCopyRenderer;
 import com.qqmu.jync.service.sync.JdbcRowMapper;
 import com.qqmu.jync.service.sync.UniqueViolations;
 import com.qqmu.jync.service.etl.mongo.MongoFilterParser;
@@ -330,6 +332,19 @@ public class EtlRunner {
                 // unchanged row, so the values are kept until the batch has been sent.
                 List<Object[]> pendingUpsertRows = new ArrayList<>();
 
+                // PG COPY 快路径（ETL 版）：仅 APPEND + 不可续跑 + 非模拟 upsert + 无流式
+                // LOB 列 + 原生 PG 目标。续跑任务保持批量 INSERT——COPY 段提交后无法
+                // 按行回退到检查点语义。段失败回落批量（同连接回滚后重放缓冲行）。
+                String etlCopySql = task.getWriteMode() == EtlWriteMode.APPEND
+                        && !resumable && !emulatedUpsert
+                        && !PgCopyBridge.hasStreamLobType(writeTypes)
+                        && targetConfig.effectiveType() == DatabaseType.POSTGRESQL
+                        ? targetDialect.getCopyInSqlQualified(targetName, writeColumns)
+                        : null;
+                boolean pgCopyEtl = etlCopySql != null && PgCopyBridge.available(target);
+                List<byte[]> copyLines = new ArrayList<>();
+                List<Object[]> copyBuffered = new ArrayList<>();
+
                 stage = Side.TARGET;
                 // Temporary LOBs bound into a batch stay alive until it executes, then are
                 // freed; the finally below also covers the error paths.
@@ -441,6 +456,9 @@ public class EtlRunner {
                             queueUpsertRow(update, updateTypes, updateIndexes,
                                     row, targetDialect, lobTracker, pendingUpsertRows,
                                     updateBlobFlags);
+                        } else if (pgCopyEtl) {
+                            copyLines.add(PgCopyRenderer.renderRow(row, writeTypes));
+                            copyBuffered.add(row);
                         } else {
                             bindRow(insert, writeTypes, row, targetDialect, lobTracker,
                                     writeBlobFlags);
@@ -456,6 +474,10 @@ public class EtlRunner {
                                 flushUpsertRows(update, insert, probe, writeTypes, keyTypes,
                                         keyIndexes, pendingUpsertRows, targetDialect, lobTracker,
                                         writeBlobFlags, keyBlobFlags);
+                            } else if (pgCopyEtl) {
+                                flushEtlCopySegment(target, etlCopySql, insert, writeTypes,
+                                        writeBlobFlags, targetDialect, lobTracker,
+                                        copyLines, copyBuffered, task);
                             } else {
                                 insert.executeBatch();
                             }
@@ -478,6 +500,10 @@ public class EtlRunner {
                             flushUpsertRows(update, insert, probe, writeTypes, keyTypes,
                                     keyIndexes, pendingUpsertRows, targetDialect, lobTracker,
                                     writeBlobFlags, keyBlobFlags);
+                        } else if (pgCopyEtl) {
+                            flushEtlCopySegment(target, etlCopySql, insert, writeTypes,
+                                    writeBlobFlags, targetDialect, lobTracker,
+                                    copyLines, copyBuffered, task);
                         } else {
                             insert.executeBatch();
                         }
@@ -1110,6 +1136,33 @@ public class EtlRunner {
             log.warn("ETL task {} failed to execute custom SQL: {}", task.getId(), e.getMessage());
             target.rollback();
             throw e;
+        }
+    }
+
+    /**
+     * One COPY segment; on failure the segment was never committed, so roll back and replay
+     * the buffered rows through the already-prepared batch statement — per-row error
+     * granularity preserved exactly as on the sync path.
+     */
+    private void flushEtlCopySegment(Connection target, String copySql, PreparedStatement insert,
+                                     List<Integer> writeTypes, boolean[] writeBlobFlags,
+                                     SqlDialect targetDialect, LobBinder.Tracker lobTracker,
+                                     List<byte[]> lines, List<Object[]> buffered,
+                                     com.qqmu.jync.model.EtlTask task) throws SQLException {
+        try {
+            PgCopyBridge.copyInCsv(target, copySql, lines);
+        } catch (Exception e) {
+            log.warn("ETL task {} PG COPY segment failed; replaying {} buffered row(s) through "
+                    + "the batched insert: {}", task.getId(), buffered.size(), e.toString());
+            target.rollback();
+            for (Object[] row : buffered) {
+                bindRow(insert, writeTypes, row, targetDialect, lobTracker, writeBlobFlags);
+                insert.addBatch();
+            }
+            insert.executeBatch();
+        } finally {
+            lines.clear();
+            buffered.clear();
         }
     }
 

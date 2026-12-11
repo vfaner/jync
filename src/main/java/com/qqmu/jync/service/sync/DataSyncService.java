@@ -2487,13 +2487,27 @@ public class DataSyncService {
                                 ctx.getTargetSchema(), targetTable, sqlColumns)
                         : null;
                 boolean pgCopy = copySql != null && PgCopyBridge.available(targetConn);
+                // SQL Server 的批量拷贝协议（mssql-jdbc 自带，6.x 起稳定）：与 PG COPY 同
+                // 一套门槛与回落语义；两个快路径互斥（族不同，自然只有一个成立）。
+                boolean mssqlBulk = !pgCopy
+                        && properties.isMssqlBulkBaseline() && insertFirst && !emulated
+                        && commitEachBatch
+                        && !hasStreamLobType(typeByColumn)
+                        && ctx.getTargetConfig() != null
+                        && ctx.getTargetConfig().effectiveType() == DatabaseType.SQLSERVER
+                        && SqlServerBulkCopyBridge.available(targetConn);
                 total = pgCopy
                         // 渲染顺序与 COPY 列清单同源（sqlColumns），不跟 bindOrder 走：
                         // 今天 PG 的两者相同，但未来某个方言覆写 bindOrder 时 COPY 不能静默错位。
                         ? writeWithPgCopy(targetConn, copySql, upsertSql, sqlColumns, bindOrder,
                                 typeByColumn, rs, readPlan, ctx, cleanser, pkTrack, sink,
                                 throughput, batchSize, spillSession, commitEachBatch)
-                        : emulated
+                        : mssqlBulk
+                            ? writeWithSqlServerBulk(targetConn, sqlColumns, bindOrder,
+                                    typeByColumn, rs, readPlan, ctx, cleanser, pkTrack, sink,
+                                    throughput, batchSize, spillSession, commitEachBatch,
+                                    targetTable)
+                            : emulated
                             ? writeWithEmulatedUpsert(targetConn, targetTable, sqlColumns, sqlPkColumns,
                                     typeByColumn, blobColumns, rs, readPlan, ctx, cleanser, pkTrack,
                                     sink, throughput, batchSize, spillSession, guardEmulated)
@@ -3072,6 +3086,98 @@ public class DataSyncService {
             lobTracker.releaseAll();
         }
         return stats;
+    }
+
+    /**
+     * SQL Server 基线快路径：缓冲段经 SQLServerBulkCopy 落库；段失败回滚后按批量 upsert
+     * 重放缓冲行（与 PG COPY 完全同口径）。
+     */
+    private WriteStats writeWithSqlServerBulk(Connection targetConn, List<String> sqlColumns,
+                                              List<String> bindOrder,
+                                              Map<String, Integer> typeByColumn,
+                                              ResultSet rs, RowReadPlan readPlan, SyncContext ctx,
+                                              ColumnCleanser cleanser, List<String> pkTrack,
+                                              PkCursor sink, ThroughputMeter throughput,
+                                              int batchSize, LobSpillSession spillSession,
+                                              boolean commitEachBatch, String targetTable)
+            throws SQLException {
+        WriteStats stats = new WriteStats();
+        List<Map<String, Object>> buffered = new ArrayList<>(batchSize);
+        Map<String, Object> row = new java.util.LinkedHashMap<>();
+        long mark = System.nanoTime();
+        while (rs.next()) {
+            JdbcRowMapper.readRowInto(rs, readPlan, ctx.effectiveSourceType(), row, spillSession);
+            if (sink != null) {
+                sink.values = extractPk(row, pkTrack);
+            }
+            long read = System.nanoTime();
+            throughput.recordRead(read - mark);
+            cleanser.apply(row);
+            buffered.add(row);
+            row = new java.util.LinkedHashMap<>();
+            stats.read++;
+            if (buffered.size() >= batchSize) {
+                flushBulkSegment(targetConn, sqlColumns, bindOrder, typeByColumn, buffered,
+                        stats, ctx, throughput, commitEachBatch, targetTable);
+            }
+            throughput.recordWrite(System.nanoTime() - read);
+            mark = System.nanoTime();
+        }
+        if (!buffered.isEmpty()) {
+            flushBulkSegment(targetConn, sqlColumns, bindOrder, typeByColumn, buffered,
+                    stats, ctx, throughput, commitEachBatch, targetTable);
+        }
+        return stats;
+    }
+
+    private void flushBulkSegment(Connection targetConn, List<String> sqlColumns,
+                                  List<String> bindOrder, Map<String, Integer> typeByColumn,
+                                  List<Map<String, Object>> buffered, WriteStats stats,
+                                  SyncContext ctx, ThroughputMeter throughput,
+                                  boolean commitEachBatch, String targetTable)
+            throws SQLException {
+        long start = System.nanoTime();
+        try {
+            SqlServerBulkCopyBridge.bulkCopyRows(targetConn,
+                    mssqlQualified(ctx.getTargetSchema(), targetTable), sqlColumns,
+                    typeByColumn, buffered);
+            stats.inserted += buffered.size();
+        } catch (Exception e) {
+            log.warn("SQL Server bulk-copy segment failed for project {}; falling back to "
+                    + "batched upsert for {} buffered row(s): {}", ctx.projectId(),
+                    buffered.size(), e.toString());
+            if (!targetConn.getAutoCommit()) {
+                targetConn.rollback();
+            }
+            String upsertSql = ctx.getTargetDialect().getUpsertSql(ctx.getTargetSchema(),
+                    targetTable, sqlColumns, bindOrder, typeByColumn, false, null);
+            try (PreparedStatement upsert = targetConn.prepareStatement(upsertSql)) {
+                JdbcUtil.applyQueryTimeout(upsert, properties.getQueryTimeoutSeconds());
+                for (Map<String, Object> bufferedRow : buffered) {
+                    JdbcRowMapper.bind(upsert, bufferedRow, bindOrder, typeByColumn,
+                            ctx.getTargetDialect());
+                    upsert.addBatch();
+                }
+                executeBatch(upsert, targetConn, stats, ctx, throughput, commitEachBatch);
+            }
+            buffered.clear();
+            return;
+        }
+        if (commitEachBatch) {
+            commitAndRecord(targetConn, throughput);
+        }
+        ctx.requireLease();
+        throughput.recordWrite(System.nanoTime() - start);
+        buffered.clear();
+    }
+
+    /** SQL Server 的多段名称：[schema].[table]，] 转义为 ]]。 */
+    private static String mssqlQualified(String schema, String table) {
+        StringBuilder sb = new StringBuilder();
+        if (schema != null && !schema.isBlank()) {
+            sb.append('[').append(schema.replace("]", "]]")).append("].");
+        }
+        return sb.append('[').append(table.replace("]", "]]")).append(']').toString();
     }
 
     /** LOB 流式列存在时 COPY 不适用（值必须物化进 CSV 行）。 */

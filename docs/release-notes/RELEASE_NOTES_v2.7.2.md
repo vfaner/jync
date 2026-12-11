@@ -12,6 +12,7 @@ v2.7.2 带来安全加固页签（等保三级技术支撑）与国密一期；�
 
 ## 优化
 
+- **基线/ETL 批量拷贝快路径**：PG 基线走 COPY 协议（`sync.pg-copy-baseline`）、ETL 的 APPEND 写入（不可续跑、无流式 LOB、原生 PG 目标）复用同一通道、SQL Server 基线走 SQLServerBulkCopy（`sync.mssql-bulk-baseline`）；三者门槛一致（首趟 INSERT 捷径、有主键、无流式 LOB 列），段失败回滚后回落批量 upsert（逐行错误粒度不丢），块级重试走原生 upsert 吸收重复；openGauss/金仓等 PG 族与无主键表保持批量。
 - **逐族驱动级提速**：PG 族七种预设 URL 默认 `reWriteBatchedInserts=true`（批写入折多行 VALUES）；MySQL 族加客户端语句缓存；Oracle 预置连接开隐式语句缓存；SQL Server 预置 URL 关闭字符串参数 Unicode 隐式转换；PG 14+ 大事务流式解码；Web 响应 gzip。
 - **全量墙钟**：小表快路径 `sync.small-table-fast-path-rows`（默认 5 万）单趟读完免采样与逐块 checkpoint；`max-concurrent-tables` 与 `full-load-parallelism` 纳入运行时热调；流式读断连后隔离污染连接，单点断连不再跨表级联。
 - **消息队列与中继加固**：RocketMQ 基线与 ETL 写入按 key 选队列 + 异步屏障；超大记录统一致命停机；Redis 中继 XTRIM 节流、消费批量与 max.poll.records 压堆峰；spool 位点原子改名与 cap 预警；codec→decoder 闭环测试钉住两跳中继契约。
