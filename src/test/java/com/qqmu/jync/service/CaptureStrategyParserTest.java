@@ -214,4 +214,35 @@ class CaptureStrategyParserTest {
                 DatabaseType.DialectFamily.SQLSERVER))
                 .containsExactly(CaptureStrategy.POLLING, CaptureStrategy.FULL_COMPARE);
     }
+
+    /** 「CDC」别名：每族唯一日志引擎；大小写不敏感；无引擎源报错键可翻译。 */
+    @org.junit.jupiter.api.Test
+    void theCdcAliasResolvesPerFamilyAndRefusesEnginelessSources() {
+        assertThat(CaptureStrategyParser.parseRequested("CDC",
+                com.qqmu.jync.model.DatabaseType.MYSQL,
+                com.qqmu.jync.model.DatabaseType.DialectFamily.MYSQL))
+                .isEqualTo(CaptureStrategy.BINLOG_CDC);
+        assertThat(CaptureStrategyParser.parseRequested("cdc",
+                com.qqmu.jync.model.DatabaseType.DM,
+                com.qqmu.jync.model.DatabaseType.DialectFamily.ORACLE))
+                .isEqualTo(CaptureStrategy.LOGMINER_CDC);
+        assertThat(CaptureStrategyParser.parseRequested("CDC",
+                com.qqmu.jync.model.DatabaseType.YASHANDB,
+                com.qqmu.jync.model.DatabaseType.DialectFamily.ORACLE))
+                .isEqualTo(CaptureStrategy.YSTREAM_CDC);
+        assertThat(CaptureStrategyParser.parseRequested("CDC",
+                com.qqmu.jync.model.DatabaseType.SQLSERVER,
+                com.qqmu.jync.model.DatabaseType.DialectFamily.SQLSERVER))
+                .isEqualTo(CaptureStrategy.SQLSERVER_CDC);
+        assertThatThrownBy(() -> CaptureStrategyParser.parseRequested("CDC",
+                com.qqmu.jync.model.DatabaseType.ELASTICSEARCH,
+                com.qqmu.jync.model.DatabaseType.DialectFamily.GENERIC))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.project.strategy.noCdc");
+        // 具体引擎名仍是合法同义词（老导出文件往返）。
+        assertThat(CaptureStrategyParser.parseRequested("BINLOG_CDC",
+                com.qqmu.jync.model.DatabaseType.MYSQL,
+                com.qqmu.jync.model.DatabaseType.DialectFamily.MYSQL))
+                .isEqualTo(CaptureStrategy.BINLOG_CDC);
+    }
 }

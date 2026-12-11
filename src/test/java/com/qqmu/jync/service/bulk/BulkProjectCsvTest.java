@@ -135,7 +135,7 @@ class BulkProjectCsvTest {
                 new BulkProjectCsvService(projects, connections, kafka, contextFactory);
 
         String csv = BulkProjectCsvService.header(java.util.Locale.CHINA) + "\n"
-                + "夜跑,,JDBC,src,,,,,,JDBC,dst,,,,POLLING,,,0 0 2 * * ?,false\n";
+                + "夜跑,,JDBC,src,,,,,,JDBC,dst,,,POLLING,,,0 0 2 * * ?,false\n";
         BulkImportResult result = service.importCsv(input(csv), AccessGuard.system());
 
         assertThat(result.created()).isEqualTo(1);
@@ -144,6 +144,66 @@ class BulkProjectCsvTest {
         verify(projects).save(saved.capture(), any());
         assertThat(saved.getValue().getName()).isEqualTo("夜跑");
         assertThat(saved.getValue().getSourceKindOrDefault()).isEqualTo(SyncSourceKind.JDBC);
+    }
+
+    /** 「CDC」别名按源库解析成它唯一的日志引擎：MySQL→binlog、Oracle→LogMiner。 */
+    @Test
+    void theCdcAliasResolvesToTheSourcesOwnLogEngine() throws Exception {
+        DatabaseConfig mysql = config(1L, "my-src");
+        mysql.setType(com.qqmu.jync.model.DatabaseType.MYSQL);
+        DatabaseConfig oracle = config(3L, "ora-src");
+        oracle.setType(com.qqmu.jync.model.DatabaseType.ORACLE);
+        ProjectService projects = mock(ProjectService.class);
+        DatabaseConfigService connections = mock(DatabaseConfigService.class);
+        KafkaTargetService kafka = mock(KafkaTargetService.class);
+        SyncContextFactory contextFactory = mock(SyncContextFactory.class);
+        when(connections.findByName("my-src")).thenReturn(Optional.of(mysql));
+        when(connections.findByName("ora-src")).thenReturn(Optional.of(oracle));
+        when(connections.findByName("dst")).thenReturn(Optional.of(config(2L, "dst")));
+        when(contextFactory.serializeConfig(any())).thenReturn("{}");
+        when(projects.save(any(), any())).thenAnswer(invocation -> invocation.getArgument(0));
+        BulkProjectCsvService service =
+                new BulkProjectCsvService(projects, connections, kafka, contextFactory);
+
+        String header = BulkProjectCsvService.header(java.util.Locale.CHINA);
+        String csv = header + "\n"
+                + "a,,JDBC,my-src,,,,,,JDBC,dst,,,CDC（按源库自动）,,,0 0 2 * * ?,false\n"
+                + "b,,JDBC,ora-src,,,,,,JDBC,dst,,,CDC,,,0 0 2 * * ?,false\n";
+        BulkImportResult result = service.importCsv(input(csv), AccessGuard.system());
+
+        assertThat(result.errors()).isEmpty();
+        assertThat(result.created()).isEqualTo(2);
+        org.mockito.ArgumentCaptor<com.qqmu.jync.dto.SyncConfig> configs =
+                org.mockito.ArgumentCaptor.forClass(com.qqmu.jync.dto.SyncConfig.class);
+        verify(contextFactory, org.mockito.Mockito.times(2)).serializeConfig(configs.capture());
+        assertThat(configs.getAllValues().get(0).getCaptureStrategy())
+                .isEqualTo(com.qqmu.jync.model.CaptureStrategy.BINLOG_CDC);
+        assertThat(configs.getAllValues().get(1).getCaptureStrategy())
+                .isEqualTo(com.qqmu.jync.model.CaptureStrategy.LOGMINER_CDC);
+    }
+
+    /** 没有日志引擎的源写「CDC」：只坏这一行，错误键点名改用轮询/全量比对。 */
+    @Test
+    void theCdcAliasOnASourceWithoutLogCdcFailsThatRowOnly() throws Exception {
+        DatabaseConfig es = config(1L, "es-src");
+        es.setType(com.qqmu.jync.model.DatabaseType.ELASTICSEARCH);
+        ProjectService projects = mock(ProjectService.class);
+        DatabaseConfigService connections = mock(DatabaseConfigService.class);
+        KafkaTargetService kafka = mock(KafkaTargetService.class);
+        SyncContextFactory contextFactory = mock(SyncContextFactory.class);
+        when(connections.findByName("es-src")).thenReturn(Optional.of(es));
+        when(connections.findByName("dst")).thenReturn(Optional.of(config(2L, "dst")));
+        when(contextFactory.serializeConfig(any())).thenReturn("{}");
+        BulkProjectCsvService service =
+                new BulkProjectCsvService(projects, connections, kafka, contextFactory);
+
+        String csv = BulkProjectCsvService.header(java.util.Locale.CHINA) + "\n"
+                + "a,,JDBC,es-src,,,,,,JDBC,dst,,,CDC,,,0 0 2 * * ?,false\n";
+        BulkImportResult result = service.importCsv(input(csv), AccessGuard.system());
+
+        assertThat(result.created()).isZero();
+        assertThat(result.errors()).hasSize(1);
+        assertThat(result.errors().get(0).message()).contains("error.project.strategy.noCdc");
     }
 
     private static ByteArrayInputStream input(String csv) {

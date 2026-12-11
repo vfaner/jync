@@ -75,17 +75,61 @@ public final class CaptureStrategyParser {
      *
      * @param sourceFamily the source's resolved family, or null when it cannot be resolved
      */
+    /**
+     * Import-side alias: "the source decides which log engine". Bulk templates, the form and
+     * the Open API all accept it; it resolves through the same gates as the concrete names,
+     * so an alias can never route to an engine the source would refuse by name. Export keeps
+     * writing the concrete engine — files stay unambiguous and old-version importable.
+     */
+    public static final String CDC_ALIAS = "CDC";
+
     public static CaptureStrategy parseRequested(String requested, DatabaseType sourceType,
                                                  DatabaseType.DialectFamily sourceFamily) {
         if (requested == null || requested.isBlank()) {
             return null;
         }
+        String trimmed = requested.trim();
+        if (CDC_ALIAS.equalsIgnoreCase(trimmed)) {
+            return resolveLogCdc(sourceType, sourceFamily);
+        }
         CaptureStrategy strategy;
         try {
-            strategy = CaptureStrategy.valueOf(requested.trim());
+            strategy = CaptureStrategy.valueOf(trimmed);
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("error.project.strategy.invalid");
         }
+        return checkConcrete(strategy, sourceType, sourceFamily);
+    }
+
+    /** The one log-CDC engine this source can use, or {@code error.project.strategy.noCdc}. */
+    public static CaptureStrategy resolveLogCdc(DatabaseType sourceType,
+                                                DatabaseType.DialectFamily sourceFamily) {
+        for (CaptureStrategy strategy : CaptureStrategy.values()) {
+            // Same exclusion as supportedFor: YashanDB declares the ORACLE family but has no
+            // DBMS_LOGMNR (measured), so LogMiner must not win the alias for it.
+            if (strategy == CaptureStrategy.LOGMINER_CDC && sourceType == DatabaseType.YASHANDB) {
+                continue;
+            }
+            if (strategy.isLogCdc() && accepts(strategy, sourceType, sourceFamily)) {
+                return strategy;
+            }
+        }
+        throw new IllegalArgumentException("error.project.strategy.noCdc");
+    }
+
+    private static boolean accepts(CaptureStrategy strategy, DatabaseType sourceType,
+                                   DatabaseType.DialectFamily sourceFamily) {
+        try {
+            checkConcrete(strategy, sourceType, sourceFamily);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static CaptureStrategy checkConcrete(CaptureStrategy strategy,
+                                                 DatabaseType sourceType,
+                                                 DatabaseType.DialectFamily sourceFamily) {
         // v1.9.0: binlog follows the MySQL family, for the same reason PG does — the
         // engine no longer trusts a product name. Any MySQL-wire source may be saved with
         // BINLOG_CDC, and the capability probe (BinlogCdcProbe) decides at connect time
@@ -146,11 +190,8 @@ public final class CaptureStrategyParser {
             if (strategy == CaptureStrategy.LOGMINER_CDC && sourceType == DatabaseType.YASHANDB) {
                 continue;
             }
-            try {
-                parseRequested(strategy.name(), sourceType, sourceFamily);
+            if (accepts(strategy, sourceType, sourceFamily)) {
                 supported.add(strategy);
-            } catch (IllegalArgumentException e) {
-                // Not supported for this source — simply not offered.
             }
         }
         return List.copyOf(supported);

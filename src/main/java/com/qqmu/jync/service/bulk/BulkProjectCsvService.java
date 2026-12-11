@@ -93,9 +93,14 @@ public class BulkProjectCsvService {
         dropdowns.put(COLUMNS.indexOf("sourceKind"), List.of("JDBC", "KAFKA", "ROCKETMQ"));
         dropdowns.put(COLUMNS.indexOf("sourceOffsetReset"), List.of("EARLIEST", "LATEST"));
         dropdowns.put(COLUMNS.indexOf("targetKind"), List.of("JDBC", "REDIS", "KAFKA"));
+        // 下拉只给三个决策：轮询 / 全量比对 / CDC（按源库自动）。具体引擎名仍是合法的
+        // 导入同义词（老导出文件往返），但不再逼人背「哪个库配哪个引擎」。
         dropdowns.put(COLUMNS.indexOf("captureStrategy"), zh
-                ? List.copyOf(STRATEGY_LABELS_ZH.values())
-                : List.copyOf(STRATEGY_LABELS_ZH.keySet()));
+                ? List.of(STRATEGY_LABELS_ZH.get("POLLING"),
+                        STRATEGY_LABELS_ZH.get("FULL_COMPARE"),
+                        STRATEGY_LABELS_ZH.get(com.qqmu.jync.service.CaptureStrategyParser.CDC_ALIAS))
+                : List.of("POLLING", "FULL_COMPARE",
+                        com.qqmu.jync.service.CaptureStrategyParser.CDC_ALIAS));
         dropdowns.put(COLUMNS.indexOf("enabled"), List.of("TRUE", "FALSE"));
         return XlsxIO.workbook(headers, List.of(example), dropdowns);
     }
@@ -318,8 +323,19 @@ public class BulkProjectCsvService {
         SyncConfig config = new SyncConfig();
         String strategy = canonicalStrategy(row.trimmed("captureStrategy"));
         if (!strategy.isEmpty()) {
-            config.setCaptureStrategy(parseEnum(CaptureStrategy.class, strategy, null,
-                    "error.csv.captureStrategy.invalid"));
+            if (com.qqmu.jync.service.CaptureStrategyParser.CDC_ALIAS
+                    .equalsIgnoreCase(strategy.trim())) {
+                // 别名在导入时刻解析成该源唯一的日志引擎；源没有日志引擎则逐行报错。
+                DatabaseConfig src = connections.findByName(row.trimmed("sourceConnection"))
+                        .orElse(null);
+                config.setCaptureStrategy(
+                        com.qqmu.jync.service.CaptureStrategyParser.resolveLogCdc(
+                                src == null ? null : src.effectiveType(),
+                                src == null ? null : src.resolvedFamily()));
+            } else {
+                config.setCaptureStrategy(parseEnum(CaptureStrategy.class, strategy, null,
+                        "error.csv.captureStrategy.invalid"));
+            }
         }
         config.setTables(splitList(row.get("tables")));
         config.setViews(splitList(row.get("views")));
@@ -389,6 +405,7 @@ public class BulkProjectCsvService {
         labels.put("PG_LOGICAL_CDC", "PostgreSQL 逻辑解码");
         labels.put("SQLSERVER_CDC", "SQL Server CDC");
         labels.put("YSTREAM_CDC", "YStream CDC");
+        labels.put(com.qqmu.jync.service.CaptureStrategyParser.CDC_ALIAS, "CDC（按源库自动）");
         STRATEGY_LABELS_ZH = java.util.Collections.unmodifiableMap(labels);
     }
 
