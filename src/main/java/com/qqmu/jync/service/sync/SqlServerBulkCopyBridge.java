@@ -73,9 +73,17 @@ public final class SqlServerBulkCopyBridge {
     /**
      * Streams the buffered rows through bulk copy. {@code columns} are raw names in row
      * order; the driver quotes them for the destination mapping.
+     *
+     * <p>{@code precisionScaleByColumn} carries each column's {@code [precision, scale]}
+     * exactly as the driver would read them off a ResultSet source. They are not cosmetic:
+     * the TDS bulk stream encodes them as the column metadata, so a decimal sent with
+     * scale 0 lands truncated and a datetime2 with scale 0 silently drops its fraction.
+     * Missing entries fall back to 0/0, which the driver renders as the MAX variant for
+     * character/binary types.
      */
     public static void bulkCopyRows(Connection conn, String qualifiedTable, List<String> columns,
                              Map<String, Integer> typeByColumn,
+                             Map<String, int[]> precisionScaleByColumn,
                              List<Map<String, Object>> rows) throws Exception {
         Handles h = handles();
         Object copy = h.newCopy.newInstance(conn);
@@ -84,26 +92,39 @@ public final class SqlServerBulkCopyBridge {
             h.addColumnMapping.invoke(copy, i + 1, columns.get(i));
         }
         Object data = Proxy.newProxyInstance(h.dataInterface.getClassLoader(),
-                new Class<?>[]{h.dataInterface}, new RowSource(columns, typeByColumn, rows));
+                new Class<?>[]{h.dataInterface},
+                new RowSource(columns, typeByColumn, precisionScaleByColumn, rows));
         h.writeToServer.invoke(copy, data);
     }
 
     /** Answers the seven ISQLServerBulkData methods straight from the buffered segment. */
-    private static final class RowSource implements InvocationHandler {
+    // Package-private for the handler-level unit test; the driver interface itself stays
+    // off the compile classpath (runtime scope), so the test drives invoke() by name.
+    static final class RowSource implements InvocationHandler {
         private final List<String> columns;
         private final List<Integer> types;
+        private final List<int[]> precisionScale;
         private final Iterator<Map<String, Object>> iterator;
         private Object[] current;
         private final Set<Integer> ordinals = new HashSet<>();
 
         RowSource(List<String> columns, Map<String, Integer> typeByColumn,
+                  Map<String, int[]> precisionScaleByColumn,
                   List<Map<String, Object>> rows) {
             this.columns = columns;
             this.iterator = rows.iterator();
             this.types = columns.stream().map(typeByColumn::get).toList();
+            this.precisionScale = columns.stream()
+                    .map(c -> precisionScaleByColumn == null ? null : precisionScaleByColumn.get(c))
+                    .toList();
             for (int i = 1; i <= columns.size(); i++) {
                 ordinals.add(i);
             }
+        }
+
+        private int precisionOrScale(Object[] args, int index) {
+            int[] ps = precisionScale.get((Integer) args[0] - 1);
+            return ps == null ? 0 : ps[index];
         }
 
         @Override
@@ -116,9 +137,9 @@ public final class SqlServerBulkCopyBridge {
                 case "getColumnType":
                     return types.get((Integer) args[0] - 1);
                 case "getPrecision":
-                    return 0;
+                    return precisionOrScale(args, 0);
                 case "getScale":
-                    return 0;
+                    return precisionOrScale(args, 1);
                 case "next":
                     if (!iterator.hasNext()) {
                         current = null;

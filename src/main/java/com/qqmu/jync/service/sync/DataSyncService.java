@@ -2407,6 +2407,11 @@ public class DataSyncService {
                             .toList();
                 }
                 Map<String, Integer> typeByColumn = new HashMap<>();
+                // [precision, scale] per column, read off the source metadata exactly as the
+                // mssql driver would read them from a ResultSet source: the TDS bulk stream
+                // encodes them as column metadata, so decimal/datetime2 columns sent as 0/0
+                // would land truncated. Only the SQL Server bulk path consumes the map.
+                Map<String, int[]> precisionScaleByColumn = new HashMap<>();
                 // Target-dialect DDL declarations per result column, so dialects whose upsert
                 // needs typed markers (DB2 MERGE, SQL0418) can wrap each placeholder in CAST.
                 Map<String, String> declarationByColumn = new HashMap<>();
@@ -2531,7 +2536,8 @@ public class DataSyncService {
                                 throughput, batchSize, spillSession, commitEachBatch)
                         : mssqlBulk
                             ? writeWithSqlServerBulk(targetConn, sqlColumns, bindOrder,
-                                    typeByColumn, rs, readPlan, ctx, cleanser, pkTrack, sink,
+                                    typeByColumn, precisionScaleByColumn, rs, readPlan, ctx,
+                                    cleanser, pkTrack, sink,
                                     throughput, batchSize, spillSession, commitEachBatch,
                                     targetTable)
                             : emulated
@@ -3136,6 +3142,7 @@ public class DataSyncService {
     private WriteStats writeWithSqlServerBulk(Connection targetConn, List<String> sqlColumns,
                                               List<String> bindOrder,
                                               Map<String, Integer> typeByColumn,
+                                              Map<String, int[]> precisionScaleByColumn,
                                               ResultSet rs, RowReadPlan readPlan, SyncContext ctx,
                                               ColumnCleanser cleanser, List<String> pkTrack,
                                               PkCursor sink, ThroughputMeter throughput,
@@ -3186,7 +3193,7 @@ public class DataSyncService {
         try {
             SqlServerBulkCopyBridge.bulkCopyRows(targetConn,
                     mssqlQualified(ctx.getTargetSchema(), targetTable), sqlColumns,
-                    typeByColumn, buffered);
+                    typeByColumn, precisionScaleByColumn, buffered);
             stats.inserted += buffered.size();
         } catch (Exception e) {
             log.warn("SQL Server bulk-copy segment failed for project {}; falling back to "
