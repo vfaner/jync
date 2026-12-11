@@ -18,6 +18,8 @@ table=orders thread=full-load-orders rows=10000000 changed=10000000 elapsed=40.0
 | `sync.full-load-fetch-size` | `2000` | 1000–5000 | 源端结果集批量；大字段表调小 |
 | `sync.full-load-parallelism` | `2` | 1–4 | 单表并行 worker，受连接池约束；1→2 收益最大 |
 | `sync.max-concurrent-tables` | `1` | 1；池足够再调大 | 多表并发装载，按外键波次执行并受连接池约束 |
+| `sync.small-table-fast-path-rows` | `50000` | 0 关闭 | 近似行数不超过该值的表跳过 keyset 分块，单趟流式读完；重试整表重放（幂等吸收） |
+| PG 族 URL 默认 `reWriteBatchedInserts=true` | — | 连接 extraParams 可覆盖 | PostgreSQL/openGauss/GaussDB/KingbaseES/RaseSQL/SeaboxSQL/HighGo 预设 URL 带批重写，executeBatch 折成多行 VALUES；MySQL 族同理自带 `rewriteBatchedStatements=true` |
 | `sync.chunk-size` | `100000` | 5 万–20 万 | 每块行数上限，也是崩溃后最多重读的行数 |
 | `sync.small-tables-first` | `true` | 建议保留 | 有可靠行数估算时小表优先，仍遵守外键波次 |
 | `sync.adaptive-chunk-size` | `true` | 大字段表保留 | 按声明的列宽自动缩小宽表/LOB 表的块行数 |
@@ -110,8 +112,13 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.chunk-size` | `100000` | 全量每块行数；`0` 关闭分块 |
 | `sync.max-pool-size` | `5` | 每个数据库连接池上限 |
 | `sync.max-concurrent-tables` | `1` | 多表并发装载上限；受连接池与单表并行度约束 |
+| `sync.small-table-fast-path-rows` | `50000` | 小表快路径阈值（近似行数）；0 关闭 |
+| PG 族预设 URL | 带 `reWriteBatchedInserts=true` | 批写入折多行 VALUES，PG 族目标全量写入的主要提速项 |
 | `sync.row-count-job-timeout-seconds` | `600` | 精确行数后台任务的总预算（源 + 目标共享）；大表可调大 |
 | `sync.crypto-password` / `crypto-salt` | 留空自动生成 | 连接密码与告警地址的加密密钥 |
+| Oracle 预置连接 | `oracle.jdbc.implicitStatementCacheSize=50` | 隐式 PreparedStatement 缓存，省 CDC apply/轮询的重复软解析（纯客户端） |
+| SQL Server 预置 URL | 带 `sendStringParametersAsUnicode=false` | 字符串参数按 varchar 发送，varchar 游标/键列比较不走隐式 nvarchar 转换（避免索引扫描） |
+| MySQL 系预置 URL | 带 `rewriteBatchedStatements=true` 与 `cachePrepStmts=true&prepStmtCacheSize=64` | 批写折多行 VALUES + 客户端语句缓存；跨广域网的源可在 extraParams 加 `compressionAlgorithms=zstd,deflate` 启 wire 压缩（局域网不建议：CPU 换不到带宽） |
 | `sync.crypto-suite` | `default` | 存储加密与摘要套件的**默认值**：`default`（AES-256-GCM / SHA-256）或 `gm`（SM4-GCM / SM3）。实际以系统配置 → 安全加固 的「加密套件」为准（保存即生效，无需重启），此处只决定从未在页面切换过时的取值。只影响新写入，存量 `enc:` 值与旧 API 令牌两种套件下都可读，切换无需迁移。连接信息脱敏档位同样在系统配置 → 安全加固 |
 
 > 口令策略、双因素、会话上限、审计哈希链与日志外送等安全项不在这里：它们在「系统配置 → 安全加固」页签，保存在元数据库里、改后即时生效（口令与会话在下次登录/改密时生效）；默认值即旧行为，可用「套用等保三级推荐基线」一键收紧。审计哈希链与日志外送的细节见[安全与数据边界](security-data-boundary.md)。

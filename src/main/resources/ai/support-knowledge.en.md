@@ -272,6 +272,8 @@ multi-instance startups are deduplicated by the execution lease).
   `cdc_status` tool show the effective limits and the raise count.
 
 ## Connection pool and parallelism
+- Per-family driver-level optimizations already on: PG 14+ streams large logical-decoding transactions (streaming=on, version-gated, never on openGauss); Oracle implicit statement cache 50; SQL Server sendStringParametersAsUnicode=false (varchar cursor/key columns keep index seeks); MySQL-family batch rewrite + statement cache; Kafka lz4. For even higher PG baseline throughput a COPY channel could be evaluated (writes still use batched INSERT today, which keeps per-row error granularity).
+- MySQL-family preset URLs carry rewriteBatchedStatements=true (batch writes folded into multi-row VALUES) and cachePrepStmts=true&prepStmtCacheSize=64 (client-side statement cache); Kafka targets default to lz4 compression, linger 5 ms, idempotence and acks=all, all overridable per target. For MySQL sources across a WAN, add compressionAlgorithms=zstd,deflate to the connection extraParams to enable wire compression (negotiated, falls back silently); on a LAN it only costs CPU.
 
 - sync.max-pool-size defaults to 5 per database connection pool.
 - Full-load workers, incremental polling and CDC replay share one pool; keep the total parallelism

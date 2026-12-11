@@ -12,25 +12,5 @@ v2.7.2 带来**安全加固页签（等保三级技术支撑）与国密一期**
 - **值词汇双向本地化**：捕获策略中文标签与枚举名导入都认（轮询 → POLLING 等），启用列认 `是 / 启用 / TRUE / 1 / yes`。
 
 ## 优化
-- **依赖漏洞治理（GitHub Advisory 逐一对账）**：kafka-clients 3.9.1→3.9.2（GHSA-5qcv，producer 缓冲池竞态可致消息损坏/错路由，直接关系 Kafka 目标完整性）；mysql-connector-j 8.0.33→8.4.0 LTS（GHSA-m6vm 连接器劫持；真库冒烟确认 datetime(3)/blob/binlog 探测与列元数据行为与旧驱动一致；注意 8.4 文档支持面为 Server 8.0+，5.7 源协议可用但在 Oracle 文档支持面外）；bcprov-jdk18on 1.80.2→1.87（GHSA-9pwp/qp49，本品仅用其 SM4/SM3、暴露面≈0，升级消标）；commons-beanutils 钉 1.11.0（GHSA-wxr5，经 rocketmq-common→commons-validator 传入的 compile 依赖）。
-- **H2 保持 2.1.214（实测决策，非遗漏）**：H2 2.2+ 的 MVStore 写格式由 2 升 3，拒开 2.1 文件（2.2.224/2.3.232/2.5.252 实测均拒），直接升版会让所有存量嵌入式元数据库变砖；唯一在榜公告 GHSA-22wj 的攻击面是 H2 Web 控制台以 `-webAdminPassword` 命令行明文启控制台，本品从不启控制台（`spring.h2.console.enabled=false`）且不引用 `org.h2.server`，攻击面不存在。跨大版本迁移走配置包导出/导入（含运行状态）。
-
-- **全量污染隔离**：流式读被源库中途掐断后，共享周期源连接可能残留驱动 streaming 状态，使同连接后续表报 「Streaming result set still active」 级联失败；现 chunk 失败后对非借用源连接做隔离探针（不可用即关闭），并把该措辞归入可重试分类由块级换新连接自吸收，单点断连收敛为一次干净重试。
-- **PG 族目标批重写**：PostgreSQL / openGauss / GaussDB / KingbaseES / RaseSQL / SeaboxSQL / HighGo 预设 URL 默认带 `reWriteBatchedInserts=true`，executeBatch 折成多行 VALUES 一次往返（与 MySQL 族自带的 rewriteBatchedStatements 同口径）；自定义 URL 不受影响，需要时可在 extraParams 覆盖。
-- **全量墙钟优化**：`sync.max-concurrent-tables` 与 `sync.full-load-parallelism` 纳入运行时可调性能参数（AI 确认卡热调，免重启）；新增小表快路径 `sync.small-table-fast-path-rows`（默认 5 万）：阈值内有主键的表跳过采样与逐块 checkpoint、单趟流式读完，几十张中小表的库墙钟时间显著缩短。
-- **畸形上传防护**：xlsx 读取设列号上限（16384）与 zip 单条目 64MB / 累计 128MB 上限，畸形文件报友好错误而非拖垮 JVM。
-
-## 修复
-
-- **目标库连通性自愈**：Connection refused / Communications link failure 等连通性失败不再累计 APPLY_STRIKE_OUT——五引擎（binlog / LogMiner×2 / PG / SQL Server / YStream）统一按封顶退避重试，任务显示异常并带最近错误，目标库恢复后自动续跑；死锁、盘满、值被拒等确定性写入失败仍按连续 5 次停摆待人工。
-- **ETL 同源误判**：同库判定改为表级重叠，放开同库不同表与跨实例同名表；删除无引用的同源拒绝死代码。
-- **CDC/ETL 第七轮审查**：PG 停车前补租约复核（被接管节点不再误盖 ERROR 帽）；LogMiner/Binlog 的周期 reconcile 补自动补列（源端新增可空列不再被静默裁剪）；PG/SqlServer 换主（LockLost）不再误计熔断；ETL checkpoint 保存失败不再把已投递运行记假失败；Kafka ETL 常量 header 改任务级缓存。
-- **安全加固审查**：MFA 强制与需改密不再互相死锁（改密优先的闸门优先级链）；TOTP 失败计数改用户级滑动锁（5 次锁 15 分钟，退出重登不再重置）；恢复码改 BCrypt 存储；管理员重置口令后吊销该用户全部会话；口令历史检查按配置深度动态分页。
-- 另修复若干小项（CSV 首格 "PK" 误判 xlsx、富文本/乱序单元格读取、导出表清单排序、Redis 未装配提示 i18n 化等）。
-
-## 升级
-
-- **嵌入式元数据库 H2 升级与自动迁移（重要）**：内嵌 H2 由 2.1.214 升至 2.3.232（修复在榜公告、回到受维护线）。两代文件格式不互通，**首次启动会自动迁移**：用随包内置的旧引擎导出、新引擎重放、关键表行数校验通过后原子替换，原文件保留为 `*.mv.db.backup-2.1`；迁移失败不启动、原文件不动、下次启动自动重试。使用外部元数据库（MySQL / PostgreSQL / Oracle / 达梦 / 崖山 / 金仓 / GaussDB）的部署完全无感。回滚＝恢复备份文件并用旧版 jar。迁移期间请确保没有第二个实例占用该数据目录（存在 `.lock.db` 时启动会拒绝并提示）。
-- 元数据结构随首次启动自动演进（新增 `totp_enabled` 可空列，缺失值读作未启用，已有数据的库不会被 `ADD COLUMN ... NOT NULL` 卡住）；配置包不携带双因素密钥，换实例后需重新注册；升级前备份元数据库与 data 目录。
-- 行为变化：目标库故障恢复后任务自动续跑，不再需要人工启用（2.7.1 及以前停摆的任务升级后仍需启用一次）；TOTP 连续失败 5 次锁定 15 分钟（跨会话）。
-- jar：备份 `data/` 后替换 `jync.jar` 重启；容器：拉取 `vfaner/jync:2.7.2`（或 `latest`）后重建。
+- **逐族性能榨取**：PG 14+ 的 test_decoding 大事务流式解码（`streaming=on`，按 server_version_num 门控，openGauss 保持原语句）——大事务不再整事务 spill 后吐，CDC 延迟与源库磁盘占用双降；Oracle 预置连接开隐式语句缓存（`implicitStatementCacheSize=50`），CDC apply/轮询的重复软解析省掉；SQL Server 预置 URL 加 `sendStringParametersAsUnicode=false`，varchar 游标/键列比较不再被隐式 nvarchar 转换拖成索引扫描。
+- **传输与写入榨干升级红利**：MySQL 系预置 URL 增加 `cachePrepStmts=true&prepStmtCacheSize=64`（客户端语句缓存，CDC apply 与轮询每轮重备同构语句不再重复解析）；Web 服务开启响应 gzip（HTML/CSS/JS/JSON，≥2KB），看板与列表片段传输量降一个量级；Kafka 目标本就默认 lz4 + linger 5ms + 幂等 + acks=all（本轮核对确认已吃满）；广域网 MySQL 源的 wire 压缩（`compressionAlgorithms=zstd,deflate`）写入文档与知识库作为 extraParams 推荐。
