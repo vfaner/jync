@@ -86,7 +86,12 @@ public class AlertNotifier {
 
     /** Queues the alert; returns immediately. */
     public void send(String url, AlertWebhookFormat format, String text) {
-        executor.execute(() -> sendNow(url, format, text));
+        send(url, format, null, text);
+    }
+
+    /** The channel path with the optional DingTalk/Feishu signing secret. */
+    public void send(String url, AlertWebhookFormat format, String secret, String text) {
+        executor.execute(() -> sendNow(url, format, secret, text));
     }
 
     /**
@@ -97,17 +102,42 @@ public class AlertNotifier {
      * down is never allowed to break the caller.
      */
     public boolean sendNow(String url, AlertWebhookFormat format, String text) {
+        return sendNow(url, format, null, text);
+    }
+
+    public boolean sendNow(String url, AlertWebhookFormat format, String secret, String text) {
+        return deliver(url, format, secret, text).ok();
+    }
+
+    /**
+     * The test-send face: same delivery, but the caller gets the platform's own verdict —
+     * a DingTalk 310000 "keyword mismatch" belongs on the settings page next to the test
+     * button, not only in the delivery history line.
+     */
+    public Delivery sendTest(String url, AlertWebhookFormat format, String text) {
+        return sendTest(url, format, null, text);
+    }
+
+    public Delivery sendTest(String url, AlertWebhookFormat format, String secret, String text) {
+        return deliver(url, format, secret, text);
+    }
+
+    private Delivery deliver(String url, AlertWebhookFormat format, String secret, String text) {
         if (!addressStillAllowed(url)) {
-            return false;
+            Delivery refused = new Delivery(Instant.now(), false,
+                    "webhook address refused by policy");
+            lastDelivery.set(refused);
+            return refused;
         }
         Delivery delivery;
         try {
+            String target = signedUrl(format, url, secret);
             HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
+                    .uri(URI.create(target))
                     .timeout(TIMEOUT)
                     .header("Content-Type", "application/json; charset=UTF-8")
                     .POST(HttpRequest.BodyPublishers.ofString(
-                            payload(format, text), StandardCharsets.UTF_8))
+                            payload(format, text, secret), StandardCharsets.UTF_8))
                     .build();
             HttpResponse<InputStream> response = client.send(request,
                     HttpResponse.BodyHandlers.ofInputStream());
@@ -131,7 +161,7 @@ public class AlertNotifier {
         if (!delivery.ok()) {
             warnOnce(url, delivery.detail());
         }
-        return delivery.ok();
+        return delivery;
     }
 
     /**
@@ -226,8 +256,48 @@ public class AlertNotifier {
         return e.getClass().getSimpleName() + ": " + message.replace(url, "<webhook>");
     }
 
+    /**
+     * DingTalk's "加签" mode: the timestamp (milliseconds) and an HMAC-SHA256 of
+     * {@code timestamp + "\n" + secret} (base64, then URL-encoded) ride as query parameters.
+     * The algorithm is the platform's protocol requirement — it does not follow the national
+     * crypto suite; SM4/SM3 govern our stored secrets and Jync's own webhook headers.
+     */
+    static String signedUrl(AlertWebhookFormat format, String url, String secret) {
+        if (format != AlertWebhookFormat.DING_TALK || secret == null || secret.isBlank()) {
+            return url;
+        }
+        long timestamp = System.currentTimeMillis();
+        String sign = base64HmacSha256(secret, timestamp + "\n" + secret);
+        String separator = url.contains("?") ? "&" : "?";
+        return url + separator + "timestamp=" + timestamp + "&sign="
+                + java.net.URLEncoder.encode(sign, StandardCharsets.UTF_8);
+    }
+
+    /** Feishu's counterpart: the timestamp (seconds) and sign live in the JSON body. */
+    private static String feishuSignFields(String secret) {
+        long timestamp = System.currentTimeMillis() / 1000L;
+        String sign = base64HmacSha256(secret, timestamp + "\n" + secret);
+        return "\"timestamp\":\"" + timestamp + "\",\"sign\":\"" + escape(sign) + "\",";
+    }
+
+    static String base64HmacSha256(String secret, String message) {
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new javax.crypto.spec.SecretKeySpec(
+                    secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            return java.util.Base64.getEncoder()
+                    .encodeToString(mac.doFinal(message.getBytes(StandardCharsets.UTF_8)));
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalStateException("HMAC-SHA256 is unavailable", e);
+        }
+    }
+
     /** The JSON body for one message, in the selected product's envelope. */
     static String payload(AlertWebhookFormat format, String text) {
+        return payload(format, text, null);
+    }
+
+    static String payload(AlertWebhookFormat format, String text, String secret) {
         String content = format == AlertWebhookFormat.WE_COM
                 ? fitBytes(text, WE_COM_MAX_CONTENT_BYTES) : text;
         String escaped = escape(content);
@@ -236,7 +306,10 @@ public class AlertNotifier {
             case DING_TALK:
                 return "{\"msgtype\":\"text\",\"text\":{\"content\":\"" + escaped + "\"}}";
             case FEISHU:
-                return "{\"msg_type\":\"text\",\"content\":{\"text\":\"" + escaped + "\"}}";
+                String signFields = secret == null || secret.isBlank()
+                        ? "" : feishuSignFields(secret);
+                return "{" + signFields + "\"msg_type\":\"text\",\"content\":{\"text\":\""
+                        + escaped + "\"}}";
             case GENERIC:
             default:
                 return "{\"event\":\"jync.alert\",\"text\":\"" + escaped + "\"}";

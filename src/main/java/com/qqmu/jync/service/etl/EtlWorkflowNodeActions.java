@@ -258,7 +258,13 @@ public class EtlWorkflowNodeActions {
         }
         String text = message(node.getNotifyMessage(), workflowName, runId, runStatus);
         if (!alertNotifier.sendNow(url, format, text)) {
-            throw new IllegalStateException("error.etl.workflow.notify.failed");
+            // Carry the platform's own reason into the node's error line — the operator
+            // reading the run detail is exactly who can fix a keyword/sign/webhook problem.
+            AlertNotifier.Delivery delivery = alertNotifier.lastDelivery();
+            String detail = delivery == null ? null : delivery.detail();
+            throw new IllegalStateException(detail == null || detail.isBlank()
+                    ? "error.etl.workflow.notify.failed"
+                    : "error.etl.workflow.notify.failed:" + detail);
         }
     }
 

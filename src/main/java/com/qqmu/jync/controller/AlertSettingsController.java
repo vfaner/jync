@@ -141,7 +141,7 @@ public class AlertSettingsController {
         boolean typed = StringUtils.hasText(form.getWebhookUrl());
         String url = typed ? form.getWebhookUrl().trim() : storedUrl();
         if (url == null) {
-            flash.addFlashAttribute("message", "error.alert.url.required");
+            flash.addFlashAttribute("error", "error.alert.url.required");
             return back;
         }
         if (typed) {
@@ -152,14 +152,17 @@ public class AlertSettingsController {
             try {
                 configService.validateWebhookUrl(url);
             } catch (IllegalArgumentException e) {
-                flash.addFlashAttribute("message", e.getMessage());
+                flash.addFlashAttribute("error", e.getMessage());
                 return back;
             }
         }
         AlertWebhookFormat format = form.getFormat() == null
                 ? AlertWebhookFormat.GENERIC : form.getFormat();
-        boolean sent = notifier.sendNow(url, format,
+        String typedSecret = StringUtils.hasText(form.getWebhookSignSecret())
+                ? form.getWebhookSignSecret().trim() : configService.webhookSignSecretOrNull();
+        AlertNotifier.Delivery delivery = notifier.sendTest(url, format, typedSecret,
                 messages.getMessage("alert.webhook.test", null, locale()));
+        boolean sent = delivery.ok();
         // Failures belong on the danger channel: the ok banner carries a check icon, and a
         // green "发送失败" reads as success at a glance (reported from the field). The
         // generic format's success is also qualified — it only means the endpoint answered
@@ -168,7 +171,11 @@ public class AlertSettingsController {
             flash.addFlashAttribute("message", format == AlertWebhookFormat.GENERIC
                     ? "alert.testSentGeneric" : "alert.testSent");
         } else {
-            flash.addFlashAttribute("error", "alert.testFailed");
+            // "key:context" — the layout resolves the key and appends the platform's own
+            // reason (e.g. DingTalk errcode 310000 keyword mismatch) after the sentence.
+            String detail = localizeFailureReason(delivery.detail());
+            flash.addFlashAttribute("error", detail == null || detail.isBlank()
+                    ? "alert.testFailed" : "alert.testFailed:" + detail);
         }
         return back;
     }
@@ -189,15 +196,51 @@ public class AlertSettingsController {
             flash.addFlashAttribute("error", e.getMessage());
             return back;
         }
-        boolean sent = emailNotifier.sendNow(settings,
+        AlertEmailNotifier.Delivery delivery = emailNotifier.sendTest(settings,
                 messages.getMessage("alert.email.subject", null, locale()),
                 messages.getMessage("alert.email.test", null, locale()));
-        if (sent) {
+        if (delivery.ok()) {
             flash.addFlashAttribute("message", "alert.testEmailSent");
         } else {
-            flash.addFlashAttribute("error", "alert.testEmailFailed");
+            String detail = localizeFailureReason(delivery.detail());
+            flash.addFlashAttribute("error", detail == null || detail.isBlank()
+                    ? "alert.testEmailFailed" : "alert.testEmailFailed:" + detail);
         }
         return back;
+    }
+
+    /**
+     * Turns the transport's technical reason into a sentence in the UI's own language.
+     * Platform verdicts (DingTalk/WeCom {@code errcode}, Feishu {@code code}, HTTP status)
+     * are already language-neutral or come prefixed with the platform's own (localized)
+     * errmsg, so they pass through untouched; the exception categories a driver emits in
+     * English get a localized lead-in. Unrecognized details stay raw rather than hidden.
+     */
+    String localizeFailureReason(String detail) {
+        if (detail == null || detail.isBlank()) {
+            return detail;
+        }
+        String lower = detail.toLowerCase(java.util.Locale.ROOT);
+        String key = null;
+        if (lower.contains("unknownhost") || lower.contains("name or service not known")
+                || lower.contains("nodename nor servname")) {
+            key = "alert.err.dns";
+        } else if (lower.contains("connection refused") || lower.contains("connectexception")
+                || lower.contains("could not connect")) {
+            key = "alert.err.connect";
+        } else if (lower.contains("timed out") || lower.contains("timeout")) {
+            key = "alert.err.timeout";
+        } else if (lower.contains("sslhandshake") || lower.contains("certificate")) {
+            key = "alert.err.tls";
+        } else if (lower.contains("authentication") || lower.contains("authfail")) {
+            key = "alert.err.auth";
+        }
+        if (key == null) {
+            return detail;
+        }
+        String sentence = messages.getMessage(key, null, locale());
+        boolean chinese = "zh".equals(locale().getLanguage());
+        return sentence + (chinese ? "（" + detail + "）" : " (" + detail + ")");
     }
 
     /** Back to the page, reopening the tab the action came from (the fragment drives it). */
@@ -226,6 +269,7 @@ public class AlertSettingsController {
         String masked = configService.maskedUrl();
         model.addAttribute("maskedUrl", masked);
         model.addAttribute("urlSet", masked != null);
+        model.addAttribute("secretSet", configService.webhookSignSecretOrNull() != null);
         model.addAttribute("smtpPasswordSet", configService.smtpPasswordStored());
         // In-memory and instance-wide: a down channel that only wrote debug logs looked
         // healthy from this page, which is the one place an operator checks.

@@ -137,7 +137,9 @@ class AlertSettingsViewTest {
     @Test
     void aTestEmailReturnsToTheEmailTab() throws Exception {
         when(configService.emailSettingsForTest(any(AlertConfigForm.class))).thenReturn(EMAIL);
-        when(emailNotifier.sendNow(eq(EMAIL), anyString(), anyString())).thenReturn(true);
+        when(emailNotifier.sendTest(eq(EMAIL), anyString(), anyString())).thenReturn(
+                new com.qqmu.jync.service.alert.AlertEmailNotifier.Delivery(
+                        java.time.Instant.now(), true, null));
 
         mvc.perform(post("/alert-settings/test-email").with(asAdmin()).with(csrf())
                         .param("tab", "email")
@@ -150,7 +152,9 @@ class AlertSettingsViewTest {
 
     @Test
     void aTestWebhookReturnsToTheWebhookTab() throws Exception {
-        when(notifier.sendNow(anyString(), any(), anyString())).thenReturn(true);
+        when(notifier.sendTest(anyString(), any(), any(), anyString())).thenReturn(
+                new com.qqmu.jync.service.alert.AlertNotifier.Delivery(
+                        java.time.Instant.now(), true, null));
 
         mvc.perform(post("/alert-settings/test").with(asAdmin()).with(csrf())
                         .param("tab", "webhook")
@@ -316,17 +320,37 @@ class AlertSettingsViewTest {
 
     @Test
     void aFailedTestSendIsReported() throws Exception {
-        when(notifier.sendNow(anyString(), any(), anyString())).thenReturn(false);
+        when(notifier.sendTest(anyString(), any(), any(), anyString())).thenReturn(
+                new com.qqmu.jync.service.alert.AlertNotifier.Delivery(
+                        java.time.Instant.now(), false, "errcode 310000: keyword mismatch"));
 
         mvc.perform(post("/alert-settings/test").with(asAdmin()).with(csrf())
                         .param("webhookUrl", "https://hooks.example.com/x")
                         .param("format", "GENERIC"))
                 .andExpect(status().is3xxRedirection())
                 .andExpect(redirectedUrl("/alert-settings"))
-                .andExpect(flash().attribute("error", "alert.testFailed"));
+                .andExpect(flash().attribute("error", "alert.testFailed:errcode 310000: keyword mismatch"));
 
-        verify(notifier).sendNow(eq("https://hooks.example.com/x"),
-                eq(AlertWebhookFormat.GENERIC), anyString());
+        verify(notifier).sendTest(eq("https://hooks.example.com/x"),
+                eq(AlertWebhookFormat.GENERIC), any(), anyString());
+    }
+
+    /** 技术性失败原因按界面语言出中文句子；平台 errcode 原文保持不动。 */
+    @Test
+    void aTechnicalFailureReasonIsLocalizedWithTheRawErrorForContext() throws Exception {
+        when(configService.webhookUrlOrNull()).thenReturn("https://hooks.example.com/x");
+        when(notifier.sendTest(anyString(), any(), any(), anyString())).thenReturn(
+                new com.qqmu.jync.service.alert.AlertNotifier.Delivery(
+                        java.time.Instant.now(), false,
+                        "ConnectException: Connection refused"));
+
+        mvc.perform(post("/alert-settings/test").with(asAdmin()).with(csrf())
+                        .header("Accept-Language", "zh-CN"))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(flash().attribute("error",
+                        org.hamcrest.Matchers.allOf(
+                                org.hamcrest.Matchers.startsWith("alert.testFailed:无法连接接收端"),
+                                org.hamcrest.Matchers.containsString("Connection refused"))));
     }
 
     /**
@@ -344,10 +368,10 @@ class AlertSettingsViewTest {
                         .param("format", "GENERIC"))
                 .andExpect(status().is3xxRedirection())
                 .andExpect(redirectedUrl("/alert-settings"))
-                .andExpect(flash().attribute("message", "error.alert.url.private"));
+                .andExpect(flash().attribute("error", "error.alert.url.private"));
 
         verify(notifier, org.mockito.Mockito.never())
-                .sendNow(anyString(), any(), anyString());
+                .sendTest(anyString(), any(), any(), anyString());
     }
 
     // ---- email channel ----
@@ -445,7 +469,9 @@ class AlertSettingsViewTest {
     @Test
     void theEmailTestButtonSendsThroughTheDraftedSettings() throws Exception {
         when(configService.emailSettingsForTest(any(AlertConfigForm.class))).thenReturn(EMAIL);
-        when(emailNotifier.sendNow(eq(EMAIL), anyString(), anyString())).thenReturn(true);
+        when(emailNotifier.sendTest(eq(EMAIL), anyString(), anyString())).thenReturn(
+                new com.qqmu.jync.service.alert.AlertEmailNotifier.Delivery(
+                        java.time.Instant.now(), true, null));
 
         mvc.perform(post("/alert-settings/test-email").with(asAdmin()).with(csrf())
                         .header("Accept-Language", "en")
@@ -458,7 +484,7 @@ class AlertSettingsViewTest {
                 .andExpect(flash().attribute("message", "alert.testEmailSent"));
 
         // The slice resolves i18n for real, so match on the rendered texts, not the keys.
-        verify(emailNotifier).sendNow(eq(EMAIL),
+        verify(emailNotifier).sendTest(eq(EMAIL),
                 org.mockito.ArgumentMatchers.contains("Jync"),
                 org.mockito.ArgumentMatchers.contains("test email"));
     }
@@ -475,7 +501,7 @@ class AlertSettingsViewTest {
                 .andExpect(flash().attribute("error", "error.alert.email.host.required"));
 
         verify(emailNotifier, org.mockito.Mockito.never())
-                .sendNow(any(), anyString(), anyString());
+                .sendTest(any(), anyString(), anyString());
     }
 
     private static RequestPostProcessor asAdmin() {

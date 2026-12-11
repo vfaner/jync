@@ -50,6 +50,14 @@ public class AlertConfig {
     @Column(name = "webhook_url", length = Integer.MAX_VALUE)
     private String webhookUrl;
 
+    /**
+     * The DingTalk/Feishu "加签" secret, encrypted; null keeps the keyword / IP allowlist
+     * mode. WeCom has no signing mode, so the field is simply unused there.
+     */
+    @JdbcType(LongTextJdbcType.class)
+    @Column(name = "webhook_sign_secret", length = Integer.MAX_VALUE)
+    private String webhookSignSecret;
+
     @Enumerated(EnumType.STRING)
     @JdbcTypeCode(SqlTypes.VARCHAR)
     @Column(name = "webhook_format", nullable = false, length = 16)

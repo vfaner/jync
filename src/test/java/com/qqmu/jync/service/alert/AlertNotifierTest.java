@@ -227,6 +227,57 @@ class AlertNotifierTest {
         }
     }
 
+    /**
+     * DingTalk 加签协议：timestamp（毫秒）+ base64(HMAC-SHA256(secret, timestamp + "\n" +
+     * secret))，作为 query 参数 URL 编码后追加。用独立实现复算签名，钉死算法与拼接格式。
+     */
+    @Test
+    void dingTalkSigningAppendsTimestampAndProtocolSignature() throws Exception {
+        String url = "https://oapi.dingtalk.com/robot/send?access_token=t";
+        String signed = AlertNotifier.signedUrl(AlertWebhookFormat.DING_TALK, url, "SECxyz");
+
+        assertThat(signed).startsWith(url + "&timestamp=");
+        String query = signed.substring(signed.indexOf("timestamp=") + "timestamp=".length());
+        String timestamp = query.substring(0, query.indexOf('&'));
+        String sign = java.net.URLDecoder.decode(
+                query.substring(query.indexOf("sign=") + "sign=".length()),
+                StandardCharsets.UTF_8);
+        assertThat(sign).isEqualTo(independentHmacSha256("SECxyz", timestamp + "\nSECxyz"));
+    }
+
+    /** 飞书加签：timestamp（秒）+ sign 字段放在 JSON 体内，envelope 仍是 msg_type/content。 */
+    @Test
+    void feishuSigningPutsTimestampAndSignatureIntoTheBody() throws Exception {
+        String body = AlertNotifier.payload(AlertWebhookFormat.FEISHU, "hello", "FSEC");
+        tools.jackson.databind.JsonNode root =
+                new tools.jackson.databind.ObjectMapper().readTree(body);
+        String timestamp = root.get("timestamp").asString();
+        String sign = root.get("sign").asString();
+        assertThat(sign).isEqualTo(independentHmacSha256("FSEC", timestamp + "\nFSEC"));
+        assertThat(root.get("msg_type").asString()).isEqualTo("text");
+        assertThat(root.get("content").get("text").asString()).isEqualTo("hello");
+        assertThat(Long.parseLong(timestamp)).isLessThan(10_000_000_000L);   // seconds, not ms
+    }
+
+    /** 无密钥 / 企微：既不签名也不追加参数（企微协议本身没有加签）。 */
+    @Test
+    void unsignedFormatsStayUntouchedEvenWhenASecretIsSupplied() throws Exception {
+        String url = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=k";
+        assertThat(AlertNotifier.signedUrl(AlertWebhookFormat.WE_COM, url, "S")).isEqualTo(url);
+        assertThat(AlertNotifier.signedUrl(AlertWebhookFormat.DING_TALK, url, null))
+                .isEqualTo(url);
+        assertThat(AlertNotifier.payload(AlertWebhookFormat.FEISHU, "x", null))
+                .doesNotContain("\"sign\"");
+    }
+
+    private static String independentHmacSha256(String secret, String message) throws Exception {
+        javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+        mac.init(new javax.crypto.spec.SecretKeySpec(
+                secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        return java.util.Base64.getEncoder()
+                .encodeToString(mac.doFinal(message.getBytes(StandardCharsets.UTF_8)));
+    }
+
     private static HttpServer responding(int status, String body) throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/hook", exchange -> {

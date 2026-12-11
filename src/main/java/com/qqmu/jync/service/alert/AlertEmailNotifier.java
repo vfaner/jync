@@ -81,6 +81,11 @@ public class AlertEmailNotifier {
      * is down is never allowed to break the caller.
      */
     public boolean sendNow(SmtpSettings settings, String subject, String text) {
+        return sendTest(settings, subject, text).ok();
+    }
+
+    /** The test-button face: the caller gets the transport's own verdict back. */
+    public Delivery sendTest(SmtpSettings settings, String subject, String text) {
         Delivery delivery;
         try {
             deliver(settings, subject, text);
@@ -95,7 +100,7 @@ public class AlertEmailNotifier {
         if (!delivery.ok()) {
             warnOnce(settings, delivery.detail());
         }
-        return delivery.ok();
+        return delivery;
     }
 
     /**

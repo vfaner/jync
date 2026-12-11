@@ -49,7 +49,7 @@ public class AlertEvaluator {
     private final Clock clock;
 
     /** The delivery targets resolved once per round; either may be null, both null means "stay quiet". */
-    record Channels(String webhookUrl, SmtpSettings email) {
+    record Channels(String webhookUrl, String webhookSignSecret, SmtpSettings email) {
         boolean isEmpty() {
             return webhookUrl == null && email == null;
         }
@@ -98,7 +98,8 @@ public class AlertEvaluator {
         }
         // Each channel is resolved on its own: a secret stored under a foreign crypto key
         // disables just that channel, not the other one that still works.
-        Channels channels = new Channels(webhookUrlOrNull(), emailSettingsOrNull());
+        Channels channels = new Channels(webhookUrlOrNull(),
+                configService.webhookSignSecretOrNull(), emailSettingsOrNull());
         if (channels.isEmpty()) {
             return;
         }
@@ -215,7 +216,8 @@ public class AlertEvaluator {
      */
     private void dispatch(AlertConfig config, Channels channels, String text, Locale locale) {
         if (channels.webhookUrl() != null) {
-            notifier.send(channels.webhookUrl(), config.formatOrDefault(), text);
+            notifier.send(channels.webhookUrl(), config.formatOrDefault(),
+                    channels.webhookSignSecret(), text);
         }
         if (channels.email() != null) {
             emailNotifier.send(channels.email(),

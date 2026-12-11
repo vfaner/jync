@@ -25,6 +25,11 @@ public class AlertConfigForm {
     private boolean enabled;
     private String webhookUrl;
     private boolean clearWebhookUrl;
+
+    /** DingTalk/Feishu signing secret typed in this round; blank keeps the stored one. */
+    private String webhookSignSecret;
+
+    private boolean clearWebhookSignSecret;
     private AlertWebhookFormat format = AlertWebhookFormat.GENERIC;
     /** {@link com.qqmu.jync.model.AlertCategory} names, as submitted by the checkboxes. */
     private List<String> categories = new ArrayList<>();

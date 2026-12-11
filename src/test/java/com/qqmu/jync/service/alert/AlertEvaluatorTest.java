@@ -103,7 +103,7 @@ class AlertEvaluatorTest {
 
     private void sendWasCalled() {
         verify(notifier).send(eq("https://hook.example/x"), eq(AlertWebhookFormat.WE_COM),
-                anyString());
+                any(), anyString());
     }
 
     @Test
@@ -251,7 +251,7 @@ class AlertEvaluatorTest {
         evaluator.evaluate();
 
         // "alert.webhook.recovery" is the only key the stub returns for the recovery text.
-        verify(notifier).send(anyString(), any(), contains("alert.webhook.recovery"));
+        verify(notifier).send(anyString(), any(), any(), contains("alert.webhook.recovery"));
         verify(stateRepository).claimClearance(7L);
         assertThat(active.isActive()).isFalse();
     }
@@ -337,7 +337,7 @@ class AlertEvaluatorTest {
 
         evaluator.evaluate();
 
-        verify(notifier).send(anyString(), any(),
+        verify(notifier).send(anyString(), any(), any(),
                 eq("MSG alert.category.syncFailure|proj|EVENTS|alert.detail.syncFailure"));
     }
 
@@ -356,7 +356,7 @@ class AlertEvaluatorTest {
 
         evaluator.evaluate();
 
-        verify(notifier).send(anyString(), any(), eq("MSG -"));
+        verify(notifier).send(anyString(), any(), any(), eq("MSG -"));
     }
 
     @Test

@@ -159,6 +159,28 @@
                             </label>
                         </div>
 
+                        <div class="field">
+                            <label for="webhookSignSecret" th:text="#{alert.signSecret}">Signing secret (optional)</label>
+                            <input type="password" class="input" id="webhookSignSecret"
+                                   th:field="*{webhookSignSecret}" maxlength="256"
+                                   autocomplete="new-password"
+                                   th:placeholder="#{alert.signSecretPlaceholder}">
+                            <div class="help" th:text="#{alert.signSecretHelp}">
+                                DingTalk/Feishu signing mode; stored encrypted and never shown again.
+                            </div>
+                        </div>
+
+                        <div class="field" th:if="${secretSet}">
+                            <label class="switch">
+                                <input type="checkbox" id="clearWebhookSignSecret"
+                                       th:field="*{clearWebhookSignSecret}">
+                                <span class="track"></span>
+                                <span class="switch-text">
+                                    <strong th:text="#{alert.signSecretClear}">Clear the saved signing secret</strong>
+                                </span>
+                            </label>
+                        </div>
+
                         <div class="grid-2">
                             <div class="field">
                                 <label for="format" th:text="#{alert.format}">Payload format</label>

@@ -96,6 +96,23 @@ public class AlertConfigService {
         return config == null ? null : decryptOrNull(config.getWebhookUrl());
     }
 
+    /** The decrypted signing secret, or null (keyword / IP allowlist mode / nothing stored). */
+    @Transactional(readOnly = true)
+    public String webhookSignSecretOrNull() {
+        AlertConfig config = repository.findById(SINGLETON_ID).orElse(null);
+        if (config == null || config.getWebhookSignSecret() == null
+                || config.getWebhookSignSecret().isBlank()) {
+            return null;
+        }
+        try {
+            return decryptOrNull(config.getWebhookSignSecret());
+        } catch (IllegalStateException e) {
+            log.warn("Stored webhook sign secret cannot be decrypted with the current crypto "
+                    + "key; treating it as not set: {}", e.toString());
+            return null;
+        }
+    }
+
     /** The tail of the saved URL, for the settings page; null when none is stored. */
     @Transactional(readOnly = true)
     public String maskedUrl() {
@@ -167,6 +184,17 @@ public class AlertConfigService {
             config.setWebhookUrl(crypto.encrypt(typed));
         } else if (form.isClearWebhookUrl()) {
             config.setWebhookUrl(null);
+        }
+        // Same replacement-wins-over-clear rule for the signing secret.
+        String typedSecret = form.getWebhookSignSecret() == null ? null
+                : form.getWebhookSignSecret().trim();
+        if (typedSecret != null && !typedSecret.isEmpty()) {
+            if (typedSecret.length() > 256) {
+                throw new IllegalArgumentException("error.alert.sign.secretTooLong");
+            }
+            config.setWebhookSignSecret(crypto.encrypt(typedSecret));
+        } else if (form.isClearWebhookSignSecret()) {
+            config.setWebhookSignSecret(null);
         }
         applyEmail(form, config);
         config.setUpdatedAt(Instant.now());
