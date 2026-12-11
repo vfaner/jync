@@ -323,7 +323,7 @@ class AlertSettingsViewTest {
                         .param("format", "GENERIC"))
                 .andExpect(status().is3xxRedirection())
                 .andExpect(redirectedUrl("/alert-settings"))
-                .andExpect(flash().attribute("message", "alert.testFailed"));
+                .andExpect(flash().attribute("error", "alert.testFailed"));
 
         verify(notifier).sendNow(eq("https://hooks.example.com/x"),
                 eq(AlertWebhookFormat.GENERIC), anyString());
@@ -472,7 +472,7 @@ class AlertSettingsViewTest {
                         .param("smtpSecurity", "SSL"))
                 .andExpect(status().is3xxRedirection())
                 .andExpect(redirectedUrl("/alert-settings"))
-                .andExpect(flash().attribute("message", "error.alert.email.host.required"));
+                .andExpect(flash().attribute("error", "error.alert.email.host.required"));
 
         verify(emailNotifier, org.mockito.Mockito.never())
                 .sendNow(any(), anyString(), anyString());

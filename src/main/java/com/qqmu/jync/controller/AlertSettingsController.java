@@ -160,7 +160,16 @@ public class AlertSettingsController {
                 ? AlertWebhookFormat.GENERIC : form.getFormat();
         boolean sent = notifier.sendNow(url, format,
                 messages.getMessage("alert.webhook.test", null, locale()));
-        flash.addFlashAttribute("message", sent ? "alert.testSent" : "alert.testFailed");
+        // Failures belong on the danger channel: the ok banner carries a check icon, and a
+        // green "发送失败" reads as success at a glance (reported from the field). The
+        // generic format's success is also qualified — it only means the endpoint answered
+        // 2xx, not that a chat platform rendered anything.
+        if (sent) {
+            flash.addFlashAttribute("message", format == AlertWebhookFormat.GENERIC
+                    ? "alert.testSentGeneric" : "alert.testSent");
+        } else {
+            flash.addFlashAttribute("error", "alert.testFailed");
+        }
         return back;
     }
 
@@ -177,13 +186,17 @@ public class AlertSettingsController {
         try {
             settings = configService.emailSettingsForTest(form);
         } catch (IllegalArgumentException | IllegalStateException e) {
-            flash.addFlashAttribute("message", e.getMessage());
+            flash.addFlashAttribute("error", e.getMessage());
             return back;
         }
         boolean sent = emailNotifier.sendNow(settings,
                 messages.getMessage("alert.email.subject", null, locale()),
                 messages.getMessage("alert.email.test", null, locale()));
-        flash.addFlashAttribute("message", sent ? "alert.testEmailSent" : "alert.testEmailFailed");
+        if (sent) {
+            flash.addFlashAttribute("message", "alert.testEmailSent");
+        } else {
+            flash.addFlashAttribute("error", "alert.testEmailFailed");
+        }
         return back;
     }
 
