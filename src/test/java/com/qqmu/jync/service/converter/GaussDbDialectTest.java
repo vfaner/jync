@@ -40,7 +40,7 @@ class GaussDbDialectTest {
     void presetCarriesTheVendorDriverUrlAndPort() {
         assertThat(DatabaseType.GAUSSDB.getDriverClassName())
                 .isEqualTo("com.huawei.gaussdb.jdbc.Driver");
-        assertThat(DatabaseType.GAUSSDB.getUrlTemplate()).isEqualTo("jdbc:gaussdb://%s:%d/%s");
+        assertThat(DatabaseType.GAUSSDB.getUrlTemplate()).isEqualTo("jdbc:gaussdb://%s:%d/%s?reWriteBatchedInserts=true");
         assertThat(DatabaseType.GAUSSDB.getDefaultPort()).isEqualTo(8000);
         assertThat(DatabaseType.GAUSSDB.getFamily()).isEqualTo(DatabaseType.DialectFamily.POSTGRES);
     }

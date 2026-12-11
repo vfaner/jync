@@ -76,7 +76,7 @@ class DataSourceManagerJdbcUrlTest {
 
         String url = manager.buildJdbcUrl(c);
 
-        assertThat(url).isEqualTo("jdbc:gaussdb://192.168.1.10:5160/db?blobMode=off&stringtype=unspecified");
+        assertThat(url).isEqualTo("jdbc:gaussdb://192.168.1.10:5160/db?reWriteBatchedInserts=true&blobMode=off&stringtype=unspecified");
     }
 
     /**
@@ -90,7 +90,7 @@ class DataSourceManagerJdbcUrlTest {
         DatabaseConfig c = config(DatabaseType.POSTGRESQL, "192.168.1.10", 5432);
 
         assertThat(manager.buildJdbcUrl(c))
-                .isEqualTo("jdbc:postgresql://192.168.1.10:5432/db?stringtype=unspecified");
+                .isEqualTo("jdbc:postgresql://192.168.1.10:5432/db?reWriteBatchedInserts=true&stringtype=unspecified");
     }
 
     @Test
@@ -189,19 +189,19 @@ class DataSourceManagerJdbcUrlTest {
         // a text-bound json/uuid reach the native column. KingbaseES was verified with the
         // kingbase8 9.0.1 driver and GaussDB with the Huawei gaussdbjdbc driver.
         assertThat(manager.buildJdbcUrl(config(DatabaseType.POSTGRESQL, "h", 5432)))
-                .isEqualTo("jdbc:postgresql://h:5432/db?stringtype=unspecified")
+                .isEqualTo("jdbc:postgresql://h:5432/db?reWriteBatchedInserts=true&stringtype=unspecified")
                 .doesNotContain("blobMode");
         assertThat(manager.buildJdbcUrl(config(DatabaseType.OPENGAUSS, "h", 5432)))
-                .isEqualTo("jdbc:opengauss://h:5432/db?stringtype=unspecified")
+                .isEqualTo("jdbc:opengauss://h:5432/db?reWriteBatchedInserts=true&stringtype=unspecified")
                 .doesNotContain("blobMode");
         assertThat(manager.buildJdbcUrl(config(DatabaseType.KINGBASE, "h", 54321)))
-                .isEqualTo("jdbc:kingbase8://h:54321/db?stringtype=unspecified")
+                .isEqualTo("jdbc:kingbase8://h:54321/db?reWriteBatchedInserts=true&stringtype=unspecified")
                 .doesNotContain("blobMode");
         // GaussDB also carries blobMode=off; the stringtype pair follows it.
         assertThat(manager.buildJdbcUrl(config(DatabaseType.GAUSSDB, "h", 8000)))
-                .isEqualTo("jdbc:gaussdb://h:8000/db?blobMode=off&stringtype=unspecified");
+                .isEqualTo("jdbc:gaussdb://h:8000/db?reWriteBatchedInserts=true&blobMode=off&stringtype=unspecified");
         assertThat(manager.buildJdbcUrl(config(DatabaseType.HIGHGO, "h", 5866)))
-                .isEqualTo("jdbc:highgo://h:5866/db?stringtype=unspecified");
+                .isEqualTo("jdbc:highgo://h:5866/db?reWriteBatchedInserts=true&stringtype=unspecified");
         // Vastbase was not verified locally; its URL stays untouched.
         assertThat(manager.buildJdbcUrl(config(DatabaseType.VASTBASE, "h", 5432)))
                 .doesNotContain("stringtype");
