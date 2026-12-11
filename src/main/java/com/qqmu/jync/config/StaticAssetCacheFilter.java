@@ -1,0 +1,38 @@
+package com.qqmu.jync.config;
+
+import java.io.IOException;
+
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
+import org.springframework.stereotype.Component;
+import org.springframework.web.filter.OncePerRequestFilter;
+
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+
+/**
+ * Immutable caching for the versioned CSS/JS URLs ({@code /js/app.js?v=<build>}). Templates
+ * stamp every asset reference with the build token ({@code assetVersion}), so a given URL's
+ * content never changes — yet without an explicit header each navigation revalidated every
+ * file. A year-long immutable header removes those round trips; unversioned requests (the
+ * metadata error page, a hand-typed path) keep the default revalidation.
+ */
+@Component
+@Order(Ordered.LOWEST_PRECEDENCE)
+public class StaticAssetCacheFilter extends OncePerRequestFilter {
+
+    @Override
+    protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
+                                    FilterChain chain) throws ServletException, IOException {
+        String path = request.getRequestURI();
+        String version = request.getParameter("v");
+        boolean versioned = version != null && !version.isBlank();
+        if (versioned && ("GET".equals(request.getMethod()) || "HEAD".equals(request.getMethod()))
+                && (path.startsWith("/js/") || path.startsWith("/css/"))) {
+            response.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        }
+        chain.doFilter(request, response);
+    }
+}

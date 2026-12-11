@@ -27,7 +27,7 @@
                 <button type="button" class="seg-btn" data-range="24h" th:text="#{metrics.range.day}">24h</button>
                 <button type="button" class="seg-btn" data-range="7d" th:text="#{metrics.range.week}">7d</button>
             </div>
-            <a class="btn btn-ghost btn-sm" th:href="@{/projects/{id}(id=${project.id})}">
+            <a class="btn btn-ghost btn-sm" data-smart-back th:href="@{/projects/{id}(id=${project.id})}">
                 <svg class="ico"><use href="#arrow-left"/></svg>
                 <span th:text="#{common.back}">Back</span>
             </a>
@@ -125,6 +125,23 @@
 
 <th:block th:fragment="scripts" th:remove="tag">
 <script th:src="@{/js/metrics.js(v=${appVersion})}"></script>
+<script>
+  /* 返回按钮优先走浏览器历史：来源是同源的普通页面时，浏览器用 bfcache 瞬时
+     恢复上一页（弱机上也不再重新渲染整个页面）；直接打开/收藏进入时退回 href。 */
+  document.querySelectorAll('[data-smart-back]').forEach(function (a) {
+    a.addEventListener('click', function (e) {
+      var ref = document.referrer || '';
+      if (!ref) { return; }
+      var url;
+      try { url = new URL(ref); } catch (err) { return; }
+      if (url.origin !== location.origin) { return; }
+      if (url.pathname.indexOf('/login') === 0) { return; }
+      e.preventDefault();
+      history.back();
+    });
+  });
+</script>
+
 </th:block>
 </body>
 </html>

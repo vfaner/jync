@@ -14,5 +14,14 @@
                 ? 'dark' : 'light';
         }
         document.documentElement.setAttribute('data-theme', mode);
+        // 弱机自适应：低核心数/低内存设备关掉玻璃拟态的 backdrop-filter（滚动时
+        // 每帧对整页做模糊是这类机器最大的绘制开销）。纯渐进增强，异常即忽略。
+        try {
+            var cores = navigator.hardwareConcurrency || 8;
+            var memory = navigator.deviceMemory || 8;
+            if (cores <= 4 || memory <= 4) {
+                document.documentElement.classList.add('low-end');
+            }
+        } catch (e) { /* ignore */ }
     })();
 </script>

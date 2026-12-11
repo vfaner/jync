@@ -262,7 +262,7 @@
         webhookSetPlaceholder: /*[[#{wf.notify.webhookSetPlaceholder}]]*/ 'A webhook is stored'
     };
 </script>
-<script th:src="@{/js/etl-workflow.js}"></script>
+<script th:src="@{/js/etl-workflow.js(v=${assetVersion})}"></script>
 </th:block>
 </body>
 </html>

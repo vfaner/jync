@@ -181,6 +181,16 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 .field label .ico { width: 13px; height: 13px; color: var(--ink-mute); }
 .badge .ico { width: 12px; height: 12px; }
 
+/* 弱机自适应（theme-bootstrap 在首帧前按核心数/内存加 .low-end）：玻璃拟态的
+   backdrop-filter 在滚动时每帧模糊整页，是这类机器最大的绘制开销；换成等效
+   不透明背景，视觉结构不变，滚动恢复顺滑。 */
+.low-end .nav, .low-end .login-card, .low-end .jd-overlay,
+.low-end .support-widget.is-max::before {
+  backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+}
+.low-end .nav { background: var(--bg); }
+.low-end .login-card { background: var(--bg); }
+
 /* ─── 导航栏 ────────────────────────────────────────────── */
 .nav {
   position: sticky; top: 0; z-index: 1030;
@@ -1341,6 +1351,10 @@ fieldset.bare { border: 0; padding: 0; margin: 0; min-width: 0; }
   transition: background .15s;
 }
 .pick:hover { background: var(--fb-brand-09); background: color-mix(in srgb, var(--brand) 9%, transparent); }
+/* 弱机性能：源库可能有几千张表，选择器会把它们全部渲染成行。content-visibility
+   让浏览器跳过屏幕外行的布局与绘制（滚动到附近时才渲染），筛选、勾选与表单提交
+   完全不变。intrinsic-size 让滚动条长度在渲染前就接近真实，避免滚动跳动。 */
+.picker-list .pick { content-visibility: auto; contain-intrinsic-size: auto 30px; }
 .pick input { accent-color: var(--brand); width: 15px; height: 15px; cursor: pointer; flex-shrink: 0; }
 .pick span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .picker-empty { font-size: 13px; color: var(--ink-mute); padding: 14px; text-align: center; }
