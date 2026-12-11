@@ -1903,6 +1903,7 @@ public class DataSyncService {
                         insertFirst && attempt == 0);
                 return new ChunkCopy(stats, sink);
             } catch (SQLException e) {
+                quarantineIfUnusable(borrowed ? null : src, e);
                 if (attempt + 1 >= maxAttempts || !isRetryableCopyFailure(e)) {
                     throw e;
                 }
@@ -1910,6 +1911,7 @@ public class DataSyncService {
                 log.warn("Full-load chunk of {} failed on attempt {} ({}); retrying on fresh"
                                 + " connections", table.getName(), attempt + 1, e.getMessage());
             } catch (RuntimeException e) {
+                quarantineIfUnusable(borrowed ? null : src, e);
                 if (attempt + 1 >= maxAttempts || !isRetryableCopyFailure(e)) {
                     throw e;
                 }
@@ -1997,6 +1999,32 @@ public class DataSyncService {
      * error is not. The MySQL driver can also surface the post-cancel state as the unchecked
      * {@code NativeSession.getCancelTimer()} NPE instead of a SQLException.
      */
+    /**
+     * A streaming read that died mid-row can leave the driver's session state stuck on the
+     * shared cycle connection: the next table's first statement then fails with "Streaming
+     * result set ... still active" and one dead socket poisons every remaining table of the
+     * cycle. Probe the connection after such a failure; an unusable one is closed so the
+     * cycle converges to a clean retry instead of cascading.
+     */
+    static void quarantineIfUnusable(Connection conn, Throwable failure) {
+        if (conn == null) {
+            return;
+        }
+        try {
+            if (!conn.isClosed() && conn.isValid(2)) {
+                return;
+            }
+        } catch (SQLException probeFailed) {
+            // The probe itself failing (streaming still active, socket half-dead) is the
+            // verdict: this connection must not serve the next table.
+        }
+        try {
+            conn.close();
+        } catch (SQLException closeFailed) {
+            // Already gone; nothing else to do.
+        }
+    }
+
     static boolean isRetryableCopyFailure(Throwable failure) {
         if (failure instanceof StopRequestedException
                 || failure instanceof LockLostException
@@ -2005,6 +2033,13 @@ public class DataSyncService {
         }
         Throwable current = failure;
         for (int depth = 0; current != null && depth < 8; depth++) {
+            String wording = current.getMessage() == null
+                    ? "" : current.getMessage().toLowerCase(java.util.Locale.ROOT);
+            if (wording.contains("streaming result set")) {
+                // The poisoned connection is quarantined or closed by the chunk retry; a
+                // fresh pair streams cleanly, so this is a retryable transport wound.
+                return true;
+            }
             if (current instanceof SQLException sql) {
                 String state = sql.getSQLState();
                 if (state != null && (state.startsWith("08")
