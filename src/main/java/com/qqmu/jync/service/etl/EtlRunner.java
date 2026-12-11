@@ -31,6 +31,9 @@ import com.qqmu.jync.service.converter.SqlDialectFactory;
 import com.qqmu.jync.service.converter.VendorTypeMap;
 import com.qqmu.jync.service.etl.EtlRunResult.Side;
 import com.qqmu.jync.service.lob.LobBinder;
+import java.util.Map;
+import com.qqmu.jync.config.SyncProperties;
+import com.qqmu.jync.service.sync.SqlServerBulkCopyBridge;
 import com.qqmu.jync.service.sync.PgCopyBridge;
 import com.qqmu.jync.service.sync.PgCopyRenderer;
 import com.qqmu.jync.service.sync.JdbcRowMapper;
@@ -63,6 +66,7 @@ public class EtlRunner {
     /** Matches {@code EtlCheckpoint.keyValue}'s 1024-character column. */
     private static final int MAX_CHECKPOINT_KEY_LENGTH = 1024;
 
+    private final SyncProperties properties;
     private final SqlDialectFactory dialectFactory;
     private final EtlCheckpointStore checkpointStore;
     private final EtlSourceFactory sourceFactory;
@@ -71,17 +75,32 @@ public class EtlRunner {
     /** Test-friendly constructor: every source is read through JDBC, as before. */
     public EtlRunner(SqlDialectFactory dialectFactory, EtlCheckpointStore checkpointStore) {
         this(dialectFactory, checkpointStore, (config, connections) ->
-                new JdbcEtlSource(connections.open(config), config), Clock.systemDefaultZone());
+                new JdbcEtlSource(connections.open(config), config), new SyncProperties(),
+                Clock.systemDefaultZone());
+    }
+
+    /** Unit-test entry: default tuning (all fast paths enabled, as in application.yml). */
+    public EtlRunner(SqlDialectFactory dialectFactory, EtlCheckpointStore checkpointStore,
+                     EtlSourceFactory sourceFactory) {
+        this(dialectFactory, checkpointStore, sourceFactory, new SyncProperties(),
+                Clock.systemDefaultZone());
     }
 
     @Autowired
     public EtlRunner(SqlDialectFactory dialectFactory, EtlCheckpointStore checkpointStore,
-                     EtlSourceFactory sourceFactory) {
-        this(dialectFactory, checkpointStore, sourceFactory, Clock.systemDefaultZone());
+                     EtlSourceFactory sourceFactory, SyncProperties properties) {
+        this(dialectFactory, checkpointStore, sourceFactory, properties,
+                Clock.systemDefaultZone());
     }
 
     EtlRunner(SqlDialectFactory dialectFactory, EtlCheckpointStore checkpointStore,
               EtlSourceFactory sourceFactory, Clock clock) {
+        this(dialectFactory, checkpointStore, sourceFactory, new SyncProperties(), clock);
+    }
+
+    EtlRunner(SqlDialectFactory dialectFactory, EtlCheckpointStore checkpointStore,
+              EtlSourceFactory sourceFactory, SyncProperties properties, Clock clock) {
+        this.properties = properties;
         this.dialectFactory = dialectFactory;
         this.checkpointStore = checkpointStore;
         this.sourceFactory = sourceFactory;
@@ -303,6 +322,14 @@ public class EtlRunner {
                 boolean emulatedUpsert = task.getWriteMode() == EtlWriteMode.UPSERT
                         && nativeUpsertSql == null;
                 String writeSql = nativeUpsertSql != null ? nativeUpsertSql : insertSql;
+                // Oracle 直接路径（与同步基线同口径）：仅原生 Oracle 预置的 APPEND 插入
+                // 捷径加 APPEND_VALUES 提示；提示是建议性的，不适用的形状自动回落；
+                // 直接路径跳过 INSERT 触发器并持表级锁至提交，可用同一总开关关闭。
+                if (task.getWriteMode() == EtlWriteMode.APPEND && nativeUpsertSql == null
+                        && targetConfig.effectiveType() == DatabaseType.ORACLE
+                        && properties.isOracleDirectPathBaseline()) {
+                    writeSql = targetDialect.directPathInsertSql(writeSql);
+                }
                 String updateSql = emulatedUpsert
                         ? EtlUpsertSql.update(targetName, writeColumns, upsertKeys) : null;
 
@@ -342,6 +369,25 @@ public class EtlRunner {
                         ? targetDialect.getCopyInSqlQualified(targetName, writeColumns)
                         : null;
                 boolean pgCopyEtl = etlCopySql != null && PgCopyBridge.available(target);
+                // SQL Server BulkCopy（ETL 版）：同一套门槛（APPEND、不可续跑、非模拟
+                // upsert、无流式 LOB、原生 mssql 连接）；额外要求列未被裁剪——precision/
+                // scale 按源结果集序号取，裁剪后的行与元数据对不上，宁可留在批量路径。
+                boolean mssqlBulkEtl = !pgCopyEtl
+                        && task.getWriteMode() == EtlWriteMode.APPEND && !resumable
+                        && !emulatedUpsert && keptIndexes == null
+                        && !PgCopyBridge.hasStreamLobType(writeTypes)
+                        && targetConfig.effectiveType() == DatabaseType.SQLSERVER
+                        && properties.isMssqlBulkBaseline()
+                        && SqlServerBulkCopyBridge.available(target);
+                Map<String, Integer> bulkTypeByColumn = null;
+                Map<String, int[]> bulkPrecisionScale = null;
+                List<Object[]> bulkBuffered = new ArrayList<>();
+                if (mssqlBulkEtl) {
+                    bulkTypeByColumn = new java.util.HashMap<>();
+                    for (int i = 0; i < writeColumns.size(); i++) {
+                        bulkTypeByColumn.put(writeColumns.get(i), writeTypes.get(i));
+                    }
+                }
                 List<byte[]> copyLines = new ArrayList<>();
                 List<Object[]> copyBuffered = new ArrayList<>();
 
@@ -356,6 +402,24 @@ public class EtlRunner {
                              ? target.prepareStatement(
                                      EtlUpsertSql.selectByKey(targetName, upsertKeys))
                              : null) {
+                    if (mssqlBulkEtl) {
+                        // Precision/scale come from the TARGET column types via the prepared
+                        // statement; when the driver cannot answer, the bulk path is turned
+                        // off rather than sending decimal 0/0 and truncating values.
+                        try {
+                            java.sql.ParameterMetaData pmd = insert.getParameterMetaData();
+                            bulkPrecisionScale = new java.util.HashMap<>();
+                            for (int i = 0; i < writeColumns.size(); i++) {
+                                bulkPrecisionScale.put(writeColumns.get(i),
+                                        new int[]{pmd.getPrecision(i + 1), pmd.getScale(i + 1)});
+                            }
+                        } catch (Exception e) {
+                            log.debug("Parameter metadata unavailable; keeping ETL on batched "
+                                    + "inserts: {}", e.getMessage());
+                            mssqlBulkEtl = false;
+                            bulkPrecisionScale = null;
+                        }
+                    }
                     int pending = 0;
                     int keyType = Types.NULL;
                     String keyValue = null;
@@ -459,6 +523,8 @@ public class EtlRunner {
                         } else if (pgCopyEtl) {
                             copyLines.add(PgCopyRenderer.renderRow(row, writeTypes));
                             copyBuffered.add(row);
+                        } else if (mssqlBulkEtl) {
+                            bulkBuffered.add(row);
                         } else {
                             bindRow(insert, writeTypes, row, targetDialect, lobTracker,
                                     writeBlobFlags);
@@ -478,6 +544,11 @@ public class EtlRunner {
                                 flushEtlCopySegment(target, etlCopySql, insert, writeTypes,
                                         writeBlobFlags, targetDialect, lobTracker,
                                         copyLines, copyBuffered, task);
+                            } else if (mssqlBulkEtl) {
+                                flushEtlBulkSegment(target, targetName, writeColumns,
+                                        bulkTypeByColumn, bulkPrecisionScale, insert, writeTypes,
+                                        writeBlobFlags, targetDialect, lobTracker,
+                                        bulkBuffered, task);
                             } else {
                                 insert.executeBatch();
                             }
@@ -504,6 +575,11 @@ public class EtlRunner {
                             flushEtlCopySegment(target, etlCopySql, insert, writeTypes,
                                     writeBlobFlags, targetDialect, lobTracker,
                                     copyLines, copyBuffered, task);
+                        } else if (mssqlBulkEtl) {
+                            flushEtlBulkSegment(target, targetName, writeColumns,
+                                    bulkTypeByColumn, bulkPrecisionScale, insert, writeTypes,
+                                    writeBlobFlags, targetDialect, lobTracker,
+                                    bulkBuffered, task);
                         } else {
                             insert.executeBatch();
                         }
@@ -1164,6 +1240,46 @@ public class EtlRunner {
             insert.executeBatch();
         } finally {
             lines.clear();
+            buffered.clear();
+        }
+    }
+
+    /**
+     * One SQL Server bulk segment; on failure the transaction is rolled back and the buffered
+     * rows replay through the prepared insert, same fallback shape as the PG COPY path.
+     */
+    private void flushEtlBulkSegment(Connection target, String qualifiedTable,
+                                     List<String> columns, Map<String, Integer> types,
+                                     Map<String, int[]> precisionScale, PreparedStatement insert,
+                                     List<Integer> writeTypes, boolean[] writeBlobFlags,
+                                     SqlDialect targetDialect, LobBinder.Tracker lobTracker,
+                                     List<Object[]> buffered,
+                                     com.qqmu.jync.model.EtlTask task) throws SQLException {
+        if (buffered.isEmpty()) {
+            return;
+        }
+        List<Map<String, Object>> rows = new ArrayList<>(buffered.size());
+        for (Object[] values : buffered) {
+            Map<String, Object> row = new java.util.LinkedHashMap<>(columns.size() * 2);
+            for (int i = 0; i < columns.size(); i++) {
+                row.put(columns.get(i), values[i]);
+            }
+            rows.add(row);
+        }
+        try {
+            SqlServerBulkCopyBridge.bulkCopyRows(target, qualifiedTable, columns, types,
+                    precisionScale, rows);
+        } catch (Exception e) {
+            log.warn("ETL task {} SQL Server bulk-copy segment failed; replaying {} buffered "
+                    + "row(s) through the batched insert: {}", task.getId(), buffered.size(),
+                    e.toString());
+            safeRollback(target);
+            for (Object[] row : buffered) {
+                bindRow(insert, writeTypes, row, targetDialect, lobTracker, writeBlobFlags);
+                insert.addBatch();
+            }
+            insert.executeBatch();
+        } finally {
             buffered.clear();
         }
     }
