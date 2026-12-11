@@ -36,7 +36,9 @@ operations assistant.
 - **One JAR**: Spring Boot monolith + Thymeleaf SSR + Quartz + embedded H2; no external services,
   ready for air-gapped networks.
 - **Fast, safe full loads**: primary-key keyset chunks, per-table parallelism, streamed reads,
-  per-chunk commits and checkpoints — about 40 seconds for a 10M-row table in our test.
+  per-chunk commits and checkpoints; large baselines use batch copy protocols (PG COPY,
+  SQL Server BulkCopy, Oracle APPEND_VALUES, falling back to batches on failure) — about
+  40 seconds for a 10M-row table in our test.
 - **Light incremental sync**: polling reads only rows after the cursor; six engines support log
   CDC for second-level latency.
 - **One source, many targets**: fan out one source to several targets, each with its own position
@@ -234,6 +236,11 @@ Download `jync.jar` from [Gitee Releases](https://gitee.com/super_rgh/jync/relea
 mkdir -p /opt/jync && cd /opt/jync
 java -Xms512m -Xmx2g -Duser.timezone=Asia/Shanghai -jar jync.jar
 ```
+
+Upgrading from 2.7.1 or earlier: back up `data/` and **replace the jar** — an embedded H2
+metadata store in the 2.1 format is migrated automatically on first start (backed up as
+`*.mv.db.backup-2.1` first, every table's row count verified; the original stays untouched
+on failure).
 
 Open `http://<host>:8080` and sign in with `admin / 123456`, `ops / 123456` or `view / 123456`; the first login forces a password change.
 

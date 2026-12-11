@@ -1158,6 +1158,12 @@ config/sync-settings.json；系统日志滚动保留 30 天
 - 手工保存的 DDL 覆盖按原文执行，不参与自动改写；覆盖头里写的 schema 必须等于项目目标 schema，否则结构同步会拒绝执行并给出原因。
 - 视图 / 存储过程自动转换被判定为不安全时，Jync 会拒绝执行并列出原因，此时应修改源对象或提供 DDL 覆盖；改写本身不会绕过这个安全判断。
 
+## 升级到 2.7.2 的注意点
+
+- 直接替换 jar 启动即可：内置 H2 元数据库若仍是 2.1 格式，首启自动迁移（先备份为 `*.mv.db.backup-2.1`，全表行数逐一校验，失败时原文件不动、下次启动重试）；jar 自带旧引擎，无需手工导出。IDE 运行缺旧引擎资源时用 `-Djync.h2.legacy-jar` 或先跑一次 `mvn process-resources`。
+- 行为变化：小表（≤ `sync.small-table-fast-path-rows`）全量不再表内断点续传（整表幂等重放）；TOTP 连败 5 次锁 15 分钟（跨会话）；管理员重置口令会吊销该用户全部 API 令牌；套用等保基线后存量账号下次登录需改密一次。
+- 大表基线可关的快路径：`sync.pg-copy-baseline`、`sync.mssql-bulk-baseline`、`sync.oracle-direct-path-baseline`（Oracle 目标带 INSERT 触发器时必须关）。
+
 ## 升级到 2.7.1 的注意点
 
 - 外部元数据库新增崖山 YashanDB 23 与人大金仓 KingbaseES V9（PG 兼容模式）；从 H2 迁移仍走配置包导出 / 导入，只改连接串不行。

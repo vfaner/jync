@@ -23,6 +23,7 @@ table=orders thread=full-load-orders rows=10000000 changed=10000000 elapsed=40.0
 | `sync.chunk-size` | `100000` | 5 万–20 万 | 每块行数上限，也是崩溃后最多重读的行数 |
 | `sync.small-tables-first` | `true` | 建议保留 | 有可靠行数估算时小表优先，仍遵守外键波次 |
 | `sync.adaptive-chunk-size` | `true` | 大字段表保留 | 按声明的列宽自动缩小宽表/LOB 表的块行数 |
+| 源库统计 | — | — | 源库统计信息（NUM_ROWS/行宽）可用时按真实字节自适应分块并驱动小表快路径；达梦/崖山（缺行宽列自动降级）、HANA（SYS.M_TABLES 行数）均支持为"仅行数+声明列宽估算"；未收集统计信息的表退回声明宽度估算，建议源库定期收集统计信息 |
 | `sync.chunk-target-bytes` | `67108864` | 32–128 MiB | 每个分块的估算字节上限 |
 | `sync.min-adaptive-chunk-size` | `1000` | 1000–5000 | 自适应缩块的下限，避免元数据估算产生过小页 |
 
@@ -116,7 +117,8 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | PG 族预设 URL | 带 `reWriteBatchedInserts=true` | 批写入折多行 VALUES，PG 族目标全量写入的主要提速项 |
 | `sync.row-count-job-timeout-seconds` | `600` | 精确行数后台任务的总预算（源 + 目标共享）；大表可调大 |
 | `sync.crypto-password` / `crypto-salt` | 留空自动生成 | 连接密码与告警地址的加密密钥 |
-| `sync.mssql-bulk-baseline` | `true` | SQL Server 基线 SQLServerBulkCopy 快路径：门槛与回落语义同 PG COPY（首趟 INSERT 捷径、有主键、无流式 LOB 列）；仅 mssql-jdbc 连接生效 |
+| `sync.mssql-bulk-baseline` | `true` | SQL Server 的 SQLServerBulkCopy 快路径：同步基线（首趟 INSERT 捷径、有主键、无流式 LOB 列）与 ETL 的 APPEND 写入（不可续跑、列未裁剪）共用；precision/scale 取自目标列参数元数据，驱动答不上来整体回退批量（绝不发 0/0 截断 DECIMAL）；仅 mssql-jdbc 连接生效 |
+| `sync.oracle-direct-path-baseline` | `true` | Oracle 首趟 INSERT（同步基线与 ETL 的 APPEND）附加 `APPEND_VALUES` 直接路径提示：绕过缓冲区缓存直写高水位线之上，大表快数倍；提示建议性、不适用的形状自动回落。**直接路径跳过 INSERT 触发器并在提交前持表级排他锁**，目标表带触发器时请关闭；仅原生 Oracle 预置生效（达梦同族语义不同，保持批量） |
 | `sync.pg-copy-baseline` | `true` | PG 族基线 COPY 快路径开关：仅原生 PostgreSQL 预置、首趟 INSERT 捷径、有主键（逐段提交）、无流式 LOB 列时生效（无主键表整块单事务，段失败回滚会吞已拷贝段，故保持批量）；ETL 的 APPEND 写入（不可续跑、无流式 LOB 列、原生 PG 目标）同样走 COPY；COPY 段失败自动回落批量 upsert（逐行错误粒度不丢），块级重试仍走原生 upsert 吸收重复 |
 | Oracle 预置连接 | `oracle.jdbc.implicitStatementCacheSize=50` | 隐式 PreparedStatement 缓存，省 CDC apply/轮询的重复软解析（纯客户端） |
 | SQL Server 预置 URL | 带 `sendStringParametersAsUnicode=false` | 字符串参数按 varchar 发送，varchar 游标/键列比较不走隐式 nvarchar 转换（避免索引扫描） |
@@ -126,7 +128,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 > 口令策略、双因素、会话上限、审计哈希链与日志外送等安全项不在这里：它们在「系统配置 → 安全加固」页签，保存在元数据库里、改后即时生效（口令与会话在下次登录/改密时生效）；默认值即旧行为，可用「套用等保三级推荐基线」一键收紧。审计哈希链与日志外送的细节见[安全与数据边界](security-data-boundary.md)。
 | `sync.ai.enabled` | `true` | 置 `false` 则 AI 菜单与接口一并下线；这是部署级硬关，「系统管理 → 系统配置 → AI 辅助」的页面开关置灰且无法覆盖。留空/`true` 时由页面开关决定（默认开） |
 | `app.update-check.enabled` | `true` | 新版本检查；关闭后不发起外网请求。也可在「系统配置 → 更新检查」关闭；此处显式设置时页面开关变为只读 |
-| `alert.webhook.allow-private` | `false` | 是否允许告警 Webhook 指向本机或内网（回环、10/8、172.16/12、192.168/16、100.64/10、fc00::/7）。默认拒绝，避免把「保存告警」变成对服务端所在内网的探测；告警要发到内网聊天服务时设为 `true`。云元数据地址（169.254.169.254、100.100.100.200）无论该开关都不允许 |
+| `alert.webhook.allow-private` | `false` | 是否允许告警与开放集成（Open API）Webhook 指向本机或内网（回环、10/8、172.16/12、192.168/16、100.64/10、fc00::/7）。默认拒绝，避免把「保存 Webhook」变成对服务端所在内网的探测；要发到内网聊天服务或内网接收方时设为 `true`。两类 Webhook 都在保存时校验、并在每次投递前重新解析地址再校验（防 DNS 重绑定）；云元数据地址（169.254.169.254、100.100.100.200）无论该开关都不允许 |
 | `metrics.enabled` | `true` | 性能采样总开关，关闭不影响同步链路 |
 | `sync.content-audit-interval-ms` | `900000` | 内容级校验间隔（15 分钟）；`0` 关闭。手工「检查内容」不受此值限制 |
 | `sync.content-audit-sample-size` | `50` | 每表抽样行数，范围 2–200 |

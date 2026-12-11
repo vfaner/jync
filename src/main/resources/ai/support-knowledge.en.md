@@ -1777,6 +1777,12 @@ When the source and target schemas differ (for example `public` → `app`), sche
 - A saved DDL override runs verbatim and is not rewritten; its header schema must equal the project's target schema, or schema sync refuses to run it and explains why.
 - When automatic conversion of the view or routine is judged unsafe, Jync refuses it and lists the reasons; the rewrite does not bypass that safety check. Edit the source object or provide an override instead.
 
+## Upgrading to 2.7.2
+
+- Replace the jar and start: an embedded H2 metadata store still in the 2.1 format is migrated automatically on first start (backed up as `*.mv.db.backup-2.1`, every table's row count verified; the original stays untouched on failure and the next start retries). The jar carries the legacy engine; IDE runs without it can use `-Djync.h2.legacy-jar` or one `mvn process-resources` first.
+- Behavior changes: small tables (<= sync.small-table-fast-path-rows) no longer resume mid-table on full load (idempotent whole-table replay); five failed TOTP attempts lock for 15 minutes across sessions; an admin password reset revokes all of that user's API tokens; after applying the baseline policy, existing accounts must change their password on next sign-in.
+- Fast paths that can be disabled: sync.pg-copy-baseline, sync.mssql-bulk-baseline, sync.oracle-direct-path-baseline (must be off when the Oracle target has INSERT triggers).
+
 ## Upgrading to 2.7.1
 
 - External metadata stores add YashanDB 23 and KingbaseES V9 (PG-compatible mode); migrating away from H2 still goes through the config-package export / import - changing the connection string alone does not work.

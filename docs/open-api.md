@@ -28,6 +28,7 @@
 - 推送体：`{"event","at","delivery","data":{entityType,entityId,runId,success,…}}`；头 `X-Jync-Event`、`X-Jync-Delivery`、`X-Jync-Signature`（HMAC-SHA256 hex，密钥为订阅密钥，接收方应验签）。
 - 10 秒内未获 2xx 重试 2 次（0.5s/2s 退避）；**无持久化发件箱**——接收方长时间宕机漏掉的事件用读接口对账，这是设计契约。
 - 订阅密钥与令牌一样只显示一次，库内加密存储；页面上可发测试事件、启停、查看最近投递状态。
+- **地址策略**：订阅地址指向回环/链路本地/私网/保留段时默认拒绝（保存时报错，投递前还会重新解析地址再校验一次，防 DNS 重绑定）；确需内网接收方时开启 `alert.webhook.allow-private=true`。云元数据地址任何情况下都不允许。
 
 ## 与既有接缝的关系
 
