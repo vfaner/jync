@@ -32,7 +32,7 @@ spec:
       terminationGracePeriodSeconds: 60
       containers:
         - name: jync
-          image: vfaner/jync:2.7.1
+          image: vfaner/jync:2.7.2
           ports:
             - name: http
               containerPort: 8080

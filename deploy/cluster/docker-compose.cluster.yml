@@ -24,7 +24,7 @@ services:
       retries: 30
 
   jync1:
-    image: vfaner/jync:2.7.1
+    image: vfaner/jync:2.7.2
     environment: &jync-env
       TZ: Asia/Shanghai
       # 所有节点必须指向同一个外部元数据库；H2 文件库无法跨主机共享。
@@ -52,7 +52,7 @@ services:
       retries: 5
 
   jync2:
-    image: vfaner/jync:2.7.1
+    image: vfaner/jync:2.7.2
     environment: *jync-env
     volumes:
       - ./data2:/app/data
