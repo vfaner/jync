@@ -268,6 +268,7 @@ public class DataSyncService {
          */
         @lombok.Setter
         private Boolean resumableLoad;
+        private String resumeUnsupportedReason;
 
         /**
          * Total rows the target actually inserted or updated. This is the number worth showing a
@@ -603,8 +604,13 @@ public class DataSyncService {
                     .findByProjectIdAndTableName(ctx.projectId(), table.getName()).isEmpty()) {
                 checkpoints.deleteByProjectIdAndTableName(ctx.projectId(), table.getName());
             }
-            // A classic streamed load has no resume point by definition.
+            // A classic streamed load has no resume point by definition. Keep the more
+            // specific reason when the chunked decision already recorded one (keyless or
+            // small-table fallback both end up here).
             result.resumableLoad = false;
+            if (result.resumeUnsupportedReason == null) {
+                result.resumeUnsupportedReason = "STREAMED";
+            }
         }
         return result;
     }
@@ -3512,6 +3518,7 @@ public class DataSyncService {
             // is a consistent statement snapshot and the target transaction rolls back as a
             // whole on failure; it is not resumable, but it cannot silently lose rows.
             result.resumableLoad = false;
+            result.resumeUnsupportedReason = "KEYLESS";
             return false;
         }
         List<ChunkCheckpoint> saved = checkpoints
@@ -3524,6 +3531,7 @@ public class DataSyncService {
             // per-chunk checkpoints. Not resumable mid-table, but a whole-table replay of a
             // <=50k-row table is cheaper than the checkpoint bookkeeping it replaces.
             result.resumableLoad = false;
+            result.resumeUnsupportedReason = "SMALL_TABLE";
             return false;
         }
         int parallelism = resolveParallelism(route, table, ctx);

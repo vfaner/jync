@@ -86,6 +86,14 @@ public class SyncProgress {
      */
     @Column(name = "resumable_load")
     private Boolean resumableLoad;
+    /**
+     * Why the last full load cannot resume mid-table: {@code KEYLESS} (no primary key),
+     * {@code SMALL_TABLE} (single-pass fast path) or {@code STREAMED} (chunking off/unapplied).
+     * Nullable and lenient: rows written before the column existed simply show the generic
+     * hint, so this is auto-added to existing stores as a nullable column.
+     */
+    @jakarta.persistence.Column(name = "resume_unsupported_reason", length = 32)
+    private String resumeUnsupportedReason;
 
     /** True once the initial full load for this object has completed. */
     @Column(name = "initial_load_done")

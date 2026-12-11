@@ -2924,13 +2924,13 @@ public class ProjectService {
                                   IncrementalState incremental,
                                   Integer targetsDone, Integer targetsTotal,
                                   boolean externalBaseline, Integer fullLoadPercent,
-                                  Instant fullLoadCompletedAt) {
+                                  Instant fullLoadCompletedAt, String resumeUnsupportedReason) {
         /** Compatibility constructor for callers/tests that only need the full-load state. */
         public TableSyncStatus(String name, SyncState state, Long rowsSyncedTotal,
                                Instant lastSyncTime, Long rowsCopied, Instant lastUpdatedAt) {
             this(name, state, rowsSyncedTotal, lastSyncTime, rowsCopied, lastUpdatedAt,
                     null, null, null, null, IncrementalState.NOT_STARTED, null, null, false,
-                    null, null);
+                    null, null, null);
         }
 
         public TableSyncStatus(String name, SyncState state, Long rowsSyncedTotal,
@@ -2940,7 +2940,7 @@ public class ProjectService {
                                IncrementalState incremental) {
             this(name, state, rowsSyncedTotal, lastSyncTime, rowsCopied, lastUpdatedAt,
                     cursorStrategy, cursorColumn, resumableLoad, fullLoadWithoutCursor,
-                    incremental, null, null, false, null, null);
+                    incremental, null, null, false, null, null, null);
         }
 
         public TableSyncStatus(String name, SyncState state, Long rowsSyncedTotal,
@@ -2951,7 +2951,22 @@ public class ProjectService {
                                Integer targetsDone, Integer targetsTotal) {
             this(name, state, rowsSyncedTotal, lastSyncTime, rowsCopied, lastUpdatedAt,
                     cursorStrategy, cursorColumn, resumableLoad, fullLoadWithoutCursor,
-                    incremental, targetsDone, targetsTotal, false, null, null);
+                    incremental, targetsDone, targetsTotal, false, null, null, null);
+        }
+
+        /** Compatibility constructor for callers/tests that do not carry the reason. */
+        public TableSyncStatus(String name, SyncState state, Long rowsSyncedTotal,
+                               Instant lastSyncTime, Long rowsCopied, Instant lastUpdatedAt,
+                               String cursorStrategy, String cursorColumn,
+                               Boolean resumableLoad, Boolean fullLoadWithoutCursor,
+                               IncrementalState incremental,
+                               Integer targetsDone, Integer targetsTotal,
+                               boolean externalBaseline, Integer fullLoadPercent,
+                               Instant fullLoadCompletedAt) {
+            this(name, state, rowsSyncedTotal, lastSyncTime, rowsCopied, lastUpdatedAt,
+                    cursorStrategy, cursorColumn, resumableLoad, fullLoadWithoutCursor,
+                    incremental, targetsDone, targetsTotal, externalBaseline,
+                    fullLoadPercent, fullLoadCompletedAt, null);
         }
 
         /** True when this row aggregates a one-source-many-targets baseline. */
@@ -3209,7 +3224,8 @@ public class ProjectService {
                     progress == null ? null : progress.resumableLoad(),
                     progress == null ? null : progress.fullLoadWithoutCursor(),
                     incremental, targetsDone, targetsTotal, externalBaseline,
-                    fullLoadPercent, progress == null ? null : progress.fullLoadCompletedAt()));
+                    fullLoadPercent, progress == null ? null : progress.fullLoadCompletedAt(),
+                    progress == null ? null : progress.resumeUnsupportedReason()));
         }
         return result;
     }

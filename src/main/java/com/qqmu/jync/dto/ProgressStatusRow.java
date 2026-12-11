@@ -15,7 +15,7 @@ public record ProgressStatusRow(String objectName, Boolean initialLoadDone,
                                 String cursorStrategy, String cursorColumn,
                                 Boolean resumableLoad, Boolean fullLoadWithoutCursor,
                                 Long fullLoadTotalRows, Instant fullLoadCompletedAt,
-                                Boolean cursorPresent) {
+                                Boolean cursorPresent, String resumeUnsupportedReason) {
 
     /** Compatibility constructor for callers/tests that do not carry the estimate. */
     public ProgressStatusRow(String objectName, Boolean initialLoadDone,
@@ -24,7 +24,19 @@ public record ProgressStatusRow(String objectName, Boolean initialLoadDone,
                              Boolean resumableLoad, Boolean fullLoadWithoutCursor) {
         this(objectName, initialLoadDone, rowsSyncedTotal, lastSyncTime,
                 cursorStrategy, cursorColumn, resumableLoad, fullLoadWithoutCursor, null,
-                null, null);
+                null, null, null);
+    }
+
+    /** Compatibility constructor for callers/tests that do not carry the reason. */
+    public ProgressStatusRow(String objectName, Boolean initialLoadDone,
+                             Long rowsSyncedTotal, Instant lastSyncTime,
+                             String cursorStrategy, String cursorColumn,
+                             Boolean resumableLoad, Boolean fullLoadWithoutCursor,
+                             Long fullLoadTotalRows, Instant fullLoadCompletedAt,
+                             Boolean cursorPresent) {
+        this(objectName, initialLoadDone, rowsSyncedTotal, lastSyncTime,
+                cursorStrategy, cursorColumn, resumableLoad, fullLoadWithoutCursor,
+                fullLoadTotalRows, fullLoadCompletedAt, cursorPresent, null);
     }
 
     /** Compatibility constructor for callers/tests that do not carry the cursor flag. */
@@ -35,6 +47,6 @@ public record ProgressStatusRow(String objectName, Boolean initialLoadDone,
                              Long fullLoadTotalRows, Instant fullLoadCompletedAt) {
         this(objectName, initialLoadDone, rowsSyncedTotal, lastSyncTime,
                 cursorStrategy, cursorColumn, resumableLoad, fullLoadWithoutCursor,
-                fullLoadTotalRows, fullLoadCompletedAt, null);
+                fullLoadTotalRows, fullLoadCompletedAt, null, null);
     }
 }

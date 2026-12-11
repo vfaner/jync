@@ -429,7 +429,8 @@ class FullLoadProgressViewTest {
         when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
                 new ProjectService.TableSyncStatus("LOGS", ProjectService.SyncState.COMPLETED,
                         null, null, null, null, null, null, false, null,
-                        ProjectService.IncrementalState.RUNNING)));
+                        ProjectService.IncrementalState.RUNNING, null, null, false, null, null,
+                        "KEYLESS")));
 
         String html = render();
 
@@ -437,8 +438,46 @@ class FullLoadProgressViewTest {
         // page must say so, and the tooltip explains when a keyless table can resume and that a
         // primary key is always safer.
         assertThat(html).contains("No checkpointed resume");
-        assertThat(html).contains("Keyless tables can resume in pages when the target is empty");
-        assertThat(html).contains("adding a primary key is always the safer option");
+        assertThat(html).contains("on an empty target with an orderable column, pages can resume");
+        assertThat(html).contains("Add a primary key");
+    }
+
+    /**
+     * 小表快路径与无主键都会显示「不可断点续传」，但原因完全不同：带主键的小表被提示
+     * "没有主键"会让用户以为元数据识别错了（用户反馈的实际问题）。提示必须按原因分流。
+     */
+    @Test
+    void aSmallTableFastPathRowExplainsItsOwnReasonNotThePrimaryKey() throws Exception {
+        stubDetail(Map.of());
+        when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
+                new ProjectService.TableSyncStatus("STUDENT", ProjectService.SyncState.COMPLETED,
+                        null, null, null, null, null, null, false, null,
+                        ProjectService.IncrementalState.RUNNING, null, null, false, null, null,
+                        "SMALL_TABLE")));
+
+        String html = render();
+
+        assertThat(html).contains("No checkpointed resume");
+        assertThat(html).contains("Small-table fast path");
+        assertThat(html).contains("data is unaffected");
+        assertThat(html).doesNotContain("No primary key");
+    }
+
+    /** 旧数据没有原因列：退回通用措辞，绝不误报"没有主键"。 */
+    @Test
+    void aLegacyRowWithoutReasonShowsTheGenericStreamedHint() throws Exception {
+        stubDetail(Map.of());
+        when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
+                new ProjectService.TableSyncStatus("OLD", ProjectService.SyncState.COMPLETED,
+                        null, null, null, null, null, null, false, null,
+                        ProjectService.IncrementalState.RUNNING)));
+
+        String html = render();
+
+        assertThat(html).contains("No checkpointed resume");
+        assertThat(html).contains("so an interruption re-reads the table");
+        assertThat(html).contains("sync.chunk-size");
+        assertThat(html).doesNotContain("No primary key");
     }
 
     @Test
