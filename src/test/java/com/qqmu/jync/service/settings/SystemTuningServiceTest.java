@@ -58,7 +58,7 @@ class SystemTuningServiceTest {
 
     @Test
     void baseValuesComeFromApplicationYmlAndAreNotOverriddenByDefault() {
-        assertThat(tuning.items()).hasSize(12)
+        assertThat(tuning.items()).hasSize(13)   // + sync.max-pool-size（AI 调并发时要连池一起调）
                 .anySatisfy(item -> {
                     assertThat(item.key()).isEqualTo("sync.batch-size");
                     assertThat(item.value()).isEqualTo("500");

@@ -59,6 +59,12 @@ public class SystemTuningService {
         /** Tables the data phase may process at once; 1 keeps sequential order. */
         MAX_CONCURRENT_TABLES("sync.max-concurrent-tables", Kind.INT, 1, 8),
         /**
+         * Per-database connection pool. Raising table concurrency or intra-table
+         * parallelism without raising this only moves the queue into pool waits, so the
+         * AI assistant recommends them together (pool >= 1 + tables x parallelism + spare).
+         */
+        MAX_POOL_SIZE("sync.max-pool-size", Kind.INT, 1, 100),
+        /**
          * Fan-out targets per project, primary included. A deployment with a genuine
          * one-to-many topology (1 → 25) can raise it without a code change; each target
          * costs one worker, one target pool seat and one queue/consumer group.
@@ -123,6 +129,7 @@ public class SystemTuningService {
                         String.valueOf(properties.getFullLoadParallelism());
                 case MAX_CONCURRENT_TABLES ->
                         String.valueOf(properties.getMaxConcurrentTables());
+                case MAX_POOL_SIZE -> String.valueOf(properties.getMaxPoolSize());
                 case FANOUT_MAX_TARGETS ->
                         String.valueOf(properties.getFanout().getMaxTargets());
             };
@@ -147,6 +154,8 @@ public class SystemTuningService {
                         properties.setFullLoadParallelism(Integer.parseInt(value));
                 case MAX_CONCURRENT_TABLES ->
                         properties.setMaxConcurrentTables(Integer.parseInt(value));
+                case MAX_POOL_SIZE -> properties.setMaxPoolSize(Integer.parseInt(value));
+
                 case FANOUT_MAX_TARGETS -> properties.getFanout()
                         .setMaxTargets(Integer.parseInt(value));
             }
