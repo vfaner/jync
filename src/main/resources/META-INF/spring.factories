@@ -2,6 +2,7 @@
 # registration mechanism Spring Boot uses for them.
 org.springframework.boot.EnvironmentPostProcessor=\
 com.qqmu.jync.config.LegacyStoreMigration,\
+com.qqmu.jync.config.H2FormatMigration,\
 com.qqmu.jync.config.CryptoKeyBootstrap,\
 com.qqmu.jync.config.MetadataStoreBootstrap,\
 com.qqmu.jync.config.PostgresLobMigration
