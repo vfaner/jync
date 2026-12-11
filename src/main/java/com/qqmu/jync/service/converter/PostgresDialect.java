@@ -49,6 +49,24 @@ public class PostgresDialect extends AbstractSqlDialect {
         return false;
     }
 
+    /**
+     * {@code COPY tbl (cols) FROM STDIN CSV}: one parse, no per-row round trips. The column
+     * list is quoted with the same rules as every other statement, so mixed-case targets
+     * land in the right columns.
+     */
+    @Override
+    public String getCopyInSql(String schema, String table, List<String> columns) {
+        StringBuilder sb = new StringBuilder("COPY ")
+                .append(qualify(schema, table)).append(" (");
+        for (int i = 0; i < columns.size(); i++) {
+            if (i > 0) {
+                sb.append(", ");
+            }
+            sb.append(quoteIdentifier(columns.get(i)));
+        }
+        return sb.append(") FROM STDIN CSV").toString();
+    }
+
     @Override
     public String mapType(ColumnMeta column, DatabaseType sourceType) {
         if (preservesPgOnlyTypes() && sourceType != null

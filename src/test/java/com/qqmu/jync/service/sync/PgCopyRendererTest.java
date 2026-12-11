@@ -1,0 +1,50 @@
+package com.qqmu.jync.service.sync;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.nio.charset.StandardCharsets;
+import java.sql.Types;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+
+/** CSV 渲染规则：NULL 与空串可区分、引号/换行安全、bytea 走 \x hex。 */
+class PgCopyRendererTest {
+
+    private static final List<String> ORDER = List.of("a", "b", "c", "d", "e");
+    private static final Map<String, Integer> TYPES = Map.of(
+            "a", Types.INTEGER, "b", Types.VARCHAR, "c", Types.VARBINARY,
+            "d", Types.BOOLEAN, "e", Types.TIMESTAMP);
+
+    private static String render(Map<String, Object> row) {
+        return new String(PgCopyRenderer.renderRow(row, ORDER, TYPES), StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void nullIsEmptyUnquotedAndEmptyStringIsQuoted() {
+        assertThat(render(Map.of("a", 1, "c", new byte[0], "d", true,
+                        "e", java.sql.Timestamp.valueOf("2026-12-11 01:02:03"))))
+                .startsWith("1,,");
+        assertThat(render(Map.of("a", 1, "b", "", "c", new byte[0], "d", false,
+                        "e", java.sql.Timestamp.valueOf("2026-12-11 01:02:03"))))
+                .contains(",\"\",");
+    }
+
+    @Test
+    void quotesNewlinesAndCommasStayInsideOneField() {
+        String line = render(Map.of("a", 1, "b", "he said \"hi\",\nnext", "c", new byte[0],
+                "d", true, "e", java.sql.Timestamp.valueOf("2026-12-11 01:02:03")));
+        assertThat(line).contains("\"he said \"\"hi\"\",\nnext\"");
+        assertThat(line.trim().split(",", -1)).hasSizeGreaterThanOrEqualTo(5);
+    }
+
+    @Test
+    void byteaGoesOutAsHexAndTemporalsAsIsoText() {
+        String line = render(Map.of("a", 7, "b", "x", "c", new byte[]{0x0A, (byte) 0xFF},
+                "d", false, "e", java.sql.Timestamp.valueOf("2026-12-11 01:02:03.456")));
+        assertThat(line).contains("\\x0aff");
+        assertThat(line).contains("2026-12-11 01:02:03.456");
+        assertThat(line).contains(",false,");
+    }
+}

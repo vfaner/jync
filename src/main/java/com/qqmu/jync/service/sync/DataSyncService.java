@@ -2475,7 +2475,23 @@ public class DataSyncService {
                     // on every row, so such a table keeps the plain update-then-insert (and
                     // its extra log line for a replayed row) instead.
                     boolean guardEmulated = guardReplayedRows && canGuard;
-                    total = emulated
+                    // COPY 快路径只在「首趟 INSERT 捷径 + 非模拟 upsert + 无流式 LOB 列 +
+                // 方言提供 COPY 语句 + 连接真是 pgjdbc」时启用；段失败回落批量 upsert，
+                // 块级重试仍走原生 upsert 吸收重复（insertFirst 只给 attempt 0）。
+                // commitEachBatch 为真（有主键）才走 COPY：无主键表整块一个事务，
+                // 段失败回滚会吞掉同块已 COPY 未提交的段，回落批量也补不回来。
+                String copySql = properties.isPgCopyBaseline() && insertFirst && !emulated
+                        && commitEachBatch
+                        && blobColumns.isEmpty() && !hasStreamLobType(typeByColumn)
+                        ? ctx.getTargetDialect().getCopyInSql(
+                                ctx.getTargetSchema(), targetTable, sqlColumns)
+                        : null;
+                boolean pgCopy = copySql != null && PgCopyBridge.available(targetConn);
+                total = pgCopy
+                        ? writeWithPgCopy(targetConn, copySql, upsertSql, bindOrder, typeByColumn,
+                                rs, readPlan, ctx, cleanser, pkTrack, sink, throughput,
+                                batchSize, spillSession, commitEachBatch)
+                        : emulated
                             ? writeWithEmulatedUpsert(targetConn, targetTable, sqlColumns, sqlPkColumns,
                                     typeByColumn, blobColumns, rs, readPlan, ctx, cleanser, pkTrack,
                                     sink, throughput, batchSize, spillSession, guardEmulated)
@@ -3056,6 +3072,102 @@ public class DataSyncService {
         return stats;
     }
 
+    /** LOB 流式列存在时 COPY 不适用（值必须物化进 CSV 行）。 */
+    private static boolean hasStreamLobType(Map<String, Integer> typeByColumn) {
+        for (int type : typeByColumn.values()) {
+            if (type == java.sql.Types.BLOB || type == java.sql.Types.CLOB
+                    || type == java.sql.Types.NCLOB || type == java.sql.Types.LONGVARCHAR
+                    || type == java.sql.Types.LONGNVARCHAR
+                    || type == java.sql.Types.LONGVARBINARY) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * PG 基线快路径：整段行渲染成 CSV 行后经 COPY 协议流入，段大小即批量大小。
+     * 段失败（类型渲染/约束/连接）时该段尚未提交，缓冲行原样回落批量 upsert，
+     * 逐行错误粒度与现有路径一致；已提交的段由块级重试的 upsert 语义吸收。
+     */
+    private WriteStats writeWithPgCopy(Connection targetConn, String copySql, String upsertSql,
+                                       List<String> bindOrder,
+                                       Map<String, Integer> typeByColumn,
+                                       ResultSet rs, RowReadPlan readPlan, SyncContext ctx,
+                                       ColumnCleanser cleanser, List<String> pkTrack,
+                                       PkCursor sink, ThroughputMeter throughput, int batchSize,
+                                       LobSpillSession spillSession, boolean commitEachBatch)
+            throws SQLException {
+        WriteStats stats = new WriteStats();
+        List<byte[]> lines = new ArrayList<>(batchSize);
+        List<Map<String, Object>> buffered = new ArrayList<>(batchSize);
+        Map<String, Object> row = new java.util.LinkedHashMap<>();
+        long mark = System.nanoTime();
+        while (rs.next()) {
+            JdbcRowMapper.readRowInto(rs, readPlan, ctx.effectiveSourceType(), row, spillSession);
+            if (sink != null) {
+                sink.values = extractPk(row, pkTrack);
+            }
+            long read = System.nanoTime();
+            throughput.recordRead(read - mark);
+            cleanser.apply(row);
+            lines.add(PgCopyRenderer.renderRow(row, bindOrder, typeByColumn));
+            buffered.add(row);
+            row = new java.util.LinkedHashMap<>();
+            stats.read++;
+            if (lines.size() >= batchSize) {
+                flushCopySegment(targetConn, copySql, upsertSql, lines, buffered, bindOrder,
+                        typeByColumn, stats, ctx, throughput, commitEachBatch);
+            }
+            throughput.recordWrite(System.nanoTime() - read);
+            mark = System.nanoTime();
+        }
+        if (!lines.isEmpty()) {
+            flushCopySegment(targetConn, copySql, upsertSql, lines, buffered, bindOrder,
+                    typeByColumn, stats, ctx, throughput, commitEachBatch);
+        }
+        return stats;
+    }
+
+    private void flushCopySegment(Connection targetConn, String copySql, String upsertSql,
+                                  List<byte[]> lines, List<Map<String, Object>> buffered,
+                                  List<String> bindOrder, Map<String, Integer> typeByColumn,
+                                  WriteStats stats, SyncContext ctx, ThroughputMeter throughput,
+                                  boolean commitEachBatch) throws SQLException {
+        long start = System.nanoTime();
+        try {
+            stats.inserted += PgCopyBridge.copyInCsv(targetConn, copySql, lines);
+        } catch (Exception e) {
+            log.warn("PG COPY segment failed for project {}; falling back to batched upsert "
+                    + "for {} buffered row(s): {}", ctx.projectId(), lines.size(), e.toString());
+            // A failed COPY aborts the whole transaction: without this rollback the fallback
+            // batch would die on 25P02. Committed earlier segments survive it; only the
+            // failed (never committed) segment is rewound — exactly what the buffer re-binds.
+            if (!targetConn.getAutoCommit()) {
+                targetConn.rollback();
+            }
+            try (PreparedStatement upsert = targetConn.prepareStatement(upsertSql)) {
+                JdbcUtil.applyQueryTimeout(upsert, properties.getQueryTimeoutSeconds());
+                for (Map<String, Object> bufferedRow : buffered) {
+                    JdbcRowMapper.bind(upsert, bufferedRow, bindOrder, typeByColumn,
+                            ctx.getTargetDialect());
+                    upsert.addBatch();
+                }
+                executeBatch(upsert, targetConn, stats, ctx, throughput, commitEachBatch);
+            }
+            lines.clear();
+            buffered.clear();
+            return;
+        }
+        if (commitEachBatch) {
+            commitAndRecord(targetConn, throughput);
+        }
+        ctx.requireLease();
+        throughput.recordWrite(System.nanoTime() - start);
+        lines.clear();
+        buffered.clear();
+    }
+
     /**
      * Executes one row outside the batch, for values whose stream ends when the cursor moves.
      *
@@ -3296,6 +3408,16 @@ public class DataSyncService {
         }
         List<ChunkCheckpoint> saved = checkpoints
                 .findByProjectIdAndTableName(ctx.projectId(), table.getName());
+        long fastPathMax = properties.getSmallTableFastPathRows();
+        if (fastPathMax > 0 && saved.isEmpty()
+                && table.getApproximateRowCount() != null
+                && table.getApproximateRowCount() <= fastPathMax) {
+            // Small-table fast path: one streamed read instead of sample + keyset pages +
+            // per-chunk checkpoints. Not resumable mid-table, but a whole-table replay of a
+            // <=50k-row table is cheaper than the checkpoint bookkeeping it replaces.
+            result.resumableLoad = false;
+            return false;
+        }
         int parallelism = resolveParallelism(route, table, ctx);
         // Asked once per table load, never per chunk: from the second chunk on the table holds
         // the first chunk's rows and would answer "not empty", quietly dropping every later

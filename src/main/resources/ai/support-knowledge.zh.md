@@ -219,6 +219,7 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 - 单个源事务缓冲上限：100 万行 / 512MiB。超限先自动抬升（上限翻倍，最多两次，不超过 min(配置×4, 堆的 25%)，且要求空闲堆覆盖新增缓冲）并从同一位点重放——事务未提交、位点未推进，重放安全；抬升到硬顶或堆不足才按非瞬态失败停车。`sync.cdc.auto-escalate-too-large`（默认 true）可关闭；重启项目回到配置值。CDC 状态卡显示当前生效上限与抬升次数，AI 的 `cdc_status` 工具同样返回 transactionBuffer（配置值/生效值/抬升次数/开关状态）。
 
 ## 连接池与并行度
+- PG 基线 COPY 快路径（`sync.pg-copy-baseline`，默认开）：原生 PostgreSQL 目标的基线写入走 COPY 协议而非批量 INSERT；仅首趟 INSERT 捷径、有主键、无流式 LOB 列时启用（无主键表保持批量），段失败回落批量 upsert（逐行错误不丢），重试走原生 upsert 吸收重复。用户问"PG 基线慢/快"时先确认该开关与目标是否为原生 PG 预置。
 - 逐族已启用的驱动级优化：PG 14+ 逻辑解码大事务流式（`streaming=on`，按版本门控，openGauss 不启用）；Oracle 隐式语句缓存 50；SQL Server `sendStringParametersAsUnicode=false`（varchar 游标列不被隐式 nvarchar 转换拖慢）；MySQL 系批写折行 + 语句缓存；Kafka lz4。PG 族基线写入若需更高吞吐，可评估 COPY 通道（当前仍走批量 INSERT，逐行错误粒度更好）。
 - MySQL 系预置 URL 自带 `rewriteBatchedStatements=true`（批写折多行 VALUES）与 `cachePrepStmts=true&prepStmtCacheSize=64`（客户端语句缓存）；Kafka 目标默认 lz4 压缩 + linger 5ms + 幂等 + acks=all，均可按目标覆盖。**跨广域网的 MySQL 源**可在连接 extraParams 加 `compressionAlgorithms=zstd,deflate` 启 wire 压缩（连接器与服务器自动协商，不支持则回退不压缩）；局域网不必开，CPU 换不到带宽。
 

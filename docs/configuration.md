@@ -116,6 +116,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | PG 族预设 URL | 带 `reWriteBatchedInserts=true` | 批写入折多行 VALUES，PG 族目标全量写入的主要提速项 |
 | `sync.row-count-job-timeout-seconds` | `600` | 精确行数后台任务的总预算（源 + 目标共享）；大表可调大 |
 | `sync.crypto-password` / `crypto-salt` | 留空自动生成 | 连接密码与告警地址的加密密钥 |
+| `sync.pg-copy-baseline` | `true` | PG 族基线 COPY 快路径开关：仅原生 PostgreSQL 预置、首趟 INSERT 捷径、有主键（逐段提交）、无流式 LOB 列时生效（无主键表整块单事务，段失败回滚会吞已拷贝段，故保持批量）；COPY 段失败自动回落批量 upsert（逐行错误粒度不丢），块级重试仍走原生 upsert 吸收重复 |
 | Oracle 预置连接 | `oracle.jdbc.implicitStatementCacheSize=50` | 隐式 PreparedStatement 缓存，省 CDC apply/轮询的重复软解析（纯客户端） |
 | SQL Server 预置 URL | 带 `sendStringParametersAsUnicode=false` | 字符串参数按 varchar 发送，varchar 游标/键列比较不走隐式 nvarchar 转换（避免索引扫描） |
 | MySQL 系预置 URL | 带 `rewriteBatchedStatements=true` 与 `cachePrepStmts=true&prepStmtCacheSize=64` | 批写折多行 VALUES + 客户端语句缓存；跨广域网的源可在 extraParams 加 `compressionAlgorithms=zstd,deflate` 启 wire 压缩（局域网不建议：CPU 换不到带宽） |

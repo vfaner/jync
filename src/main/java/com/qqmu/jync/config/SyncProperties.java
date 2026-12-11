@@ -419,6 +419,11 @@ public class SyncProperties {
      * （SM4-GCM / SM3）。只影响新写入；存量 {@code enc:} 值按前缀自行识别，两种套件下都能读。
      */
     private String cryptoSuite = "default";
+    /**
+     * PG 族基线写入走 COPY 快路径（仅原生 PostgreSQL 预置、首趟 INSERT Shortcut、无流式
+     * LOB 列时）；COPY 段失败自动回落批量 upsert，逐行错误粒度不丢。关闭即全走批量。
+     */
+    private boolean pgCopyBaseline = true;
 
     private String cryptoPassword = DEFAULT_CRYPTO_PASSWORD;
 

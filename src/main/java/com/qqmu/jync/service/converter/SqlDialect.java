@@ -392,6 +392,15 @@ public interface SqlDialect {
     String qualify(String schema, String name);
 
     /**
+     * Bulk-load statement for the COPY fast path, or {@code null} when this dialect has no
+     * bridged bulk protocol. PostgreSQL is the only family with one today (pgjdbc's
+     * CopyManager over the COPY wire protocol); everyone else keeps batched writes.
+     */
+    default String getCopyInSql(String schema, String table, List<String> columns) {
+        return null;
+    }
+
+    /**
      * Translates a source column's type into this dialect.
      *
      * @param column     the source column, including size and scale
