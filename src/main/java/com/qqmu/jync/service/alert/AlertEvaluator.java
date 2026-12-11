@@ -277,21 +277,48 @@ public class AlertEvaluator {
             return;
         }
         Locale locale = config.alertLocale();
-        dispatch(config, channels,
-                messages.getMessage("alert.webhook.recovery",
-                        new Object[]{categoryLabel(state.getCategory(), locale),
-                                state.getSubject() == null ? "-" : state.getSubject(),
-                                display(state.getObjectKey())},
-                        locale),
-                locale);
+        String recoveryText;
+        if (config.getWebhookMessageTemplate() != null
+                && !config.getWebhookMessageTemplate().isBlank()) {
+            recoveryText = AlertMessageTemplates.render(config.getWebhookMessageTemplate(),
+                    render("alert.kind.recovery", new Object[0], locale),
+                    categoryLabel(state.getCategory(), locale),
+                    state.getSubject() == null ? "-" : state.getSubject(),
+                    display(state.getObjectKey()), "", Instant.now(),
+                    java.time.ZoneId.systemDefault());
+        } else {
+            recoveryText = messages.getMessage("alert.webhook.recovery",
+                    new Object[]{categoryLabel(state.getCategory(), locale),
+                            state.getSubject() == null ? "-" : state.getSubject(),
+                            display(state.getObjectKey())},
+                    locale);
+        }
+        dispatch(config, channels, recoveryText, locale);
     }
 
     private String message(AlertEvent event, Locale locale) {
+        String template = loadedTemplate();
         String detail = render(event.detailKey(), event.detailArgs(), locale);
+        if (template != null && !template.isBlank()) {
+            return AlertMessageTemplates.render(template,
+                    render("alert.kind.alert", new Object[0], locale),
+                    categoryLabel(event.category(), locale), event.subject(),
+                    display(event.object()), detail, Instant.now(),
+                    java.time.ZoneId.systemDefault());
+        }
         return messages.getMessage("alert.webhook.message",
                 new Object[]{categoryLabel(event.category(), locale), event.subject(),
                         display(event.object()), detail},
                 locale);
+    }
+
+    /** Re-reads the template per message: evaluation runs on a scheduler with a fresh config. */
+    private String loadedTemplate() {
+        try {
+            return configService.load().getWebhookMessageTemplate();
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     private String categoryLabel(AlertCategory category, Locale locale) {

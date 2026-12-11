@@ -30,6 +30,9 @@ public class AlertConfigForm {
     private String webhookSignSecret;
 
     private boolean clearWebhookSignSecret;
+
+    /** Optional alert text template; blank restores the built-in formats. */
+    private String webhookMessageTemplate;
     private AlertWebhookFormat format = AlertWebhookFormat.GENERIC;
     /** {@link com.qqmu.jync.model.AlertCategory} names, as submitted by the checkboxes. */
     private List<String> categories = new ArrayList<>();

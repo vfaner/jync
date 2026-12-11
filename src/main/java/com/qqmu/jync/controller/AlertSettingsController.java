@@ -160,8 +160,20 @@ public class AlertSettingsController {
                 ? AlertWebhookFormat.GENERIC : form.getFormat();
         String typedSecret = StringUtils.hasText(form.getWebhookSignSecret())
                 ? form.getWebhookSignSecret().trim() : configService.webhookSignSecretOrNull();
-        AlertNotifier.Delivery delivery = notifier.sendTest(url, format, typedSecret,
-                messages.getMessage("alert.webhook.test", null, locale()));
+        String typedTemplate = StringUtils.hasText(form.getWebhookMessageTemplate())
+                ? form.getWebhookMessageTemplate().trim()
+                : configService.webhookMessageTemplateOrNull();
+        String testText = com.qqmu.jync.service.alert.AlertMessageTemplates.render(
+                typedTemplate, messages.getMessage("alert.kind.alert", null, locale()),
+                messages.getMessage("alert.category.test", null, locale()),
+                messages.getMessage("alert.test.subject", null, locale()),
+                messages.getMessage("alert.test.object", null, locale()),
+                messages.getMessage("alert.test.detail", null, locale()),
+                java.time.Instant.now(), java.time.ZoneId.systemDefault());
+        if (testText == null) {
+            testText = messages.getMessage("alert.webhook.test", null, locale());
+        }
+        AlertNotifier.Delivery delivery = notifier.sendTest(url, format, typedSecret, testText);
         boolean sent = delivery.ok();
         // Failures belong on the danger channel: the ok banner carries a check icon, and a
         // green "发送失败" reads as success at a glance (reported from the field). The

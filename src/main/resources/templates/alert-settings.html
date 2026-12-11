@@ -170,6 +170,21 @@
                             </div>
                         </div>
 
+                        <div class="field">
+                            <label for="webhookMessageTemplate" th:text="#{alert.msgTemplate}">Message template (optional)</label>
+                            <textarea class="input" id="webhookMessageTemplate" rows="4"
+                                      style="min-height:110px;resize:vertical"
+                                      th:field="*{webhookMessageTemplate}" maxlength="1000"
+                                      th:placeholder="#{alert.msgTemplatePlaceholder}"></textarea>
+                            <button type="button" class="btn btn-ghost btn-xs"
+                                    data-template-example
+                                    th:attr="data-example=#{alert.msgTemplateExampleText}"
+                                    th:text="#{alert.msgTemplateExample}">Insert example</button>
+                            <div class="help" th:text="#{alert.msgTemplateHelp}">
+                                Leave blank for the built-in format.
+                            </div>
+                        </div>
+
                         <div class="field" th:if="${secretSet}">
                             <label class="switch">
                                 <input type="checkbox" id="clearWebhookSignSecret"
@@ -337,6 +352,31 @@
 </th:block>
 
 <th:block th:fragment="scripts" th:remove="tag">
+<script>
+    (function () {
+        // 「填入示例模板」+ 自适应高度：文本框跟着内容长高，多行模板不再被两行高度
+        // 挤压出滚动条（填入示例后立即撑开；手工编辑、载入已保存模板同样生效）。
+        var fill = document.querySelector('[data-template-example]');
+        var area = document.getElementById('webhookMessageTemplate');
+        if (!area) return;
+        function autoGrow() {
+            var min = 110;
+            area.style.height = 'auto';
+            var wanted = Math.max(area.scrollHeight, min);
+            area.style.height = Math.min(wanted, 420) + 'px';
+            area.style.overflowY = wanted > 420 ? 'auto' : 'hidden';
+        }
+        area.addEventListener('input', autoGrow);
+        autoGrow();
+        if (fill) {
+            fill.addEventListener('click', function () {
+                area.value = fill.getAttribute('data-example') || '';
+                area.focus();
+                autoGrow();
+            });
+        }
+    })();
+</script>
 <script>
     (function () {
         // 页签只切换显示：三个面板都在同一个表单里，隐藏面板的字段照常提交。

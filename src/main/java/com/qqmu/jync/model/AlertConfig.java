@@ -58,6 +58,14 @@ public class AlertConfig {
     @Column(name = "webhook_sign_secret", length = Integer.MAX_VALUE)
     private String webhookSignSecret;
 
+    /**
+     * Optional user-authored message text (see {@code AlertMessageTemplates}); null means the
+     * built-in localized formats. Left editable so a robot whose keyword is a business word
+     * can live in the alert text itself instead of a code change.
+     */
+    @Column(name = "webhook_message_template", length = 1024)
+    private String webhookMessageTemplate;
+
     @Enumerated(EnumType.STRING)
     @JdbcTypeCode(SqlTypes.VARCHAR)
     @Column(name = "webhook_format", nullable = false, length = 16)

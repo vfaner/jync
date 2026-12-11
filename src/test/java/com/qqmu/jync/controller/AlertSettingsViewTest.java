@@ -335,6 +335,14 @@ class AlertSettingsViewTest {
                 eq(AlertWebhookFormat.GENERIC), any(), anyString());
     }
 
+    /** 模板示例带装饰性格式（图标/分隔线），而不是光秃秃的变量列表。 */
+    @Test
+    void theMessageTemplateExampleIsDecoratedRatherThanAVariableList() throws Exception {
+        String page = render();
+        org.assertj.core.api.Assertions.assertThat(page)
+                .contains("🛰️ Jync").contains("📌");
+    }
+
     /** 技术性失败原因按界面语言出中文句子；平台 errcode 原文保持不动。 */
     @Test
     void aTechnicalFailureReasonIsLocalizedWithTheRawErrorForContext() throws Exception {

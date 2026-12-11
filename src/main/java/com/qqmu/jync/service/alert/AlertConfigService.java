@@ -113,6 +113,14 @@ public class AlertConfigService {
         }
     }
 
+    /** The saved message template, or null for the built-in formats. */
+    @Transactional(readOnly = true)
+    public String webhookMessageTemplateOrNull() {
+        AlertConfig config = repository.findById(SINGLETON_ID).orElse(null);
+        String template = config == null ? null : config.getWebhookMessageTemplate();
+        return template == null || template.isBlank() ? null : template;
+    }
+
     /** The tail of the saved URL, for the settings page; null when none is stored. */
     @Transactional(readOnly = true)
     public String maskedUrl() {
@@ -196,6 +204,12 @@ public class AlertConfigService {
         } else if (form.isClearWebhookSignSecret()) {
             config.setWebhookSignSecret(null);
         }
+        String template = form.getWebhookMessageTemplate() == null ? null
+                : form.getWebhookMessageTemplate().trim();
+        if (template != null && template.length() > 1000) {
+            throw new IllegalArgumentException("error.alert.templateTooLong");
+        }
+        config.setWebhookMessageTemplate(template == null || template.isEmpty() ? null : template);
         applyEmail(form, config);
         config.setUpdatedAt(Instant.now());
         repository.save(config);

@@ -122,6 +122,23 @@ class AlertEvaluatorTest {
         assertThat(saved.getValue().getLastNotifiedAt()).isEqualTo(NOW);
     }
 
+    /** 自定义消息模板替换内置文案（含机器人关键词的业务词场景）。 */
+    @Test
+    void aCustomTemplateReplacesTheBuiltInMessageText() {
+        config.setWebhookMessageTemplate("[业务词] {kind} {object}");
+        when(collector.collect(any())).thenReturn(List.of(event(AlertCategory.SYNC_FAILURE)));
+        when(stateRepository.findByCategoryAndProjectIdAndObjectKey(
+                AlertCategory.SYNC_FAILURE, 1L, "EVENTS")).thenReturn(Optional.empty());
+
+        evaluator.evaluate();
+
+        org.mockito.ArgumentCaptor<String> text =
+                org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(notifier).send(eq("https://hook.example/x"), eq(AlertWebhookFormat.WE_COM),
+                any(), text.capture());
+        assertThat(text.getValue()).startsWith("[业务词] ").contains("EVENTS");
+    }
+
     /**
      * The evaluator runs in a scheduler thread where {@code LocaleContextHolder} falls back to
      * the JVM default. The configured language must decide, not the server's locale.
