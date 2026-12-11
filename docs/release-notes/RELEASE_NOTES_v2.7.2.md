@@ -12,7 +12,7 @@ v2.7.2 带来安全加固页签（等保三级技术支撑）与国密一期；�
 
 ## 优化
 
-- **基线/ETL 批量拷贝快路径**：PG 基线走 COPY 协议（`sync.pg-copy-baseline`）、ETL 的 APPEND 写入（不可续跑、无流式 LOB、原生 PG 目标）复用同一通道、SQL Server 基线走 SQLServerBulkCopy（`sync.mssql-bulk-baseline`）；三者门槛一致（首趟 INSERT 捷径、有主键、无流式 LOB 列），段失败回滚后回落批量 upsert（逐行错误粒度不丢），块级重试走原生 upsert 吸收重复；openGauss/金仓等 PG 族与无主键表保持批量。
+- **基线/ETL 批量拷贝快路径**：PG 基线走 COPY 协议（`sync.pg-copy-baseline`）、ETL 的 APPEND 写入（不可续跑、无流式 LOB、原生 PG 目标）复用同一通道、SQL Server 基线走 SQLServerBulkCopy（`sync.mssql-bulk-baseline`）；三者门槛一致（首趟 INSERT 捷径、有主键、无流式 LOB 列），段失败回滚后回落批量 upsert（逐行错误粒度不丢），块级重试走原生 upsert 吸收重复；openGauss/金仓等 PG 族与无主键表保持批量；ETL 的 APPEND 写入同样接 Oracle `APPEND_VALUES` 与 SQL Server BulkCopy（precision/scale 取自目标列参数元数据）。
 - **逐族驱动级提速**：PG 族七种预设 URL 默认 `reWriteBatchedInserts=true`（批写入折多行 VALUES）；MySQL 族加客户端语句缓存；Oracle 预置连接开隐式语句缓存；SQL Server 预置 URL 关闭字符串参数 Unicode 隐式转换；PG 14+ 大事务流式解码；Web 响应 gzip。
 - **Oracle 基线直接路径**：首趟 INSERT 捷径附加 `APPEND_VALUES` 提示，绕过缓冲区缓存直写高水位线之上，大表基线可快数倍；提示是建议性的，不适用时优化器自动忽略。直接路径会跳过 INSERT 触发器并在提交前持表级排他锁，目标表带触发器时可关 `sync.oracle-direct-path-baseline`（达梦同族方言但语义不同，保持批量）。
 - **全量墙钟**：小表快路径 `sync.small-table-fast-path-rows`（默认 5 万）单趟读完免采样与逐块 checkpoint；`max-concurrent-tables` 与 `full-load-parallelism` 纳入运行时热调；流式读断连后隔离污染连接，单点断连不再跨表级联。
