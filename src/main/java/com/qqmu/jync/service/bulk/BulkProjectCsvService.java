@@ -208,10 +208,20 @@ public class BulkProjectCsvService {
         if (value == null || value.isEmpty()) {
             return "";
         }
-        boolean needsQuotes = value.indexOf(',') >= 0 || value.indexOf('"') >= 0
-                || value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0;
+        // Same spreadsheet guard as the bulk-plan export: a cell beginning with = + - @
+        // (or a control character) is evaluated on open, and a project name/description is
+        // user input. A leading apostrophe is the spreadsheet's own "text" marker; the
+        // importer strips it back (CsvRows.Row.trimmed), keeping export → edit → import
+        // a byte-faithful round trip.
+        char first = value.charAt(0);
+        String safe = first == '=' || first == '+' || first == '-' || first == '@'
+                || first == '\t' || first == '\r'
+                ? "'" + value
+                : value;
+        boolean needsQuotes = safe.indexOf(',') >= 0 || safe.indexOf('"') >= 0
+                || safe.indexOf('\n') >= 0 || safe.indexOf('\r') >= 0;
         return needsQuotes
-                ? '"' + value.replace("\"", "\"\"") + '"' : value;
+                ? '"' + safe.replace("\"", "\"\"") + '"' : safe;
     }
 
     private static final int MAX_ROWS = 5000;

@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Map;
 
 import org.springframework.stereotype.Component;
 
@@ -34,6 +35,27 @@ public class HanaMetadataReader extends GenericMetadataReader {
     protected String readViewDefinitionFromInformationSchema(Connection conn, String schema,
                                                              String viewName) {
         return lookupDefinition(conn, "SYS.VIEWS", "VIEW_NAME", schema, viewName);
+    }
+
+    /**
+     * HANA keeps a loaded-table row count in {@code SYS.M_TABLES.RECORD_COUNT} (null until
+     * the table is loaded). Without it the small-table fast path never engages and adaptive
+     * chunking falls back to declared column widths — the same gaps DM/YashanDB had.
+     * No per-table byte total is cheap here, so the size budget stays row-based.
+     */
+    @Override
+    public boolean reportsTableStats() {
+        return true;
+    }
+
+    @Override
+    public Map<String, MetadataReader.TableStat> estimateTableStats(Connection conn,
+                                                                    String schema) {
+        return queryTableStats(conn,
+                "SELECT TABLE_NAME, RECORD_COUNT AS ROW_EST,"
+                        + " CAST(NULL AS BIGINT) AS TOTAL_BYTES"
+                        + " FROM SYS.M_TABLES WHERE SCHEMA_NAME = ?",
+                schema, true);
     }
 
     @Override

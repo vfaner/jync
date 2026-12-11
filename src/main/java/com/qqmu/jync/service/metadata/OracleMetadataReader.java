@@ -309,9 +309,20 @@ public class OracleMetadataReader extends GenericMetadataReader {
         // costs nothing extra. Both are null until the table has been analyzed, and the product
         // is selected through ALL_TABLES so a schema the account cannot see simply returns
         // fewer rows rather than failing the whole listing.
-        return queryTableStats(conn,
+        Map<String, MetadataReader.TableStat> stats = queryTableStats(conn,
                 "SELECT TABLE_NAME, NUM_ROWS AS ROW_EST,"
                         + " NUM_ROWS * AVG_ROW_LEN AS TOTAL_BYTES"
+                        + " FROM ALL_TABLES WHERE OWNER = NVL(?, USER)",
+                upperOrNull(schema), true);
+        if (!stats.isEmpty()) {
+            return stats;
+        }
+        // DM and YashanDB keep Oracle's ALL_TABLES shape except AVG_ROW_LEN, so the combined
+        // query above fails there entirely — losing the row estimate too and silently
+        // disabling the small-table fast path and size-based chunking. Retry with the row
+        // count alone; the byte budget falls back to the declared column widths.
+        return queryTableStats(conn,
+                "SELECT TABLE_NAME, NUM_ROWS AS ROW_EST, NULL AS TOTAL_BYTES"
                         + " FROM ALL_TABLES WHERE OWNER = NVL(?, USER)",
                 upperOrNull(schema), true);
     }

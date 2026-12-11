@@ -159,8 +159,19 @@ public final class CsvRows {
             return value == null ? "" : value;
         }
 
+        /**
+         * Trimmed cell text, with the export-side spreadsheet guard undone: a leading
+         * apostrophe before = + - @ was added by {@code csvCell} to stop formula
+         * evaluation, and removing exactly that shape keeps export → edit → import faithful.
+         */
         public String trimmed(String name) {
-            return get(name).trim();
+            String value = get(name).trim();
+            if (value.length() > 1 && value.charAt(0) == '\''
+                    && (value.charAt(1) == '=' || value.charAt(1) == '+'
+                            || value.charAt(1) == '-' || value.charAt(1) == '@')) {
+                return value.substring(1);
+            }
+            return value;
         }
     }
 }

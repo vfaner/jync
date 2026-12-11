@@ -324,6 +324,49 @@ class BulkProjectCsvTest {
         assertThat(result.errors()).isEmpty();
     }
 
+    /**
+     * Formula-injection guard round-trip: a name starting with '=' exports with the
+     * spreadsheet's leading apostrophe (so Excel does not evaluate it) and the importer
+     * strips exactly that shape back, keeping the export → edit → import loop faithful.
+     */
+    @Test
+    void aFormulaLikeNameIsGuardedOnExportAndRestoredOnImport() throws Exception {
+        ProjectService projects = mock(ProjectService.class);
+        DatabaseConfigService connections = mock(DatabaseConfigService.class);
+        SyncContextFactory contextFactory = mock(SyncContextFactory.class);
+        when(connections.findByName("src")).thenReturn(Optional.of(config(1L, "src")));
+        when(connections.findByName("dst")).thenReturn(Optional.of(config(2L, "dst")));
+        when(connections.findById(1L)).thenReturn(Optional.of(config(1L, "src")));
+        when(connections.findById(2L)).thenReturn(Optional.of(config(2L, "dst")));
+        when(contextFactory.serializeConfig(any())).thenReturn("{}");
+        when(projects.save(any(), any())).thenAnswer(invocation -> {
+            Project saved = invocation.getArgument(0);
+            saved.setId(9L);
+            return saved;
+        });
+        BulkProjectCsvService service = new BulkProjectCsvService(
+                projects, connections, mock(KafkaTargetService.class), contextFactory);
+
+        Project project = new Project();
+        project.setName("=SUM(1,1)");
+        project.setSourceKind(SyncSourceKind.JDBC);
+        project.setSourceDbId(1L);
+        project.setTargetKind(SyncTargetKind.JDBC);
+        project.setTargetDbId(2L);
+        project.setSyncConfig("{\"tables\":[\"orders\"],\"captureStrategy\":\"POLLING\"}");
+        String csv = service.exportCsv(project, Locale.ENGLISH);
+        assertThat(csv).contains("'=SUM(1,1)");
+
+        org.mockito.ArgumentCaptor<Project> saved =
+                org.mockito.ArgumentCaptor.forClass(Project.class);
+        BulkImportResult result = service.importCsv(
+                new ByteArrayInputStream(csv.getBytes(StandardCharsets.UTF_8)),
+                AccessGuard.system());
+        assertThat(result.errors()).isEmpty();
+        org.mockito.Mockito.verify(projects).save(saved.capture(), any());
+        assertThat(saved.getValue().getName()).isEqualTo("=SUM(1,1)");
+    }
+
     /** A CSV whose first project name starts with "PK" is not a zip archive. */
     @Test
     void aCsvWhoseFirstNameStartsWithPkStillImportsAsCsv() throws Exception {
