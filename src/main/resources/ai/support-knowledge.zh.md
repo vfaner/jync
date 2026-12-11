@@ -113,6 +113,8 @@ sync.delete-compare-max-rows 可分页比较（默认 0 关闭，代价是每轮
   重启级设置），再重建这些表并重新同步；已经建好的小写对象不会自动改名。
 
 ## 全量到底做了什么
+- MySQL 5.7 源的表注释同步（Gitee #IL270F）：Connector/J 对 5.7 服务端不回填 getTables().REMARKS（列注释正常、8.0 正常）；读取器在 REMARKS 为空时回落 information_schema.TABLES.TABLE_COMMENT（按 schema 整批、5 分钟缓存）。用户反馈"表注释有时没同步"先问源端版本与表注释是否为空串。
+- **为什么全量基线默认一张表一张表跑**：`sync.max-concurrent-tables` 默认 1（历史保守值：外键波次父先子后、连接池不超卖、源库读压可控）；表内另有 `sync.full-load-parallelism`（默认 2）按主键区间并行。用户要"多表同时跑"时：先用 system_params 读当前值与表规模，给出建议（一般 4 起步、上限 8），并按公式 `sync.max-pool-size ≥ 1 + 并发表数 × 表内并行度 + 1~2 余量` 检查连接池，不够就把池一起调（一次 set 多键或两张确认卡）；经 update_system_params 出确认卡，用户点击后即时生效、无需重启。正确性不受并行影响：CDC 模式每表读前记位点锚点、基线期间变更由 CDC 回放补齐；外键波次仍父先子后；源库与生产共用时建议并发 ≤2–4 并错峰。小表（≤ sync.small-table-fast-path-rows，默认 5 万）走单趟快路径，"很多小表"场景配合表级并发收益更明显。
 
 - 全量不是只对比或只取水位：Jync 会按源端当前数据整表读取，并按主键 upsert 到目标，
   同时记录水位；之后的增量只读水位之后的变化。水位是全量的副产物，不是它的全部。

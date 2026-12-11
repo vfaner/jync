@@ -10,6 +10,7 @@ import java.util.Map;
 import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.dto.meta.ProcedureMeta;
+import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.dto.meta.ViewMeta;
 import com.qqmu.jync.model.DatabaseType;
 
@@ -40,6 +41,79 @@ public class MySQLMetadataReader extends GenericMetadataReader {
                 || type == DatabaseType.GREATDB
                 || type == DatabaseType.UPDRDB
                 || type == DatabaseType.KUNDB;
+    }
+
+    /**
+     * Connector/J leaves {@code getTables().REMARKS} blank for MySQL 5.7 servers (8.0
+     * populates it), while column comments always arrive — the asymmetry users see as
+     * "表注释有时不同步". When the driver gave no comment, fall back to
+     * {@code information_schema.TABLES.TABLE_COMMENT}. The whole schema is read once per
+     * five minutes (one extra query per schema, not one per table per cycle), and a source
+     * that cannot answer keeps today's blank comment instead of failing the table read.
+     */
+    private static final long COMMENT_TTL_MS = 5 * 60 * 1000L;
+
+    private record CommentCache(Map<String, String> comments, long loadedAt) {
+    }
+
+    private final java.util.Map<String, CommentCache> commentCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    @Override
+    protected TableMeta readTable(Connection conn, String schema, String tableName,
+                                  boolean includeDetail, boolean includeForeignKeys)
+            throws SQLException {
+        TableMeta table = super.readTable(conn, schema, tableName, includeDetail,
+                includeForeignKeys);
+        String remarks = table.getRemarks();
+        if (remarks == null || remarks.isBlank()) {
+            String comment = commentsFor(conn, schema).get(tableName);
+            if (comment == null || comment.isBlank()) {
+                comment = commentsFor(conn, schema)
+                        .get(tableName.toLowerCase(java.util.Locale.ROOT));
+            }
+            if (comment != null && !comment.isBlank()) {
+                table.setRemarks(comment);
+            }
+        }
+        return table;
+    }
+
+    private Map<String, String> commentsFor(Connection conn, String schema) {
+        String catalog = catalogFor(conn, schema);
+        String key = catalog == null ? "" : catalog;
+        CommentCache cached = commentCache.get(key);
+        long now = System.currentTimeMillis();
+        if (cached != null && now - cached.loadedAt() < COMMENT_TTL_MS) {
+            return cached.comments();
+        }
+        Map<String, String> comments = readTableComments(conn, key);
+        commentCache.put(key, new CommentCache(comments, now));
+        return comments;
+    }
+
+    /** One schema-wide read of non-empty table comments; exact name first, then lower-case. */
+    static Map<String, String> readTableComments(Connection conn, String catalog) {
+        Map<String, String> comments = new java.util.HashMap<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT TABLE_NAME, TABLE_COMMENT FROM information_schema.TABLES "
+                        + "WHERE TABLE_SCHEMA = ? AND TABLE_COMMENT <> ''")) {
+            ps.setString(1, catalog);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String name = rs.getString(1);
+                    String comment = rs.getString(2);
+                    if (name != null && comment != null && !comment.isBlank()) {
+                        comments.put(name, comment);
+                        comments.putIfAbsent(name.toLowerCase(java.util.Locale.ROOT), comment);
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            log.debug("Could not read table comments from information_schema for {}: {}",
+                    catalog, e.getMessage());
+        }
+        return comments;
     }
 
     @Override

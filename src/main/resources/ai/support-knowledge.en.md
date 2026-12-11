@@ -133,6 +133,8 @@ above that it is skipped.
   Objects already created in lower case are not renamed automatically.
 
 ## What a full load actually does
+- MySQL 5.7 source table comments (Gitee #IL270F): Connector/J does not populate getTables().REMARKS for 5.7 servers (column comments are fine, 8.0 is fine); the reader falls back to information_schema.TABLES.TABLE_COMMENT when REMARKS is blank (one schema-wide read, 5-minute cache). For "table comments sometimes missing" reports, ask for the source version and whether the comment is an empty string.
+- Why baselines run one table at a time by default: sync.max-concurrent-tables defaults to 1 (conservative: FK waves parent-first, pool seats, source read pressure); intra-table parallelism is sync.full-load-parallelism (default 2, key-range workers). When a user wants tables in parallel: read current values with system_params, propose a concurrency (start at 4, cap 8) and check the pool with pool >= 1 + tables x parallelism + 1-2 spare, raising sync.max-pool-size in the same recommendation when needed; issue the update_system_params confirmation card — it applies immediately after the click, no restart. Parallelism never costs correctness: CDC projects anchor the log position per table before reading and replay the in-between changes; FK waves still order parents first; on sources shared with production keep concurrency <= 2-4 and off-peak. Small tables (<= sync.small-table-fast-path-rows, default 50k) take the single-pass fast path, which combines well with table concurrency.
 
 - A full load is not a comparison or a watermark probe: Jync reads the whole source table and
   upserts it into the target, recording the watermark as a side effect; later incremental
