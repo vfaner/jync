@@ -31,7 +31,22 @@
                             th:text="#{common.selectAll}">All</button>
                     <button type="button" class="btn btn-ghost btn-xs" data-none
                             th:text="#{common.selectNone}">None</button>
+                    <button type="button" class="btn btn-ghost btn-xs" data-match-open
+                            th:text="#{project.bulkMatch}">Match…</button>
                 </span>
+            </div>
+            <!--/* 批量匹配：库里表太多时，粘贴要同步的表名一次性勾选；* 作通配。
+                   结果模板放 data 属性里，JS 侧只做占位替换，中文/英文都由 i18n 决定。 */-->
+            <div class="match-box" data-match-box hidden
+                 style="padding:8px 0;display:flex;flex-direction:column;gap:6px">
+                <textarea class="input" rows="3" data-match-input
+                          th:placeholder="#{project.bulkMatchHint}"></textarea>
+                <div style="display:flex;align-items:center;gap:8px">
+                    <button type="button" class="btn btn-primary btn-xs" data-match-apply
+                            th:text="#{project.bulkMatchApply}">Apply</button>
+                    <span class="small muted" data-match-result
+                          th:attr="data-hit=#{project.bulkMatchResult},data-none=#{project.bulkMatchNone}"></span>
+                </div>
             </div>
             <!-- 显式白名单:勾了哪些就只同步哪些;全不勾 = 这一类都不同步,
                  周期检测不到对象就空转(不报错)。includesTable 已经区分了

@@ -66,6 +66,75 @@ public class SyncStateWriter {
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void advanceCursor(SyncProgress progress, DataSyncService.TableSyncResult result,
                               CursorStrategy strategy) {
+        if (applyCursor(progress, result, strategy)) {
+            progressRepository.save(progress);
+        }
+    }
+
+    /** One queued advance: re-applied against a fresh row if the batch hits a version clash. */
+    private record PendingAdvance(SyncProgress progress,
+                                  DataSyncService.TableSyncResult result,
+                                  CursorStrategy strategy) {
+    }
+
+    /**
+     * Advances batched per cycle on the calling thread: every changed table used to buy its
+     * own REQUIRES_NEW commit (one fsync each) on every poll. The rows commit together at
+     * the end of the data phase; a crash before the flush simply replays those windows,
+     * which is the same at-least-once contract a crash between two per-row commits gave.
+     */
+    private final ThreadLocal<java.util.List<PendingAdvance>> pendingAdvances =
+            ThreadLocal.withInitial(java.util.ArrayList::new);
+
+    /** Queues the advance for the cycle's batch; no-op when nothing changed (idle tables). */
+    public void queueAdvance(SyncProgress progress, DataSyncService.TableSyncResult result,
+                             CursorStrategy strategy) {
+        if (applyCursor(progress, result, strategy)) {
+            pendingAdvances.get().add(new PendingAdvance(progress, result, strategy));
+        }
+    }
+
+    /** Drops anything a failed earlier cycle left on this thread. */
+    public void beginCycle() {
+        pendingAdvances.get().clear();
+    }
+
+    /**
+     * Commits the cycle's queued advances in one transaction. A version clash (a concurrent
+     * reset/import rewrote a row) rolls the whole batch back; each row is then retried on
+     * its own with a fresh read, exactly the shape the per-row path always had.
+     */
+    public void flushAdvances() {
+        java.util.List<PendingAdvance> batch = pendingAdvances.get();
+        if (batch.isEmpty()) {
+            return;
+        }
+        java.util.List<PendingAdvance> drained = new java.util.ArrayList<>(batch);
+        batch.clear();
+        try {
+            progressRepository.saveAll(drained.stream()
+                    .map(PendingAdvance::progress).toList());
+        } catch (org.springframework.dao.OptimisticLockingFailureException e) {
+            log.warn("Batched progress save clashed with a concurrent write ({}); retrying"
+                    + " {} row(s) individually", e.getMessage(), drained.size());
+            for (PendingAdvance advance : drained) {
+                try {
+                    SyncProgress fresh = progressRepository
+                            .findById(advance.progress().getId()).orElse(null);
+                    if (fresh != null && applyCursor(fresh, advance.result(), advance.strategy())) {
+                        progressRepository.save(fresh);
+                    }
+                } catch (org.springframework.dao.OptimisticLockingFailureException again) {
+                    // Second clash on the same row: the next cycle re-reads it and heals.
+                    log.warn("Progress row {} still clashing; next cycle will retry",
+                            advance.progress().getObjectName());
+                }
+            }
+        }
+    }
+
+    boolean applyCursor(SyncProgress progress, DataSyncService.TableSyncResult result,
+                        CursorStrategy strategy) {
         boolean changed = false;
         if (result.getNewCursorValue() != null
                 && !result.getNewCursorValue().equals(progress.getLastSyncValue())) {
@@ -84,6 +153,7 @@ public class SyncStateWriter {
         if (result.getResumableLoad() != null
                 && !result.getResumableLoad().equals(progress.getResumableLoad())) {
             progress.setResumableLoad(result.getResumableLoad());
+            progress.setResumeUnsupportedReason(result.getResumeUnsupportedReason());
             changed = true;
         }
         if (!Boolean.TRUE.equals(progress.getInitialLoadDone())) {
@@ -143,9 +213,7 @@ public class SyncStateWriter {
         }
         // An idle cycle rewrites an identical row otherwise: one UPDATE per table per poll
         // interval, forever, against what is usually the customer's shared production server.
-        if (changed) {
-            progressRepository.save(progress);
-        }
+        return changed;
     }
 
     /**

@@ -18,7 +18,6 @@ import java.util.concurrent.Future;
 import java.util.function.BooleanSupplier;
 
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 
 import com.qqmu.jync.config.SyncProperties;
@@ -734,7 +733,7 @@ public class SyncEngine {
                                                   SyncContext ctx, SyncResult result,
                                                   Set<String> knownTargetTables) {
         String targetTable = ctx.getConfig().targetTableName(table.getName());
-        if (knownTargetTables != null && knownTargetTables.contains(targetTable.toUpperCase())) {
+        if (knownTargetTables != null && knownTargetTables.contains(targetTable.toUpperCase(java.util.Locale.ROOT))) {
             // 名字在清单里只证明"有这张表"，不证明形状对：手工预建的表可能缺列或类型不对。
             return verifyShapeIfNeeded(table, targetConn, ctx, result, targetTable)
                     ? new EnsuredTarget(table, false) : null;
@@ -778,7 +777,7 @@ public class SyncEngine {
         // 不管这轮是新建的还是本来就在（清单读取失败时才走到这），都登记进清单，
         // 后面的表若再引用它就不必重复发 CREATE。
         if (knownTargetTables != null) {
-            knownTargetTables.add(targetTable.toUpperCase());
+            knownTargetTables.add(targetTable.toUpperCase(java.util.Locale.ROOT));
         }
         return new EnsuredTarget(table, created);
     }
@@ -1152,7 +1151,7 @@ public class SyncEngine {
                 knownTargetTables = java.util.concurrent.ConcurrentHashMap.newKeySet();
                 for (String name : ctx.getTargetReader()
                         .listTableNames(target, ctx.getTargetSchema())) {
-                    knownTargetTables.add(name.toUpperCase());
+                    knownTargetTables.add(name.toUpperCase(java.util.Locale.ROOT));
                 }
             } catch (SQLException e) {
                 log.debug("Could not list target tables for project '{}'; falling back to per-table"
@@ -1170,6 +1169,7 @@ public class SyncEngine {
                 progressByTable.putAll(loaded);
             }
 
+            stateWriter.beginCycle();
             int concurrentTables = effectiveTableConcurrency(ctx);
             if (concurrentTables > 1 && !hasUnresolvedForeignKeys(sourceMeta.getTables())
                     && syncTablesConcurrently(sourceMeta.getTables(), ctx, result, blockedTables,
@@ -1216,6 +1216,9 @@ public class SyncEngine {
                 }
             }
         } finally {
+            // One commit for the whole data phase's cursor advances (workers flush their own
+            // in syncTableTask); safe here exactly as the per-row commits were.
+            stateWriter.flushAdvances();
             if (constraintsDisabled) {
                 // Restore enforcement, even when a table failed part-way through, and table by
                 // table: a driver abandons the rest of a multi-statement batch on the first
@@ -1423,6 +1426,7 @@ public class SyncEngine {
             ctx.requireLease();
             syncOneTable(table, source, target, ctx, local, blockedTables, knownTargetTables,
                     auditBudget, progressByTable);
+            stateWriter.flushAdvances();
             return new TableOutcome(local, null);
         } catch (StopRequestedException | LockLostException | PoolContentionException e) {
             return new TableOutcome(local, e);
@@ -1698,16 +1702,7 @@ public class SyncEngine {
                     // one, a skip-only table applies deletes forever while 上次同步 stays
                     // frozen on the previous timestamp. Same optimistic-lock recovery as the
                     // common path: the row can be written by a concurrent reset/import.
-                    try {
-                        stateWriter.advanceCursor(progress, tableResult, strategy);
-                    } catch (OptimisticLockingFailureException e) {
-                        log.warn("Cursor row for {} was written concurrently; re-reading before"
-                                + " advancing: {}", table.getName(), e.getMessage());
-                        progress = stateWriter.loadOrCreateProgress(ctx.projectId(),
-                                table.getName());
-                        progressByTable.put(table.getName(), progress);
-                        stateWriter.advanceCursor(progress, tableResult, strategy);
-                    }
+                    stateWriter.queueAdvance(progress, tableResult, strategy);
                 }
             }
             return;
@@ -1751,17 +1746,9 @@ public class SyncEngine {
 
         // Advance the cursor only now that the target has committed the data. This ordering is
         // the core of the crash- and concurrency-safety argument.
-        try {
-            stateWriter.advanceCursor(progress, tableResult, strategy);
-        } catch (OptimisticLockingFailureException e) {
-            // 本轮周期里这行被别人写过（比如手工重置进度）。那个事务已经提交，
-            // 重读当前行再推进，别让目标已经收到的数据下一轮再全量付一遍。
-            log.warn("Cursor row for {} was written concurrently; re-reading before advancing: {}",
-                    table.getName(), e.getMessage());
-            progress = stateWriter.loadOrCreateProgress(ctx.projectId(), table.getName());
-            progressByTable.put(table.getName(), progress);
-            stateWriter.advanceCursor(progress, tableResult, strategy);
-        }
+        // Queued for the cycle's single progress commit; a version clash there is retried
+        // row by row inside SyncStateWriter.flushAdvances.
+        stateWriter.queueAdvance(progress, tableResult, strategy);
 
         result.setTablesProcessed(result.getTablesProcessed() + 1);
         long changed = tableResult.getRowsChanged();

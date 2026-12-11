@@ -17,7 +17,7 @@ spring:
     # Upgrades from SyncTool (<= 1.2.x): LegacyStoreMigration renames a synctool.mv.db
     # sitting next to the effective store path, so no data is lost. A deployment whose
     # overridden URL still names .../synctool keeps using that exact file, untouched.
-    url: jdbc:h2:file:./data/jync;MODE=MySQL;AUTO_SERVER=TRUE
+    url: jdbc:h2:file:./data/jync;MODE=MySQL;AUTO_SERVER=TRUE;CACHE_SIZE=65536
     driver-class-name: org.h2.Driver
     username: sa
     password: ""

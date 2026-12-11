@@ -182,6 +182,15 @@ public class DataSyncService {
      * evictProjectCaches on reset/delete; without it these maps lived for the whole process
      * and a schema/endpoint switch could reuse a spelling or size computed elsewhere.
      */
+    /**
+     * Targets already proven non-empty. The probe behind {@link #useInsertFirst} is one
+     * {@code SELECT ... LIMIT 1} per table per cycle; a target that once returned a row never
+     * becomes empty by itself, so after the first probe the answer is final until a truncate
+     * or a project reset evicts the entry. Keyed {@code projectId:TABLE}.
+     */
+    private final java.util.Set<String> knownNonEmptyTargets =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     public void evictProject(Long projectId) {
         if (projectId == null) {
             return;
@@ -190,6 +199,7 @@ public class DataSyncService {
         guardedScanNotices.removeIf(key -> key.startsWith(prefix));
         cursorIndexChecked.removeIf(key -> key.startsWith(prefix));
         nullCursorChecked.removeIf(key -> key.startsWith(prefix));
+        knownNonEmptyTargets.removeIf(key -> key.startsWith(prefix));
         windowFunctionNotices.remove(projectId);
         String pipePrefix = projectId + "|";
         targetColumnSpellings.keySet().removeIf(key -> key.startsWith(pipePrefix));
@@ -630,7 +640,16 @@ public class DataSyncService {
                 || !ctx.getTargetDialect().supportsInsertFirstInitialLoad()) {
             return false;
         }
+        // Unit-built contexts have no project: skip the cache, keep the probe.
+        String nonEmptyKey = ctx.getProject() == null ? null
+                : ctx.projectId() + ":" + targetTable.toUpperCase(java.util.Locale.ROOT);
+        if (nonEmptyKey != null && knownNonEmptyTargets.contains(nonEmptyKey)) {
+            return false;                      // proven non-empty earlier this process
+        }
         if (!Boolean.TRUE.equals(probeTargetEmpty(targetConn, ctx, targetTable))) {
+            if (nonEmptyKey != null) {
+                knownNonEmptyTargets.add(nonEmptyKey);
+            }
             return false;
         }
         // Only the MySQL family's upsert absorbs a collision on a unique index beyond the
@@ -2398,6 +2417,8 @@ public class DataSyncService {
                             columns.get(i).toUpperCase(java.util.Locale.ROOT));
                     typeByColumn.put(sqlColumns.get(i), bindTypeFor(targetDialect, columnMeta,
                             ctx.effectiveSourceType(), effectiveType, typeNames.get(i)));
+                    precisionScaleByColumn.put(sqlColumns.get(i),
+                            new int[]{md.getPrecision(i + 1), md.getScale(i + 1)});
                     if (columnMeta != null) {
                         String mapped = targetDialect.mapType(columnMeta,
                                 ctx.effectiveSourceType());
@@ -2775,7 +2796,7 @@ public class DataSyncService {
                 && sourceType.getFamily() == DatabaseType.DialectFamily.MYSQL
                 && sourceJdbcType == java.sql.Types.BIGINT
                 && sourceTypeName != null) {
-            String name = sourceTypeName.trim().toUpperCase();
+            String name = sourceTypeName.trim().toUpperCase(java.util.Locale.ROOT);
             if (name.startsWith("BIGINT") && name.contains("UNSIGNED")) {
                 return java.sql.Types.DECIMAL;
             }
@@ -3094,6 +3115,20 @@ public class DataSyncService {
         return stats;
     }
 
+    private static Map<String, Object> newRow(List<Map<String, Object>> spare) {
+        return spare.isEmpty() ? new java.util.LinkedHashMap<>() : spare.remove(spare.size() - 1);
+    }
+
+    /** Returns a flushed segment's row maps to the spare pool, emptied for the next row. */
+    private static void recycle(List<Map<String, Object>> buffered,
+                                List<Map<String, Object>> spare) {
+        for (Map<String, Object> map : buffered) {
+            map.clear();
+            spare.add(map);
+        }
+        buffered.clear();
+    }
+
     /**
      * SQL Server 基线快路径：缓冲段经 SQLServerBulkCopy 落库；段失败回滚后按批量 upsert
      * 重放缓冲行（与 PG COPY 完全同口径）。
@@ -3109,7 +3144,8 @@ public class DataSyncService {
             throws SQLException {
         WriteStats stats = new WriteStats();
         List<Map<String, Object>> buffered = new ArrayList<>(batchSize);
-        Map<String, Object> row = new java.util.LinkedHashMap<>();
+        List<Map<String, Object>> spare = new ArrayList<>(batchSize);
+        Map<String, Object> row = newRow(spare);
         long mark = System.nanoTime();
         while (rs.next()) {
             JdbcRowMapper.readRowInto(rs, readPlan, ctx.effectiveSourceType(), row, spillSession);
@@ -3120,17 +3156,19 @@ public class DataSyncService {
             throughput.recordRead(read - mark);
             cleanser.apply(row);
             buffered.add(row);
-            row = new java.util.LinkedHashMap<>();
+            row = newRow(spare);
             stats.read++;
             if (buffered.size() >= batchSize) {
-                flushBulkSegment(targetConn, sqlColumns, bindOrder, typeByColumn, buffered,
+                flushBulkSegment(targetConn, sqlColumns, bindOrder, typeByColumn,
+                        precisionScaleByColumn, buffered, spare,
                         stats, ctx, throughput, commitEachBatch, targetTable);
             }
             throughput.recordWrite(System.nanoTime() - read);
             mark = System.nanoTime();
         }
         if (!buffered.isEmpty()) {
-            flushBulkSegment(targetConn, sqlColumns, bindOrder, typeByColumn, buffered,
+            flushBulkSegment(targetConn, sqlColumns, bindOrder, typeByColumn,
+                    precisionScaleByColumn, buffered, spare,
                     stats, ctx, throughput, commitEachBatch, targetTable);
         }
         return stats;
@@ -3138,7 +3176,9 @@ public class DataSyncService {
 
     private void flushBulkSegment(Connection targetConn, List<String> sqlColumns,
                                   List<String> bindOrder, Map<String, Integer> typeByColumn,
-                                  List<Map<String, Object>> buffered, WriteStats stats,
+                                  Map<String, int[]> precisionScaleByColumn,
+                                  List<Map<String, Object>> buffered,
+                                  List<Map<String, Object>> spare, WriteStats stats,
                                   SyncContext ctx, ThroughputMeter throughput,
                                   boolean commitEachBatch, String targetTable)
             throws SQLException {
@@ -3166,7 +3206,7 @@ public class DataSyncService {
                 }
                 executeBatch(upsert, targetConn, stats, ctx, throughput, commitEachBatch);
             }
-            buffered.clear();
+            recycle(buffered, spare);
             return;
         }
         if (commitEachBatch) {
@@ -3174,7 +3214,7 @@ public class DataSyncService {
         }
         ctx.requireLease();
         throughput.recordWrite(System.nanoTime() - start);
-        buffered.clear();
+        recycle(buffered, spare);
     }
 
     /** SQL Server 的多段名称：[schema].[table]，] 转义为 ]]。 */
@@ -3185,6 +3225,14 @@ public class DataSyncService {
         }
         return sb.append('[').append(table.replace("]", "]]")).append(']').toString();
     }
+
+    /**
+     * The first page of a fresh table/worker is small on purpose: the status panel says
+     * "waiting for the first checkpoint" until the first chunk commits, and a full
+     * 100k-row/64MB first chunk can take a long time on wide tables. One small page costs
+     * almost nothing over a multi-chunk table and turns the bar live within seconds.
+     */
+    private static final int FIRST_PAGE_ROWS = 1000;
 
     /** LOB 流式列存在时 COPY 不适用（值必须物化进 CSV 行）。 */
     private static boolean hasStreamLobType(Map<String, Integer> typeByColumn) {
@@ -3215,7 +3263,10 @@ public class DataSyncService {
         WriteStats stats = new WriteStats();
         List<byte[]> lines = new ArrayList<>(batchSize);
         List<Map<String, Object>> buffered = new ArrayList<>(batchSize);
-        Map<String, Object> row = new java.util.LinkedHashMap<>();
+        // Row maps are recycled through the segment flush: a 10M-row baseline otherwise
+        // allocates and discards 10M short-lived LinkedHashMaps for no reason.
+        List<Map<String, Object>> spare = new ArrayList<>(batchSize);
+        Map<String, Object> row = newRow(spare);
         long mark = System.nanoTime();
         while (rs.next()) {
             JdbcRowMapper.readRowInto(rs, readPlan, ctx.effectiveSourceType(), row, spillSession);
@@ -3227,17 +3278,17 @@ public class DataSyncService {
             cleanser.apply(row);
             lines.add(PgCopyRenderer.renderRow(row, copyColumns, typeByColumn));
             buffered.add(row);
-            row = new java.util.LinkedHashMap<>();
+            row = newRow(spare);
             stats.read++;
             if (lines.size() >= batchSize) {
-                flushCopySegment(targetConn, copySql, upsertSql, lines, buffered, bindOrder,
-                        typeByColumn, stats, ctx, throughput, commitEachBatch);
+                flushCopySegment(targetConn, copySql, upsertSql, lines, buffered, spare,
+                        bindOrder, typeByColumn, stats, ctx, throughput, commitEachBatch);
             }
             throughput.recordWrite(System.nanoTime() - read);
             mark = System.nanoTime();
         }
         if (!lines.isEmpty()) {
-            flushCopySegment(targetConn, copySql, upsertSql, lines, buffered, bindOrder,
+            flushCopySegment(targetConn, copySql, upsertSql, lines, buffered, spare, bindOrder,
                     typeByColumn, stats, ctx, throughput, commitEachBatch);
         }
         return stats;
@@ -3245,6 +3296,7 @@ public class DataSyncService {
 
     private void flushCopySegment(Connection targetConn, String copySql, String upsertSql,
                                   List<byte[]> lines, List<Map<String, Object>> buffered,
+                                  List<Map<String, Object>> spare,
                                   List<String> bindOrder, Map<String, Integer> typeByColumn,
                                   WriteStats stats, SyncContext ctx, ThroughputMeter throughput,
                                   boolean commitEachBatch) throws SQLException {
@@ -3270,7 +3322,7 @@ public class DataSyncService {
                 executeBatch(upsert, targetConn, stats, ctx, throughput, commitEachBatch);
             }
             lines.clear();
-            buffered.clear();
+            recycle(buffered, spare);
             return;
         }
         if (commitEachBatch) {
@@ -3279,7 +3331,7 @@ public class DataSyncService {
         ctx.requireLease();
         throughput.recordWrite(System.nanoTime() - start);
         lines.clear();
-        buffered.clear();
+        recycle(buffered, spare);
     }
 
     /**
@@ -3620,9 +3672,13 @@ public class DataSyncService {
                         + " aborted at chunk " + chunkIndex
                         + ": stop requested (thread interrupted)");
             }
+            // First page ramps up: a fresh table's first checkpoint should land in seconds,
+            // not after a full chunk on a wide table.
+            int pageSize = chunkIndex == 0 && lastPk == null
+                    ? Math.min(chunkSize, FIRST_PAGE_ROWS) : chunkSize;
             List<Object> params = new ArrayList<>();
             String pageSql = KeysetChunker.pageSql(ctx.getSourceDialect(), ctx.getSourceSchema(),
-                    table.getName(), pk, lastPk, null, strategy, upperBound, chunkSize, params);
+                    table.getName(), pk, lastPk, null, strategy, upperBound, pageSize, params);
             ChunkCopy copy = copyFullLoadChunk(chunkSource, chunkTarget, pageSql, params,
                     table, targetTable, ctx, pk, insertFirst);
             WriteStats stats = copy.stats();
@@ -3643,7 +3699,7 @@ public class DataSyncService {
             checkpoints.save(checkpoint);
             lastPk = copy.sink().values;
             chunkIndex++;
-            if (stats.read < chunkSize) {
+            if (stats.read < pageSize) {
                 break;
             }
             ctx.requireLease();
@@ -4022,10 +4078,12 @@ public class DataSyncService {
                         + " range " + rangeIndex + " aborted at chunk " + chunkIndex
                         + ": stop requested (thread interrupted)");
             }
+            int pageSize = chunkIndex == 0
+                    ? Math.min(chunkSize, FIRST_PAGE_ROWS) : chunkSize;
             List<Object> params = new ArrayList<>();
             String pageSql = KeysetChunker.pageSql(ctx.getSourceDialect(), ctx.getSourceSchema(),
                     table.getName(), pkColumns, lastPk, range.upper, strategy, upperBound,
-                    chunkSize, params);
+                    pageSize, params);
             // Borrow per chunk, not per range: a worker never holds pooled connections while
             // queued, so parallelism above the pool size degrades to waiting in line. The
             // helper retries a broken connection on a fresh pair before failing the range.
@@ -4047,7 +4105,7 @@ public class DataSyncService {
             checkpoint.setWatermark(watermark);
             checkpoints.save(checkpoint);
             lastPk = copy.sink().values;
-            if (stats.read < chunkSize) {
+            if (stats.read < pageSize) {
                 break;
             }
             ctx.requireLease();
@@ -5341,6 +5399,10 @@ public class DataSyncService {
         try {
             executor.execute(ctx.getTargetDialect().getTruncateSql(ctx.getTargetSchema(),
                     targetTable), false);
+            if (ctx.getProject() != null) {
+                knownNonEmptyTargets.remove(ctx.projectId() + ":"
+                        + targetTable.toUpperCase(java.util.Locale.ROOT));
+            }
             log.info("Truncated target table {} before initial load", targetTable);
         } catch (SQLException e) {
             // TRUNCATE may be refused for a referenced table; DELETE is the fallback.

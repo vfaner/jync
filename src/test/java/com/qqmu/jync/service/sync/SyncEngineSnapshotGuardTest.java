@@ -494,7 +494,7 @@ class SyncEngineSnapshotGuardTest {
                 .containsExactly(org.assertj.core.groups.Tuple.tuple(
                         "ORDERS", "No incremental cursor column available"));
         // A skipped table is not processed, and the cursor must not be advanced.
-        verify(stateWriter, never()).advanceCursor(any(), any(), any());
+        verify(stateWriter, never()).queueAdvance(any(), any(), any());
     }
 
     // --- name-mapping collision guard ----------------------------------------------------

@@ -121,7 +121,7 @@ class SyncEngineDeletionCountWiringTest {
 
         ArgumentCaptor<DataSyncService.TableSyncResult> passed =
                 ArgumentCaptor.forClass(DataSyncService.TableSyncResult.class);
-        verify(stateWriter).advanceCursor(any(SyncProgress.class), passed.capture(), any());
+        verify(stateWriter).queueAdvance(any(SyncProgress.class), passed.capture(), any());
 
         // Asserted on its own: the H2 harness re-reads the whole table every cycle and its
         // MERGE reports the unchanged row as a match, so the change count is not the point —
@@ -149,7 +149,7 @@ class SyncEngineDeletionCountWiringTest {
 
         ArgumentCaptor<DataSyncService.TableSyncResult> passed =
                 ArgumentCaptor.forClass(DataSyncService.TableSyncResult.class);
-        verify(stateWriter).advanceCursor(any(SyncProgress.class), passed.capture(), any());
+        verify(stateWriter).queueAdvance(any(SyncProgress.class), passed.capture(), any());
         assertThat(passed.getValue().getRowsDeleted()).isEqualTo(2L);
     }
 

@@ -134,7 +134,7 @@ class SyncEngineDeferredIndexTest {
 
         InOrder order = inOrder(structureSync, stateWriter);
         order.verify(structureSync).createDeferredIndexes(any(), any(), eq(orders));
-        order.verify(stateWriter).advanceCursor(any(), eq(initialLoad), any());
+        order.verify(stateWriter).queueAdvance(any(), eq(initialLoad), any());
     }
 
     @Test

@@ -11,8 +11,10 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
-import java.util.LinkedHashMap;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.Properties;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -51,13 +53,6 @@ public class H2FormatMigration implements EnvironmentPostProcessor {
     static final int TARGET_FORMAT = 3;
     static final String BACKUP_SUFFIX = ".mv.db.backup-2.1";
     static final String SIDE_SUFFIX = "-h2up";
-
-    /** Tables whose row counts are compared across engines; absent tables are skipped. */
-    static final String[] COUNTED_TABLES = {
-            "app_user", "project", "sync_task", "sync_config", "database_config",
-            "etl_task", "etl_workflow", "kafka_target", "redis_target",
-            "audit_event", "change_log", "sync_progress", "cdc_position",
-            "system_setting", "api_token", "api_webhook"};
 
     private static final Pattern FORMAT = Pattern.compile("format:(\\d+)");
 
@@ -119,22 +114,41 @@ public class H2FormatMigration implements EnvironmentPostProcessor {
             Map<String, Long> oldCounts;
             try (URLClassLoader legacy = legacyLoader(legacyJar)) {
                 String oldUrl = "jdbc:h2:file:" + base + params;
-                oldCounts = counts(legacy, oldUrl, user, password);
+                oldCounts = allCounts(legacy, oldUrl, user, password);
                 runTool(legacy, "org.h2.tools.Script", oldUrl, user, password, script);
             }
+            // A second instance writing into the same store while this migration runs is how
+            // a "successful" upgrade once produced a store with half the tables empty. After
+            // the export, remember the store's footprint; any change before the swap means a
+            // live writer and the migration aborts with the original untouched.
+            java.nio.file.attribute.FileTime storeMtime = Files.getLastModifiedTime(store);
+            long storeSize = Files.size(store);
             Map<String, Long> newCounts;
             String sideUrl = "jdbc:h2:file:" + base + SIDE_SUFFIX + params;
             try (Connection conn = DriverManager.getConnection(sideUrl, user, password);
                  Statement st = conn.createStatement()) {
                 st.execute("RUNSCRIPT FROM '" + script.toString().replace("'", "''") + "'");
-                newCounts = counts(conn);
+                newCounts = allCounts(conn);
             }
+            // Every table of the old store, not just the hot sixteen: a partial replay that
+            // emptied an unlisted business table used to slip through the spot-check.
             for (Map.Entry<String, Long> entry : oldCounts.entrySet()) {
                 Long after = newCounts.get(entry.getKey());
                 if (after == null || !after.equals(entry.getValue())) {
                     throw new IllegalStateException("table " + entry.getKey() + " row count "
                             + entry.getValue() + " -> " + after + " after migration");
                 }
+            }
+            if (Files.exists(lock)) {
+                throw new IllegalStateException("lock file appeared during the migration: "
+                        + "another instance opened the store mid-upgrade; aborting, the "
+                        + "original file is untouched");
+            }
+            if (!Files.getLastModifiedTime(store).equals(storeMtime)
+                    || Files.size(store) != storeSize) {
+                throw new IllegalStateException("the store changed while the migration ran "
+                        + "(another instance is writing); aborting, the original file is "
+                        + "untouched — stop every instance and start again");
             }
             Files.move(side, store, StandardCopyOption.REPLACE_EXISTING);
             System.out.println("[Jync] 元数据库已升级到当前 H2 格式，旧文件保留在 " + backup
@@ -211,8 +225,8 @@ public class H2FormatMigration implements EnvironmentPostProcessor {
                 "-script", script.toString()});
     }
 
-    static Map<String, Long> counts(URLClassLoader legacy, String url,
-                                            String user, String password) throws Exception {
+    static Map<String, Long> allCounts(URLClassLoader legacy, String url,
+                                       String user, String password) throws Exception {
         Class<?> driverType = legacy.loadClass("org.h2.Driver");
         java.sql.Driver driver = (java.sql.Driver) driverType.getDeclaredConstructor()
                 .newInstance();
@@ -220,19 +234,27 @@ public class H2FormatMigration implements EnvironmentPostProcessor {
         props.put("user", user);
         props.put("password", password);
         try (Connection conn = driver.connect(url, props)) {
-            return counts(conn);
+            return allCounts(conn);
         }
     }
 
-    private static Map<String, Long> counts(Connection conn) throws Exception {
-        Map<String, Long> out = new LinkedHashMap<>();
-        for (String table : COUNTED_TABLES) {
+    /** Row count of every public table, enumerated from the catalog (not a fixed list). */
+    static Map<String, Long> allCounts(Connection conn) throws Exception {
+        List<String> names = new ArrayList<>();
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES "
+                     + "WHERE TABLE_SCHEMA = 'PUBLIC' AND TABLE_TYPE = 'TABLE'")) {
+            while (rs.next()) {
+                names.add(rs.getString(1));
+            }
+        }
+        Map<String, Long> out = new TreeMap<>();
+        for (String table : names) {
+            String quoted = '"' + table.replace("\"", "\"\"") + '"';
             try (Statement st = conn.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM " + table)) {
+                 ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM " + quoted)) {
                 rs.next();
                 out.put(table, rs.getLong(1));
-            } catch (java.sql.SQLException missing) {
-                // A table the installation never created (no ETL task, no tokens, ...).
             }
         }
         return out;

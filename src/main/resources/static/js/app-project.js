@@ -744,6 +744,50 @@
         .replace('{0}', n).replace('{1}', boxes.length);
     }
 
+    // 批量匹配：粘贴表名（换行/逗号/分号分隔，支持 * 通配）一次性勾选，
+    // 未匹配的名称计入结果提示，不误清已有勾选。
+    var matchBox = panel.querySelector('[data-match-box]');
+    var matchOpen = panel.querySelector('[data-match-open]');
+    if (matchBox && matchOpen) {
+      var matchInput = matchBox.querySelector('[data-match-input]');
+      var matchResult = matchBox.querySelector('[data-match-result]');
+      matchOpen.addEventListener('click', function (e) {
+        e.preventDefault();
+        matchBox.hidden = !matchBox.hidden;
+        if (!matchBox.hidden && matchInput) { matchInput.focus(); }
+      });
+      var matchApply = matchBox.querySelector('[data-match-apply]');
+      if (matchApply) {
+        matchApply.addEventListener('click', function (e) {
+          e.preventDefault();
+          var patterns = (matchInput ? matchInput.value : '')
+            .split(/[\n,;，；]+/).map(function (x) { return x.trim(); })
+            .filter(function (x) { return x.length > 0; });
+          if (!patterns.length) { return; }
+          var picked = {};
+          var unmatched = 0;
+          patterns.forEach(function (pattern) {
+            var escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+            var re = new RegExp('^' + escaped + '$', 'i');
+            var hit = false;
+            boxes.forEach(function (cb) {
+              if (re.test(cb.value)) { hit = true; picked[cb.value] = true; cb.checked = true; }
+            });
+            if (!hit) { unmatched++; }
+          });
+          var names = Object.keys(picked);
+          refresh();
+          if (names.length) { markConfigDirty(); }
+          if (matchResult) {
+            matchResult.textContent = names.length
+              ? (matchResult.dataset.hit || '{0}/{1}')
+                  .replace('{0}', names.length).replace('{1}', unmatched)
+              : (matchResult.dataset.none || '');
+          }
+        });
+      }
+    }
+
     panel.querySelectorAll('[data-all]').forEach(function (b) {
       b.addEventListener('click', function (e) {
         e.preventDefault();

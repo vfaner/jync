@@ -135,7 +135,7 @@ class SyncEngineContentAuditTest {
         engine.runCycle(ctx());
 
         InOrder order = inOrder(stateWriter, contentAudit);
-        order.verify(stateWriter).advanceCursor(eq(progress), any(), eq(strategy));
+        order.verify(stateWriter).queueAdvance(eq(progress), any(), eq(strategy));
         order.verify(contentAudit).maybeAudit(any(), any(), any(), any(), any(), any(), any());
         order.verify(contentAudit).record(any(), any());
     }
