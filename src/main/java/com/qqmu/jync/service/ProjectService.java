@@ -2489,6 +2489,32 @@ public class ProjectService {
      *
      * @throws IllegalStateException when the source cannot be reached, so the UI can say why
      */
+    /**
+     * The live source catalog behind the detail page's object picker. Every render used to
+     * dial the source and list tables/views/procedures from scratch, so "back to the project
+     * page" waited on the source's catalog latency every single time (seconds on a slow or
+     * far away database). The raw lists are cached per connection+schema for a short TTL —
+     * the ordering by the project's current selection is applied per call, so two projects
+     * sharing a connection still see their own order. A hit skips the connection entirely.
+     */
+    private static final long SOURCE_OBJECTS_TTL_MS = 30_000L;
+
+    private record CachedSourceObjects(String schema, List<String> tables, List<String> views,
+                                       List<String> procedures, long fetchedAt) {
+    }
+
+    private final java.util.Map<String, CachedSourceObjects> sourceObjectsCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Drops cached source catalogs for one connection (project save of the connection). */
+    public void evictSourceObjects(Long connectionId) {
+        if (connectionId == null) {
+            return;
+        }
+        String prefix = connectionId + ":";
+        sourceObjectsCache.keySet().removeIf(key -> key.startsWith(prefix));
+    }
+
     public SourceObjects listSourceObjects(Long projectId) {
         Project project = require(projectId);
         if (project.getSourceDbId() == null) {
@@ -2496,6 +2522,15 @@ public class ProjectService {
         }
         DatabaseConfig source = databaseConfigRepository.findById(project.getSourceDbId())
                 .orElseThrow(() -> new IllegalStateException("error.connection.missing"));
+        String cacheKey = source.getId() + ":"
+                + (source.getSchemaName() == null || source.getSchemaName().isBlank()
+                        ? "*" : source.getSchemaName());
+        CachedSourceObjects cached = sourceObjectsCache.get(cacheKey);
+        long now = System.currentTimeMillis();
+        if (cached != null && now - cached.fetchedAt() < SOURCE_OBJECTS_TTL_MS) {
+            return orderedObjects(project, cached.schema(), cached.tables(), cached.views(),
+                    cached.procedures());
+        }
 
         // The declared family, not the bare type: a CUSTOM connection carries GENERIC and
         // would otherwise be read through the JDBC-only generic reader.
@@ -2505,22 +2540,30 @@ public class ProjectService {
             String schema = source.getSchemaName() != null && !source.getSchemaName().isBlank()
                     ? source.getSchemaName()
                     : reader.resolveDefaultSchema(conn);
-            SyncConfig config = loadConfig(project);
-            SourceObjects objects = new SourceObjects();
-            objects.schema = schema;
-            objects.tables = selectedFirst(reader.listTableNames(conn, schema),
-                    config::includesTable);
-            objects.views = selectedFirst(reader.listViewNames(conn, schema),
-                    config::includesView);
-            objects.procedures = selectedFirst(reader.listProcedureNames(conn, schema),
-                    config::includesProcedure);
-            return objects;
+            List<String> tables = reader.listTableNames(conn, schema);
+            List<String> views = reader.listViewNames(conn, schema);
+            List<String> procedures = reader.listProcedureNames(conn, schema);
+            sourceObjectsCache.put(cacheKey,
+                    new CachedSourceObjects(schema, tables, views, procedures, now));
+            return orderedObjects(project, schema, tables, views, procedures);
         } catch (SQLException e) {
             // Keep the driver's raw detail server-side; callers only surface the message key.
             log.debug("Cannot read source objects for project '{}': {}",
                     project.getName(), e.toString());
             throw new IllegalStateException("error.source.objects.read.failed", e);
         }
+    }
+
+    /** Builds the page-facing object bundle, ordering each list by the saved selection. */
+    private SourceObjects orderedObjects(Project project, String schema, List<String> tables,
+                                         List<String> views, List<String> procedures) {
+        SyncConfig config = loadConfig(project);
+        SourceObjects objects = new SourceObjects();
+        objects.schema = schema;
+        objects.tables = selectedFirst(tables, config::includesTable);
+        objects.views = selectedFirst(views, config::includesView);
+        objects.procedures = selectedFirst(procedures, config::includesProcedure);
+        return objects;
     }
 
     /**

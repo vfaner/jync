@@ -969,7 +969,10 @@ public class ProjectController {
             // and preselect the CDC card when it passes. A failing probe must never block
             // rendering — same rule as B2 (a failed probe does not block saving).
             try {
-                cdcProbe = liveSourceAllowed ? cdcOperationsService.probeProject(id) : null;
+                cdcProbe = liveSourceAllowed
+                        ? com.qqmu.jync.util.AdvisoryProbe.run("cdc-probe",
+                                () -> cdcOperationsService.probeProject(id))
+                        : null;
                 cdcRecommended = cdcProbe != null && cdcProbe.passed();
                 if (cdcRecommended) {
                     if (isYashanSource) {
@@ -1028,7 +1031,8 @@ public class ProjectController {
         ProjectService.FullCompareLoadReport fullCompareLoad = null;
         if (!isRedisTarget && liveSourceAllowed) {
             try {
-                fullCompareLoad = projectService.inspectFullCompareLoad(id, config);
+                fullCompareLoad = com.qqmu.jync.util.AdvisoryProbe.run("full-compare-load",
+                        () -> projectService.inspectFullCompareLoad(id, config));
             } catch (RuntimeException e) {
                 log.debug("Could not estimate FULL_COMPARE load for project {}: {}",
                         id, e.toString());
@@ -1043,7 +1047,8 @@ public class ProjectController {
         if (!isRedisTarget && liveSourceAllowed) {
             try {
                 model.addAttribute("stringConcatWarnings",
-                        projectService.findStringConcatenationWarnings(id));
+                        com.qqmu.jync.util.AdvisoryProbe.run("string-concat",
+                                () -> projectService.findStringConcatenationWarnings(id)));
             } catch (RuntimeException e) {
                 log.debug("Could not inspect '||' usage for project {}: {}", id, e.toString());
             }
@@ -1086,7 +1091,8 @@ public class ProjectController {
         if (!cdcActive && liveSourceAllowed) {
             try {
                 model.addAttribute("unindexedCursorTables",
-                        projectService.findUnindexedCursorTables(id, progressList));
+                        com.qqmu.jync.util.AdvisoryProbe.run("cursor-index",
+                                () -> projectService.findUnindexedCursorTables(id, progressList)));
             } catch (RuntimeException e) {
                 log.debug("Could not inspect cursor-column indexes for project {}: {}",
                         id, e.toString());
@@ -1121,8 +1127,18 @@ public class ProjectController {
             return "project-detail";
         }
         try {
-            ProjectService.SourceObjects objects = projectService.listSourceObjects(id);
-            model.addAttribute("sourceObjects", objects);
+            // The picker is core content, so it gets a longer budget than the advisory
+            // hints — but still bounded: a source that takes longer than five seconds (and
+            // a cold cache) must not keep "back to the project page" waiting on every
+            // navigation. The 30-second cache makes the usual back-and-forth instant; the
+            // bound only pays out on the rare cold miss against a slow source.
+            ProjectService.SourceObjects objects = com.qqmu.jync.util.AdvisoryProbe.run(
+                    "source-objects", 5_000L, () -> projectService.listSourceObjects(id));
+            if (objects != null) {
+                model.addAttribute("sourceObjects", objects);
+            } else {
+                model.addAttribute("sourceWarning", "msg.source.objects.unavailable");
+            }
         } catch (RuntimeException e) {
             // Keep the raw detail (SQL/connection internals) server-side; the page only ever sees
             // this bundle key, which the template already knows how to resolve.

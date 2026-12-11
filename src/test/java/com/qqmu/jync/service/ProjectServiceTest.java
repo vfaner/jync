@@ -659,6 +659,54 @@ class ProjectServiceTest {
         assertThat(objects.getProcedures()).containsExactly("p_beta", "p_alpha");
     }
 
+    /**
+     * 详情页每次渲染都会取源对象清单；不缓存时"返回项目页"每次都要新建连接并全量列举。
+     * 30 秒缓存命中时应连连接都不建立（同一连接+模式），而排序仍按当前项目配置计算。
+     */
+    @Test
+    void listSourceObjectsServesASecondRenderFromTheCacheWithoutDialingTheSource()
+            throws Exception {
+        Project p = new Project();
+        p.setId(1L);
+        p.setName("p");
+        p.setSourceKind(com.qqmu.jync.model.SyncSourceKind.JDBC);
+        p.setSourceDbId(10L);
+        p.setTargetKind(com.qqmu.jync.model.SyncTargetKind.JDBC);
+        p.setTargetDbId(20L);
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(p));
+
+        com.qqmu.jync.model.DatabaseConfig source = new com.qqmu.jync.model.DatabaseConfig();
+        source.setId(10L);
+        source.setName("src");
+        source.setType(com.qqmu.jync.model.DatabaseType.POSTGRESQL);
+        when(databaseConfigRepository.findById(10L)).thenReturn(Optional.of(source));
+
+        java.sql.Connection conn = mock(java.sql.Connection.class);
+        when(dataSourceManager.getConnection(source)).thenReturn(conn);
+        com.qqmu.jync.service.metadata.MetadataReader reader =
+                mock(com.qqmu.jync.service.metadata.MetadataReader.class);
+        when(readerFactory.forType(any(), any())).thenReturn(reader);
+        when(reader.resolveDefaultSchema(conn)).thenReturn("public");
+        when(reader.listTableNames(conn, "public"))
+                .thenReturn(java.util.List.of("alpha", "beta"));
+        when(reader.listViewNames(conn, "public")).thenReturn(java.util.List.of());
+        when(reader.listProcedureNames(conn, "public")).thenReturn(java.util.List.of());
+        SyncConfig config = new SyncConfig();
+        config.setTables(new java.util.LinkedHashSet<>(java.util.List.of("beta")));
+        config.setObjectSelectionExplicit(true);
+        when(contextFactory.parseConfig(p)).thenReturn(config);
+
+        ProjectService.SourceObjects first = service.listSourceObjects(1L);
+        ProjectService.SourceObjects second = service.listSourceObjects(1L);
+
+        assertThat(first.getTables()).containsExactly("beta", "alpha");
+        assertThat(second.getTables()).containsExactly("beta", "alpha");
+        // One dial for two renders: the cache answers the second without a connection.
+        org.mockito.Mockito.verify(conn, org.mockito.Mockito.times(1)).close();
+        org.mockito.Mockito.verify(dataSourceManager,
+                org.mockito.Mockito.times(1)).getConnection(source);
+    }
+
     // --- force unlock ------------------------------------------------------------------------
 
     @Test
