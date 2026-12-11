@@ -78,12 +78,7 @@ public class TotpController {
         String secret = totp.decryptSecret(user.getTotpSecret());
         boolean ok = totp.verify(secret, code, java.time.Instant.now());
         if (!ok && user.getRecoveryHashes() != null && code != null) {
-            String remaining = totp.consumeRecovery(user.getRecoveryHashes(), code);
-            if (remaining != null) {
-                user.setRecoveryHashes(remaining.isEmpty() ? null : remaining);
-                users.save(user);
-                ok = true;
-            }
+            ok = consumeRecovery(username, code);
         }
         if (!ok) {
             totp.registerOtpFailure(username);
@@ -93,6 +88,34 @@ public class TotpController {
         totp.clearOtpFailures(username);
         session.setAttribute(MfaGateFilter.SESSION_FLAG, Boolean.TRUE);
         return "redirect:/";
+    }
+
+    /** Per-user lock stripes for recovery-code consumption; bounded by the local user table. */
+    private final java.util.concurrent.ConcurrentHashMap<String, Object> recoveryLocks =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Consuming a recovery code is a read-modify-write on the stored hash list: two
+     * concurrent second-factor posts carrying the same code would both match the same
+     * snapshot and both save, letting one single-use code through two sessions. The
+     * fresh read inside the per-user lock makes the loser see the shortened list and
+     * fail. Single-instance scope, same as the OTP attempt lockout.
+     */
+    private boolean consumeRecovery(String username, String code) {
+        Object lock = recoveryLocks.computeIfAbsent(username, key -> new Object());
+        synchronized (lock) {
+            AppUser fresh = users.findByUsername(username).orElse(null);
+            if (fresh == null || fresh.getRecoveryHashes() == null) {
+                return false;
+            }
+            String remaining = totp.consumeRecovery(fresh.getRecoveryHashes(), code);
+            if (remaining == null) {
+                return false;
+            }
+            fresh.setRecoveryHashes(remaining.isEmpty() ? null : remaining);
+            users.save(fresh);
+            return true;
+        }
     }
 
     // ── enrolment ───────────────────────────────────────────────────────

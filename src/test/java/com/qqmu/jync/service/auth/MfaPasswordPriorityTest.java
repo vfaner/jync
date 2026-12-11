@@ -88,6 +88,33 @@ class MfaPasswordPriorityTest {
     }
 
     @Test
+    void enrolSubPathsStayOpenButLookAlikesDoNot() throws Exception {
+        authenticate(principal(false, false, false, true));
+
+        // The enrol form posts to sub-paths of /account/totp; an unverified principal
+        // must reach them or enrolment could never complete.
+        MockHttpServletRequest sub = new MockHttpServletRequest("POST", "/account/totp/start");
+        MockHttpServletResponse subResponse = new MockHttpServletResponse();
+        AtomicBoolean chained = new AtomicBoolean();
+        new MfaGateFilter().doFilter(sub, subResponse,
+                new MockFilterChain() {
+                    @Override
+                    public void doFilter(jakarta.servlet.ServletRequest rq,
+                                         jakarta.servlet.ServletResponse rs) {
+                        chained.set(true);
+                    }
+                });
+        assertThat(chained.get()).isTrue();
+
+        // A bare prefix match would also wave through look-alikes; those stay gated.
+        MockHttpServletRequest lookalike =
+                new MockHttpServletRequest("GET", "/account/totpSecrets");
+        MockHttpServletResponse lookalikeResponse = new MockHttpServletResponse();
+        new MfaGateFilter().doFilter(lookalike, lookalikeResponse, new MockFilterChain());
+        assertThat(lookalikeResponse.getRedirectedUrl()).endsWith("/account/totp");
+    }
+
+    @Test
     void thePasswordPageIsReachableUnderBothGates() throws Exception {
         authenticate(principal(true, false, true, false));
 

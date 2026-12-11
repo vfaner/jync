@@ -76,7 +76,9 @@ public class MfaGateFilter extends OncePerRequestFilter {
         if (ALLOWED_PATHS.contains(path)) {
             return true;
         }
-        if (path.startsWith(ENROL_PATH)) {
+        // Sub-paths of the enrol page only; a bare startsWith would also wave through
+        // look-alikes such as /account/totpAnything.
+        if (path.startsWith(ENROL_PATH + "/")) {
             return true;
         }
         return ALLOWED_PREFIXES.stream().anyMatch(path::startsWith);

@@ -93,6 +93,22 @@ public class ApiTokenService {
         return tokens.findAllByOrderByIdDesc();
     }
 
+    /**
+     * Compromise-response companion of {@code UserAdminService.resetPassword}: tokens were
+     * issued under the password being retired, so they must not outlive it — kicking every
+     * HTTP session while a stolen token keeps answering {@code /open-api/**} would leave the
+     * reset half-done. Returns how many live tokens were revoked.
+     */
+    @Transactional
+    public int revokeAllForOwner(String ownerUsername) {
+        List<ApiToken> owned = tokens.findByOwnerUsernameAndRevokedFalse(ownerUsername);
+        for (ApiToken token : owned) {
+            token.setRevoked(true);
+        }
+        tokens.saveAll(owned);
+        return owned.size();
+    }
+
     @Transactional
     public void revoke(Long id, AccessGuard actor) {
         ApiToken token = tokens.findById(id)

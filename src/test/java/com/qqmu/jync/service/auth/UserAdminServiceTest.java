@@ -256,6 +256,19 @@ class UserAdminServiceTest {
         assertThat(lastAuditAction()).isEqualTo(AuditAction.USER_PASSWORD_RESET);
     }
 
+    /** 重置口令是泄漏响应：旧凭据下签发的 /open-api/** 令牌要随会话一并吊销。 */
+    @Test
+    void resetPasswordRevokesTheUsersApiTokens() {
+        com.qqmu.jync.service.auth.ApiTokenService tokens =
+                org.mockito.Mockito.mock(com.qqmu.jync.service.auth.ApiTokenService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "apiTokens", tokens);
+        AppUser ops = users.save(user("ops", UserRole.OPS));
+
+        service.resetPassword(ops.getId(), "brand-new-1", "admin");
+
+        org.mockito.Mockito.verify(tokens).revokeAllForOwner("ops");
+    }
+
     @Test
     void deleteRefusesYourselfAndTheOnlyAdministrator() {
         AppUser admin = users.save(user("admin", UserRole.ADMIN));

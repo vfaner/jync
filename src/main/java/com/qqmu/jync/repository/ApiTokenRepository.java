@@ -13,6 +13,8 @@ public interface ApiTokenRepository extends JpaRepository<ApiToken, Long> {
 
     Optional<ApiToken> findByTokenHash(String tokenHash);
 
+    List<ApiToken> findByOwnerUsernameAndRevokedFalse(String ownerUsername);
+
     List<ApiToken> findAllByOrderByIdDesc();
 
     long countByRevokedFalse();

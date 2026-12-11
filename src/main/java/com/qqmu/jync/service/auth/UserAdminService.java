@@ -57,6 +57,9 @@ public class UserAdminService {
     /** 口令历史：管理员建号/重置与用户自改共用同一条防重用规则。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.repository.PasswordHistoryRepository passwordHistory;
+    /** API 令牌在旧口令下签发：重置口令时随会话一并吊销（可选注入，缺省=不吊销）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ApiTokenService apiTokens;
 
     public UserAdminService(AppUserRepository users, ProjectRepository projects,
                             DatabaseConfigRepository databases, RedisTargetRepository redisTargets,
@@ -262,6 +265,11 @@ public class UserAdminService {
         // A reset is the compromise response: sessions minted under the old credential must
         // not outlive it. The administrator's own session is untouched (different username).
         sessions.forgetUser(user.getUsername(), null);
+        // Same rule for the machine credential: /open-api/** Bearer tokens answer
+        // independently of sessions, so a stolen token would survive the session kick.
+        if (apiTokens != null) {
+            apiTokens.revokeAllForOwner(user.getUsername());
+        }
         audit.record(AuditAction.USER_PASSWORD_RESET,
                 AuditDetail.of("audit.detail.userPasswordReset", user.getUsername()), actor);
     }
