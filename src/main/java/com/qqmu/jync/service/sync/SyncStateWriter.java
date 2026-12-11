@@ -150,8 +150,14 @@ public class SyncStateWriter {
             changed = true;
         }
         // Only full-load cycles decide this; incremental cycles leave the recorded value alone.
+        // The reason converges too: an install upgraded from 2.7.1 already has
+        // resumableLoad=false with a null reason, and gating only on the boolean would keep
+        // the generic "streamed" hint forever. Writing when either differs lets one full-load
+        // run replace it with the precise KEYLESS / SMALL_TABLE / STREAMED wording.
         if (result.getResumableLoad() != null
-                && !result.getResumableLoad().equals(progress.getResumableLoad())) {
+                && (!result.getResumableLoad().equals(progress.getResumableLoad())
+                        || !Objects.equals(progress.getResumeUnsupportedReason(),
+                                result.getResumeUnsupportedReason()))) {
             progress.setResumableLoad(result.getResumableLoad());
             progress.setResumeUnsupportedReason(result.getResumeUnsupportedReason());
             changed = true;

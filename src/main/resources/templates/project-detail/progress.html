@@ -108,7 +108,7 @@
                         <span th:text="${s.name}">table</span>
                         <div th:if="${s.resumableLoad != null and !s.resumableLoad}"
                              class="small" style="font-weight:400;margin-top:2px">
-                            <span class="badge badge-warn"
+                            <span class="badge badge-mute"
                                   th:title="${s.resumeUnsupportedReason == 'KEYLESS'}
                                           ? #{fullload.noResumeHint}
                                           : (${s.resumeUnsupportedReason == 'SMALL_TABLE'}

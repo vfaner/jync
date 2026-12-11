@@ -437,7 +437,7 @@ class FullLoadProgressViewTest {
         // Task book A1: this particular streamed load of a PK-less table could not resume; the
         // page must say so, and the tooltip explains when a keyless table can resume and that a
         // primary key is always safer.
-        assertThat(html).contains("No checkpointed resume");
+        assertThat(html).contains("Re-read if interrupted");
         assertThat(html).contains("on an empty target with an orderable column, pages can resume");
         assertThat(html).contains("Add a primary key");
     }
@@ -457,7 +457,7 @@ class FullLoadProgressViewTest {
 
         String html = render();
 
-        assertThat(html).contains("No checkpointed resume");
+        assertThat(html).contains("Re-read if interrupted");
         assertThat(html).contains("Small-table fast path");
         assertThat(html).contains("data is unaffected");
         assertThat(html).doesNotContain("No primary key");
@@ -474,7 +474,7 @@ class FullLoadProgressViewTest {
 
         String html = render();
 
-        assertThat(html).contains("No checkpointed resume");
+        assertThat(html).contains("Re-read if interrupted");
         assertThat(html).contains("so an interruption re-reads the table");
         assertThat(html).contains("sync.chunk-size");
         assertThat(html).doesNotContain("No primary key");
@@ -486,7 +486,7 @@ class FullLoadProgressViewTest {
 
         // The stubbed ITEMS row has resumableLoad == null (a pre-feature progress row):
         // absence of knowledge must not render as a warning.
-        assertThat(render()).doesNotContain("No checkpointed resume");
+        assertThat(render()).doesNotContain("Re-read if interrupted");
     }
 
     private static ChunkCheckpoint checkpoint(int range, int chunk, String status) {
