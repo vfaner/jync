@@ -2488,9 +2488,11 @@ public class DataSyncService {
                         : null;
                 boolean pgCopy = copySql != null && PgCopyBridge.available(targetConn);
                 total = pgCopy
-                        ? writeWithPgCopy(targetConn, copySql, upsertSql, bindOrder, typeByColumn,
-                                rs, readPlan, ctx, cleanser, pkTrack, sink, throughput,
-                                batchSize, spillSession, commitEachBatch)
+                        // 渲染顺序与 COPY 列清单同源（sqlColumns），不跟 bindOrder 走：
+                        // 今天 PG 的两者相同，但未来某个方言覆写 bindOrder 时 COPY 不能静默错位。
+                        ? writeWithPgCopy(targetConn, copySql, upsertSql, sqlColumns, bindOrder,
+                                typeByColumn, rs, readPlan, ctx, cleanser, pkTrack, sink,
+                                throughput, batchSize, spillSession, commitEachBatch)
                         : emulated
                             ? writeWithEmulatedUpsert(targetConn, targetTable, sqlColumns, sqlPkColumns,
                                     typeByColumn, blobColumns, rs, readPlan, ctx, cleanser, pkTrack,
@@ -3091,7 +3093,7 @@ public class DataSyncService {
      * 逐行错误粒度与现有路径一致；已提交的段由块级重试的 upsert 语义吸收。
      */
     private WriteStats writeWithPgCopy(Connection targetConn, String copySql, String upsertSql,
-                                       List<String> bindOrder,
+                                       List<String> copyColumns, List<String> bindOrder,
                                        Map<String, Integer> typeByColumn,
                                        ResultSet rs, RowReadPlan readPlan, SyncContext ctx,
                                        ColumnCleanser cleanser, List<String> pkTrack,
@@ -3111,7 +3113,7 @@ public class DataSyncService {
             long read = System.nanoTime();
             throughput.recordRead(read - mark);
             cleanser.apply(row);
-            lines.add(PgCopyRenderer.renderRow(row, bindOrder, typeByColumn));
+            lines.add(PgCopyRenderer.renderRow(row, copyColumns, typeByColumn));
             buffered.add(row);
             row = new java.util.LinkedHashMap<>();
             stats.read++;

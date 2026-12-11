@@ -1,5 +1,6 @@
 package com.qqmu.jync.service.sync;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.sql.Connection;
 
@@ -28,32 +29,64 @@ final class PgCopyBridge {
         }
     }
 
+    /** Resolved once per JVM: reflection lookups per segment would be pure overhead. */
+    private static volatile Handles HANDLES;
+
+    private static final class Handles {
+        final Class<?> baseConnection;
+        final Constructor<?> newManager;
+        final Method copyIn;
+        final Method writeToCopy;
+        final Method endCopy;
+        final Method cancelCopy;
+        final Method isActive;
+
+        Handles() throws Exception {
+            baseConnection = Class.forName("org.postgresql.core.BaseConnection");
+            Class<?> managerType = Class.forName("org.postgresql.copy.CopyManager");
+            newManager = managerType.getConstructor(baseConnection);
+            copyIn = managerType.getMethod("copyIn", String.class);
+            Class<?> copyInType = Class.forName("org.postgresql.copy.CopyIn");
+            // writeToCopy, not write: the CopyIn interface has no single-argument write, and
+            // a NoSuchMethodException here would leave the server in COPY-in state.
+            writeToCopy = copyInType.getMethod("writeToCopy", byte[].class, int.class, int.class);
+            endCopy = copyInType.getMethod("endCopy");
+            cancelCopy = copyInType.getMethod("cancelCopy");
+            isActive = copyInType.getMethod("isActive");
+        }
+    }
+
+    private static Handles handles() throws Exception {
+        Handles current = HANDLES;
+        if (current == null) {
+            synchronized (PgCopyBridge.class) {
+                current = HANDLES;
+                if (current == null) {
+                    HANDLES = current = new Handles();
+                }
+            }
+        }
+        return current;
+    }
+
     /** Streams CSV lines through {@code COPY ... FROM STDIN CSV}; returns the row count. */
     static long copyInCsv(Connection conn, String sql, Iterable<byte[]> lines) throws Exception {
-        Class<?> pgConnection = Class.forName("org.postgresql.core.BaseConnection");
-        Object pgConn = conn.unwrap(pgConnection);
-        Class<?> managerType = Class.forName("org.postgresql.copy.CopyManager");
-        Object manager = managerType.getConstructor(pgConnection).newInstance(pgConn);
-        Object copyIn = managerType.getMethod("copyIn", String.class).invoke(manager, sql);
-        Class<?> copyInType = Class.forName("org.postgresql.copy.CopyIn");
-        // writeToCopy, not write: the CopyIn interface has no single-argument write, and a
-        // NoSuchMethodException here would leave the server in COPY-in state.
-        Method write = copyInType.getMethod("writeToCopy", byte[].class, int.class, int.class);
-        Method endCopy = copyInType.getMethod("endCopy");
-        Method cancel = copyInType.getMethod("cancelCopy");
-        Method isActive = copyInType.getMethod("isActive");
+        Handles h = handles();
+        Object pgConn = conn.unwrap(h.baseConnection);
+        Object manager = h.newManager.newInstance(pgConn);
+        Object copyIn = h.copyIn.invoke(manager, sql);
         try {
             for (byte[] line : lines) {
-                write.invoke(copyIn, line, 0, line.length);
+                h.writeToCopy.invoke(copyIn, line, 0, line.length);
             }
-            return (Long) endCopy.invoke(copyIn);
+            return (Long) h.endCopy.invoke(copyIn);
         } catch (Exception e) {
             // cancelCopy on an ACTIVE copy aborts it and leaves the connection usable
             // (probe-verified); on an already-failed copy it throws "not active", which is
             // exactly the state where endCopy already consumed the server error.
             try {
-                if (Boolean.TRUE.equals(isActive.invoke(copyIn))) {
-                    cancel.invoke(copyIn);
+                if (Boolean.TRUE.equals(h.isActive.invoke(copyIn))) {
+                    h.cancelCopy.invoke(copyIn);
                 }
             } catch (Exception suppressed) {
                 e.addSuppressed(suppressed);
