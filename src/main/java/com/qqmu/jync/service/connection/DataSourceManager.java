@@ -622,6 +622,11 @@ public class DataSourceManager {
      */
     static Map<String, String> driverProperties(DatabaseConfig config) {
         rejectNativeMongo(config);
+        if (config != null && config.getType() == DatabaseType.ORACLE) {
+            // CDC apply 与轮询每轮重备同构语句；Oracle 驱动默认不缓存 PreparedStatement，
+            // 隐式缓存省下每次的软解析。纯客户端行为，50 条上限的内存可忽略。
+            return Map.of("oracle.jdbc.implicitStatementCacheSize", "50");
+        }
         if (config == null || config.getType() != DatabaseType.MONGODB
                 || !StringUtils.hasText(config.getDatabaseName())) {
             return Map.of();

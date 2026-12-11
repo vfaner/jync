@@ -38,7 +38,10 @@ public enum DatabaseType {
      */
     MYSQL("db.type.MYSQL", "com.mysql.cj.jdbc.Driver",
             "jdbc:mysql://%s:%d/%s?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
-                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true",
+                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
+                    // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
+                    // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
+                    + "&cachePrepStmts=true&prepStmtCacheSize=64",
             3306, DialectFamily.MYSQL),
 
     MARIADB("db.type.MARIADB", "org.mariadb.jdbc.Driver",
@@ -70,8 +73,8 @@ public enum DatabaseType {
      * the user clears the port field — an explicit port still wins.
      */
     SQLSERVER("db.type.SQLSERVER", "com.microsoft.sqlserver.jdbc.SQLServerDriver",
-            "jdbc:sqlserver://%s:%d;databaseName=%s;encrypt=false;trustServerCertificate=true",
-            "jdbc:sqlserver://%s;databaseName=%s;encrypt=false;trustServerCertificate=true",
+            "jdbc:sqlserver://%s:%d;databaseName=%s;encrypt=false;trustServerCertificate=true;sendStringParametersAsUnicode=false",
+            "jdbc:sqlserver://%s;databaseName=%s;encrypt=false;trustServerCertificate=true;sendStringParametersAsUnicode=false",
             1433, DialectFamily.SQLSERVER),
 
     DB2("db.type.DB2", "com.ibm.db2.jcc.DB2Driver",
@@ -79,11 +82,11 @@ public enum DatabaseType {
             50000, DialectFamily.DB2),
 
     POSTGRESQL("db.type.POSTGRESQL", "org.postgresql.Driver",
-            "jdbc:postgresql://%s:%d/%s",
+            "jdbc:postgresql://%s:%d/%s?reWriteBatchedInserts=true",
             5432, DialectFamily.POSTGRES),
 
     OPENGAUSS("db.type.OPENGAUSS", "org.opengauss.Driver",
-            "jdbc:opengauss://%s:%d/%s",
+            "jdbc:opengauss://%s:%d/%s?reWriteBatchedInserts=true",
             5432, DialectFamily.POSTGRES),
 
     /**
@@ -99,7 +102,7 @@ public enum DatabaseType {
      * too; an explicit operator setting wins.
      */
     GAUSSDB("db.type.GAUSSDB", "com.huawei.gaussdb.jdbc.Driver",
-            "jdbc:gaussdb://%s:%d/%s",
+            "jdbc:gaussdb://%s:%d/%s?reWriteBatchedInserts=true",
             8000, DialectFamily.POSTGRES),
 
     // No path segment: the DM driver treats the URL path as a SCHEMA and rejects the
@@ -110,7 +113,7 @@ public enum DatabaseType {
             5236, DialectFamily.ORACLE),
 
     KINGBASE("db.type.KINGBASE", "com.kingbase8.Driver",
-            "jdbc:kingbase8://%s:%d/%s",
+            "jdbc:kingbase8://%s:%d/%s?reWriteBatchedInserts=true",
             54321, DialectFamily.POSTGRES),
 
     /**
@@ -130,7 +133,10 @@ public enum DatabaseType {
      */
     TIDB("db.type.TIDB", "com.mysql.cj.jdbc.Driver",
             "jdbc:mysql://%s:%d/%s?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
-                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true",
+                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
+                    // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
+                    // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
+                    + "&cachePrepStmts=true&prepStmtCacheSize=64",
             4000, DialectFamily.MYSQL),
 
     /**
@@ -145,7 +151,10 @@ public enum DatabaseType {
      */
     GOLDENDB("db.type.GOLDENDB", "com.mysql.cj.jdbc.Driver",
             "jdbc:mysql://%s:%d/%s?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
-                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true",
+                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
+                    // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
+                    // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
+                    + "&cachePrepStmts=true&prepStmtCacheSize=64",
             8880, DialectFamily.MYSQL),
 
     /**
@@ -157,7 +166,10 @@ public enum DatabaseType {
      */
     TDSQL("db.type.TDSQL", "com.mysql.cj.jdbc.Driver",
             "jdbc:mysql://%s:%d/%s?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
-                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true",
+                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
+                    // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
+                    // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
+                    + "&cachePrepStmts=true&prepStmtCacheSize=64",
             3306, DialectFamily.MYSQL),
 
     /**
@@ -168,7 +180,10 @@ public enum DatabaseType {
      */
     POLARDB("db.type.POLARDB", "com.mysql.cj.jdbc.Driver",
             "jdbc:mysql://%s:%d/%s?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
-                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true",
+                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
+                    // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
+                    // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
+                    + "&cachePrepStmts=true&prepStmtCacheSize=64",
             3306, DialectFamily.MYSQL),
 
     /**
@@ -181,7 +196,10 @@ public enum DatabaseType {
      */
     GREATDB("db.type.GREATDB", "com.mysql.cj.jdbc.Driver",
             "jdbc:mysql://%s:%d/%s?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
-                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true",
+                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
+                    // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
+                    // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
+                    + "&cachePrepStmts=true&prepStmtCacheSize=64",
             3306, DialectFamily.MYSQL),
 
     /**
@@ -191,7 +209,10 @@ public enum DatabaseType {
      */
     UPDRDB("db.type.UPDRDB", "com.mysql.cj.jdbc.Driver",
             "jdbc:mysql://%s:%d/%s?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
-                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true",
+                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
+                    // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
+                    // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
+                    + "&cachePrepStmts=true&prepStmtCacheSize=64",
             3306, DialectFamily.MYSQL),
 
     /**
@@ -202,7 +223,10 @@ public enum DatabaseType {
      */
     KUNDB("db.type.KUNDB", "com.mysql.cj.jdbc.Driver",
             "jdbc:mysql://%s:%d/%s?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
-                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true",
+                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
+                    // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
+                    // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
+                    + "&cachePrepStmts=true&prepStmtCacheSize=64",
             9669, DialectFamily.MYSQL),
 
     /**
@@ -210,7 +234,7 @@ public enum DatabaseType {
      * driver, dialect and metadata reader apply unchanged.
      */
     RASESQL("db.type.RASESQL", "org.postgresql.Driver",
-            "jdbc:postgresql://%s:%d/%s",
+            "jdbc:postgresql://%s:%d/%s?reWriteBatchedInserts=true",
             5432, DialectFamily.POSTGRES),
 
     /**
@@ -219,11 +243,11 @@ public enum DatabaseType {
      * built from several SeaboxSQL instances and is reached through the same protocol.
      */
     SEABOXSQL("db.type.SEABOXSQL", "org.postgresql.Driver",
-            "jdbc:postgresql://%s:%d/%s",
+            "jdbc:postgresql://%s:%d/%s?reWriteBatchedInserts=true",
             5432, DialectFamily.POSTGRES),
 
     HIGHGO("db.type.HIGHGO", "com.highgo.jdbc.Driver",
-            "jdbc:highgo://%s:%d/%s",
+            "jdbc:highgo://%s:%d/%s?reWriteBatchedInserts=true",
             5866, DialectFamily.POSTGRES),
 
     VASTBASE("db.type.VASTBASE", "cn.com.vastbase.Driver",

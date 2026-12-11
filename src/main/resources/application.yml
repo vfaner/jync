@@ -82,6 +82,12 @@ spring:
 
 server:
   port: 8080
+  # UI 与片段端点的 HTML/JSON 压缩：看板与列表页payload 多为文本，gzip 后传输量降一个量级；
+  # 管理面服务，CPU 代价可忽略。API 消费方按标准 Content-Encoding 自动解压。
+  compression:
+    enabled: true
+    min-response-size: 2KB
+    mime-types: text/html,text/css,application/javascript,application/json,text/plain
   tomcat:
     # 对象选择面板：上万张表全选时，表单体可能超过容器默认的 2 MB —— URL 编码把
     # 中文表名放大到 9 字节/字，而每张已勾选的表会提交 tables、mappingSource、

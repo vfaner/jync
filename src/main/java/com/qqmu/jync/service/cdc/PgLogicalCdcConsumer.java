@@ -122,6 +122,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * pre-v1.9.0 behavior.
      */
     private volatile PgLogicalDialect dialect = PgLogicalDialect.POSTGRES;
+    /** PG 14+ test_decoding can stream large transactions instead of spilling them whole. */
+    private volatile boolean streamingSupported;
 
     private final AtomicReference<Throwable> lastFailure = new AtomicReference<>();
     /**
@@ -277,7 +279,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 // 一条不丢。
                 try (Connection slotConn =
                              dataSourceManager.getConnection(ctx.getSourceConfig())) {
-                    dialect = dialectOf(slotConn);
+                    dialect = detectDialect(slotConn);
                     // A null position is a truly fresh baseline (first run, or rebaseline
                     // deleted the row): a missing or invalid slot can be recreated/dropped.
                     // A not-done position keeps the original anchor and chunk checkpoints
@@ -340,7 +342,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 int rowsDrained;
                 try (Connection conn = dataSourceManager.getConnection(ctx.getSourceConfig())) {
                     currentSource = conn;
-                    dialect = dialectOf(conn);
+                    dialect = detectDialect(conn);
                     ensureSlot(conn, slotName, committedLsn);
                     sampleRetainedWal(conn, slotName, dialect);
                     stats.setConnected(true);
@@ -523,6 +525,14 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         return PgLogicalDialect.detectLive(conn);
     }
 
+    /** Instance-side wrapper: remembers whether this server can stream large transactions. */
+    private PgLogicalDialect detectDialect(Connection conn) {
+        PgLogicalDialect detected = dialectOf(conn);
+        streamingSupported = detected == PgLogicalDialect.POSTGRES
+                && serverIsPg14OrNewer(conn);
+        return detected;
+    }
+
     /**
      * Drain one cycle: PEEK the slot inside ONE explicit source transaction, buffer per
      * transaction, and as each COMMIT line arrives flush the COMPLETE transaction to the
@@ -599,7 +609,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     }
                 }
                 int rowsThisCall = 0;
-                try (PreparedStatement ps = conn.prepareStatement(dialect.peekChangesSql())) {
+                try (PreparedStatement ps = conn.prepareStatement(
+                        dialect.peekChangesSql(streamingSupported))) {
                     ps.setString(1, slotName);
                     ps.setLong(2, batchSize);
                     ps.setFetchSize(batchSize);
@@ -929,6 +940,16 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
 
     private void resetSpiller() {
         spillers.reset();
+    }
+
+    /** {@code server_version_num >= 140000}; anything unreadable counts as "no streaming". */
+    private static boolean serverIsPg14OrNewer(Connection conn) {
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT current_setting('server_version_num')")) {
+            return rs.next() && Integer.parseInt(rs.getString(1).trim()) >= 140000;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** The LOB spill store, or {@code null} when streaming is switched off. */
