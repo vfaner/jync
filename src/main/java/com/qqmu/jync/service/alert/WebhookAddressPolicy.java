@@ -8,12 +8,12 @@ import java.net.InetAddress;
  * address hours later (DNS change or rebinding), and the allow-private toggle is frozen at
  * save time — the same class, so the two checks can never drift apart.
  */
-final class WebhookAddressPolicy {
+public final class WebhookAddressPolicy {
 
     private WebhookAddressPolicy() {
     }
 
-    static void check(InetAddress[] addresses, boolean allowPrivate) {
+    public static void check(InetAddress[] addresses, boolean allowPrivate) {
         for (InetAddress address : addresses) {
             if (isNeverAPublicWebhookTarget(address)) {
                 throw new IllegalArgumentException("error.alert.url.invalid");

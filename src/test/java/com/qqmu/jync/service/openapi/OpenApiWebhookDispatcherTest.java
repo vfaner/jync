@@ -74,6 +74,11 @@ class OpenApiWebhookDispatcherTest {
                     .thenAnswer(invocation -> invocation.getArgument(0));
             OpenApiWebhookDispatcher dispatcher = new OpenApiWebhookDispatcher(
                     repository, crypto, new tools.jackson.databind.ObjectMapper());
+            // The receiver is loopback: the SSRF guard ships on by default, so the test
+            // (which deliberately targets 127.0.0.1) has to switch it like production does
+            // with alert.webhook.allow-private=true.
+            org.springframework.test.util.ReflectionTestUtils.setField(
+                    dispatcher, "allowPrivateWebhook", true);
             ApiWebhook webhook = webhook("*");
             webhook.setId(1L);
             webhook.setUrl("http://127.0.0.1:" + server.getAddress().getPort() + "/hook");

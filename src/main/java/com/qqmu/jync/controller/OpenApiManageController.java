@@ -42,6 +42,9 @@ public class OpenApiManageController {
 
     private final ApiTokenService tokens;
     private final ApiWebhookRepository webhooks;
+
+    @org.springframework.beans.factory.annotation.Value("${alert.webhook.allow-private:false}")
+    private boolean allowPrivateWebhook;
     private final CryptoUtil crypto;
     private final OpenApiWebhookDispatcher dispatcher;
     private final MessageSource messages;
@@ -123,6 +126,22 @@ public class OpenApiManageController {
         }
         if (cleanUrl.length() > 512) {
             flash.addFlashAttribute("error", "error.openapi.webhook.urlTooLong");
+            return "redirect:/system/open-api/webhooks";
+        }
+        // SSRF guard, same policy as alert webhooks: an admin-created endpoint must not be
+        // able to point the server at loopback / link-local / private ranges.
+        try {
+            String host = java.net.URI.create(cleanUrl).getHost();
+            if (host == null) {
+                throw new IllegalArgumentException("no host");
+            }
+            com.qqmu.jync.service.alert.WebhookAddressPolicy.check(
+                    java.net.InetAddress.getAllByName(host), allowPrivateWebhook);
+        } catch (IllegalArgumentException refused) {
+            flash.addFlashAttribute("error", "error.openapi.webhook.private");
+            return "redirect:/system/open-api/webhooks";
+        } catch (java.net.UnknownHostException unknown) {
+            flash.addFlashAttribute("error", "error.openapi.webhook.invalid");
             return "redirect:/system/open-api/webhooks";
         }
         List<String> cleanEvents = events == null || events.isEmpty()

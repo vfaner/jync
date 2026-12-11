@@ -220,7 +220,22 @@ public class OpenApiWebhookDispatcher {
         }
     }
 
+    @org.springframework.beans.factory.annotation.Value("${alert.webhook.allow-private:false}")
+    private boolean allowPrivateWebhook;
+
     private int post(String url, String body, String secret, String eventType) {
+        // Same guard as the alert webhooks, re-resolved per delivery so a DNS answer cannot
+        // be rebound between the save-time check and the send. A refused endpoint counts as
+        // a failed delivery (the retry loop above stops at a zero status).
+        try {
+            com.qqmu.jync.service.alert.WebhookAddressPolicy.check(
+                    java.net.InetAddress.getAllByName(URI.create(url).getHost()),
+                    allowPrivateWebhook);
+        } catch (Exception refused) {
+            org.slf4j.LoggerFactory.getLogger(OpenApiWebhookDispatcher.class)
+                    .warn("Open API webhook target refused for delivery: {}", refused.getMessage());
+            return 0;
+        }
         try {
             HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofSeconds(10))
