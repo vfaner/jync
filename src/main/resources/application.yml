@@ -289,6 +289,9 @@ sync:
   # Values above 1 are opt-in and are capped by the connection pool and by each table's
   # full-load worker count; foreign-key waves always finish parents before children.
   max-concurrent-tables: 1
+  # Tables at or below this approximate row count skip keyset chunking and load as one
+  # streamed read (sampling + per-chunk checkpoints cost more than they save). 0 disables.
+  small-table-fast-path-rows: 50000
   # Maximum connections in each per-database pool; a cycle borrows one connection per side.
   # 多个任务共用同一连接配置时, 需满足: max-pool-size ≥ 1 + Σ 各任务并行度 + 1~2 余量。
   # 若小于实际需求, 争抢的轮次会排队(pool-wait-ms)后退让, 不再直接报错。

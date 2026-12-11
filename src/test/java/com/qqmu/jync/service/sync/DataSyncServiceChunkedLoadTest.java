@@ -3,6 +3,7 @@ package com.qqmu.jync.service.sync;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -741,5 +742,38 @@ class DataSyncServiceChunkedLoadTest {
         try (Statement st = conn.createStatement()) {
             st.execute(sql);
         }
+    }
+
+    @Test
+    void aSmallTableSkipsChunkingAndItsCheckpoints() throws SQLException {
+        createItems(5);
+        TableMeta meta = itemsMeta();
+        meta.setApproximateRowCount(10L);   // under the 50k fast-path threshold
+        DataSyncService service = service(2);
+
+        DataSyncService.TableSyncResult result = service.syncTable(
+                source, target, meta, IDENTITY, new SyncProgress(), ctx);
+
+        assertThat(result.isSuccess()).as(result.getError()).isTrue();
+        assertThat(count("ITEMS")).isEqualTo(5);
+        // One streamed read, no per-chunk checkpoints: nothing to save, nothing to clear.
+        assertThat(result.getResumableLoad()).isFalse();
+        verify(checkpoints, never()).save(any(ChunkCheckpoint.class));
+        verify(checkpoints, never()).deleteByProjectIdAndTableName(anyLong(), anyString());
+    }
+
+    @Test
+    void aTableAboveTheFastPathThresholdStillChunks() throws SQLException {
+        createItems(5);
+        TableMeta meta = itemsMeta();
+        meta.setApproximateRowCount(9_000_000L);
+        DataSyncService service = service(2);
+
+        DataSyncService.TableSyncResult result = service.syncTable(
+                source, target, meta, IDENTITY, new SyncProgress(), ctx);
+
+        assertThat(result.isSuccess()).as(result.getError()).isTrue();
+        assertThat(result.getResumableLoad()).isTrue();
+        verify(checkpoints, times(3)).save(any(ChunkCheckpoint.class));
     }
 }

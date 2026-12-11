@@ -54,6 +54,10 @@ public class SystemTuningService {
         ADAPTIVE_CHUNK_SIZE("sync.adaptive-chunk-size", Kind.BOOLEAN, 0, 1),
         MIN_ADAPTIVE_CHUNK_SIZE("sync.min-adaptive-chunk-size", Kind.INT, 100, 100_000),
         MAX_RETRIES("sync.max-retries", Kind.INT, 0, 10),
+        /** Intra-table chunk workers; the project form can override per project. */
+        FULL_LOAD_PARALLELISM("sync.full-load-parallelism", Kind.INT, 1, 8),
+        /** Tables the data phase may process at once; 1 keeps sequential order. */
+        MAX_CONCURRENT_TABLES("sync.max-concurrent-tables", Kind.INT, 1, 8),
         /**
          * Fan-out targets per project, primary included. A deployment with a genuine
          * one-to-many topology (1 → 25) can raise it without a code change; each target
@@ -115,6 +119,10 @@ public class SystemTuningService {
                 case MIN_ADAPTIVE_CHUNK_SIZE ->
                         String.valueOf(properties.getMinAdaptiveChunkSize());
                 case MAX_RETRIES -> String.valueOf(properties.getMaxRetries());
+                case FULL_LOAD_PARALLELISM ->
+                        String.valueOf(properties.getFullLoadParallelism());
+                case MAX_CONCURRENT_TABLES ->
+                        String.valueOf(properties.getMaxConcurrentTables());
                 case FANOUT_MAX_TARGETS ->
                         String.valueOf(properties.getFanout().getMaxTargets());
             };
@@ -135,6 +143,10 @@ public class SystemTuningService {
                 case MIN_ADAPTIVE_CHUNK_SIZE ->
                         properties.setMinAdaptiveChunkSize(Integer.parseInt(value));
                 case MAX_RETRIES -> properties.setMaxRetries(Integer.parseInt(value));
+                case FULL_LOAD_PARALLELISM ->
+                        properties.setFullLoadParallelism(Integer.parseInt(value));
+                case MAX_CONCURRENT_TABLES ->
+                        properties.setMaxConcurrentTables(Integer.parseInt(value));
                 case FANOUT_MAX_TARGETS -> properties.getFanout()
                         .setMaxTargets(Integer.parseInt(value));
             }

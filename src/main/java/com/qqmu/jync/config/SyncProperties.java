@@ -223,6 +223,14 @@ public class SyncProperties {
     private int maxConcurrentTables = 1;
 
     /**
+     * Tables whose source-side approximate row count is at or below this skip keyset
+     * chunking and run as one streamed read: sampling plus per-chunk checkpoint writes
+     * cost more than the mid-table resume they buy at these sizes. A retried small table
+     * reloads whole and the idempotent upserts absorb it. 0 disables the fast path.
+     */
+    private volatile long smallTableFastPathRows = 50_000L;
+
+    /**
      * Whether a newly created table's non-unique secondary indexes wait until its initial
      * full load has committed before they are built.
      *
