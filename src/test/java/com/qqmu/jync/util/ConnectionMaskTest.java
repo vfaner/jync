@@ -27,11 +27,11 @@ class ConnectionMaskTest {
 
     @Test
     void portsAreAlwaysOpaque() {
-        assertThat(ConnectionMask.port(3306)).isEqualTo("****");
-        assertThat(ConnectionMask.port(null)).isNull();
         assertThat(ConnectionMask.address("10.20.30.40", 3306)).isEqualTo("10.20.*.*:****");
+        assertThat(ConnectionMask.address("db1.internal", null)).isEqualTo("db1.***");
         assertThat(ConnectionMask.address("", 3306)).isEmpty();
     }
+
 
     @Test
     void usernamesKeepTwoCharactersAtMost() {
@@ -53,5 +53,7 @@ class ConnectionMaskTest {
                 .isEqualTo("ns1.***:****;ns2.***:****");
         assertThat(ConnectionMask.bootstrapServers("10.0.0.1:9876;10.0.0.2:9876"))
                 .isEqualTo("10.0.*.*:****;10.0.*.*:****");
+        assertThat(ConnectionMask.bootstrapServers("[fe80::1]:9092,broker2:9093"))
+                .isEqualTo("fe80::***:****,broker2.***:****");
     }
 }

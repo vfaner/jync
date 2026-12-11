@@ -56,6 +56,25 @@ class SessionLimitServiceTest {
         assertThat(first).isNotNull();
     }
 
+    /** 被顶掉的旧会话要留下审计痕迹（等保叙事：会话事件可追溯）。 */
+    @Test
+    void preemptingAnOlderSessionIsAudited() {
+        SecurityPolicyService policyService = mock(SecurityPolicyService.class);
+        when(policyService.policy()).thenReturn(policy(1));
+        SessionLimitService service = new SessionLimitService(policyService);
+        com.qqmu.jync.service.AdminAuditService audit =
+                mock(com.qqmu.jync.service.AdminAuditService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "audit", audit);
+
+        service.onLogin(session(), "admin");
+        service.onLogin(session(), "admin");
+
+        org.mockito.Mockito.verify(audit).record(
+                org.mockito.ArgumentMatchers.eq(
+                        com.qqmu.jync.model.AuditAction.SESSION_PREEMPTED),
+                org.mockito.ArgumentMatchers.contains("admin"));
+    }
+
     @Test
     void loggingOutRemovesTheSessionFromTheList() {
         SecurityPolicyService policyService = mock(SecurityPolicyService.class);

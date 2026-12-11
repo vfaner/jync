@@ -60,6 +60,8 @@ public enum AuditAction {
     TOTP_ENABLE,
     /** A user disabled TOTP two-factor authentication on their own account. */
     TOTP_DISABLE,
+    /** An older session of the same user was invalidated by the per-user session cap. */
+    SESSION_PREEMPTED,
     /**
      * A masked connection endpoint was revealed on the connections list. Recorded because the
      * masking policy exists for audit: "who looked at the production address" is the whole point.

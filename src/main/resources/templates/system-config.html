@@ -740,7 +740,8 @@
                         </li>
                     </ul>
                     <p class="help" th:text="#{systemConfig.baselineHelp}">Applying the baseline tightens password policy, session limit, audit hash chain and endpoint masking. It does not claim 等保三级 compliance by itself; MFA, log forwarding, a crypto gateway or HSM are deployment decisions.</p>
-                    <form method="post" th:action="@{/system-config/security-baseline}" style="margin-top:12px">
+                    <form method="post" th:action="@{/system-config/security-baseline}" style="margin-top:12px"
+                          th:attr="data-confirm=#{systemConfig.baselineConfirm}">
                         <button class="btn btn-primary btn-sm" type="submit"
                                 th:text="#{systemConfig.baselineApply}">Apply baseline</button>
                     </form>

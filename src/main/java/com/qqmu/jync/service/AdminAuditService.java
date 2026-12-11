@@ -32,6 +32,9 @@ public class AdminAuditService {
     static final int MAX_DETAIL = 1024;
 
     private final AuditEventRepository repository;
+    /** Optional so hand-built tests keep the one-arg constructor (falls back to repository). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.audit.AuditEventWriter writer;
     /** Optional so hand-built tests keep the one-arg constructor (absent = chain off). */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.settings.SecurityPolicyService securityPolicy;
@@ -54,12 +57,13 @@ public class AdminAuditService {
      * context is not (yet) populated — and for failures the name is whatever was typed into
      * the form, which is why it gets sanitized here.
      */
-    @Transactional
     public synchronized void record(AuditAction action, String detail, String actor) {
         AuditEvent event = AuditEvent.of(clean(actor, MAX_ACTOR, "system"),
                 action, clean(detail, MAX_DETAIL, null));
         appendChain(event);
-        AuditEvent saved = repository.save(event);
+        // Own transaction (REQUIRES_NEW): the chain tip must be committed while this lock is
+        // held, or a concurrent writer reads a stale tip and forks the chain.
+        AuditEvent saved = writer != null ? writer.save(event) : repository.save(event);
         if (auditForwarder != null) {
             auditForwarder.forward(saved == null ? event : saved);
         }

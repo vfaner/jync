@@ -944,6 +944,9 @@ public class ConfigImportService {
             AppUser user = new AppUser();
             user.setUsername(dto.username());
             user.setPasswordHash(dto.passwordHash());
+            // 导入即视为"此刻设定"：开了轮换时，导入账号不该在首登就被判过期——
+            // 包里的哈希是导出方当时有效的口令，时间戳从导入时刻起算。
+            user.setPasswordChangedAt(java.time.Instant.now());
             user.setRole(dto.role());
             users.save(user);
             inserted++;

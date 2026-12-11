@@ -46,7 +46,7 @@ public final class ConnectionMask {
     }
 
     /** Ports never carry structure worth keeping. */
-    public static String port(Integer port) {
+    private static String port(Integer port) {
         return port == null ? null : "****";
     }
 
@@ -87,9 +87,15 @@ public final class ConnectionMask {
             }
             String entry = servers.substring(start, i).trim();
             if (!entry.isEmpty()) {
-                int colon = entry.lastIndexOf(':');
-                out.append(colon > 0
-                        ? host(entry.substring(0, colon)) + ":****" : host(entry));
+                if (entry.startsWith("[")) {
+                    int close = entry.indexOf(']');
+                    out.append(close > 0
+                            ? host(entry.substring(1, close)) + ":****" : host(entry));
+                } else {
+                    int colon = entry.lastIndexOf(':');
+                    out.append(colon > 0
+                            ? host(entry.substring(0, colon)) + ":****" : host(entry));
+                }
             }
             if (!end) {
                 out.append(separator);

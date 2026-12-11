@@ -26,6 +26,9 @@ public class SessionLimitService implements HttpSessionListener {
 
     private final Map<String, Deque<HttpSession>> sessions = new ConcurrentHashMap<>();
     private final SecurityPolicyService policy;
+    /** Optional so hand-built tests keep the one-arg constructor. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.AdminAuditService audit;
 
     public SessionLimitService(SecurityPolicyService policy) {
         this.policy = policy;
@@ -48,6 +51,21 @@ public class SessionLimitService implements HttpSessionListener {
                 if (oldest != null && !oldest.equals(session)) {
                     try {
                         oldest.invalidate();
+                        // 等保叙事里「会话被顶」也是一次安全相关事件：谁的第几个会话
+                        // 在什么时刻被新登录挤掉，要能从事后审计里读到。
+                        if (audit != null) {
+                            try {
+                                audit.record(com.qqmu.jync.model.AuditAction.SESSION_PREEMPTED,
+                                        com.qqmu.jync.service.audit.AuditDetail.of(
+                                                "audit.detail.sessionPreempted", username));
+                            } catch (RuntimeException auditDown) {
+                                // Losing the preemption note must not fail the sign-in that
+                                // caused it; the invalidated session is the security fact.
+                                org.slf4j.LoggerFactory.getLogger(SessionLimitService.class)
+                                        .debug("Session-preemption audit skipped: {}",
+                                                auditDown.toString());
+                            }
+                        }
                     } catch (IllegalStateException alreadyGone) {
                         // Another thread invalidated it between the poll and the call.
                     }

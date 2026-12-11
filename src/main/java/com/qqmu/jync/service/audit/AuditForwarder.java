@@ -51,7 +51,12 @@ public class AuditForwarder {
                     Thread thread = new Thread(runnable, "jync-audit-forward");
                     thread.setDaemon(true);
                     return thread;
-                }, new ThreadPoolExecutor.DiscardPolicy());
+                }, (runnable, executor) -> {
+                    // DiscardPolicy would drop silently and the counter would never move;
+                    // a rejected copy must at least be counted and logged (throttled).
+                    dropped.incrementAndGet();
+                    warnDropped();
+                });
     }
 
     /** Queues the row; returns immediately even when the collector is unreachable. */
@@ -112,6 +117,10 @@ public class AuditForwarder {
                 .replace("\n", " ").replace("\r", " ");
     }
 
+    /** Shared: one connection pool for the life of the process, not one handshake per event. */
+    private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofMillis(SOCKET_TIMEOUT_MS)).build();
+
     private static void udp(String target, String line) throws Exception {
         InetSocketAddress address = address(target);
         byte[] payload = line.getBytes(StandardCharsets.UTF_8);
@@ -134,23 +143,40 @@ public class AuditForwarder {
                 + "\"actor\":\"" + escape(event.getActor()) + "\","
                 + "\"action\":\"" + event.getAction().name() + "\","
                 + "\"detail\":\"" + escape(event.getDetail()) + "\"}";
-        HttpClient client = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofMillis(SOCKET_TIMEOUT_MS)).build();
+        HttpClient client = HTTP_CLIENT;
         HttpRequest request = HttpRequest.newBuilder(URI.create(target))
                 .timeout(Duration.ofMillis(SOCKET_TIMEOUT_MS))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
                 .build();
-        client.send(request, HttpResponse.BodyHandlers.discarding());
+        int status = client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
+        if (status < 200 || status >= 300) {
+            // A collector that answers 4xx/5xx did not take the event; counting it as
+            // delivered would hide a misconfigured SIEM behind a quiet log.
+            throw new java.io.IOException("collector answered HTTP " + status);
+        }
     }
 
     private static InetSocketAddress address(String target) {
-        int colon = target.lastIndexOf(':');
-        if (colon <= 0 || colon == target.length() - 1) {
-            throw new IllegalArgumentException("error.systemConfig.setting.invalid");
+        String host;
+        String port;
+        if (target.startsWith("[")) {
+            // IPv6 literal: [::1]:514 — splitting at the last inner colon would misparse it.
+            int close = target.indexOf(']');
+            if (close < 0 || close + 1 >= target.length() || target.charAt(close + 1) != ':') {
+                throw new IllegalArgumentException("error.systemConfig.setting.invalid");
+            }
+            host = target.substring(1, close);
+            port = target.substring(close + 2);
+        } else {
+            int colon = target.lastIndexOf(':');
+            if (colon <= 0 || colon == target.length() - 1) {
+                throw new IllegalArgumentException("error.systemConfig.setting.invalid");
+            }
+            host = target.substring(0, colon);
+            port = target.substring(colon + 1);
         }
-        return new InetSocketAddress(target.substring(0, colon),
-                Integer.parseInt(target.substring(colon + 1)));
+        return new InetSocketAddress(host, Integer.parseInt(port));
     }
 
     private void warnDropped() {

@@ -580,12 +580,29 @@
     if (cf && cf.value !== value) { show('account.error.mismatch'); return; }
     if (form.closest('.modal')) {
       e.preventDefault();
+      // 900ms 跳转窗口与在途请求期间再点一次，只会换来一条「原密码错」盖掉成功提示。
+      if (form.dataset.pwBusy === '1') return;
+      form.dataset.pwBusy = '1';
+      form.querySelectorAll('button[type="submit"]').forEach(function (b) {
+        b.disabled = true;
+      });
       postJson(form.getAttribute('action'), new URLSearchParams(new FormData(form)))
         .then(function (res) {
           if (res && res.success) {
-            window.location.href = res.redirect || '/login?changed';
+            // 先关弹窗、给出成功提示，再跳登录页：直接跳走会让「改成功了」这件事
+            // 只剩登录页上的一条 alert，用户以为是被踢下线。
+            var modal = form.closest('.modal');
+            if (modal && modal.id) setModalOpen(modal.id, false);
+            toast(t('msg.account.passwordChanged'), 'ok');
+            window.setTimeout(function () {
+              window.location.href = res.redirect || '/login?changed';
+            }, 900);
             return;
           }
+          form.dataset.pwBusy = '';
+          form.querySelectorAll('button[type="submit"]').forEach(function (b) {
+            b.disabled = false;
+          });
           if (box) {
             box.hidden = false;
             box.textContent = t((res && res.message) || 'error.unexpected');
