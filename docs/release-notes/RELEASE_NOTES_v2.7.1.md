@@ -21,6 +21,7 @@ v2.7.1 在 v2.7.0 的工作流上继续增强：内置条件 / 脚本 / 通知�
 - **国密一期**：系统配置 → 安全加固 可把加密套件切到 SM4-GCM / SM3（默认仍为 AES-256-GCM / SHA-256，切换即时生效）；新写入用 SM4-GCM（`enc:sm4:` 前缀），令牌摘要用 SM3，Webhook 并行发送 HMAC-SM3 签名头；存量密文与令牌双套件可读，切换无需迁移数据。
 
 ## 优化
+- **批量导入「捕获策略」支持 CDC 别名**：模板下拉收敛为 轮询 / 全量比对 / CDC（按源库自动）；填 CDC 时导入按源库族解析成唯一日志引擎（MySQL→binlog、Oracle/达梦→LogMiner、PG 系→逻辑解码、SQL Server→CDC、崖山→YStream），无日志引擎的源逐行报错；具体引擎名仍是合法同义词（老文件往返），导出保持写具体引擎名。OpenAPI 建项目同享该别名。
 
 - **消息队列与中继加固（两轮专项审查）**：RocketMQ 基线与 ETL 写入改按 key 选队列 + 异步递交 + 在途屏障；超大记录（Kafka RecordTooLarge / RocketMQ size over max）统一按致命停机，不再无限重连；RocketMQ 目标保存期拒绝 tombstone 开关（配置导入同步净化）；Redis 中继 XTRIM 节流、RocketMQ 源消费批量 1→64、Kafka 消费 max.poll.records=200 压堆峰；spool 位点原子改名 + 80% cap 预警。新增 codec→decoder 闭环测试钉住两跳中继事件契约。
 - **多跳中继文档与拓扑**：known-limitations 新增 §22（中间库 / 跳板机 / MQ 两种跨网络中继的取舍）；README 新增「架构与数据通路」「多目标、集群与中继」两节与拓扑图；头图海报代码化（docs/poster.html）。
