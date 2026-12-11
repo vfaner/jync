@@ -45,6 +45,17 @@ public final class AdvisoryProbe {
     }
 
     public static <T> T run(String label, long timeoutMs, Supplier<T> probe) {
+        return run(label, timeoutMs, probe, null);
+    }
+
+    /**
+     * As above, with a caller-side handler for the probe <em>failing</em> (not for a
+     * timeout — that is an expected trade-off and stays at DEBUG). Callers whose failure
+     * used to surface at WARN keep that visibility, so an operator still sees the cause
+     * chain while the page itself is never held hostage by it.
+     */
+    public static <T> T run(String label, long timeoutMs, Supplier<T> probe,
+                            java.util.function.Consumer<Throwable> onFailure) {
         SecurityContext context = SecurityContextHolder.getContext();
         Future<T> future = POOL.submit(() -> {
             SecurityContext previous = SecurityContextHolder.getContext();
@@ -63,7 +74,11 @@ public final class AdvisoryProbe {
             return null;
         } catch (ExecutionException e) {
             Throwable cause = e.getCause() == null ? e : e.getCause();
-            log.debug("Advisory probe '{}' failed: {}", label, cause.toString());
+            if (onFailure != null) {
+                onFailure.accept(cause);
+            } else {
+                log.debug("Advisory probe '{}' failed: {}", label, cause.toString());
+            }
             return null;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

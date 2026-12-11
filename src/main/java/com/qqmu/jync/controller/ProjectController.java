@@ -1133,7 +1133,9 @@ public class ProjectController {
             // navigation. The 30-second cache makes the usual back-and-forth instant; the
             // bound only pays out on the rare cold miss against a slow source.
             ProjectService.SourceObjects objects = com.qqmu.jync.util.AdvisoryProbe.run(
-                    "source-objects", 5_000L, () -> projectService.listSourceObjects(id));
+                    "source-objects", 5_000L, () -> projectService.listSourceObjects(id),
+                    e -> log.warn("Could not list source objects for project {}: {}",
+                            id, e.getMessage(), e));
             if (objects != null) {
                 model.addAttribute("sourceObjects", objects);
             } else {
