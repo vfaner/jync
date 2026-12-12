@@ -124,9 +124,10 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | SQL Server 预置 URL | 带 `sendStringParametersAsUnicode=false` | 字符串参数按 varchar 发送，varchar 游标/键列比较不走隐式 nvarchar 转换（避免索引扫描） |
 | MySQL 系预置 URL | 带 `rewriteBatchedStatements=true` 与 `cachePrepStmts=true&prepStmtCacheSize=64` | 批写折多行 VALUES + 客户端语句缓存；跨广域网的源可在 extraParams 加 `compressionAlgorithms=zstd,deflate` 启 wire 压缩（局域网不建议：CPU 换不到带宽） |
 | `sync.crypto-suite` | `default` | 存储加密与摘要套件的**默认值**：`default`（AES-256-GCM / SHA-256）或 `gm`（SM4-GCM / SM3）。实际以系统配置 → 安全加固 的「加密套件」为准（保存即生效，无需重启），此处只决定从未在页面切换过时的取值。只影响新写入，存量 `enc:` 值与旧 API 令牌两种套件下都可读，切换无需迁移。连接信息脱敏档位同样在系统配置 → 安全加固 |
-
-> 口令策略、双因素、会话上限、审计哈希链与日志外送等安全项不在这里：它们在「系统配置 → 安全加固」页签，保存在元数据库里、改后即时生效（口令与会话在下次登录/改密时生效）；默认值即旧行为，可用「套用等保三级推荐基线」一键收紧。审计哈希链与日志外送的细节见[安全与数据边界](security-data-boundary.md)。
 | `sync.ai.enabled` | `true` | 置 `false` 则 AI 菜单与接口一并下线；这是部署级硬关，「系统管理 → 系统配置 → AI 辅助」的页面开关置灰且无法覆盖。留空/`true` 时由页面开关决定（默认开） |
+| `sync.ai.digest-enabled` | `false` | 每日运维摘要：汇总 24h 项目 / 变更日志 / 告警 / ETL 情况，经 AI 写成摘要后推送到告警 Webhook 或邮件。需要已启用的 AI 提供方与至少一个告警通道；页面无开关 |
+| `sync.ai.digest-cron` / `digest-zone` | `0 30 9 * * *` / `Asia/Shanghai` | 摘要的触发时间与时区；容器默认 UTC，配错会按 UTC 发送 |
+| `sync.ai.bridge.*` | 全关 | 钉钉机器人只读问答应答：`enabled`（默认 `false`）、`app-key`、`app-secret`、`allowed-conversations`（留空=拒绝全部）、`rate-limit-per-minute`（默认 6）。页面「系统配置 → AI 聊天机器人（钉钉）」保存的值优先，未保存过的键回落到这里；AppSecret 加密存储。配置步骤与安全门槛见 [AI 运维摘要与钉钉机器人](ai-ops.md) |
 | `app.update-check.enabled` | `true` | 新版本检查；关闭后不发起外网请求。也可在「系统配置 → 更新检查」关闭；此处显式设置时页面开关变为只读。同版本重发比对顺序：GitHub 资产 digest → 官网 `https://jync.qqmu.com/release-artifact.json` 的 SHA-256 → Gitee HEAD 大小；官网清单按版本号匹配、10 分钟缓存，取不到就退回大小比较 |
 | `alert.webhook.allow-private` | `false` | 是否允许告警与开放集成（Open API）Webhook 指向本机或内网（回环、10/8、172.16/12、192.168/16、100.64/10、fc00::/7）。默认拒绝，避免把「保存 Webhook」变成对服务端所在内网的探测；要发到内网聊天服务或内网接收方时设为 `true`。两类 Webhook 都在保存时校验、并在每次投递前重新解析地址再校验（防 DNS 重绑定）；云元数据地址（169.254.169.254、100.100.100.200）无论该开关都不允许 |
 | `metrics.enabled` | `true` | 性能采样总开关，关闭不影响同步链路 |
@@ -148,6 +149,8 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.etl.bulk-batch-size` | `2000` | ETL 的 APPEND 快路径（PG COPY / SQL Server BulkCopy）每次提交的行数；不可续跑路径用更大的段换更少的提交、COPY 调用与进度写入。`0` 回落到 `sync.batch-size`；夹到 100–20000。其它写入目标不受影响 |
 | `sync.migration.history-retention-days` | `180` | 专属迁移运行历史（含逐索引明细）保留天数；`0` 不自动清理 |
 
+> 口令策略、双因素、会话上限、审计哈希链与日志外送等安全项不在这里：它们在「系统配置 → 安全加固」页签，保存在元数据库里、改后即时生效（口令与会话在下次登录/改密时生效）；默认值即旧行为，可用「套用等保三级推荐基线」一键收紧。审计哈希链与日志外送的细节见[安全与数据边界](security-data-boundary.md)。
+
 > 以上四类运行历史的保留天数与工作流重试间隔同时显示在【设置】页（同步默认值卡片），并写入诊断包 `config/sync-settings.json`；排查「运行记录为什么没了」时不必登录主机查看 `application.yml`。
 
 > 内容校验只报告差异，不修复目标。它要求表有主键、走增量策略、首次全量已完成，并默认排除 LOB/JSON/XML 等不可比列；抽样与排除规则见[已知限制](known-limitations.md) 3.7 节。
@@ -164,7 +167,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.reconnect-backoff-max-ms` | `60000` | 断线重连的退避上限 |
 | `sync.cdc.max-transaction-rows` / `max-transaction-bytes` | `1000000` / `512 MiB` | 单个源事务的缓冲上限，超限先自动抬升重放（见下），仍超则按非瞬态失败停车；`0` 不限 |
 | `sync.cdc.auto-escalate-too-large` | `true` | 超限自动抬升：上限翻倍但不超过 min(配置×4, 堆的 25%)，每笔事务最多两次，要求空闲堆覆盖新增缓冲；关闭后超限即停车 |
-| `sync.cdc.prereq-drift-ms` | `600000` | 运行中 CDC 源库前提漂移复查间隔（binlog_format / wal_level / ARCHIVELOG / 补充日志等）；漂移按告警「CDC 前提漂移」通知，0 关闭 | 超限自动抬升：上限翻倍但不超过 min(配置×4, 堆的 25%)，每笔事务最多两次，要求空闲堆覆盖新增缓冲；关闭后超限即停车 |
+| `sync.cdc.prereq-drift-ms` | `600000` | 运行中 CDC 源库前提漂移复查间隔（binlog_format / wal_level / ARCHIVELOG / 补充日志等）；漂移按告警「CDC 前提漂移」通知，0 关闭 |
 | `sync.cdc.logminer.batch-size` | `10000` | LogMiner 单批行数 |
 | `sync.cdc.logminer.idle-poll-ms` | `1000` | LogMiner 真空闲休眠 |
 | `sync.cdc.logminer.missing-lob-policy` | `skip` | 行外 LOB 无法还原时：`skip` 计数继续，`fail` 停车 |
@@ -177,7 +180,6 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cluster.heartbeat-ms` | `10000` | 节点心跳间隔；超过三个间隔未更新在「集群」页显示为离线 |
 | `sync.cluster.shared-sessions` | `false` | 会话写入元数据库（Spring Session JDBC），多实例无需粘性会话；首次开启自动建表 |
 | `sync.cluster.drain-token` | 空 | 回环撤离接口 `POST /api/cluster/drain` 的共享密钥；空值关闭该接口 |
-
 | `sync.cdc.pg.partial-lob-update` | `true` | UPDATE 因未变化的 TOAST 列缺值时：`true` 只更新流里有值的列（仅直连 JDBC 目标），大字段保留目标原值；`false` 整行跳过并按表计数（fan-out / Redis 目标始终整行跳过） |
 | `sync.cdc.mssql.max-rows-per-cycle` | `100000` | SQL Server CDC 单周期折叠行数上限，在事务边界停下；`0` 不限 |
 | `sync.cdc.mssql.idle-poll-ms` | `1000` | SQL Server CDC 真空闲休眠 |
@@ -413,7 +415,7 @@ app:
   网关必须向下游传 `Host`、`X-Forwarded-For`、`X-Forwarded-Proto: https`——网关是唯一被采信 `X-Forwarded-Proto` 的请求来源（见 `trusted-proxies` 规则）；不传该头时 Jync 会把请求按明文处理，`require-https` 打开后直接 403。
 - **验证**：以浏览器经网关访问 `/login`，进「配置管理 → 系统信息」确认「连接加密」显示 **HTTPS 已加密**；网关侧用国密工具（如 Tongsuo 的 `s_client -tlcp`）验证 TLCP 握手与双证书链。
 - **Jync 看不到也管不到国密证书**：双证书、套件与证书轮换全部留在网关上；Jync 的「系统配置 → TLS 证书」页保持空置（那里是应用内标准 TLS 的口子，两者不要同时用于同一入口）。
-- **存储层加密不受影响**：连接密码、AI Key、告警 Webhook 与 SMTP 口令仍以 **AES-256-GCM** 加密落盘（`sync.crypto-*`，见文首密钥说明）。密评如果要求存储层也使用国密算法（SM4），当前版本**未内置**，需按客户要求单独评估，不要向测评方宣称已支持。
+- **存储层加密不受影响**：连接密码、AI Key、告警 Webhook 与 SMTP 口令默认以 **AES-256-GCM / SHA-256** 加密落盘（`sync.crypto-*`，见文首密钥说明）；需要国密时可在「系统配置 → 安全加固 → 加密套件」切到 **SM4-GCM / SM3**（或设 `sync.crypto-suite=gm`），只影响新写入，存量 `enc:` 值与旧 API 令牌在两种套件下都可读，切换无需迁移。是否符合具体密评条款以测评机构判定为准。
 - **同样禁止 `forward-headers-strategy=framework`**：与上一条同理，网关转发的请求头由 `trusted-proxies` 白名单控制，不要让框架无条件采信客户端自带的转发头。
 
 ## 日志 CDC 前提

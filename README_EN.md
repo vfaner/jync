@@ -78,7 +78,12 @@ operations assistant.
   platforms. Connections are grouped into source / target tabs with name search; connections,
   ETL tasks and sync tasks all support CSV template import.
 - **Optional AI agent**: natural-language status, per-table progress and diagnostics, pasted-log
-  analysis, task drafts and confirmation-card tuning.
+  analysis, task drafts and confirmation-card tuning. Two extra channels can be enabled: a
+  **daily ops digest** (AI summary of 24h project, change-log, alert and ETL state, pushed
+  through the alert webhook / e-mail; raw facts are sent when AI is unavailable) and a
+  **read-only DingTalk robot** (signed callback, allowlist that defaults to deny, per-conversation
+  rate limit, only read-only tools). Configuration and boundaries: [AI ops digest and DingTalk
+  robot](docs/ai-ops.md).
 
 ## Architecture and data paths
 
@@ -335,6 +340,7 @@ com.qqmu.jync
 - **Message-queue event target (Kafka / RocketMQ)**: [docs/kafka-target.md](docs/kafka-target.md)
 - **Message-queue source (Kafka / RocketMQ)**: [docs/kafka-source.md](docs/kafka-source.md)
 - **Open integration (API tokens / REST v1 / webhooks)**: [docs/open-api.md](docs/open-api.md)
+- **AI ops digest and DingTalk robot**: [docs/ai-ops.md](docs/ai-ops.md)
 - **Multi-instance HA deployment (cluster / leases / load balancing)**: [docs/deploy-cluster.md](docs/deploy-cluster.md)
 - **Container deployment**: [docs/deploy-container.md](docs/deploy-container.md)
 - **Security and data boundary**: [docs/security-data-boundary.md](docs/security-data-boundary.md)
@@ -342,10 +348,10 @@ com.qqmu.jync
 - **Verification matrix**: [docs/verification-matrix.md](docs/verification-matrix.md)
 - **Release notes**: [docs/release-notes/](docs/release-notes/)
 
-`mvn test` runs 7834 unit tests (7833 pass; 1 Linux-only case is skipped on macOS) covering
-dialect and SQL rewriting, full loads and resume, the six CDC engines, Redis projection, Kafka /
-RocketMQ event targets and sources, ETL and workflows, open integration, dedicated migration,
-alerts, ownership, the AI assistant and security.
+`mvn test` runs the full unit suite (8000+ cases) covering dialect and SQL rewriting, full
+loads and resume, the six CDC engines, Redis projection, Kafka / RocketMQ event targets and
+sources, ETL and workflows, open integration, dedicated migration, alerts, ownership, the AI
+assistant and security.
 Real-database `*IT` suites need Docker; commands are in the verification matrix.
 
 ## Contributing

@@ -35,7 +35,7 @@ Jync 是面向**信创迁移与异构数据集成**的开源同步工具：单�
 - **消息队列双角色**：Kafka / RocketMQ 既是事件目标（按行 JSON、主题模板、初始快照），也可作为项目源把事件写回 JDBC / Redis。
 - **专属迁移**：Elasticsearch / OpenSearch → Easysearch、MongoDB → MongoDB / KingbaseES，带预检、进度与运行记录。
 - **安全、角色与告警**：三角色与资源归属、口令与密钥加密存储、CSRF、应用内 HTTPS；连接地址可按**三档脱敏**（完整 / 脱敏 / 严格）展示，viewer 角色始终只看到脱敏值，「暂时显示」写审计；存储加密与签名支持**国密套件**（SM4-GCM / SM3，系统配置可切换，默认 AES-256-GCM / SHA-256，存量数据无需迁移）；提供等保三级技术支撑（口令策略、TOTP、审计哈希链与推荐基线自检）；元数据库可换 MySQL / PostgreSQL / Oracle / 达梦 DM8 / 崖山 YashanDB / 人大金仓 KingbaseES / GaussDB；同步失败与 CDC 停摆可推送钉钉 / 企业微信 / 飞书 / Webhook / 邮件（SMTP）；「通知设置」另提供按需开启的**完成通知**（基线完成、ETL/工作流运行成功等）。
-- **集成与 AI**：开放集成（API 令牌 + REST + Webhook 签名）与 CSV 批量导入；可选 AI 运维助手自然语言查状态、断流自检与任务草稿。
+- **集成与 AI**：开放集成（API 令牌 + REST + Webhook 签名）与 CSV 批量导入；可选 AI 运维助手自然语言查状态、断流自检与任务草稿；可开启**每日运维摘要**（AI 汇总 24h 状态与告警后推送 Webhook / 邮件）与**钉钉机器人只读问答**（验签回调 + 白名单 + 限流，写入类操作不执行）。
 
 ## 架构与数据通路
 
@@ -101,6 +101,7 @@ AI 只做**助手**，不参与同步链路：未启用供应商时不产生任�
 - **问状态不用翻页面**：任务状态、进度与吞吐、源/目标行数、数据库指标、当前告警、ETL 最近结果、CDC 缓冲上限与抬升状态都有只读工具；CDC 断流时逐项自检前提，按「告警 → 任务 → 日志流 → 自检 → 文档」给依据明确的结论。
 - **运行态变更由页面完成**：AI 准备动作与影响说明，执行由页面按钮发起并再次校验角色与归属；AI 不执行 SQL、不删任务、不改白名单外配置。
 - **知识库随包、模型任选**：用法与已知限制来自随包文档，不联网检索、查不到就说查不到；OpenAI 兼容（含国产端点与自建）、Anthropic、Ollama，密钥加密存储、页面不回显。
+- **两种额外触达**：可开启**每日运维摘要**（定时把 24h 项目、变更日志、告警与 ETL 情况写成摘要，经告警 Webhook / 邮件推送；AI 不可用时退回原始事实）与**钉钉机器人只读问答**（企业应用机器人验签回调，白名单默认全拒、按会话限流，只下发只读工具）。配置与边界见 [AI 运维摘要与钉钉机器人](docs/ai-ops.md)。
 
 ## 支持的数据库
 
@@ -232,6 +233,7 @@ com.qqmu.jync
 - **消息队列事件目标（Kafka / RocketMQ）**：[docs/kafka-target.md](docs/kafka-target.md)
 - **消息队列源（Kafka / RocketMQ）**：[docs/kafka-source.md](docs/kafka-source.md)
 - **开放集成（API 令牌 / REST v1 / Webhook）**：[docs/open-api.md](docs/open-api.md)
+- **AI 运维摘要与钉钉机器人**：[docs/ai-ops.md](docs/ai-ops.md)
 - **多实例高可用部署（集群 / 租约 / 负载均衡）**：[docs/deploy-cluster.md](docs/deploy-cluster.md)
 - **容器部署**：[docs/deploy-container.md](docs/deploy-container.md)
 - **安全与数据边界**：[docs/security-data-boundary.md](docs/security-data-boundary.md)
