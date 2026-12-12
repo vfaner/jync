@@ -106,15 +106,15 @@
                     th:attr="data-progress-table=${s.name}">
                     <td class="mono" style="font-weight:600">
                         <span th:text="${s.name}">table</span>
-                        <div th:if="${s.resumableLoad != null and !s.resumableLoad}"
+                        <!--/* 只有「无主键」值得提示：小表快路径与单趟流式（有主键）中断后
+                               整表重读，重放由幂等 upsert 吸收，数据不会丢也不需要续传——给它们
+                               挂「不支持续传」反而让用户以为出了问题。 */-->
+                        <div th:if="${s.resumableLoad != null and !s.resumableLoad
+                                      and s.resumeUnsupportedReason == 'KEYLESS'}"
                              class="small" style="font-weight:400;margin-top:2px">
-                            <span class="badge badge-mute"
-                                  th:title="${s.resumeUnsupportedReason == 'KEYLESS'}
-                                          ? #{fullload.noResumeHint}
-                                          : (${s.resumeUnsupportedReason == 'SMALL_TABLE'}
-                                             ? #{fullload.noResumeSmallHint}
-                                             : #{fullload.noResumeStreamedHint})"
-                                  th:text="#{fullload.noResume}">no resume</span>
+                            <span class="badge badge-warn"
+                                  th:title="#{fullload.noResumeHint}"
+                                  th:text="#{fullload.noResumeKeyless}">cannot resume</span>
                         </div>
                     </td>
                     <td data-role="progress-strategy" data-cdc-visibility="non-cdc"

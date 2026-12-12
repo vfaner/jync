@@ -1444,6 +1444,22 @@ like database passwords. Uses: AI drafts for procedure conversion and the floati
 - Probes and drafts call your endpoint and send procedure source; prefer a local endpoint. With no
   provider there is no external request; sync.ai.enabled=false removes the feature.
 
+## DingTalk robot read-only Q&A (chat entry)
+
+- Switch and credentials: configured on the system settings page (System settings -> Diagnostics & switches -> AI chat robot (DingTalk); stored in the metadata store with the AppSecret encrypted and echoed as a mask), falling back to `sync.ai.bridge.*` for anything never saved there; point the robot's message-receiving address in the DingTalk console at `POST /api/integrations/dingtalk/robot` (needs to be reachable from the internet; use HTTPS and a rate-limited reverse proxy). Group custom robots cannot receive messages - use an enterprise application robot.
+- Security: the endpoint is public and trusts only the DingTalk signature (failed verifications are throttled per source IP and the body is capped at 64 KB; the reply address must be a DingTalk official domain) (`timestamp` header + `Base64(HMAC-SHA256(timestamp + "\n" + appSecret))`, requests older than one hour are refused); `allowed-conversations` (conversationId or senderStaffId, comma-separated) empty means deny everyone - conversations must be explicitly allowed; at most `rate-limit-per-minute` questions per conversation per minute (default 6); each msgId is deduplicated within one node (DingTalk retries; in a multi-instance deployment a duplicate may be answered once by each node).
+- Read-only guarantee: questions run as a viewer, and the tool list is filtered again - `control_*` / `draft_*` / `update_*` write tools are invisible to this channel and will not execute even if the model names one; write-intent questions get a "do it on the Jync page" notice.
+- Interaction: DingTalk expects a fast acknowledgement; the callback answers 200 immediately and the answer is pushed back through `sessionWebhook` (plain text, truncated when long).
+- Requires an enabled AI provider; inbound traffic logs only refused conversation IDs and delivery failures - question text is never stored.
+
+## AI daily ops digest (pushed to the notification channels)
+
+- Switch: `sync.ai.digest-enabled` (off by default -- AI calls cost money); schedule: `sync.ai.digest-cron` (default 09:30 daily). Requires an AI provider configured and enabled on the AI settings page.
+- Content: last-24h project states (total / enabled / in error), change-log successes and failures with the most affected objects, open alerts and ETL failure count; the AI turns them into a short digest (verdict first, exceptions next, one suggestion last), prefixed with a header and pushed to the configured **Webhook / e-mail** channels using the notification settings' format and signing.
+- When the AI is unavailable or the call fails, the raw facts are sent instead. Delivery is confirmed synchronously: if both webhook and e-mail fail, the day is NOT marked as sent and the digest can be retried manually; with no channel configured it only logs and marks nothing.
+- At most once per day per metadata store (`ai.digest.last-sent`), so a single node never duplicates it; simultaneous triggers from several instances may each send once (the check and write are not atomic - acceptable at day granularity). admins can trigger it on demand with `POST /api/ai/digest` (admin-only, ignores the same-day marker).
+- The digest only reads Jync's own state -- no business data is queried; the names it mentions are the same ones alert notifications already carry.
+
 ## Procedure conversion and AI drafts
 
 Conversion review lists a task's views, procedures and functions with a mechanical conversion

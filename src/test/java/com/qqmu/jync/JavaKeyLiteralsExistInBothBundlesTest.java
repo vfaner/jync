@@ -45,7 +45,13 @@ class JavaKeyLiteralsExistInBothBundlesTest {
      * {@code ai.*} / {@code cluster.*} UI namespaces by coincidence, so the scan would
      * otherwise demand a sentence for a row key.
      */
-    private static final Set<String> STORAGE_KEYS = Set.of("ai.enabled", "cluster.enabled");
+    private static final Set<String> STORAGE_KEYS = Set.of(
+            "ai.enabled", "cluster.enabled", "ai.digest.last-sent",
+            // DingTalk chat-bridge settings stored in system_setting (the page labels live
+            // under ai.bridge.* in the bundles with different casing/shape), plus the audit
+            // detail's setting-family name.
+            "ai.bridge", "ai.bridge.enabled", "ai.bridge.app-key", "ai.bridge.app-secret",
+            "ai.bridge.allowed-conversations", "ai.bridge.rate-limit-per-minute");
 
     /**
      * Spring configuration property names, not message keys: the shared boolean-switch parse

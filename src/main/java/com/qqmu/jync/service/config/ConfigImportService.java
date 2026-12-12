@@ -991,7 +991,7 @@ public class ConfigImportService {
             }
             // Machine state, not configuration: a package must not reset this installation's
             // one-time markers (e.g. the seeded local ops account) to another install's values.
-            if (dto.key().startsWith("seed.")) {
+            if (dto.key().startsWith("seed.") || dto.key().startsWith("ai.digest.")) {
                 continue;
             }
             String value = dto.value();

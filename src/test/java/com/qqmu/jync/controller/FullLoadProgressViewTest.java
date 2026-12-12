@@ -434,20 +434,20 @@ class FullLoadProgressViewTest {
 
         String html = render();
 
-        // Task book A1: this particular streamed load of a PK-less table could not resume; the
-        // page must say so, and the tooltip explains when a keyless table can resume and that a
-        // primary key is always safer.
-        assertThat(html).contains("Re-read if interrupted");
-        assertThat(html).contains("on an empty target with an orderable column, pages can resume");
+        // Only the PK-less case keeps the warning: an interruption restarts the table and a
+        // retry can duplicate rows. The tooltip explains when the table could resume and that
+        // a primary key is always safer.
+        assertThat(html).contains("Cannot resume");
+        assertThat(html).contains("seed into an empty target with an ordered cursor");
         assertThat(html).contains("Add a primary key");
     }
 
     /**
-     * 小表快路径与无主键都会显示「不可断点续传」，但原因完全不同：带主键的小表被提示
-     * "没有主键"会让用户以为元数据识别错了（用户反馈的实际问题）。提示必须按原因分流。
+     * 小表快路径（有主键）：中断后整表重读、重放由幂等 upsert 吸收，数据不会丢。再挂
+     * 「不可续传」只会让用户以为这张小表出了问题——不加任何提示。
      */
     @Test
-    void aSmallTableFastPathRowExplainsItsOwnReasonNotThePrimaryKey() throws Exception {
+    void aSmallTableFastPathRowShowsNoResumeWarning() throws Exception {
         stubDetail(Map.of());
         when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
                 new ProjectService.TableSyncStatus("STUDENT", ProjectService.SyncState.COMPLETED,
@@ -457,15 +457,13 @@ class FullLoadProgressViewTest {
 
         String html = render();
 
-        assertThat(html).contains("Re-read if interrupted");
-        assertThat(html).contains("Small-table fast path");
-        assertThat(html).contains("data is unaffected");
+        assertThat(html).doesNotContain("Cannot resume");
         assertThat(html).doesNotContain("No primary key");
     }
 
-    /** 旧数据没有原因列：退回通用措辞，绝不误报"没有主键"。 */
+    /** 旧数据没有原因列：不知道原因就不要吓用户，不显示任何不可续传提示。 */
     @Test
-    void aLegacyRowWithoutReasonShowsTheGenericStreamedHint() throws Exception {
+    void aLegacyRowWithoutReasonShowsNoWarning() throws Exception {
         stubDetail(Map.of());
         when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
                 new ProjectService.TableSyncStatus("OLD", ProjectService.SyncState.COMPLETED,
@@ -474,9 +472,7 @@ class FullLoadProgressViewTest {
 
         String html = render();
 
-        assertThat(html).contains("Re-read if interrupted");
-        assertThat(html).contains("so an interruption re-reads the table");
-        assertThat(html).contains("sync.chunk-size");
+        assertThat(html).doesNotContain("Cannot resume");
         assertThat(html).doesNotContain("No primary key");
     }
 
@@ -486,7 +482,7 @@ class FullLoadProgressViewTest {
 
         // The stubbed ITEMS row has resumableLoad == null (a pre-feature progress row):
         // absence of knowledge must not render as a warning.
-        assertThat(render()).doesNotContain("Re-read if interrupted");
+        assertThat(render()).doesNotContain("Cannot resume");
     }
 
     private static ChunkCheckpoint checkpoint(int range, int chunk, String status) {

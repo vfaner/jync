@@ -296,7 +296,13 @@ public class ConfigExportService {
                         .orElseGet(() -> toDto(new OaAuthConfig())),
                 users.findAll().stream().map(ConfigExportService::toDto).toList(),
                 systemSettings.findAll().stream()
-                        .filter(row -> !row.getKey().startsWith("seed."))
+                        .filter(row -> !row.getKey().startsWith("seed.")
+                                        // 发送日期等运行态标记：随包带到新实例会让它当天漏发。
+                                        && !row.getKey().startsWith("ai.digest.")
+                                        // 钉钉机器人 AppSecret：跨部署导入时不会重新加密（导入
+                                        // 路径只写原值），带到新实例就是一段无法解密的密文；目标
+                                        // 实例应在页面上重新填写。
+                                        && !row.getKey().equals("ai.bridge.app-secret"))
                         .map(ConfigExportService::toDto).toList(),
                 syncProgress.findAll().stream().map(ConfigExportService::toDto).toList(),
                 cdcPositions.findAll().stream().map(ConfigExportService::toDto).toList(),

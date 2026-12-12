@@ -968,6 +968,22 @@ fieldset.bare { border: 0; padding: 0; margin: 0; min-width: 0; }
 .field label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; color: var(--ink); }
 .field .req { color: var(--danger); margin-left: 2px; }
 
+/* 诊断与开关：三个短配置卡桌面一行三列，中屏两列、窄屏单列；卡片顶部对齐。 */
+.ops-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+  margin-bottom: 16px;
+}
+@media (max-width: 1100px) {
+  .ops-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  .ops-grid { grid-template-columns: 1fr; }
+}
+.ops-grid > .card { height: 100%; margin: 0; }
+
 /* 原生提交进行中：app-init.js 在表单上置 aria-busy，按钮给出等待光标 */
 form[aria-busy="true"] button[type="submit"] { cursor: progress; opacity: .7; }
 /* 字段内的横向单选组（项目目标类型）：.field label 是块级字号 13px 的标签，

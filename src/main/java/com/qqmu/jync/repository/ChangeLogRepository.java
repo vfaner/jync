@@ -107,6 +107,13 @@ public interface ChangeLogRepository extends JpaRepository<ChangeLog, Long> {
     /** The alert evaluator's window: failed rows recent enough to describe a live fault. */
     List<ChangeLog> findBySuccessFalseAndOccurredAtAfter(Instant since);
 
+    /** One scan for both numbers: the digest no longer walks the window twice. */
+    @org.springframework.data.jpa.repository.Query(
+            "select r.success, count(r) from ChangeLog r"
+                    + " where r.occurredAt >= :since group by r.success")
+    java.util.List<Object[]> countBySuccessSince(
+            @org.springframework.data.repository.query.Param("since") Instant since);
+
     /**
      * A bounded failure history for the AI support assistant.
      *

@@ -122,11 +122,28 @@ public class AlertNotifier {
         return deliver(url, format, secret, text);
     }
 
+    /**
+     * Synchronous delivery for callers that are NOT the alert channel: the AI digest needs the
+     * verdict before deciding whether to mark the day as sent, and chat replies must not
+     * overwrite the settings page's "last delivery" line (which belongs to real alerts).
+     */
+    public Delivery deliverQuiet(String url, AlertWebhookFormat format, String secret,
+                                 String text) {
+        return deliver(url, format, secret, text, false);
+    }
+
     private Delivery deliver(String url, AlertWebhookFormat format, String secret, String text) {
+        return deliver(url, format, secret, text, true);
+    }
+
+    private Delivery deliver(String url, AlertWebhookFormat format, String secret, String text,
+                             boolean record) {
         if (!addressStillAllowed(url)) {
             Delivery refused = new Delivery(Instant.now(), false,
                     "webhook address refused by policy");
-            lastDelivery.set(refused);
+            if (record) {
+                lastDelivery.set(refused);
+            }
             return refused;
         }
         Delivery delivery;
@@ -157,7 +174,9 @@ public class AlertNotifier {
             delivery = new Delivery(Instant.now(), false,
                     detailOf(e, url));
         }
-        lastDelivery.set(delivery);
+        if (record) {
+            lastDelivery.set(delivery);
+        }
         if (!delivery.ok()) {
             warnOnce(url, delivery.detail());
         }

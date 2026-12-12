@@ -462,6 +462,25 @@ sync:
     # enabled in the UI -- a stock install makes no outbound request. Set to false to remove
     # the feature entirely (menu and REST endpoints) on an air-gapped deployment.
     enabled: true
+    # 每日运维摘要：用已启用的 AI 端点把过去 24 小时的项目状态、变更日志与未恢复告警
+    # 写成一段摘要，推送到已配置的 Webhook / 邮件通道。默认关闭（AI 调用有成本）。
+    # 多实例部署以元数据库记录发送日期，同一天不会重复发送；管理员可随时手动触发
+    # POST /api/ai/digest（忽略当天已发送记录）。
+    digest-enabled: false
+    digest-cron: "0 30 9 * * *"
+    # cron 与「今天已发送」判定共用的时区（容器默认 UTC，不配会按 UTC 的 09:30 发出）。
+    digest-zone: Asia/Shanghai
+    # 钉钉机器人接入（只读问答）：接收「机器人接收消息」回调并回发答案。
+    # 页面「系统配置 → 诊断与开关 → AI 聊天机器人（钉钉）」保存的值优先，此处是默认值。
+    # 回调地址：POST /api/integrations/dingtalk/robot（公网可达时请配 HTTPS 与反向代理）。
+    # app-secret 用于回调签名校验；allowed-conversations 留空=拒绝所有会话（必须显式放行
+    # conversationId 或 senderStaffId）。工具集只读：控制/草稿类工具对该入口不可见。
+    bridge:
+      enabled: false
+      app-key: ""
+      app-secret: ""
+      allowed-conversations: ""
+      rate-limit-per-minute: 6
 
 logging:
   level:

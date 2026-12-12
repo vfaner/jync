@@ -487,6 +487,44 @@ public class SyncProperties {
     @Setter
     public static class Ai {
         private boolean enabled = true;
+
+        /**
+         * 每日运维摘要：用已启用的 AI 端点把过去 24 小时的同步 / 告警概况写成一段摘要，
+         * 推送到已配置的 Webhook / 邮件通道。默认关闭；需要 AI 端点已配置并启用。
+         */
+        private boolean digestEnabled = false;
+
+        /** 摘要的 cron（Spring 六段：秒 分 时 日 月 周），默认每天 09:30。 */
+        private String digestCron = "0 30 9 * * *";
+
+        /** cron 与「今天」判定共用的时区；Docker 默认 UTC，配错会让摘要按 UTC 发出。 */
+        private String digestZone = "Asia/Shanghai";
+
+        /**
+         * 钉钉机器人接入（只读问答）：接收钉钉「机器人接收消息」回调，验签后把问题交给
+         * AI 助手（只读工具集）并把答案回发到会话。默认关闭；需要公网可达的回调地址。
+         */
+        private final Bridge bridge = new Bridge();
+    }
+
+    /** 钉钉机器人接入配置，绑定 {@code sync.ai.bridge.*}。 */
+    @Getter
+    @Setter
+    public static class Bridge {
+        private boolean enabled = false;
+
+        /** 钉钉应用机器人 / 群机器人的凭证；appSecret 用于回调签名校验。 */
+        private String appKey = "";
+        private String appSecret = "";
+
+        /**
+         * 允许提问的会话/提问人白名单（conversationId 或 senderStaffId，逗号分隔）。
+         * 留空表示全部拒绝——回调地址一旦公开，任何人都能触发 AI 调用，必须显式放行。
+         */
+        private String allowedConversations = "";
+
+        /** 每个会话每分钟最多几条问题（AI 调用有成本，也是防刷的第一道闸）。 */
+        private int rateLimitPerMinute = 6;
     }
 
     /** Multi-instance visibility and lifecycle. Bound from {@code sync.cluster.*}. */

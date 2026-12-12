@@ -54,6 +54,9 @@ public class SystemConfigController {
     /** 安全加固页签的参数（口令、会话、审计链、日志外送、MFA）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.settings.SecurityPolicyService securityPolicy;
+    /** 钉钉机器人接入设置（页面存储，回落 sync.ai.bridge.*）；可选以保持切片测试。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.ai.bridge.AiBridgeSettings aiBridgeSettings;
 
     public SystemConfigController(RequireHttpsResolver requireHttps,
                                   UpdateCheckResolver updateCheck,
@@ -92,6 +95,19 @@ public class SystemConfigController {
         model.addAttribute("updateCheckConfigControlled", updateCheck.isConfigControlled());
         model.addAttribute("aiEnabled", aiAvailability.isEnabled());
         model.addAttribute("aiHardDisabled", aiAvailability.isHardDisabled());
+        if (aiBridgeSettings != null) {
+            model.addAttribute("bridgeEnabled", aiBridgeSettings.enabled());
+            model.addAttribute("bridgeAppKey", aiBridgeSettings.appKey());
+            model.addAttribute("bridgeSecretDisplay", aiBridgeSettings.secretDisplay());
+            model.addAttribute("bridgeAllowed", aiBridgeSettings.allowedConversations());
+            model.addAttribute("bridgeRate", aiBridgeSettings.rateLimitPerMinute());
+        } else {
+            model.addAttribute("bridgeEnabled", false);
+            model.addAttribute("bridgeAppKey", "");
+            model.addAttribute("bridgeSecretDisplay", "");
+            model.addAttribute("bridgeAllowed", "");
+            model.addAttribute("bridgeRate", 6);
+        }
         model.addAttribute("connectionDetailsLevel", connectionDetails.level().name());
         model.addAttribute("cryptoSuite", cryptoSuiteResolver != null
                 ? (cryptoSuiteResolver.gm() ? "gm" : "default")
@@ -376,6 +392,44 @@ public class SystemConfigController {
         flash.addFlashAttribute("message", enabled
                 ? "msg.systemConfig.ai.enabled"
                 : "msg.systemConfig.ai.disabled");
+        return "redirect:/system-config";
+    }
+
+    /**
+     * 钉钉机器人接入设置：页面保存的值覆盖 yml 默认值。AppSecret 落库前加密，页面只回显
+     * 固定掩码；原样提交视为未修改，留空也保留已存值。
+     */
+    @PostMapping("/system-config/ai-bridge")
+    public String saveAiBridge(@RequestParam(defaultValue = "false") boolean enabled,
+                               @RequestParam(required = false) String appKey,
+                               @RequestParam(required = false) String appSecret,
+                               @RequestParam(required = false) String allowedConversations,
+                               @RequestParam(defaultValue = "6") Integer rateLimitPerMinute,
+                               HttpServletRequest request, RedirectAttributes flash) {
+        if (aiBridgeSettings == null) {
+            flash.addFlashAttribute("error", "error.systemConfig.setting.invalid");
+            return "redirect:/system-config";
+        }
+        int rate = rateLimitPerMinute == null ? 6 : rateLimitPerMinute;
+        if (rate < 1 || rate > 60) {
+            flash.addFlashAttribute("error", "error.ai.bridge.rate");
+            return "redirect:/system-config";
+        }
+        String previousAllowlist = aiBridgeSettings.allowedConversations();
+        try {
+            aiBridgeSettings.save(enabled, appKey, appSecret, allowedConversations, rate);
+        } catch (IllegalArgumentException e) {
+            flash.addFlashAttribute("error", e.getMessage());
+            return "redirect:/system-config";
+        }
+        // Who can talk to the bot is access control: record the allowlist transition (ids are
+        // operator-facing identifiers, not secrets) so a widening is traceable.
+        audit.record(AuditAction.SYSTEM_SETTING_SAVE,
+                AuditDetail.of("audit.detail.systemSettingSave", AuditOrigin.of(request),
+                        "ai.bridge.allowed-conversations",
+                        previousAllowlist == null ? "" : previousAllowlist,
+                        allowedConversations == null ? "" : allowedConversations.trim()));
+        flash.addFlashAttribute("message", "msg.ai.bridge.saved");
         return "redirect:/system-config";
     }
 

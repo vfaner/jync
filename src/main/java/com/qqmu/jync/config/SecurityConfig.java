@@ -385,7 +385,8 @@ public class SecurityConfig {
                 // The drain endpoint is called by a pod hook, which cannot carry a CSRF token.
                 // Its shared secret (X-Jync-Drain-Token) is the replacement: a web page on the
                 // node cannot read the container's environment.
-                .csrf(csrf -> csrf.ignoringRequestMatchers("/api/cluster/drain", "/open-api/**"))
+                .csrf(csrf -> csrf.ignoringRequestMatchers("/api/cluster/drain", "/open-api/**",
+                        "/api/integrations/dingtalk/**"))
 
                 .authorizeHttpRequests(reg -> reg
                         .requestMatchers(PUBLIC).permitAll()
@@ -394,6 +395,9 @@ public class SecurityConfig {
                         // above the blanket POST rule below, which would otherwise demand an
                         // admin role from the very person trying to log in.
                         .requestMatchers(HttpMethod.POST, "/login/oa").permitAll()
+                        // 钉钉机器人回调：平台没有会话，入口只信签名（见 DingTalkRobotBridge）。
+                        .requestMatchers(HttpMethod.POST, "/api/integrations/dingtalk/**")
+                        .permitAll()
                         .requestMatchers("/login/otp").permitAll()
 
                         // Both roles must be able to POST here. This has to precede the blanket

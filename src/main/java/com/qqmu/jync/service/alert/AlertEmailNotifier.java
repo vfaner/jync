@@ -86,21 +86,28 @@ public class AlertEmailNotifier {
 
     /** The test-button face: the caller gets the transport's own verdict back. */
     public Delivery sendTest(SmtpSettings settings, String subject, String text) {
-        Delivery delivery;
-        try {
-            deliver(settings, subject, text);
-            delivery = new Delivery(Instant.now(), true, null);
-        } catch (Exception e) {
-            if (e instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
-            delivery = new Delivery(Instant.now(), false, detailOf(e, settings));
-        }
+        Delivery delivery = deliverQuiet(settings, subject, text);
         lastDelivery.set(delivery);
         if (!delivery.ok()) {
             warnOnce(settings, delivery.detail());
         }
         return delivery;
+    }
+
+    /**
+     * Synchronous delivery that leaves the "last delivery" line alone: the AI digest needs the
+     * verdict, but that line belongs to real alerts.
+     */
+    public Delivery deliverQuiet(SmtpSettings settings, String subject, String text) {
+        try {
+            deliver(settings, subject, text);
+            return new Delivery(Instant.now(), true, null);
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            return new Delivery(Instant.now(), false, detailOf(e, settings));
+        }
     }
 
     /**

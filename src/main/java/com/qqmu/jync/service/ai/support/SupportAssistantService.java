@@ -537,7 +537,7 @@ public class SupportAssistantService {
 
     public void ask(AccessGuard actor, String language, SupportChatRequest request,
                     SupportSink sink) {
-        ask(actor, language, request, sink, () -> false);
+        askWithToolFilter(actor, language, request, sink, () -> false, name -> true);
     }
 
     /**
@@ -548,6 +548,14 @@ public class SupportAssistantService {
      */
     public void ask(AccessGuard actor, String language, SupportChatRequest request,
                     SupportSink sink, BooleanSupplier cancelled) {
+        askWithToolFilter(actor, language, request, sink, cancelled, name -> true);
+    }
+
+    /** The implementation; {@code toolFilter} narrows the offered tool list (read-only chat). */
+    public void askWithToolFilter(AccessGuard actor, String language,
+                                  SupportChatRequest request, SupportSink sink,
+                                  BooleanSupplier cancelled,
+                                  java.util.function.Predicate<String> toolFilter) {
         long started = System.currentTimeMillis();
         List<String> usedTools = new ArrayList<>();
         boolean ok = false;
@@ -570,7 +578,7 @@ public class SupportAssistantService {
             turns.add(AiChatClient.Turn.user(message));
             ToolContext ctx = new ToolContext(actor, language);
 
-            List<AiChatClient.ToolSpec> tools = specs(actor);
+            List<AiChatClient.ToolSpec> tools = specs(actor, toolFilter);
             boolean toolMode = !tools.isEmpty();
             boolean announcedFallback = false;
             boolean nudged = false;
@@ -741,7 +749,11 @@ public class SupportAssistantService {
                     String callId = callId(call, i);
                     String labelKey = "support.tool." + call.name();
                     sink.tool(callId, call.name(), labelKey, SupportSink.ToolState.RUNNING);
-                    String rawOutput = registry.execute(call.name(), call.argumentsJson(), ctx);
+                    // The filter is a hard gate too: a name outside the offered list must
+                    // not execute even if the model invents one.
+                    String rawOutput = toolFilter.test(call.name())
+                            ? registry.execute(call.name(), call.argumentsJson(), ctx)
+                            : "{\"error\":\"tool not available in this channel\"}";
                     String output = rawOutput;
                     // These root fields are protocol, not evidence: a capped wrapper would
                     // erase the error marker, the draft token or the confirmation token. A
@@ -1027,15 +1039,19 @@ public class SupportAssistantService {
         return call.id() == null || call.id().isBlank() ? call.name() + "#" + index : call.id();
     }
 
-    private List<AiChatClient.ToolSpec> specs(AccessGuard actor) {
+    private List<AiChatClient.ToolSpec> specs(AccessGuard actor,
+                                              java.util.function.Predicate<String> toolFilter) {
         List<AiChatClient.ToolSpec> specs = new ArrayList<>();
         for (Map<String, Object> def : registry.definitions(actor)) {
             @SuppressWarnings("unchecked")
             Map<String, Object> fn = (Map<String, Object>) def.get("function");
             @SuppressWarnings("unchecked")
             Map<String, Object> params = (Map<String, Object>) fn.get("parameters");
-            specs.add(new AiChatClient.ToolSpec((String) fn.get("name"),
-                    (String) fn.get("description"), params));
+            String name = (String) fn.get("name");
+            if (!toolFilter.test(name)) {
+                continue;
+            }
+            specs.add(new AiChatClient.ToolSpec(name, (String) fn.get("description"), params));
         }
         return specs;
     }

@@ -44,6 +44,9 @@ public interface EtlRunRepository extends JpaRepository<EtlRun, Long>,
      */
     long countByOccurredAtBetween(Instant from, Instant to);
 
+    /** The digest needs the number, not two hundred entity rows. */
+    long countBySuccessFalseAndOccurredAtAfter(Instant since);
+
     @Query("select new com.qqmu.jync.repository.EtlRunSummary("
             + "count(r), coalesce(sum(case when r.success = true then 1 else 0 end), 0), "
             + "coalesce(sum(r.affectedRows), 0)) from EtlRun r "

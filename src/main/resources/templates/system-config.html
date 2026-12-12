@@ -623,106 +623,6 @@
                 </div>
             </div>
 
-            <!-- 诊断包：POST 下载 zip，CSRF 由 Thymeleaf 表单自动注入。整页仅管理员可访问，
-                 所以不需要再按角色判断。 -->
-            <div class="card" data-sc-group="ops">
-                <div class="card-head">
-                    <h2><svg class="ico"><use href="#download"/></svg>
-                        <span th:text="#{systemConfig.diagnostics}">Diagnostics bundle</span></h2>
-                    <span class="hint" th:text="#{systemConfig.diagnosticsHint}">For support</span>
-                </div>
-                <div class="card-body">
-                    <p class="small soft" style="margin:0 0 16px"
-                       th:text="#{systemConfig.diagnosticsNote}">note</p>
-                    <form method="post" th:action="@{/api/diagnostics/bundle}" data-download>
-                        <button type="submit" class="btn btn-primary btn-sm">
-                            <svg class="ico"><use href="#download"/></svg>
-                            <span th:text="#{systemConfig.diagnosticsDownload}">Download bundle</span>
-                        </button>
-                    </form>
-                </div>
-            </div>
-
-            <!-- 更新检查：关闭后不再向 GitHub / Gitee 发起任何请求（启动预热、导航圆点、
-                 看板升级提醒一起停下）。与强制 HTTPS 不同，这个开关双向都安全：关掉只是
-                 少了提示，没有可被锁死的恢复路径。配置文件显式设置时固定，页面只读。 -->
-            <div class="card" data-sc-group="ops">
-                <div class="card-head">
-                    <h2><svg class="ico"><use href="#arrow-clockwise"/></svg>
-                        <span th:text="#{systemConfig.updateCheck}">Update check</span></h2>
-                </div>
-                <div class="card-body">
-                    <dl class="dl pairs">
-                        <div class="kv">
-                            <dt th:text="#{systemConfig.updateCheckCurrent}">Current state</dt>
-                            <dd>
-                                <span class="chip chip-ok" th:if="${updateCheck.enabled}"
-                                      th:text="#{systemConfig.updateCheckOn}">On</span>
-                                <span class="chip" th:unless="${updateCheck.enabled}"
-                                      th:text="#{systemConfig.updateCheckOff}">Off</span>
-                            </dd>
-                        </div>
-                        <div class="kv">
-                            <dt th:text="#{systemConfig.updateCheckSource}">Source</dt>
-                            <dd>
-                                <span class="chip" th:if="${updateCheck.source.name() == 'CONFIG'}"
-                                      th:text="#{systemConfig.updateCheckSourceConfig}">Configuration file</span>
-                                <span class="chip" th:if="${updateCheck.source.name() == 'DATABASE'}"
-                                      th:text="#{systemConfig.updateCheckSourceDatabase}">Set on this page</span>
-                                <span class="chip" th:if="${updateCheck.source.name() == 'DEFAULT'}"
-                                      th:text="#{systemConfig.updateCheckSourceDefault}">Default</span>
-                            </dd>
-                        </div>
-                    </dl>
-                    <p class="help" th:text="#{systemConfig.updateCheckHelp}">When off, no requests are made to GitHub or Gitee and the update prompts disappear.</p>
-                    <p class="help" th:if="${updateCheckConfigControlled}"
-                       th:text="#{systemConfig.updateCheckPinned}">This switch is pinned by the configuration file and cannot be changed here.</p>
-                    <div class="btn-row" style="margin-top:16px">
-                        <form method="post" data-ajax-save th:action="@{/system-config/update-check}">
-                            <input type="hidden" name="enabled" th:value="${!updateCheck.enabled}"/>
-                            <button class="btn btn-sm" type="submit"
-                                    th:classappend="${updateCheck.enabled} ? 'btn-ghost' : 'btn-primary'"
-                                    th:disabled="${updateCheckConfigControlled}"
-                                    th:text="${updateCheck.enabled} ? #{systemConfig.updateCheckDisable} : #{systemConfig.updateCheckEnable}">Disable</button>
-                        </form>
-                    </div>
-                </div>
-            </div>
-
-            <!-- AI 总开关：关掉后菜单与转写页的 AI 入口一起隐藏，任何 AI 请求都 403。
-                 sync.ai.enabled=false 是部署级硬关，优先级最高，页面开关不可覆盖。 -->
-            <div class="card" data-sc-group="ops">
-                <div class="card-head">
-                    <h2><svg class="ico"><use href="#cpu"/></svg>
-                        <span th:text="#{systemConfig.ai}">AI assistant</span></h2>
-                </div>
-                <div class="card-body">
-                    <dl class="dl pairs">
-                        <div class="kv">
-                            <dt th:text="#{systemConfig.aiCurrent}">Current state</dt>
-                            <dd>
-                                <span class="chip chip-ok" th:if="${aiEnabled}"
-                                      th:text="#{systemConfig.aiOn}">On</span>
-                                <span class="chip" th:unless="${aiEnabled}"
-                                      th:text="#{systemConfig.aiOff}">Off</span>
-                            </dd>
-                        </div>
-                    </dl>
-                    <p class="help" th:text="#{systemConfig.aiHelp}">When off, the AI menu disappears and no AI request is sent.</p>
-                    <p class="help" th:if="${aiHardDisabled}"
-                       th:text="#{systemConfig.aiEnvControlled}">This switch is pinned off by sync.ai.enabled=false and cannot be changed here.</p>
-                    <div class="btn-row" style="margin-top:16px">
-                        <form method="post" data-ajax-save th:action="@{/system-config/ai-enabled}">
-                            <input type="hidden" name="enabled" th:value="${!aiEnabled}"/>
-                            <button class="btn btn-sm" type="submit"
-                                    th:classappend="${aiEnabled} ? 'btn-ghost' : 'btn-primary'"
-                                    th:disabled="${aiHardDisabled}"
-                                    th:text="${aiEnabled} ? #{systemConfig.aiDisable} : #{systemConfig.aiEnable}">Disable</button>
-                        </form>
-                    </div>
-                </div>
-            </div>
-
             <!-- 基线自检：只读清单 + 一键套用推荐值。不宣称"符合等保三级"，只列出软件侧可开启的技术点。 -->
             <div class="card" data-sc-group="hardening">
                 <div class="card-head">
@@ -825,6 +725,164 @@
         </div>
     </div>
 
+            <!-- 诊断与开关：三个短卡片桌面一行三列（窄屏两列/单列）；AI 聊天机器人的表单
+                 内容较长，保持整行在网格下方。 -->
+            <div class="ops-grid">
+            <!-- 诊断包：POST 下载 zip，CSRF 由 Thymeleaf 表单自动注入。整页仅管理员可访问，
+                 所以不需要再按角色判断。 -->
+            <div class="card" data-sc-group="ops">
+                <div class="card-head">
+                    <h2><svg class="ico"><use href="#download"/></svg>
+                        <span th:text="#{systemConfig.diagnostics}">Diagnostics bundle</span></h2>
+                    <span class="hint" th:text="#{systemConfig.diagnosticsHint}">For support</span>
+                </div>
+                <div class="card-body">
+                    <p class="small soft" style="margin:0 0 16px"
+                       th:text="#{systemConfig.diagnosticsNote}">note</p>
+                    <form method="post" th:action="@{/api/diagnostics/bundle}" data-download>
+                        <button type="submit" class="btn btn-primary btn-sm">
+                            <svg class="ico"><use href="#download"/></svg>
+                            <span th:text="#{systemConfig.diagnosticsDownload}">Download bundle</span>
+                        </button>
+                    </form>
+                </div>
+            </div>
+
+            <!-- 更新检查：关闭后不再向 GitHub / Gitee 发起任何请求（启动预热、导航圆点、
+                 看板升级提醒一起停下）。与强制 HTTPS 不同，这个开关双向都安全：关掉只是
+                 少了提示，没有可被锁死的恢复路径。配置文件显式设置时固定，页面只读。 -->
+            <div class="card" data-sc-group="ops">
+                <div class="card-head">
+                    <h2><svg class="ico"><use href="#arrow-clockwise"/></svg>
+                        <span th:text="#{systemConfig.updateCheck}">Update check</span></h2>
+                </div>
+                <div class="card-body">
+                    <dl class="dl pairs">
+                        <div class="kv">
+                            <dt th:text="#{systemConfig.updateCheckCurrent}">Current state</dt>
+                            <dd>
+                                <span class="chip chip-ok" th:if="${updateCheck.enabled}"
+                                      th:text="#{systemConfig.updateCheckOn}">On</span>
+                                <span class="chip" th:unless="${updateCheck.enabled}"
+                                      th:text="#{systemConfig.updateCheckOff}">Off</span>
+                            </dd>
+                        </div>
+                        <div class="kv">
+                            <dt th:text="#{systemConfig.updateCheckSource}">Source</dt>
+                            <dd>
+                                <span class="chip" th:if="${updateCheck.source.name() == 'CONFIG'}"
+                                      th:text="#{systemConfig.updateCheckSourceConfig}">Configuration file</span>
+                                <span class="chip" th:if="${updateCheck.source.name() == 'DATABASE'}"
+                                      th:text="#{systemConfig.updateCheckSourceDatabase}">Set on this page</span>
+                                <span class="chip" th:if="${updateCheck.source.name() == 'DEFAULT'}"
+                                      th:text="#{systemConfig.updateCheckSourceDefault}">Default</span>
+                            </dd>
+                        </div>
+                    </dl>
+                    <p class="help" th:text="#{systemConfig.updateCheckHelp}">When off, no requests are made to GitHub or Gitee and the update prompts disappear.</p>
+                    <p class="help" th:if="${updateCheckConfigControlled}"
+                       th:text="#{systemConfig.updateCheckPinned}">This switch is pinned by the configuration file and cannot be changed here.</p>
+                    <div class="btn-row" style="margin-top:16px">
+                        <form method="post" data-ajax-save th:action="@{/system-config/update-check}">
+                            <input type="hidden" name="enabled" th:value="${!updateCheck.enabled}"/>
+                            <button class="btn btn-sm" type="submit"
+                                    th:classappend="${updateCheck.enabled} ? 'btn-ghost' : 'btn-primary'"
+                                    th:disabled="${updateCheckConfigControlled}"
+                                    th:text="${updateCheck.enabled} ? #{systemConfig.updateCheckDisable} : #{systemConfig.updateCheckEnable}">Disable</button>
+                        </form>
+                    </div>
+                </div>
+            </div>
+
+            <!-- AI 总开关：关掉后菜单与转写页的 AI 入口一起隐藏，任何 AI 请求都 403。
+                 sync.ai.enabled=false 是部署级硬关，优先级最高，页面开关不可覆盖。 -->
+            <div class="card" data-sc-group="ops">
+                <div class="card-head">
+                    <h2><svg class="ico"><use href="#cpu"/></svg>
+                        <span th:text="#{systemConfig.ai}">AI assistant</span></h2>
+                </div>
+                <div class="card-body">
+                    <dl class="dl pairs">
+                        <div class="kv">
+                            <dt th:text="#{systemConfig.aiCurrent}">Current state</dt>
+                            <dd>
+                                <span class="chip chip-ok" th:if="${aiEnabled}"
+                                      th:text="#{systemConfig.aiOn}">On</span>
+                                <span class="chip" th:unless="${aiEnabled}"
+                                      th:text="#{systemConfig.aiOff}">Off</span>
+                            </dd>
+                        </div>
+                    </dl>
+                    <p class="help" th:text="#{systemConfig.aiHelp}">When off, the AI menu disappears and no AI request is sent.</p>
+                    <p class="help" th:if="${aiHardDisabled}"
+                       th:text="#{systemConfig.aiEnvControlled}">This switch is pinned off by sync.ai.enabled=false and cannot be changed here.</p>
+                    <div class="btn-row" style="margin-top:16px">
+                        <form method="post" data-ajax-save th:action="@{/system-config/ai-enabled}">
+                            <input type="hidden" name="enabled" th:value="${!aiEnabled}"/>
+                            <button class="btn btn-sm" type="submit"
+                                    th:classappend="${aiEnabled} ? 'btn-ghost' : 'btn-primary'"
+                                    th:disabled="${aiHardDisabled}"
+                                    th:text="${aiEnabled} ? #{systemConfig.aiDisable} : #{systemConfig.aiEnable}">Disable</button>
+                        </form>
+                    </div>
+                </div>
+            </div>
+
+            </div>
+
+            <!-- 钉钉机器人只读问答：页面保存到元数据库（AppSecret 加密、掩码回显），
+                 未保存过的键回落 sync.ai.bridge.*。回调地址必须公网可达；群自定义机器人
+                 不能接收消息，需要企业内部应用机器人。 -->
+            <div class="card" data-sc-group="ops">
+                <div class="card-head">
+                    <h2><svg class="ico"><use href="#chat-dots"/></svg>
+                        <span th:text="#{ai.bridge.title}">DingTalk robot</span></h2>
+                </div>
+                <div class="card-body">
+                    <p class="help" th:text="#{ai.bridge.note}">Receive DingTalk robot messages and answer read-only.</p>
+                    <form method="post" data-ajax-save th:action="@{/system-config/ai-bridge}">
+                        <label class="switch" style="margin:8px 0 16px">
+                            <input type="checkbox" name="enabled" value="true" th:checked="${bridgeEnabled}">
+                            <span class="track"></span>
+                            <span class="switch-text"><strong th:text="#{ai.bridge.enabledLabel}">Enable</strong></span>
+                        </label>
+                        <div class="grid-2">
+                            <div class="field">
+                                <label for="bridge-app-key" th:text="#{ai.bridge.appKeyLabel}">AppKey</label>
+                                <input class="input" id="bridge-app-key" name="appKey" maxlength="128"
+                                       th:value="${bridgeAppKey}">
+                                <div class="help" th:text="#{ai.bridge.appKeyHint}">AppKey</div>
+                            </div>
+                            <div class="field">
+                                <label for="bridge-app-secret" th:text="#{ai.bridge.appSecretLabel}">AppSecret</label>
+                                <input type="password" class="input" id="bridge-app-secret" name="appSecret"
+                                       maxlength="256" autocomplete="new-password"
+                                       th:value="${bridgeSecretDisplay}">
+                                <div class="help" th:text="#{ai.bridge.appSecretHint}">Secret</div>
+                            </div>
+                        </div>
+                        <div class="grid-2">
+                            <div class="field">
+                                <label for="bridge-allowed" th:text="#{ai.bridge.allowedLabel}">Allowed</label>
+                                <input class="input" id="bridge-allowed" name="allowedConversations"
+                                       maxlength="1024" th:value="${bridgeAllowed}">
+                                <div class="help" th:text="#{ai.bridge.allowedHint}">Allowlist</div>
+                            </div>
+                            <div class="field">
+                                <label for="bridge-rate" th:text="#{ai.bridge.rateLabel}">Rate</label>
+                                <input class="input" id="bridge-rate" name="rateLimitPerMinute"
+                                       type="number" min="1" max="60" th:value="${bridgeRate}">
+                                <div class="help" th:text="#{ai.bridge.rateHint}">1-60</div>
+                            </div>
+                        </div>
+                        <p class="help" th:text="#{ai.bridge.callback}">POST /api/integrations/dingtalk/robot</p>
+                        <div class="btn-row" style="margin-top:12px">
+                            <button class="btn btn-primary btn-sm" type="submit"
+                                    th:text="#{ai.bridge.save}">Save</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
 </div>
 </th:block>
 
