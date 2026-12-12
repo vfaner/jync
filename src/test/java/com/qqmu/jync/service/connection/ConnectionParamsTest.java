@@ -59,6 +59,15 @@ class ConnectionParamsTest {
         assertThatThrownBy(() -> ConnectionParams.merge(null,
                 Map.of("x;useSSL", "false"), List.of()))
                 .hasMessage("error.connection.url.unsafe");
+        // MariaDB runs initSql on every new connection; its local-infile switch is the
+        // server-driven file read. SQL Server and the pg forks name classes/files here.
+        for (String key : List.of("initSql", "allowLocalInfile",
+                "socketFactoryClass", "trustManagerClass", "loggerFile")) {
+            assertThatThrownBy(() -> ConnectionParams.merge(null,
+                    Map.of(key, "x"), List.of()))
+                    .as(key)
+                    .hasMessage("error.connection.url.unsafe");
+        }
     }
 
     @Test

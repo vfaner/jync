@@ -18,9 +18,11 @@ class DataSourceManagerDriverPropsTest {
     }
 
     @Test
-    void oracleGetsTheImplicitStatementCache() {
+    void oracleGetsTheImplicitStatementCacheAndAWiderRowPrefetch() {
         assertThat(DataSourceManager.driverProperties(config(DatabaseType.ORACLE)))
-                .containsEntry("oracle.jdbc.implicitStatementCacheSize", "50");
+                .containsEntry("oracle.jdbc.implicitStatementCacheSize", "50")
+                // Catalog/key/audit statements otherwise fetch Oracle's 10-row default.
+                .containsEntry("defaultRowPrefetch", "500");
     }
 
     @Test

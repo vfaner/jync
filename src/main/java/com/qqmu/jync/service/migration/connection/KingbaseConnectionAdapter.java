@@ -17,6 +17,7 @@ import com.qqmu.jync.dto.MigrationConnectionForm;
 import com.qqmu.jync.model.MigrationConnection;
 import com.qqmu.jync.model.MigrationConnectionAuthType;
 import com.qqmu.jync.model.MigrationConnectionKind;
+import com.qqmu.jync.service.connection.DataSourceManager;
 import com.qqmu.jync.service.migration.MigrationGlob;
 
 /** JDBC access to a KingbaseES target, using the bundled kingbase8 driver. */
@@ -48,6 +49,9 @@ public class KingbaseConnectionAdapter implements MigrationConnectionKindAdapter
         }
         rejectCredentials(baseUrl);
         rejectCredentials(form.getExtraParams());
+        // The same assembled-URL gate the sync connections use: a base URL is pasted
+        // verbatim, so class-loading/file-logging properties can hide in it.
+        DataSourceManager.validateCustomUrl(baseUrl, "migration-connection");
 
         String uriDatabase = databaseInUrl(baseUrl);
         String fieldDatabase = trimToNull(form.getDatabaseName());

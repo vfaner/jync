@@ -63,6 +63,12 @@ Jync 是自托管单体进程：业务数据只在「源库 → Jync 进程内�
 - **外部元数据库没有本地 H2 文件可依附**：此时必须显式设置 `SYNC_CRYPTO_PASSWORD` / `SYNC_CRYPTO_SALT`（建议放 Secret）。未设置时会退回发行包里的公开默认值，`enc:` 只相当于混淆——这是多实例部署最容易被忽略的一条。
 - `data/jync.key` 等同于全部存量凭据的钥匙：不要放进配置包、不要提交到代码仓库，备份数据卷时按密钥材料保护。丢失后只能重新录入连接密码；泄露后应更换所有数据库口令并轮换密钥。
 
+### 3.1.1 JDBC 连接串参数闸
+
+- 预置连接的 `extraParams`、自定义 URL，以及专属迁移（含金仓）的 base URL 走同一套黑名单：会在客户端加载类、读写本地文件或在每条连接上执行 SQL 的参数（`autoDeserialize`、`queryInterceptors`、`socketFactory*`、`allowLoadLocalInfile*`、`allowLocalInfile`、`initSql`、`loggerFile` 等）在保存时拒绝、建连时丢弃；查询键按大小写不敏感且百分号解码后比对，防止编码绕过。
+- 自定义驱动类名与自定义驱动 jar 只有管理员能新增或修改：两者都会触发 `Class.forName` / 类加载。
+- 升级包下载只接受 GitHub / Gitee 官方地址；Webhook URL（含令牌的路径）只记录主机名，不写进日志。
+
 ### 3.2 应用内 TLS
 
 上传的证书与私钥只写入 `./data/tls`，密钥库口令以同一套 `enc:` 机制加密写进边车文件；页面、日志、审计与异常信息都不回显口令。证书不进入配置包，换机时需要重新上传或随数据卷恢复。

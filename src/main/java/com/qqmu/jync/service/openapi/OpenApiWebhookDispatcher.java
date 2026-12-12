@@ -224,6 +224,16 @@ public class OpenApiWebhookDispatcher {
     @org.springframework.beans.factory.annotation.Value("${alert.webhook.allow-private:false}")
     private boolean allowPrivateWebhook;
 
+    /** Host only: the path/query of a webhook URL often contains its secret token. */
+    private static String hostOf(String url) {
+        try {
+            String host = java.net.URI.create(url).getHost();
+            return host == null ? "?" : host;
+        } catch (RuntimeException e) {
+            return "?";
+        }
+    }
+
     private int post(String url, String body, String secret, String eventType, String delivery) {
         // Same guard as the alert webhooks, re-resolved per delivery so a DNS answer cannot
         // be rebound between the save-time check and the send. A refused endpoint counts as
@@ -260,7 +270,9 @@ public class OpenApiWebhookDispatcher {
                     HttpResponse.BodyHandlers.discarding());
             return response.statusCode();
         } catch (RuntimeException | java.io.IOException e) {
-            log.debug("Webhook delivery to {} failed: {}", url, e.toString());
+            // The URL is a bearer credential for many receivers (token in the path); log
+            // only the host, like AlertNotifier.
+            log.debug("Webhook delivery to {} failed: {}", hostOf(url), e.toString());
             return -1;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

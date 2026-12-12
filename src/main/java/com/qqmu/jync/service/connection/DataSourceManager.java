@@ -625,7 +625,13 @@ public class DataSourceManager {
         if (config != null && config.getType() == DatabaseType.ORACLE) {
             // CDC apply 与轮询每轮重备同构语句；Oracle 驱动默认不缓存 PreparedStatement，
             // 隐式缓存省下每次的软解析。纯客户端行为，50 条上限的内存可忽略。
-            return Map.of("oracle.jdbc.implicitStatementCacheSize", "50");
+            // defaultRowPrefetch=500：目录/字典、删除比对与审计这类短查询此前每次只取
+            // 10 行，宽表/多列键要多跑几十个往返；显式 setFetchSize 的流式读不受影响。
+            return Map.of(
+                    "oracle.jdbc.implicitStatementCacheSize", "50",
+                    // OracleConnection.CONNECTION_PROPERTY_DEFAULT_ROW_PREFETCH — the
+                    // unprefixed name is what the driver looks up in the connection props.
+                    "defaultRowPrefetch", "500");
         }
         if (config == null || config.getType() != DatabaseType.MONGODB
                 || !StringUtils.hasText(config.getDatabaseName())) {
@@ -657,6 +663,14 @@ public class DataSourceManager {
             // (CVE-2026-111440 class of issue), and Kingbase/HighGo forks take a class name
             // through socketFactoryArg — same "name a class from the URL" shape.
             "LOGGER", "SOCKETFACTORYARG",
+            // SQL Server's own class-instantiation pair (Util.newInstance for the socket
+            // and trust managers), and Kingbase/pg-forks' file-backed logger.
+            "SOCKETFACTORYCLASS", "SOCKETFACTORYCONSTRUCTORARG",
+            "TRUSTMANAGERCLASS", "TRUSTMANAGERCONSTRUCTORARG",
+            "LOGGERFILE", "LOGGERLEVEL",
+            // MariaDB/OceanBase run this string as SQL on every new connection, and their
+            // local-infile switch is the server-driven file read (the MySQL key is above).
+            "INITSQL", "ALLOWLOCALINFILE",
             // Credentials belong in the encrypted username/password columns; a plaintext
             // user/password in extraParams or a custom URL would defeat the at-rest crypto.
             "USER", "PASSWORD", "PASSWD", "PWD", "SECRET", "TOKEN", "APIKEY", "API_KEY",

@@ -469,11 +469,11 @@ class UpgradeServiceTest {
 
     // ── split release assets (Gitee's 100 MB per-attachment cap) ────────────────────────
 
-    private static final String PART0_URL = "https://example.invalid/jync.jar.part00";
-    private static final String PART1_URL = "https://example.invalid/jync.jar.part01";
+    private static final String PART0_URL = "https://github.com/jync-test/jync.jar.part00";
+    private static final String PART1_URL = "https://github.com/jync-test/jync.jar.part01";
 
     private static Release splitRelease(String tag) {
-        return new Release(tag, "https://example.invalid/gitee/" + tag, null, "body",
+        return new Release(tag, "https://github.com/jync-test/gitee/" + tag, null, "body",
                 List.of(new Asset("jync.jar.part00", PART0_URL, null),
                         new Asset("jync.jar.part01", PART1_URL, null)),
                 Source.GITEE);
@@ -512,8 +512,8 @@ class UpgradeServiceTest {
         byte[] nextJar = makeFatJar("whole-new-jar-bytes");
         ScriptedDownloader downloader = new ScriptedDownloader();
         downloader.blob = nextJar;
-        feed.release = new Release("v2.0.0", "https://example.invalid/gitee/v2.0.0", null, "body",
-                List.of(new Asset("jync.jar", "https://example.invalid/jync.jar", null, null),
+        feed.release = new Release("v2.0.0", "https://github.com/jync-test/gitee/v2.0.0", null, "body",
+                List.of(new Asset("jync.jar", "https://github.com/jync-test/jync.jar", null, null),
                         new Asset("jync.jar.part00", PART0_URL, null),
                         new Asset("jync.jar.part01", PART1_URL, null)),
                 Source.GITEE);
@@ -523,15 +523,15 @@ class UpgradeServiceTest {
         awaitPhase(svc, UpgradeService.Phase.READY);
 
         assertThat(Files.readAllBytes(jarFile)).isEqualTo(nextJar);
-        assertThat(downloader.requestedUrls).containsExactly("https://example.invalid/jync.jar");
+        assertThat(downloader.requestedUrls).containsExactly("https://github.com/jync-test/jync.jar");
     }
 
     @Test
     void aSplitWithAGapIsRefusedBeforeDownloading() {
         ScriptedDownloader downloader = new ScriptedDownloader();
-        feed.release = new Release("v2.0.0", "https://example.invalid/gitee/v2.0.0", null, "body",
+        feed.release = new Release("v2.0.0", "https://github.com/jync-test/gitee/v2.0.0", null, "body",
                 List.of(new Asset("jync.jar.part00", PART0_URL, null),
-                        new Asset("jync.jar.part02", "https://example.invalid/jync.jar.part02",
+                        new Asset("jync.jar.part02", "https://github.com/jync-test/jync.jar.part02",
                                 null)),
                 Source.GITEE);
         UpgradeService svc = service("1.9.0", downloader);
@@ -1298,10 +1298,10 @@ class UpgradeServiceTest {
 
     private static Release release(Source source, String tag, Long size, String sha256) {
         return new Release(tag,
-                "https://example.invalid/" + source + "/" + tag,
+                "https://github.com/jync-test/" + source + "/" + tag,
                 null, "body",
                 List.of(new Asset("jync.jar",
-                        "https://example.invalid/" + source + "/" + tag + "/jync.jar", size,
+                        "https://github.com/jync-test/" + source + "/" + tag + "/jync.jar", size,
                         sha256)),
                 source);
     }

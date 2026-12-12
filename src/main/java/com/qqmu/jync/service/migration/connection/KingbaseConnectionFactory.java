@@ -27,13 +27,21 @@ public class KingbaseConnectionFactory {
     public String url(MigrationConnection connection) {
         String base = connection.getBaseUrl() == null ? "" : connection.getBaseUrl().trim();
         String extra = stripSeparators(connection, connection.getExtraParams());
+        String url;
         if (extra == null) {
-            return base;
+            url = base;
+        } else {
+            while (base.endsWith("?") || base.endsWith("&")) {
+                base = base.substring(0, base.length() - 1);
+            }
+            url = base + (base.indexOf('?') >= 0 ? '&' : '?') + extra;
         }
-        while (base.endsWith("?") || base.endsWith("&")) {
-            base = base.substring(0, base.length() - 1);
-        }
-        return base + (base.indexOf('?') >= 0 ? '&' : '?') + extra;
+        // The stored base URL is pasted verbatim by the operator and may itself carry the
+        // pgjdbc/Kingbase class-instantiation family (?socketFactory=..., ?loggerFile=...).
+        // validateUrl is the same gate the sync connections use; per-key filtering above
+        // only covers extraParams.
+        DataSourceManager.validateCustomUrl(url, connectionLabel(connection));
+        return url;
     }
 
     /** Users paste parameter lists with a leading {@code ?} or {@code &}; it is not part of it. */

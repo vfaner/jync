@@ -188,7 +188,25 @@ public class DatabaseConfigService {
         // 无关编辑（改 JDBC 参数、改密码）挡住，否则表单保存会无缘无故失败。
         requireAdminForCustomJar(config, existing == null ? null : existing.getCustomJarPath(),
                 actor);
+        requireAdminForCustomDriver(config,
+                existing == null ? null : existing.getCustomDriver(), actor);
         validate(config);
+        // The assembled-URL check below only sees a typed custom URL. A preset connection
+        // stores driver properties in extraParams, and those reach the driver too — refuse an
+        // unsafe key while the operator is still on the form instead of dropping it silently
+        // at the next connection open.
+        if (org.springframework.util.StringUtils.hasText(config.getExtraParams())) {
+            for (String token : config.getExtraParams().trim().split("[&;]")) {
+                if (!org.springframework.util.StringUtils.hasText(token)) {
+                    continue;
+                }
+                int eq = token.indexOf('=');
+                String key = (eq >= 0 ? token.substring(0, eq) : token).trim();
+                String value = eq >= 0 ? token.substring(eq + 1).trim() : "";
+                com.qqmu.jync.service.connection.DataSourceManager
+                        .validatedExtraParam(key, value);
+            }
+        }
         // A custom URL can carry driver properties the extra-param blacklist never sees
         // (plaintext credentials above all). Refuse it here, on the form, instead of letting
         // the connection fail on every open with a runtime-only error.
@@ -283,6 +301,24 @@ public class DatabaseConfigService {
      * Operators may configure built-in drivers, but naming a jar file is an administrator
      * action (the same boundary the system-config import already has).
      */
+    /**
+     * A custom driver class name is loaded reflectively (static initializers included), so
+     * changing it is as powerful as changing the jar path: admin-only.
+     */
+    private static void requireAdminForCustomDriver(DatabaseConfig config, String storedDriver,
+                                                    AccessGuard actor) {
+        if (config == null || actor == null) {
+            return;
+        }
+        String driver = config.getCustomDriver();
+        if (driver == null || driver.isBlank()
+                || driver.trim().equals(storedDriver == null ? null : storedDriver.trim())
+                || actor.isAdmin()) {
+            return;
+        }
+        throw new IllegalArgumentException("error.connection.driver.adminOnly");
+    }
+
     private static void requireAdminForCustomJar(DatabaseConfig config, String storedJarPath,
                                                  AccessGuard actor) {
         if (config == null || actor == null) {

@@ -41,6 +41,7 @@ import org.springframework.util.StringUtils;
 import com.qqmu.jync.config.DeploymentMode;
 import com.qqmu.jync.config.I18nConfig;
 import com.qqmu.jync.service.version.ArtifactComparison;
+import com.qqmu.jync.service.version.JarArtifactComparison;
 import com.qqmu.jync.service.version.ReleaseFeed;
 import com.qqmu.jync.service.version.ReleaseFeed.Asset;
 import com.qqmu.jync.service.version.ReleaseFeed.Release;
@@ -551,6 +552,15 @@ public class UpgradeService {
                                     Source source) {
         Path part = jar.resolveSibling(jar.getFileName() + PART_SUFFIX);
         try {
+            // The URLs arrive in feed JSON. The artifact comparison already refuses to probe
+            // an untrusted host; the download must apply the same allowlist, or a tampered
+            // feed could point the admin-triggered fetch (and the jar swap) at any host.
+            for (Asset asset : assets) {
+                if (!JarArtifactComparison.isTrustedDownloadUrl(asset.url())) {
+                    throw new LocalizedFailure(new Localized(
+                            "upgrade.failed.untrustedSource", asset.url()), null);
+                }
+            }
             Files.deleteIfExists(part);
             long declared = declaredBytes(assets);
             long before = 0L;

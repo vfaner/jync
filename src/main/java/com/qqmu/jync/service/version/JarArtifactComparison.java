@@ -118,7 +118,7 @@ public class JarArtifactComparison implements ArtifactComparison {
      * Only the two mirrors this app ships from. The URL arrives in feed JSON and the probe
      * sends a request to it, so anything else — a typo, a hostile payload — stays untouched.
      */
-    static boolean isTrustedDownloadUrl(String url) {
+    public static boolean isTrustedDownloadUrl(String url) {
         if (url == null) {
             return false;
         }
