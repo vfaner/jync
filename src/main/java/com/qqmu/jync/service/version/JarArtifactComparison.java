@@ -10,8 +10,12 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.Map;
 import java.util.OptionalLong;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -22,9 +26,12 @@ import lombok.extern.slf4j.Slf4j;
 /**
  * Compares the running jar with a release's published {@code jync.jar}.
  *
- * <p>Two signals, in order of strength:
+ * <p>Three signals, in order of strength:
  * <ol>
  *   <li>the asset's SHA-256 — GitHub reports it in {@code digest}; equality of bytes is exact;</li>
+ *   <li>the official site's {@code release-artifact.json} — we publish it ourselves for the
+ *       release, so it gives the same exact answer when the GitHub feed is unreachable (the
+ *       Chinese mirror API has no digest);</li>
  *   <li>the download URL's {@code Content-Length} — Gitee's API publishes neither digest nor
  *       size, so a HEAD is the only thing left. Different size proves different bytes; the same
  *       size is assumed to mean the same upload (same-size-different-bytes is missed, which is
@@ -48,9 +55,27 @@ public class JarArtifactComparison implements ArtifactComparison {
     private record Identity(long sizeBytes, String sha256) {
     }
 
+    /** SHA-256 the official site publishes for a version, or null when unavailable. */
+    @FunctionalInterface
+    public interface OfficialDigestProbe {
+        String sha256(String version);
+    }
+
+    /** Fixed same-origin-as-our-site manifest; never user input, so no SSRF surface. */
+    static final String OFFICIAL_ARTIFACT_URL =
+            "https://jync.qqmu.com/release-artifact.json";
+
+    private static final long OFFICIAL_CACHE_MS = 10 * 60_000L;
+    private static final long OFFICIAL_MISS_CACHE_MS = 60_000L;
+    private static final Pattern JSON_VERSION = Pattern.compile(
+            "\"version\"\\s*:\\s*\"([^\"]*)\"");
+    private static final Pattern JSON_SHA = Pattern.compile(
+            "\"sha256\"\\s*:\\s*\"([0-9a-fA-F]{64})\"");
+
     private final Supplier<Path> jarLocation;
     private final boolean enabled;
     private final SizeProbe sizeProbe;
+    private final OfficialDigestProbe officialDigest;
 
     /** Computed on first use — hashing ~80 MB belongs off the boot path, not on every check. */
     private volatile Identity identity;
@@ -58,9 +83,15 @@ public class JarArtifactComparison implements ArtifactComparison {
 
     public JarArtifactComparison(Supplier<Path> jarLocation, boolean enabled,
                                  SizeProbe sizeProbe) {
+        this(jarLocation, enabled, sizeProbe, version -> null);
+    }
+
+    public JarArtifactComparison(Supplier<Path> jarLocation, boolean enabled,
+                                 SizeProbe sizeProbe, OfficialDigestProbe officialDigest) {
         this.jarLocation = jarLocation;
         this.enabled = enabled;
         this.sizeProbe = sizeProbe;
+        this.officialDigest = officialDigest == null ? version -> null : officialDigest;
     }
 
     @Override
@@ -79,6 +110,12 @@ public class JarArtifactComparison implements ArtifactComparison {
         if (StringUtils.hasText(asset.sha256())) {
             return asset.sha256().trim().equalsIgnoreCase(local.sha256())
                     ? Result.SAME : Result.DIFFERENT;
+        }
+        // The mirror APIs carry no digest. The site manifest does, and is fetched with a
+        // short timeout; anything missing or malformed falls through to the byte count.
+        String official = officialDigest.sha256(release.tag());
+        if (official != null) {
+            return official.equalsIgnoreCase(local.sha256()) ? Result.SAME : Result.DIFFERENT;
         }
         Long remoteSize = sizeProbe.contentLength(asset.url());
         if (remoteSize == null) {
@@ -176,11 +213,88 @@ public class JarArtifactComparison implements ArtifactComparison {
         };
     }
 
+    /**
+     * Fetches and caches the official artifact manifest. The version must match the release
+     * being compared: a lagging site (still showing the previous release) must never answer
+     * for the current one. Positive answers live 10 minutes, misses 1 minute.
+     */
+    static OfficialDigestProbe officialDigestProbe(Duration timeout) {
+        Map<String, CachedDigest> cache = new ConcurrentHashMap<>();
+        HttpClient http = HttpClient.newBuilder().connectTimeout(timeout).build();
+        return version -> {
+            String wanted = normalizeVersion(version);
+            if (wanted == null) {
+                return null;
+            }
+            long now = System.currentTimeMillis();
+            CachedDigest cached = cache.get(wanted);
+            if (cached != null && now - cached.at < (cached.sha == null
+                    ? OFFICIAL_MISS_CACHE_MS : OFFICIAL_CACHE_MS)) {
+                return cached.sha;
+            }
+            String sha = fetchOfficialDigest(http, timeout, wanted);
+            cache.put(wanted, new CachedDigest(sha, now));
+            return sha;
+        };
+    }
+
+    private record CachedDigest(String sha, long at) {
+    }
+
+    private static String fetchOfficialDigest(HttpClient http, Duration timeout,
+                                              String version) {
+        try {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(OFFICIAL_ARTIFACT_URL))
+                    .timeout(timeout)
+                    .header("User-Agent", "jync-update-check")
+                    .GET()
+                    .build();
+            var response = http.send(request, BodyHandlers.ofString(
+                    java.nio.charset.StandardCharsets.UTF_8));
+            if (response.statusCode() != 200) {
+                return null;
+            }
+            return parseOfficialDigest(response.body(), version);
+        } catch (Exception e) {
+            log.debug("Artifact comparison: official manifest fetch failed: {}", e.toString());
+            return null;
+        }
+    }
+
+    /** Parses the manifest body; package-private so the field/version rules are testable. */
+    static String parseOfficialDigest(String body, String version) {
+        if (body == null || body.length() > 4096) {
+            return null;
+        }
+        Matcher v = JSON_VERSION.matcher(body);
+        Matcher s = JSON_SHA.matcher(body);
+        if (!v.find() || !s.find()) {
+            return null;
+        }
+        String wanted = normalizeVersion(version);
+        if (wanted == null || !wanted.equals(normalizeVersion(v.group(1)))) {
+            return null;
+        }
+        return s.group(1).toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private static String normalizeVersion(String version) {
+        if (version == null) {
+            return null;
+        }
+        String v = version.trim();
+        if (v.startsWith("v") || v.startsWith("V")) {
+            v = v.substring(1);
+        }
+        return v.isEmpty() ? null : v;
+    }
+
     @Component
     public static class Bean extends JarArtifactComparison {
         public Bean(@Value("${app.update-check.match-artifact:true}") boolean enabled,
                     @Value("${app.update-check.timeout-ms:5000}") long timeoutMs) {
-            super(RunningJar::locate, enabled, httpProbe(Duration.ofMillis(timeoutMs)));
+            super(RunningJar::locate, enabled, httpProbe(Duration.ofMillis(timeoutMs)),
+                    officialDigestProbe(Duration.ofMillis(timeoutMs)));
         }
     }
 

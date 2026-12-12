@@ -24,7 +24,7 @@ Jync 是自托管单体进程：业务数据只在「源库 → Jync 进程内�
 
 | 去向 | 触发条件 | 默认 | 发出的内容 | 关闭方式 |
 |---|---|---|---|---|
-| `api.github.com` / `api.gitee.com` | 启动后与页面上的版本检查 | **开启** | 仅 HTTPS GET 读取 Release 元数据；带固定 `User-Agent: jync-update-check`，不含业务数据、主机名或账号 | `APP_UPDATE_CHECK_ENABLED=false`（`app.update-check.enabled`） |
+| `api.github.com` / `api.gitee.com` / `jync.qqmu.com/release-artifact.json` | 启动后与页面上的版本检查；官网清单只在 Release 没带 digest（如 Gitee 回退）时用于同版本精确比对 | **开启** | 仅 HTTPS GET 读取 Release 元数据或官网公开制品清单（version / sha256 / sizeBytes）；带固定 `User-Agent: jync-update-check`，不含业务数据、主机名或账号 | `APP_UPDATE_CHECK_ENABLED=false`（`app.update-check.enabled`） |
 | 管理员配置的告警 Webhook（钉钉 / 企业微信 / 飞书 / 通用 JSON） | 产生告警或恢复通知时，或工作流通知节点触发时（含节点级自定义 Webhook） | 关闭（地址为空） | 告警文本：项目名、表名、失败/积压摘要与计数；通知节点为模板渲染后的消息文本 | 清空告警地址，或停用告警；地址加密存储 |
 | 管理员配置的告警邮件（SMTP） | 产生告警或恢复通知且邮件通道开启时 | 关闭（未配置） | 与 Webhook 同口径的告警文本；SMTP 凭据只发往所配置的邮件服务器 | 关闭邮件通道或清空配置；凭据加密存储 |
 | AI 辅助端点（OpenAI 兼容 / Anthropic / 原生 Ollama） | 仅在**已配置提供方且界面启用**后，用户点击过程转换/诊断、或在运维助手里提问时 | 关闭（无提供方） | 待转换的存储过程/函数 SQL 文本与提示词；运维助手的问题与工具返回的最小字段（见 2.1）；API Key 随请求头发往所配置的端点 | `SYNC_AI_ENABLED=false` 整体下线；或删除提供方配置。纯内网可指向本机 Ollama（`http://127.0.0.1:11434`） |
@@ -32,7 +32,7 @@ Jync 是自托管单体进程：业务数据只在「源库 → Jync 进程内�
 | Elasticsearch / OpenSearch / Easysearch 端点 | 专属迁移预检、索引发现与写入 | 仅管理员配置的端点 | 索引名、settings/mappings、文档内容 | 不创建专属连接即无访问 |
 | 企业统一认证网关（网关头模式 / 回调校验） | 已启用外部认证时 | 关闭 | 认证请求与身份头 | 使用本地登录；相关地址由环境变量配置 |
 
-明确没有的能力：无埋点、无崩溃上报、无远程日志、无 CDN、无外部字体；页面与静态资源全部随包分发，`https://github.com`、`https://gitee.com` 等链接只在用户点击时打开浏览器，程序本身不会请求。会话、审计与版本检查都不上传业务数据。
+明确没有的能力：无埋点、无崩溃上报、无远程日志、无 CDN、无外部字体；页面与静态资源全部随包分发。`https://github.com`、`https://gitee.com` 等链接只在用户点击时打开浏览器；程序自身的出网请求仅限上表的版本检查（含官网制品清单）。会话、审计与版本检查都不上传业务数据。
 
 > 元数据库若换成远程 MySQL/PostgreSQL/Oracle，元数据（含 `enc:` 密文）会离开本机到该数据库，这是管理员选择的部署拓扑，不是隐式外发。
 

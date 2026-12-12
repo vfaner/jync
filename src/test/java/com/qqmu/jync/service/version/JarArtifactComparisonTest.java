@@ -45,10 +45,15 @@ class JarArtifactComparisonTest {
     }
 
     private JarArtifactComparison comparison(boolean enabled, Long headLength) {
+        return comparison(enabled, headLength, version -> null);
+    }
+
+    private JarArtifactComparison comparison(boolean enabled, Long headLength,
+                                             JarArtifactComparison.OfficialDigestProbe official) {
         return new JarArtifactComparison(() -> jar, enabled, url -> {
             probes.incrementAndGet();
             return headLength;
-        });
+        }, official);
     }
 
     private static Release release(Asset... assets) {
@@ -96,6 +101,47 @@ class JarArtifactComparisonTest {
                 .compare(release(new Asset("jync.jar", GITHUB_JAR, null))))
                 .isEqualTo(ArtifactComparison.Result.DIFFERENT);
         assertThat(probes).hasValue(2);
+    }
+
+    @Test
+    void theOfficialManifestGivesAnExactAnswerWhenTheFeedHasNoDigest() throws Exception {
+        String localSha = sha256Of(jar).toUpperCase();
+        JarArtifactComparison same = comparison(true, null, version -> localSha);
+        assertThat(same.compare(release(new Asset("jync.jar", GITHUB_JAR, null))))
+                .isEqualTo(ArtifactComparison.Result.SAME);
+        assertThat(probes).hasValue(0);
+
+        JarArtifactComparison different = comparison(true, null,
+                version -> "ab".repeat(32));
+        assertThat(different.compare(release(new Asset("jync.jar", GITHUB_JAR, null))))
+                .isEqualTo(ArtifactComparison.Result.DIFFERENT);
+        assertThat(probes).hasValue(0);
+    }
+
+    @Test
+    void anOfficialManifestForAnotherVersionDoesNotAnswer() throws Exception {
+        // The probe is asked with the release tag; a lagging site returns null and the byte
+        // count decides instead.
+        JarArtifactComparison cmp = comparison(true, Files.size(jar),
+                version -> "v1.8.0".equals(version) ? null : "ab".repeat(32));
+
+        assertThat(cmp.compare(release(new Asset("jync.jar", GITHUB_JAR, null))))
+                .isEqualTo(ArtifactComparison.Result.SAME);
+        assertThat(probes).hasValue(1);
+    }
+
+    @Test
+    void theOfficialManifestParserRequiresTheSameVersionAndAValidDigest() {
+        String sha = "ab".repeat(32);
+        String body = "{\"version\": \"2.7.2\", \"sha256\": \"" + sha + "\"}";
+
+        assertThat(JarArtifactComparison.parseOfficialDigest(body, "2.7.2")).isEqualTo(sha);
+        // release tags carry the v prefix; the site manifest does not.
+        assertThat(JarArtifactComparison.parseOfficialDigest(body, "v2.7.2")).isEqualTo(sha);
+        assertThat(JarArtifactComparison.parseOfficialDigest(body, "2.7.3")).isNull();
+        assertThat(JarArtifactComparison.parseOfficialDigest(
+                "{\"version\":\"2.7.2\",\"sha256\":\"not-a-hash\"}", "2.7.2")).isNull();
+        assertThat(JarArtifactComparison.parseOfficialDigest("not json", "2.7.2")).isNull();
     }
 
     @Test
