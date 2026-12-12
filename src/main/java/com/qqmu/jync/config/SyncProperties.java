@@ -97,8 +97,8 @@ public class SyncProperties {
          * Rows per commit on the APPEND fast paths (PostgreSQL COPY, SQL Server bulk). Those
          * paths are not resumable, so the only price of a larger segment is a larger replay
          * unit after a crash — while the payoff is proportionally fewer commits, COPY calls
-         * and metadata progress writes. 0 keeps the historical 500-row batch; clamped to
-         * 100..20000.
+         * and metadata progress writes. 0 falls back to {@link SyncProperties#getBatchSize()};
+         * clamped to 100..20000.
          */
         private volatile int bulkBatchSize = 2000;
 

@@ -145,7 +145,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.workflow-coordinators` | `2` | ETL 工作流协调线程数；协调者在其节点占用执行工人期间驻车，所以它限制的是并发活跃 DAG 数而非节点数 |
 | `sync.etl.workflow-retry-delay-ms` | `1000` | 工作流节点失败后到下一次重试的间隔（毫秒）；`0` 立即重试，上限 60000。间隔在节点线程内联等待并占用一个执行池工人：默认池 2 线程下两个节点同时以长间隔重试会推迟其它任务启动，长间隔请同时调大 `sync.etl-pool-size` |
 | `sync.etl.script-timeout-seconds` | `300` | 工作流脚本节点的语句超时（秒）；`0` 交给驱动。取消工作流会同时调用 `Statement.cancel()` |
-| `sync.etl.bulk-batch-size` | `2000` | ETL 的 APPEND 快路径（PG COPY / SQL Server BulkCopy）每次提交的行数；不可续跑路径用更大的段换更少的提交、COPY 调用与进度写入。`0` 回到历史 500 行；夹到 100–20000。其它写入目标不受影响 |
+| `sync.etl.bulk-batch-size` | `2000` | ETL 的 APPEND 快路径（PG COPY / SQL Server BulkCopy）每次提交的行数；不可续跑路径用更大的段换更少的提交、COPY 调用与进度写入。`0` 回落到 `sync.batch-size`；夹到 100–20000。其它写入目标不受影响 |
 | `sync.migration.history-retention-days` | `180` | 专属迁移运行历史（含逐索引明细）保留天数；`0` 不自动清理 |
 
 > 以上四类运行历史的保留天数与工作流重试间隔同时显示在【设置】页（同步默认值卡片），并写入诊断包 `config/sync-settings.json`；排查「运行记录为什么没了」时不必登录主机查看 `application.yml`。

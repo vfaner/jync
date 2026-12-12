@@ -62,14 +62,6 @@ public class OpenGaussDialect extends PostgresDialect {
     }
 
     /**
-     * A native {@code uuid} column is safe here: the connection URL is forced to
-     * {@code stringtype=unspecified} (see {@code DataSourceManager}), so the text Jync reads a
-     * uuid as binds to it. Verified on openGauss 5.0.0 with the bundled 6.0.0-og driver:
-     * insert, uuid-vs-text comparison and {@code ON DUPLICATE KEY UPDATE} all succeed, and
-     * text/varchar2/clob/numeric/date binds are unchanged by the property.
-     */
-
-    /**
      * openGauss has native {@code json}/{@code jsonb}, and its URL is forced to
      * {@code stringtype=unspecified} (the same property that makes native {@code uuid}
      * bindable), so the text Jync reads binds to either column. The other PG-family

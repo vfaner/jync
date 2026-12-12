@@ -237,7 +237,7 @@ sync:
     script-timeout-seconds: 300
     # Rows per commit on the APPEND fast paths (PG COPY / SQL Server bulk). These runs are
     # not resumable, so a larger segment only enlarges the crash replay unit while cutting
-    # commits, COPY calls and progress writes proportionally. 0 keeps the historical 500.
+    # commits, COPY calls and progress writes proportionally. 0 falls back to sync.batch-size.
     bulk-batch-size: 2000
   migration:
     history-retention-days: 180
