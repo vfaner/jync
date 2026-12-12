@@ -31,6 +31,18 @@ class DataSyncServiceCursorOrderTest {
     }
 
     @Test
+    void binaryRowversionCursorsOrderByUnsignedBytes() {
+        byte[] low = new byte[]{0, 0, 0, 1};
+        byte[] high = new byte[]{0, 0, 0, 2};
+        assertThat(DataSyncService.isAfter(high, low)).isTrue();
+        assertThat(DataSyncService.isAfter(low, high)).isFalse();
+        assertThat(DataSyncService.isAfter(new byte[]{0, 0, 0, 1}, new byte[]{0, 0, 0, 1}))
+                .isFalse();
+        // Unsigned comparison: 0xFF is greater than 0x01 in the high byte.
+        assertThat(DataSyncService.isAfter(new byte[]{(byte) 0xFF}, new byte[]{0x01})).isTrue();
+    }
+
+    @Test
     void sentinelsAndFiniteValuesStillOrderAmongThemselves() {
         assertThat(DataSyncService.isAfter("-infinity", "-infinity")).isFalse();
         assertThat(DataSyncService.isAfter(FINITE, FINITE)).isFalse();

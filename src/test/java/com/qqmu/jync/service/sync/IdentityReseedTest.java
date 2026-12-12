@@ -151,19 +151,39 @@ class IdentityReseedTest {
         assertThat(sql).startsWith("SELECT setval(pg_get_serial_sequence(")
                 .contains("\"orders\"")
                 .contains("'ID'")
-                .contains(", 1000, true)")
+                .contains("GREATEST(1000,")
+                .contains("pg_sequence_last_value(")
                 .contains("IS NOT NULL");
     }
 
     @Test
-    void sqlServerReseedsItsIdentityColumn() throws SQLException {
+    void sqlServerReseedsItsIdentityColumnOnlyWhenItIsBehind() throws SQLException {
         when(maxRs.next()).thenReturn(true);
         when(maxRs.getLong(1)).thenReturn(1000L);
+        ResultSet ident = mock(ResultSet.class);
+        when(ident.next()).thenReturn(true);
+        when(ident.getLong(1)).thenReturn(500L);
+        when(ddlStmt.executeQuery(anyString())).thenReturn(ident);
 
         service().reseedIdentityAfterInitialLoad(conn, ordersTable(), sqlServerCtx());
 
-        assertThat(executedDdl().get(0))
-                .isEqualTo("DBCC CHECKIDENT ('[orders]', RESEED, 1000)");
+        List<String> ddl = executedDdl();
+        assertThat(ddl).hasSize(1);
+        assertThat(ddl.get(0)).isEqualTo("DBCC CHECKIDENT ('[orders]', RESEED, 1000)");
+    }
+
+    @Test
+    void sqlServerNeverLowersAnIdentityThatIsAlreadyAhead() throws SQLException {
+        when(maxRs.next()).thenReturn(true);
+        when(maxRs.getLong(1)).thenReturn(1000L);
+        ResultSet ident = mock(ResultSet.class);
+        when(ident.next()).thenReturn(true);
+        when(ident.getLong(1)).thenReturn(2000L);
+        when(ddlStmt.executeQuery(anyString())).thenReturn(ident);
+
+        service().reseedIdentityAfterInitialLoad(conn, ordersTable(), sqlServerCtx());
+
+        verify(ddlStmt, never()).execute(anyString());
     }
 
     @Test

@@ -1746,7 +1746,7 @@ public class SyncEngine {
             // generators on explicit values, so a later application insert would reuse an
             // id that already exists. Advance to MAX(id) after the first load and after any
             // cycle that wrote rows. Best effort and non-fatal.
-            dataSync.reseedIdentityAfterInitialLoad(targetConn, table, ctx);
+            dataSync.reseedIdentityAfterInitialLoad(targetConn, table, ctx, firstLoad);
         }
 
         if (tableResult.getNotice() != null) {

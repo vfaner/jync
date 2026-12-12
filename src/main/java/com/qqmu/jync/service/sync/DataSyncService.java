@@ -942,10 +942,11 @@ public class DataSyncService {
         if (strategy.isPseudoColumn()) {
             // ORA_ROWSCN is never NULL: no margin rows to re-deliver and no keyless-table
             // warning to raise.
-        } else if (table.hasPrimaryKey()) {
+        } else if (table.hasPrimaryKey() && cursorMayBeNull(table, strategy)) {
             // NULL cursor rows cannot belong to any window. Re-deliver them every cycle;
-            // with a primary key the upsert makes the replay a no-op. A NOT NULL cursor
-            // column (or a generated timestamp) removes this cost entirely.
+            // with a primary key the upsert makes the replay a no-op. A declared NOT NULL
+            // cursor column skips the OR entirely — on MySQL/SQL Server the mixed
+            // range/IS NULL predicate can prevent a plain index range scan.
             selectSql += " OR " + cursorCol + " IS NULL";
         } else {
             // A keyless replay would duplicate those rows, so they are left to the
@@ -1805,6 +1806,11 @@ public class DataSyncService {
         }
     }
 
+    /** Unit-test contexts carry no project; the table alone scopes the warning caches. */
+    private static String projectScope(SyncContext ctx) {
+        return ctx.getProject() == null ? "-" : String.valueOf(ctx.projectId());
+    }
+
     /**
      * Tells the operator once per table when the cursor column has no leading index.
      *
@@ -1819,11 +1825,6 @@ public class DataSyncService {
      * what "large" means; 0 turns the advice off with the guard). Indexes created later are
      * not re-checked — the advice has already been given.
      */
-    /** Unit-test contexts carry no project; the table alone scopes the warning caches. */
-    private static String projectScope(SyncContext ctx) {
-        return ctx.getProject() == null ? "-" : String.valueOf(ctx.projectId());
-    }
-
     private void adviseCursorIndexOnce(Connection conn, TableMeta table,
                                        CursorStrategy strategy, SyncContext ctx) {
         String column = strategy.getColumn();
@@ -1969,10 +1970,26 @@ public class DataSyncService {
             return new BigDecimal(candidate.toString())
                     .compareTo(new BigDecimal(reference.toString())) > 0;
         }
+        // SQL Server rowversion/timestamp cursors are byte[]. Arrays.equals on two
+        // references is identity, so the old fallback reported every poll as "moved" and a
+        // regressed MAX as "after" — rewinding the cursor and re-delivering rows.
+        if (candidate instanceof byte[] a && reference instanceof byte[] b) {
+            return java.util.Arrays.compareUnsigned(a, b) > 0;
+        }
         return !candidate.equals(reference);
     }
 
     /** A temporal cursor literal that sorts below every finite value of its column. */
+    private static boolean cursorMayBeNull(TableMeta table, CursorStrategy strategy) {
+        if (strategy == null || strategy.getColumn() == null) {
+            return true;
+        }
+        return table.column(strategy.getColumn())
+                .map(ColumnMeta::isNullable)
+                // Unknown/nullability is absent: stay conservative and keep the OR.
+                .orElse(true);
+    }
+
     private static boolean isMinimumSentinel(Object value) {
         if (!(value instanceof String literal)) {
             return false;
@@ -5625,6 +5642,19 @@ public class DataSyncService {
      */
     public void reseedIdentityAfterInitialLoad(Connection targetConn, TableMeta table,
                                                SyncContext ctx) {
+        // Test/back-compat entry point: treat as a first load (the legacy Oracle path may
+        // recreate its sequence+trigger, which is only safe on a fresh table).
+        reseedIdentityAfterInitialLoad(targetConn, table, ctx, true);
+    }
+
+    /**
+     * @param firstLoad true on the table's first load. Oracle's legacy sequence+trigger
+     *     emulation is only recreated then: the DDL drops and recreates the sequence, and
+     *     doing that on every changed cycle would open a window where concurrent inserts
+     *     collide or reuse ids.
+     */
+    public void reseedIdentityAfterInitialLoad(Connection targetConn, TableMeta table,
+                                               SyncContext ctx, boolean firstLoad) {
         DatabaseType.DialectFamily family = ctx.resolveTargetFamily();
         if (family != DatabaseType.DialectFamily.ORACLE
                 && family != DatabaseType.DialectFamily.POSTGRES
@@ -5654,6 +5684,9 @@ public class DataSyncService {
             return;
         }
 
+        if (family == DatabaseType.DialectFamily.ORACLE && !firstLoad) {
+            return;
+        }
         if (family == DatabaseType.DialectFamily.POSTGRES
                 || family == DatabaseType.DialectFamily.SQLSERVER) {
             // Native SERIAL/IDENTITY does NOT advance on explicit-value inserts (unlike
@@ -5663,11 +5696,14 @@ public class DataSyncService {
             // produces values above the largest existing row. A plain integer key has no
             // sequence/identity: PostgreSQL's WHERE guard skips it, SQL Server's DBCC fails
             // with "no identity column" and is caught below.
+            String qualified = dialect.qualify(ctx.getTargetSchema(), targetTable);
+            if (family == DatabaseType.DialectFamily.SQLSERVER
+                    && !sqlServerIdentityBelow(targetConn, qualified, maxId)) {
+                return;
+            }
             String sql = family == DatabaseType.DialectFamily.POSTGRES
-                    ? postgresIdentityReseedSql(dialect.qualify(ctx.getTargetSchema(),
-                            targetTable), identityColumn.getName(), maxId)
-                    : sqlServerIdentityReseedSql(dialect.qualify(ctx.getTargetSchema(),
-                            targetTable), maxId);
+                    ? postgresIdentityReseedSql(qualified, identityColumn.getName(), maxId)
+                    : sqlServerIdentityReseedSql(qualified, maxId);
             try (Statement statement = targetConn.createStatement()) {
                 statement.execute(sql);
                 if (!targetConn.getAutoCommit()) {
@@ -5728,15 +5764,41 @@ public class DataSyncService {
     }
 
     /**
+     * SQL Server: only raise the identity when the generator is below MAX(id). RESEED lower
+     * would reuse ids an uncommitted application transaction already obtained from IDENTITY.
+     */
+    private static boolean sqlServerIdentityBelow(Connection conn, String qualified, long maxId) {
+        try (Statement st = conn.createStatement();
+             java.sql.ResultSet rs = st.executeQuery(sqlServerIdentityCurrentSql(qualified))) {
+            if (!rs.next()) {
+                return false;
+            }
+            long current = rs.getLong(1);
+            return !rs.wasNull() && current < maxId;
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not read IDENT_CURRENT for {}; skipping reseed: {}", qualified,
+                    e.toString());
+            return false;
+        }
+    }
+
+    static String sqlServerIdentityCurrentSql(String qualifiedTable) {
+        return "SELECT IDENT_CURRENT('" + qualifiedTable.replace("'", "''") + "')";
+    }
+
+    /**
      * PostgreSQL: pg_get_serial_sequence resolves the sequence of a SERIAL or identity
-     * column (null when the column has none). The WHERE guard keeps setval from being called
-     * with a null regclass on a plain integer key.
+     * column (null when the column has none). GREATEST against pg_sequence_last_value keeps
+     * the generator monotonic: an application transaction that called nextval but has not
+     * committed yet has advanced it past MAX(id), and setval back to MAX would reuse ids.
+     * The WHERE guard keeps setval from being called with a null regclass on a plain key.
      */
     static String postgresIdentityReseedSql(String qualifiedTable, String column, long maxId) {
         String table = qualifiedTable.replace("'", "''");
         String col = column.replace("'", "''");
         String sequence = "pg_get_serial_sequence('" + table + "', '" + col + "')";
-        return "SELECT setval(" + sequence + ", " + Math.max(maxId, 1) + ", true) WHERE "
+        return "SELECT setval(" + sequence + ", GREATEST(" + Math.max(maxId, 1)
+                + ", COALESCE(pg_sequence_last_value(" + sequence + "), 0)), true) WHERE "
                 + sequence + " IS NOT NULL";
     }
 
