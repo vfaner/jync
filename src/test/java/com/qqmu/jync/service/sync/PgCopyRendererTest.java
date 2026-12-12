@@ -47,4 +47,19 @@ class PgCopyRendererTest {
         assertThat(line).contains("2026-12-11 01:02:03.456");
         assertThat(line).contains(",false,");
     }
+
+    @Test
+    void aStreamedLobValueFailsInsteadOfWritingItsObjectIdentity() {
+        // The COPY gate excludes tables whose values can stream; if a plan/value mismatch
+        // ever slips through, fail the segment rather than write "OneShotLobValue@1a2b"
+        // into a text column.
+        Map<String, Object> row = Map.of("a", 1, "b",
+                com.qqmu.jync.service.lob.LobValues.text("large"),
+                "c", new byte[0], "d", true,
+                "e", java.sql.Timestamp.valueOf("2026-12-11 01:02:03"));
+        org.assertj.core.api.Assertions
+                .assertThatThrownBy(() -> PgCopyRenderer.renderRow(row, ORDER, TYPES))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("streamed LOB");
+    }
 }

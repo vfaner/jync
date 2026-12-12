@@ -65,6 +65,22 @@ final class RowReadPlan {
         return policy;
     }
 
+    /**
+     * Whether any column may come back as a streamed {@code LobValue} for a value above the
+     * inline threshold. The bulk fast paths (COPY / SqlBulkCopy) render or hand off the raw
+     * column values and cannot forward a stream, so they must stay off for such a table.
+     * This is broader than the JDBC LOB types: a PG {@code varchar(n)} with a huge declared
+     * width is a plain VARCHAR whose large values stream too.
+     */
+    boolean mayStreamLobValue() {
+        for (LobReadPolicy.Mode mode : modes) {
+            if (mode != null && mode != LobReadPolicy.Mode.INLINE) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     int size() {
         return columns.size();
     }

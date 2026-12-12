@@ -236,6 +236,14 @@ public class SyncStateWriter {
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public SyncProgress clearCursor(SyncProgress progress) {
+        // Chunk checkpoints are resume points of the load this reset is meant to replace.
+        // Worse, they carry the old cursor column's watermark: a reset triggered by a cursor
+        // column change would otherwise resume the PK ranges (fine) and then write the OLD
+        // column's watermark back as the new cursor, silently skipping every row below it.
+        // A null cursor is the reload signal; deleting the checkpoints makes the reload start
+        // from the first chunk instead of resuming a partial load against a stale watermark.
+        checkpointRepository.deleteByProjectIdAndTableName(
+                progress.getProjectId(), progress.getObjectName());
         progress.setLastSyncValue(null);
         // The null cursor is this method's reload signal; without clearing the marker the
         // "full load produced no cursor" skip would swallow the requested reload.

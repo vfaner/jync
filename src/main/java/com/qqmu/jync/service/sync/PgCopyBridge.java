@@ -3,34 +3,126 @@ package com.qqmu.jync.service.sync;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+import com.qqmu.jync.model.DatabaseType;
 
 /**
- * Reflection bridge to pgjdbc's {@code CopyManager}: the PostgreSQL driver ships in
- * {@code runtime} scope (it is a bundled driver, not a compile dependency), so the COPY
- * fast path must not put {@code org.postgresql} on the compile classpath.
+ * Reflection bridge to the PostgreSQL COPY API: every bundled driver ships in {@code runtime}
+ * scope, so the fast path must not put any of their packages on the compile classpath.
  *
  * <p>COPY is the bulk-load wire protocol: one parse, no per-row protocol round trips, no
  * per-row index maintenance statements — baselines land several times faster than batched
- * INSERTs. Only native PostgreSQL presets are bridged; every other PG-family product fails
- * {@link #available} and keeps the batch path.
+ * INSERTs. Native pgjdbc is bridged; KingbaseES V9 (its driver exposes the same
+ * {@code copy.CopyManager} / {@code CopyIn} API under {@code com.kingbase8}) is bridged too,
+ * verified against a live V9R1C1B25 instance (NULL vs empty string, quotes, embedded newline,
+ * decimal).
+ *
+ * <p>HighGo, Vastbase and openGauss ship the same API surface but are deliberately NOT
+ * enabled: openGauss 5.0 was probed on a live instance and loses the NULL-vs-empty-string
+ * distinction in CSV (a quoted empty string lands as NULL), which would silently corrupt
+ * data. A product joins this list only after the same probe proves it parses the renderer's
+ * CSV exactly like PostgreSQL; until then it keeps the batch path.
+ *
+ * <p>Everything here is discovery, not proof for a future fork: the writer keeps its
+ * per-segment fallback, and after two consecutive COPY failures disables COPY for the rest
+ * of the pass — correctness never depends on a fork implementing the protocol exactly like
+ * pgjdbc.
  */
 public final class PgCopyBridge {
+
+    /** Driver prefixes whose {@code core.BaseConnection} / {@code copy.CopyManager} we bridge. */
+    private static final List<String> DRIVER_PREFIXES = List.of(
+            "org.postgresql", "com.kingbase8", "com.highgo.jdbc",
+            "cn.com.vastbase", "org.opengauss");
+
+    /** Sentinel for "this driver package exists but does not expose a usable COPY API". */
+    private static final Object UNUSABLE = new Object();
+
+    private static final Map<String, Object> HANDLES = new ConcurrentHashMap<>();
 
     private PgCopyBridge() {
     }
 
-    /** True only when the live connection really is pgjdbc and exposes the copy API. */
+    /**
+     * Whether this target product is allowed to take the COPY path at all. Only the presets
+     * whose driver instance was verified to parse the renderer's CSV exactly like PostgreSQL
+     * are listed (see the class comment for the openGauss counter-example). RaseSQL/SeaboxSQL
+     * and a CUSTOM connection with {@code jdbc:postgresql:} resolve to the native driver but
+     * are not validated for COPY, so they keep the batch path (the runtime probe alone cannot
+     * tell them apart from PostgreSQL).
+     */
+    public static boolean familySupported(DatabaseType type) {
+        if (type == null) {
+            return false;
+        }
+        return switch (type) {
+            case POSTGRESQL, KINGBASE -> true;
+            default -> false;
+        };
+    }
+
+    /** True only when the live connection really exposes the COPY API of its driver. */
     public static boolean available(Connection conn) {
+        for (String prefix : DRIVER_PREFIXES) {
+            if (!isWrapper(conn, baseClass(prefix))) {
+                continue;
+            }
+            return handlesFor(prefix) != null;
+        }
+        return false;
+    }
+
+    private static Class<?> baseClass(String prefix) {
         try {
-            Class<?> pgConnection = Class.forName("org.postgresql.core.BaseConnection");
-            return conn.isWrapperFor(pgConnection);
-        } catch (ClassNotFoundException | RuntimeException | java.sql.SQLException e) {
+            return Class.forName(prefix + ".core.BaseConnection");
+        } catch (ClassNotFoundException | LinkageError e) {
+            return null;
+        }
+    }
+
+    private static boolean isWrapper(Connection conn, Class<?> base) {
+        if (base == null) {
+            return false;
+        }
+        try {
+            return conn.isWrapperFor(base);
+        } catch (SQLException | RuntimeException e) {
             return false;
         }
     }
 
-    /** Resolved once per JVM: reflection lookups per segment would be pure overhead. */
-    private static volatile Handles HANDLES;
+    /** Resolved once per driver package: reflection lookups per segment would be overhead. */
+    private static Handles handlesFor(String prefix) {
+        Object cached = HANDLES.get(prefix);
+        if (cached == UNUSABLE) {
+            return null;
+        }
+        if (cached instanceof Handles handles) {
+            return handles;
+        }
+        try {
+            Handles handles = new Handles(prefix);
+            Object prior = HANDLES.putIfAbsent(prefix, handles);
+            return prior instanceof Handles existing ? existing : handles;
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException e) {
+            HANDLES.put(prefix, UNUSABLE);
+            return null;
+        }
+    }
+
+    private static Handles handlesFor(Connection conn) {
+        for (String prefix : DRIVER_PREFIXES) {
+            if (isWrapper(conn, baseClass(prefix))) {
+                return handlesFor(prefix);
+            }
+        }
+        return null;
+    }
 
     private static final class Handles {
         final Class<?> baseConnection;
@@ -41,12 +133,12 @@ public final class PgCopyBridge {
         final Method cancelCopy;
         final Method isActive;
 
-        Handles() throws Exception {
-            baseConnection = Class.forName("org.postgresql.core.BaseConnection");
-            Class<?> managerType = Class.forName("org.postgresql.copy.CopyManager");
+        Handles(String prefix) throws ReflectiveOperationException {
+            baseConnection = Class.forName(prefix + ".core.BaseConnection");
+            Class<?> managerType = Class.forName(prefix + ".copy.CopyManager");
             newManager = managerType.getConstructor(baseConnection);
             copyIn = managerType.getMethod("copyIn", String.class);
-            Class<?> copyInType = Class.forName("org.postgresql.copy.CopyIn");
+            Class<?> copyInType = Class.forName(prefix + ".copy.CopyIn");
             // writeToCopy, not write: the CopyIn interface has no single-argument write, and
             // a NoSuchMethodException here would leave the server in COPY-in state.
             writeToCopy = copyInType.getMethod("writeToCopy", byte[].class, int.class, int.class);
@@ -56,21 +148,8 @@ public final class PgCopyBridge {
         }
     }
 
-    private static Handles handles() throws Exception {
-        Handles current = HANDLES;
-        if (current == null) {
-            synchronized (PgCopyBridge.class) {
-                current = HANDLES;
-                if (current == null) {
-                    HANDLES = current = new Handles();
-                }
-            }
-        }
-        return current;
-    }
-
     /** COPY renders values into CSV text; streamed LOBs cannot be materialised that way. */
-    public static boolean hasStreamLobType(java.util.Collection<Integer> types) {
+    public static boolean hasStreamLobType(Collection<Integer> types) {
         for (int type : types) {
             if (type == java.sql.Types.BLOB || type == java.sql.Types.CLOB
                     || type == java.sql.Types.NCLOB || type == java.sql.Types.LONGVARCHAR
@@ -82,9 +161,28 @@ public final class PgCopyBridge {
         return false;
     }
 
+    /**
+     * Whether any column is a fixed/variable binary type. Native PostgreSQL takes bytea as
+     * {@code \x} hex in CSV; the forks usually do too, but openGauss's A-compatibility
+     * {@code blob} has its own parser. Non-native targets therefore skip COPY for a table
+     * with a binary column rather than gambling on that parser (the batch path binds bytes).
+     */
+    public static boolean hasBinaryType(Collection<Integer> types) {
+        for (int type : types) {
+            if (type == java.sql.Types.BINARY || type == java.sql.Types.VARBINARY
+                    || type == java.sql.Types.LONGVARBINARY || type == java.sql.Types.BLOB) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Streams CSV lines through {@code COPY ... FROM STDIN CSV}; returns the row count. */
     public static long copyInCsv(Connection conn, String sql, Iterable<byte[]> lines) throws Exception {
-        Handles h = handles();
+        Handles h = handlesFor(conn);
+        if (h == null) {
+            throw new SQLException("COPY is not supported by this target driver");
+        }
         Object pgConn = conn.unwrap(h.baseConnection);
         Object manager = h.newManager.newInstance(pgConn);
         Object copyIn = h.copyIn.invoke(manager, sql);

@@ -152,7 +152,12 @@ lsof -nP -p <pid> -iTCP -sTCP:ESTABLISHED
 | kafka-clients | 3.9.2 | 已修 GHSA-5qcv（<3.9.2 的缓冲池竞态） |
 | mysql-connector-j | 8.4.0 | 已修 GHSA-m6vm（<8.2.0）；真库冒烟验证元数据/时间精度/binlog 探测行为不变 |
 | bcprov-jdk18on | 1.87 | 已修 GHSA-9pwp/qp49（<1.85）；本品仅用 SM4/SM3，证书链/ASN.1 路径不使用 |
-| commons-beanutils | 1.11.0（钉） | 已修 GHSA-wxr5（≤1.10.1）；经 rocketmq-common→commons-validator 传入 |
+| commons-beanutils | 1.11.0（钉） | 已修 GHSA-wxr5（≤1.10.1）；经 rocketmq-common→commons-validator 传入。2026-12 复扫发现钉版条目曾被误删、线上实际为 1.9.4，已恢复并验证 |
+| snappy-java | 1.1.10.12（钉） | 已修 GHSA-gwq9/xqrx（≤1.1.10.8 堆溢出/JVM 崩溃）；Kafka 源解压对端数据，必须保持最新 |
+| lz4-java（at.yawk 分支） | 1.16.0（钉） | 上游 org.lz4 1.8.0 停更且有 8 条告警；经 kafka 已用的 yawkat 分支提供同包名实现，rocketmq 链路的 org.lz4 已排除 |
+| mariadb-java-client | 3.5.11 | 已修 3.5.10 的 XA 恢复/LOAD DATA/字符集/堆分配四条告警 |
+| fastjson（1.x） | **已移除** | RocketMQ 拉到 5.5.1 后 remoting/common 改用 fastjson2 2.0.63；1.2.83 的 GHSA-crf3-v9rr-v7hj（默认配置 RCE，1.x 无修复版）随之消失。5.5.1 已把 ACL 客户端类并入 rocketmq-client，单独的 rocketmq-acl 依赖删除；rocksdbjni/OTel/OkHttp 仍在排除清单里 |
+| fastjson2 | 2.0.63（rocketmq 传入） | OSV 无在榜公告；仅解析 broker 协议帧，业务载荷不走它 |
 | h2 | 2.3.232（v2.7.2 起） | 在榜公告已清；2.1 存量库首启自动迁移（旧引擎导出→新引擎重放→行数校验→原子替换，备份 `*.mv.db.backup-2.1`），随包内置旧引擎 2–3 个版本后移除 |
 | tomcat-embed / spring-boot / spring / spring-security / jackson(2&3) / netty / logback / log4j / postgresql / thymeleaf / quartz / snakeyaml / rocketmq / httpclient5 / hibernate | 当前版本 | 逐条比对公告范围，均不受影响（多为修复版或更晚） |
 | commons-compress 1.24.0 | 仅 test 域（testcontainers） | 不随包发布；medium 级，未处理 |

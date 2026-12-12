@@ -9,7 +9,7 @@
     <title th:text="|#{login.otp.title} · #{app.title}|">Two-factor · Jync</title>
     <script th:replace="~{fragments/theme-bootstrap :: script}"></script>
     <link rel="icon" type="image/svg+xml" th:href="@{/vendor/favicon.svg}">
-    <link rel="stylesheet" th:href="@{/css/app.css(v=${appVersion})}">
+    <link rel="stylesheet" th:href="@{/css/app.css(v=${assetVersion})}">
 </head>
 <body class="login-body">
 <th:block th:replace="~{fragments/icons :: sprite}"></th:block>

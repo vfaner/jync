@@ -1202,45 +1202,63 @@ public class ProjectController {
             return;
         }
         model.addAttribute("tableStatuses", tableStatuses);
+        // One pass for every counter: the full-load fragment runs this every 2 seconds, and
+        // a dozen separate stream passes over a project with thousands of tables is pure
+        // CPU while the load is running.
+        long completed = 0;
+        long inProgress = 0;
+        long incomplete = 0;
+        long notStarted = 0;
+        long incRunning = 0;
+        long incPaused = 0;
+        long incError = 0;
+        long incNotStarted = 0;
+        long incLimited = 0;
+        long incWaiting = 0;
+        boolean allDone = !tableStatuses.isEmpty();
+        String inProgressName = null;
+        for (ProjectService.TableSyncStatus status : tableStatuses) {
+            switch (status.state()) {
+                case COMPLETED -> completed++;
+                case IN_PROGRESS -> {
+                    inProgress++;
+                    if (inProgressName == null) {
+                        inProgressName = status.name();
+                    }
+                }
+                case INCOMPLETE -> incomplete++;
+                case NOT_STARTED -> notStarted++;
+            }
+            if (status.state() != ProjectService.SyncState.COMPLETED
+                    || status.fullLoadPercent() == null
+                    || status.fullLoadPercent() != 100) {
+                allDone = false;
+            }
+            switch (status.incremental()) {
+                case RUNNING -> incRunning++;
+                case PAUSED -> incPaused++;
+                case ERROR -> incError++;
+                case NOT_STARTED -> incNotStarted++;
+                case LIMITED -> incLimited++;
+                case WAITING -> incWaiting++;
+            }
+        }
         // Every visible value being exactly 100% makes the column constant noise; only keep
         // it when at least one row still has something to say (a live or partial load).
-        model.addAttribute("fullLoadAllDone", !tableStatuses.isEmpty()
-                && tableStatuses.stream().allMatch(status ->
-                        status.state() == ProjectService.SyncState.COMPLETED
-                                && status.fullLoadPercent() != null
-                                && status.fullLoadPercent() == 100));
-        model.addAttribute("tableStatusCompleted", tableStatuses.stream()
-                .filter(status -> status.state() == ProjectService.SyncState.COMPLETED).count());
-        model.addAttribute("tableStatusInProgress", tableStatuses.stream()
-                .filter(status -> status.state() == ProjectService.SyncState.IN_PROGRESS).count());
-        model.addAttribute("tableStatusIncomplete", tableStatuses.stream()
-                .filter(status -> status.state() == ProjectService.SyncState.INCOMPLETE).count());
-        model.addAttribute("tableStatusNotStarted", tableStatuses.stream()
-                .filter(status -> status.state() == ProjectService.SyncState.NOT_STARTED).count());
-        model.addAttribute("tableStatusIncRunning", tableStatuses.stream()
-                .filter(status -> status.incremental()
-                        == ProjectService.IncrementalState.RUNNING).count());
-        model.addAttribute("tableStatusIncPaused", tableStatuses.stream()
-                .filter(status -> status.incremental()
-                        == ProjectService.IncrementalState.PAUSED).count());
-        model.addAttribute("tableStatusIncError", tableStatuses.stream()
-                .filter(status -> status.incremental()
-                        == ProjectService.IncrementalState.ERROR).count());
-        model.addAttribute("tableStatusIncNotStarted", tableStatuses.stream()
-                .filter(status -> status.incremental()
-                        == ProjectService.IncrementalState.NOT_STARTED).count());
-        model.addAttribute("tableStatusIncLimited", tableStatuses.stream()
-                .filter(status -> status.incremental()
-                        == ProjectService.IncrementalState.LIMITED).count());
-        model.addAttribute("tableStatusIncWaiting", tableStatuses.stream()
-                .filter(status -> status.incremental()
-                        == ProjectService.IncrementalState.WAITING).count());
+        model.addAttribute("fullLoadAllDone", allDone);
+        model.addAttribute("tableStatusCompleted", completed);
+        model.addAttribute("tableStatusInProgress", inProgress);
+        model.addAttribute("tableStatusIncomplete", incomplete);
+        model.addAttribute("tableStatusNotStarted", notStarted);
+        model.addAttribute("tableStatusIncRunning", incRunning);
+        model.addAttribute("tableStatusIncPaused", incPaused);
+        model.addAttribute("tableStatusIncError", incError);
+        model.addAttribute("tableStatusIncNotStarted", incNotStarted);
+        model.addAttribute("tableStatusIncLimited", incLimited);
+        model.addAttribute("tableStatusIncWaiting", incWaiting);
         // Before the first chunk checkpoint there is no full-load row to point at; the
         // progress row created when the table's work started is the best current-table hint.
-        model.addAttribute("tableStatusInProgressName", tableStatuses.stream()
-                .filter(status -> status.state() == ProjectService.SyncState.IN_PROGRESS)
-                .map(ProjectService.TableSyncStatus::name)
-                .findFirst().orElse(null));
+        model.addAttribute("tableStatusInProgressName", inProgressName);
     }
 
     /**

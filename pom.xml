@@ -53,10 +53,45 @@
             <!-- commons-validator (via rocketmq-common) pulls beanutils 1.9.4, which carries
                  GHSA-wxr5-93ph-8wr9 (fixed in 1.11.0). We never deserialize untrusted data
                  with it, but the flagged compile dependency is cheap to pin away. -->
+            <dependency>
+                <groupId>commons-beanutils</groupId>
+                <artifactId>commons-beanutils</artifactId>
+                <version>1.11.0</version>
+            </dependency>
+            <!-- 2026-12 OSV 扫描：snappy 1.1.10.5 有堆溢出/JVM 崩溃修复于 1.1.10.9；
+                 该库用于解 Kafka 源消息（对端数据可被视为不可信）。 -->
+            <dependency>
+                <groupId>org.xerial.snappy</groupId>
+                <artifactId>snappy-java</artifactId>
+                <version>1.1.10.12</version>
+            </dependency>
+            <!-- yawkat 维护分支（kafka 已用）：1.11.2/1.11.4 修了 LZ4 解压越界两洞，
+                 升到当前最新 1.16.0；旧的 org.lz4（不再维护）从 rocketmq 链路排除，
+                 由本分支提供同一套 net.jpountz.lz4 类。 -->
+            <dependency>
+                <groupId>at.yawk.lz4</groupId>
+                <artifactId>lz4-java</artifactId>
+                <version>1.16.0</version>
+            </dependency>
+            <!-- MariaDB Connector/J 3.5.10 的四个告警（XA/LOAD DATA/字符集/堆分配）
+                 均在 3.5.11 修复；4.x 为大版本，先留 3.5 线。 -->
+            <dependency>
+                <groupId>org.mariadb.jdbc</groupId>
+                <artifactId>mariadb-java-client</artifactId>
+                <version>3.5.11</version>
+            </dependency>
         </dependencies>
     </dependencyManagement>
 
     <dependencies>
+        <!-- OSV 修复（堆溢出/JVM 崩溃，修于 1.1.10.9）：kafka 以 runtime 传递引入，
+             depMgmt 的覆盖在本链路未生效，用直接依赖就近钉住。 -->
+        <dependency>
+            <groupId>org.xerial.snappy</groupId>
+            <artifactId>snappy-java</artifactId>
+            <version>1.1.10.12</version>
+            <scope>runtime</scope>
+        </dependency>
         <!-- Boot 4 split the servlet stack out of "web"; "webmvc" is the module name that
              survives, and it resolves to the same set of artifacts. -->
         <dependency>
@@ -176,21 +211,31 @@
         <!--
           RocketMQ target/source uses the classic remoting client. Its published POMs drag
           in the broker/gRPC side of the project, which the remoting protocol never touches:
-          rocketmq-rocksdb (~30 MB native store), the gRPC/protobuf stack behind
-          rocketmq-proto, and the netty-all aggregate (every codec plus QUIC/epoll/kqueue
+          rocketmq-rocksdb/rocksdbjni (~30 MB native store), the gRPC/protobuf stack behind
+          rocketmq-proto, the OpenTelemetry exporters and OkHttp/Kotlin sender in
+          rocketmq-common, and the netty-all aggregate (every codec plus QUIC/epoll/kqueue
           natives for four platforms). Netty is already on the classpath through Lettuce
           with exactly the modules remoting needs, so these are excluded; they together
           remove roughly half the jar. Verified by the RocketMQ unit tests and a live
           nameserver/broker smoke before release.
+
+          5.5.1：remoting/common 从 fastjson 1.2.83 换到 fastjson2（GHSA-crf3-v9rr-v7hj
+          是 fastjson 1.2.68–1.2.83 的默认配置 RCE，1.x 没有修复版本），lz4 换成维护中的
+          at.yawk 分支；ACL 客户端类（AclClientRPCHook / SessionCredentials）也并入
+          rocketmq-client 了，单独的 rocketmq-acl 依赖可以去掉。
         -->
         <dependency>
             <groupId>org.apache.rocketmq</groupId>
             <artifactId>rocketmq-client</artifactId>
-            <version>5.3.2</version>
+            <version>5.5.1</version>
             <exclusions>
                 <exclusion>
                     <groupId>org.apache.rocketmq</groupId>
                     <artifactId>rocketmq-rocksdb</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.rocksdb</groupId>
+                    <artifactId>rocksdbjni</artifactId>
                 </exclusion>
                 <exclusion>
                     <groupId>org.apache.rocketmq</groupId>
@@ -208,15 +253,10 @@
                     <groupId>io.netty</groupId>
                     <artifactId>netty-all</artifactId>
                 </exclusion>
-            </exclusions>
-        </dependency>
-        <dependency>
-            <groupId>org.apache.rocketmq</groupId>
-            <artifactId>rocketmq-acl</artifactId>
-            <version>5.3.2</version>
-            <exclusions>
-                <!-- rocketmq-common also carries the broker's OpenTelemetry stack and its
-                     OkHttp/Kotlin HTTP sender; the remoting client never uses it. -->
+                <exclusion>
+                    <groupId>org.awaitility</groupId>
+                    <artifactId>awaitility</artifactId>
+                </exclusion>
                 <exclusion>
                     <groupId>io.opentelemetry</groupId>
                     <artifactId>*</artifactId>
@@ -233,25 +273,10 @@
                     <groupId>org.jetbrains.kotlin</groupId>
                     <artifactId>*</artifactId>
                 </exclusion>
+                <!-- 5.5.1 已用 at.yawk 分支；保留排除，防止未来 POM 再带回旧实现。 -->
                 <exclusion>
-                    <groupId>org.apache.rocketmq</groupId>
-                    <artifactId>rocketmq-rocksdb</artifactId>
-                </exclusion>
-                <exclusion>
-                    <groupId>org.apache.rocketmq</groupId>
-                    <artifactId>rocketmq-proto</artifactId>
-                </exclusion>
-                <exclusion>
-                    <groupId>io.grpc</groupId>
-                    <artifactId>*</artifactId>
-                </exclusion>
-                <exclusion>
-                    <groupId>com.google.protobuf</groupId>
-                    <artifactId>*</artifactId>
-                </exclusion>
-                <exclusion>
-                    <groupId>io.netty</groupId>
-                    <artifactId>netty-all</artifactId>
+                    <groupId>org.lz4</groupId>
+                    <artifactId>lz4-java</artifactId>
                 </exclusion>
             </exclusions>
         </dependency>
@@ -450,6 +475,14 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- Boot 4 的 starter-test 把 hamcrest 声明为 compile，测试依赖因此被打进运行
+             时 jar；这里用更近的 test 作用域钉住它（测试仍可用 org.hamcrest.Matchers）。 -->
+        <dependency>
+            <groupId>org.hamcrest</groupId>
+            <artifactId>hamcrest</artifactId>
+            <version>3.0</version>
             <scope>test</scope>
         </dependency>
         <!-- Boot 4 moved @WebMvcTest / @AutoConfigureMockMvc out of the generic test starter

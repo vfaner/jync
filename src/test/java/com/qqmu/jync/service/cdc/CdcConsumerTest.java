@@ -1354,4 +1354,23 @@ class CdcConsumerTest {
         assertThat(thread.isAlive()).isFalse();
     }
 
+    /**
+     * The reconnect loop used to charge every handler failure to the deserialization
+     * budget, including a target outage the sink had already classified (and counted in
+     * its own budget). Six such reconnects parked the project and left it parked after the
+     * target recovered.
+     */
+    @Test
+    void aTargetFailureIsNotChargedToTheDeserializationBudget() {
+        assertThat(CdcConsumer.countsAsDeserialization(
+                new SQLException("boom", new java.net.ConnectException("refused")), false))
+                .isFalse();
+        assertThat(CdcConsumer.countsAsDeserialization(new SQLException("disk full"), true))
+                .isFalse();
+        assertThat(CdcConsumer.countsAsDeserialization(
+                new IllegalStateException("unknown binlog event"), false))
+                .isTrue();
+        assertThat(CdcConsumer.countsAsDeserialization(null, false)).isFalse();
+    }
+
 }

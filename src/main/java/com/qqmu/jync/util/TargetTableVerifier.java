@@ -65,7 +65,7 @@ public final class TargetTableVerifier {
         String lookupSchema = lookupName(oracleFamily, false, normalizeSchema(schema));
         String lookupTable = lookupName(oracleFamily, preserveCase, tableName);
         Map<String, TargetColumn> targetTypes = readTargetColumns(conn, lookupSchema, lookupTable,
-                targetType);
+                targetType, preserveCase);
 
         for (ColumnMeta sourceColumn : sourceTable.getColumns()) {
             TargetColumn found = targetTypes.get(sourceColumn.getName().toUpperCase(Locale.ROOT));
@@ -158,7 +158,7 @@ public final class TargetTableVerifier {
         boolean oracleFamily = isOracleFamily(targetType);
         Map<String, TargetColumn> columns = readTargetColumns(conn,
                 lookupName(oracleFamily, false, normalizeSchema(schema)),
-                lookupName(oracleFamily, preserveCase, tableName), targetType);
+                lookupName(oracleFamily, preserveCase, tableName), targetType, preserveCase);
         Map<String, String> names = new LinkedHashMap<>();
         for (Map.Entry<String, TargetColumn> e : columns.entrySet()) {
             names.put(e.getKey(), e.getValue().name());
@@ -183,7 +183,7 @@ public final class TargetTableVerifier {
         boolean oracleFamily = isOracleFamily(targetType);
         Map<String, TargetColumn> columns = readTargetColumns(conn,
                 lookupName(oracleFamily, false, normalizeSchema(schema)),
-                lookupName(oracleFamily, preserveCase, tableName), targetType);
+                lookupName(oracleFamily, preserveCase, tableName), targetType, preserveCase);
         Map<String, String> names = new LinkedHashMap<>();
         for (Map.Entry<String, TargetColumn> e : columns.entrySet()) {
             names.put(e.getKey(), e.getValue().typeName());
@@ -248,7 +248,7 @@ public final class TargetTableVerifier {
         boolean oracleFamily = isOracleFamily(targetType);
         Map<String, TargetColumn> targetTypes = readTargetColumns(conn,
                 lookupName(oracleFamily, false, normalizeSchema(schema)),
-                lookupName(oracleFamily, preserveCase, tableName), targetType);
+                lookupName(oracleFamily, preserveCase, tableName), targetType, preserveCase);
         List<ColumnMeta> missing = new ArrayList<>();
         for (ColumnMeta sourceColumn : sourceTable.getColumns()) {
             if (!targetTypes.containsKey(sourceColumn.getName().toUpperCase(Locale.ROOT))) {
@@ -292,7 +292,7 @@ public final class TargetTableVerifier {
         boolean oracleFamily = isOracleFamily(targetType);
         Map<String, TargetColumn> targetTypes = readTargetColumns(conn,
                 lookupName(oracleFamily, false, normalizeSchema(schema)),
-                lookupName(oracleFamily, preserveCase, tableName), targetType);
+                lookupName(oracleFamily, preserveCase, tableName), targetType, preserveCase);
         List<String> uncomparable = new ArrayList<>();
         for (String column : columns) {
             TargetColumn found = column == null ? null
@@ -423,7 +423,7 @@ public final class TargetTableVerifier {
         boolean oracleFamily = isOracleFamily(targetType);
         Map<String, TargetColumn> columns = readTargetColumns(conn,
                 lookupName(oracleFamily, false, normalizeSchema(schema)),
-                lookupName(oracleFamily, preserveCase, tableName), targetType);
+                lookupName(oracleFamily, preserveCase, tableName), targetType, preserveCase);
         TargetColumn found = columns.get(columnName.toUpperCase(Locale.ROOT));
         return found != null && "YES".equalsIgnoreCase(found.autoIncrement());
     }
@@ -431,7 +431,8 @@ public final class TargetTableVerifier {
     /** Column name (upper-cased) to JDBC type of the target table. Empty when it is absent. */
     private static Map<String, TargetColumn> readTargetColumns(Connection conn, String schema,
                                                                String tableName,
-                                                               DatabaseType targetType)
+                                                               DatabaseType targetType,
+                                                               boolean preserveCase)
             throws SQLException {
         DatabaseMetaData metaData = conn.getMetaData();
         Map<String, TargetColumn> columns = new LinkedHashMap<>();
@@ -453,7 +454,13 @@ public final class TargetTableVerifier {
                 // 敏感的服务器(MySQL on Windows/macOS、SQL Server 默认排序规则)会以磁盘
                 // 上的写法回名,与配置里的大小写不一定一致。
                 String reportedTable = rs.getString("TABLE_NAME");
-                if (reportedTable == null || !reportedTable.equalsIgnoreCase(tableName)) {
+                // 大小写保留的服务器上 orders 与 Orders 是两张表：再用 equalsIgnoreCase
+                // 会把兄弟表的列并进来，缺列判断因此永远不触发。只有折叠大小写的目标
+                // （Oracle/MySQL 常见配置/SQL Server 默认排序规则）才做不敏感比较。
+                boolean sameTable = reportedTable != null && (preserveCase
+                        ? reportedTable.equals(tableName)
+                        : reportedTable.equalsIgnoreCase(tableName));
+                if (!sameTable) {
                     continue;
                 }
                 // COLUMN_NAME 在 JDBC 规范里可空：字典视图残缺的驱动会回一行无名列，直接
@@ -526,7 +533,7 @@ public final class TargetTableVerifier {
         String lookupSchema = lookupName(oracleFamily, false, normalizeSchema(schema));
         String lookupTable = lookupName(oracleFamily, preserveCase, tableName);
         Map<String, TargetColumn> targetColumns = readTargetColumns(conn, lookupSchema, lookupTable,
-                targetType);
+                targetType, preserveCase);
 
         Set<String> sourceNames = new HashSet<>();
         for (ColumnMeta sourceColumn : sourceTable.getColumns()) {

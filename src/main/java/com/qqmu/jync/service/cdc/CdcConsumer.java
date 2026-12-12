@@ -116,6 +116,14 @@ public final class CdcConsumer implements ManagedCdcConsumer {
     private volatile String lastFile;
 
     private final AtomicReference<Throwable> lastFailure = new AtomicReference<>();
+    /**
+     * Set by {@link #transactionSink()} when the TARGET rejected a transaction. The handler
+     * rethrows the same failure, and its own budget (schema-mismatch / apply / connectivity)
+     * already counted it; without this flag the reconnect loop would also spend the
+     * deserialization budget on it and park a target outage under the wrong verdict.
+     */
+    private final java.util.concurrent.atomic.AtomicBoolean targetFailure =
+            new java.util.concurrent.atomic.AtomicBoolean();
     private final AtomicInteger deserializationFailures = new AtomicInteger();
     /** Consecutive writes the target rejected for a column the source has. */
     private final AtomicInteger schemaMismatchFailures = new AtomicInteger();
@@ -303,7 +311,13 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 // TRANSIENT below and reconnects, and one applied transaction resets the
                 // counter to zero).
                 Throwable handlerFailure = handler.takeFailure();
-                if (handlerFailure != null) {
+                boolean fromTarget = targetFailure.getAndSet(false);
+                // Only an unclassified handler failure can be a decode failure: genuine
+                // deserialization failures are also counted by the lifecycle listener, and
+                // a target apply failure already spent its own budget inside the sink.
+                // Counting a target outage here parked the project in ERROR under
+                // DESERIALIZATION_STRIKE_OUT and kept it parked after the target recovered.
+                if (countsAsDeserialization(handlerFailure, fromTarget)) {
                     deserializationFailures.incrementAndGet();
                 }
                 Throwable failure = handlerFailure != null ? handlerFailure : lastFailure.get();
@@ -505,6 +519,17 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 return;
             }
         }
+    }
+
+    /**
+     * Whether a handler failure is charged to the deserialization strike budget. A target
+     * apply failure already spent its own budget inside the sink (schema / apply /
+     * connectivity), so charging it here too parked target outages under
+     * DESERIALIZATION_STRIKE_OUT and kept them parked after recovery.
+     */
+    static boolean countsAsDeserialization(Throwable handlerFailure, boolean fromTarget) {
+        return handlerFailure != null && !fromTarget
+                && !CdcFailureClassifier.isTargetConnectivity(handlerFailure);
     }
 
     /** > 5 consecutive deserialization failures with no successful transaction between. */
@@ -791,6 +816,9 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 }
                 target.commit();
             } catch (SQLException | RuntimeException e) {
+                // Marks the rethrown failure as a target apply failure, so the reconnect loop
+                // does not also charge it to the deserialization budget (see takeFailure).
+                targetFailure.set(true);
                 // The failure is rethrown unchanged: the handler's choke path must still
                 // drop the connection and leave the position untouched. This only makes the
                 // replayed failure visible in the change log together with the DDL that

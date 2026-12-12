@@ -552,7 +552,9 @@ public class DataSyncService {
         // Bound the read by the same watermark, so the load and the cursor agree exactly.
         if (watermark != null) {
             String quotedCursor = KeysetChunker.sqlRef(sourceDialect, strategy);
-            String placeholder = sourceDialect.comparisonPlaceholder(strategy.getJdbcType());
+            // Value-aware: a special literal bound (-infinity / zero date) needs its cast.
+            String placeholder = sourceDialect.comparisonPlaceholder(
+                    strategy.getJdbcType(), upperBound);
             if (strategy.isPseudoColumn()) {
                 // ORA_ROWSCN is never NULL; quoting the pseudo-column would be a syntax error.
                 selectSql += " WHERE " + quotedCursor + " <= " + placeholder;
@@ -848,14 +850,18 @@ public class DataSyncService {
 
         SqlDialect sourceDialect = ctx.getSourceDialect();
         String cursorCol = KeysetChunker.sqlRef(sourceDialect, strategy);
-        String cursorPlaceholder = sourceDialect.comparisonPlaceholder(strategy.getJdbcType());
+        // Value-aware: a special literal bound (-infinity / zero date) needs its cast.
+        String lowerPlaceholder = sourceDialect.comparisonPlaceholder(
+                strategy.getJdbcType(), lastCursor);
+        String upperPlaceholder = sourceDialect.comparisonPlaceholder(
+                strategy.getJdbcType(), upperBound);
         // Half-open lower bound, closed upper bound: each row is delivered exactly once per
         // window, and the closed upper bound is what makes the window immune to concurrent
         // writes arriving mid-read.
         String selectSql = "SELECT * FROM "
                 + sourceDialect.qualify(ctx.getSourceSchema(), table.getName())
-                + " WHERE (" + cursorCol + " > " + cursorPlaceholder
-                + " AND " + cursorCol + " <= " + cursorPlaceholder + ")";
+                + " WHERE (" + cursorCol + " > " + lowerPlaceholder
+                + " AND " + cursorCol + " <= " + upperPlaceholder + ")";
         if (strategy.isPseudoColumn()) {
             // ORA_ROWSCN is never NULL: no margin rows to re-deliver and no keyless-table
             // warning to raise.
@@ -1047,8 +1053,23 @@ public class DataSyncService {
                 // 24h or go negative, which getTime rejects or wraps; cursorToString stores
                 // the literal text and cursorFromString binds it back exactly.
                 return rs.getString(1);
-            case java.sql.Types.DATE:
+            case java.sql.Types.DATE: {
+                // The temporal getter turns special values into sentinels or throws:
+                // PostgreSQL '-infinity' comes back through getDate as a bogus 9055-12-03
+                // (a cursor from which every real date reads as "already delivered"), and
+                // MySQL's legacy zero date throws outright. Read the literal for those two
+                // families; finite values keep the Date binding every other source expects.
+                String literal = rs.getString(1);
+                if (JdbcRowMapper.isPostgresFamily(sourceType)
+                        && JdbcRowMapper.isPostgresInfinity(literal)) {
+                    return literal.trim();
+                }
+                if (JdbcRowMapper.isMysqlSource(sourceType)
+                        && JdbcRowMapper.isZeroDateLiteral(literal)) {
+                    return literal.trim();
+                }
                 return rs.getDate(1);
+            }
             case java.sql.Types.TIMESTAMP:
             case java.sql.Types.TIMESTAMP_WITH_TIMEZONE:
                 // Same zone semantics as the row read: a zone-less TIMESTAMP is a wall
@@ -1697,7 +1718,7 @@ public class DataSyncService {
                                 String quotedColumn, Object cursor, int jdbcType)
             throws SQLException {
         String sql = "SELECT COUNT(*) FROM " + qualifiedTable + " WHERE " + quotedColumn
-                + " <= " + dialect.comparisonPlaceholder(jdbcType);
+                + " <= " + dialect.comparisonPlaceholder(jdbcType, cursor);
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             JdbcUtil.applyQueryTimeout(ps, properties.getQueryTimeoutSeconds());
             JdbcRowMapper.bindParameter(ps, 1, cursor, dialect);
@@ -2517,8 +2538,17 @@ public class DataSyncService {
                 String copySql = properties.isPgCopyBaseline() && insertFirst && !emulated
                         && commitEachBatch
                         && blobColumns.isEmpty() && !hasStreamLobType(typeByColumn)
+                        // 流式读取会把超过内联阈值的大值变成 LobValue，而 COPY 只渲染
+                        // 原始值；宽 VARCHAR（PG varchar(n) 声明宽度很大）不在 JDBC LOB
+                        // 类型里，靠 mayStreamLobValue 才能挡住——否则写进目标的是
+                        // LobValue 的对象标识字符串。
+                        && !readPlan.mayStreamLobValue()
                         && ctx.getTargetConfig() != null
-                        && ctx.getTargetConfig().effectiveType() == DatabaseType.POSTGRESQL
+                        && PgCopyBridge.familySupported(ctx.getTargetConfig().effectiveType())
+                        // 非原生 PG 的二进制列（尤其 openGauss A 兼容 blob）在 CSV 里
+                        // 的解析不保证与 bytea 一致：宁可留在绑定路径。
+                        && (ctx.getTargetConfig().effectiveType() == DatabaseType.POSTGRESQL
+                                || !PgCopyBridge.hasBinaryType(jdbcTypes))
                         ? ctx.getTargetDialect().getCopyInSql(
                                 ctx.getTargetSchema(), targetTable, sqlColumns)
                         : null;
@@ -2529,6 +2559,7 @@ public class DataSyncService {
                         && properties.isMssqlBulkBaseline() && insertFirst && !emulated
                         && commitEachBatch
                         && !hasStreamLobType(typeByColumn)
+                        && !readPlan.mayStreamLobValue()
                         && ctx.getTargetConfig() != null
                         && ctx.getTargetConfig().effectiveType() == DatabaseType.SQLSERVER
                         && SqlServerBulkCopyBridge.available(targetConn);
@@ -3289,6 +3320,12 @@ public class DataSyncService {
         List<Map<String, Object>> spare = new ArrayList<>(batchSize);
         Map<String, Object> row = newRow(spare);
         long mark = System.nanoTime();
+        // A PG-compatible fork can expose the COPY API and still reject the CSV form or a
+        // value. Two consecutive failures (with no success between) mean this driver does not
+        // speak COPY the way pgjdbc does: stop rendering and fall back for the rest of the
+        // pass instead of paying a render + doomed COPY for every remaining segment.
+        boolean copyBroken = false;
+        int copyFailures = 0;
         while (rs.next()) {
             JdbcRowMapper.readRowInto(rs, readPlan, ctx.effectiveSourceType(), row, spillSession);
             if (sink != null) {
@@ -3297,62 +3334,85 @@ public class DataSyncService {
             long read = System.nanoTime();
             throughput.recordRead(read - mark);
             cleanser.apply(row);
-            lines.add(PgCopyRenderer.renderRow(row, copyColumns, typeByColumn));
+            if (!copyBroken) {
+                lines.add(PgCopyRenderer.renderRow(row, copyColumns, typeByColumn));
+            }
             buffered.add(row);
             row = newRow(spare);
             stats.read++;
-            if (lines.size() >= batchSize) {
-                flushCopySegment(targetConn, copySql, upsertSql, lines, buffered, spare,
-                        bindOrder, typeByColumn, stats, ctx, throughput, commitEachBatch);
+            if (buffered.size() >= batchSize) {
+                boolean attempted = !copyBroken;
+                boolean ok = flushCopySegment(targetConn, copySql, upsertSql, lines, buffered,
+                        spare, bindOrder, typeByColumn, stats, ctx, throughput, commitEachBatch,
+                        copyBroken);
+                if (attempted) {
+                    if (ok) {
+                        copyFailures = 0;
+                    } else if (++copyFailures >= 2) {
+                        copyBroken = true;
+                        log.warn("PG COPY failed twice for project {}; keeping the batched "
+                                + "upsert path for the rest of this table", ctx.projectId());
+                    }
+                }
             }
             throughput.recordWrite(System.nanoTime() - read);
             mark = System.nanoTime();
         }
-        if (!lines.isEmpty()) {
+        if (!buffered.isEmpty()) {
             flushCopySegment(targetConn, copySql, upsertSql, lines, buffered, spare, bindOrder,
-                    typeByColumn, stats, ctx, throughput, commitEachBatch);
+                    typeByColumn, stats, ctx, throughput, commitEachBatch, copyBroken);
         }
         return stats;
     }
 
-    private void flushCopySegment(Connection targetConn, String copySql, String upsertSql,
+    /**
+     * @param copyBroken the pass already decided this driver cannot take COPY: skip the
+     *     attempt and write the buffered rows through the upsert statement
+     * @return true when the segment was copied (or the caller should keep the COPY path);
+     *     false when a COPY attempt failed and the segment fell back
+     */
+    private boolean flushCopySegment(Connection targetConn, String copySql, String upsertSql,
                                   List<byte[]> lines, List<Map<String, Object>> buffered,
                                   List<Map<String, Object>> spare,
                                   List<String> bindOrder, Map<String, Integer> typeByColumn,
                                   WriteStats stats, SyncContext ctx, ThroughputMeter throughput,
-                                  boolean commitEachBatch) throws SQLException {
+                                  boolean commitEachBatch, boolean copyBroken)
+            throws SQLException {
         long start = System.nanoTime();
-        try {
-            stats.inserted += PgCopyBridge.copyInCsv(targetConn, copySql, lines);
-        } catch (Exception e) {
-            log.warn("PG COPY segment failed for project {}; falling back to batched upsert "
-                    + "for {} buffered row(s): {}", ctx.projectId(), lines.size(), e.toString());
-            // A failed COPY aborts the whole transaction: without this rollback the fallback
-            // batch would die on 25P02. Committed earlier segments survive it; only the
-            // failed (never committed) segment is rewound — exactly what the buffer re-binds.
-            if (!targetConn.getAutoCommit()) {
-                targetConn.rollback();
-            }
-            try (PreparedStatement upsert = targetConn.prepareStatement(upsertSql)) {
-                JdbcUtil.applyQueryTimeout(upsert, properties.getQueryTimeoutSeconds());
-                for (Map<String, Object> bufferedRow : buffered) {
-                    JdbcRowMapper.bind(upsert, bufferedRow, bindOrder, typeByColumn,
-                            ctx.getTargetDialect());
-                    upsert.addBatch();
+        if (!copyBroken) {
+            try {
+                stats.inserted += PgCopyBridge.copyInCsv(targetConn, copySql, lines);
+                if (commitEachBatch) {
+                    commitAndRecord(targetConn, throughput);
                 }
-                executeBatch(upsert, targetConn, stats, ctx, throughput, commitEachBatch);
+                ctx.requireLease();
+                throughput.recordWrite(System.nanoTime() - start);
+                lines.clear();
+                recycle(buffered, spare);
+                return true;
+            } catch (Exception e) {
+                log.warn("PG COPY segment failed for project {}; falling back to batched upsert "
+                        + "for {} buffered row(s): {}", ctx.projectId(), buffered.size(), e.toString());
+                // A failed COPY aborts the whole transaction: without this rollback the fallback
+                // batch would die on 25P02. Committed earlier segments survive it; only the
+                // failed (never committed) segment is rewound — exactly what the buffer re-binds.
+                if (!targetConn.getAutoCommit()) {
+                    targetConn.rollback();
+                }
             }
-            lines.clear();
-            recycle(buffered, spare);
-            return;
         }
-        if (commitEachBatch) {
-            commitAndRecord(targetConn, throughput);
+        try (PreparedStatement upsert = targetConn.prepareStatement(upsertSql)) {
+            JdbcUtil.applyQueryTimeout(upsert, properties.getQueryTimeoutSeconds());
+            for (Map<String, Object> bufferedRow : buffered) {
+                JdbcRowMapper.bind(upsert, bufferedRow, bindOrder, typeByColumn,
+                        ctx.getTargetDialect());
+                upsert.addBatch();
+            }
+            executeBatch(upsert, targetConn, stats, ctx, throughput, commitEachBatch);
         }
-        ctx.requireLease();
-        throughput.recordWrite(System.nanoTime() - start);
         lines.clear();
         recycle(buffered, spare);
+        return false;
     }
 
     /**
@@ -4313,7 +4373,7 @@ public class DataSyncService {
         if (upperBound != null && strategy != null && strategy.getColumn() != null) {
             String cursor = KeysetChunker.sqlRef(dialect, strategy);
             sql.append(" WHERE (").append(cursor).append(" <= ")
-                    .append(dialect.comparisonPlaceholder(strategy.getJdbcType()));
+                    .append(dialect.comparisonPlaceholder(strategy.getJdbcType(), upperBound));
             if (!strategy.isPseudoColumn()) {
                 sql.append(" OR ").append(cursor).append(" IS NULL");
             }

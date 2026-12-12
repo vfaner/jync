@@ -57,13 +57,12 @@ spring:
     basename: i18n/messages
     encoding: UTF-8
     fallback-to-system-locale: false
-  web:
-    resources:
-      cache:
-        # 保持 0 是有意的：发布走"同版本覆盖"（v1.3.1 被重传过多次），URL 上的
-        # v=${appVersion} 参数在覆盖后不变，长缓存期会让浏览器拿着旧 app.js 不放。
-        # 0 = 每次都带条件请求，未变返回 304，代价只是一次往返。
-        period: 0
+  # 静态资源缓存由 StaticAssetCacheFilter 按 URL 上的版本令牌决定：带
+  # ?v=<版本>-<构建时间>-<进程启动> 的 CSS/JS 回一年 immutable；没有版本参数
+  # （错误页手输路径）不设缓存头。这里刻意不写 spring.web.resources.cache.period：
+  # period=0 不是"条件请求"，Spring 会写入 Cache-Control: no-store 并覆盖过滤器的
+  # 头，实测每次翻页都会重新下载全部 JS/CSS（约 340KB），弱机明显卡顿。
+  # 版本令牌含进程启动时间，同版本覆盖重发也会换 URL，长缓存不会拿到旧文件。
   quartz:
     job-store-type: memory
     properties:
@@ -234,6 +233,10 @@ sync:
     workflow-retry-delay-ms: 1000
     # SCRIPT node statement timeout (seconds); 0 leaves it to the driver.
     script-timeout-seconds: 300
+    # Rows per commit on the APPEND fast paths (PG COPY / SQL Server bulk). These runs are
+    # not resumable, so a larger segment only enlarges the crash replay unit while cutting
+    # commits, COPY calls and progress writes proportionally. 0 keeps the historical 500.
+    bulk-batch-size: 2000
   migration:
     history-retention-days: 180
   # JDBC batch size for incremental windows and CDC replay (live traffic; keep it small)

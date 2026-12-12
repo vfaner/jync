@@ -234,7 +234,7 @@
 <th:block th:fragment="scripts" th:remove="tag">
     <!--/* DDL 待办弹窗是本页私有的：app.js 只提供弹窗体、带 CSRF 的 POST 与提示框这些
            通用能力，具体怎么填语句、怎么按行刷新按钮状态，都留在 change-logs.js 里。 */-->
-    <script th:src="@{/js/change-logs.js(v=${appVersion})}"></script>
+    <script th:src="@{/js/change-logs.js(v=${assetVersion})}"></script>
 </th:block>
 </body>
 </html>

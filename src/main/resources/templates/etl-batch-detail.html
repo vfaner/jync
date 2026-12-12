@@ -498,9 +498,15 @@
         clearTimeout(timer);
         timer = setTimeout(refresh, ms);
     }
+    function liveUrl() {
+        var url = new URL(window.location.href);
+        url.searchParams.set('fragment', 'etl-live');
+        url.searchParams.set('_t', String(Date.now()));
+        return url.toString();
+    }
     function refresh() {
         if (document.hidden) { schedule(5000); return; }
-        fetch(window.location.href, { cache: 'no-store' })
+        fetch(liveUrl(), { cache: 'no-store' })
             .then(function (response) {
                 if (!response.ok) { throw new Error('HTTP ' + response.status); }
                 return response.text();

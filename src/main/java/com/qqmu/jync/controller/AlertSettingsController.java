@@ -85,6 +85,11 @@ public class AlertSettingsController {
         form.setSmtpUsername(config.getSmtpUsername());
         form.setEmailFrom(config.getEmailFrom());
         form.setEmailRecipients(config.getEmailRecipients());
+        // 已保存的自定义模板必须回填：否则页面显示空框，用户改任何其它开关再保存时，
+        // 空白模板会被当成"恢复默认"把存量模板静默清掉。签名密钥则刻意不回显。
+        form.setWebhookMessageTemplate(config.getWebhookMessageTemplate());
+        form.setCompletionEvents(config.completionEventsOrEmpty().stream()
+                .map(Enum::name).toList());
         // The stored password is ciphertext and never fills the field; blank keeps it.
         addPageModel(model, form, activeTab(tab));
         return "alert-settings";

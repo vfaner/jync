@@ -166,11 +166,14 @@
   }
 
   /* ─── 导航项右上角的更新圆点（仅管理员，所有页面） ─────────────
-     登录后第一次加载查一次，结果放进 sessionStorage：之后翻到别的菜单直接复用，
-     圆点跟着导航一起留在页面上；进入系统信息页再强制查一次。
-     服务端先查 GitHub、超时无结果再查 Gitee；两边都失败就静默返回。 */
+     登录后第一次加载查一次，结果放进 sessionStorage；之后普通页面直接复用，但
+     每 10 分钟（与服务端缓存 TTL 对齐）会在页面加载或标签页重新可见时静默刷新
+     一次——否则一个长期开着的会话永远发现不了"发布方刚重发/刚发版"（用户实测）。
+     系统信息页仍然每次强制查。服务端先查 GitHub、超时无结果再查 Gitee。 */
 
   var NAV_UPDATE_CACHE_KEY = 'jync.navUpdateCheck';
+  var NAV_UPDATE_AT_KEY = 'jync.navUpdateCheckedAt';
+  var NAV_UPDATE_INTERVAL_MS = 10 * 60 * 1000;
 
 
   /** 当前打开的「发现新版本」弹窗对应的版本；关闭/忽略后清空。 */
@@ -270,33 +273,62 @@
       applyNavUpdateBadges(cached);
       maybeShowUpdatePrompt(cached);
     }
-    // 普通页面有缓存就不再请求；系统信息页每次都刷新
-    if (cached && source.dataset.refresh !== 'true') { return; }
-    getJson(source.dataset.url).then(function (payload) {
-      if (!payload) { return; }
-      var entry = patchNavUpdateCache({
-        updateAvailable: !!payload.updateAvailable,
-        artifactUpdated: !!payload.artifactUpdated,
-        latestVersion: payload.latestVersion || null,
-        // 内网检查失败时 checked=false，字段为空，同样写入缓存：整个会话只试一次
-        ignored: !!payload.ignored
+
+    function due() {
+      var last = 0;
+      try { last = Number(window.sessionStorage.getItem(NAV_UPDATE_AT_KEY) || 0); } catch (e) { /* storage off */ }
+      return Date.now() - last >= NAV_UPDATE_INTERVAL_MS;
+    }
+
+    function markChecked() {
+      try { window.sessionStorage.setItem(NAV_UPDATE_AT_KEY, String(Date.now())); } catch (e) { /* ignore */ }
+    }
+
+    var inFlight = false;
+    function refresh() {
+      if (inFlight) { return; }
+      inFlight = true;
+      getJson(source.dataset.url).then(function (payload) {
+        inFlight = false;
+        if (!payload) { markChecked(); return; }
+        markChecked();
+        var entry = patchNavUpdateCache({
+          updateAvailable: !!payload.updateAvailable,
+          artifactUpdated: !!payload.artifactUpdated,
+          latestVersion: payload.latestVersion || null,
+          // 内网检查失败时 checked=false，字段为空；10 分钟后会自然重试
+          ignored: !!payload.ignored
+        });
+        applyNavUpdateBadges(payload);
+        maybeShowUpdatePrompt(entry);
+        maybeReloadStaleVersionCard(payload);
+      }).catch(function () {
+        inFlight = false;
+        // 离线或请求超时：有缓存就保留，没有就保持安静；等下一个 10 分钟窗口
+        markChecked();
       });
-      applyNavUpdateBadges(payload);
-      maybeShowUpdatePrompt(entry);
-      maybeReloadStaleVersionCard(payload);
-    }).catch(function () {
-      // 离线或请求超时：有缓存就保留，没有就保持安静
+    }
+
+    // 普通页面有缓存且未到 10 分钟窗口就不再请求；系统信息页每次都刷新
+    if (!cached || source.dataset.refresh === 'true' || due()) { refresh(); }
+
+    // 长驻标签页：重新可见时若已过窗口，补一次静默刷新。监听器必须在上面
+    // 的提前返回之外注册——否则 10 分钟内打开过的标签页永远不会再检查。
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && due()) { refresh(); }
     });
   }
 
   /* ─── 看板的「发现新版本」弹窗（仅管理员，layout 里只在看板渲染） ──
-     同版本重发（artifactUpdated）不弹，交给设置页的「忽略此提示」；
-     服务端记住的忽略版本 >= 最新版本时也不弹，直到发布更高版本。 */
+     同版本重发（artifactUpdated）用另一套措辞弹出：用户实测这种重发在角落里的小
+     徽标上"完全无感知"，而弹窗才是他们会看到的入口；重发不提供"忽略此版本"
+     （那个按钮按版本号记忆，会把该版本后续的重发一并静音）。 */
 
   function maybeShowUpdatePrompt(payload) {
     var modal = document.getElementById('update-available-modal');
-    if (!modal || !payload || !payload.updateAvailable || payload.artifactUpdated
-        || payload.ignored || !payload.latestVersion) {
+    if (!modal || !payload || !payload.updateAvailable
+        || (payload.artifactUpdated && payload.ignored)
+        || !payload.latestVersion) {
       return;
     }
     // 升级弹窗（下载中/已就绪）更紧要：它已经打开时不再叠一层「发现新版本」。
@@ -305,11 +337,32 @@
     if (upgradeModal && upgradeModal.classList.contains('open')) { return; }
     var cached = readNavUpdateCache() || {};
     // 本次会话已经为这个版本弹过一次：关闭（X/遮罩）算「稍后」，刷新看板不再打扰
-    if (cached.promptedVersion === payload.latestVersion) { return; }
+    var promptKey = payload.latestVersion + (payload.artifactUpdated ? '#artifact' : '');
+    if (cached.promptedVersion === promptKey) { return; }
     updatePromptVersion = payload.latestVersion;
     var chip = modal.querySelector('[data-role="update-prompt-version"]');
-    if (chip) { chip.textContent = 'v' + payload.latestVersion; }
-    patchNavUpdateCache({ promptedVersion: payload.latestVersion });
+    if (chip) {
+      chip.textContent = 'v' + payload.latestVersion
+        + (payload.artifactUpdated && modal.dataset.artifactChip
+            ? ' · ' + modal.dataset.artifactChip : '');
+    }
+    var title = modal.querySelector('[data-role="update-prompt-title"]');
+    var desc = modal.querySelector('[data-role="update-prompt-desc"]');
+    var ignore = modal.querySelector('[data-role="update-ignore"]');
+    // 记住服务端渲染的默认文案，artifact 变体切换后可以切回来（同一会话里先弹
+    // 重发变体、后来出了更高版本时复用同一个弹窗）。
+    if (title && !title.dataset.defaultText) { title.dataset.defaultText = title.textContent; }
+    if (desc && !desc.dataset.defaultText) { desc.dataset.defaultText = desc.textContent; }
+    if (payload.artifactUpdated) {
+      if (title && modal.dataset.artifactTitle) { title.textContent = modal.dataset.artifactTitle; }
+      if (desc && modal.dataset.artifactDesc) { desc.textContent = modal.dataset.artifactDesc; }
+      if (ignore) { ignore.hidden = true; }
+    } else {
+      if (title && title.dataset.defaultText) { title.textContent = title.dataset.defaultText; }
+      if (desc && desc.dataset.defaultText) { desc.textContent = desc.dataset.defaultText; }
+      if (ignore) { ignore.hidden = false; }
+    }
+    patchNavUpdateCache({ promptedVersion: promptKey });
     setModalOpen('update-available-modal', true);
   }
 
@@ -411,6 +464,9 @@
     var readyBadge = document.getElementById('upgrade-ready-badge');
 
     var pollTimer = null;
+    // 最近一次服务端阶段：弹窗被关/标签页隐藏时停轮询，重新打开或回到前台时
+    // 只有仍在 DOWNLOADING 才恢复。
+    var lastPhase = null;
 
     // 容器内没有可替换的 jar：把同一套弹窗改成镜像更新说明，避免误点后失败。
     if (modal.getAttribute('data-container') === 'true') {
@@ -465,6 +521,7 @@
     /** 纯渲染：把一个 status 快照映射到弹窗各区块的显隐，不发请求、不动轮询。 */
     function render(s) {
       var phase = s.phase;
+      lastPhase = phase;
       var downloading = phase === 'DOWNLOADING';
       show(progressBox, downloading);
       show(sourceGroup, !downloading && phase !== 'READY' && phase !== 'RESTARTING');
@@ -519,6 +576,27 @@
       pollOnce();
       pollTimer = setInterval(pollOnce, 1000);
     }
+
+    // 关闭弹窗（X / 遮罩 / 「稍后」/ Esc）后不再每秒打状态接口；后台标签页同理。
+    // 重新打开或回到前台且服务端仍在下载时恢复轮询（lastPhase 来自上一次快照）。
+    modal.querySelectorAll('[data-close-modal]').forEach(function (el) {
+      el.addEventListener('click', stopPolling);
+    });
+    document.querySelectorAll('[data-open-modal="' + modal.id + '"]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        if (lastPhase === 'DOWNLOADING') { startPolling(); }
+      });
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && modal.classList.contains('open')) { stopPolling(); }
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) {
+        stopPolling();
+      } else if (lastPhase === 'DOWNLOADING' && modal.classList.contains('open')) {
+        startPolling();
+      }
+    });
 
     function fail(text) {
       if (messageText) messageText.textContent = text;
@@ -953,7 +1031,9 @@
       inFlight = true;
       if (icon) icon.classList.add('spinning');
 
-      // 这里取的是整页 HTML（喂给 DOMParser）而不是 JSON，所以不能套用 getJson
+      // 这里取的是整页 HTML（喂给 DOMParser）而不是 JSON，所以不能套用 getJson。
+      // 卡片与计数徽标分处页面两端，Thymeleaf 的单次片段渲染只能拿一个；保持整页，
+      // 5 秒一次的自动刷新是用户显式开启的，且响应受 gzip 压缩。
       fetch(window.location.href, { cache: 'no-store' })
         .then(function (response) {
           // 服务端明确报错（5xx 等）时不解析、更不重载：自动刷新每 5 秒一轮，

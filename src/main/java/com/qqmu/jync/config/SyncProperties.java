@@ -92,6 +92,19 @@ public class SyncProperties {
          * blocks every later node in that DAG.
          */
         private volatile int scriptTimeoutSeconds = 300;
+
+        /**
+         * Rows per commit on the APPEND fast paths (PostgreSQL COPY, SQL Server bulk). Those
+         * paths are not resumable, so the only price of a larger segment is a larger replay
+         * unit after a crash — while the payoff is proportionally fewer commits, COPY calls
+         * and metadata progress writes. 0 keeps the historical 500-row batch; clamped to
+         * 100..20000.
+         */
+        private volatile int bulkBatchSize = 2000;
+
+        public void setBulkBatchSize(int value) {
+            this.bulkBatchSize = value <= 0 ? 0 : clamp(value, 100, 20_000);
+        }
     }
 
     @Getter
@@ -147,16 +160,11 @@ public class SyncProperties {
 
     /**
      * Former name of {@link #initialLoadInsertFirst}, kept so an existing
-     * {@code sync.oracle-initial-load-insert-first} setting still binds.
+     * {@code sync.oracle-initial-load-insert-first} setting still binds. Only the setter is
+     * needed for relaxed binding; the getter had no callers.
      *
-     * @deprecated use {@link #isInitialLoadInsertFirst()}
+     * @deprecated use {@link #setInitialLoadInsertFirst(boolean)}
      */
-    @Deprecated
-    public boolean isOracleInitialLoadInsertFirst() {
-        return initialLoadInsertFirst;
-    }
-
-    /** @deprecated use {@link #setInitialLoadInsertFirst(boolean)} */
     @Deprecated
     public void setOracleInitialLoadInsertFirst(boolean value) {
         this.initialLoadInsertFirst = value;

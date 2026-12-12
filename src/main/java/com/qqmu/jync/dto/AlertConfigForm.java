@@ -31,6 +31,9 @@ public class AlertConfigForm {
 
     private boolean clearWebhookSignSecret;
 
+    /** Ticked completion events (success notices); empty means none. */
+    private java.util.List<String> completionEvents;
+
     /** Optional alert text template; blank restores the built-in formats. */
     private String webhookMessageTemplate;
     private AlertWebhookFormat format = AlertWebhookFormat.GENERIC;

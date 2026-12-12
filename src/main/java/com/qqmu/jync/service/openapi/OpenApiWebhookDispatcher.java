@@ -183,9 +183,10 @@ public class OpenApiWebhookDispatcher {
 
     private void sendOne(ApiWebhook webhook, OpenApiEvent event) {
         Map<String, Object> payload = new LinkedHashMap<>();
+        String delivery = UUID.randomUUID().toString();
         payload.put("event", event.type());
         payload.put("at", Instant.now().toString());
-        payload.put("delivery", UUID.randomUUID().toString());
+        payload.put("delivery", delivery);
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("entityType", event.entityType());
         data.put("entityId", event.entityId());
@@ -200,7 +201,7 @@ public class OpenApiWebhookDispatcher {
                 : crypto.decrypt(webhook.getSecretEnc());
         int attempt = 0;
         while (true) {
-            int status = post(webhook.getUrl(), body, secret, event.type());
+            int status = post(webhook.getUrl(), body, secret, event.type(), delivery);
             if (status >= 200 && status < 300) {
                 record(webhook, status, null);
                 return;
@@ -223,7 +224,7 @@ public class OpenApiWebhookDispatcher {
     @org.springframework.beans.factory.annotation.Value("${alert.webhook.allow-private:false}")
     private boolean allowPrivateWebhook;
 
-    private int post(String url, String body, String secret, String eventType) {
+    private int post(String url, String body, String secret, String eventType, String delivery) {
         // Same guard as the alert webhooks, re-resolved per delivery so a DNS answer cannot
         // be rebound between the save-time check and the send. A refused endpoint counts as
         // a failed delivery (the retry loop above stops at a zero status).
@@ -241,6 +242,9 @@ public class OpenApiWebhookDispatcher {
                     .timeout(Duration.ofSeconds(10))
                     .header("Content-Type", "application/json")
                     .header(EVENT_HEADER, eventType)
+                    // 文档与 i18n 帮助都写了这个头；此前只在 body 里有 delivery，头一直
+                    // 缺着，接收方按文档做幂等会拿不到。
+                    .header(DELIVERY_HEADER, delivery)
                     .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
             if (secret != null && !secret.isBlank()) {
                 builder.header(SIGNATURE_HEADER, sign(body, secret));

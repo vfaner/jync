@@ -653,14 +653,33 @@
         feedTimer = setInterval(refresh, LIVE_REFRESH_INTERVAL);
       }
     }
+    // 轮播定时器同样随标签页暂停：tick 里的 hidden 检查省的是 DOM 工作，定时器
+    // 本身仍每 4 秒唤醒一次；页面被 bfcache 恢复或脚本重复执行时还会再叠一个。
+    var rotateTimer = null;
+    function applyRotation() {
+      if (rotateTimer) {
+        clearInterval(rotateTimer);
+        rotateTimer = null;
+      }
+      if (!document.hidden) {
+        rotateTimer = setInterval(tick, FEED_ROTATE_INTERVAL);
+      }
+    }
+    window.addEventListener('pagehide', function () {
+      if (rotateTimer) {
+        clearInterval(rotateTimer);
+        rotateTimer = null;
+      }
+    });
     document.addEventListener('visibilitychange', function () {
       var wasOn = feedTimer !== null;
       apply();
+      applyRotation();
       if (!document.hidden && !wasOn) refresh();
     });
 
     apply();
-    setInterval(tick, FEED_ROTATE_INTERVAL);
+    applyRotation();
   }
 
   /* ─── 注册到 window.Jync，供后续拆分文件与 app-init.js 引用 ─── */

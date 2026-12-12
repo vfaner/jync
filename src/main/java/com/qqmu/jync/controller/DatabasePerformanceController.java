@@ -63,7 +63,9 @@ public class DatabasePerformanceController {
         }
         AccessGuard.current().requireEditable(config.getOwnerUsername());
         MetricsRange window = MetricsRange.parse(range);
-        DbMetricsView view = metricsQueryService.database(id, window);
+        // 页面只用 ok/message/uptimePercent 与「是否有运行指标」；曲线由 metrics.js
+        // 随后请求 /metrics 再画。用完整视图会把六条曲线的分桶算两遍。
+        DbMetricsView view = metricsQueryService.databaseCurrent(id, window);
         model.addAttribute("config", config);
         model.addAttribute("metrics", view);
         model.addAttribute("metricsRange", window.key());

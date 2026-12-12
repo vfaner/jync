@@ -130,10 +130,6 @@ public class EtlWorkflowService {
         return nodes.findByWorkflowIdOrderByIdAsc(workflowId);
     }
 
-    public long nodeCount(Long workflowId) {
-        return nodes.countByWorkflowId(workflowId);
-    }
-
     /** Latest run of each workflow, for the list pages: one grouped query, not 2N. */
     public Map<Long, EtlWorkflowRun> latestRuns(Collection<Long> workflowIds) {
         if (workflowIds == null || workflowIds.isEmpty()) {
@@ -214,10 +210,6 @@ public class EtlWorkflowService {
 
     public List<EtlWorkflowEdge> edgesOf(Long workflowId) {
         return edges.findByWorkflowIdOrderByIdAsc(workflowId);
-    }
-
-    public Optional<EtlWorkflowRun> latestRun(Long workflowId) {
-        return runs.findFirstByWorkflowIdOrderByIdDesc(workflowId);
     }
 
     public List<EtlWorkflowRun> runsOf(Long workflowId, int limit) {

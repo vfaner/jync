@@ -91,7 +91,7 @@ class EtlListViewTest {
                 // The workflow entry lives in the page subtitle and in the sync-tasks
                 // menu, not in the action toolbar: that row is for actions on this page.
                 .contains("class=\"sub-link\" href=\"/etl/workflows\"")
-                .contains("fetch(window.location.href");
+                .contains("searchParams.set('fragment', 'etl-live')");
 
         when(etlBatchService.searchBatches(any(), any(), any(), any())).thenReturn(List.of(batch));
         when(etlBatchService.memberCounts(any())).thenReturn(Map.of(5L, 1L));
@@ -115,6 +115,24 @@ class EtlListViewTest {
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
         assertThat(expanded).contains("orders-member").contains("href=\"/etl/7\"");
+    }
+
+    /** The poller asks for #etl-live only; the response must not carry the page chrome. */
+    @Test
+    void thePollingFragmentRendersOnlyTheLiveBlock() throws Exception {
+        when(etlTaskService.countStandalone(any(), any(), any())).thenReturn(0L);
+        when(etlTaskService.searchStandalone(any(), any(), any(), any())).thenReturn(List.of());
+        when(etlTaskService.connections()).thenReturn(List.of());
+        when(etlBatchService.countBatches(any(), any(), any())).thenReturn(0L);
+
+        String fragment = mvc.perform(get("/etl").param("fragment", "etl-live")
+                        .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(fragment).contains("id=\"etl-live\"")
+                .doesNotContain("<!DOCTYPE html>")
+                .doesNotContain("id=\"nav\"");
     }
 
     /**
@@ -221,6 +239,27 @@ class EtlListViewTest {
         assertThat(batches).contains("空闲").doesNotContain("已停用");
     }
 
+    /** The detail poller asks for #etl-live only; the fragment must render without the layout. */
+    @Test
+    void theTaskDetailPollingFragmentCarriesOnlyTheLiveBlock() throws Exception {
+        EtlTask lone = task(9L, "lone-task", null, "people");
+        when(etlTaskService.findById(9L)).thenReturn(Optional.of(lone));
+        when(etlTaskService.connections()).thenReturn(List.of());
+        when(etlTaskService.isRunning(9L)).thenReturn(false);
+        when(etlTaskService.recentRuns(9L)).thenReturn(List.of());
+        when(etlTaskService.recentRuns(9L, null)).thenReturn(List.of());
+        when(etlTaskService.progress(9L)).thenReturn(Optional.empty());
+
+        String fragment = mvc.perform(get("/etl/9").param("fragment", "etl-live")
+                        .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(fragment).contains("id=\"etl-live\"")
+                .doesNotContain("<!DOCTYPE html>")
+                .doesNotContain("id=\"nav\"");
+    }
+
     @Test
     void theTaskDetailShowsALocalizedLatestResult() throws Exception {
         EtlTask lone = task(9L, "lone-task", null, "people");
@@ -260,7 +299,7 @@ class EtlListViewTest {
                 .contains("最近 24 小时")
                 .contains("目标表中不存在的列")
                 .contains("id=\"etl-live\"")
-                .contains("fetch(window.location.href")
+                .contains("searchParams.set('fragment', 'etl-live')")
                 .contains("任务运行历史")
                 .contains("实时进度")
                 .contains("复制中")

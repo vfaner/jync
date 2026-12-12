@@ -365,7 +365,11 @@ public class EtlRunner {
                 String etlCopySql = task.getWriteMode() == EtlWriteMode.APPEND
                         && !resumable && !emulatedUpsert
                         && !PgCopyBridge.hasStreamLobType(writeTypes)
-                        && targetConfig.effectiveType() == DatabaseType.POSTGRESQL
+                        && PgCopyBridge.familySupported(targetConfig.effectiveType())
+                        // Binary columns on a non-native fork (openGauss A-compat blob) are
+                        // left to the bind path; native PostgreSQL keeps its \x CSV form.
+                        && (targetConfig.effectiveType() == DatabaseType.POSTGRESQL
+                                || !PgCopyBridge.hasBinaryType(writeTypes))
                         ? targetDialect.getCopyInSqlQualified(targetName, writeColumns)
                         : null;
                 boolean pgCopyEtl = etlCopySql != null && PgCopyBridge.available(target);
@@ -390,6 +394,14 @@ public class EtlRunner {
                 }
                 List<byte[]> copyLines = new ArrayList<>();
                 List<Object[]> copyBuffered = new ArrayList<>();
+                // Same protection as the sync path: a PG fork may expose the COPY API and
+                // reject the CSV form. After two consecutive failures the rest of the run
+                // uses the batched insert instead of retrying COPY for every segment.
+                boolean etlCopyBroken = false;
+                int etlCopyFailures = 0;
+                // The APPEND fast paths are not resumable, so a bigger segment only trades a
+                // larger replay unit for fewer commits and COPY/bulk round trips.
+                int flushLimit = (pgCopyEtl || mssqlBulkEtl) ? bulkBatchLimit() : BATCH_SIZE;
 
                 stage = Side.TARGET;
                 // Temporary LOBs bound into a batch stay alive until it executes, then are
@@ -521,7 +533,9 @@ public class EtlRunner {
                                     row, targetDialect, lobTracker, pendingUpsertRows,
                                     updateBlobFlags);
                         } else if (pgCopyEtl) {
-                            copyLines.add(PgCopyRenderer.renderRow(row, writeTypes));
+                            if (!etlCopyBroken) {
+                                copyLines.add(PgCopyRenderer.renderRow(row, writeTypes));
+                            }
                             copyBuffered.add(row);
                         } else if (mssqlBulkEtl) {
                             bulkBuffered.add(row);
@@ -532,7 +546,7 @@ public class EtlRunner {
                         }
                         pending++;
 
-                        if (pending >= BATCH_SIZE) {
+                        if (pending >= flushLimit) {
                             stage = Side.TARGET;
                             if (emulatedUpsert) {
                                 // One round trip for the transaction's UPDATEs, then the
@@ -541,9 +555,20 @@ public class EtlRunner {
                                         keyIndexes, pendingUpsertRows, targetDialect, lobTracker,
                                         writeBlobFlags, keyBlobFlags);
                             } else if (pgCopyEtl) {
-                                flushEtlCopySegment(target, etlCopySql, insert, writeTypes,
-                                        writeBlobFlags, targetDialect, lobTracker,
-                                        copyLines, copyBuffered, task);
+                                boolean attempted = !etlCopyBroken;
+                                boolean ok = flushEtlCopySegment(target, etlCopySql, insert,
+                                        writeTypes, writeBlobFlags, targetDialect, lobTracker,
+                                        copyLines, copyBuffered, task, etlCopyBroken);
+                                if (attempted) {
+                                    if (ok) {
+                                        etlCopyFailures = 0;
+                                    } else if (++etlCopyFailures >= 2) {
+                                        etlCopyBroken = true;
+                                        log.warn("ETL task {}: PG COPY failed twice; keeping "
+                                                + "the batched insert for the rest of the run",
+                                                task.getId());
+                                    }
+                                }
                             } else if (mssqlBulkEtl) {
                                 flushEtlBulkSegment(target, targetName, writeColumns,
                                         bulkTypeByColumn, bulkPrecisionScale, insert, writeTypes,
@@ -574,7 +599,7 @@ public class EtlRunner {
                         } else if (pgCopyEtl) {
                             flushEtlCopySegment(target, etlCopySql, insert, writeTypes,
                                     writeBlobFlags, targetDialect, lobTracker,
-                                    copyLines, copyBuffered, task);
+                                    copyLines, copyBuffered, task, etlCopyBroken);
                         } else if (mssqlBulkEtl) {
                             flushEtlBulkSegment(target, targetName, writeColumns,
                                     bulkTypeByColumn, bulkPrecisionScale, insert, writeTypes,
@@ -1219,20 +1244,32 @@ public class EtlRunner {
      * One COPY segment; on failure the segment was never committed, so roll back and replay
      * the buffered rows through the already-prepared batch statement — per-row error
      * granularity preserved exactly as on the sync path.
+     *
+     * @param copyBroken the run already decided this driver cannot take COPY: skip the
+     *     attempt and replay the buffered rows through the prepared insert
+     * @return true when the segment was copied; false when it fell back (or COPY was skipped)
      */
-    private void flushEtlCopySegment(Connection target, String copySql, PreparedStatement insert,
-                                     List<Integer> writeTypes, boolean[] writeBlobFlags,
-                                     SqlDialect targetDialect, LobBinder.Tracker lobTracker,
-                                     List<byte[]> lines, List<Object[]> buffered,
-                                     com.qqmu.jync.model.EtlTask task) throws SQLException {
+    private boolean flushEtlCopySegment(Connection target, String copySql,
+                                        PreparedStatement insert,
+                                        List<Integer> writeTypes, boolean[] writeBlobFlags,
+                                        SqlDialect targetDialect, LobBinder.Tracker lobTracker,
+                                        List<byte[]> lines, List<Object[]> buffered,
+                                        com.qqmu.jync.model.EtlTask task, boolean copyBroken)
+            throws SQLException {
+        if (!copyBroken) {
+            try {
+                PgCopyBridge.copyInCsv(target, copySql, lines);
+                return true;
+            } catch (Exception e) {
+                log.warn("ETL task {} PG COPY segment failed; replaying {} buffered row(s) "
+                        + "through the batched insert: {}", task.getId(), buffered.size(),
+                        e.toString());
+                // The COPY may have failed because the connection died; a raw rollback() would
+                // then throw from inside this catch and mask the batched replay's own failure.
+                safeRollback(target);
+            }
+        }
         try {
-            PgCopyBridge.copyInCsv(target, copySql, lines);
-        } catch (Exception e) {
-            log.warn("ETL task {} PG COPY segment failed; replaying {} buffered row(s) through "
-                    + "the batched insert: {}", task.getId(), buffered.size(), e.toString());
-            // The COPY may have failed because the connection died; a raw rollback() would
-            // then throw from inside this catch and mask the batched replay's own failure.
-            safeRollback(target);
             for (Object[] row : buffered) {
                 bindRow(insert, writeTypes, row, targetDialect, lobTracker, writeBlobFlags);
                 insert.addBatch();
@@ -1242,6 +1279,7 @@ public class EtlRunner {
             lines.clear();
             buffered.clear();
         }
+        return false;
     }
 
     /**
@@ -1292,6 +1330,12 @@ public class EtlRunner {
     }
 
     // --- checkpoint ---------------------------------------------------------------------
+
+    /** Rows per flush on the APPEND fast paths; the historical 500 when unset. */
+    private int bulkBatchLimit() {
+        int configured = properties.getEtl() == null ? 0 : properties.getEtl().getBulkBatchSize();
+        return configured > 0 ? configured : BATCH_SIZE;
+    }
 
     private void saveCheckpoint(EtlTask task, boolean resumable, int keyType, String keyValue) {
         if (!resumable || keyValue == null) {

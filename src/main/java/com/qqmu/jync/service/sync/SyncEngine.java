@@ -710,6 +710,20 @@ public class SyncEngine {
     }
 
     /**
+     * Key under which a target table is recorded in the per-cycle existence set.
+     *
+     * <p>A case-preserving target keeps {@code orders} and {@code Orders} as two different
+     * tables. Folding both to upper case made the listing say "Orders exists" when only
+     * {@code orders} did, so the missing one never got its CREATE and every cycle failed the
+     * shape check. Case-folding targets (MySQL on the common lower_case_table_names=1 setup,
+     * Oracle, SQL Server) keep the case-insensitive key.
+     */
+    private static String targetTableKey(SyncContext ctx, String name) {
+        return ctx.targetPreservesIdentifierCase()
+                ? name : name.toUpperCase(java.util.Locale.ROOT);
+    }
+
+    /**
      * Ensures the target table is present before data sync runs.
      *
      * <p>This is a safety net for when the target table has been manually dropped or the
@@ -733,7 +747,8 @@ public class SyncEngine {
                                                   SyncContext ctx, SyncResult result,
                                                   Set<String> knownTargetTables) {
         String targetTable = ctx.getConfig().targetTableName(table.getName());
-        if (knownTargetTables != null && knownTargetTables.contains(targetTable.toUpperCase(java.util.Locale.ROOT))) {
+        if (knownTargetTables != null
+                && knownTargetTables.contains(targetTableKey(ctx, targetTable))) {
             // 名字在清单里只证明"有这张表"，不证明形状对：手工预建的表可能缺列或类型不对。
             return verifyShapeIfNeeded(table, targetConn, ctx, result, targetTable)
                     ? new EnsuredTarget(table, false) : null;
@@ -777,7 +792,7 @@ public class SyncEngine {
         // 不管这轮是新建的还是本来就在（清单读取失败时才走到这），都登记进清单，
         // 后面的表若再引用它就不必重复发 CREATE。
         if (knownTargetTables != null) {
-            knownTargetTables.add(targetTable.toUpperCase(java.util.Locale.ROOT));
+            knownTargetTables.add(targetTableKey(ctx, targetTable));
         }
         return new EnsuredTarget(table, created);
     }
@@ -1151,7 +1166,7 @@ public class SyncEngine {
                 knownTargetTables = java.util.concurrent.ConcurrentHashMap.newKeySet();
                 for (String name : ctx.getTargetReader()
                         .listTableNames(target, ctx.getTargetSchema())) {
-                    knownTargetTables.add(name.toUpperCase(java.util.Locale.ROOT));
+                    knownTargetTables.add(targetTableKey(ctx, name));
                 }
             } catch (SQLException e) {
                 log.debug("Could not list target tables for project '{}'; falling back to per-table"

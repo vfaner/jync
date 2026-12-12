@@ -366,7 +366,10 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
             // here a schema-drift / poison-event / publish failure looked like a clean drop
             // and the capture reconnected forever without ever surfacing an error.
             Throwable handlerFailure = handler.takeFailure();
-            if (handlerFailure != null) {
+            // A target outage rides the reconnect backoff: counting it as a handler strike
+            // would park the capture during the outage and keep it parked after recovery.
+            if (handlerFailure != null
+                    && !CdcFailureClassifier.isTargetConnectivity(handlerFailure)) {
                 handlerFailures.incrementAndGet();
             }
             Throwable failure = handlerFailure != null ? handlerFailure : lastFailure.get();

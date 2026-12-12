@@ -16,8 +16,6 @@ import java.util.Map;
  */
 public final class PgCopyRenderer {
 
-    private static final byte[] NEWLINE = {'\n'};
-
     private PgCopyRenderer() {
     }
 
@@ -51,6 +49,15 @@ public final class PgCopyRenderer {
     private static String renderField(Object value, Integer jdbcType) {
         if (value == null) {
             return "";                      // unquoted empty = NULL in CSV
+        }
+        // A streamed value has no textual form; its toString is the object identity.
+        // The COPY gate already excludes such tables (RowReadPlan.mayStreamLobValue),
+        // so reaching this point is a plan/value mismatch: fail loudly instead of
+        // silently writing "com.qqmu.jync.service.lob.OneShotLobValue@1a2b" into the
+        // target column.
+        if (value instanceof com.qqmu.jync.service.lob.LobValue) {
+            throw new IllegalStateException(
+                    "streamed LOB value cannot be rendered as a COPY field");
         }
         if (value instanceof byte[] bytes) {
             return "\\x" + hex(bytes);

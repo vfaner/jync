@@ -119,7 +119,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.crypto-password` / `crypto-salt` | 留空自动生成 | 连接密码与告警地址的加密密钥 |
 | `sync.mssql-bulk-baseline` | `true` | SQL Server 的 SQLServerBulkCopy 快路径：同步基线（首趟 INSERT 捷径、有主键、无流式 LOB 列）与 ETL 的 APPEND 写入（不可续跑、列未裁剪）共用；precision/scale 取自目标列参数元数据，驱动答不上来整体回退批量（绝不发 0/0 截断 DECIMAL）；仅 mssql-jdbc 连接生效 |
 | `sync.oracle-direct-path-baseline` | `true` | Oracle 首趟 INSERT（同步基线与 ETL 的 APPEND）附加 `APPEND_VALUES` 直接路径提示：绕过缓冲区缓存直写高水位线之上，大表快数倍；提示建议性、不适用的形状自动回落。**直接路径跳过 INSERT 触发器并在提交前持表级排他锁**，目标表带触发器时请关闭；仅原生 Oracle 预置生效（达梦同族语义不同，保持批量） |
-| `sync.pg-copy-baseline` | `true` | PG 族基线 COPY 快路径开关：仅原生 PostgreSQL 预置、首趟 INSERT 捷径、有主键（逐段提交）、无流式 LOB 列时生效（无主键表整块单事务，段失败回滚会吞已拷贝段，故保持批量）；ETL 的 APPEND 写入（不可续跑、无流式 LOB 列、原生 PG 目标）同样走 COPY；COPY 段失败自动回落批量 upsert（逐行错误粒度不丢），块级重试仍走原生 upsert 吸收重复 |
+| `sync.pg-copy-baseline` | `true` | PG 族基线 COPY 快路径开关：原生 PostgreSQL 与 **KingbaseES** 预置可用（金仓驱动同一套 CopyManager API，已在真库验证 NULL/空串、引号、内嵌换行与 DECIMAL 语义；openGauss 实测会丢失 NULL 与空串的区别，HighGo / Vastbase 未验证，均保持批量）。仅首趟 INSERT 捷径、有主键（逐段提交）、无流式 LOB 列时生效（无主键表整块单事务，段失败回滚会吞已拷贝段，故保持批量）；非原生 PG 目标带二进制列时同样保持批量。ETL 的 APPEND 写入（不可续跑、无流式 LOB 列）同口径；COPY 段失败自动回落批量 upsert（逐行错误粒度不丢），**连续失败两次后本轮剩余段直接走批量**，块级重试仍走原生 upsert 吸收重复 |
 | Oracle 预置连接 | `oracle.jdbc.implicitStatementCacheSize=50` | 隐式 PreparedStatement 缓存，省 CDC apply/轮询的重复软解析（纯客户端） |
 | SQL Server 预置 URL | 带 `sendStringParametersAsUnicode=false` | 字符串参数按 varchar 发送，varchar 游标/键列比较不走隐式 nvarchar 转换（避免索引扫描） |
 | MySQL 系预置 URL | 带 `rewriteBatchedStatements=true` 与 `cachePrepStmts=true&prepStmtCacheSize=64` | 批写折多行 VALUES + 客户端语句缓存；跨广域网的源可在 extraParams 加 `compressionAlgorithms=zstd,deflate` 启 wire 压缩（局域网不建议：CPU 换不到带宽） |
@@ -145,6 +145,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.workflow-coordinators` | `2` | ETL 工作流协调线程数；协调者在其节点占用执行工人期间驻车，所以它限制的是并发活跃 DAG 数而非节点数 |
 | `sync.etl.workflow-retry-delay-ms` | `1000` | 工作流节点失败后到下一次重试的间隔（毫秒）；`0` 立即重试，上限 60000。间隔在节点线程内联等待并占用一个执行池工人：默认池 2 线程下两个节点同时以长间隔重试会推迟其它任务启动，长间隔请同时调大 `sync.etl-pool-size` |
 | `sync.etl.script-timeout-seconds` | `300` | 工作流脚本节点的语句超时（秒）；`0` 交给驱动。取消工作流会同时调用 `Statement.cancel()` |
+| `sync.etl.bulk-batch-size` | `2000` | ETL 的 APPEND 快路径（PG COPY / SQL Server BulkCopy）每次提交的行数；不可续跑路径用更大的段换更少的提交、COPY 调用与进度写入。`0` 回到历史 500 行；夹到 100–20000。其它写入目标不受影响 |
 | `sync.migration.history-retention-days` | `180` | 专属迁移运行历史（含逐索引明细）保留天数；`0` 不自动清理 |
 
 > 以上四类运行历史的保留天数与工作流重试间隔同时显示在【设置】页（同步默认值卡片），并写入诊断包 `config/sync-settings.json`；排查「运行记录为什么没了」时不必登录主机查看 `application.yml`。

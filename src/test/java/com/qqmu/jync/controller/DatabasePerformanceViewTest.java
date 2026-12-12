@@ -214,6 +214,10 @@ class DatabasePerformanceViewTest {
         DbMetricsView view = new DbMetricsView(ok, message,
                 Instant.parse("2026-11-01T12:00:00Z"), ok ? 100.0 : 0.0,
                 List.<ChartSeries>of(), current);
+        // The page itself now asks for the lightweight view (it renders only ok/message/
+        // uptime and "are any runtime figures readable"); the JSON endpoint keeps the full
+        // series view, and one test calls it.
+        when(metricsQueryService.databaseCurrent(eq(CONNECTION), any())).thenReturn(view);
         when(metricsQueryService.database(eq(CONNECTION), any())).thenReturn(view);
     }
 

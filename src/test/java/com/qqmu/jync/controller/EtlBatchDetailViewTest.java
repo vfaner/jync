@@ -122,6 +122,32 @@ class EtlBatchDetailViewTest {
                 .doesNotContain("PARTIAL members=2");
     }
 
+    /** The detail poller asks for #etl-live only; the fragment must render without the layout. */
+    @Test
+    void theBatchDetailPollingFragmentCarriesOnlyTheLiveBlock() throws Exception {
+        EtlBatch batch = new EtlBatch();
+        batch.setId(5L);
+        batch.setName("nightly");
+        batch.setSourceDbId(1L);
+        batch.setTargetDbId(2L);
+        when(etlBatchService.findById(5L)).thenReturn(Optional.of(batch));
+        when(etlBatchService.members(5L)).thenReturn(List.of());
+        when(etlBatchService.isRunning(5L)).thenReturn(false);
+        when(etlBatchService.recentRuns(5L)).thenReturn(List.of());
+        when(etlBatchService.recentRuns(5L, null)).thenReturn(List.of());
+        when(etlBatchService.progress(5L)).thenReturn(Optional.empty());
+        when(etlTaskService.connections()).thenReturn(List.of());
+
+        String fragment = mvc.perform(get("/etl/batches/5").param("fragment", "etl-live")
+                        .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(fragment).contains("id=\"etl-live\"")
+                .doesNotContain("<!DOCTYPE html>")
+                .doesNotContain("id=\"nav\"");
+    }
+
     private static RequestPostProcessor asAdmin() {
         return authentication(principal(UserRole.ADMIN));
     }

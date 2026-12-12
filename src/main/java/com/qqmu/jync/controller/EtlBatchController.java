@@ -123,6 +123,7 @@ public class EtlBatchController {
     @GetMapping("/{id:\\d+}")
     public String detail(@PathVariable Long id,
                          @RequestParam(defaultValue = "20") String range,
+                         @RequestParam(required = false) String fragment,
                          Model model, RedirectAttributes flash) {
         EtlBatch batch = etlBatchService.findById(id).orElse(null);
         if (batch == null) {
@@ -167,7 +168,7 @@ public class EtlBatchController {
         addTrend(model, runs);
         model.addAttribute("connectionNames", connectionNames());
         model.addAttribute("kafkaTargetNames", kafkaTargetNames());
-        return "etl-batch-detail";
+        return "etl-live".equals(fragment) ? "etl-batch-detail :: #etl-live" : "etl-batch-detail";
     }
 
     /**
@@ -188,13 +189,14 @@ public class EtlBatchController {
             return "redirect:/etl/batches/" + id;
         }
         List<EtlRun> memberRuns = etlTaskService.runsForBatchRun(runId);
-        List<Long> taskIds = new ArrayList<>();
+        // 去重顺序稳定；原来的 List.contains 在成员多的批次里是 O(n²)。
+        java.util.Set<Long> taskIdSet = new java.util.LinkedHashSet<>();
         for (EtlRun memberRun : memberRuns) {
-            if (memberRun.getEtlTaskId() != null
-                    && !taskIds.contains(memberRun.getEtlTaskId())) {
-                taskIds.add(memberRun.getEtlTaskId());
+            if (memberRun.getEtlTaskId() != null) {
+                taskIdSet.add(memberRun.getEtlTaskId());
             }
         }
+        List<Long> taskIds = new ArrayList<>(taskIdSet);
         Map<Long, String> taskNames = new HashMap<>();
         for (EtlTaskRepository.NameOption option : etlTaskService.namesByIds(taskIds)) {
             taskNames.put(option.getId(), option.getName());

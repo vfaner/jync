@@ -222,8 +222,8 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 
 ## 连接池与并行度
 - SQL Server 基线 BulkCopy 快路径（`sync.mssql-bulk-baseline`，默认开）与 ETL APPEND 的 PG COPY（不可续跑、无流式 LOB、原生 PG 目标）：门槛与回落语义同 PG 基线 COPY；续跑/UPSERT/OVERWRITE 保持批量。
-- PG 基线 COPY 快路径（`sync.pg-copy-baseline`，默认开）：原生 PostgreSQL 目标的基线写入走 COPY 协议而非批量 INSERT；仅首趟 INSERT 捷径、有主键、无流式 LOB 列时启用（无主键表保持批量），段失败回落批量 upsert（逐行错误不丢），重试走原生 upsert 吸收重复。用户问"PG 基线慢/快"时先确认该开关与目标是否为原生 PG 预置。
-- 逐族已启用的驱动级优化：PG 14+ 逻辑解码大事务流式（`streaming=on`，按版本门控，openGauss 不启用）；Oracle 隐式语句缓存 50；SQL Server `sendStringParametersAsUnicode=false`（varchar 游标列不被隐式 nvarchar 转换拖慢）；MySQL 系批写折行 + 语句缓存；Kafka lz4。PG 族基线写入若需更高吞吐，可评估 COPY 通道（当前仍走批量 INSERT，逐行错误粒度更好）。
+- PG 基线 COPY 快路径（`sync.pg-copy-baseline`，默认开）：原生 PostgreSQL 与 KingbaseES 目标的基线写入走 COPY 协议而非批量 INSERT（金仓已在真库验证 NULL/空串、引号、内嵌换行与 DECIMAL；openGauss 实测会把空串写成 NULL，HighGo/Vastbase 未验证，三者保持批量）。仅首趟 INSERT 捷径、有主键、无流式 LOB 列时启用（无主键表保持批量），段失败回落批量 upsert（逐行错误不丢），连续两次失败后其余段直接走批量，重试走原生 upsert 吸收重复。用户问"PG 基线慢/快"时先确认该开关与目标类型。
+- 逐族已启用的驱动级优化：PG 14+ 逻辑解码大事务流式（`streaming=on`，按版本门控，openGauss 不启用）；Oracle 隐式语句缓存 50；SQL Server `sendStringParametersAsUnicode=false`（varchar 游标列不被隐式 nvarchar 转换拖慢）；MySQL 系批写折行 + 语句缓存；Kafka lz4。其余 PG 兼容产品（openGauss / HighGo / Vastbase）暂不走 COPY，保持批量 INSERT。
 - MySQL 系预置 URL 自带 `rewriteBatchedStatements=true`（批写折多行 VALUES）与 `cachePrepStmts=true&prepStmtCacheSize=64`（客户端语句缓存）；Kafka 目标默认 lz4 压缩 + linger 5ms + 幂等 + acks=all，均可按目标覆盖。**跨广域网的 MySQL 源**可在连接 extraParams 加 `compressionAlgorithms=zstd,deflate` 启 wire 压缩（连接器与服务器自动协商，不支持则回退不压缩）；局域网不必开，CPU 换不到带宽。
 
 - sync.max-pool-size 默认 5，是每个数据库连接池的上限。
@@ -829,9 +829,9 @@ docker run -d --name jync -p 8080:8080 \
 - H2 / MySQL / Oracle 元数据库不需要这一步；升级前仍建议备份元数据库与 data 目录。
 - 之前用 `spring.datasource.hikari.auto-commit: false` 绕过该问题的部署，升级后可以删除；它不是正式修复，并且会让启动期非事务 `JdbcTemplate` 写入在连接归还时被回滚。
 
-## 告警通知
+## 通知设置（原「告警通知」）
 
-「告警通知」支持同步失败、轮询卡死、项目未运行、CDC 停摆、CDC 消费滞后、数据漂移、连接健康、
+菜单已更名为「通知设置」（配置管理 → 通知设置）。告警部分支持同步失败、轮询卡死、项目未运行、CDC 停摆、CDC 消费滞后、数据漂移、连接健康、
 PG slot 积压、DDL 被跳过（CDC 遇到无法自动执行的 DDL）、CDC 目标端已修复，以及 ETL 任务/批次
 失败、超时、长时间未成功、部分成功，和 ETL 工作流运行失败 / 定时工作流超过 24 小时无运行记录
 （与工作流列表同一条批量查询评估；取消的运行不算失败）。CDC 消费滞后在
@@ -848,6 +848,8 @@ SMTP 密码与 Webhook 地址同规则：AES 加密存储、永不回显、留�
 异步投递并各记「最近一次投递」结果，任一通道故障不影响另一个；「发送测试邮件」按钮用当前表单
 （密码留空时用已存密码）立即验证。邮件正文与 Webhook 文本一致，主题固定为「【Jync】告警」，
 语言跟随告警语言设置。
+
+新增「完成通知」页签（默认全关）：只对"有明确终点"的动作发成功通知——基线完成、ETL 运行成功、工作流运行成功、有变更或失败的同步周期结束；实时同步的日常成功周期不通知（避免刷屏），失败结果仍走「告警分类」。完成通知复用同一 Webhook/邮件通道、消息模板（`{kind}`=完成）与加签密钥。面向程序的签名 JSON 订阅仍在「开放集成 → Webhook 推送」，与通知设置相互独立。
 
 ## 审计日志
 

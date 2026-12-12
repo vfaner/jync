@@ -57,6 +57,7 @@ class SyncStateWriterCursorContractTest {
 
     @Autowired private SyncStateWriter writer;
     @Autowired private SyncProgressRepository progressRepository;
+    @Autowired private com.qqmu.jync.repository.ChunkCheckpointRepository checkpoints;
     @Autowired private PlatformTransactionManager transactionManager;
 
     private TransactionTemplate requiresNew;
@@ -209,5 +210,24 @@ class SyncStateWriterCursorContractTest {
                 CursorStrategy.identity("id", Types.INTEGER, "test"));
         // The incremental result decided nothing; the recorded verdict must survive.
         assertThat(reload(903L, "orders").getResumableLoad()).isFalse();
+    }
+
+    /**
+     * A cursor reset must also drop the table's chunk checkpoints. They carry the OLD
+     * cursor column's watermark; resuming the PK ranges is harmless, but writing that
+     * stale watermark back as the new cursor would silently skip every row below it.
+     */
+    @Test
+    void aCursorResetDropsTheTablesChunkCheckpoints() {
+        SyncProgress progress = seededProgress(905L, "orders", "41");
+        requiresNew.executeWithoutResult(status -> checkpoints.save(
+                new com.qqmu.jync.model.ChunkCheckpoint(
+                        905L, "orders", 0, 2, "[41]", 2000,
+                        com.qqmu.jync.model.ChunkCheckpoint.STATUS_CHUNK)));
+        assertThat(checkpoints.findByProjectIdAndTableName(905L, "orders")).isNotEmpty();
+
+        writer.clearCursor(progress);
+
+        assertThat(checkpoints.findByProjectIdAndTableName(905L, "orders")).isEmpty();
     }
 }

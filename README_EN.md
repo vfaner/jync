@@ -71,7 +71,8 @@ operations assistant.
 - **Resumable by design**: stop, network loss or kill -9 all resume from checkpoints; writes are
   idempotent and changes made while down are replayed on restart.
 - **Roles and alerts**: admin / operator / viewer with ownership isolation; failures, CDC stalls
-  and drift can be pushed to DingTalk, WeCom, Feishu or a custom webhook.
+  and drift can be pushed to DingTalk, WeCom, Feishu or a custom webhook; the notification
+  settings also offer opt-in completion notices (baseline done, successful ETL/workflow runs).
 - **Open integration**: API tokens (read/run/write scopes, limited per token and per client) + `/open-api/v1` REST (read state,
   trigger runs, create tasks) + webhook run events signed with HMAC-SHA256, for external
   platforms. Connections are grouped into source / target tabs with name search; connections,

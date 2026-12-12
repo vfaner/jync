@@ -286,6 +286,36 @@ class TargetTableVerifierTest {
     }
 
     /**
+     * 大小写保留的服务器上 {@code orders} 与 {@code Orders} 是两张表。用不敏感比较过滤
+     * 读回的 TABLE_NAME 会把兄弟表的列并进来，缺列判断因此永远不触发；preserveCase
+     * 打开时必须只收精确同名的那一行。
+     */
+    @Test
+    void aCaseVariantSiblingTableIsNotMergedWhenCaseIsPreserved() throws SQLException {
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        ResultSet columns = mock(ResultSet.class);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getColumns(any(), any(), eq("Orders"), any())).thenReturn(columns);
+        when(columns.next()).thenReturn(true, true, false);
+        when(columns.getString("TABLE_NAME")).thenReturn("orders", "Orders");
+        // Only the exact-named row survives the filter, so it is also the first row whose
+        // COLUMN_NAME is read.
+        when(columns.getString("COLUMN_NAME")).thenReturn("exact_col");
+        when(columns.getInt("DATA_TYPE")).thenReturn(Types.VARCHAR);
+        when(columns.getInt("COLUMN_SIZE")).thenReturn(10);
+        when(columns.getString("TYPE_NAME")).thenReturn("VARCHAR");
+
+        assertThat(TargetTableVerifier.columnNamesByUpperName(connection, null, "Orders",
+                DatabaseType.POSTGRESQL, true))
+                .containsOnlyKeys("EXACT_COL");
+        org.mockito.ArgumentCaptor<String> pattern =
+                org.mockito.ArgumentCaptor.forClass(String.class);
+        org.mockito.Mockito.verify(metaData).getColumns(any(), any(), pattern.capture(), any());
+        assertThat(pattern.getValue()).isEqualTo("Orders");
+    }
+
+    /**
      * COLUMN_NAME 在 JDBC 规范里可空。驱动偶尔会回一行无名列(权限过滤、字典视图残缺)，过去
      * 这里直接 {@code columnName.toUpperCase(...)} 抛 NPE —— 它不是 SQLException，会从
      * verify/missingColumns 一路穿出同步主循环的异常处理。与 GenericMetadataReader.readTable

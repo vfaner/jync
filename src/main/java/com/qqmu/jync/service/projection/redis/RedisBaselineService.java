@@ -158,9 +158,10 @@ public class RedisBaselineService {
                     List<String> columns = JdbcRowMapper.columnNames(md);
                     List<Integer> types = JdbcRowMapper.columnTypes(md);
                     List<String> typeNames = JdbcRowMapper.columnTypeNames(md);
+                    JdbcRowMapper.RowReader reader = JdbcRowMapper.reader(
+                            columns, types, typeNames, ctx.effectiveSourceType());
                     while (rs.next()) {
-                        Map<String, Object> row = JdbcRowMapper.readRow(rs, columns, types,
-                                typeNames, ctx.effectiveSourceType());
+                        Map<String, Object> row = reader.read(rs);
                         // The next page's keyset predicate binds against the RAW source keys,
                         // so the boundary is captured before the cleanser rewrites them. A
                         // rule on a key column (LOWER on an uppercase key, say) otherwise

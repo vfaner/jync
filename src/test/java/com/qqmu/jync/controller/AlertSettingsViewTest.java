@@ -335,6 +335,44 @@ class AlertSettingsViewTest {
                 eq(AlertWebhookFormat.GENERIC), any(), anyString());
     }
 
+    /** 完成通知页签：四类事件开关渲染，且保存过的勾选会回填。 */
+    @Test
+    void theCompletionTabRendersItsFourTogglesAndBackfillsSavedChoices() throws Exception {
+        AlertConfig withCompletion = config(true, "enc:super-secret-token-1234");
+        withCompletion.setCompletionEvents("ETL_RUN_FINISHED,WORKFLOW_RUN_FINISHED");
+        when(configService.load()).thenReturn(withCompletion);
+        when(configService.maskedUrl()).thenReturn("••••1234");
+
+        String page = mvc.perform(get("/alert-settings").header("Accept-Language", "zh-CN")
+                        .with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        org.assertj.core.api.Assertions.assertThat(page)
+                .contains("完成通知")
+                .contains("value=\"ETL_RUN_FINISHED\"")
+                .contains("value=\"PROJECT_RUN_FINISHED\"");
+    }
+
+    /**
+     * 已保存的自定义模板必须回显到表单：否则页面显示空框，改其它开关再保存会把模板
+     * 静默清掉（"空白=恢复默认"的语义只应作用于用户真的清空时）。
+     */
+    @Test
+    void theSavedMessageTemplateIsShownBackInTheForm() throws Exception {
+        AlertConfig withTemplate = config(true, "enc:super-secret-token-1234");
+        withTemplate.setWebhookMessageTemplate("【关键词】{kind}｜{object}");
+        when(configService.load()).thenReturn(withTemplate);
+        when(configService.maskedUrl()).thenReturn("••••1234");
+
+        String page = mvc.perform(get("/alert-settings").header("Accept-Language", "zh-CN")
+                        .with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        org.assertj.core.api.Assertions.assertThat(page).contains("【关键词】{kind}｜{object}");
+    }
+
     /** 模板示例带装饰性格式（图标/分隔线），而不是光秃秃的变量列表。 */
     @Test
     void theMessageTemplateExampleIsDecoratedRatherThanAVariableList() throws Exception {

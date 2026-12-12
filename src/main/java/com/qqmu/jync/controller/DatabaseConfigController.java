@@ -55,6 +55,14 @@ public class DatabaseConfigController {
     private com.qqmu.jync.service.AdminAuditService audit;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private org.springframework.context.MessageSource messages;
+    /**
+     * Optional: a hand-built controller test passes only the config service. When present,
+     * a saved/deleted connection drops the project page's short-lived source-object cache
+     * (the cache is keyed by connection id + schema, so the next render redials instead of
+     * serving the old catalog for up to 30 s).
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.ProjectService projectService;
 
     public DatabaseConfigController(DatabaseConfigService service) {
         this.service = service;
@@ -276,6 +284,9 @@ public class DatabaseConfigController {
                        RedirectAttributes flash) {
         try {
             service.save(form.toEntity(), rawPassword, rawMinerPassword, AccessGuard.current());
+            if (projectService != null && form.getId() != null) {
+                projectService.evictSourceObjects(form.getId());
+            }
             flash.addFlashAttribute("message", "msg.connection.saved");
             // Land on the tab the new/edited row lives in; the list defaults to SOURCE.
             return form.getRole() == ConnectionRole.TARGET
@@ -295,6 +306,9 @@ public class DatabaseConfigController {
                 .orElse(ConnectionRole.SOURCE);
         try {
             service.delete(id, AccessGuard.current());
+            if (projectService != null) {
+                projectService.evictSourceObjects(id);
+            }
             flash.addFlashAttribute("message", "msg.connection.deleted");
         } catch (IllegalArgumentException | IllegalStateException e) {
             flash.addFlashAttribute("error", e.getMessage());

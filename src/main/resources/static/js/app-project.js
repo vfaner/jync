@@ -818,14 +818,26 @@
         if (changed) { markConfigDirty(); }
       });
     });
+    // 过滤：候选行的小写文本只取一次，输入再加 100ms 防抖。几千张表时，原先
+    // 每个按键都重新 querySelector + toLowerCase 全表扫描，输入会明显掉帧。
+    var pickRows = Array.prototype.slice.call(panel.querySelectorAll('.pick'));
+    var pickTexts = pickRows.map(function (row) {
+      var label = row.querySelector('span');
+      return label ? label.textContent.toLowerCase() : '';
+    });
     panel.querySelectorAll('[data-filter]').forEach(function (input) {
-      input.addEventListener('input', function () {
+      var timer = null;
+      function applyFilter() {
+        timer = null;
         var term = input.value.trim().toLowerCase();
-        panel.querySelectorAll('.pick').forEach(function (row) {
-          var label = row.querySelector('span');
-          var text = label ? label.textContent.toLowerCase() : '';
-          row.style.display = (!term || text.indexOf(term) !== -1) ? '' : 'none';
-        });
+        for (var i = 0; i < pickRows.length; i++) {
+          pickRows[i].style.display =
+            (!term || pickTexts[i].indexOf(term) !== -1) ? '' : 'none';
+        }
+      }
+      input.addEventListener('input', function () {
+        if (timer) { clearTimeout(timer); }
+        timer = setTimeout(applyFilter, 100);
       });
     });
 

@@ -157,4 +157,20 @@ class RowReadPlanTest {
         }
         return 0;
     }
+
+    @Test
+    void aStreamCapableColumnKeepsTheBulkFastPathsOff() {
+        // A plain VARCHAR whose declared width exceeds the inline threshold streams too;
+        // the COPY/SqlBulkCopy gates must see that even though the JDBC type is not a LOB.
+        LobReadPolicy policy = LobReadPolicy.forTable("DOCS", LobReadPolicy.Mode.ONE_SHOT,
+                1024L, 2048L, List.of("ID")).withDeclaredSizes(Map.of("BODY", 10_000L));
+        RowReadPlan streaming = RowReadPlan.of(List.of("ID", "BODY"),
+                List.of(Types.INTEGER, Types.VARCHAR), List.of("NUMBER", "VARCHAR2"), policy);
+        assertThat(streaming.mayStreamLobValue()).isTrue();
+
+        RowReadPlan inline = RowReadPlan.of(List.of("ID", "BODY"),
+                List.of(Types.INTEGER, Types.VARCHAR), List.of("NUMBER", "VARCHAR2"),
+                LobReadPolicy.disabled());
+        assertThat(inline.mayStreamLobValue()).isFalse();
+    }
 }

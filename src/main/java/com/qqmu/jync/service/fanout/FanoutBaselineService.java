@@ -176,14 +176,24 @@ public final class FanoutBaselineService {
                 int columns = md.getColumnCount();
                 boolean pgFamily = sourceCtx.getSourceFamily()
                         == com.qqmu.jync.model.DatabaseType.DialectFamily.POSTGRES;
+                // 列名/类型/类型名在整段读取中不变；原先每行每列各查一次元数据，
+                // 一张宽表就是百万级的 JNI/协议往返。
+                String[] labels = new String[columns + 1];
+                int[] jdbcTypes = new int[columns + 1];
+                String[] typeNames = new String[columns + 1];
+                for (int i = 1; i <= columns; i++) {
+                    labels[i] = md.getColumnLabel(i);
+                    jdbcTypes[i] = md.getColumnType(i);
+                    typeNames[i] = md.getColumnTypeName(i);
+                }
                 List<Map<String, Object>> batch = new ArrayList<>(ROW_BATCH);
                 long batchBytes = 0L;
                 long batchIndex = 0;
                 while (rs.next()) {
                     Map<String, Object> row = new LinkedHashMap<>();
                     for (int i = 1; i <= columns; i++) {
-                        row.put(md.getColumnLabel(i), serializableValue(rs, i,
-                                md.getColumnType(i), md.getColumnTypeName(i), pgFamily));
+                        row.put(labels[i], serializableValue(rs, i,
+                                jdbcTypes[i], typeNames[i], pgFamily));
                     }
                     batch.add(row);
                     rows++;

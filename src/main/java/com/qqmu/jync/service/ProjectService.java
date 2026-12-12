@@ -1368,6 +1368,7 @@ public class ProjectService {
                 // The old partition rows describe a topic/group this project no longer reads.
                 kafkaSourceOffsets.deleteByProjectId(projectId);
             }
+            evictAdvisory(projectId);
             return saved;
         }
         // 表名映射落库前统一规范化:目标表名是数据库标识符,空格不可能属于它。表单边输入
@@ -1484,6 +1485,7 @@ public class ProjectService {
                         () -> resetYStreamForNewTables(saved));
             }
         }
+        evictAdvisory(projectId);
         return saved;
     }
 
@@ -2506,6 +2508,46 @@ public class ProjectService {
     private final java.util.Map<String, CachedSourceObjects> sourceObjectsCache =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /**
+     * Short-lived cache for the two per-project advisory probes (string-concat and
+     * cursor-index). Each opens its own source connection and walks the catalog, and the
+     * detail page runs both on every render — so a back-navigation repeated the whole
+     * round trip even though the answer only changes when the source schema or the
+     * project config does. Same 30 s TTL as the source-objects cache; inside that window
+     * a freshly saved config can show the previous hint, which is the same staleness the
+     * page already accepts for its object picker.
+     */
+    private static final long ADVISORY_TTL_MS = 30_000L;
+
+    private record CachedAdvisory(Object value, long fetchedAt) {
+    }
+
+    private final Map<String, CachedAdvisory> advisoryCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Drops the advisory probe answers of one project (its config just changed). */
+    private void evictAdvisory(Long projectId) {
+        if (projectId == null) {
+            return;
+        }
+        String concat = "string-concat:" + projectId;
+        String cursorPrefix = "cursor-index:" + projectId + "|";
+        advisoryCache.keySet().removeIf(key ->
+                key.equals(concat) || key.startsWith(cursorPrefix));
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T> T cachedAdvisory(String key, java.util.function.Supplier<T> loader) {
+        CachedAdvisory cached = advisoryCache.get(key);
+        long now = System.currentTimeMillis();
+        if (cached != null && now - cached.fetchedAt() < ADVISORY_TTL_MS) {
+            return (T) cached.value();
+        }
+        T value = loader.get();
+        advisoryCache.put(key, new CachedAdvisory(value, now));
+        return value;
+    }
+
     /** Drops cached source catalogs for one connection (project save of the connection). */
     public void evictSourceObjects(Long connectionId) {
         if (connectionId == null) {
@@ -2609,6 +2651,22 @@ public class ProjectService {
             // No cursor column anywhere — not worth a source round trip.
             return Set.of();
         }
+        // The answer is a function of the (table, cursor column) pairs, not of the project
+        // alone: changing a table's cursor column must not reuse the previous verdict for
+        // 30 seconds. Sorted so a different row order in the progress list still hits.
+        StringBuilder signature = new StringBuilder("cursor-index:").append(projectId);
+        progress.stream()
+                .map(p -> p.getObjectName() == null ? "-"
+                        : p.getObjectName().toUpperCase(Locale.ROOT)
+                                + "=" + (p.getCursorColumn() == null
+                                        ? "-" : p.getCursorColumn().toUpperCase(Locale.ROOT)))
+                .sorted()
+                .forEach(part -> signature.append('|').append(part));
+        return cachedAdvisory(signature.toString(),
+                () -> inspectCursorIndexes(projectId, progress));
+    }
+
+    private Set<String> inspectCursorIndexes(Long projectId, List<SyncProgress> progress) {
         try {
             Project project = require(projectId);
             if (project.getSourceDbId() == null) {
@@ -2670,6 +2728,11 @@ public class ProjectService {
      * a failed listing leaves the affected object unflagged.
      */
     public List<StringConcatWarning> findStringConcatenationWarnings(Long projectId) {
+        return cachedAdvisory("string-concat:" + projectId,
+                () -> inspectStringConcatenation(projectId));
+    }
+
+    private List<StringConcatWarning> inspectStringConcatenation(Long projectId) {
         try {
             Project project = require(projectId);
             if (project.getSourceDbId() == null || project.getTargetDbId() == null) {

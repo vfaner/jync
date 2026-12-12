@@ -89,6 +89,11 @@
                         th:attr="aria-selected=${activeTab == 'categories'} ? 'true' : 'false'"
                         th:text="#{alert.tab.categories}">Categories</button>
                 <button type="button" class="seg-btn" role="tab"
+                        data-alert-tab="completion"
+                        th:classappend="${activeTab == 'completion'} ? 'is-active' : ''"
+                        th:attr="aria-selected=${activeTab == 'completion'} ? 'true' : 'false'"
+                        th:text="#{alert.tab.completion}">Completion</button>
+                <button type="button" class="seg-btn" role="tab"
                         data-alert-tab="webhook"
                         th:classappend="${activeTab == 'webhook'} ? 'is-active' : ''"
                         th:attr="aria-selected=${activeTab == 'webhook'} ? 'true' : 'false'"
@@ -99,6 +104,47 @@
                         th:attr="aria-selected=${activeTab == 'email'} ? 'true' : 'false'"
                         th:text="#{alert.tab.email}">Email</button>
             </div>
+
+            <section data-alert-panel="completion" th:hidden="${activeTab != 'completion'}">
+                <div class="card" style="margin-top:14px">
+                    <div class="card-head">
+                        <h2><svg class="ico"><use href="#check-circle-fill"/></svg>
+                            <span th:text="#{alert.tab.completion}">Completion notifications</span></h2>
+                    </div>
+                    <div class="card-body">
+                        <p class="help" th:text="#{alert.completion.help}">
+                            Off by default; only actions with a definite end are notified.
+                        </p>
+                        <label class="switch" style="margin-top:10px">
+                            <input type="checkbox" name="completionEvents" value="BASELINE_DONE"
+                                   th:checked="${form.completionEvents != null and #lists.contains(form.completionEvents, 'BASELINE_DONE')}">
+                            <span class="track"></span>
+                            <span class="switch-text"><strong th:text="#{openapi.event.project.baseline.done}">Baseline done</strong></span>
+                        </label>
+                        <label class="switch" style="margin-top:10px">
+                            <input type="checkbox" name="completionEvents" value="ETL_RUN_FINISHED"
+                                   th:checked="${form.completionEvents != null and #lists.contains(form.completionEvents, 'ETL_RUN_FINISHED')}">
+                            <span class="track"></span>
+                            <span class="switch-text"><strong th:text="#{openapi.event.etl.run.finished}">ETL run finished</strong></span>
+                        </label>
+                        <label class="switch" style="margin-top:10px">
+                            <input type="checkbox" name="completionEvents" value="WORKFLOW_RUN_FINISHED"
+                                   th:checked="${form.completionEvents != null and #lists.contains(form.completionEvents, 'WORKFLOW_RUN_FINISHED')}">
+                            <span class="track"></span>
+                            <span class="switch-text"><strong th:text="#{openapi.event.workflow.run.finished}">Workflow run finished</strong></span>
+                        </label>
+                        <label class="switch" style="margin-top:10px">
+                            <input type="checkbox" name="completionEvents" value="PROJECT_RUN_FINISHED"
+                                   th:checked="${form.completionEvents != null and #lists.contains(form.completionEvents, 'PROJECT_RUN_FINISHED')}">
+                            <span class="track"></span>
+                            <span class="switch-text"><strong th:text="#{openapi.event.project.run.finished}">Project cycle finished</strong></span>
+                        </label>
+                        <p class="help" th:text="#{alert.completion.link}">
+                            Programmatic signed-JSON subscriptions live under Open API → Webhook pushes.
+                        </p>
+                    </div>
+                </div>
+            </section>
 
             <section data-alert-panel="categories" th:hidden="${activeTab != 'categories'}">
                 <div class="card">
@@ -367,7 +413,10 @@
             area.style.overflowY = wanted > 420 ? 'auto' : 'hidden';
         }
         area.addEventListener('input', autoGrow);
-        autoGrow();
+        // 隐藏面板（页签未激活）里 scrollHeight 恒为 0，直接量会得到最小高度；
+        // 首帧后量一次，并暴露给页签切换逻辑在面板显示后重新量。
+        area._autoGrow = autoGrow;
+        requestAnimationFrame(autoGrow);
         if (fill) {
             fill.addEventListener('click', function () {
                 area.value = fill.getAttribute('data-example') || '';
@@ -391,6 +440,11 @@
             document.querySelectorAll('[data-alert-panel]').forEach(function (panel) {
                 panel.hidden = panel.getAttribute('data-alert-panel') !== name;
             });
+            // 模板文本框在隐藏时量不出高度：切到含它的页签后重新自适应。
+            var templateArea = document.getElementById('webhookMessageTemplate');
+            if (templateArea && templateArea._autoGrow) {
+                requestAnimationFrame(templateArea._autoGrow);
+            }
             // 随表单提交，保存失败重渲染时服务端展开同一页签。
             var field = document.getElementById('alert-active-tab');
             if (field) field.value = name;

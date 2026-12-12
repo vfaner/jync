@@ -204,6 +204,21 @@ public class AlertConfigService {
         } else if (form.isClearWebhookSignSecret()) {
             config.setWebhookSignSecret(null);
         }
+        java.util.List<String> completion = form.getCompletionEvents();
+        if (completion == null || completion.isEmpty()) {
+            config.setCompletionEvents(null);
+        } else {
+            java.util.List<String> cleaned = new java.util.ArrayList<>();
+            for (String token : completion) {
+                com.qqmu.jync.service.alert.AlertCompletionKind kind =
+                        com.qqmu.jync.service.alert.AlertCompletionKind.parse(token);
+                if (kind != null) {
+                    cleaned.add(kind.name());
+                }
+            }
+            config.setCompletionEvents(cleaned.isEmpty() ? null
+                    : String.join(",", cleaned));
+        }
         String template = form.getWebhookMessageTemplate() == null ? null
                 : form.getWebhookMessageTemplate().trim();
         if (template != null && template.length() > 1000) {

@@ -75,6 +75,31 @@ public class AlertConfig {
     @Column(length = 512)
     private String categories;
 
+    /**
+     * Completion notifications (success only), comma-separated {@code AlertCompletionKind}
+     * names; null/blank means none — the tab ships with every box unticked.
+     */
+    @Column(name = "completion_events", length = 256)
+    private String completionEvents;
+
+    /** Parsed completion switches; tolerant of unknown tokens from older/newer builds. */
+    public java.util.Set<com.qqmu.jync.service.alert.AlertCompletionKind>
+            completionEventsOrEmpty() {
+        java.util.Set<com.qqmu.jync.service.alert.AlertCompletionKind> out =
+                java.util.EnumSet.noneOf(com.qqmu.jync.service.alert.AlertCompletionKind.class);
+        if (completionEvents == null) {
+            return out;
+        }
+        for (String token : completionEvents.split(",")) {
+            com.qqmu.jync.service.alert.AlertCompletionKind kind =
+                    com.qqmu.jync.service.alert.AlertCompletionKind.parse(token);
+            if (kind != null) {
+                out.add(kind);
+            }
+        }
+        return out;
+    }
+
     @Column(name = "cooldown_minutes", nullable = false)
     private Integer cooldownMinutes = 30;
 

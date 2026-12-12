@@ -192,9 +192,10 @@ public class KafkaBaselineService {
                     List<String> columns = JdbcRowMapper.columnNames(md);
                     List<Integer> types = JdbcRowMapper.columnTypes(md);
                     List<String> typeNames = JdbcRowMapper.columnTypeNames(md);
+                    JdbcRowMapper.RowReader reader = JdbcRowMapper.reader(
+                            columns, types, typeNames, ctx.effectiveSourceType());
                     while (rs.next()) {
-                        Map<String, Object> row = JdbcRowMapper.readRow(rs, columns, types,
-                                typeNames, ctx.effectiveSourceType());
+                        Map<String, Object> row = reader.read(rs);
                         rowsRead++;
                         lastRawKey = keyValues(pkColumns, row);
                         Map<String, Object> cleansed = cleanser.apply(row);

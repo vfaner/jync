@@ -85,10 +85,20 @@
     hl.setAttribute('aria-hidden', 'true');
     wrap.appendChild(hl);
 
-    function sync() {
+    // 着色按帧合并：同一帧内的多次 input 只重绘一次整段 SQL。Textarea 的文字是
+    // 透明的，所以不能做几十毫秒的防抖（会看到"打字不出现"），rAF 的一帧延迟无感。
+    var frame = 0;
+    var lastValue = null;
+    function paint() {
+      frame = 0;
+      if (lastValue === ta.value) { return; }
+      lastValue = ta.value;
       hl.innerHTML = highlight(ta.value);
       hl.scrollTop = ta.scrollTop;
       hl.scrollLeft = ta.scrollLeft;
+    }
+    function sync() {
+      if (!frame) { frame = window.requestAnimationFrame(paint); }
     }
     ta.addEventListener('input', sync);
     ta.addEventListener('scroll', function () {

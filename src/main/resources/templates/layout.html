@@ -663,7 +663,10 @@ docker compose up -d</pre>
      aria-modal="true"
      th:if="${isAdmin and updateCheckEnabled and activeNav == 'dashboard'}"
      th:aria-label="#{update.prompt.title}"
-     th:data-ignore-url="@{/api/version/ignore}">
+     th:data-ignore-url="@{/api/version/ignore}"
+     th:data-artifact-title="#{update.prompt.artifactTitle}"
+     th:data-artifact-desc="#{update.prompt.artifactDesc}"
+     th:data-artifact-chip="#{update.prompt.artifactChip}">
     <div class="modal-mask" data-close-modal="update-available-modal"></div>
     <div class="modal-dialog">
         <button type="button" class="modal-close" data-close-modal="update-available-modal"
@@ -672,10 +675,10 @@ docker compose up -d</pre>
         </button>
         <div class="modal-head">
             <h3>
-                <span th:text="#{update.prompt.title}">New version available</span>
+                <span data-role="update-prompt-title" th:text="#{update.prompt.title}">New version available</span>
                 <span class="chip mono" data-role="update-prompt-version"></span>
             </h3>
-            <p th:text="#{update.prompt.desc}">A newer release is available. Download and replace jync.jar now?</p>
+            <p data-role="update-prompt-desc" th:text="#{update.prompt.desc}">A newer release is available. Download and replace jync.jar now?</p>
         </div>
         <div class="modal-actions">
             <button type="button" class="btn btn-ghost" data-role="update-ignore"

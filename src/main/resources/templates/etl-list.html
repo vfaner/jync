@@ -553,9 +553,16 @@
         }
         return true;
     }
+    function liveUrl() {
+        // 只要 #etl-live 片段：整页会连导航、内联字典和 SVG 一起重新渲染并解析。
+        var url = new URL(window.location.href);
+        url.searchParams.set('fragment', 'etl-live');
+        url.searchParams.set('_t', String(Date.now()));
+        return url.toString();
+    }
     function refresh() {
         if (document.hidden) { schedule(5000); return; }
-        fetch(window.location.href, { cache: 'no-store' })
+        fetch(liveUrl(), { cache: 'no-store' })
             .then(function (response) {
                 if (!response.ok) { throw new Error('HTTP ' + response.status); }
                 return response.text();

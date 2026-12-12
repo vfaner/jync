@@ -96,9 +96,13 @@ class LoginPageModeViewTest {
         // Same reason as the local form: outside the layout, an unversioned app.js survives the
         // upgrade in the browser cache. This page is reached right after a restart, which is
         // exactly when the stale copy does its damage. theme.js ships on the same pages and is
-        // just as stale-prone.
-        assertThat(html).contains("href=\"/css/app.css?v=v", "src=\"/js/app.js?v=v",
-                "src=\"/js/theme.js?v=v");
+        // just as stale-prone. The token is the layout's assetVersion (version + build time +
+        // process start), not appVersion: a same-version rebuild must also change the URL now
+        // that these responses are cached as immutable.
+        assertThat(html)
+                .containsPattern("href=\"/css/app\\.css\\?v=[^\"]+\"")
+                .containsPattern("src=\"/js/app\\.js\\?v=[^\"]+\"")
+                .containsPattern("src=\"/js/theme\\.js\\?v=[^\"]+\"");
     }
 
     @Test

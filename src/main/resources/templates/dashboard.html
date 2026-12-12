@@ -446,7 +446,7 @@
 <!--/* 进程资源块的轮询。metrics.js 只认 root 上的 data-*，不认具体页面，所以项目页和
        看板共用同一份脚本；root 找不到（访客、默认口令账号）就什么都不做，不会去请求
        那个管理员专属的接口。 */-->
-<script th:src="@{/js/metrics.js(v=${appVersion})}"></script>
+<script th:src="@{/js/metrics.js(v=${assetVersion})}"></script>
 </th:block>
 
 <!--/* 10 秒一次的轮询取两块内容：统计卡 + 任务概览。两块在页面上不在同一层，包不进

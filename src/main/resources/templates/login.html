@@ -18,7 +18,7 @@
     <link rel="icon" type="image/svg+xml" th:href="@{/vendor/favicon.svg}">
     <link rel="icon" type="image/png" sizes="32x32" th:href="@{/vendor/favicon-32.png}">
     <link rel="apple-touch-icon" th:href="@{/vendor/apple-touch-icon.png}">
-    <link rel="stylesheet" th:href="@{/css/app.css(v=${appVersion})}">
+    <link rel="stylesheet" th:href="@{/css/app.css(v=${assetVersion})}">
 </head>
 <body class="login-body">
 
@@ -188,7 +188,7 @@
 
 <!--/* theme.js 给上面 data-theme-btn 按钮绑定切换、跑旧键迁移和时区上报；
        此前登录页漏引了它，主题按钮点了没反应。 */-->
-<script th:src="@{/js/theme.js(v=${appVersion})}"></script>
+<script th:src="@{/js/theme.js(v=${assetVersion})}"></script>
 <!--/* app.js 的文案只从 window.JyncMessages 取；登录页不套 layout，而升级重启后的
        自动刷新会落到这里，由 app.js 弹出「更新成功」提示，所以单独挂上这一个键。 */-->
 <script th:inline="javascript">
@@ -196,6 +196,6 @@
         'msg.upgrade.success': /*[[#{msg.upgrade.success}]]*/ ''
     };
 </script>
-<script th:src="@{/js/app.js(v=${appVersion})}"></script>
+<script th:src="@{/js/app.js(v=${assetVersion})}"></script>
 </body>
 </html>

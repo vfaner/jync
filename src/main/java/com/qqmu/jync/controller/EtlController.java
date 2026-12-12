@@ -101,6 +101,7 @@ public class EtlController {
                        @RequestParam(required = false) String memberQuery,
                        @RequestParam(defaultValue = "ID") String memberSort,
                        @RequestParam(defaultValue = "ALL") String status,
+                       @RequestParam(required = false) String fragment,
                        Model model) {
         String tab = "BATCHES".equalsIgnoreCase(view) ? "BATCHES" : "TASKS";
         boolean batchesView = "BATCHES".equals(tab);
@@ -252,7 +253,9 @@ public class EtlController {
         model.addAttribute("nextBatchRuns", nextBatchRuns);
         model.addAttribute("connectionNames", connectionNames());
         model.addAttribute("kafkaTargetNames", kafkaTargetNames());
-        return "etl-list";
+        // The poller asks for the live fragment only; the full page (nav, inline dictionary,
+        // SVG sprite) was parsed and discarded every 2.5 s otherwise.
+        return "etl-live".equals(fragment) ? "etl-list :: #etl-live" : "etl-list";
     }
 
     /** A non-empty IN list keeps the RUNNING predicate valid on every dialect. */
@@ -268,6 +271,7 @@ public class EtlController {
     @GetMapping("/{id:\\d+}")
     public String detail(@PathVariable Long id,
                          @RequestParam(defaultValue = "20") String range,
+                         @RequestParam(required = false) String fragment,
                          Model model, RedirectAttributes flash) {
         EtlTask task = etlTaskService.findById(id).orElse(null);
         if (task == null) {
@@ -292,7 +296,7 @@ public class EtlController {
         addTrend(model, runs);
         model.addAttribute("connectionNames", connectionNames());
         model.addAttribute("kafkaTargetNames", kafkaTargetNames());
-        return "etl-detail";
+        return "etl-live".equals(fragment) ? "etl-detail :: #etl-live" : "etl-detail";
     }
 
     /**

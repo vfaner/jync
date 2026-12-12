@@ -123,7 +123,11 @@ public enum DatabaseType {
      * a direct observer connection uses 2881.
      */
     OCEANBASE("db.type.OCEANBASE", "com.oceanbase.jdbc.Driver",
-            "jdbc:oceanbase://%s:%d/%s",
+            // 与 MySQL 预设同两个开关：OceanBase 驱动（MariaDB Connector 系）默认
+            // rewriteBatchedStatements=false，executeBatch 会逐行发送，全量装载被
+            // 往返延迟掐死；useAffectedRows 默认 false（found-rows），ODKU 未改行的
+            // 会报 1，既污染增量计数也拿不到 1/2/0 分类。两个都是纯客户端行为。
+            "jdbc:oceanbase://%s:%d/%s?useAffectedRows=true&rewriteBatchedStatements=true",
             2883, DialectFamily.MYSQL),
 
     /**

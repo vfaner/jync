@@ -1,5 +1,7 @@
 # Jync knowledge
 
+
+A new "Completion" tab (all off by default) notifies only actions with a definite end: baseline done, a successful ETL run, a successful workflow run, and a polling cycle with changes or errors that finished. Routine successful polling cycles are never notified (no spam), and failures stay with the alert categories. Completion notices reuse the same webhook/email channels, message template ({kind}=Completed) and signing secret. Signed-JSON subscriptions for programs remain under Open API → Webhook pushes and are independent of this page.
 ## Author and contact
 
 Jync is developed and maintained by 沐沐开源工坊 under the Apache License, 2.0. Official website:
@@ -275,7 +277,7 @@ multi-instance startups are deduplicated by the execution lease).
 
 ## Connection pool and parallelism
 - SQL Server baseline BulkCopy fast path (sync.mssql-bulk-baseline, on by default) and PG COPY for ETL APPEND writes (non-resumable, no streaming LOBs, native PG target): same gates and fallback semantics as the PG baseline COPY; resumable/UPSERT/OVERWRITE stay on batches.
-- PG baseline COPY fast path (sync.pg-copy-baseline, on by default): baselines into native PostgreSQL targets stream over the COPY protocol instead of batched INSERTs; only the first-attempt INSERT shortcut on keyed tables without streaming LOB columns qualifies (keyless tables stay on batches), a failed segment falls back to the batched upsert (per-row errors preserved), and chunk retries use the native upsert to absorb replays.
+- PG baseline COPY fast path (sync.pg-copy-baseline, on by default): baselines into native PostgreSQL and KingbaseES targets stream over the COPY protocol instead of batched INSERTs (Kingbase was verified on a live instance for NULL vs empty string, quotes, embedded newlines and DECIMAL; openGauss turned a quoted empty string into NULL, and HighGo/Vastbase are unverified, so those three stay on batches). Only the first-attempt INSERT shortcut on keyed tables without streaming LOB columns qualifies (keyless tables stay on batches), a failed segment falls back to the batched upsert (per-row errors preserved), and after two consecutive failures the rest of the pass uses batches; chunk retries use the native upsert to absorb replays.
 - Per-family driver-level optimizations already on: PG 14+ streams large logical-decoding transactions (streaming=on, version-gated, never on openGauss); Oracle implicit statement cache 50; SQL Server sendStringParametersAsUnicode=false (varchar cursor/key columns keep index seeks); MySQL-family batch rewrite + statement cache; Kafka lz4. For even higher PG baseline throughput a COPY channel could be evaluated (writes still use batched INSERT today, which keeps per-row error granularity).
 - MySQL-family preset URLs carry rewriteBatchedStatements=true (batch writes folded into multi-row VALUES) and cachePrepStmts=true&prepStmtCacheSize=64 (client-side statement cache); Kafka targets default to lz4 compression, linger 5 ms, idempotence and acks=all, all overridable per target. For MySQL sources across a WAN, add compressionAlgorithms=zstd,deflate to the connection extraParams to enable wire compression (negotiated, falls back silently); on a LAN it only costs CPU.
 
@@ -1314,9 +1316,9 @@ After editing Compose environment variables, run `docker compose up -d` to recre
   after upgrading. It is not a real fix and makes startup `JdbcTemplate` writes non-transactional
   (Hikari rolls them back when the connection is returned).
 
-## Alerts
+## Notification settings (formerly "Alert notifications")
 
-Alerts cover sync failures, stalled polling, idle projects, stopped CDC, drift, connection health,
+The menu is now "Notification settings" (Settings → Notification settings). Alerts cover sync failures, stalled polling, idle projects, stopped CDC, drift, connection health,
 PG slot backlog, skipped DDL (a CDC statement that could not be applied automatically) and a
 repaired CDC target table. The page groups its settings into three tabs — Alert categories, Webhook,
 Email — inside one form (a single save writes everything): the master switch, message language and

@@ -292,14 +292,16 @@
         entry.querySelectorAll('[data-status-cell]').forEach(function (cell) {
           var target = row.querySelector(
             '[data-status-cell="' + cell.getAttribute('data-status-cell') + '"]');
-          if (target) {
+          // 没变的单元格不重写：轮询每 2 秒一次，几万张表时每次全量 innerHTML
+          // 都会触发解析与重排，而多数行的状态本来就不变。
+          if (target && !target.isEqualNode(cell)) {
             target.innerHTML = cell.innerHTML;
           }
         });
       });
       var summary = document.getElementById('progress-summary');
       var freshSummary = fresh.getElementById('progress-summary-data');
-      if (summary && freshSummary) {
+      if (summary && freshSummary && !summary.isEqualNode(freshSummary)) {
         summary.innerHTML = freshSummary.innerHTML;
       }
       // 增量状态可能随轮询变化，按新徽标重新判断哪些行仍然匹配筛选。
@@ -324,7 +326,8 @@
             return;
           }
           updateTableStatus(fresh);
-          card.innerHTML = freshCard.innerHTML;
+          // 不再回灌 freshCard.innerHTML：里面只有隐藏的数据载体，逐行状态已经由
+          // updateTableStatus 写入可见表格；回灌等于每轮再解析/创建数千个节点。
           active = freshCard.getAttribute('data-full-load-active') === 'true';
           applyProgressColumn();
           projectActive = freshCard.getAttribute('data-project-active') === 'true';

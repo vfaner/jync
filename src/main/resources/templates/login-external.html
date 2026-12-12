@@ -17,7 +17,7 @@
     <link rel="icon" type="image/svg+xml" th:href="@{/vendor/favicon.svg}">
     <link rel="icon" type="image/png" sizes="32x32" th:href="@{/vendor/favicon-32.png}">
     <link rel="apple-touch-icon" th:href="@{/vendor/apple-touch-icon.png}">
-    <link rel="stylesheet" th:href="@{/css/app.css(v=${appVersion})}">
+    <link rel="stylesheet" th:href="@{/css/app.css(v=${assetVersion})}">
 </head>
 <body class="login-body">
 
@@ -86,12 +86,12 @@
     <p class="login-foot" th:text="#{login.foot}">Local tool. Nothing leaves this machine unless you point it somewhere.</p>
 </main>
 
-<script th:src="@{/js/theme.js(v=${appVersion})}"></script>
+<script th:src="@{/js/theme.js(v=${assetVersion})}"></script>
 <script th:inline="javascript">
     window.JyncMessages = {
         'msg.upgrade.success': /*[[#{msg.upgrade.success}]]*/ ''
     };
 </script>
-<script th:src="@{/js/app.js(v=${appVersion})}"></script>
+<script th:src="@{/js/app.js(v=${assetVersion})}"></script>
 </body>
 </html>
