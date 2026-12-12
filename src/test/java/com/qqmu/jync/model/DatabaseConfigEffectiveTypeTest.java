@@ -81,6 +81,22 @@ class DatabaseConfigEffectiveTypeTest {
         assertThat(withoutFlag.upsertCountsDistinguishInsertFromUpdate()).isFalse();
     }
 
+    /**
+     * A preset with a pasted custom URL does not get the template's mandatory parameters,
+     * so the affected-rows classification must read the URL, not the preset.
+     */
+    @Test
+    void aPresetsCustomUrlDecidesTheAffectedRowsClassification() {
+        DatabaseConfig config = new DatabaseConfig();
+        config.setType(DatabaseType.OCEANBASE);
+        config.setCustomUrl("jdbc:oceanbase://db.example.com:2883/app");
+        assertThat(config.upsertCountsDistinguishInsertFromUpdate()).isFalse();
+
+        config.setCustomUrl(
+                "jdbc:oceanbase://db.example.com:2883/app?useAffectedRows=true");
+        assertThat(config.upsertCountsDistinguishInsertFromUpdate()).isTrue();
+    }
+
     @Test
     void aPresetConnectionIsItsOwnEffectiveType() {
         DatabaseConfig config = new DatabaseConfig();

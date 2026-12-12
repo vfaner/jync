@@ -183,8 +183,9 @@ public final class JdbcRowMapper {
             com.qqmu.jync.service.lob.LobReadPolicy.Mode mode = plan.mode(i);
             Object value;
             if (mode == com.qqmu.jync.service.lob.LobReadPolicy.Mode.INLINE) {
-                Object normalized = plan.vendorHandled(i)
-                        ? JdbcValueNormalizer.read(rs, idx, type, typeName, sourceType)
+                String vendorName = plan.vendorName(i);
+                Object normalized = vendorName != null
+                        ? JdbcValueNormalizer.readNormalized(rs, idx, type, vendorName, sourceType)
                         : JdbcValueNormalizer.UNHANDLED;
                 value = normalized != JdbcValueNormalizer.UNHANDLED
                         ? normalized

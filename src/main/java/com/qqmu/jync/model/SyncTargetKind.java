@@ -15,10 +15,6 @@ public enum SyncTargetKind {
     /** A Kafka event-stream target described by {@link KafkaTarget}. */
     KAFKA;
 
-    /** True when rows are materialized in a relational target. */
-    public boolean isJdbc() {
-        return this == JDBC;
-    }
 
     /**
      * True when the target is an event/cache sink rather than a relational database. Those

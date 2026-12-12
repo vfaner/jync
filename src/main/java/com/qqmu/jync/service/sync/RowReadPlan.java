@@ -22,17 +22,18 @@ final class RowReadPlan {
     private final int[] types;
     private final String[] typeNames;
     private final LobReadPolicy.Mode[] modes;
-    private final boolean[] vendorHandled;
+    /** Normalized type name for a column the vendor normalizer handles; null otherwise. */
+    private final String[] vendorNames;
     private final LobReadPolicy policy;
 
     private RowReadPlan(List<String> columns, int[] types, String[] typeNames,
-                        LobReadPolicy.Mode[] modes, boolean[] vendorHandled,
+                        LobReadPolicy.Mode[] modes, String[] vendorNames,
                         LobReadPolicy policy) {
         this.columns = columns;
         this.types = types;
         this.typeNames = typeNames;
         this.modes = modes;
-        this.vendorHandled = vendorHandled;
+        this.vendorNames = vendorNames;
         this.policy = policy;
     }
 
@@ -48,16 +49,18 @@ final class RowReadPlan {
         int[] jdbcTypes = new int[size];
         String[] names = new String[size];
         LobReadPolicy.Mode[] modes = new LobReadPolicy.Mode[size];
-        boolean[] vendorHandled = new boolean[size];
+        String[] vendorNames = new String[size];
         for (int i = 0; i < size; i++) {
             int type = types.get(i);
             String typeName = typeNames == null ? null : typeNames.get(i);
             jdbcTypes[i] = type;
             names[i] = typeName;
             modes[i] = effective.modeFor(columns.get(i), type);
-            vendorHandled[i] = JdbcValueNormalizer.handles(typeName);
+            // Normalize once here: the per-cell path then skips trim+upper for every value.
+            String normalized = JdbcValueNormalizer.normalizedTypeName(typeName);
+            vendorNames[i] = JdbcValueNormalizer.handlesNormalized(normalized) ? normalized : null;
         }
-        return new RowReadPlan(columns, jdbcTypes, names, modes, vendorHandled, effective);
+        return new RowReadPlan(columns, jdbcTypes, names, modes, vendorNames, effective);
     }
 
     /** The policy the streamed branches consult for their inline threshold and spill mode. */
@@ -101,7 +104,8 @@ final class RowReadPlan {
         return modes[index];
     }
 
-    boolean vendorHandled(int index) {
-        return vendorHandled[index];
+    /** Normalized type name when the vendor normalizer applies; null otherwise. */
+    String vendorName(int index) {
+        return vendorNames[index];
     }
 }

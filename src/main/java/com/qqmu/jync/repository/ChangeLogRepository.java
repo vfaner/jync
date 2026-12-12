@@ -195,6 +195,26 @@ public interface ChangeLogRepository extends JpaRepository<ChangeLog, Long> {
 
     Page<ChangeLog> findBySuccessFalseOrderByOccurredAtDesc(Pageable pageable);
 
+    /*
+     * Content-only variants: the caller already ran the COUNT it needs for the pager clamp,
+     * so asking Spring Data for another Page would execute a second COUNT on a table that
+     * can hold millions of rows. These return just the window; the caller builds PageImpl
+     * with the total it already knows.
+     */
+    @Query("select c from ChangeLog c where c.projectId = :projectId order by c.occurredAt desc")
+    List<ChangeLog> pageContentByProjectId(@Param("projectId") Long projectId, Pageable pageable);
+
+    @Query("select c from ChangeLog c order by c.occurredAt desc")
+    List<ChangeLog> pageContentAll(Pageable pageable);
+
+    @Query("select c from ChangeLog c where c.projectId = :projectId and c.success = false "
+            + "order by c.occurredAt desc")
+    List<ChangeLog> pageContentByProjectIdAndFailed(@Param("projectId") Long projectId,
+                                                    Pageable pageable);
+
+    @Query("select c from ChangeLog c where c.success = false order by c.occurredAt desc")
+    List<ChangeLog> pageContentFailed(Pageable pageable);
+
     /**
      * The newest failure of one project — the row an operator means by "what went wrong".
      *

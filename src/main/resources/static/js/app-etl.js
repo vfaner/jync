@@ -1257,6 +1257,9 @@
     };
     var cache = {};   // 连接 id → 表名数组；一次表单生命周期内每个连接只读一次
     var tables = null;  // null = 还没读到（不弹面板），[] = 读到了但没有表
+    // Lower-cased names, computed once per loaded list: typing used to lower-case every
+    // table name on every keystroke.
+    var lowered = null;
     var options = [];   // 面板里当前可选的表名，下标与键盘高亮位置一致
     var active = -1;
 
@@ -1301,9 +1304,12 @@
       options = [];
       active = -1;
       if (!tables) { return; }
+      if (lowered === null) {
+        lowered = tables.map(function (name) { return String(name).toLowerCase(); });
+      }
       var tokens = String(input.value || '').toLowerCase().split(/\s+/).filter(Boolean);
-      var matches = tables.filter(function (name) {
-        var lower = String(name).toLowerCase();
+      var matches = tables.filter(function (name, index) {
+        var lower = lowered[index];
         for (var i = 0; i < tokens.length; i++) {
           if (lower.indexOf(tokens[i]) < 0) { return false; }
         }
@@ -1315,6 +1321,8 @@
         empty.textContent = tokens.length ? text.noMatch : text.empty;
         panel.appendChild(empty);
       } else {
+        // One fragment: thousands of matches otherwise force a layout per appended button.
+        var fragment = document.createDocumentFragment();
         matches.forEach(function (name) {
           var option = document.createElement('button');
           option.type = 'button';   // 面板在表单里：不能让点击变成提交
@@ -1327,9 +1335,10 @@
             event.preventDefault();
             choose(name);
           });
-          panel.appendChild(option);
+          fragment.appendChild(option);
           options.push(name);
         });
+        panel.appendChild(fragment);
       }
       panel.hidden = false;
       input.setAttribute('aria-expanded', 'true');
@@ -1337,10 +1346,12 @@
 
     function load(id) {
       tables = null;
+      lowered = null;
       hidePanel();
       if (!id) { say(''); return; }
       if (cache[id]) {
         tables = cache[id];
+        lowered = null;
         say(tables.length ? loadedLabel(tables.length) : text.empty);
         return;
       }
@@ -1350,6 +1361,7 @@
         if (currentTargetId() !== id) { return; }
         if (!payload || !payload.success) { say(text.failed); return; }
         tables = payload.tables || [];
+        lowered = null;
         cache[id] = tables;
         say(tables.length ? loadedLabel(tables.length) : text.empty);
       }).catch(function () {

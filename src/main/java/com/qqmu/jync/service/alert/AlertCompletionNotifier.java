@@ -62,10 +62,14 @@ public class AlertCompletionNotifier {
             }
             String windowKey = event.entityType() + ":" + event.entityId() + ":" + kind.name();
             long now = System.currentTimeMillis();
-            Long previous = lastSent.put(windowKey, now);
+            // Read first, write only when actually sending. Writing on every suppressed
+            // event made the window slide: a project publishing every 2 s refreshed the
+            // timestamp forever and never sent a second notice.
+            Long previous = lastSent.get(windowKey);
             if (previous != null && now - previous < WINDOW_MS) {
                 return;
             }
+            lastSent.put(windowKey, now);
             if (lastSent.size() > 512) {
                 lastSent.entrySet().removeIf(e -> now - e.getValue() >= WINDOW_MS);
             }

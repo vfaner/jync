@@ -22,9 +22,6 @@ public enum AlertCompletionKind {
         this.eventType = eventType;
     }
 
-    public String eventType() {
-        return eventType;
-    }
 
     /** The settings CSV token (enum name) for one event type, or null when it is not ours. */
     public static AlertCompletionKind of(String eventType) {

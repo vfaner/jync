@@ -88,13 +88,10 @@
    * 目标库名。服务端在真正执行前还会强制改写一次，管理员改不动它。
    */
   function retargetDdlSql(btn) {
-    var sql = btn.getAttribute('data-ddl-sql') || '';
-    if (!sql) {
-      // Single text source: the row's hidden copy (long SQL does not belong in an
-      // attribute). The db-name retarget below still applies to it.
-      var hidden = document.getElementById('ddl-sql-' + (btn.getAttribute('data-ddl-id') || ''));
-      sql = hidden ? (hidden.textContent || '') : '';
-    }
+    // Single text source: the row's hidden copy (long SQL does not belong in an
+    // attribute). The db-name retarget below still applies to it.
+    var hidden = document.getElementById('ddl-sql-' + (btn.getAttribute('data-ddl-id') || ''));
+    var sql = hidden ? (hidden.textContent || '') : '';
     var src = btn.getAttribute('data-ddl-src-db') || '';
     var tgt = btn.getAttribute('data-ddl-target-db') || '';
     if (src && tgt && sql.indexOf('`' + src + '`.') >= 0) {

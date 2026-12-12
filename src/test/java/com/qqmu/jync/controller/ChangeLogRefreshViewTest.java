@@ -86,7 +86,7 @@ class ChangeLogRefreshViewTest {
         Pageable pageable = PageRequest.of(pageNumber, 50);
         Page<ChangeLog> page = new PageImpl<>(List.of(entry), pageable, totalEntries);
         when(changeLogService.count(any(), anyBoolean())).thenReturn((long) totalEntries);
-        when(changeLogService.page(any(), anyBoolean(), any(Pageable.class))).thenReturn(page);
+        when(changeLogService.page(any(), anyBoolean(), any(Pageable.class), org.mockito.ArgumentMatchers.anyLong())).thenReturn(page);
         when(projectService.findAll()).thenReturn(List.of());
     }
 
@@ -137,6 +137,49 @@ class ChangeLogRefreshViewTest {
         String html = render(as(UserRole.ADMIN), "", "zh-CN");
 
         assertThat(html).contains("id=\"log-card\"").contains("id=\"log-count\"");
+    }
+
+    /**
+     * The auto refresh fetches only #log-card; the count badge lives outside it, so the
+     * fragment must carry the hidden mirror the script copies the number from.
+     */
+    @Test
+    void theRefreshFragmentCarriesTheCardAndTheCountMirror() throws Exception {
+        stubOnePageOf(7, 0);
+
+        String fragment = render(as(UserRole.ADMIN), "?fragment=log-card", "zh-CN");
+
+        assertThat(fragment).contains("id=\"log-card\"", "id=\"log-count-mirror\"")
+                .doesNotContain("<!DOCTYPE html>")
+                .doesNotContain("id=\"nav\"");
+    }
+
+    /**
+     * The hidden per-row DDL carriers must live inside #log-card: the auto refresh only
+     * swaps that fragment, and a carrier left outside would make the dialog of a newly
+     * arrived DDL row open with an empty statement.
+     */
+    @Test
+    void theRefreshFragmentCarriesTheHiddenDdlSql() throws Exception {
+        ChangeLog entry = new ChangeLog();
+        entry.setId(1L);
+        entry.setObjectType(ObjectType.TABLE);
+        entry.setObjectName("orders");
+        entry.setChangeType(ChangeType.CREATE);
+        entry.setSuccess(false);
+        entry.setOccurredAt(Instant.now());
+        entry.setDetails("CDC_SKIPPED_DDL: alter table orders add column c int");
+        entry.setTargetDdlSql("ALTER TABLE orders ADD COLUMN c INT");
+        Page<ChangeLog> page = new PageImpl<>(List.of(entry), PageRequest.of(0, 50), 1);
+        when(changeLogService.count(any(), anyBoolean())).thenReturn(1L);
+        when(changeLogService.page(any(), anyBoolean(), any(Pageable.class),
+                org.mockito.ArgumentMatchers.anyLong())).thenReturn(page);
+        when(projectService.findAll()).thenReturn(List.of());
+
+        String fragment = render(as(UserRole.ADMIN), "?fragment=log-card", "zh-CN");
+
+        assertThat(fragment).contains("id=\"ddl-sql-1\"")
+                .contains("ALTER TABLE orders ADD COLUMN c INT");
     }
 
     @Test

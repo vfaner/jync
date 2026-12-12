@@ -26,7 +26,16 @@ public final class JdbcValueNormalizer {
 
     public static Object read(ResultSet rs, int idx, int jdbcType, String typeName,
                        DatabaseType sourceType) throws SQLException {
-        String name = normalize(typeName);
+        return readNormalized(rs, idx, jdbcType, normalize(typeName), sourceType);
+    }
+
+    /**
+     * As {@link #read}, with the type name already normalized. The row plan resolves the
+     * normalized name once per table, so the per-cell path does not allocate two
+     * upper-cased strings for every vendor-typed value.
+     */
+    public static Object readNormalized(ResultSet rs, int idx, int jdbcType, String name,
+                                        DatabaseType sourceType) throws SQLException {
         if (name == null) {
             return UNHANDLED;
         }
@@ -68,7 +77,11 @@ public final class JdbcValueNormalizer {
 
     /** True when {@link #read} has a rule for this type name; lets callers skip the lookup. */
     public static boolean handles(String typeName) {
-        String name = normalize(typeName);
+        return handlesNormalized(normalize(typeName));
+    }
+
+    /** @see #handles(String) — for a name already produced by {@link #normalizedTypeName}. */
+    public static boolean handlesNormalized(String name) {
         if (name == null) {
             return false;
         }
@@ -136,7 +149,12 @@ public final class JdbcValueNormalizer {
         }
     }
 
-    private static String normalize(String typeName) {
+    /** The canonical spelling callers may cache; null for an absent type name. */
+    public static String normalizedTypeName(String typeName) {
         return typeName == null ? null : typeName.trim().toUpperCase(Locale.ROOT);
+    }
+
+    private static String normalize(String typeName) {
+        return normalizedTypeName(typeName);
     }
 }

@@ -138,6 +138,10 @@ public class EtlRunner {
                             java.util.function.BooleanSupplier leaseAlive) {
         long rowsRead = 0;
         long rowsWritten = 0;
+        // Live progress is best-effort: one metadata read + two updates per 2,000-row batch
+        // is still 30k statements on a 60M-row copy, and the UI only needs a fresh number
+        // about once a second. The final flush below always reports the exact totals.
+        long lastProgressAt = 0L;
         // Labels of the result columns an existing target does not have. Empty when the table
         // is created by this run, when nothing is missing, or when its columns cannot be read.
         List<String> skippedColumns = List.of();
@@ -370,7 +374,8 @@ public class EtlRunner {
                                 || !PgCopyBridge.hasBinaryType(writeTypes))
                         ? targetDialect.getCopyInSqlQualified(targetName, writeColumns)
                         : null;
-                boolean pgCopyEtl = etlCopySql != null && PgCopyBridge.available(target);
+                boolean pgCopyEtl = etlCopySql != null
+                        && PgCopyBridge.available(target, targetConfig.getType());
                 // SQL Server BulkCopy（ETL 版）：同一套门槛（APPEND、不可续跑、非模拟
                 // upsert、无流式 LOB、原生 mssql 连接）；额外要求列未被裁剪——precision/
                 // scale 按源结果集序号取，裁剪后的行与元数据对不上，宁可留在批量路径。
@@ -579,7 +584,11 @@ public class EtlRunner {
                             lobTracker.releaseAll();
                             rowsWritten += pending;
                             pending = 0;
-                            progress.onProgress(rowsRead, rowsWritten);
+                            long nowMs = System.currentTimeMillis();
+                            if (nowMs - lastProgressAt >= 1000L) {
+                                lastProgressAt = nowMs;
+                                progress.onProgress(rowsRead, rowsWritten);
+                            }
                             stage = Side.PROGRAM;
                             // Only after the commit: a checkpoint written for an uncommitted
                             // batch would skip those rows on restart (at-least-once, not

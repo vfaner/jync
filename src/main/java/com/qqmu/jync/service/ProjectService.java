@@ -3075,10 +3075,6 @@ public class ProjectService {
                     fullLoadPercent, fullLoadCompletedAt, null);
         }
 
-        /** True when this row aggregates a one-source-many-targets baseline. */
-        public boolean fanout() {
-            return targetsTotal != null;
-        }
     }
 
     public enum SyncState { NOT_STARTED, IN_PROGRESS, COMPLETED, INCOMPLETE }

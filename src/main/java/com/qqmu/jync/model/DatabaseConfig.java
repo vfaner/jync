@@ -73,10 +73,14 @@ public class DatabaseConfig {
      * says nothing about a pasted URL that lacks it.
      */
     public boolean upsertCountsDistinguishInsertFromUpdate() {
-        if (type == DatabaseType.CUSTOM) {
-            return customUrl != null
-                    && customUrl.toLowerCase(java.util.Locale.ROOT)
-                            .contains("useaffectedrows=true");
+        // Any preset may carry a pasted custom URL (the vendor-driver override): the preset
+        // template's parameters are then not applied, so its flag says nothing about the
+        // URL actually used. OceanBase is the sharp case — the template now adds
+        // useAffectedRows=true, but a custom URL without it keeps found-rows semantics and
+        // an idle ODKU would be classified as an insert.
+        if (customUrl != null && !customUrl.isBlank()) {
+            return customUrl.toLowerCase(java.util.Locale.ROOT)
+                    .contains("useaffectedrows=true");
         }
         return type != null && type.upsertCountsDistinguishInsertFromUpdate();
     }

@@ -78,7 +78,7 @@ class LogPurgeViewTest {
 
     private void stubLists() {
         when(changeLogService.count(any(), anyBoolean())).thenReturn(0L);
-        when(changeLogService.page(any(), anyBoolean(), any())).thenReturn(Page.empty());
+        when(changeLogService.page(any(), anyBoolean(), any(), org.mockito.ArgumentMatchers.anyLong())).thenReturn(Page.empty());
         when(projectService.findAll()).thenReturn(List.of());
         when(auditService.count()).thenReturn(0L);
         when(auditService.page(anyInt(), anyInt())).thenReturn(Page.empty());

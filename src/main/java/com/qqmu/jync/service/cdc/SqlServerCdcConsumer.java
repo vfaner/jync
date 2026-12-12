@@ -1552,11 +1552,20 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         private final List<String> names;
         private final int[] indexes;
         private final ColumnMeta[] metas;
+        /** Normalized type name when the vendor normalizer applies; null otherwise. */
+        private final String[] vendorNames;
 
         private RowReader(List<String> names, int[] indexes, ColumnMeta[] metas) {
             this.names = names;
             this.indexes = indexes;
             this.metas = metas;
+            this.vendorNames = new String[metas.length];
+            for (int i = 0; i < metas.length; i++) {
+                String typeName = metas[i] == null ? null : metas[i].getTypeName();
+                String normalized = JdbcValueNormalizer.normalizedTypeName(typeName);
+                vendorNames[i] = JdbcValueNormalizer.handlesNormalized(normalized)
+                        ? normalized : null;
+            }
         }
 
         /**
@@ -1614,10 +1623,10 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 String col = names.get(i);
                 int index = indexes[i];
                 ColumnMeta column = metas[i];
-                Object normalized = column != null
-                        && JdbcValueNormalizer.handles(column.getTypeName())
-                        ? JdbcValueNormalizer.read(rs, index, column.getJdbcType(),
-                                column.getTypeName(), DatabaseType.SQLSERVER)
+                String vendorName = vendorNames[i];
+                Object normalized = vendorName != null
+                        ? JdbcValueNormalizer.readNormalized(rs, index, column.getJdbcType(),
+                                vendorName, DatabaseType.SQLSERVER)
                         : JdbcValueNormalizer.UNHANDLED;
                 if (normalized != JdbcValueNormalizer.UNHANDLED) {
                     // UNIQUEIDENTIFIER/MONEY/DATETIMEOFFSET/XML/geometry: the identity the

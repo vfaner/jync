@@ -144,11 +144,12 @@ public class ChangeLogController {
         model.addAttribute("logType", "SYNC");
         boolean errorsOnly = Boolean.TRUE.equals(failedOnly);
         // Count first: the pager clamps the requested page to the real page count, and the
-        // clamped value is what the row query must use.
-        Pager pager = Pager.of(page, size,
-                changeLogService.count(projectId, errorsOnly), spanL, spanR);
+        // clamped value is what the row query must use. The total is handed to the page
+        // query so Spring Data does not run its own second COUNT over the whole table.
+        long total = changeLogService.count(projectId, errorsOnly);
+        Pager pager = Pager.of(page, size, total, spanL, spanR);
         Pageable pageable = PageRequest.of(pager.getPage() - 1, pager.getSize());
-        Page<ChangeLog> logs = changeLogService.page(projectId, errorsOnly, pageable);
+        Page<ChangeLog> logs = changeLogService.page(projectId, errorsOnly, pageable, total);
 
         model.addAttribute("logs", logs);
         model.addAttribute("pager", pager);

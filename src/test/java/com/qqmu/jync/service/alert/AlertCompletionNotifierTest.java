@@ -94,6 +94,31 @@ class AlertCompletionNotifierTest {
                 .send(anyString(), any(), any(), anyString());
     }
 
+    /**
+     * A suppressed event must not refresh the window timestamp: with a project publishing
+     * every couple of seconds, the old put-before-check made the 5-minute window slide
+     * forever and the second notice never went out.
+     */
+    @Test
+    void aSuppressedEventDoesNotSlideTheWindow() throws Exception {
+        config.setCompletionEvents("ETL_RUN_FINISHED");
+        listener.on(etl(true));
+
+        java.lang.reflect.Field field =
+                AlertCompletionNotifier.class.getDeclaredField("lastSent");
+        field.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Map<String, Long> lastSent = (Map<String, Long>) field.get(listener);
+        String key = "etl-task:5:ETL_RUN_FINISHED";
+        long first = lastSent.get(key);
+        org.assertj.core.api.Assertions.assertThat(first).isNotNull();
+
+        Thread.sleep(5);
+        listener.on(etl(true));
+
+        org.assertj.core.api.Assertions.assertThat(lastSent.get(key)).isEqualTo(first);
+    }
+
     @Test
     void foreignEventTypesAreIgnored() {
         listener.on(new OpenApiEvent("webhook.test", "system", 1L, null, true, Map.of()));

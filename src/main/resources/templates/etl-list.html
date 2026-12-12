@@ -620,6 +620,15 @@
 
     window.JyncRefreshEtlLive = refresh;
     window.JyncSubmitEtlForm = submitForm;
+    // Background tabs stop the polling timer entirely; coming back refreshes once.
+    document.addEventListener('visibilitychange', function () {
+        if (document.hidden) {
+            clearTimeout(timer);
+            timer = null;
+        } else {
+            refresh();
+        }
+    });
     schedule(3000);
 })();
 </script>

@@ -100,7 +100,7 @@ class ChangeLogDdlOwnershipViewTest {
         Page<ChangeLog> page = new PageImpl<>(
                 List.of(skippedDdl(1L, 100L), skippedDdl(2L, 200L)), pageable, 2);
         when(changeLogService.count(any(), anyBoolean())).thenReturn(2L);
-        when(changeLogService.page(any(), anyBoolean(), any(Pageable.class))).thenReturn(page);
+        when(changeLogService.page(any(), anyBoolean(), any(Pageable.class), org.mockito.ArgumentMatchers.anyLong())).thenReturn(page);
         when(projectService.findAll())
                 .thenReturn(List.of(project(100L, "alice"), project(200L, "ops")));
     }

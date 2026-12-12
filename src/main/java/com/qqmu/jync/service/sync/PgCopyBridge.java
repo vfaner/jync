@@ -77,6 +77,32 @@ public final class PgCopyBridge {
         return false;
     }
 
+    /**
+     * True when the declared product AND the live driver agree: a PostgreSQL preset whose
+     * "vendor driver" override actually opened openGauss (or any other fork) must not take
+     * this preset's COPY path, because only the driver named by the preset was verified to
+     * parse the CSV faithfully. {@link #available(Connection)} alone would match any fork
+     * present on the classpath.
+     */
+    public static boolean available(Connection conn, DatabaseType declaredType) {
+        String expected = driverPrefix(declaredType);
+        if (expected == null || !isWrapper(conn, baseClass(expected))) {
+            return false;
+        }
+        return handlesFor(expected) != null;
+    }
+
+    private static String driverPrefix(DatabaseType type) {
+        if (type == null) {
+            return null;
+        }
+        return switch (type) {
+            case POSTGRESQL -> "org.postgresql";
+            case KINGBASE -> "com.kingbase8";
+            default -> null;
+        };
+    }
+
     private static Class<?> baseClass(String prefix) {
         try {
             return Class.forName(prefix + ".core.BaseConnection");

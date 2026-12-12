@@ -78,7 +78,7 @@ class ChangeLogPagerViewTest {
         entry.setOccurredAt(Instant.now());
         Page<ChangeLog> page = new PageImpl<>(List.of(entry), echo, totalEntries);
         when(changeLogService.count(any(), anyBoolean())).thenReturn(totalEntries);
-        when(changeLogService.page(any(), anyBoolean(), any(Pageable.class))).thenReturn(page);
+        when(changeLogService.page(any(), anyBoolean(), any(Pageable.class), org.mockito.ArgumentMatchers.anyLong())).thenReturn(page);
         when(projectService.findAll()).thenReturn(List.of());
     }
 
@@ -95,7 +95,7 @@ class ChangeLogPagerViewTest {
         String html = render("?size=15&page=2");
 
         ArgumentCaptor<Pageable> captor = ArgumentCaptor.forClass(Pageable.class);
-        verify(changeLogService).page(any(), anyBoolean(), captor.capture());
+        verify(changeLogService).page(any(), anyBoolean(), captor.capture(), org.mockito.ArgumentMatchers.anyLong());
         assertThat(captor.getValue().getPageSize()).isEqualTo(15);
         assertThat(captor.getValue().getPageNumber()).isEqualTo(1);
 
@@ -114,7 +114,7 @@ class ChangeLogPagerViewTest {
         String html = render("?page=999");
 
         ArgumentCaptor<Pageable> captor = ArgumentCaptor.forClass(Pageable.class);
-        verify(changeLogService).page(any(), anyBoolean(), captor.capture());
+        verify(changeLogService).page(any(), anyBoolean(), captor.capture(), org.mockito.ArgumentMatchers.anyLong());
         assertThat(captor.getValue().getPageNumber()).isEqualTo(19);
         assertThat(html).contains("is-current\">20</span>");
     }
@@ -130,7 +130,7 @@ class ChangeLogPagerViewTest {
         entry.setDurationMs(99_550L);
         entry.setOccurredAt(Instant.now());
         when(changeLogService.count(any(), anyBoolean())).thenReturn(1L);
-        when(changeLogService.page(any(), anyBoolean(), any(Pageable.class)))
+        when(changeLogService.page(any(), anyBoolean(), any(Pageable.class), org.mockito.ArgumentMatchers.anyLong()))
                 .thenReturn(new PageImpl<>(List.of(entry), PageRequest.of(0, 20), 1));
         when(projectService.findAll()).thenReturn(List.of());
 
@@ -147,7 +147,7 @@ class ChangeLogPagerViewTest {
 
         verify(changeLogService).count(any(), org.mockito.ArgumentMatchers.eq(true));
         verify(changeLogService).page(any(), org.mockito.ArgumentMatchers.eq(true),
-                any(Pageable.class));
+                any(Pageable.class), org.mockito.ArgumentMatchers.anyLong());
         assertThat(html).contains("name=\"failedOnly\"")
                 .contains("checked=\"checked\"");
         // Paging must not drop the filter.

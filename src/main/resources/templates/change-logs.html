@@ -59,6 +59,9 @@
     <div class="card" id="log-card"
          th:with="pagerBase=@{/change-logs(projectId=${selectedProjectId},
                                             failedOnly=${failedOnly} ? 'true' : null)}">
+        <!--/* 计数徽标在页面头部、片段之外；片段刷新时把它一并带回来，避免自动刷新后
+              顶部条数停在旧值。hidden，仅作为刷新源。 */-->
+        <span id="log-count-mirror" hidden th:text="${pager.totalItems}">0</span>
         <div class="card-body tight">
             <div th:if="${logs.totalElements == 0}" class="empty">
                 <div class="empty-ico"><svg class="ico"><use href="#clock-history"/></svg></div>
@@ -133,6 +136,14 @@
         </div>
 
         <div th:replace="~{fragments/pager :: pager(${pager}, ${pagerBase})}"></div>
+
+        <!--/* 每行可编辑语句的副本：弹窗从这里取文本，避免把长 SQL 塞进 data 属性。
+              必须在 #log-card 之内：5 秒自动刷新只换卡片片段，行外副本会缺失，
+              新出现的 DDL 行弹窗就是空的。 */-->
+        <div th:each="log : ${logs.content}"
+             th:if="${log.details != null and log.details.startsWith('CDC_SKIPPED_DDL:')}"
+             style="display:none" th:id="${'ddl-sql-' + log.id}"
+             th:text="${log.targetDdlSql}">sql</div>
     </div>
 
     <!-- One shared dialog for every DDL task: the status tag fills it in (bindDdlOpen).
@@ -221,12 +232,6 @@
             </div>
         </div>
     </div>
-
-    <!-- 每行可编辑语句的副本：弹窗从这里取文本，避免把长 SQL 塞进 data 属性。 -->
-    <div th:each="log : ${logs.content}"
-         th:if="${log.details != null and log.details.startsWith('CDC_SKIPPED_DDL:')}"
-         style="display:none" th:id="${'ddl-sql-' + log.id}"
-         th:text="${log.targetDdlSql}">sql</div>
 
 </div>
 </th:block>

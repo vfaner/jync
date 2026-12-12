@@ -1,6 +1,9 @@
 package com.qqmu.jync.service;
 
+import java.util.List;
+
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,16 +42,26 @@ public class ChangeLogService {
                 : repository.countBySuccessFalse();
     }
 
+    /**
+     * One page of rows, with the total the caller already counted for the pager. The
+     * content-only repository queries avoid Spring Data's own COUNT, which would otherwise
+     * run a second full count on this table for every page render (and every 5-second
+     * auto-refresh of the log card).
+     */
     @Transactional(readOnly = true)
-    public Page<ChangeLog> page(Long projectId, boolean failedOnly, Pageable pageable) {
+    public Page<ChangeLog> page(Long projectId, boolean failedOnly, Pageable pageable,
+                                long total) {
+        List<ChangeLog> content;
         if (!failedOnly) {
-            return projectId != null
-                    ? repository.findByProjectIdOrderByOccurredAtDesc(projectId, pageable)
-                    : repository.findAllByOrderByOccurredAtDesc(pageable);
+            content = projectId != null
+                    ? repository.pageContentByProjectId(projectId, pageable)
+                    : repository.pageContentAll(pageable);
+        } else {
+            content = projectId != null
+                    ? repository.pageContentByProjectIdAndFailed(projectId, pageable)
+                    : repository.pageContentFailed(pageable);
         }
-        return projectId != null
-                ? repository.findByProjectIdAndSuccessFalseOrderByOccurredAtDesc(projectId, pageable)
-                : repository.findBySuccessFalseOrderByOccurredAtDesc(pageable);
+        return new PageImpl<>(content, pageable, total);
     }
 
     /**

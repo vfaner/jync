@@ -65,7 +65,7 @@ class ChangeLogDdlDialogUrlTest {
 
     @Test
     void theDdlDialogCarriesTheServerRenderedActionBase() throws Exception {
-        when(changeLogService.page(any(), anyBoolean(), any(Pageable.class)))
+        when(changeLogService.page(any(), anyBoolean(), any(Pageable.class), org.mockito.ArgumentMatchers.anyLong()))
                 .thenReturn(Page.empty());
         when(changeLogService.count(any(), anyBoolean())).thenReturn(0L);
         when(projectService.findAll()).thenReturn(List.of());

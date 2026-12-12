@@ -25,7 +25,8 @@ final class JdbcEtlSourceCursor implements EtlSourceCursor {
     private final PreparedStatement statement;
     private final ResultSet resultSet;
     private final List<EtlSourceColumn> columns;
-    private final boolean[] vendorHandled;
+    /** Normalized type name when the vendor normalizer applies; null otherwise. */
+    private final String[] vendorNames;
     private final int resumeKeyIndex;
     private final DatabaseType sourceType;
 
@@ -40,9 +41,12 @@ final class JdbcEtlSourceCursor implements EtlSourceCursor {
         // Resolved once per task, like the sync reader's RowReadPlan: the vendor-type
         // check is a function of the column, and running it per cell would allocate an
         // upper-cased type name on every value.
-        this.vendorHandled = new boolean[columns.size()];
+        this.vendorNames = new String[columns.size()];
         for (int i = 0; i < columns.size(); i++) {
-            vendorHandled[i] = JdbcValueNormalizer.handles(columns.get(i).typeName());
+            String normalized = JdbcValueNormalizer.normalizedTypeName(
+                    columns.get(i).typeName());
+            vendorNames[i] = JdbcValueNormalizer.handlesNormalized(normalized)
+                    ? normalized : null;
         }
         this.resumeKeyIndex = resumeKeyIndex(resultSet, task, resumable);
     }
@@ -117,13 +121,14 @@ final class JdbcEtlSourceCursor implements EtlSourceCursor {
     @Override
     public Object getObject(int oneBasedIndex) throws SQLException {
         EtlSourceColumn column = columns.get(oneBasedIndex - 1);
-        if (vendorHandled[oneBasedIndex - 1]) {
+        String vendorName = vendorNames[oneBasedIndex - 1];
+        if (vendorName != null) {
             // The same first step as the sync reader: a vendor type whose getObject is a
             // driver-private object must become the portable value before it crosses to
             // another connection. SQL Server's datetimeoffset/uniqueidentifier, Oracle's
             // XMLTYPE and the geometry types are the ones that reach here.
-            Object normalized = JdbcValueNormalizer.read(resultSet, oneBasedIndex,
-                    column.jdbcType(), column.typeName(), sourceType);
+            Object normalized = JdbcValueNormalizer.readNormalized(resultSet, oneBasedIndex,
+                    column.jdbcType(), vendorName, sourceType);
             if (normalized != JdbcValueNormalizer.UNHANDLED) {
                 return normalized;
             }

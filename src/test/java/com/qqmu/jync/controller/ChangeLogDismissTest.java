@@ -95,7 +95,7 @@ class ChangeLogDismissTest {
         entry.setResolutionStatus(ChangeLog.RESOLUTION_PENDING);
         entry.setOccurredAt(java.time.Instant.now());
         when(changeLogService.count(any(), anyBoolean())).thenReturn(1L);
-        when(changeLogService.page(any(), anyBoolean(), any(Pageable.class)))
+        when(changeLogService.page(any(), anyBoolean(), any(Pageable.class), org.mockito.ArgumentMatchers.anyLong()))
                 .thenReturn(new PageImpl<>(java.util.List.of(entry),
                         PageRequest.of(0, 20), 1));
         when(projectService.findAll()).thenReturn(java.util.List.of());

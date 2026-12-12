@@ -238,13 +238,4 @@ public class EsToEasysearchHandler implements MigrationTypeHandler {
         return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
-    /** Discovery is exposed for the form's index list without duplicating cat parsing. */
-    public List<EsIndexSupport.IndexSummary> discover(MigrationConnection source,
-                                                       JsonNode optionsNode) {
-        EsToEasysearchOptions options = EsToEasysearchOptions.parse(optionsNode);
-        SearchHttpClient client = clientFactory.create(source);
-        List<String> patterns = options.patterns();
-        return EsIndexSupport.summarise(client.get(EsIndexSupport.CAT_INDICES), patterns,
-                EsIndexSupport.asksForSystemIndex(patterns));
-    }
 }

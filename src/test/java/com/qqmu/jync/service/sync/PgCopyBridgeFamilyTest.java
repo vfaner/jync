@@ -51,6 +51,30 @@ class PgCopyBridgeFamilyTest {
         assertThat(PgCopyBridge.available(conn)).isFalse();
     }
 
+    /**
+     * A PostgreSQL/Kingbase preset may carry a "vendor driver" override that opens a
+     * different fork. Only the driver named by the preset was verified to parse the CSV
+     * faithfully (openGauss loses NULL vs empty string), so the declared type and the live
+     * driver must agree.
+     */
+    @Test
+    void theDeclaredFamilyAndTheLiveDriverMustAgree() throws Exception {
+        Connection openGauss = mock(Connection.class);
+        when(openGauss.isWrapperFor(any())).thenAnswer(inv -> ((Class<?>) inv.getArgument(0))
+                .getName().equals("org.opengauss.core.BaseConnection"));
+
+        assertThat(PgCopyBridge.available(openGauss)).isTrue();
+        assertThat(PgCopyBridge.available(openGauss, DatabaseType.POSTGRESQL)).isFalse();
+        assertThat(PgCopyBridge.available(openGauss, DatabaseType.KINGBASE)).isFalse();
+        assertThat(PgCopyBridge.available(openGauss, DatabaseType.OPENGAUSS)).isFalse();
+
+        Connection pg = mock(Connection.class);
+        when(pg.isWrapperFor(any())).thenAnswer(inv -> ((Class<?>) inv.getArgument(0))
+                .getName().equals("org.postgresql.core.BaseConnection"));
+        assertThat(PgCopyBridge.available(pg, DatabaseType.POSTGRESQL)).isTrue();
+        assertThat(PgCopyBridge.available(pg, DatabaseType.KINGBASE)).isFalse();
+    }
+
     @Test
     void binaryColumnsAreRecognizedForTheNonNativeForks() {
         assertThat(PgCopyBridge.hasBinaryType(List.of(java.sql.Types.INTEGER,

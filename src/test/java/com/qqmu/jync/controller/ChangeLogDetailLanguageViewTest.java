@@ -97,7 +97,7 @@ class ChangeLogDetailLanguageViewTest {
         entry.setResolutionStatus(resolutionStatus);
         entry.setOccurredAt(Instant.now());
         when(changeLogService.count(any(), anyBoolean())).thenReturn(1L);
-        when(changeLogService.page(any(), anyBoolean(), any(Pageable.class)))
+        when(changeLogService.page(any(), anyBoolean(), any(Pageable.class), org.mockito.ArgumentMatchers.anyLong()))
                 .thenReturn(new PageImpl<>(List.of(entry), PageRequest.of(0, 20), 1));
         when(projectService.findAll()).thenReturn(List.of());
     }

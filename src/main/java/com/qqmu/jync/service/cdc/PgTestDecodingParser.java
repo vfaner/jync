@@ -7,6 +7,8 @@ import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 /**
  * Parser for the {@code test_decoding} text output emitted by
@@ -60,6 +62,11 @@ public final class PgTestDecodingParser {
      * whose real value happens to be the same literal.
      */
     private static final Object UNCHANGED_TOAST_MARKER = new Object();
+
+    /** format_type_be typmod and whitespace folding; the type vocabulary is per-table. */
+    private static final Pattern TYPE_MODIFIER = Pattern.compile("\\([^)]*\\)");
+    private static final Pattern TYPE_WHITESPACE = Pattern.compile("\\s+");
+    private static final Map<String, String> TYPE_NAMES = new ConcurrentHashMap<>();
 
     /**
      * Parsed in place of an array value. test_decoding prints an array as its text
@@ -661,6 +668,26 @@ public final class PgTestDecodingParser {
      * Strings that fail to parse fall back to their raw text — never throw, because a
      * malformed value must surface as a skipped row one level up, not crash the consumer.
      */
+    /**
+     * Lower-cased type tag with the typmod stripped ({@code numeric(10,2)} → {@code numeric}),
+     * memoized per raw spelling: this runs for every unquoted value and the distinct tags of
+     * a table are a handful. {@link String#replaceAll} compiles a pattern on every call.
+     */
+    private static String normalizedType(String type) {
+        String cached = TYPE_NAMES.get(type);
+        if (cached != null) {
+            return cached;
+        }
+        String t = TYPE_WHITESPACE.matcher(
+                TYPE_MODIFIER.matcher(type.toLowerCase(Locale.ROOT)).replaceAll(""))
+                .replaceAll(" ").trim();
+        if (TYPE_NAMES.size() > 512) {
+            TYPE_NAMES.clear();
+        }
+        TYPE_NAMES.put(type, t);
+        return t;
+    }
+
     private static Object coerceByType(String raw, String type) {
         if (type == null || raw.isEmpty()) {
             return raw;
@@ -668,9 +695,7 @@ public final class PgTestDecodingParser {
         // format_type_be 带 typmod：numeric(10,2)、timestamp(3) without time zone、timestamptz(3)。
         // 剥括号修饰并折叠空白，否则全词 switch 落空退化为 String：带偏移的 timestamptz(p)
         // 在 Oracle/TDengine 目标上以 VARCHAR2 绑触发 ORA-01843/01861 停车。
-        String t = type.toLowerCase(Locale.ROOT)
-                .replaceAll("\\([^)]*\\)", "")
-                .replaceAll("\\s+", " ").trim();
+        String t = normalizedType(type);
         try {
             switch (t) {
                 case "int2":

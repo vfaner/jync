@@ -178,10 +178,57 @@ public class DataSyncService {
     }
 
     /**
-     * Drops everything cached for one project. Called from the engine's
-     * evictProjectCaches on reset/delete; without it these maps lived for the whole process
-     * and a schema/endpoint switch could reuse a spelling or size computed elsewhere.
+     * COPY health per (project, target, table). A chunked full load calls the writer once
+     * per page, so a latch local to the writer reset every chunk and a fork whose COPY is
+     * deterministically rejected paid two doomed COPY attempts + rollbacks per page. The
+     * latch is cached for the table across chunks; a later load of the same table in the
+     * next few minutes keeps the batched path rather than re-probing the same wall.
      */
+    private static final long COPY_LATCH_TTL_MS = 300_000L;
+
+    private static final class CopyLatch {
+        private int failures;
+        private boolean broken;
+
+        synchronized boolean broken() {
+            return broken;
+        }
+
+        /** @return true when this failure crossed the threshold (log the warning then). */
+        synchronized boolean recordFailure() {
+            if (broken) {
+                return false;
+            }
+            return ++failures >= 2 && (broken = true);
+        }
+
+        synchronized void recordSuccess() {
+            if (!broken) {
+                failures = 0;
+            }
+        }
+    }
+
+    private record CachedCopyLatch(CopyLatch latch, long at) {
+    }
+
+    private final Map<String, CachedCopyLatch> copyLatches =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private CopyLatch copyLatch(SyncContext ctx, String targetTable) {
+        long now = System.currentTimeMillis();
+        copyLatches.entrySet().removeIf(e -> now - e.getValue().at() >= COPY_LATCH_TTL_MS);
+        String key = ctx.projectId() + "|" + targetDbId(ctx) + "|" + ctx.getTargetSchema()
+                + "|" + targetTable.toUpperCase(java.util.Locale.ROOT);
+        CachedCopyLatch existing = copyLatches.get(key);
+        if (existing != null) {
+            return existing.latch();
+        }
+        CopyLatch latch = new CopyLatch();
+        copyLatches.put(key, new CachedCopyLatch(latch, now));
+        return latch;
+    }
+
     /**
      * Targets already proven non-empty. The probe behind {@link #useInsertFirst} is one
      * {@code SELECT ... LIMIT 1} per table per cycle; a target that once returned a row never
@@ -191,6 +238,11 @@ public class DataSyncService {
     private final java.util.Set<String> knownNonEmptyTargets =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
+    /**
+     * Drops everything cached for one project. Called from the engine's
+     * evictProjectCaches on reset/delete; without it these maps lived for the whole process
+     * and a schema/endpoint switch could reuse a spelling or size computed elsewhere.
+     */
     public void evictProject(Long projectId) {
         if (projectId == null) {
             return;
@@ -207,6 +259,7 @@ public class DataSyncService {
         guardVerdicts.keySet().removeIf(key -> key.startsWith(pipePrefix));
         cursorScales.keySet().removeIf(key -> key.startsWith(pipePrefix));
         blobColumnsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
+        copyLatches.keySet().removeIf(key -> key.startsWith(pipePrefix));
     }
 
     /** Cached schema-wide table sizes, used only to size a full-load chunk. */
@@ -1850,6 +1903,17 @@ public class DataSyncService {
         if (reference == null) {
             return true;
         }
+        // The temporal sentinels (-infinity, MySQL's zero date) are stored as their literal
+        // text, which the typed comparisons below cannot order. They are the smallest
+        // possible value: a candidate sentinel is never "after" anything, and every finite
+        // value is after a sentinel reference. Without this, MAX regressing to a sentinel
+        // (the maximum row deleted or set to -infinity) looked "after" the finite watermark
+        // and the cursor was moved backwards, re-delivering the table.
+        boolean candidateSentinel = isMinimumSentinel(candidate);
+        boolean referenceSentinel = isMinimumSentinel(reference);
+        if (candidateSentinel || referenceSentinel) {
+            return !candidateSentinel && referenceSentinel;
+        }
         if (candidate instanceof Timestamp && reference instanceof Timestamp) {
             return ((Timestamp) candidate).after((Timestamp) reference);
         }
@@ -1882,6 +1946,16 @@ public class DataSyncService {
                     .compareTo(new BigDecimal(reference.toString())) > 0;
         }
         return !candidate.equals(reference);
+    }
+
+    /** A temporal cursor literal that sorts below every finite value of its column. */
+    private static boolean isMinimumSentinel(Object value) {
+        if (!(value instanceof String literal)) {
+            return false;
+        }
+        String trimmed = literal.trim();
+        return "-infinity".equalsIgnoreCase(trimmed)
+                || JdbcRowMapper.isZeroDateLiteral(trimmed);
     }
 
     /** Result of one retryable full-load chunk: rows plus the last key it consumed. */
@@ -2553,7 +2627,8 @@ public class DataSyncService {
                         ? ctx.getTargetDialect().getCopyInSql(
                                 ctx.getTargetSchema(), targetTable, sqlColumns)
                         : null;
-                boolean pgCopy = copySql != null && PgCopyBridge.available(targetConn);
+                boolean pgCopy = copySql != null
+                        && PgCopyBridge.available(targetConn, ctx.getTargetConfig().getType());
                 // SQL Server 的批量拷贝协议（mssql-jdbc 自带，6.x 起稳定）：与 PG COPY 同
                 // 一套门槛与回落语义；两个快路径互斥（族不同，自然只有一个成立）。
                 boolean mssqlBulk = !pgCopy
@@ -2579,7 +2654,8 @@ public class DataSyncService {
                         // 今天 PG 的两者相同，但未来某个方言覆写 bindOrder 时 COPY 不能静默错位。
                         ? writeWithPgCopy(targetConn, copySql, upsertSql, sqlColumns, bindOrder,
                                 typeByColumn, rs, readPlan, ctx, cleanser, pkTrack, sink,
-                                throughput, batchSize, spillSession, commitEachBatch)
+                                throughput, batchSize, spillSession, commitEachBatch,
+                                copyLatch(ctx, targetTable))
                         : mssqlBulk
                             ? writeWithSqlServerBulk(targetConn, sqlColumns, bindOrder,
                                     typeByColumn, precisionScaleByColumn, rs, readPlan, ctx,
@@ -3080,7 +3156,7 @@ public class DataSyncService {
                     if (sink != null) {
                         // The keyset boundary is bound against the RAW source keys on the next
                         // page, so it must be captured before the cleanser rewrites them.
-                        sink.values = extractPk(row, pkTrack);
+                        extractPkInto(row, pkTrack, sink.values);
                     }
                     long read = System.nanoTime();
                     throughput.recordRead(read - mark);
@@ -3203,7 +3279,7 @@ public class DataSyncService {
         while (rs.next()) {
             JdbcRowMapper.readRowInto(rs, readPlan, ctx.effectiveSourceType(), row, spillSession);
             if (sink != null) {
-                sink.values = extractPk(row, pkTrack);
+                extractPkInto(row, pkTrack, sink.values);
             }
             long read = System.nanoTime();
             throughput.recordRead(read - mark);
@@ -3299,7 +3375,8 @@ public class DataSyncService {
                                        ResultSet rs, RowReadPlan readPlan, SyncContext ctx,
                                        ColumnCleanser cleanser, List<String> pkTrack,
                                        PkCursor sink, ThroughputMeter throughput, int batchSize,
-                                       LobSpillSession spillSession, boolean commitEachBatch)
+                                       LobSpillSession spillSession, boolean commitEachBatch,
+                                       CopyLatch copyLatch)
             throws SQLException {
         WriteStats stats = new WriteStats();
         List<byte[]> lines = new ArrayList<>(batchSize);
@@ -3309,36 +3386,34 @@ public class DataSyncService {
         List<Map<String, Object>> spare = new ArrayList<>(batchSize);
         Map<String, Object> row = newRow(spare);
         long mark = System.nanoTime();
-        // A PG-compatible fork can expose the COPY API and still reject the CSV form or a
-        // value. Two consecutive failures (with no success between) mean this driver does not
-        // speak COPY the way pgjdbc does: stop rendering and fall back for the rest of the
-        // pass instead of paying a render + doomed COPY for every remaining segment.
-        boolean copyBroken = false;
-        int copyFailures = 0;
+        // Two consecutive failures (with no success between) mean this driver does not speak
+        // COPY the way pgjdbc does. The latch is table-scoped, not call-scoped: the chunked
+        // load invokes this writer once per page, and a per-call latch re-probed the same
+        // doomed COPY twice on every page.
+        CopyLatch latch = copyLatch;
         while (rs.next()) {
             JdbcRowMapper.readRowInto(rs, readPlan, ctx.effectiveSourceType(), row, spillSession);
             if (sink != null) {
-                sink.values = extractPk(row, pkTrack);
+                extractPkInto(row, pkTrack, sink.values);
             }
             long read = System.nanoTime();
             throughput.recordRead(read - mark);
             cleanser.apply(row);
-            if (!copyBroken) {
+            if (!latch.broken()) {
                 lines.add(PgCopyRenderer.renderRow(row, copyColumns, typeByColumn));
             }
             buffered.add(row);
             row = newRow(spare);
             stats.read++;
             if (buffered.size() >= batchSize) {
-                boolean attempted = !copyBroken;
+                boolean attempted = !latch.broken();
                 boolean ok = flushCopySegment(targetConn, copySql, upsertSql, lines, buffered,
                         spare, bindOrder, typeByColumn, stats, ctx, throughput, commitEachBatch,
-                        copyBroken);
+                        latch.broken());
                 if (attempted) {
                     if (ok) {
-                        copyFailures = 0;
-                    } else if (++copyFailures >= 2) {
-                        copyBroken = true;
+                        latch.recordSuccess();
+                    } else if (latch.recordFailure()) {
                         log.warn("PG COPY failed twice for project {}; keeping the batched "
                                 + "upsert path for the rest of this table", ctx.projectId());
                     }
@@ -3348,8 +3423,17 @@ public class DataSyncService {
             mark = System.nanoTime();
         }
         if (!buffered.isEmpty()) {
-            flushCopySegment(targetConn, copySql, upsertSql, lines, buffered, spare, bindOrder,
-                    typeByColumn, stats, ctx, throughput, commitEachBatch, copyBroken);
+            boolean attempted = !latch.broken();
+            boolean ok = flushCopySegment(targetConn, copySql, upsertSql, lines, buffered, spare,
+                    bindOrder, typeByColumn, stats, ctx, throughput, commitEachBatch,
+                    latch.broken());
+            if (attempted) {
+                if (ok) {
+                    latch.recordSuccess();
+                } else {
+                    latch.recordFailure();
+                }
+            }
         }
         return stats;
     }
@@ -3518,7 +3602,7 @@ public class DataSyncService {
                     if (sink != null) {
                         // Same rule as the native writer: the boundary must stay a raw source
                         // key.
-                        sink.values = extractPk(row, pkTrack);
+                        extractPkInto(row, pkTrack, sink.values);
                     }
                     read = System.nanoTime();
                     throughput.recordRead(read - mark);
@@ -3591,7 +3675,10 @@ public class DataSyncService {
 
     /** Mutable single-slot holder: primary-key values of the last row a copy pass read. */
     private static final class PkCursor {
-        private List<Object> values;
+        // Reused across the whole chunk: a 10M-row keyset load would otherwise allocate one
+        // list per row just to keep the last boundary. Only the final contents are read,
+        // after the copy pass returns.
+        private final List<Object> values = new ArrayList<>(4);
     }
 
     /**
@@ -3599,8 +3686,9 @@ public class DataSyncService {
      * between the result set and the metadata-derived PK list (Oracle reports upper case),
      * so the lookup falls back to a case-insensitive scan.
      */
-    private static List<Object> extractPk(Map<String, Object> row, List<String> pkColumns) {
-        List<Object> values = new ArrayList<>(pkColumns.size());
+    private static void extractPkInto(Map<String, Object> row, List<String> pkColumns,
+                                      List<Object> out) {
+        out.clear();
         for (String pk : pkColumns) {
             Object value = row.get(pk);
             if (value == null && !row.containsKey(pk)) {
@@ -3611,9 +3699,8 @@ public class DataSyncService {
                     }
                 }
             }
-            values.add(value);
+            out.add(value);
         }
-        return values;
     }
 
     /**

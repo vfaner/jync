@@ -1061,7 +1061,10 @@
           // listeners (size dropdown, jump input). Re-bind the freshly inserted bar or those
           // controls silently stop working after the first refresh.
           card.querySelectorAll('[data-role="pager"]').forEach(bindPager);
-          var freshCount = fresh.getElementById('log-count');
+          // The badge lives in the page header, outside #log-card; the fragment carries a
+          // hidden mirror so the count keeps updating after an auto refresh.
+          var freshCount = fresh.getElementById('log-count')
+            || fresh.getElementById('log-count-mirror');
           if (countEl && freshCount) countEl.textContent = freshCount.textContent;
           stamp();
         })
