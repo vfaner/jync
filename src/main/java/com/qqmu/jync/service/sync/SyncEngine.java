@@ -1740,10 +1740,18 @@ public class SyncEngine {
             return;
         }
 
-        if (firstLoad) {
-            // Explicit-id bulk loads leave a freshly created identity/sequence at 1; advance it
-            // past the highest id now in the table. Best effort and non-fatal.
+        if (firstLoad || tableResult.getRowsChanged() > 0) {
+            // Explicit-id writes leave a fresh SERIAL/IDENTITY (and Oracle's emulated
+            // sequence) behind the data: PostgreSQL and SQL Server do not advance these
+            // generators on explicit values, so a later application insert would reuse an
+            // id that already exists. Advance to MAX(id) after the first load and after any
+            // cycle that wrote rows. Best effort and non-fatal.
             dataSync.reseedIdentityAfterInitialLoad(targetConn, table, ctx);
+        }
+
+        if (tableResult.getNotice() != null) {
+            stateWriter.recordLog(ctx.projectId(), ObjectType.TABLE, table.getName(),
+                    ChangeType.INFO, tableResult.getNotice(), true, 0L);
         }
 
         // 修复周期不做删除检测:上一轮周期记下的删除窗口属于那张已经不存在的目标表,

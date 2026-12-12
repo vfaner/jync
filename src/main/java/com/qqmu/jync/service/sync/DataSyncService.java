@@ -113,6 +113,10 @@ public class DataSyncService {
     private final Set<String> cursorIndexChecked =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
+    /** Tables already told that their cursor column only ever holds the minimum sentinel. */
+    private final Set<String> sentinelCursorNotices =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     /**
      * Projects already told that their source cannot sample keys (MySQL 5.7 and its kin), so
      * the explanation appears once instead of on every table of every full load.
@@ -260,6 +264,7 @@ public class DataSyncService {
         cursorScales.keySet().removeIf(key -> key.startsWith(pipePrefix));
         blobColumnsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
         copyLatches.keySet().removeIf(key -> key.startsWith(pipePrefix));
+        sentinelCursorNotices.removeIf(key -> key.startsWith(pipePrefix));
     }
 
     /** Cached schema-wide table sizes, used only to size a full-load chunk. */
@@ -332,6 +337,9 @@ public class DataSyncService {
         @lombok.Setter
         private Boolean resumableLoad;
         private String resumeUnsupportedReason;
+        /** One-time advisory surfaced in the change log (e.g. an unusable cursor column). */
+        @lombok.Setter
+        private String notice;
 
         /**
          * Total rows the target actually inserted or updated. This is the number worth showing a
@@ -887,6 +895,22 @@ public class DataSyncService {
 
         Object lastCursor = parseCursor(progress.getLastSyncValue(), strategy);
         Object upperBound = parseCursor(watermark, strategy);
+        if (upperBound != null && isMinimumSentinel(upperBound)) {
+            // Every row currently carries the smallest possible value: MAX cannot move, so
+            // this column can never expose the rows inserted after the baseline. The table
+            // would look "idle" forever. Say so once, where the operator can act.
+            String key = ctx.projectId() + "|"
+                    + table.getName().toUpperCase(java.util.Locale.ROOT) + "|"
+                    + strategy.getColumn();
+            if (sentinelCursorNotices.add(key)) {
+                result.notice = "Cursor column " + strategy.getColumn() + " on "
+                        + table.getName() + " only ever holds the minimum value (-infinity or a"
+                        + " zero date), so incremental sync cannot detect new or changed rows."
+                        + " Choose a different cursor column (for example the integer primary"
+                        + " key) or switch this table to FULL_COMPARE.";
+                log.warn("{}", result.notice);
+            }
+        }
         if (upperBound == null) {
             // Same reasoning as fullLoad: a watermark we cannot re-parse must not be
             // bound as a window edge (null would silently match no rows and still
@@ -5601,7 +5625,10 @@ public class DataSyncService {
      */
     public void reseedIdentityAfterInitialLoad(Connection targetConn, TableMeta table,
                                                SyncContext ctx) {
-        if (ctx.resolveTargetFamily() != DatabaseType.DialectFamily.ORACLE) {
+        DatabaseType.DialectFamily family = ctx.resolveTargetFamily();
+        if (family != DatabaseType.DialectFamily.ORACLE
+                && family != DatabaseType.DialectFamily.POSTGRES
+                && family != DatabaseType.DialectFamily.SQLSERVER) {
             return;
         }
         ColumnMeta identityColumn = singleAutoIncrementPrimaryKey(table);
@@ -5624,6 +5651,34 @@ public class DataSyncService {
         // MAX never returns a row without a value, but an empty table yields SQL NULL: nothing
         // loaded, the new generator already starts at 1.
         if (maxId < 0) {
+            return;
+        }
+
+        if (family == DatabaseType.DialectFamily.POSTGRES
+                || family == DatabaseType.DialectFamily.SQLSERVER) {
+            // Native SERIAL/IDENTITY does NOT advance on explicit-value inserts (unlike
+            // MySQL), so after Jync writes ids the target's generator stays behind: a later
+            // application insert would reuse an id that already exists. Raise it to MAX(id);
+            // the order is safe even if the current value is higher, because nextval only
+            // produces values above the largest existing row. A plain integer key has no
+            // sequence/identity: PostgreSQL's WHERE guard skips it, SQL Server's DBCC fails
+            // with "no identity column" and is caught below.
+            String sql = family == DatabaseType.DialectFamily.POSTGRES
+                    ? postgresIdentityReseedSql(dialect.qualify(ctx.getTargetSchema(),
+                            targetTable), identityColumn.getName(), maxId)
+                    : sqlServerIdentityReseedSql(dialect.qualify(ctx.getTargetSchema(),
+                            targetTable), maxId);
+            try (Statement statement = targetConn.createStatement()) {
+                statement.execute(sql);
+                if (!targetConn.getAutoCommit()) {
+                    targetConn.commit();
+                }
+                log.info("Advanced identity generator for {} past loaded id {}", targetTable,
+                        maxId);
+            } catch (SQLException | RuntimeException e) {
+                log.debug("Identity generator reseed for {} skipped: {}", targetTable,
+                        e.toString());
+            }
             return;
         }
 
@@ -5670,6 +5725,25 @@ public class DataSyncService {
         if (!statements.isEmpty()) {
             log.info("Advanced identity generator for {} past loaded id {}", targetTable, maxId);
         }
+    }
+
+    /**
+     * PostgreSQL: pg_get_serial_sequence resolves the sequence of a SERIAL or identity
+     * column (null when the column has none). The WHERE guard keeps setval from being called
+     * with a null regclass on a plain integer key.
+     */
+    static String postgresIdentityReseedSql(String qualifiedTable, String column, long maxId) {
+        String table = qualifiedTable.replace("'", "''");
+        String col = column.replace("'", "''");
+        String sequence = "pg_get_serial_sequence('" + table + "', '" + col + "')";
+        return "SELECT setval(" + sequence + ", " + Math.max(maxId, 1) + ", true) WHERE "
+                + sequence + " IS NOT NULL";
+    }
+
+    /** SQL Server: reseeds a native IDENTITY column; the table name is DBCC's own literal. */
+    static String sqlServerIdentityReseedSql(String qualifiedTable, long maxId) {
+        return "DBCC CHECKIDENT ('" + qualifiedTable.replace("'", "''") + "', RESEED, "
+                + Math.max(maxId, 1) + ")";
     }
 
     /** The single-column primary key when it is autoincrement, otherwise null. */

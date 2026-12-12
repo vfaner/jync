@@ -25,6 +25,8 @@ import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.service.converter.OracleDialect;
+import com.qqmu.jync.service.converter.PostgresqlDialect;
+import com.qqmu.jync.service.converter.SqlServerDialect;
 
 /**
  * After an explicit-id bulk load the target's identity generator must be advanced past the
@@ -119,6 +121,49 @@ class IdentityReseedTest {
         service().reseedIdentityAfterInitialLoad(conn, ordersTable(), oracleCtx(23));
 
         verify(ddlStmt, never()).execute(anyString());
+    }
+
+    private SyncContext pgCtx() {
+        return SyncContext.builder()
+                .targetType(DatabaseType.POSTGRESQL)
+                .targetDialect(new PostgresqlDialect())
+                .config(new SyncConfig())
+                .build();
+    }
+
+    private SyncContext sqlServerCtx() {
+        return SyncContext.builder()
+                .targetType(DatabaseType.SQLSERVER)
+                .targetDialect(new SqlServerDialect())
+                .config(new SyncConfig())
+                .build();
+    }
+
+    @Test
+    void postgresReseedsTheSequenceOfASerialOrIdentityColumn() throws SQLException {
+        when(maxRs.next()).thenReturn(true);
+        when(maxRs.getLong(1)).thenReturn(1000L);
+        when(ddlStmt.execute(anyString())).thenReturn(false);
+
+        service().reseedIdentityAfterInitialLoad(conn, ordersTable(), pgCtx());
+
+        String sql = executedDdl().get(0);
+        assertThat(sql).startsWith("SELECT setval(pg_get_serial_sequence(")
+                .contains("\"orders\"")
+                .contains("'ID'")
+                .contains(", 1000, true)")
+                .contains("IS NOT NULL");
+    }
+
+    @Test
+    void sqlServerReseedsItsIdentityColumn() throws SQLException {
+        when(maxRs.next()).thenReturn(true);
+        when(maxRs.getLong(1)).thenReturn(1000L);
+
+        service().reseedIdentityAfterInitialLoad(conn, ordersTable(), sqlServerCtx());
+
+        assertThat(executedDdl().get(0))
+                .isEqualTo("DBCC CHECKIDENT ('[orders]', RESEED, 1000)");
     }
 
     @Test
