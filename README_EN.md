@@ -238,7 +238,7 @@ mkdir -p /opt/jync && cd /opt/jync
 java -Xms512m -Xmx2g -Duser.timezone=Asia/Shanghai -jar jync.jar
 ```
 
-Upgrading from 2.7.1 or earlier: back up `data/` and **replace the jar** — an embedded H2
+Upgrading from an earlier release: back up `data/` and **replace the jar** — an embedded H2
 metadata store in the 2.1 format is migrated automatically on first start (backed up as
 `*.mv.db.backup-2.1` first, every table's row count verified; the original stays untouched
 on failure).

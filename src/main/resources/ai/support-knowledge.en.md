@@ -1075,6 +1075,12 @@ consume the JDBC pool.
   row style across thousands of tables. For very large catalogs the bulk wizard
   (real-time tasks -> Bulk) bins every source table into N tasks automatically — no per-table
   picking anywhere.
+
+- Encoding and limits: imports accept UTF-8 (with BOM) and GBK/ANSI files saved by a Chinese
+  Windows Excel; at most 5000 rows per file, counted while reading so an oversized upload fails
+  immediately. Exported CSV cells starting with `= + - @` get a `'` prefix so Excel does not run
+  them as formulas; the prefix is restored on re-import.
+
 ## Column cleaning rules
 
 - Runs before writing to the target; the source is untouched. Rules are per table and column and
@@ -1171,7 +1177,7 @@ External users keep only a session; they are not written to app_user and have no
   (dual certificates stay there) and forward to Jync with exactly the reverse-proxy settings
   above (trusted-proxies / require-https / Secure Cookie unchanged; the gateway must send
   X-Forwarded-Proto: https). In-app TLS is standard TLS only. Stored secrets remain
-  AES-256-GCM encrypted; SM4 is not built in — assess separately if a review demands it.
+  AES-256-GCM encrypted by default; a source instance that wrote secrets under the national-crypto suite (SM4-GCM) is recognized by the `enc:sm4:` prefix and decrypted with the package's source key, so AES and SM4 instances can exchange packages in either direction.
 
 ## HTTPS with in-app certificates
 
@@ -1273,7 +1279,7 @@ After editing Compose environment variables, run `docker compose up -d` to recre
 - With Docker, pull the new tag and recreate the container; the data volume stays. In K8s, change
   newTag in the kustomization.
 - Changes made on the source while Jync is down are caught up from the cursor or CDC position.
-- Do not replace the bundled H2 version (fixed at 2.1.214) or an old database file may fail to open.
+- Do not replace the bundled H2 version: the bundled legacy-engine migrator is matched to it. An old-format metadata store is migrated on first start (backup, per-table row-count verification, original untouched on failure).
 
 ## Metadata store support (Dameng / GaussDB / YashanDB / KingbaseES)
 
@@ -1299,12 +1305,12 @@ After editing Compose environment variables, run `docker compose up -d` to recre
   YashanDB/KingbaseES yet; keep the default in-memory sessions.
 - Moving existing metadata to these stores still uses the configuration package export/import.
 
-## Upgrading a PostgreSQL metadata store (2.6)
+## Upgrading a PostgreSQL metadata store
 
-- Releases up to 2.5 stored `@Lob String` values in a PostgreSQL metadata store as `oid` large
-  objects, and reading them required a transaction. 2.6 maps them as `text` and, before Hibernate
-  creates or updates the schema, converts the legacy `oid` columns to `text`, preserving the text
-  and unlinking the old large objects.
+- Older releases stored `@Lob String` values in a PostgreSQL metadata store as `oid` large
+  objects, and reading them required a transaction. The current version maps them as `text` and,
+  before Hibernate creates or updates the schema, converts the legacy `oid` columns to `text`,
+  preserving the text and unlinking the old large objects.
 - This is a **non-rolling upgrade**: stop every Jync instance first. If another node still has a
   recent heartbeat, the new release refuses to start and asks you to stop all instances.
 - A failed conversion aborts startup with the table/column and the manual
@@ -1325,14 +1331,15 @@ Email — inside one form (a single save writes everything): the master switch, 
 repeat interval sit in the General card above the tabs and apply to both channels, the category
 switches flow into multiple columns on wide screens, and each channel's "send a test" button lives
 in its own tab. Generic JSON, DingTalk, WeCom and Feishu are supported, with cooldown and
-recovery notices. Webhook URLs are stored encrypted. Webhooks pointing at localhost or private
+recovery notices. The webhook URL and signing secret are stored encrypted and echoed back at the configured connection-details level (masked hides everything after "?", strict shows only the scheme); a submitted mask counts as unchanged. Webhooks pointing at localhost or private
 networks are rejected by default (alert.webhook.allow-private=false); enable it for internal chat
 services. A separate **email channel** can run alongside the webhook or on its own: the alerts page
 takes an SMTP host, port (blank falls back to the security mode's conventional 25 / 465 / 587),
 transport security (none / SSL / STARTTLS — STARTTLS must succeed or the send fails), username,
 password or authorization code, a from address and up to 20 recipients; an anonymous intranet relay
-needs no credentials. The SMTP password follows the webhook URL's rules: stored AES-encrypted, never
-echoed, blank keeps the stored one, and a checkbox clears it. Both channels deliver asynchronously
+needs no credentials. The SMTP password is stored encrypted, never echoed; a blank field keeps the
+stored one and a checkbox clears it. "Send a test" uses the stored value whenever the field is blank
+or still shows the mask. Both channels deliver asynchronously
 and keep their own "last delivery" outcome — one being down never silences the other. The "Send a
 test email" button validates the current draft immediately (using the stored password when the field
 is blank). The email body matches the webhook text with a fixed "[Jync] Alert" subject, in the
@@ -1722,7 +1729,7 @@ Users can paste a complete error into the AI assistant; there is no need to trim
 - `OUT_CLOB` / `OUT_BLOB` (Dameng) or "missing LOB" on the panel: Dameng redo has no out-of-row LOB content — set `LOGMNR_PARSE_LOB=1` and `LOB_MAX_INROW_LEN=8000` for values up to 8 KB. On PostgreSQL, test_decoding can only print `unchanged-toast-datum` for a TOASTed value the UPDATE did not change; the default applies a partial update (only the carried columns, the large column keeps its target value), while a missing target row, INSERTs, key-moving UPDATEs and fan-out/Redis targets still skip and count — catch up with a single-table reload or a full load.
 - "No-PK tables, baseline seeding only": the source really has no primary key, or metadata read the table under a different case and missed it. Check the key definition and the schema/table spelling; a genuinely keyless table is only seeded once.
 - `large objects cannot be used in auto-commit mode` / `Unable to access lob stream` on a PostgreSQL metadata store: releases up to 2.5 stored `@Lob String` values as `oid`, which cannot be read outside a transaction. 2.6 converts the legacy columns to `text` at startup. Stop all instances before upgrading; `spring.datasource.hikari.auto-commit: false` is a temporary workaround and should be removed afterwards. See the PostgreSQL metadata upgrade section.
-- Source `DATETIME(3)` becoming `DATETIME(6)`: MySQL-to-MySQL type mapping. 2.4.5 preserves the source precision, and 2.6.0 uses the full `information_schema.COLUMNS.COLUMN_TYPE` declaration (including `TIMESTAMP`, `TIME`, `ENUM`, `SET`, `BIT`, `GEOMETRY`); existing target columns are not altered automatically — rebuild the target table or wait for that column's next structural change.
+- Source `DATETIME(3)` becoming `DATETIME(6)`: MySQL-to-MySQL type mapping. The current version preserves the source precision and uses the full `information_schema.COLUMNS.COLUMN_TYPE` declaration (including `TIMESTAMP`, `TIME`, `ENUM`, `SET`, `BIT`, `GEOMETRY`); existing target columns are not altered automatically — rebuild the target table or wait for that column's next structural change.
 
 ## Dameng LogMiner skipped events and LOBs
 
@@ -1779,37 +1786,16 @@ When the source and target schemas differ (for example `public` → `app`), sche
 - A saved DDL override runs verbatim and is not rewritten; its header schema must equal the project's target schema, or schema sync refuses to run it and explains why.
 - When automatic conversion of the view or routine is judged unsafe, Jync refuses it and lists the reasons; the rewrite does not bypass that safety check. Edit the source object or provide an override instead.
 
-## Upgrading to 2.7.2
+## Upgrading and compatibility notes
 
-- Replace the jar and start: an embedded H2 metadata store still in the 2.1 format is migrated automatically on first start (backed up as `*.mv.db.backup-2.1`, every table's row count verified; the original stays untouched on failure and the next start retries). The jar carries the legacy engine; IDE runs without it can use `-Djync.h2.legacy-jar` or one `mvn process-resources` first.
-- Behavior changes: small tables (<= sync.small-table-fast-path-rows) no longer resume mid-table on full load (idempotent whole-table replay); five failed TOTP attempts lock for 15 minutes across sessions; an admin password reset revokes all of that user's API tokens; after applying the baseline policy, existing accounts must change their password on next sign-in.
-- Fast paths that can be disabled: sync.pg-copy-baseline, sync.mssql-bulk-baseline, sync.oracle-direct-path-baseline (must be off when the Oracle target has INSERT triggers).
-
-## Upgrading to 2.7.1
-
-- External metadata stores add YashanDB 23 and KingbaseES V9 (PG-compatible mode); migrating away from H2 still goes through the config-package export / import - changing the connection string alone does not work.
-- New SMTP e-mail alert channel (alongside Webhook or on its own); the alert page now has three tabs (categories / Webhook / e-mail) with one save button in the page head writing all tabs.
-- ETL workflow editor gains auto layout, node duplication (built-in nodes only; copies carry neither edges nor custom webhooks), AND / OR condition expressions, per-node custom webhooks and script affected-rows / elapsed time in the monitor; failed or cancelled runs can resume from where they stopped.
-- Cron triggers missed while stopped are caught up once at startup (look-back window `sync.misfire-catchup-hours`, default 24h, 0 disables); dedicated migrations take a distributed lease in multi-instance deployments - one executor per task.
-- The open-integration docs page gains the online debug tab; RocketMQ targets no longer accept the tombstone flag at save time (no compaction semantics). Existing rows with the flag keep running unaffected (DELETE stays a JSON event) but the flag must be switched off before the next saved edit.
-- Metadata schema evolves automatically on first start (`ddl-auto: update`); back up the metadata database and the data directory before upgrading.
-
-## Upgrading to 2.7.0
-
-- A Kafka source is a new project source kind: the target must be JDBC or Redis (Kafka -> Kafka is
-  refused); the consumer group advances only after the target transaction, i.e. at-least-once.
-- ETL tasks/batches can target Kafka; a batch supports upsert members only, while a standalone task
-  supports append/upsert. The "event table" feeds the `jync-table` header and the `{table}` topic
-  placeholder.
-- Existing rows need no manual change: null `source_kind` / `target_kind` mean JDBC, and the
-  `kafka_source_offset` table is created automatically.
-
-## Upgrading to 2.6.0
-
-- Adds System management → Cluster for multi-instance management (registry switch, nodes and leases, health check, drain, optional shared sessions). With the registry off, behaviour is unchanged; leases always apply.
-- Same-family type preservation is broader (full MySQL column declarations, PG special types and arrays, Oracle XMLTYPE, SQL Server native types, the Oracle → Dameng subset). Only targets created after the upgrade are affected; existing tables are not altered automatically.
-- Schema sync now rewrites source schema qualifiers in views and routines, fixing `public.xxx` references when source and target schemas differ.
-- The metadata schema evolves on first start (`ddl-auto: update`); back up the metadata database and the data directory first. For a rolling upgrade, drain → replace → confirm ACTIVE → next node.
+- **Replace the jar and start**: an embedded H2 metadata store in the old format is migrated automatically on first start (backed up as `*.mv.db.backup-2.1`, every table's row count verified; the original stays untouched on failure and the next start retries). The jar carries the legacy engine; IDE runs without it can use `-Djync.h2.legacy-jar` or one `mvn process-resources` first.
+- **The metadata schema evolves on first start** (`ddl-auto: update`); back up the metadata database and the `data/` directory first. Rolling upgrades: drain -> replace -> confirm ACTIVE -> next node.
+- **Metadata store choices**: embedded H2 (zero dependencies) or an external MySQL / PostgreSQL / Oracle / Dameng / GaussDB / YashanDB / KingbaseES. Moving from embedded H2 to an external store goes through the config-package export / import - changing the connection string alone does not migrate data.
+- **Fast-path switches**: `sync.pg-copy-baseline`, `sync.mssql-bulk-baseline`, `sync.oracle-direct-path-baseline` (must be off when the Oracle target has INSERT triggers). Small tables (<= `sync.small-table-fast-path-rows`) replay whole on retry - no mid-table resume.
+- **After a security policy takes effect**: five failed TOTP attempts lock for 15 minutes across sessions; an admin password reset revokes all of that user's API tokens; after applying the classified-protection baseline, existing accounts must change their password on next sign-in.
+- **Kafka sources**: the target must be JDBC or Redis; the consumer group advances only after the target transaction commits (at-least-once).
+- **Missed cron triggers and multi-instance**: ETL / migration triggers missed while stopped are caught up at most once at startup (`sync.misfire-catchup-hours`, default 24h, 0 disables); ETL and dedicated migrations take a database lease in multi-instance deployments - one executor per task.
+- **Target table types**: new target tables are created from the full source column declaration (complete MySQL declarations, PG special types and arrays, Oracle XMLTYPE, SQL Server native types); existing target columns are not altered automatically.
 
 ## Docker deployment and ARM64
 

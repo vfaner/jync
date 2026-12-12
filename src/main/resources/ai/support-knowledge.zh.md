@@ -638,6 +638,7 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 - 实时同步模板默认下载为 **Excel（.xlsx）**：源类型 / 目标类型 / 初始位点 / 捕获策略 / 启用五列带下拉选择框，捕获策略下拉是中文（轮询 / 全量比对 / Binlog CDC / LogMiner CDC / PostgreSQL 逻辑解码 / SQL Server CDC / YStream CDC），导入时中文与英文枚举名都认；`?format=csv` 仍可下载旧版纯文本模板，导入同时接受 .csv 与 .xlsx。示例行把所有列都填了参考值。
 - 实时同步任务详情页提供「导出配置 CSV」：把当前项目导成一行与模板同列的 CSV（表 / 视图按分号拼接），改一改就能再导入，或照着这行批量拼其余的表；几千张表不必在页面上逐表勾选，也可用【实时同步任务 → 批量】向导按源/目标连接与任务数自动分箱全部表。表 / 视图列以分号或逗号分隔，**表名本身含分号或逗号时无法经 CSV 通道往返**（会被拆成两个名字），这类表请在表单里勾选。
 - 数据库连接页内分「源连接 / 目标连接」两个 Tab，各自有名称搜索和分页。
+- 编码与上限：导入接受 UTF-8（含 BOM）与中文 Windows Excel 另存出的 GBK/ANSI 文件；单个文件最多 5000 行，服务端边读边计数，超限立即失败。导出的 CSV 中若单元格以 `= + - @` 开头会加一个 `'` 前缀防止 Excel 执行公式，再次导入时该前缀自动还原。
 
 ## 列清洗规则
 
@@ -746,7 +747,7 @@ MongoDB 外，驱动随包内置。这些厂商需要自备 JDBC jar 并在连�
 - 流程：旧实例「配置管理 → 系统配置 → 配置包」输入口令导出（可勾选同步进度与游标；ETL 工作流随任务一起导出，节点任务 id 在导入时重映射）→ 停旧实例
   → 配置新库的 SPRING_DATASOURCE_* 与 SYNC_CRYPTO_* → 启动新实例 → 导入配置包，无需再重启。
 - 目标库的配置与状态表（含 `etl_workflow*`）必须为空；用户按用户名合并，导入后必须至少还有一个管理员。
-- 包用 AES-256-GCM 加密，口令至少 8 位，单包 ≤ 20MB；包里携带旧加密密钥，导入后请销毁。
+- 包用 AES-256-GCM 加密，口令至少 8 位，单包 ≤ 20MB；包里携带旧加密密钥，导入后请销毁。源实例切到国密（SM4-GCM）后写入的敏感值按 `enc:sm4:` 前缀识别，导入时用包内源密钥解密、按目标套件重加密——AES 与国密实例之间可双向导入。
 - 不进包：变更日志、审计、性能采样、运行历史、分块断点、TLS 证书。
 - 导入会重新分配项目 id，且不恢复「基线已完成」标记：CDC 项目首次启动会重新做一次全量加载。
   PG 复制槽名只含 project id、YStream 服务名带随机后缀，换库后旧槽/旧服务必须手工清理，
@@ -809,7 +810,7 @@ docker run -d --name jync -p 8080:8080 \
 - 元数据表结构由 ddl-auto: update 自动演进，不需要手工迁移（PostgreSQL 元数据库的 `oid` → `text` 转换见下节）。
 - Docker 换镜像标签重建容器即可，数据卷不动；K8s 改组 kustomization 的 newTag。
 - 停机期间源库的变更由游标或 CDC 位点在重启后自动补齐。
-- 不要更换内嵌 H2 的版本（固定 2.1.214），否则旧库文件可能无法打开。
+- 不要自行更换内嵌 H2 的版本：它与随包的旧库迁移器配套；旧格式元数据库首启自动迁移（先备份、逐表行数校验，失败不动原文件）。
 
 ## 元数据库支持（达梦 / GaussDB / 崖山 / 金仓）
 
@@ -821,9 +822,9 @@ docker run -d --name jync -p 8080:8080 \
 - 共享会话（`SYNC_CLUSTER_SHARED_SESSIONS`）暂不支持达梦 / GaussDB / 崖山 / 金仓，请保持默认内存会话。
 - 从 H2 或旧元数据库迁移到这些库，仍用「系统管理 → 系统配置 → 配置包」导出/导入。
 
-## PostgreSQL 元数据库升级（2.6）
+## PostgreSQL 元数据库升级
 
-- 2.5 及更早版本在 PostgreSQL 元数据库里把 `@Lob String` 存成 `oid` 大对象，读取要求连接在事务中；2.6 改为 `text`，并在应用启动、Hibernate 建表之前自动把旧 `oid` 列转换为 `text`，保留内容并清理旧大对象。
+- 旧版本的 PostgreSQL 元数据库把 `@Lob String` 存成 `oid` 大对象，读取要求连接在事务中；当前版本存 `text`，并在应用启动、Hibernate 建表之前自动把旧 `oid` 列转换为 `text`，保留内容并清理旧大对象（升级前先停掉所有实例）。
 - 这是**非滚动升级**：升级前必须停止所有 Jync 实例。检测到其他节点仍有心跳时，新版本会拒绝启动并提示先停全部实例。
 - 转换失败会拒绝启动，并给出失败的表 / 列和手工 `ALTER TABLE ... USING convert_from(lo_get(...), ...)` 语句；不会让 Hibernate 用不带 `USING` 的 `ALTER ... TYPE text` 覆盖数据。
 - H2 / MySQL / Oracle 元数据库不需要这一步；升级前仍建议备份元数据库与 data 目录。
@@ -839,12 +840,12 @@ PG slot 积压、DDL 被跳过（CDC 遇到无法自动执行的 DDL）、CDC �
 页面按「告警分类 / Webhook 通知 / 邮件通知」三个页签分组（同一个表单，保存一次写入全部
 字段）：总开关、消息语言与重复提醒间隔在页签之上的通用卡里，对两个通道同时生效；分类开关
 在宽屏排成多列、窄屏回落单列；各通道的「发送测试」按钮在对应页签内。
-Webhook 通道支持通用 JSON、钉钉、企业微信、飞书；可设置冷却时间与恢复通知。Webhook 地址加密存储。
+Webhook 通道支持通用 JSON、钉钉、企业微信、飞书；可设置冷却时间与恢复通知。Webhook 地址与加签密钥均加密存储，并按「系统配置 → 安全加固 → 连接信息展示」级别掩码回显（脱敏隐藏 ? 之后、严格只显示协议头）；掩码形态原样保存视为未修改，可直接编辑或勾选清除。
 默认拒绝指向本机或内网的 Webhook（alert.webhook.allow-private=false），发到内网聊天服务时再打开。
 另有独立的**邮件通道**（可与 Webhook 同时开启或单独使用）：在告警页填 SMTP 服务器、端口
 （留空按传输安全方式取 25 / 465 / 587）、传输安全（无加密 / SSL / STARTTLS，STARTTLS 强制升级成功
 才发送）、用户名、密码或授权码、发件地址与最多 20 个收件人；内网匿名中继可不填用户名密码。
-SMTP 密码与 Webhook 地址同规则：AES 加密存储、永不回显、留空表示保留、可勾选清除。两个通道各自
+SMTP 密码加密存储、不回显、留空表示保留、可勾选清除；「发送测试」在字段为掩码或留空时自动使用已保存值。两个通道各自
 异步投递并各记「最近一次投递」结果，任一通道故障不影响另一个；「发送测试邮件」按钮用当前表单
 （密码留空时用已存密码）立即验证。邮件正文与 Webhook 文本一致，主题固定为「【Jync】告警」，
 语言跟随告警语言设置。
@@ -1087,7 +1088,7 @@ config/sync-settings.json；系统日志滚动保留 30 天
 - 节点状态：ACTIVE 正常；DRAINING 不再接受新的同步 / CDC / ETL 工作，已在运行的周期在批次边界结束并释放租约；STOPPED 是进程退出时写的最终状态。超过 3 个心跳未更新的行显示为离线；登记启动时会清理心跳超过 7 天的旧行。
 - 健康检查 `GET /api/health/cluster`：元数据库可达且本节点 ACTIVE 返回 200；DRAINING、STOPPED 或元数据库不可达返回 503，供负载均衡摘流。节点心跳间隔由 `sync.cluster.heartbeat-ms` 配置（默认 10 秒）。
 - 撤离：页面右上角「撤离本节点」（管理员），或脚本 / K8s preStop 调用 `POST /api/cluster/drain`（仅回环地址，需要 `X-Jync-Drain-Token`，令牌为空时接口关闭）。撤离不会强杀正在运行的工作。
-- 滚动升级顺序：先撤离节点并等待在途批次结束、从负载均衡摘除；再替换 jar / 镜像并启动；确认节点恢复 ACTIVE、健康检查 200 后处理下一个节点。租约由其他节点自动接管，不需要手工清理。PostgreSQL 元数据库例外：必须全停后再升级，见「PostgreSQL 元数据库升级（2.6）」。
+- 滚动升级顺序：先撤离节点并等待在途批次结束、从负载均衡摘除；再替换 jar / 镜像并启动；确认节点恢复 ACTIVE、健康检查 200 后处理下一个节点。租约由其他节点自动接管，不需要手工清理。PostgreSQL 元数据库例外：必须全停后再升级，见「PostgreSQL 元数据库升级」。
 - 会话默认是节点内存会话，负载均衡需要粘性会话；设置 `SYNC_CLUSTER_SHARED_SESSIONS=true` 可改用 Spring Session JDBC 共享会话（可选），首次开启会把 `SPRING_SESSION*` 表建在元数据库，Cookie 名从 `JSESSIONID` 变为 `SESSION`，用户需重新登录一次。
 - Quartz 使用内存存储，节点启动时按数据库里的启用标志重建调度；每个节点都会评估 Cron，执行由租约去重，不会重复跑，但会有少量锁竞争。
 - 应用内 TLS 配置与 fan-out 本地 spool 都是节点本地状态；多副本建议由 Ingress 终止 TLS，fan-out 跨节点必须用 Redis Stream 中转或共享 data 目录。
@@ -1102,8 +1103,8 @@ config/sync-settings.json；系统日志滚动保留 30 天
 - `Skipping INSERT/UPDATE/DELETE row on schema.table: <原因>`：CDC 主动跳过该行，目标可能缺少这条变更；按冒号后的原因处理，不要把它当成网络抖动反复重试。
 - `OUT_CLOB` / `OUT_BLOB`（达梦）或状态页「跳过缺失 LOB 变更」：达梦是行外 LOB 正文不在 redo，设置 `LOGMNR_PARSE_LOB=1` 和 `LOB_MAX_INROW_LEN=8000` 后 8KB 以内可挖掘；PostgreSQL 是 test_decoding 对大字段（TOAST）未变化时只能给 `unchanged-toast-datum` 占位、没有真实值。默认会做部分列更新（只写流里有值的列，大字段保留目标原值）；目标缺行、INSERT、主键变更或 fan-out/Redis 目标仍整行跳过并计数，用单表重载或全量补齐。
 - 「无主键表,仅基线播种」：要么源表确实没有主键，要么元数据表名大小写与实际不一致导致没读到主键。先核对源表主键定义，再看报错里的 schema 与表名大小写；真正无主键的表 CDC 只能做一次基线播种，后续变更不会跟踪。
-- `大型对象无法被用在自动确认事务模式` / `Unable to access lob stream`（PostgreSQL 元数据库）：2.5 及更早版本把 `@Lob String` 存成 `oid`，事务外读取失败；2.6 启动时会把旧 `oid` 列转换成 `text`。升级前必须停掉所有实例；临时加 `spring.datasource.hikari.auto-commit: false` 可绕过，但升级后应删除。详见「PostgreSQL 元数据库升级（2.6）」。
-- 源 `DATETIME(3)`、目标变成 `DATETIME(6)`：MySQL → MySQL 的同族类型映射。2.4.5 起保留源精度，2.6.0 起直接采用 `information_schema.COLUMNS.COLUMN_TYPE` 的完整声明（含 `TIMESTAMP`、`TIME`、`ENUM`、`SET`、`BIT`、`GEOMETRY`）；已存在的目标列不会自动改，重建目标表或等对应列结构变更时才会按新规则生成。
+- `大型对象无法被用在自动确认事务模式` / `Unable to access lob stream`（PostgreSQL 元数据库）：旧版元数据库把 `@Lob String` 存成 `oid`，事务外读取失败；当前版本启动时会把旧 `oid` 列转换成 `text`。升级前必须停掉所有实例；临时加 `spring.datasource.hikari.auto-commit: false` 可绕过，升级后应删除。详见「PostgreSQL 元数据库升级」。
+- 源 `DATETIME(3)`、目标变成 `DATETIME(6)`：MySQL → MySQL 的同族类型映射。当前版本保留源精度并直接采用 `information_schema.COLUMNS.COLUMN_TYPE` 的完整声明（含 `TIMESTAMP`、`TIME`、`ENUM`、`SET`、`BIT`、`GEOMETRY`）；已存在的目标列不会自动改，重建目标表或等对应列结构变更时才会按新规则生成。
 
 ## 达梦 LogMiner 跳过事件与 LOB
 
@@ -1160,33 +1161,16 @@ config/sync-settings.json；系统日志滚动保留 30 天
 - 手工保存的 DDL 覆盖按原文执行，不参与自动改写；覆盖头里写的 schema 必须等于项目目标 schema，否则结构同步会拒绝执行并给出原因。
 - 视图 / 存储过程自动转换被判定为不安全时，Jync 会拒绝执行并列出原因，此时应修改源对象或提供 DDL 覆盖；改写本身不会绕过这个安全判断。
 
-## 升级到 2.7.2 的注意点
+## 升级与兼容注意事项
 
-- 直接替换 jar 启动即可：内置 H2 元数据库若仍是 2.1 格式，首启自动迁移（先备份为 `*.mv.db.backup-2.1`，全表行数逐一校验，失败时原文件不动、下次启动重试）；jar 自带旧引擎，无需手工导出。IDE 运行缺旧引擎资源时用 `-Djync.h2.legacy-jar` 或先跑一次 `mvn process-resources`。
-- 行为变化：小表（≤ `sync.small-table-fast-path-rows`）全量不再表内断点续传（整表幂等重放）；TOTP 连败 5 次锁 15 分钟（跨会话）；管理员重置口令会吊销该用户全部 API 令牌；套用等保基线后存量账号下次登录需改密一次。
-- 大表基线可关的快路径：`sync.pg-copy-baseline`、`sync.mssql-bulk-baseline`、`sync.oracle-direct-path-baseline`（Oracle 目标带 INSERT 触发器时必须关）。
-
-## 升级到 2.7.1 的注意点
-
-- 外部元数据库新增崖山 YashanDB 23 与人大金仓 KingbaseES V9（PG 兼容模式）；从 H2 迁移仍走配置包导出 / 导入，只改连接串不行。
-- 新增 SMTP 邮件告警通道（可与 Webhook 同时或单独开启）；告警页改为「告警分类 / Webhook 通知 / 邮件通知」三页签，保存按钮在页头、一次写入全部页签。
-- ETL 工作流编辑器新增自动布局、复制节点（仅内置节点，副本不带自定义 Webhook 与连线）、条件表达式 AND / OR、通知节点独立 Webhook、监控显示脚本影响行数与耗时；失败 / 已取消的 run 可「从此续跑」。
-- 停机期间错过的 ETL / 迁移 cron 触发在启动时补跑一次（回看窗口 `sync.misfire-catchup-hours`，默认 24 小时，0 关闭）；专属迁移多实例走分布式租约，同一任务单执行者。
-- 开放集成文档页新增在线调试页签；RocketMQ 目标保存时不再允许开启 tombstone 开关（无压缩语义），存量已开启的配置运行不受影响（DELETE 仍发 JSON 事件），但编辑保存时需先关闭。
-- 元数据结构随首次启动自动演进（`ddl-auto: update`）；升级前备份元数据库与 data 目录。
-
-## 升级到 2.7.0 的注意点
-
-- Kafka 源是新的项目源类型：目标只能是 JDBC / Redis，Kafka → Kafka 会被拒绝；消费组位点在目标事务提交后才提交，语义是 at-least-once。
-- ETL 任务/批次可以选 Kafka 目标；批次只支持主键更新，单任务支持追加/主键更新。事件里的「事件表名」用于 `jync-table` 与 topic 模板的 `{table}`。
-- 旧项目不需要手工改：`source_kind` / `target_kind` 为空的 ETL 行按 JDBC 处理，新表 `kafka_source_offset` 自动创建。
-
-## 升级到 2.6.0 的注意点
-
-- 新增「系统管理 → 集群」多实例管理页（登记开关、节点与租约、健康检查、撤离、可选共享会话）；不开启登记时行为与旧版一致，租约始终生效。
-- 同族类型保留范围扩大（MySQL 完整列声明、PG 特殊类型与数组、Oracle XMLTYPE、SQL Server 原生类型、Oracle → 达梦子集）。只影响升级后新建的目标表，旧表不会自动改类型。
-- 结构同步新增跨 schema 改写，修复源 / 目标 schema 不同时视图和存储过程里仍引用 `public.xxx` 的问题。
-- 元数据结构随首次启动自动演进（`ddl-auto: update`）；升级前备份元数据库与 data 目录。多节点滚动升级按「撤离 → 替换 → 确认 ACTIVE → 下一个」执行。
+- **直接替换 jar 即可**：内置 H2 元数据库若是旧格式，首启自动迁移（先备份为 `*.mv.db.backup-2.1`，全表行数逐一校验，失败时原文件不动、下次启动重试）；jar 自带旧引擎，IDE 运行缺旧引擎资源时用 `-Djync.h2.legacy-jar` 或先跑一次 `mvn process-resources`。
+- **元数据结构随首次启动自动演进**（`ddl-auto: update`）；升级前备份元数据库与 `data/` 目录。多节点滚动升级按「撤离 → 替换 → 确认 ACTIVE → 下一个」执行。
+- **元数据库选择**：内置 H2（零依赖），或换成 MySQL / PostgreSQL / Oracle / 达梦 / GaussDB / 崖山 / 金仓等外部库；从内置 H2 迁移到外部库必须走配置包导出 / 导入，只改连接串不会迁移数据。
+- **快路径开关**：`sync.pg-copy-baseline`、`sync.mssql-bulk-baseline`、`sync.oracle-direct-path-baseline`（Oracle 目标带 INSERT 触发器时必须关）；小表（≤ `sync.small-table-fast-path-rows`）全量整表幂等重放，不做表内断点续传。
+- **安全策略生效后的行为**：TOTP 连败 5 次锁 15 分钟（跨会话）；管理员重置口令会吊销该用户全部 API 令牌；套用等保基线后存量账号下次登录需改密一次。
+- **Kafka 源**：目标只能是 JDBC / Redis；消费组位点在目标事务提交后才提交（at-least-once）。
+- **停机补跑与多实例**：停机期间错过的 ETL / 迁移 Cron 触发在启动时最多补跑一次（`sync.misfire-catchup-hours`，默认 24 小时，0 关闭）；ETL 与专属迁移的多实例由数据库租约裁决，同一任务只有单执行者。
+- **目标表类型**：新建立的目标表按源列完整声明生成（MySQL 完整列声明、PG 特殊类型与数组、Oracle XMLTYPE、SQL Server 原生类型等）；已存在的目标列不会自动改类型。
 
 ## Docker 部署与 ARM64
 

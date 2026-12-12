@@ -36,7 +36,7 @@ Jync 是自托管单体进程：业务数据只在「源库 → Jync 进程内�
 
 > 元数据库若换成远程 MySQL/PostgreSQL/Oracle，元数据（含 `enc:` 密文）会离开本机到该数据库，这是管理员选择的部署拓扑，不是隐式外发。
 
-### 2.1 AI 运维助手（v2.4.0）
+### 2.1 AI 运维助手
 
 仅 ADMIN / OPS 可见可用。启用后，与助手对话时以下内容会发往已配置的外部 AI provider：
 
@@ -164,7 +164,7 @@ lsof -nP -p <pid> -iTCP -sTCP:ESTABLISHED
 | mariadb-java-client | 3.5.11 | 已修 3.5.10 的 XA 恢复/LOAD DATA/字符集/堆分配四条告警 |
 | fastjson（1.x） | **已移除** | RocketMQ 拉到 5.5.1 后 remoting/common 改用 fastjson2 2.0.63；1.2.83 的 GHSA-crf3-v9rr-v7hj（默认配置 RCE，1.x 无修复版）随之消失。5.5.1 已把 ACL 客户端类并入 rocketmq-client，单独的 rocketmq-acl 依赖删除；rocksdbjni/OTel/OkHttp 仍在排除清单里 |
 | fastjson2 | 2.0.63（rocketmq 传入） | OSV 无在榜公告；仅解析 broker 协议帧，业务载荷不走它 |
-| h2 | 2.3.232（v2.7.2 起） | 在榜公告已清；2.1 存量库首启自动迁移（旧引擎导出→新引擎重放→行数校验→原子替换，备份 `*.mv.db.backup-2.1`），随包内置旧引擎 2–3 个版本后移除 |
+| h2 | 2.3.232 | 在榜公告已清；2.1 存量库首启自动迁移（旧引擎导出→新引擎重放→行数校验→原子替换，备份 `*.mv.db.backup-2.1`），随包内置旧引擎 2–3 个版本后移除 |
 | tomcat-embed / spring-boot / spring / spring-security / jackson(2&3) / netty / logback / log4j / postgresql / thymeleaf / quartz / snakeyaml / rocketmq / httpclient5 / hibernate | 当前版本 | 逐条比对公告范围，均不受影响（多为修复版或更晚） |
 | commons-compress 1.24.0 | 仅 test 域（testcontainers） | 不随包发布；medium 级，未处理 |
 
