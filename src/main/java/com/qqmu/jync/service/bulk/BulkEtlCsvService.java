@@ -75,7 +75,7 @@ public class BulkEtlCsvService {
     }
 
     public BulkImportResult importCsv(InputStream input, AccessGuard actor) throws IOException {
-        CsvRows csv = CsvRows.parseAny(input)
+        CsvRows csv = CsvRows.parseAny(input, MAX_ROWS)
                 .mapHeaders(header -> CsvTemplate.canonical(header, ZH));
         requireHeaders(csv);
         if (csv.rows().size() > MAX_ROWS) {
@@ -200,7 +200,13 @@ public class BulkEtlCsvService {
     }
 
     private static boolean parseBoolean(String value) {
-        return "true".equalsIgnoreCase(value) || "1".equals(value) || "yes".equalsIgnoreCase(value);
+        if (value == null) {
+            return false;
+        }
+        String v = value.trim();
+        // Same vocabulary as the project importer: a Chinese template writes 是/启用.
+        return "true".equalsIgnoreCase(v) || "1".equals(v) || "yes".equalsIgnoreCase(v)
+                || "是".equals(v) || "启用".equals(v);
     }
 
     private static BulkImportResult.RowError error(int line, String name, RuntimeException e) {

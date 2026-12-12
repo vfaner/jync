@@ -56,7 +56,7 @@ public class BulkConnectionCsvService {
     }
 
     public BulkImportResult importCsv(InputStream input, AccessGuard actor) throws IOException {
-        CsvRows csv = CsvRows.parseAny(input)
+        CsvRows csv = CsvRows.parseAny(input, MAX_ROWS)
                 .mapHeaders(header -> CsvTemplate.canonical(header, ZH));
         requireHeaders(csv);
         if (csv.rows().size() > MAX_ROWS) {

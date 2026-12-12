@@ -254,16 +254,33 @@ public class CryptoUtil {
     }
 
     private String sm4Decrypt(String hexCiphertext) throws Exception {
+        return sm4DecryptWithKey(hexCiphertext, sm4Key);
+    }
+
+    private static String sm4DecryptWithKey(String hexCiphertext, byte[] key) throws Exception {
         byte[] raw = unhex(hexCiphertext);
         if (raw.length <= GCM_IV_BYTES) {
             throw new IllegalArgumentException("ciphertext too short");
         }
         Cipher cipher = Cipher.getInstance("SM4/GCM/NoPadding",
                 BouncyCastleProvider.PROVIDER_NAME);
-        cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(sm4Key, "SM4"),
+        cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "SM4"),
                 new GCMParameterSpec(GCM_TAG_BITS, raw, 0, GCM_IV_BYTES));
         byte[] plain = cipher.doFinal(raw, GCM_IV_BYTES, raw.length - GCM_IV_BYTES);
         return new String(plain, StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Decrypts one {@code enc:sm4:} value with an explicitly supplied key pair. The
+     * configuration-package importer peels secrets written by the exporting deployment, whose
+     * key is carried in the package rather than configured here. Any failure propagates: the
+     * caller turns it into the package's readable "secret cannot be read" error.
+     */
+    public static String decryptSm4WithPassword(String stored, String password, String salt)
+            throws Exception {
+        String payload = stored.startsWith(SM4_PREFIX)
+                ? stored.substring(SM4_PREFIX.length()) : stored;
+        return sm4DecryptWithKey(payload, deriveSm4Key(password, salt));
     }
 
     private static String hex(byte[] bytes) {

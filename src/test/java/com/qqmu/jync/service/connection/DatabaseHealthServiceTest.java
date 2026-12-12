@@ -95,6 +95,40 @@ class DatabaseHealthServiceTest {
     }
 
     @Test
+    void theBudgetScalesWithTheConnectionCount() {
+        // Two probes run in parallel; every additional round may spend the full 6s probe
+        // timeout, so a fixed 8s would false-time-out the tail of a longer list.
+        assertThat(DatabaseHealthService.budgetFor(1))
+                .isEqualTo(DatabaseHealthService.DEFAULT_BUDGET);
+        assertThat(DatabaseHealthService.budgetFor(2))
+                .isEqualTo(DatabaseHealthService.DEFAULT_BUDGET);
+        assertThat(DatabaseHealthService.budgetFor(3))
+                .isEqualTo(java.time.Duration.ofSeconds(14));
+        // A hard ceiling: dozens of slow hosts must not hold the page/evaluator for minutes.
+        assertThat(DatabaseHealthService.budgetFor(100))
+                .isEqualTo(DatabaseHealthService.MAX_BUDGET);
+    }
+
+    @Test
+    void hikariPoolTimeoutReadsAsTheLocalizedTimeoutVerdict() throws SQLException {
+        // The customer-visible case: a fresh probe pool whose physical connection took
+        // longer than the timeout reports Hikari's raw English text. The alert body must
+        // read as the same timeout verdict the page budget produces.
+        DatabaseConfig config = config(7L, "远端MySQL");
+        HikariDataSource pool = mock(HikariDataSource.class);
+        when(pool.getConnection()).thenThrow(new java.sql.SQLTransientConnectionException(
+                "Connection is not available, request timed out after 6000ms. "
+                        + "(total=0, active=0, idle=0, waiting=0)"));
+        when(dataSourceManager.createProbeDataSource(config)).thenReturn(pool);
+
+        List<DatabaseHealthService.Health> health = service.check(List.of(config), false);
+
+        assertThat(health.get(0).ok()).isFalse();
+        assertThat(health.get(0).message())
+                .isEqualTo(DatabaseHealthService.TIMEOUT_MESSAGE);
+    }
+
+    @Test
     void aConnectionThatConnectsButFailsValidationIsUnhealthy() throws SQLException {
         DatabaseConfig config = config(3L, "PG源");
         HikariDataSource pool = mock(HikariDataSource.class);

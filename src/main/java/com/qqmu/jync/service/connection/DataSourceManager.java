@@ -38,8 +38,16 @@ public class DataSourceManager {
     /** Connect timeout for ordinary pools; also the transient one the test button uses. */
     private static final long DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 
-    /** Health dots give up quickly: the page is watching a dozen databases at once. */
-    private static final long PROBE_CONNECT_TIMEOUT_MS = 3_000;
+    /**
+     * Health dots must answer quickly (the page watches a dozen databases at once) but 3s
+     * proved too tight for real remote servers: DNS + TCP + TLS + auth on a VPN link
+     * intermittently takes longer, so probes failed with Hikari's "Connection is not
+     * available, request timed out after 3000ms (total=0, ...)" while the 15s test button
+     * succeeded — false "异常" badges and DB_UNHEALTHY alerts. Probes run two at a time, so
+     * the page/alert budgets are scaled with the connection count
+     * ({@code DatabaseHealthService.budgetFor}); 6s stays far below the test button's 15s.
+     */
+    static final long PROBE_CONNECT_TIMEOUT_MS = 6_000;
 
     /** How often a deferred borrow re-checks a full pool; a seat frees at a chunk boundary. */
     private static final long SEAT_POLL_INTERVAL_MS = 200L;

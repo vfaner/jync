@@ -590,6 +590,19 @@ public class ConfigImportService {
      * instead of failing the whole package.
      */
     private void validateReferences(ConfigPackageReader.Content content, List<String> warnings) {
+        // A hand-edited package can repeat an id; the per-table maps would silently keep the
+        // last row and every reference would point at it. Refusing is the only honest answer.
+        requireUniqueIds(content.databaseConfigs(), ConfigPackageDtos.DatabaseConfigDto::id);
+        requireUniqueIds(content.redisTargets(), ConfigPackageDtos.RedisTargetDto::id);
+        requireUniqueIds(content.kafkaTargets(), ConfigPackageDtos.KafkaTargetDto::id);
+        requireUniqueIds(content.migrationConnections(),
+                ConfigPackageDtos.MigrationConnectionDto::id);
+        requireUniqueIds(content.projects(), ConfigPackageDtos.ProjectDto::id);
+        requireUniqueIds(content.etlBatches(), ConfigPackageDtos.EtlBatchDto::id);
+        requireUniqueIds(content.etlTasks(), ConfigPackageDtos.EtlTaskDto::id);
+        requireUniqueIds(content.etlWorkflows(), ConfigPackageDtos.EtlWorkflowDto::id);
+        requireUniqueIds(content.migrationTasks(), ConfigPackageDtos.MigrationTaskDto::id);
+        requireUniqueIds(content.aiProviders(), ConfigPackageDtos.AiProviderDto::id);
         Set<Long> databaseIds = ids(content.databaseConfigs(),
                 ConfigPackageDtos.DatabaseConfigDto::id);
         Set<Long> redisIds = ids(content.redisTargets(), ConfigPackageDtos.RedisTargetDto::id);
@@ -712,6 +725,16 @@ public class ConfigImportService {
     private static void require(Set<Long> known, Long id) {
         if (id != null && !known.contains(id)) {
             throw new ConfigPackageException("error.config.import.referenceMissing");
+        }
+    }
+
+    private static <T> void requireUniqueIds(List<T> items,
+                                             java.util.function.Function<T, Long> id) {
+        Set<Long> seen = new HashSet<>();
+        for (T item : items) {
+            if (!seen.add(id.apply(item))) {
+                throw new ConfigPackageException("error.config.import.badFormat");
+            }
         }
     }
 

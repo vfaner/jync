@@ -347,8 +347,8 @@ public class BulkProjectCsvService {
                         "error.csv.captureStrategy.invalid"));
             }
         }
-        config.setTables(splitList(row.get("tables")));
-        config.setViews(splitList(row.get("views")));
+        config.setTables(splitList(row.trimmed("tables")));
+        config.setViews(splitList(row.trimmed("views")));
         config.setCronExpression(blankToNull(row.trimmed("cronExpression")));
         if (sourceKind != SyncSourceKind.JDBC) {
             config.setKafkaSourceTopic(blankToNull(row.trimmed("sourceTopic")));
@@ -370,7 +370,11 @@ public class BulkProjectCsvService {
         }
     }
 
-    /** Semicolon-separated cell, so a table list never needs CSV quoting. */
+    /**
+     * Semicolon/comma-separated cell, so a table list never needs CSV quoting. A table
+     * name that itself contains one of these separators cannot be expressed this way;
+     * the export-to-import round trip documents that limitation.
+     */
     private static java.util.Set<String> splitList(String value) {
         java.util.Set<String> out = new LinkedHashSet<>();
         if (value == null) {
@@ -439,7 +443,7 @@ public class BulkProjectCsvService {
 
     /** The xlsx template (zip magic) and the legacy CSV template share one import path. */
     private static CsvRows readRows(InputStream input) throws IOException {
-        return CsvRows.parseAny(input);
+        return CsvRows.parseAny(input, MAX_ROWS);
     }
 
     private static boolean parseBoolean(String value) {

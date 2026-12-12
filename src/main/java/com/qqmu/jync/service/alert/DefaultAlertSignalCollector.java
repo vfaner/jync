@@ -727,9 +727,9 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
         healthMessages.keySet().retainAll(currentIds);
         healthFailureStreak.keySet().retainAll(currentIds);
 
-        // 与性能采样同一口径：预算按连接数缩放，避免多个/慢连接时尾部的健康库共享
-        // 页面 8 秒预算被误判成超时，进而触发假的 DB_UNHEALTHY 告警。
-        Duration probingBudget = Duration.ofSeconds(Math.max(8, configs.size() * 3L));
+        // 与健康页同一口径：预算按连接数与探测并发缩放，避免多个/慢连接时尾部的健康库
+        // 共享固定预算被误判成超时，进而触发假的 DB_UNHEALTHY 告警。
+        Duration probingBudget = DatabaseHealthService.budgetFor(configs.size());
         List<DatabaseHealthService.Health> healths =
                 healthService.check(configs, true, probingBudget);
         if (healths == null) {

@@ -56,10 +56,8 @@ public class AlertCompletionNotifier {
             if (kind == null || !Boolean.TRUE.equals(event.success())) {
                 return;
             }
-            AlertConfig config = configService.load();
-            if (!config.isEnabled() || !config.completionEventsOrEmpty().contains(kind)) {
-                return;
-            }
+            // Dedupe first: a busy polling project publishes every couple of seconds, and
+            // the row read is not worth paying for events that are certainly dropped.
             String windowKey = event.entityType() + ":" + event.entityId() + ":" + kind.name();
             long now = System.currentTimeMillis();
             // Read first, write only when actually sending. Writing on every suppressed
@@ -67,6 +65,10 @@ public class AlertCompletionNotifier {
             // timestamp forever and never sent a second notice.
             Long previous = lastSent.get(windowKey);
             if (previous != null && now - previous < WINDOW_MS) {
+                return;
+            }
+            AlertConfig config = configService.load();
+            if (!config.isEnabled() || !config.completionEventsOrEmpty().contains(kind)) {
                 return;
             }
             lastSent.put(windowKey, now);

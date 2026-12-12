@@ -45,14 +45,34 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class DatabaseHealthService {
 
-    /** The whole page gives up after this, however many databases are listed. */
+    /** The whole page gives up after this many seconds; {@link #budgetFor} scales above it. */
     static final Duration DEFAULT_BUDGET = Duration.ofSeconds(8);
 
     /** How long a verdict stands before the next page load re-checks. */
     static final Duration DEFAULT_CACHE_TTL = Duration.ofSeconds(60);
 
+    /** Upper bound of a scaled probing batch, however many connections are listed. */
+    static final Duration MAX_BUDGET = Duration.ofSeconds(60);
+
     /** Never dial more than this many production databases at once. */
     private static final int MAX_PARALLEL = 2;
+
+    /**
+     * A budget that actually covers every connection. Probes run {@link #MAX_PARALLEL} at a
+     * time and a slow (but reachable) host may spend the full connect timeout, so a fixed 8s
+     * would cut every round after the first — the VPN/DNS case this timeout was raised for
+     * would still be judged "timeout" whenever more than two connections are listed. The
+     * page and the alert collector share this formula.
+     */
+    public static Duration budgetFor(int connections) {
+        int rounds = Math.max(1, (connections + MAX_PARALLEL - 1) / MAX_PARALLEL);
+        long scaled = (long) rounds * DataSourceManager.PROBE_CONNECT_TIMEOUT_MS + 2_000L;
+        // Hard ceiling: dozens of slow/unreachable connections must not hold a page request
+        // or the alert evaluator for minutes — the tail then reports timeout, which is the
+        // honest verdict for a host that has not answered by the deadline.
+        long capped = Math.min(scaled, MAX_BUDGET.toMillis());
+        return Duration.ofMillis(Math.max(DEFAULT_BUDGET.toMillis(), capped));
+    }
 
     /** Seconds handed to {@link Connection#isValid(int)}. */
     private static final int VALIDATION_SECONDS = 2;
@@ -108,7 +128,13 @@ public class DatabaseHealthService {
      *              page load does not
      */
     public List<Health> check(List<DatabaseConfig> configs, boolean force) {
-        return check(configs, force, budget);
+        // The shipped default scales with the connection count (a fixed 8s false-times-out
+        // the tail of a longer list when one host is slow); a budget injected explicitly by
+        // the caller — tests, alternate callers — is honoured exactly as given.
+        Duration effective = DEFAULT_BUDGET.equals(budget)
+                ? budgetFor(configs == null ? 0 : configs.size())
+                : budget;
+        return check(configs, force, effective);
     }
 
     /**
@@ -166,7 +192,7 @@ public class DatabaseHealthService {
                     futures.get(i).cancel(false);
                     health = timeout(config, 0);
                 } else {
-                    health = await(futures.get(i), config, deadline);
+                    health = await(futures.get(i), config, deadline, budget);
                     interrupted = Thread.currentThread().isInterrupted();
                 }
                 results.put(config.getId(), health);
@@ -191,7 +217,8 @@ public class DatabaseHealthService {
      * that is still dialling is bounded by Hikari's own connection and validation timeouts, so
      * letting it finish costs a daemon thread for a few seconds, not a hung page.
      */
-    private Health await(Future<Health> future, DatabaseConfig config, long deadline) {
+    private Health await(Future<Health> future, DatabaseConfig config, long deadline,
+                         Duration effectiveBudget) {
         try {
             // Check completion BEFORE the deadline: a probe that finished just as the shared
             // budget expired was reported as a timeout, and that false "down" verdict was
@@ -202,18 +229,18 @@ public class DatabaseHealthService {
             long remaining = deadline - System.nanoTime();
             if (remaining <= 0) {
                 future.cancel(false);
-                return timeout(config, budget.toMillis());
+                return timeout(config, effectiveBudget.toMillis());
             }
             return future.get(remaining, TimeUnit.NANOSECONDS);
         } catch (TimeoutException e) {
             future.cancel(false);
-            return timeout(config, budget.toMillis());
+            return timeout(config, effectiveBudget.toMillis());
         } catch (InterruptedException e) {
             future.cancel(false);
             Thread.currentThread().interrupt();
             return timeout(config, 0);
         } catch (CancellationException e) {
-            return timeout(config, budget.toMillis());
+            return timeout(config, effectiveBudget.toMillis());
         } catch (ExecutionException e) {
             return new Health(config.getId(), false, 0, messageOf(e));
         }
@@ -245,6 +272,15 @@ public class DatabaseHealthService {
             }
         } catch (SQLException e) {
             log.debug("Health check failed for '{}': {}", config.getName(), e.getMessage());
+            // Hikari's own acquire timeout ("Connection is not available, request timed out
+            // after ...ms (total=0, ...)") is the same condition the page-level budget
+            // reports as a timeout. Left raw, it reads like a hard failure in an alert
+            // body and is not localized; surface it as the timeout verdict instead.
+            if (e instanceof java.sql.SQLTransientConnectionException
+                    && e.getMessage() != null
+                    && e.getMessage().contains("Connection is not available")) {
+                return new Health(config.getId(), false, elapsed(start), TIMEOUT_MESSAGE);
+            }
             return new Health(config.getId(), false, elapsed(start), JdbcUtil.sqlMessage(e));
         } catch (RuntimeException e) {
             log.debug("Health check failed for '{}': {}", config.getName(), e.getMessage());

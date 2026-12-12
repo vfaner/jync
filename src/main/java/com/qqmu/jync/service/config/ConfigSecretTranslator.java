@@ -34,12 +34,22 @@ public class ConfigSecretTranslator {
             // Written before this deployment encrypted its secrets.
             return crypto.encrypt(stored);
         }
-        TextEncryptor source =
-                DeluxTextEncryptor.create(nullToEmpty(sourcePassword), nullToEmpty(sourceSalt));
         String plain;
         try {
-            plain = source.decrypt(stored.substring(CryptoUtil.PREFIX.length()));
-        } catch (RuntimeException e) {
+            // The value's own prefix decides the source suite, not the exporting instance's
+            // current setting: a mixed deployment holds both AES "enc:" and SM4 "enc:sm4:"
+            // values, and the SM4 prefix is longer than the AES one — peeking "enc:" first
+            // (as this did) handed "sm4:…" to the AES decryptor, so gm-written secrets made
+            // the whole package unimportable.
+            if (stored.startsWith(CryptoUtil.SM4_PREFIX)) {
+                plain = CryptoUtil.decryptSm4WithPassword(stored,
+                        nullToEmpty(sourcePassword), nullToEmpty(sourceSalt));
+            } else {
+                TextEncryptor source = DeluxTextEncryptor.create(
+                        nullToEmpty(sourcePassword), nullToEmpty(sourceSalt));
+                plain = source.decrypt(stored.substring(CryptoUtil.PREFIX.length()));
+            }
+        } catch (Exception e) {
             // The exception message from the encryptor may quote the ciphertext; keep only the key.
             throw new ConfigPackageException("error.config.import.secretUnreadable");
         }

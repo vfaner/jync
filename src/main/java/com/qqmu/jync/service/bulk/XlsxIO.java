@@ -103,6 +103,11 @@ public final class XlsxIO {
      * production workbooks (styles, themes, comments, pivots) stream instead.
      */
     public static List<List<String>> read(InputStream input) throws IOException {
+        return read(input, Integer.MAX_VALUE);
+    }
+
+    /** Same as {@link #read(InputStream)} but fails after {@code maxRows} sheet rows. */
+    public static List<List<String>> read(InputStream input, int maxRows) throws IOException {
         Map<String, byte[]> entries = new HashMap<>();
         long total = 0;
         try (ZipInputStream zip = new ZipInputStream(input)) {
@@ -115,7 +120,7 @@ public final class XlsxIO {
                 // anything past these caps is hostile or not our template at all.
                 byte[] bytes = readCapped(zip);
                 total += bytes.length;
-                if (total > MAX_TOTAL_UNCOMPRESSED) {
+                if (total > MAX_TOTAL_UNCOMPRESSED || entries.size() >= MAX_ENTRIES) {
                     throw new IOException("error.csv.notXlsx");
                 }
                 entries.put(entry.getName(), bytes);
@@ -129,16 +134,34 @@ public final class XlsxIO {
         // Excel names worksheets sheetN.xml, but hand-rolled or third-party writers are
         // free to use any file name under xl/worksheets/ — accept them all, sorted, so
         // sheet1 wins when it exists and a lone odd name still imports.
+        // Numeric suffix order, not lexicographic: "sheet10" sorts before "sheet2" as a
+        // string, so a workbook whose first sheet is not literally sheet1 read the wrong
+        // sheet (or an empty one). Non-sheetN names sort after and still import alone.
         String sheet = entries.keySet().stream()
                 .filter(name -> name.startsWith("xl/worksheets/") && name.endsWith(".xml"))
-                .sorted().findFirst()
+                .min(java.util.Comparator.comparingInt(XlsxIO::sheetOrder)
+                        .thenComparing(java.util.Comparator.naturalOrder()))
                 .orElseThrow(() -> new IOException("error.csv.notXlsx"));
-        return readSheet(entries.get(sheet), shared);
+        return readSheet(entries.get(sheet), shared, maxRows);
+    }
+
+    /** sheet1 < sheet2 < … < sheet10; anything not matching sheetN sorts last. */
+    private static int sheetOrder(String name) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("sheet(\\d+)\\.xml$").matcher(name);
+        if (!m.find() || m.group(1).length() > 9) {
+            return Integer.MAX_VALUE;
+        }
+        return Integer.parseInt(m.group(1));
     }
 
     /** Per-entry and whole-archive caps: an upload is a filled template, not an archive dump. */
     private static final long MAX_ENTRY_UNCOMPRESSED = 64L * 1024 * 1024;
     private static final long MAX_TOTAL_UNCOMPRESSED = 128L * 1024 * 1024;
+    /** Empty entries never add to the byte total; cap the count so they cannot pile up. */
+    private static final int MAX_ENTRIES = 1024;
+    /** One cell past this many characters is not a template value. */
+    private static final int MAX_CELL_CHARS = 1_048_576;
 
     private static byte[] readCapped(java.io.InputStream in) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -195,14 +218,22 @@ public final class XlsxIO {
         try {
         XMLStreamReader reader = reader(xml);
         StringBuilder current = null;
+        boolean phonetic = false;
         while (reader.hasNext()) {
             int event = reader.next();
             if (event == XMLStreamConstants.START_ELEMENT) {
                 if ("si".equals(reader.getLocalName())) {
                     current = new StringBuilder();
-                } else if ("t".equals(reader.getLocalName()) && current != null) {
+                } else if ("rPh".equals(reader.getLocalName())) {
+                    // East-Asian phonetic hints live in <rPh><t>…</t></rPh>; appending them
+                    // would stick the reading onto every rendered name.
+                    phonetic = true;
+                } else if ("t".equals(reader.getLocalName()) && current != null && !phonetic) {
                     current.append(reader.getElementText());
                 }
+            } else if (event == XMLStreamConstants.END_ELEMENT
+                    && "rPh".equals(reader.getLocalName())) {
+                phonetic = false;
             } else if (event == XMLStreamConstants.END_ELEMENT
                     && "si".equals(reader.getLocalName()) && current != null) {
                 out.add(current.toString());
@@ -216,7 +247,7 @@ public final class XlsxIO {
         }
     }
 
-    private static List<List<String>> readSheet(byte[] xml, List<String> shared)
+    private static List<List<String>> readSheet(byte[] xml, List<String> shared, int maxRows)
             throws IOException {
         List<List<String>> records = new ArrayList<>();
         try {
@@ -270,13 +301,33 @@ public final class XlsxIO {
                     // Place by the r attribute, not by arrival order: a writer is free to
                     // emit cells out of sequence and gap-filling by position would then
                     // shift every later value into the wrong column.
+                    if (text.length() > MAX_CELL_CHARS) {
+                        throw new IOException("error.csv.cellTooLarge");
+                    }
                     while (row.size() <= column) {
                         row.add("");
                     }
                     row.set(column, text);
                 } else if ("row".equals(name) && row != null) {
-                    records.add(row);
+                    // Only rows with a value count: Excel templates often carry hundreds of
+                    // formatted-empty rows below the data, and those must not turn a legal
+                    // file into "too many rows" (CSV counts the same way).
+                    boolean hasValue = false;
+                    for (String cell : row) {
+                        if (cell != null && !cell.isBlank()) {
+                            hasValue = true;
+                            break;
+                        }
+                    }
+                    if (hasValue) {
+                        records.add(row);
+                    }
                     row = null;
+                    // Header plus a small comment allowance; the business cap still applies
+                    // in the services. The point is failing before the whole sheet is held.
+                    if (records.size() > (long) maxRows + 200) {
+                        throw new IOException("error.csv.tooManyRows");
+                    }
                 }
             }
         }

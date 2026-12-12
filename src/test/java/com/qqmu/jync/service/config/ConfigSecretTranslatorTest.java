@@ -40,6 +40,24 @@ class ConfigSecretTranslatorTest {
     }
 
     @Test
+    @DisplayName("an SM4 (gm) secret from the source package is translated, not rejected")
+    void gmSecretIsTranslated() {
+        SyncProperties gmSource = properties(SOURCE_PASSWORD, SOURCE_SALT);
+        gmSource.setCryptoSuite("gm");
+        CryptoUtil source = new CryptoUtil(gmSource);
+        CryptoUtil target = new CryptoUtil(properties("target-key-material", "fedcba9876543210"));
+        ConfigSecretTranslator translator = new ConfigSecretTranslator(target);
+
+        String storedAtSource = source.encrypt("国密口令");
+        assertThat(storedAtSource).startsWith(CryptoUtil.SM4_PREFIX);
+
+        String storedAtTarget = translator.toTargetKey(storedAtSource, SOURCE_PASSWORD,
+                SOURCE_SALT);
+
+        assertThat(target.decrypt(storedAtTarget)).isEqualTo("国密口令");
+    }
+
+    @Test
     @DisplayName("a legacy plaintext value is encrypted on the way in")
     void plaintextIsEncrypted() {
         CryptoUtil target = new CryptoUtil(properties("target-key-material", "fedcba9876543210"));
