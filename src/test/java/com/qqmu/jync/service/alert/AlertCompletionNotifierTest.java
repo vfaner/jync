@@ -84,6 +84,17 @@ class AlertCompletionNotifierTest {
     }
 
     @Test
+    void repeatedEventsForTheSameEntityAreDeduplicatedWithinTheWindow() {
+        // A busy polling project publishes PROJECT_RUN_FINISHED every couple of seconds;
+        // without the window the shared alert queue would be flooded.
+        config.setCompletionEvents("ETL_RUN_FINISHED");
+        listener.on(etl(true));
+        listener.on(etl(true));
+        verify(notifier, org.mockito.Mockito.times(1))
+                .send(anyString(), any(), any(), anyString());
+    }
+
+    @Test
     void foreignEventTypesAreIgnored() {
         listener.on(new OpenApiEvent("webhook.test", "system", 1L, null, true, Map.of()));
         verify(notifier, never()).send(anyString(), any(), any(), anyString());

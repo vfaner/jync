@@ -1,6 +1,5 @@
 package com.qqmu.jync.config;
 
-import java.sql.Connection;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashMap;

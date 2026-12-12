@@ -301,7 +301,10 @@
       });
       var summary = document.getElementById('progress-summary');
       var freshSummary = fresh.getElementById('progress-summary-data');
-      if (summary && freshSummary && !summary.isEqualNode(freshSummary)) {
+      // Compare the rendered markup, not the nodes: the live wrap and the polled hidden
+      // wrapper are different elements (ids/attributes differ), so isEqualNode() was
+      // always false and every poll rewrote the summary even when nothing changed.
+      if (summary && freshSummary && summary.innerHTML !== freshSummary.innerHTML) {
         summary.innerHTML = freshSummary.innerHTML;
       }
       // 增量状态可能随轮询变化，按新徽标重新判断哪些行仍然匹配筛选。

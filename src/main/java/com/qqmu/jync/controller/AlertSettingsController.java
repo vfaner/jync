@@ -294,9 +294,10 @@ public class AlertSettingsController {
         model.addAttribute("lastEmailDelivery", emailNotifier.lastDelivery());
     }
 
-    /** The page's three panels; anything else falls back to the default tab. */
+    /** The page's four panels; anything else falls back to the default tab. */
     static String activeTab(String value) {
-        return "webhook".equals(value) || "email".equals(value) ? value : "categories";
+        return "webhook".equals(value) || "email".equals(value) || "completion".equals(value)
+                ? value : "categories";
     }
 
     private static Locale locale() {

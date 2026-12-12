@@ -199,6 +199,9 @@ public class KafkaClients {
         props.put(ProducerConfig.COMPRESSION_TYPE_CONFIG, compression);
         props.put(ProducerConfig.LINGER_MS_CONFIG,
                 target.getLingerMs() == null ? 5 : Math.max(0, target.getLingerMs()));
+        // The client default (16KB) fragments a CDC burst into many requests; a batch
+        // still leaves on linger/at most size, so latency stays bounded.
+        props.put(ProducerConfig.BATCH_SIZE_CONFIG, 65_536);
         props.put(ProducerConfig.MAX_REQUEST_SIZE_CONFIG,
                 target.getMaxRequestBytes() == null || target.getMaxRequestBytes() <= 0
                         ? 1_048_576 : target.getMaxRequestBytes());

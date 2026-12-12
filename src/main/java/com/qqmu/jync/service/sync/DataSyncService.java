@@ -2537,14 +2537,15 @@ public class DataSyncService {
                 // org.postgresql.Driver，isWrapperFor 分不出来（与 ETL 路径同口径）。
                 String copySql = properties.isPgCopyBaseline() && insertFirst && !emulated
                         && commitEachBatch
-                        && blobColumns.isEmpty() && !hasStreamLobType(typeByColumn)
+                        && blobColumns.isEmpty()
+                        && !PgCopyBridge.hasStreamLobType(typeByColumn.values())
                         // 流式读取会把超过内联阈值的大值变成 LobValue，而 COPY 只渲染
                         // 原始值；宽 VARCHAR（PG varchar(n) 声明宽度很大）不在 JDBC LOB
                         // 类型里，靠 mayStreamLobValue 才能挡住——否则写进目标的是
                         // LobValue 的对象标识字符串。
                         && !readPlan.mayStreamLobValue()
                         && ctx.getTargetConfig() != null
-                        && PgCopyBridge.familySupported(ctx.getTargetConfig().effectiveType())
+                        && PgCopyBridge.familySupported(ctx.getTargetConfig().getType())
                         // 非原生 PG 的二进制列（尤其 openGauss A 兼容 blob）在 CSV 里
                         // 的解析不保证与 bytea 一致：宁可留在绑定路径。
                         && (ctx.getTargetConfig().effectiveType() == DatabaseType.POSTGRESQL
@@ -2558,7 +2559,7 @@ public class DataSyncService {
                 boolean mssqlBulk = !pgCopy
                         && properties.isMssqlBulkBaseline() && insertFirst && !emulated
                         && commitEachBatch
-                        && !hasStreamLobType(typeByColumn)
+                        && !PgCopyBridge.hasStreamLobType(typeByColumn.values())
                         && !readPlan.mayStreamLobValue()
                         && ctx.getTargetConfig() != null
                         && ctx.getTargetConfig().effectiveType() == DatabaseType.SQLSERVER
@@ -3286,18 +3287,6 @@ public class DataSyncService {
      */
     private static final int FIRST_PAGE_ROWS = 1000;
 
-    /** LOB 流式列存在时 COPY 不适用（值必须物化进 CSV 行）。 */
-    private static boolean hasStreamLobType(Map<String, Integer> typeByColumn) {
-        for (int type : typeByColumn.values()) {
-            if (type == java.sql.Types.BLOB || type == java.sql.Types.CLOB
-                    || type == java.sql.Types.NCLOB || type == java.sql.Types.LONGVARCHAR
-                    || type == java.sql.Types.LONGNVARCHAR
-                    || type == java.sql.Types.LONGVARBINARY) {
-                return true;
-            }
-        }
-        return false;
-    }
 
     /**
      * PG 基线快路径：整段行渲染成 CSV 行后经 COPY 协议流入，段大小即批量大小。
@@ -3380,16 +3369,15 @@ public class DataSyncService {
             throws SQLException {
         long start = System.nanoTime();
         if (!copyBroken) {
+            // The catch covers the COPY statement only. Putting the commit or the lease check
+            // inside it would treat "committed, then the lease was lost" as a failed segment
+            // and replay already-committed rows through the insert path (duplicates, or a
+            // unique-key abort on an insert-first table). Their exceptions must keep
+            // propagating to the chunk retry, exactly as on the batched path.
+            boolean copied;
             try {
                 stats.inserted += PgCopyBridge.copyInCsv(targetConn, copySql, lines);
-                if (commitEachBatch) {
-                    commitAndRecord(targetConn, throughput);
-                }
-                ctx.requireLease();
-                throughput.recordWrite(System.nanoTime() - start);
-                lines.clear();
-                recycle(buffered, spare);
-                return true;
+                copied = true;
             } catch (Exception e) {
                 log.warn("PG COPY segment failed for project {}; falling back to batched upsert "
                         + "for {} buffered row(s): {}", ctx.projectId(), buffered.size(), e.toString());
@@ -3399,6 +3387,17 @@ public class DataSyncService {
                 if (!targetConn.getAutoCommit()) {
                     targetConn.rollback();
                 }
+                copied = false;
+            }
+            if (copied) {
+                if (commitEachBatch) {
+                    commitAndRecord(targetConn, throughput);
+                }
+                ctx.requireLease();
+                throughput.recordWrite(System.nanoTime() - start);
+                lines.clear();
+                recycle(buffered, spare);
+                return true;
             }
         }
         try (PreparedStatement upsert = targetConn.prepareStatement(upsertSql)) {

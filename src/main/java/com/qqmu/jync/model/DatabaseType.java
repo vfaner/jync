@@ -255,7 +255,8 @@ public enum DatabaseType {
             5866, DialectFamily.POSTGRES),
 
     VASTBASE("db.type.VASTBASE", "cn.com.vastbase.Driver",
-            "jdbc:vastbase://%s:%d/%s",
+            // PG 派生的驱动：与其余 PG 族预设同开批重写，未知属性最坏被忽略。
+            "jdbc:vastbase://%s:%d/%s?reWriteBatchedInserts=true",
             5432, DialectFamily.POSTGRES),
 
     /**

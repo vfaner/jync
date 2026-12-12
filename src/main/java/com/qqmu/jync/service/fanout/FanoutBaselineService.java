@@ -8,7 +8,6 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.SQLXML;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -19,7 +18,6 @@ import java.util.Set;
 
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.ChangeType;
-import com.qqmu.jync.model.FanoutProgress;
 import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.service.sync.SourceReadSession;
 import com.qqmu.jync.service.sync.StructureSyncService;

@@ -15,7 +15,6 @@ import java.util.Map;
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
-import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.SyncTargetKind;
 import com.qqmu.jync.service.cdc.CdcTableBinding;
 import com.qqmu.jync.service.sync.SyncContext;

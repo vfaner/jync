@@ -1,6 +1,5 @@
 package com.qqmu.jync.controller;
 
-import java.io.IOException;
 import java.sql.SQLException;
 import java.util.concurrent.atomic.AtomicLong;
 

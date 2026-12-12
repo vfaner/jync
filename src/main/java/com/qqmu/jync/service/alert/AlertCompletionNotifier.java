@@ -19,18 +19,27 @@ import lombok.extern.slf4j.Slf4j;
  * polling cycle), and forwards a success to the same chat/email channels the alerts use —
  * only when the matching box on the 完成通知 tab is ticked (default off).
  *
- * <p>The event itself is the throttle: polling cycles without changes are suppressed
- * upstream (SyncTaskStore), and a finished run happens once. Failures stay with the alert
- * categories and are not duplicated here.
+ * <p>A changed polling cycle publishes PROJECT_RUN_FINISHED every couple of seconds on a
+ * busy project, so the event alone is not a throttle. Each (entity, kind) pair gets at most
+ * one notice per {@link #WINDOW_MS} window: without it the shared single-thread queue in
+ * {@link AlertNotifier} would be flooded and real failure alerts would sit behind hundreds
+ * of "completed" messages. Failures stay with the alert categories and are not duplicated
+ * here.
  */
 @Component
 @Slf4j
 public class AlertCompletionNotifier {
 
+    /** One notice per (entity, kind) per window; polling cycles publish far more often. */
+    static final long WINDOW_MS = 5 * 60_000L;
+
     private final AlertConfigService configService;
     private final AlertNotifier notifier;
     private final AlertEmailNotifier emailNotifier;
     private final MessageSource messages;
+    /** entityType:entityId:kind -> last sent at (epoch ms); bounded by the entity count. */
+    private final java.util.concurrent.ConcurrentHashMap<String, Long> lastSent =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     public AlertCompletionNotifier(AlertConfigService configService, AlertNotifier notifier,
                                    AlertEmailNotifier emailNotifier, MessageSource messages) {
@@ -50,6 +59,15 @@ public class AlertCompletionNotifier {
             AlertConfig config = configService.load();
             if (!config.isEnabled() || !config.completionEventsOrEmpty().contains(kind)) {
                 return;
+            }
+            String windowKey = event.entityType() + ":" + event.entityId() + ":" + kind.name();
+            long now = System.currentTimeMillis();
+            Long previous = lastSent.put(windowKey, now);
+            if (previous != null && now - previous < WINDOW_MS) {
+                return;
+            }
+            if (lastSent.size() > 512) {
+                lastSent.entrySet().removeIf(e -> now - e.getValue() >= WINDOW_MS);
             }
             Locale locale = config.alertLocale();
             String category = messages.getMessage("openapi.event." + event.type(), null, locale);

@@ -82,7 +82,6 @@
   var t = Jync.t;
   var toast = Jync.toast;
 
-
   /* ─── 初始化 ────────────────────────────────────────────── */
 
   document.addEventListener('DOMContentLoaded', function () {
@@ -381,29 +380,6 @@
       }
     });
   });
-
-  /**
-   * 密码框的显示/隐藏。
-   *
-   * 只切 type 属性，不把明文写进任何变量或 DOM 文本节点，
-   * 于是不会有一份密码留在别处等着被别的脚本读到。
-   */
-  function bindPasswordToggle(btn) {
-    var input = document.getElementById(btn.dataset.target);
-    if (!input) return;
-    btn.addEventListener('click', function () {
-      var shown = input.type === 'text';
-      input.type = shown ? 'password' : 'text';
-      btn.classList.toggle('active', !shown);
-      input.focus();
-    });
-  }
-
-  // 有意暴露的全局入口（承自改名前的 SyncToolUI）：供浏览器控制台调试与后续扩展使用。
-  // 仓库内搜不到调用方属预期情况，不是死代码，评审时请勿删除。
-  // readSse / extractSqlPrefix 一并暴露：流式解析不依赖页面 DOM，控制台里用
-  // 合成的 Response 就能单测，排查「起草不实时」时也用得上。
-
 
   // 有意暴露的全局入口（承自改名前的 SyncToolUI）：供浏览器控制台调试与后续扩展使用。
   // 仓库内搜不到调用方属预期情况，不是死代码，评审时请勿删除。

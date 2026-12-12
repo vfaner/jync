@@ -327,7 +327,9 @@
   function maybeShowUpdatePrompt(payload) {
     var modal = document.getElementById('update-available-modal');
     if (!modal || !payload || !payload.updateAvailable
-        || (payload.artifactUpdated && payload.ignored)
+        // Per-version "ignore" suppresses the normal prompt; a same-version re-publish is
+        // a new package the operator has not seen yet, so it still surfaces.
+        || (payload.ignored && !payload.artifactUpdated)
         || !payload.latestVersion) {
       return;
     }
@@ -1031,10 +1033,11 @@
       inFlight = true;
       if (icon) icon.classList.add('spinning');
 
-      // 这里取的是整页 HTML（喂给 DOMParser）而不是 JSON，所以不能套用 getJson。
-      // 卡片与计数徽标分处页面两端，Thymeleaf 的单次片段渲染只能拿一个；保持整页，
-      // 5 秒一次的自动刷新是用户显式开启的，且响应受 gzip 压缩。
-      fetch(window.location.href, { cache: 'no-store' })
+      // 只取卡片片段（服务端只渲染 #log-card），整页壳与内联字典不再每 5 秒重传。
+      // 仍是服务端同一条 Thymeleaf 渲染路径，既没有 JSON 也没有第二份渲染逻辑。
+      var refreshUrl = window.location.href;
+      refreshUrl += (refreshUrl.indexOf('?') >= 0 ? '&' : '?') + 'fragment=log-card';
+      fetch(refreshUrl, { cache: 'no-store' })
         .then(function (response) {
           // 服务端明确报错（5xx 等）时不解析、更不重载：自动刷新每 5 秒一轮，
           // 重载过去多半还是错误页，等于把整页变成重载循环。抛给下方 catch，

@@ -8,11 +8,13 @@ import java.util.Map;
 /**
  * Renders one row as a {@code COPY ... FROM STDIN CSV} line.
  *
- * <p>CSV (not the text format) because its quoting rules are unambiguous: strings are always
- * quoted with {@code "} doubled inside, so empty string and NULL stay distinguishable (NULL is
- * the unquoted empty field). Byte arrays go out as PG's {@code \x} hex form, which bytea
- * accepts in CSV input unquoted; temporals use their ISO-ish {@code toString}, which the
- * server parses for timestamp/date/time columns; booleans and numbers print as-is.
+ * <p>CSV (not the text format) because its quoting rules are unambiguous. Strings are quoted
+ * only when the grammar needs it (comma, quote, CR/LF, edge whitespace, the empty string, or
+ * a lone {@code \.} that would read as the end-of-data marker) — plain text goes out bare and
+ * COPY's CSV reader takes it literally, which keeps baselines several percent smaller. NULL
+ * is the unquoted empty field, so the empty string must stay quoted to remain distinct. Byte
+ * arrays go out as PG's {@code \x} hex form, which bytea accepts unquoted; temporals use
+ * their ISO-ish {@code toString}; booleans and numbers print as-is.
  */
 public final class PgCopyRenderer {
 
@@ -73,20 +75,32 @@ public final class PgCopyRenderer {
         if (jdbcType != null && (jdbcType == Types.BINARY || jdbcType == Types.VARBINARY)) {
             return "\\x" + hex(value.toString().getBytes(StandardCharsets.UTF_8));
         }
-        return quote(value.toString());
+        return maybeQuote(value.toString());
     }
 
-    /** Always-quoted string field: preserves empty-vs-NULL and every special character. */
-    private static String quote(String value) {
-        return '"' + value.replace("\"", "\"\"") + '"';
+    /**
+     * Quotes only when the CSV grammar requires it: a comma, quote, CR or LF changes the
+     * field layout, edge whitespace could be trimmed by the parser or a downstream reader,
+     * the empty string must stay distinguishable from NULL, and a lone {@code \.} would be
+     * read as COPY's end-of-data marker. Everything else goes out bare.
+     */
+    private static String maybeQuote(String value) {
+        if (value.isEmpty()) {
+            return "\"\"";
+        }
+        boolean needsQuote = value.startsWith("\\.");
+        for (int i = 0; i < value.length() && !needsQuote; i++) {
+            char c = value.charAt(i);
+            needsQuote = c == ',' || c == '"' || c == '\n' || c == '\r';
+        }
+        if (!needsQuote) {
+            needsQuote = Character.isWhitespace(value.charAt(0))
+                    || Character.isWhitespace(value.charAt(value.length() - 1));
+        }
+        return needsQuote ? '"' + value.replace("\"", "\"\"") + '"' : value;
     }
 
     private static String hex(byte[] bytes) {
-        StringBuilder sb = new StringBuilder(bytes.length * 2);
-        for (byte b : bytes) {
-            sb.append(Character.forDigit((b >> 4) & 0xF, 16));
-            sb.append(Character.forDigit(b & 0xF, 16));
-        }
-        return sb.toString();
+        return java.util.HexFormat.of().formatHex(bytes);
     }
 }

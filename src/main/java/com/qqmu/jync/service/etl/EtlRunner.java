@@ -61,8 +61,6 @@ public class EtlRunner {
 
     private static final Logger log = LoggerFactory.getLogger(EtlRunner.class);
 
-    private static final int BATCH_SIZE = 500;
-
     /** Matches {@code EtlCheckpoint.keyValue}'s 1024-character column. */
     private static final int MAX_CHECKPOINT_KEY_LENGTH = 1024;
 
@@ -365,7 +363,7 @@ public class EtlRunner {
                 String etlCopySql = task.getWriteMode() == EtlWriteMode.APPEND
                         && !resumable && !emulatedUpsert
                         && !PgCopyBridge.hasStreamLobType(writeTypes)
-                        && PgCopyBridge.familySupported(targetConfig.effectiveType())
+                        && PgCopyBridge.familySupported(targetConfig.getType())
                         // Binary columns on a non-native fork (openGauss A-compat blob) are
                         // left to the bind path; native PostgreSQL keeps its \x CSV form.
                         && (targetConfig.effectiveType() == DatabaseType.POSTGRESQL
@@ -401,7 +399,7 @@ public class EtlRunner {
                 int etlCopyFailures = 0;
                 // The APPEND fast paths are not resumable, so a bigger segment only trades a
                 // larger replay unit for fewer commits and COPY/bulk round trips.
-                int flushLimit = (pgCopyEtl || mssqlBulkEtl) ? bulkBatchLimit() : BATCH_SIZE;
+                int flushLimit = (pgCopyEtl || mssqlBulkEtl) ? bulkBatchLimit() : properties.getBatchSize();
 
                 stage = Side.TARGET;
                 // Temporary LOBs bound into a batch stay alive until it executes, then are
@@ -1256,30 +1254,35 @@ public class EtlRunner {
                                         List<byte[]> lines, List<Object[]> buffered,
                                         com.qqmu.jync.model.EtlTask task, boolean copyBroken)
             throws SQLException {
-        if (!copyBroken) {
-            try {
-                PgCopyBridge.copyInCsv(target, copySql, lines);
-                return true;
-            } catch (Exception e) {
-                log.warn("ETL task {} PG COPY segment failed; replaying {} buffered row(s) "
-                        + "through the batched insert: {}", task.getId(), buffered.size(),
-                        e.toString());
-                // The COPY may have failed because the connection died; a raw rollback() would
-                // then throw from inside this catch and mask the batched replay's own failure.
-                safeRollback(target);
-            }
-        }
+        // The clears must cover BOTH exits: a successful COPY that kept its segment would
+        // make the next flush re-copy the previous segment on top of the new one (duplicate
+        // rows, and O(n^2) buffering up to the heap ceiling), and the replay path would
+        // re-insert already-copied rows.
         try {
+            if (!copyBroken) {
+                try {
+                    PgCopyBridge.copyInCsv(target, copySql, lines);
+                    return true;
+                } catch (Exception e) {
+                    log.warn("ETL task {} PG COPY segment failed; replaying {} buffered row(s) "
+                            + "through the batched insert: {}", task.getId(), buffered.size(),
+                            e.toString());
+                    // The COPY may have failed because the connection died; a raw rollback()
+                    // would then throw from inside this catch and mask the batched replay's
+                    // own failure.
+                    safeRollback(target);
+                }
+            }
             for (Object[] row : buffered) {
                 bindRow(insert, writeTypes, row, targetDialect, lobTracker, writeBlobFlags);
                 insert.addBatch();
             }
             insert.executeBatch();
+            return false;
         } finally {
             lines.clear();
             buffered.clear();
         }
-        return false;
     }
 
     /**
@@ -1334,7 +1337,7 @@ public class EtlRunner {
     /** Rows per flush on the APPEND fast paths; the historical 500 when unset. */
     private int bulkBatchLimit() {
         int configured = properties.getEtl() == null ? 0 : properties.getEtl().getBulkBatchSize();
-        return configured > 0 ? configured : BATCH_SIZE;
+        return configured > 0 ? configured : properties.getBatchSize();
     }
 
     private void saveCheckpoint(EtlTask task, boolean resumable, int keyType, String keyValue) {

@@ -86,7 +86,9 @@ server:
   compression:
     enabled: true
     min-response-size: 2KB
-    mime-types: text/html,text/css,application/javascript,application/json,text/plain
+    # Tomcat 11 把 .js 映射成 text/javascript（不是 application/javascript）：
+    # 列表里漏了它，.js 就全部以 355KB 裸传而不是 110KB。
+    mime-types: text/html,text/css,text/javascript,application/javascript,application/json,text/plain,image/svg+xml
   tomcat:
     # 对象选择面板：上万张表全选时，表单体可能超过容器默认的 2 MB —— URL 编码把
     # 中文表名放大到 9 字节/字，而每张已勾选的表会提交 tables、mappingSource、

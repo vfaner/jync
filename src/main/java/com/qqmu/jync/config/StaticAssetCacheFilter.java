@@ -26,7 +26,9 @@ public class StaticAssetCacheFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain chain) throws ServletException, IOException {
-        String path = request.getRequestURI();
+        // Servlet path, not request URI: a deployment under server.servlet.context-path
+        // would otherwise never match "/js/" and silently lose the immutable header.
+        String path = request.getServletPath();
         String version = request.getParameter("v");
         boolean versioned = version != null && !version.isBlank();
         if (versioned && ("GET".equals(request.getMethod()) || "HEAD".equals(request.getMethod()))

@@ -49,6 +49,23 @@ class PgCopyRendererTest {
     }
 
     @Test
+    void plainTextStaysUnquotedAndOnlyGrammarRequiringFieldsAreQuoted() {
+        java.sql.Timestamp ts = java.sql.Timestamp.valueOf("2026-12-11 01:02:03");
+        // Bare text saves bytes on every COPY baseline; the CSV reader takes it literally.
+        assertThat(render(Map.of("a", 1, "b", "plain text", "c", new byte[0], "d", true,
+                "e", ts))).startsWith("1,plain text,");
+        // Edge whitespace must not be trimmed, so it keeps its quotes.
+        assertThat(render(Map.of("a", 1, "b", " padded ", "c", new byte[0], "d", true,
+                "e", ts))).contains(",\" padded \",");
+        // A lone \. line would terminate COPY as its end-of-data marker.
+        assertThat(render(Map.of("a", 1, "b", "\\.", "c", new byte[0], "d", true,
+                "e", ts))).contains(",\"\\.\",");
+        // An ordinary backslash is literal in CSV and stays unquoted.
+        assertThat(render(Map.of("a", 1, "b", "a\\b", "c", new byte[0], "d", true,
+                "e", ts))).contains(",a\\b,");
+    }
+
+    @Test
     void aStreamedLobValueFailsInsteadOfWritingItsObjectIdentity() {
         // The COPY gate excludes tables whose values can stream; if a plan/value mismatch
         // ever slips through, fail the segment rather than write "OneShotLobValue@1a2b"

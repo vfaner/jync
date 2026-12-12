@@ -27,7 +27,6 @@ import com.qqmu.jync.model.ChangeLog;
 import com.qqmu.jync.model.ChangeType;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.ObjectType;
-import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.repository.EtlTaskRepository.EtlAlertView;

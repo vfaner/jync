@@ -458,7 +458,7 @@
             if (history.replaceState) history.replaceState(null, '', '#tab-' + name);
         });
         // 白名单校验：hash 来自地址栏，不能直接拼进选择器。
-        var names = ['categories', 'webhook', 'email'];
+        var names = ['categories', 'webhook', 'email', 'completion'];
         var initial = (location.hash || '').replace('#tab-', '');
         if (names.indexOf(initial) >= 0) {
             show(initial);

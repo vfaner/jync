@@ -35,7 +35,7 @@ class PgBatchRewriteUrlTest {
         for (DatabaseType type : new DatabaseType[] {
                 DatabaseType.POSTGRESQL, DatabaseType.OPENGAUSS, DatabaseType.GAUSSDB,
                 DatabaseType.KINGBASE, DatabaseType.RASESQL, DatabaseType.SEABOXSQL,
-                DatabaseType.HIGHGO}) {
+                DatabaseType.HIGHGO, DatabaseType.VASTBASE}) {
             String url = manager.buildJdbcUrl(config(type));
             assertThat(url).as(type.name()).contains("reWriteBatchedInserts=true");
             assertThat(url.split("reWriteBatchedInserts", -1)).as(type.name()).hasSize(2);

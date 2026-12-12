@@ -130,6 +130,7 @@ public class ChangeLogController {
                        @RequestParam(required = false) Integer size,
                        @RequestParam(required = false) Integer spanL,
                        @RequestParam(required = false) Integer spanR,
+                       @RequestParam(required = false) String fragment,
                        Model model) {
         String logType = type == null ? "SYNC" : type.trim().toUpperCase(Locale.ROOT);
         if ("ETL".equals(logType)) {
@@ -170,7 +171,10 @@ public class ChangeLogController {
         // The purge picker may not offer today: today's rows always survive a date purge.
         model.addAttribute("purgeMaxDate",
                 com.qqmu.jync.util.LogPurgeDates.maxSelectable().toString());
-        return "change-logs";
+        // The 5s auto-refresh poller asks for the card only: a full page re-render every
+        // tick (layout + inline dictionary + sprite ≈ 30KB gzip) for a 20-row table is pure
+        // waste. Same rendering path either way — one Thymeleaf template, no JS copies.
+        return "log-card".equals(fragment) ? "change-logs :: #log-card" : "change-logs";
     }
 
     private String listEtl(String view, Long etlTaskId, Long etlBatchId, Boolean success,

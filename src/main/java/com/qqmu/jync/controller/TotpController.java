@@ -2,7 +2,6 @@ package com.qqmu.jync.controller;
 
 import java.util.List;
 
-import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
 
 import org.springframework.stereotype.Controller;
@@ -21,7 +20,6 @@ import com.qqmu.jync.service.auth.AccessGuard;
 import com.qqmu.jync.service.auth.MfaGateFilter;
 import com.qqmu.jync.service.auth.TotpService;
 import com.qqmu.jync.service.settings.SecurityPolicyService;
-import com.qqmu.jync.util.AuditOrigin;
 
 /**
  * TOTP enrolment (account page) and the second login step.
