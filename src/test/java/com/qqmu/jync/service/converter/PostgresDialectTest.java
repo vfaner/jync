@@ -115,6 +115,29 @@ class PostgresDialectTest {
     }
 
     @Test
+    void aSpecialLiteralCursorGetsItsCastBackOnAComparison() {
+        // '-infinity' travels as text: the bare DATE placeholder and the cast-less NUMERIC
+        // placeholder would send it as VARCHAR ("operator does not exist"), so the
+        // value-aware form restores the cast for exactly that literal. Timestamps already
+        // carry their cast in the type-only form.
+        PostgresqlDialect dialect = new PostgresqlDialect();
+        assertThat(dialect.comparisonPlaceholder(java.sql.Types.DATE, "-infinity"))
+                .isEqualTo("?::date");
+        assertThat(dialect.comparisonPlaceholder(java.sql.Types.DATE, " -Infinity "))
+                .isEqualTo("?::date");
+        assertThat(dialect.comparisonPlaceholder(java.sql.Types.NUMERIC, "-Infinity"))
+                .isEqualTo("?::numeric");
+        assertThat(dialect.comparisonPlaceholder(java.sql.Types.TIMESTAMP, "-infinity"))
+                .isEqualTo("?::timestamp");
+        // Ordinary values keep the bare form; other families stay type-only.
+        assertThat(dialect.comparisonPlaceholder(java.sql.Types.DATE,
+                        java.sql.Date.valueOf("2026-01-01")))
+                .isEqualTo("?");
+        assertThat(new MySqlDialect().comparisonPlaceholder(java.sql.Types.DATE, "-infinity"))
+                .isEqualTo("?");
+    }
+
+    @Test
     void otherFamiliesLeaveTheSourceConnectionAlone() {
         assertThat(new MySqlDialect().requiresTransactionalSourceForStreaming()).isFalse();
         assertThat(new OracleDialect().requiresTransactionalSourceForStreaming()).isFalse();

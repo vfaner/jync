@@ -44,6 +44,52 @@ class JdbcRowMapperCursorTest {
     }
 
     @Test
+    void postgresNegativeInfinityWatermarkBindsBackAsItsLiteral() {
+        // MAX(ts) over a column whose every value is PostgreSQL's '-infinity' sentinel comes
+        // back as that literal (readTemporal keeps it, the row path already writes it), and
+        // the ?::timestamp placeholder turns it back into the server's -infinity. Without
+        // this the table errored "Unparseable high-watermark" every cycle and stopped.
+        assertThat(JdbcRowMapper.cursorFromString("-infinity", Types.TIMESTAMP))
+                .isEqualTo("-infinity");
+        assertThat(JdbcRowMapper.cursorFromString("  -Infinity ", Types.TIMESTAMP))
+                .isEqualTo("-Infinity");
+    }
+
+    @Test
+    void positiveInfinityWatermarkStaysUnparseableOnPurpose() {
+        // A window bounded by +infinity can only shrink (col > infinity matches nothing):
+        // accepting it as a cursor would silently freeze the table instead of surfacing
+        // the out-of-range data problem.
+        assertThat(JdbcRowMapper.cursorFromString("infinity", Types.TIMESTAMP)).isNull();
+    }
+
+    @Test
+    void postgresNumericNegativeInfinityIsAcceptedAndPositiveIsNot() {
+        // pgjdbc hands NUMERIC (14+) infinity back from getObject as a Double whose text
+        // is "-Infinity"; only the negative sentinel is a usable window bound.
+        assertThat(JdbcRowMapper.cursorFromString("-Infinity", Types.NUMERIC))
+                .isEqualTo("-Infinity");
+        assertThat(JdbcRowMapper.cursorFromString("Infinity", Types.NUMERIC)).isNull();
+        assertThat(JdbcRowMapper.cursorFromString("NaN", Types.NUMERIC)).isNull();
+    }
+
+    @Test
+    void mysqlZeroDateCursorIsCarriedAsItsLiteral() {
+        // Legacy MySQL data stores '0000-00-00'; every temporal getter throws on it, so the
+        // watermark path keeps the literal (the smallest possible bound) and binds it back
+        // as text — the only form MySQL accepts for it.
+        assertThat(JdbcRowMapper.cursorFromString("0000-00-00", Types.DATE))
+                .isEqualTo("0000-00-00");
+        assertThat(JdbcRowMapper.cursorFromString("0000-00-00 00:00:00", Types.TIMESTAMP))
+                .isEqualTo("0000-00-00 00:00:00");
+        // A zero date's fractional part is all zeros by definition (DATETIME(6) form).
+        assertThat(JdbcRowMapper.cursorFromString("0000-00-00 00:00:00.000000", Types.TIMESTAMP))
+                .isEqualTo("0000-00-00 00:00:00.000000");
+        // Not a zero date — still rejected.
+        assertThat(JdbcRowMapper.cursorFromString("0000-00-01", Types.DATE)).isNull();
+    }
+
+    @Test
     void timeCursorRoundTrips() {
         // TIME is in CursorTypes.isTemporal, so a TIME column can be chosen as the cursor.
         // The mapper used to store it as "14:05:06" but parse temporal cursors only via

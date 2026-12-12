@@ -363,7 +363,7 @@ public final class KeysetChunker {
     private static String cursorPredicate(SqlDialect dialect, CursorStrategy strategy,
                                           Object upperBound, List<Object> paramsOut) {
         String cursor = sqlRef(dialect, strategy);
-        String placeholder = dialect.comparisonPlaceholder(strategy.getJdbcType());
+        String placeholder = dialect.comparisonPlaceholder(strategy.getJdbcType(), upperBound);
         paramsOut.add(upperBound);
         return strategy.isPseudoColumn()
                 ? cursor + " <= " + placeholder
@@ -463,7 +463,7 @@ public final class KeysetChunker {
         if (upperBound != null && strategy != null && strategy.getColumn() != null) {
             String cursor = sqlRef(dialect, strategy);
             inner.append(" WHERE (").append(cursor).append(" <= ")
-                    .append(dialect.comparisonPlaceholder(strategy.getJdbcType()));
+                    .append(dialect.comparisonPlaceholder(strategy.getJdbcType(), upperBound));
             if (!strategy.isPseudoColumn()) {
                 inner.append(" OR ").append(cursor).append(" IS NULL");
             }

@@ -556,6 +556,27 @@ public class PostgresDialect extends AbstractSqlDialect {
         return "?";
     }
 
+    /**
+     * PostgreSQL's {@code '-infinity'} cursor travels as text (the row path already writes it
+     * that way). Timestamp types carry their cast in the type-only form above, but DATE's
+     * placeholder is deliberately bare (MySQL YEAR maps as SMALLINT) and NUMERIC/DECIMAL
+     * have none at all — without these casts the bound text would be sent as VARCHAR and
+     * the comparison would die with "operator does not exist".
+     */
+    @Override
+    public String comparisonPlaceholder(Integer jdbcType, Object value) {
+        if (value instanceof String literal && "-infinity".equalsIgnoreCase(literal.trim())
+                && jdbcType != null) {
+            if (jdbcType == java.sql.Types.DATE) {
+                return "?::date";
+            }
+            if (jdbcType == java.sql.Types.NUMERIC || jdbcType == java.sql.Types.DECIMAL) {
+                return "?::numeric";
+            }
+        }
+        return comparisonPlaceholder(jdbcType);
+    }
+
     @Override
     public boolean supportsInsertFirstInitialLoad() {
         return true;

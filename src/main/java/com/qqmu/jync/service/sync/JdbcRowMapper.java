@@ -92,6 +92,34 @@ public final class JdbcRowMapper {
     }
 
     /**
+     * A reusable reader for callers looping over rows: the per-column plan (LOB mode,
+     * vendor normalizer) is built once, so the loop does no per-row name/type resolution.
+     * The 5-arg {@link #readRow} derives that plan on every call — the right thing for a
+     * one-off row, the wrong thing for a baseline scan.
+     */
+    public static RowReader reader(List<String> columns, List<Integer> types,
+                                   List<String> typeNames,
+                                   com.qqmu.jync.model.DatabaseType sourceType) {
+        return new RowReader(RowReadPlan.of(columns, types, typeNames, null), sourceType);
+    }
+
+    /** @see #reader(java.util.List, java.util.List, java.util.List, com.qqmu.jync.model.DatabaseType) */
+    public static final class RowReader {
+        private final RowReadPlan plan;
+        private final com.qqmu.jync.model.DatabaseType sourceType;
+
+        private RowReader(RowReadPlan plan, com.qqmu.jync.model.DatabaseType sourceType) {
+            this.plan = plan;
+            this.sourceType = sourceType;
+        }
+
+        /** Reads one row into a fresh map; the map is owned by the caller. */
+        public Map<String, Object> read(ResultSet rs) throws SQLException {
+            return readRowInto(rs, plan, sourceType, new LinkedHashMap<>(), null);
+        }
+    }
+
+    /**
      * As the 5-arg form, but filling a caller-owned map: every row of a large load would
      * otherwise allocate its own {@code LinkedHashMap}, and the write loops have no use for
      * the previous row once it has been bound. The map is cleared first, so the result is
@@ -272,6 +300,17 @@ public final class JdbcRowMapper {
                         break;
                     }
                 }
+                if (isMysqlSource(sourceType) && !isMysqlYear(typeName)) {
+                    // Legacy MySQL data keeps '0000-00-00' zero dates; every temporal getter
+                    // throws "Zero date value prohibited", but the literal is the faithful
+                    // carrier (a MySQL target takes it verbatim). Finite dates keep the Date
+                    // binding the other targets rely on.
+                    String literal = rs.getString(idx);
+                    if (isZeroDateLiteral(literal)) {
+                        value = literal.trim();
+                        break;
+                    }
+                }
                 if (isMysqlYear(typeName)) {
                     // YEAR reports DATE but carries an integer year; getDate produced a
                     // "2026-01-01" literal the integer target could not parse. getInt is
@@ -442,13 +481,26 @@ public final class JdbcRowMapper {
         return typeName != null && "DATETIME".equalsIgnoreCase(typeName.trim());
     }
 
-    private static boolean isPostgresFamily(com.qqmu.jync.model.DatabaseType sourceType) {
+    static boolean isPostgresFamily(com.qqmu.jync.model.DatabaseType sourceType) {
         return sourceType != null
                 && sourceType.getFamily() == com.qqmu.jync.model.DatabaseType.DialectFamily.POSTGRES;
     }
 
+    /** MySQL's legacy zero date: date part all zero, optional all-zero time and fraction. */
+    private static final java.util.regex.Pattern ZERO_DATE_LITERAL =
+            java.util.regex.Pattern.compile("0000-00-00( 00:00:00(\\.0{1,9})?)?");
+
+    static boolean isZeroDateLiteral(String literal) {
+        return literal != null && ZERO_DATE_LITERAL.matcher(literal.trim()).matches();
+    }
+
+    static boolean isMysqlSource(com.qqmu.jync.model.DatabaseType sourceType) {
+        return sourceType != null
+                && sourceType.getFamily() == com.qqmu.jync.model.DatabaseType.DialectFamily.MYSQL;
+    }
+
     /** PostgreSQL's special date/timestamp literals; the driver's sentinel years are not. */
-    private static boolean isPostgresInfinity(String literal) {
+    static boolean isPostgresInfinity(String literal) {
         if (literal == null) {
             return false;
         }
@@ -1140,6 +1192,25 @@ public final class JdbcRowMapper {
             }
         }
         if (CursorTypes.isTemporal(jdbcType)) {
+            // PostgreSQL's -infinity sentinel is a legal MAX() over a timestamp column (an
+            // app writing it as the "unknown time" value makes every value -infinity). The
+            // row path already carries the literal and the ?::timestamp placeholder casts
+            // it back, so the watermark binds the same way; as the smallest possible bound
+            // the window advances normally once a finite value arrives.
+            //
+            // +infinity deliberately stays unparseable: a window bounded by it shrinks to
+            // nothing (col > infinity matches no row), so accepting it as a cursor would
+            // silently freeze the table instead of surfacing the data problem.
+            String literal = stored.trim();
+            if ("-infinity".equalsIgnoreCase(literal)) {
+                return literal;
+            }
+            // MySQL-protocol sources keep legacy '0000-00-00' zero dates verbatim (the
+            // temporal getters throw on them). As a cursor it is the smallest possible
+            // bound and binds back to MySQL as text; only such sources can produce it.
+            if (ZERO_DATE_LITERAL.matcher(literal).matches()) {
+                return literal;
+            }
             if (jdbcType == Types.TIME) {
                 // TIME columns are stored as the server's literal text (see cursorToString
                 // and ruling R5). A TIME cursor legally holds values java.sql.Time cannot
@@ -1193,6 +1264,14 @@ public final class JdbcRowMapper {
                     return null;
                 }
             }
+        }
+        // PostgreSQL NUMERIC (14+) has ±Infinity, and pgjdbc hands it back from getObject
+        // as a Double whose text is "-Infinity". Only the negative sentinel is usable as a
+        // window bound (it binds through ?::numeric and the window advances once a finite
+        // value arrives); positive infinity and NaN can never advance a window, so they
+        // stay errors on purpose.
+        if ("-infinity".equalsIgnoreCase(stored.trim())) {
+            return stored.trim();
         }
         try {
             return Long.parseLong(stored.trim());

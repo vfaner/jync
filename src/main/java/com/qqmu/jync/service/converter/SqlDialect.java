@@ -781,6 +781,16 @@ public interface SqlDialect {
         return "?";
     }
 
+    /**
+     * Value-aware form of {@link #comparisonPlaceholder(Integer)}: a special literal cursor
+     * (PostgreSQL's {@code '-infinity'}) needs an explicit cast that the type alone cannot
+     * justify — the bare placeholder exists precisely for the ordinary bound values. The
+     * default keeps the type-only decision.
+     */
+    default String comparisonPlaceholder(Integer jdbcType, Object value) {
+        return comparisonPlaceholder(jdbcType);
+    }
+
     String getTruncateSql(String schema, String table);
 
     /** Renders a literal for a DEFAULT clause, quoting only when the type needs it. */

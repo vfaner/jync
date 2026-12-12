@@ -360,6 +360,12 @@ class JdbcRowMapperWallClockTest {
     }
 
     @Test
+    void theSafetyLagLeavesThePostgresInfinitySentinelAlone() {
+        // '-infinity' minus a lag is still '-infinity'; rewinding must not throw or rewrite.
+        assertThat(DataSyncService.subtractSafetyLag("-infinity", 1000)).isEqualTo("-infinity");
+    }
+
+    @Test
     void aWallClockWatermarkMovedPastALegacyInstantWatermark() {
         // 升级后的第一轮:旧游标是 instant,新水位是墙钟,两者必须能比大小。
         Timestamp legacy = Timestamp.valueOf(LocalDateTime.of(1948, 5, 1, 0, 0));
