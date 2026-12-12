@@ -10,12 +10,8 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
-import java.util.Map;
 import java.util.OptionalLong;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -61,17 +57,6 @@ public class JarArtifactComparison implements ArtifactComparison {
         String sha256(String version);
     }
 
-    /** Fixed same-origin-as-our-site manifest; never user input, so no SSRF surface. */
-    static final String OFFICIAL_ARTIFACT_URL =
-            "https://jync.qqmu.com/release-artifact.json";
-
-    private static final long OFFICIAL_CACHE_MS = 10 * 60_000L;
-    private static final long OFFICIAL_MISS_CACHE_MS = 60_000L;
-    private static final Pattern JSON_VERSION = Pattern.compile(
-            "\"version\"\\s*:\\s*\"([^\"]*)\"");
-    private static final Pattern JSON_SHA = Pattern.compile(
-            "\"sha256\"\\s*:\\s*\"([0-9a-fA-F]{64})\"");
-
     private final Supplier<Path> jarLocation;
     private final boolean enabled;
     private final SizeProbe sizeProbe;
@@ -99,21 +84,38 @@ public class JarArtifactComparison implements ArtifactComparison {
         if (!enabled || release == null) {
             return Result.UNKNOWN;
         }
-        ReleaseFeed.Asset asset = release.jarAsset(ReleaseFeed.JAR_ASSET_NAME);
-        if (asset == null || !isTrustedDownloadUrl(asset.url())) {
-            return Result.UNKNOWN;
-        }
         Identity local = localIdentity();
         if (local == null) {
+            return Result.UNKNOWN;
+        }
+        ReleaseFeed.Asset asset = release.jarAsset(ReleaseFeed.JAR_ASSET_NAME);
+        if (asset == null) {
+            // Gitee caps one attachment below the jar size, so a release can consist only of
+            // jync.jar.partNN assets. Their own digests say nothing about the assembled jar;
+            // the official manifest does. Without it there is no sound answer.
+            if (splitJarRelease(release) && isOfficialRelease(release)) {
+                String official = officialDigest.sha256(release.tag());
+                if (official == null) {
+                    return Result.UNKNOWN;
+                }
+                return official.equalsIgnoreCase(local.sha256())
+                        ? Result.SAME : Result.DIFFERENT;
+            }
+            return Result.UNKNOWN;
+        }
+        if (!isTrustedDownloadUrl(asset.url())) {
             return Result.UNKNOWN;
         }
         if (StringUtils.hasText(asset.sha256())) {
             return asset.sha256().trim().equalsIgnoreCase(local.sha256())
                     ? Result.SAME : Result.DIFFERENT;
         }
-        // The mirror APIs carry no digest. The site manifest does, and is fetched with a
-        // short timeout; anything missing or malformed falls through to the byte count.
-        String official = officialDigest.sha256(release.tag());
+        // The mirror APIs carry no digest. The official manifest describes the artifact the
+        // OFFICIAL project published — never a fork's bytes — so it only answers for the
+        // official repository; a fork with the same version must fall through to the byte
+        // count rather than inherit upstream's digest.
+        String official = isOfficialRelease(release)
+                ? officialDigest.sha256(release.tag()) : null;
         if (official != null) {
             return official.equalsIgnoreCase(local.sha256()) ? Result.SAME : Result.DIFFERENT;
         }
@@ -149,6 +151,28 @@ public class JarArtifactComparison implements ArtifactComparison {
             log.debug("Artifact comparison: cannot hash {}: {}", jar, e.toString());
             return null;
         }
+    }
+
+    /** Whether the release page belongs to the official Jync repositories. */
+    public static boolean isOfficialRelease(ReleaseFeed.Release release) {
+        String url = release == null ? null : release.htmlUrl();
+        if (url == null) {
+            return false;
+        }
+        return url.startsWith("https://github.com/vfaner/jync/")
+                || url.startsWith("https://gitee.com/super_rgh/jync/");
+    }
+
+    private static boolean splitJarRelease(ReleaseFeed.Release release) {
+        for (ReleaseFeed.Asset asset : release.assets()) {
+            if (asset.name() != null
+                    && asset.name().toLowerCase(java.util.Locale.ROOT)
+                            .startsWith(ReleaseFeed.JAR_ASSET_NAME.toLowerCase(
+                                    java.util.Locale.ROOT) + ".part")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -213,88 +237,13 @@ public class JarArtifactComparison implements ArtifactComparison {
         };
     }
 
-    /**
-     * Fetches and caches the official artifact manifest. The version must match the release
-     * being compared: a lagging site (still showing the previous release) must never answer
-     * for the current one. Positive answers live 10 minutes, misses 1 minute.
-     */
-    static OfficialDigestProbe officialDigestProbe(Duration timeout) {
-        Map<String, CachedDigest> cache = new ConcurrentHashMap<>();
-        HttpClient http = HttpClient.newBuilder().connectTimeout(timeout).build();
-        return version -> {
-            String wanted = normalizeVersion(version);
-            if (wanted == null) {
-                return null;
-            }
-            long now = System.currentTimeMillis();
-            CachedDigest cached = cache.get(wanted);
-            if (cached != null && now - cached.at < (cached.sha == null
-                    ? OFFICIAL_MISS_CACHE_MS : OFFICIAL_CACHE_MS)) {
-                return cached.sha;
-            }
-            String sha = fetchOfficialDigest(http, timeout, wanted);
-            cache.put(wanted, new CachedDigest(sha, now));
-            return sha;
-        };
-    }
-
-    private record CachedDigest(String sha, long at) {
-    }
-
-    private static String fetchOfficialDigest(HttpClient http, Duration timeout,
-                                              String version) {
-        try {
-            HttpRequest request = HttpRequest.newBuilder(URI.create(OFFICIAL_ARTIFACT_URL))
-                    .timeout(timeout)
-                    .header("User-Agent", "jync-update-check")
-                    .GET()
-                    .build();
-            var response = http.send(request, BodyHandlers.ofString(
-                    java.nio.charset.StandardCharsets.UTF_8));
-            if (response.statusCode() != 200) {
-                return null;
-            }
-            return parseOfficialDigest(response.body(), version);
-        } catch (Exception e) {
-            log.debug("Artifact comparison: official manifest fetch failed: {}", e.toString());
-            return null;
-        }
-    }
-
-    /** Parses the manifest body; package-private so the field/version rules are testable. */
-    static String parseOfficialDigest(String body, String version) {
-        if (body == null || body.length() > 4096) {
-            return null;
-        }
-        Matcher v = JSON_VERSION.matcher(body);
-        Matcher s = JSON_SHA.matcher(body);
-        if (!v.find() || !s.find()) {
-            return null;
-        }
-        String wanted = normalizeVersion(version);
-        if (wanted == null || !wanted.equals(normalizeVersion(v.group(1)))) {
-            return null;
-        }
-        return s.group(1).toLowerCase(java.util.Locale.ROOT);
-    }
-
-    private static String normalizeVersion(String version) {
-        if (version == null) {
-            return null;
-        }
-        String v = version.trim();
-        if (v.startsWith("v") || v.startsWith("V")) {
-            v = v.substring(1);
-        }
-        return v.isEmpty() ? null : v;
-    }
-
     @Component
     public static class Bean extends JarArtifactComparison {
         public Bean(@Value("${app.update-check.match-artifact:true}") boolean enabled,
-                    @Value("${app.update-check.timeout-ms:5000}") long timeoutMs) {
+                    @Value("${app.update-check.timeout-ms:5000}") long timeoutMs,
+                    OfficialArtifactManifest manifest) {
             super(RunningJar::locate, enabled, httpProbe(Duration.ofMillis(timeoutMs)),
-                    officialDigestProbe(Duration.ofMillis(timeoutMs)));
+                    manifest::sha256);
         }
     }
 

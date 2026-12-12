@@ -245,6 +245,15 @@ public class VersionService {
         // showing "new version" while the version card still says the old tag is latest.
         Cached fresh = cachedFrom(latest, current, Instant.now());
         synchronized (this) {
+            // A click check that fell back to a slower mirror can return an OLDER release than
+            // the still-valid passive answer. Replacing it would hide a real update and make
+            // the settings card reload to "up to date"; keep the higher answer until its TTL.
+            Cached previous = cached;
+            if (previous != null && previous.validUntil.isAfter(Instant.now())
+                    && fresh.latestVersion != null && previous.latestVersion != null
+                    && compareVersions(fresh.latestVersion, previous.latestVersion) < 0) {
+                fresh = previous;
+            }
             cached = fresh;
         }
         boolean artifactUpdated = fresh.state == VersionInfo.State.ARTIFACT_UPDATED;
@@ -354,7 +363,10 @@ public class VersionService {
      */
     public boolean dismissArtifact() {
         Cached c = cached;
-        if (dismissal == null || c == null || c.artifactKey == null) {
+        if (dismissal == null || c == null || c.artifactKey == null
+                || c.state != VersionInfo.State.ARTIFACT_UPDATED) {
+            // Nothing to dismiss: no successful check, no published jar, or no republish
+            // notice currently showing.
             return false;
         }
         try {
@@ -388,10 +400,19 @@ public class VersionService {
         }
     }
 
-    /** Identity of the published jar, or null when the release carries no such asset. */
-    private static String artifactKey(ReleaseFeed.Release release) {
+    /**
+     * Identity of the published jar. A mirror that reports neither digest nor size leaves the
+     * asset identity null even when the comparison proved a difference (official manifest or
+     * a HEAD byte count); falling back to the release tag keeps the "ignore this package"
+     * button working instead of reloading the same notice forever.
+     */
+    private String artifactKey(ReleaseFeed.Release release) {
         ReleaseFeed.Asset jar = release.jarAsset(ReleaseFeed.JAR_ASSET_NAME);
-        return jar == null ? null : jar.identity();
+        String identity = jar == null ? null : jar.identity();
+        if (identity != null) {
+            return identity;
+        }
+        return "tag:" + stripV(release.tag()) + ":" + release.source();
     }
 
     /** Upload date of the published jar, or null when the feed does not report one. */
@@ -485,13 +506,12 @@ public class VersionService {
      * a permanently UNKNOWN update state rather than an error anyone would notice.
      */
     public static int compareVersions(String a, String b) {
-        String[] sa = stripV(a).split("[^0-9A-Za-z]+");
-        String[] sb = stripV(b).split("[^0-9A-Za-z]+");
+        String[] sa = tokens(a);
+        String[] sb = tokens(b);
         int n = Math.max(sa.length, sb.length);
         for (int i = 0; i < n; i++) {
-            java.math.BigInteger na = numericSegment(i < sa.length ? sa[i] : null);
-            java.math.BigInteger nb = numericSegment(i < sb.length ? sb[i] : null);
-            int cmp = na.compareTo(nb);
+            int cmp = compareSegment(i < sa.length ? sa[i] : null,
+                    i < sb.length ? sb[i] : null);
             if (cmp != 0) {
                 return cmp;
             }
@@ -499,21 +519,76 @@ public class VersionService {
         return 0;
     }
 
-    private static java.math.BigInteger numericSegment(String part) {
-        if (part == null || part.isBlank()) {
-            return java.math.BigInteger.ZERO;
+    private static String[] tokens(String version) {
+        String v = stripV(version);
+        int plus = v.indexOf('+');                 // semver build metadata is ignored
+        if (plus >= 0) {
+            v = v.substring(0, plus);
         }
-        StringBuilder digits = new StringBuilder();
-        for (char c : part.toCharArray()) {
-            if (c >= '0' && c <= '9') {
-                digits.append(c);
-            } else {
-                break;
-            }
+        return v.split("[^0-9A-Za-z]+");
+    }
+
+    /**
+     * Orders one version segment. Numeric segments compare numerically; a missing segment
+     * counts BELOW a numeric one ({@code 1.2.0.1 > 1.2.0}) but ABOVE an alphabetic one
+     * ({@code 1.2.0 > 1.2.0-rc1}), which is what makes a prerelease sort below its final.
+     * Alpha segments compare case-insensitively, with a trailing number compared numerically
+     * so {@code rc2 < rc10}.
+     */
+    private static int compareSegment(String a, String b) {
+        boolean an = a != null && a.chars().allMatch(Character::isDigit);
+        boolean bn = b != null && b.chars().allMatch(Character::isDigit);
+        if (a == null && b == null) {
+            return 0;
         }
-        return digits.isEmpty()
-                ? java.math.BigInteger.ZERO
-                : new java.math.BigInteger(digits.toString());
+        if (a == null) {
+            // Trailing zero segments mean the same version (1.2 == 1.2.0); any other numeric
+            // segment is a build/patch increment above the shorter version.
+            return bn && new java.math.BigInteger(b).signum() == 0 ? 0 : (bn ? -1 : 1);
+        }
+        if (b == null) {
+            return an && new java.math.BigInteger(a).signum() == 0 ? 0 : (an ? 1 : -1);
+        }
+        if (an && bn) {
+            return new java.math.BigInteger(a).compareTo(new java.math.BigInteger(b));
+        }
+        if (an != bn) {
+            return an ? 1 : -1;
+        }
+        return compareAlpha(a, b);
+    }
+
+    private static int compareAlpha(String a, String b) {
+        String al = a.toLowerCase(java.util.Locale.ROOT);
+        String bl = b.toLowerCase(java.util.Locale.ROOT);
+        int ai = alphaPrefixLength(al);
+        int bi = alphaPrefixLength(bl);
+        int cmp = al.substring(0, ai).compareTo(bl.substring(0, bi));
+        if (cmp != 0) {
+            return cmp;
+        }
+        String ad = al.substring(ai);
+        String bd = bl.substring(bi);
+        boolean aDigits = ad.isEmpty() || ad.chars().allMatch(Character::isDigit);
+        boolean bDigits = bd.isEmpty() || bd.chars().allMatch(Character::isDigit);
+        if (!aDigits || !bDigits) {
+            // Mixed tokens such as "1rc2" are not semver; fall back to plain text so a tag
+            // can never throw NumberFormatException out of the update check.
+            return al.compareTo(bl);
+        }
+        java.math.BigInteger an = ad.isEmpty() ? java.math.BigInteger.ZERO
+                : new java.math.BigInteger(ad);
+        java.math.BigInteger bn = bd.isEmpty() ? java.math.BigInteger.ZERO
+                : new java.math.BigInteger(bd);
+        return an.compareTo(bn);
+    }
+
+    private static int alphaPrefixLength(String value) {
+        int i = 0;
+        while (i < value.length() && !Character.isDigit(value.charAt(i))) {
+            i++;
+        }
+        return i;
     }
 
     private record Cached(VersionInfo.State state, String latestTag, String latestVersion,

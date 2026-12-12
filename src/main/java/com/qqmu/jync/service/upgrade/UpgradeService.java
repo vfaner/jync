@@ -42,6 +42,7 @@ import com.qqmu.jync.config.DeploymentMode;
 import com.qqmu.jync.config.I18nConfig;
 import com.qqmu.jync.service.version.ArtifactComparison;
 import com.qqmu.jync.service.version.JarArtifactComparison;
+import com.qqmu.jync.service.version.OfficialArtifactManifest;
 import com.qqmu.jync.service.version.ReleaseFeed;
 import com.qqmu.jync.service.version.ReleaseFeed.Asset;
 import com.qqmu.jync.service.version.ReleaseFeed.Release;
@@ -267,6 +268,9 @@ public class UpgradeService {
     private final Supplier<List<String>> programArgs;
     /** Whether the published jar is the running one; null when nothing was wired. */
     private final ArtifactComparison artifactComparison;
+    /** Official manifest digest for verifying a mirror download; absent in unit tests. */
+    @Autowired(required = false)
+    private OfficialArtifactManifest officialManifest;
     private final I18nConfig.MessageSourceAccessorHolder messages;
 
     /** Single in-flight upgrade: start() flips it, the terminal phase clears it. */
@@ -408,7 +412,7 @@ public class UpgradeService {
             status = new Status(Phase.DOWNLOADING, null, target, source.name(), 0,
                     declaredBytes(assets));
             Thread worker = new Thread(
-                    () -> downloadAndInstall(jar, assets, target, release.tag(), source),
+                    () -> downloadAndInstall(jar, assets, target, release, source),
                     "jync-upgrade");
             worker.setDaemon(true);
             worker.start();
@@ -548,8 +552,9 @@ public class UpgradeService {
         return total;
     }
 
-    private void downloadAndInstall(Path jar, List<Asset> assets, String target, String tag,
-                                    Source source) {
+    private void downloadAndInstall(Path jar, List<Asset> assets, String target,
+                                    ReleaseFeed.Release release, Source source) {
+        String tag = release.tag();
         Path part = jar.resolveSibling(jar.getFileName() + PART_SUFFIX);
         try {
             // The URLs arrive in feed JSON. The artifact comparison already refuses to probe
@@ -595,7 +600,7 @@ public class UpgradeService {
             boolean wholeJar = assets.size() == 1
                     && assets.get(0).name() != null
                     && assets.get(0).name().equalsIgnoreCase(JAR_NAME);
-            verifyChecksum(part, wholeJar ? assets.get(0) : null, tag, source);
+            verifyChecksum(part, wholeJar ? assets.get(0) : null, release, source);
 
             Path backup = backupPath(jar);
             Files.move(jar, backup, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
@@ -662,11 +667,12 @@ public class UpgradeService {
      * blocking every upgrade from a mirror that publishes none would break the feature. A digest
      * that disagrees fails closed — the {@code .part} is deleted and the running jar never moves.
      */
-    private void verifyChecksum(Path part, Asset asset, String tag, Source source)
-            throws IOException {
+    private void verifyChecksum(Path part, Asset asset, ReleaseFeed.Release release,
+                                Source source) throws IOException {
         String computed = sha256(part);
+        String tag = release.tag();
         log.info("Upgrade: downloaded {} ({}) from {}; SHA-256 {}", JAR_NAME, tag, source, computed);
-        String expected = publishedSha256(asset, tag, source);
+        String expected = publishedSha256(asset, release, source);
         if (expected == null) {
             log.warn("Upgrade: {} {} from {} publishes no SHA-256; the download could not be"
                     + " verified (computed {})", JAR_NAME, tag, source, computed);
@@ -697,15 +703,27 @@ public class UpgradeService {
      * <p>{@code asset} is null for a split download: part assets carry per-part digests, which
      * say nothing about the assembled jar, so only the other mirror's whole-jar digest counts.
      */
-    private String publishedSha256(Asset asset, String tag, Source source) {
+    private String publishedSha256(Asset asset, ReleaseFeed.Release release, Source source) {
         String own = asset == null ? null : normalizeDigest(asset.sha256());
         if (own != null) {
             return own;
         }
+        String tag = release.tag();
+        // The official manifest describes the whole jar even for a split download, so it can
+        // verify the assembled parts — the case where no asset-level digest exists.
+        if (officialManifest != null && JarArtifactComparison.isOfficialRelease(release)) {
+            String official = officialManifest.sha256(tag);
+            if (official != null) {
+                log.info("Upgrade: {} has no asset digest for {}; verifying against the"
+                        + " official manifest", source, tag);
+                return official;
+            }
+        }
         Source mirror = source == Source.GITHUB ? Source.GITEE : Source.GITHUB;
         try {
-            Release release = feed.byTagFrom(mirror, tag);
-            Asset counterpart = release == null ? null : release.jarAsset(JAR_NAME);
+            Release counterpartRelease = feed.byTagFrom(mirror, tag);
+            Asset counterpart = counterpartRelease == null
+                    ? null : counterpartRelease.jarAsset(JAR_NAME);
             String digest = counterpart == null ? null : normalizeDigest(counterpart.sha256());
             if (digest != null) {
                 log.info("Upgrade: {} publishes no SHA-256 for {}; checking against {} instead",

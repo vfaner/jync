@@ -420,7 +420,10 @@
     btn.addEventListener('click', function () {
       btn.disabled = true;
       postJson(btn.dataset.url).then(function (payload) {
-        if (payload && payload.success) {
+        // A mirror that reports neither digest nor size still yields a tag-scoped key
+        // server-side, so dismissed:false is a real failure to record; reloading would just
+        // show the same notice and let the user click into a reload loop.
+        if (payload && payload.success && payload.dismissed !== false) {
           window.location.reload();
         } else {
           btn.disabled = false;

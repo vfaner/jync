@@ -131,17 +131,26 @@ class JarArtifactComparisonTest {
     }
 
     @Test
-    void theOfficialManifestParserRequiresTheSameVersionAndAValidDigest() {
-        String sha = "ab".repeat(32);
-        String body = "{\"version\": \"2.7.2\", \"sha256\": \"" + sha + "\"}";
+    void aSplitReleaseIsComparedThroughTheOfficialManifest() throws Exception {
+        Release split = new Release("v1.8.0",
+                "https://gitee.com/super_rgh/jync/releases/tag/v1.8.0",
+                Instant.parse("2026-10-25T01:07:45Z"), "body",
+                List.of(new Asset("jync.jar.part00", "https://gitee.com/a/part00", null),
+                        new Asset("jync.jar.part01", "https://gitee.com/a/part01", null)),
+                ReleaseFeed.Source.GITEE);
 
-        assertThat(JarArtifactComparison.parseOfficialDigest(body, "2.7.2")).isEqualTo(sha);
-        // release tags carry the v prefix; the site manifest does not.
-        assertThat(JarArtifactComparison.parseOfficialDigest(body, "v2.7.2")).isEqualTo(sha);
-        assertThat(JarArtifactComparison.parseOfficialDigest(body, "2.7.3")).isNull();
-        assertThat(JarArtifactComparison.parseOfficialDigest(
-                "{\"version\":\"2.7.2\",\"sha256\":\"not-a-hash\"}", "2.7.2")).isNull();
-        assertThat(JarArtifactComparison.parseOfficialDigest("not json", "2.7.2")).isNull();
+        String localSha = sha256Of(jar);
+        assertThat(comparison(true, null, version -> localSha).compare(split))
+                .isEqualTo(ArtifactComparison.Result.SAME);
+        assertThat(comparison(true, null, version -> "ab".repeat(32)).compare(split))
+                .isEqualTo(ArtifactComparison.Result.DIFFERENT);
+        // A non-official fork must not inherit upstream's digest.
+        Release fork = new Release("v1.8.0",
+                "https://gitee.com/someone/fork/releases/tag/v1.8.0",
+                Instant.parse("2026-10-25T01:07:45Z"), "body", split.assets(),
+                ReleaseFeed.Source.GITEE);
+        assertThat(comparison(true, null, version -> localSha).compare(fork))
+                .isEqualTo(ArtifactComparison.Result.UNKNOWN);
     }
 
     @Test

@@ -329,6 +329,32 @@ class VersionServiceTest {
         assertThat(dismissal.dismissals).hasValue(0);
     }
 
+    /**
+     * A mirror that reports neither digest nor size leaves the asset identity null even when
+     * the comparison proved a difference. The notice must still be dismissible, keyed to the
+     * version/source rather than reloading forever.
+     */
+    @Test
+    void aMirrorWithoutArtifactIdentityCanStillBeDismissed() {
+        FakeFeed feed = new FakeFeed();
+        feed.latest = new ReleaseFeed.Release("v1.8.0",
+                "https://gitee.com/super_rgh/jync/releases/tag/v1.8.0", PUBLISHED, "body",
+                List.of(new ReleaseFeed.Asset(ReleaseFeed.JAR_ASSET_NAME,
+                        "https://gitee.com/super_rgh/jync/releases/download/v1.8.0/jync.jar",
+                        null)),
+                ReleaseFeed.Source.GITEE);
+        FakeArtifactComparison comparison =
+                new FakeArtifactComparison().answer(ArtifactComparison.Result.DIFFERENT);
+        FakeDismissal dismissal = new FakeDismissal();
+        VersionService versionService =
+                serviceWithComparison("1.8.0", feed, comparison, dismissal);
+        versionService.snapshot();
+
+        assertThat(versionService.dismissArtifact()).isTrue();
+        assertThat(dismissal.key).isEqualTo("tag:1.8.0:GITEE");
+        assertThat(versionService.snapshot().getState()).isEqualTo(VersionInfo.State.UP_TO_DATE);
+    }
+
     /** The nav dot asks the same question; a dismissal must silence it as well. */
     @Test
     void clickCheckStaysQuietAfterADismissal() {
@@ -516,6 +542,13 @@ class VersionServiceTest {
         assertThat(VersionService.compareVersions("v1.2", "1.2.0")).isZero();
         assertThat(VersionService.compareVersions("V1.1.1", "1.1.1")).isZero();
         assertThat(VersionService.compareVersions("1.1.1", "1.2.0")).isNegative();
+        // A prerelease sorts below its final, and prerelease labels order by their number.
+        assertThat(VersionService.compareVersions("1.2.0-rc1", "1.2.0")).isNegative();
+        assertThat(VersionService.compareVersions("1.2.0", "1.2.0-rc1")).isPositive();
+        assertThat(VersionService.compareVersions("1.2.0-rc2", "1.2.0-rc10")).isNegative();
+        assertThat(VersionService.compareVersions("1.2.0-alpha", "1.2.0-beta")).isNegative();
+        // Build metadata is ignored.
+        assertThat(VersionService.compareVersions("1.2.0+build7", "1.2.0")).isZero();
         assertThat(VersionService.stripV(" v1.2 ")).isEqualTo("1.2");
         assertThat(VersionService.stripV(null)).isEmpty();
     }
