@@ -190,6 +190,11 @@
       JyncDialog.confirm(form.dataset.confirm, function () {
         if (form.dataset.submitted === '1') { return; }
         form.dataset.submitted = '1';
+        // 套用安全基线等「确认后保存」的表单同样走局部保存，而不是整页跳转。
+        if (form.matches && form.matches('form[data-ajax-save]')) {
+          submitAjax(form, null);
+          return;
+        }
         // ETL 列表的动作只刷新列表片段，不整页跳走。其它页面仍走普通提交。
         if (form.closest && form.closest('#etl-live')
             && typeof window.JyncSubmitEtlForm === 'function') {
@@ -215,6 +220,126 @@
       } else {
         form.submit();
       }
+    });
+
+    // 原生表单提交（非 AJAX、无二次确认）：按下后立即把提交按钮置灰。
+    // 服务端处理慢时（按日期删日志、删账号要走完整个请求才有 302），页面在跳转
+    // 之前没有任何变化，用户会认为「点了没反应」并去刷新。置灰是最廉价、最直接
+    // 的「已收到」反馈；按钮都没有 name，禁用不会改变提交内容。
+    document.addEventListener('submit', function (e) {
+      var form = e.target;
+      if (!form || !form.matches || !form.matches('form[method="post"]')) { return; }
+      // 上面两个监听器已经接管（确认框 / ETL 片段提交）的表单不走原生提交。
+      if (e.defaultPrevented) { return; }
+      // 下载型表单（POST 直接回附件）不导航，页面留在原地；置灰后没有新文档
+      // 来恢复按钮，用户就再也导出不了。这类表单在模板里显式标 data-download。
+      if (form.hasAttribute('data-download')) { return; }
+      var btn = e.submitter || defaultSubmitter(form);
+      if (btn && !btn.disabled) {
+        btn.disabled = true;
+        form.setAttribute('aria-busy', 'true');
+        // 兜底：万一响应不导航（下载之外的未知 204/附件、被扩展拦下），不能让
+        // 按钮永久点不动。正常导航会连同定时器一起丢弃，只有留在本页时才会
+        // 走回来，把按钮恢复；这比重载页面才能再操作温和得多。
+        // 60s：慢请求（一次建上千任务、批量导入）可能仍在途，过早恢复会被当成
+        // 「没反应」再点一次，发出第二个并发 POST。
+        window.setTimeout(function () {
+          if (btn.disabled) {
+            btn.disabled = false;
+            form.removeAttribute('aria-busy');
+          }
+        }, 60000);
+      }
+    });
+
+    // 局部保存（页签页）：标记 data-ajax-save 的表单提交后只替换 <main> 内容，
+    // 保留滚动位置、导航与页签；服务端仍是同一条 Thymeleaf 渲染路径（响应是整页
+    // HTML），客户端只取 main.shell 并重新执行其中的内联脚本（页签、自适应高度）。
+    // 失败（网络/5xx/登录页）时恢复按钮并弹错误，不整页刷新。
+    function rerunInlineScripts() {
+      // The page's own scripts render at the END OF <body> (layout separates content from
+      // scripts), so replacing <main> left their listeners bound to removed nodes — the tab
+      // bar opened once and then ignored every click, and the flash banner stayed inline.
+      // Re-execute inline scripts; data blocks (non-JS type) and scripts the layout marked
+      // data-no-rebind are skipped.
+      Array.prototype.slice.call(document.querySelectorAll('body script:not([src])'))
+        .forEach(function (old) {
+          var type = (old.getAttribute('type') || '').toLowerCase();
+          if (type && type.indexOf('javascript') < 0 && type !== 'module') { return; }
+          if (old.hasAttribute('data-no-rebind')) { return; }
+          var fresh = document.createElement('script');
+          fresh.textContent = old.textContent;
+          old.parentNode.replaceChild(fresh, old);
+        });
+    }
+
+    function defaultSubmitter(form) {
+      // Enter-submits carry no submitter; prefer the page's save button over a
+      // formaction test/auxiliary button (those must not run on an Enter in a field).
+      return form.querySelector('button[type="submit"]:not([formaction])')
+          || form.querySelector('button[type="submit"]');
+    }
+
+    function submitAjax(form, submitter) {
+      if (form.dataset.ajaxPending === '1') { return; }
+      form.dataset.ajaxPending = '1';
+      submitter = submitter || defaultSubmitter(form);
+      // 测试发送等按钮用 formaction 覆盖目标，必须按提交者取实际动作。
+      var action = (submitter && submitter.getAttribute('formaction'))
+              || form.getAttribute('action');
+      if (!action) {
+        form.dataset.ajaxPending = '';
+        form.submit();
+        return;
+      }
+      // 系统配置页的页签脚本重跑后默认落到 security，要回到保存时所在的那一栏。
+      var activeTabBtn = document.querySelector('#sc-tabs .seg-btn.is-active');
+      var activeTab = activeTabBtn ? activeTabBtn.getAttribute('data-sc-tab') : null;
+      if (submitter && !submitter.disabled) {
+        submitter.disabled = true;
+        form.setAttribute('aria-busy', 'true');
+      }
+      fetch(action, {
+        method: 'POST',
+        body: new FormData(form),
+        credentials: 'same-origin'
+      }).then(function (response) {
+        if (!response.ok) { throw new Error('HTTP ' + response.status); }
+        return response.text();
+      }).then(function (html) {
+        var fresh = new DOMParser().parseFromString(html, 'text/html');
+        var freshMain = fresh.querySelector('main.shell');
+        var currentMain = document.querySelector('main.shell');
+        // 会话过期会拿到登录页（没有 main.shell）：交给整页刷新去走安全层的跳转。
+        if (!freshMain || !currentMain) { window.location.reload(); return; }
+        currentMain.innerHTML = freshMain.innerHTML;
+        rerunInlineScripts();
+        // Element-scoped handlers bound once at load do not survive the swap.
+        if (typeof bindTlsUpload === 'function') {
+          document.querySelectorAll('[data-tls-upload]').forEach(bindTlsUpload);
+        }
+        if (activeTab) {
+          var sameTab = document.querySelector('#sc-tabs [data-sc-tab="' + activeTab + '"]');
+          if (sameTab) { sameTab.click(); }
+        }
+        if (window.JyncShowFlashAlerts) { window.JyncShowFlashAlerts(document); }
+      }).catch(function () {
+        form.dataset.ajaxPending = '';
+        if (submitter) { submitter.disabled = false; }
+        form.removeAttribute('aria-busy');
+        JyncDialog.alert(t('error.unexpected'), 'danger');
+      });
+    }
+
+    document.addEventListener('submit', function (e) {
+      var form = e.target;
+      if (!form || !form.matches || !form.matches('form[data-ajax-save]')) { return; }
+      if (e.defaultPrevented) { return; }   // 确认框 / ETL 片段提交优先
+      // In-flight guard: Enter in a field submits without a submitter, and the button's
+      // disabled state does not stop a second submit event — one POST per form at a time.
+      if (form.dataset.ajaxPending === '1') { e.preventDefault(); return; }
+      e.preventDefault();
+      submitAjax(form, e.submitter);
     });
 
     // role-pick 选中态兜底：CSS 里 .role-pick:has(input:checked) 需 Chromium 105 /

@@ -153,6 +153,35 @@ class FrontendWiringIntegrityTest {
     }
 
     @Test
+    @DisplayName("所有返回附件的 POST 表单都带 data-download（防提交置灰锁死按钮）")
+    void everyPostAttachmentFormCarriesTheDataDownloadMarker() throws IOException {
+        // app-init.js disables the submit button on every native POST submit and counts on
+        // the navigation — or the data-download opt-out — to stop it sticking. A download
+        // response never navigates, so a form without the marker leaves its button disabled
+        // until the fallback timer fires. This list is the closed set of POST routes that
+        // produce attachments; a new one must be added here AND marked in its template.
+        List<String> downloadEndpoints = List.of(
+                "/projects/bulk/export", "/system-config/export", "/api/diagnostics/bundle");
+        Pattern form = Pattern.compile("(?s)<form\\b[^>]*>");
+        int checked = 0;
+        for (Map.Entry<String, String> entry
+                : readAll("classpath*:templates/**/*.html").entrySet()) {
+            Matcher m = form.matcher(entry.getValue());
+            while (m.find()) {
+                String tag = m.group();
+                if (!tag.contains("method=\"post\"")
+                        || downloadEndpoints.stream().noneMatch(tag::contains)) {
+                    continue;
+                }
+                checked++;
+                assertThat(tag).as(entry.getKey()).contains("data-download");
+            }
+        }
+        // Non-vacuous: every known attachment route has exactly its form in the templates.
+        assertThat(checked).isEqualTo(downloadEndpoints.size());
+    }
+
+    @Test
     @DisplayName("脚本/样式选择的每个 data-role 都有真实定义（不是选择器字面量在自我定义）")
     void everySelectedDataRoleHasADefinition() throws IOException {
         Map<String, String> templates = readAll("classpath*:templates/**/*.html");

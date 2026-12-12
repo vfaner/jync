@@ -884,7 +884,7 @@
       if (!modal.classList.contains('open')) close();
     }).observe(modal, { attributes: true, attributeFilter: ['class'] });
 
-    return { close: close };
+    return { close: close, open: open };
   }
 
 

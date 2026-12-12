@@ -191,7 +191,7 @@
                         <span th:text="#{project.bulk.create}">Create tasks</span>
                     </button>
                 </form>
-                <form method="post" th:action="@{/projects/bulk/export}" style="display:inline">
+                <form method="post" th:action="@{/projects/bulk/export}" style="display:inline" data-download>
                     <input type="hidden" name="sourceDbId" th:value="${request.sourceDbId()}">
                     <input type="hidden" name="targetDbId" th:value="${request.targetDbId()}">
                     <input type="hidden" name="taskCount" th:value="${request.taskCount()}">

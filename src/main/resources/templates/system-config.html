@@ -347,7 +347,7 @@
                     </dl>
                     <p class="help" th:text="#{systemConfig.auditChainHelp}">When on, each new audit row stores a hash chained to the previous one. Enable it now; rows written before that moment cannot be retro-chained.</p>
                     <div class="btn-row" style="margin-top:12px">
-                        <form method="post" th:action="@{/system-config/audit-chain}">
+                        <form method="post" data-ajax-save th:action="@{/system-config/audit-chain}">
                             <input type="hidden" name="enabled"
                                    th:value="${securityPolicy == null or not securityPolicy.auditChain}"/>
                             <button class="btn btn-sm" type="submit"
@@ -385,7 +385,7 @@
                         </div>
                     </dl>
                     <p class="help" th:text="#{systemConfig.connectionDetailsHelp}">Masked hides host, port and account on lists, the performance header, read APIs and diagnostics; the edit form keeps the real values, and a per-row reveal is audited.</p>
-                    <form method="post" th:action="@{/system-config/connection-details}"
+                    <form method="post" data-ajax-save th:action="@{/system-config/connection-details}"
                           style="margin-top:14px">
                         <div class="radio-row">
                             <label class="radio-inline">
@@ -420,7 +420,7 @@
                         <span th:text="#{systemConfig.passwordPolicy}">Password policy</span></h2>
                 </div>
                 <div class="card-body">
-                    <form method="post" th:action="@{/system-config/password-policy}">
+                    <form method="post" data-ajax-save th:action="@{/system-config/password-policy}">
                         <div class="field">
                             <label for="pwMin" th:text="#{systemConfig.password.minLength}">Minimum length</label>
                             <input class="input" type="number" id="pwMin" name="minLength" min="6" max="64"
@@ -458,7 +458,7 @@
                         <span th:text="#{systemConfig.auditForward}">Audit forwarding</span></h2>
                 </div>
                 <div class="card-body">
-                    <form method="post" th:action="@{/system-config/audit-forward}">
+                    <form method="post" data-ajax-save th:action="@{/system-config/audit-forward}">
                         <div class="radio-row">
                             <label class="radio-inline">
                                 <input type="checkbox" name="enabled" value="true"
@@ -533,7 +533,7 @@
                        th:text="${#messages.msgOrNull(httpsBlockedKey) ?: httpsBlockedKey}">Upload a valid certificate first.</p>
 
                     <div class="btn-row" style="margin-top:16px">
-                        <form method="post" th:action="@{/system-config/require-https}">
+                        <form method="post" data-ajax-save th:action="@{/system-config/require-https}">
                             <input type="hidden" name="enabled" th:value="${!httpsRequired}"/>
                             <button class="btn btn-sm" type="submit"
                                     th:classappend="${httpsRequired} ? 'btn-ghost' : 'btn-primary'"
@@ -569,7 +569,7 @@
                         </div>
 
                         <section class="mode-panel" data-mode="export">
-                            <form method="post" th:action="@{/system-config/export}">
+                            <form method="post" th:action="@{/system-config/export}" data-download>
                                 <div class="grid-2">
                                     <div class="field">
                                         <label for="export-passphrase" th:text="#{systemConfig.passphrase}">Passphrase</label>
@@ -634,7 +634,7 @@
                 <div class="card-body">
                     <p class="small soft" style="margin:0 0 16px"
                        th:text="#{systemConfig.diagnosticsNote}">note</p>
-                    <form method="post" th:action="@{/api/diagnostics/bundle}">
+                    <form method="post" th:action="@{/api/diagnostics/bundle}" data-download>
                         <button type="submit" class="btn btn-primary btn-sm">
                             <svg class="ico"><use href="#download"/></svg>
                             <span th:text="#{systemConfig.diagnosticsDownload}">Download bundle</span>
@@ -678,7 +678,7 @@
                     <p class="help" th:if="${updateCheckConfigControlled}"
                        th:text="#{systemConfig.updateCheckPinned}">This switch is pinned by the configuration file and cannot be changed here.</p>
                     <div class="btn-row" style="margin-top:16px">
-                        <form method="post" th:action="@{/system-config/update-check}">
+                        <form method="post" data-ajax-save th:action="@{/system-config/update-check}">
                             <input type="hidden" name="enabled" th:value="${!updateCheck.enabled}"/>
                             <button class="btn btn-sm" type="submit"
                                     th:classappend="${updateCheck.enabled} ? 'btn-ghost' : 'btn-primary'"
@@ -712,7 +712,7 @@
                     <p class="help" th:if="${aiHardDisabled}"
                        th:text="#{systemConfig.aiEnvControlled}">This switch is pinned off by sync.ai.enabled=false and cannot be changed here.</p>
                     <div class="btn-row" style="margin-top:16px">
-                        <form method="post" th:action="@{/system-config/ai-enabled}">
+                        <form method="post" data-ajax-save th:action="@{/system-config/ai-enabled}">
                             <input type="hidden" name="enabled" th:value="${!aiEnabled}"/>
                             <button class="btn btn-sm" type="submit"
                                     th:classappend="${aiEnabled} ? 'btn-ghost' : 'btn-primary'"
@@ -740,7 +740,7 @@
                         </li>
                     </ul>
                     <p class="help" th:text="#{systemConfig.baselineHelp}">Applying the baseline tightens password policy, session limit, audit hash chain and endpoint masking. It does not claim 等保三级 compliance by itself; MFA, log forwarding, a crypto gateway or HSM are deployment decisions.</p>
-                    <form method="post" th:action="@{/system-config/security-baseline}" style="margin-top:12px"
+                    <form method="post" data-ajax-save th:action="@{/system-config/security-baseline}" style="margin-top:12px"
                           th:attr="data-confirm=#{systemConfig.baselineConfirm}">
                         <button class="btn btn-primary btn-sm" type="submit"
                                 th:text="#{systemConfig.baselineApply}">Apply baseline</button>
@@ -767,7 +767,7 @@
                         </div>
                     </dl>
                     <p class="help" th:text="#{systemConfig.cryptoSuiteHelp}">Applies to new writes only: connection passwords and AI keys, API token digests and the webhook signature header. Existing ciphertext keeps decrypting and old tokens keep verifying, so switching needs no migration.</p>
-                    <form method="post" th:action="@{/system-config/crypto-suite}" style="margin-top:14px">
+                    <form method="post" data-ajax-save th:action="@{/system-config/crypto-suite}" style="margin-top:14px">
                         <div class="radio-row">
                             <label class="radio-inline">
                                 <input type="radio" name="suite" value="default"
@@ -795,7 +795,7 @@
                         <span th:text="#{systemConfig.sessionPolicy}">Sign-in and sessions</span></h2>
                 </div>
                 <div class="card-body">
-                    <form method="post" th:action="@{/system-config/session-policy}">
+                    <form method="post" data-ajax-save th:action="@{/system-config/session-policy}">
                         <div class="field">
                             <label for="maxSessions" th:text="#{systemConfig.session.maxSessions}">Max sessions per user (0 = unlimited)</label>
                             <input class="input" type="number" id="maxSessions" name="maxSessions" min="0" max="100"

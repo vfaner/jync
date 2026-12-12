@@ -24,6 +24,10 @@ public class AlertConfigForm {
 
     private boolean enabled;
     private String webhookUrl;
+
+    /** What the page rendered as the URL echo; submitting exactly that means "unchanged".
+     * Not persisted — it only distinguishes the echo from a freshly typed address. */
+    private String webhookUrlRendered;
     private boolean clearWebhookUrl;
 
     /** DingTalk/Feishu signing secret typed in this round; blank keeps the stored one. */

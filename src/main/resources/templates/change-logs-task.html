@@ -429,10 +429,10 @@
                 <p class="help small muted" th:text="#{log.purge.runHint}">Only run history on or
                     before the selected date is deleted; an execution still in progress is kept.</p>
                 <div class="field">
-                    <label for="purge-date" th:text="#{log.purge.date}">Cutoff date</label>
+                    <label for="purge-date"><span th:text="#{log.purge.date}">Cutoff date</span><span class="req">*</span></label>
                     <div class="date-field" data-role="date-field">
                         <input type="text" id="purge-date" class="input date-input"
-                               data-role="purge-date" readonly autocomplete="off"
+                               data-role="purge-date" readonly autocomplete="off" aria-required="true"
                                th:max="${purgeMaxDate}"
                                th:placeholder="#{log.purge.date.placeholder}">
                         <svg class="ico date-ico" aria-hidden="true"><use href="#calendar"/></svg>

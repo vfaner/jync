@@ -149,6 +149,14 @@ class LayoutUserMenuViewTest {
         String tag = page.substring(form, page.indexOf("</form>", form));
         assertThat(tag).contains("method=\"post\"");
         assertThat(tag).contains("name=\"_csrf\"");
+        // The menu item is a native submit associated with this form: the sign-out must not
+        // depend on app-chrome.js having bound a click handler (a script failure or a
+        // never-run bind left "click does nothing" while the request could still fire).
+        int button = page.indexOf("id=\"logout-btn\"");
+        assertThat(button).isPositive();
+        String buttonTag = page.substring(page.lastIndexOf("<button", button), button);
+        assertThat(buttonTag).contains("type=\"submit\"");
+        assertThat(buttonTag).contains("form=\"logout-form\"");
     }
 
     @Test

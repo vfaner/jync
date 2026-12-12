@@ -271,7 +271,7 @@
                         <svg class="ico"><use href="#lock-fill"/></svg>
                         <span th:text="#{account.totp.title}">Two-factor</span>
                     </a>
-                    <button type="button" class="menu-item is-danger" id="logout-btn"
+                    <button type="submit" form="logout-form" class="menu-item is-danger" id="logout-btn"
                             th:title="#{nav.logout}">
                         <svg class="ico"><use href="#box-arrow-in-down-left"/></svg>
                         <span th:text="#{nav.logout}">Sign out</span>
@@ -319,7 +319,7 @@
     </div>
     <!--/* 紧跟横幅的内联脚本：本次会话已关过就直接移除。放在这里而不是 app.js，
            是因为 app.js 在 body 末尾加载，那时横幅已经绘制过一帧了。 */-->
-    <script>
+    <script data-no-rebind>
         (function () {
             var el = document.getElementById('default-pw-banner');
             if (!el) return;
@@ -345,7 +345,7 @@
             <svg class="ico"><use href="#x-lg"/></svg>
         </button>
     </div>
-    <script>
+    <script data-no-rebind>
         (function () {
             var el = document.getElementById('default-key-banner');
             if (!el) return;

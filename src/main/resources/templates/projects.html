@@ -41,7 +41,7 @@
             <ul th:unless="${#lists.isEmpty(importReport.errors)}">
                 <li th:each="err : ${importReport.errors}">
                     <span th:text="|#${err.line} ${err.name}|">row</span>:
-                    <span th:text="${#messages.msgOrNull(err.message) ?: err.message}">error</span>
+                    <span th:text="${#messages.msgOrNull(err.message, err.detail) ?: err.message}">error</span>
                     <span class="mono small" th:text="${err.detail}"></span>
                 </li>
             </ul>

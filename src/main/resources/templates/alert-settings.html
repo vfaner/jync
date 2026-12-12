@@ -32,7 +32,7 @@
             <div class="alert-body" th:text="${#messages.msg(message)}">Saved.</div>
         </div>
 
-        <form id="alert-settings-form" method="post" th:action="@{/alert-settings}" th:object="${form}">
+        <form data-ajax-save id="alert-settings-form" method="post" th:action="@{/alert-settings}" th:object="${form}">
 
             <!--/* 总开关与两个通道共用的参数放在页签之上：语言决定告警与恢复消息的措辞，
                    冷却决定重复提醒节奏，都对 Webhook 与邮件同时生效。 */-->
@@ -185,12 +185,13 @@
                             <label for="webhookUrl" th:text="#{alert.webhookUrl}">Webhook URL</label>
                             <input type="text" class="input" id="webhookUrl" th:field="*{webhookUrl}"
                                    maxlength="2048" autocomplete="off"
-                                   th:placeholder="${urlSet} ? ${maskedUrl} : 'https://hooks.example.com/...'">
-                            <div class="help" th:if="${urlSet}" th:text="#{alert.webhookUrlSaved}">
-                                A URL is already saved; leave this blank to keep it.
-                            </div>
+                                   placeholder="https://hooks.example.com/...">
+                            <!--/* 页面渲染时的回显基线：提交值与之相同时视为“未修改”，
+                                   陈旧页签不会覆盖别处的新地址。 */-->
+                            <input type="hidden" name="webhookUrlRendered"
+                                   th:value="*{webhookUrlRendered}">
                             <div class="help" th:text="#{alert.webhookUrlHelp}">
-                                The URL is stored encrypted and never shown again in full.
+                                The URL is stored encrypted and echoed back into the field.
                             </div>
                         </div>
 
@@ -207,9 +208,11 @@
 
                         <div class="field">
                             <label for="webhookSignSecret" th:text="#{alert.signSecret}">Signing secret (optional)</label>
+                            <!--/* th:field 在 password 输入上沿用 Spring 表单标签的「不回显」约定；
+                                   这里显式绑定 name/value，让已保存密钥以掩码（点号）回显。 */-->
                             <input type="password" class="input" id="webhookSignSecret"
-                                   th:field="*{webhookSignSecret}" maxlength="256"
-                                   autocomplete="new-password"
+                                   name="webhookSignSecret" th:value="*{webhookSignSecret}"
+                                   maxlength="256" autocomplete="new-password"
                                    th:placeholder="#{alert.signSecretPlaceholder}">
                             <div class="help" th:text="#{alert.signSecretHelp}">
                                 DingTalk/Feishu signing mode; stored encrypted and never shown again.

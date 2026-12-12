@@ -121,25 +121,52 @@ public class AlertConfigService {
         return template == null || template.isBlank() ? null : template;
     }
 
-    /** The tail of the saved URL, for the settings page; null when none is stored. */
-    @Transactional(readOnly = true)
-    public String maskedUrl() {
-        String url;
-        try {
-            url = webhookUrlOrNull();
-        } catch (IllegalStateException e) {
-            // Ciphertext under a key this instance no longer holds — the key file was replaced
-            // or sync.crypto-* changed. The page must still open: it is where the URL gets
-            // re-entered, so report it as not set (the controller's storedUrl() does the same).
-            log.warn("Stored webhook URL cannot be decrypted with the current crypto key; "
-                    + "showing it as not set: {}", e.toString());
-            return null;
-        }
+    /**
+     * The saved webhook URL as the settings page echoes it back, following the global
+     * connection-details level (系统配置 → 安全加固 → 连接信息展示):
+     * FULL shows the URL, MASKED hides everything after {@code ?} (that is where the
+     * access token lives), STRICT shows only the scheme. Leaving the full URL hidden made
+     * "is my webhook actually saved?" unanswerable from the page; the level is the switch
+     * for deployments that do not want the token on screen. The signing secret and the SMTP
+     * password remain never-echoed credentials.
+     */
+    /** What the page shows in place of a saved signing secret; never the real value. */
+    public static final String SECRET_MASK = "••••••••";
+
+    /** True when the value is one of the masked echoes this page renders, not a real URL. */
+    public static boolean isMaskedDisplay(String value) {
+        return value != null && (value.contains("••••") || value.endsWith("…"));
+    }
+
+    public static String maskUrlForDisplay(String url,
+            com.qqmu.jync.service.settings.ConnectionDetailsPolicy.Level level) {
         if (url == null) {
             return null;
         }
-        String tail = url.length() <= 4 ? url : url.substring(url.length() - 4);
-        return "••••" + tail;
+        int schemeEnd = url.indexOf("://");
+        String scheme = schemeEnd > 0 ? url.substring(0, schemeEnd + 3) : "";
+        if (level == com.qqmu.jync.service.settings.ConnectionDetailsPolicy.Level.STRICT) {
+            return scheme + "…";
+        }
+        if (level == com.qqmu.jync.service.settings.ConnectionDetailsPolicy.Level.MASKED) {
+            // The secret does not always live in the query string: Feishu/Slack put the
+            // token in the LAST path segment (the query check alone printed it in full).
+            String rest = schemeEnd > 0 ? url.substring(schemeEnd + 3) : url;
+            // Drop userinfo (user:pass@host) — it is a credential too.
+            int at = rest.indexOf('@');
+            int firstSlash = rest.indexOf('/');
+            if (at >= 0 && (firstSlash < 0 || at < firstSlash)) {
+                rest = rest.substring(at + 1);
+            }
+            int query = rest.indexOf('?');
+            String path = query >= 0 ? rest.substring(0, query) : rest;
+            int lastSlash = path.lastIndexOf('/');
+            String masked = lastSlash >= 0
+                    ? path.substring(0, lastSlash + 1) + "…"
+                    : path + "…";
+            return scheme + masked + (query >= 0 ? "?••••" : "");
+        }
+        return url;
     }
 
     /**
@@ -157,6 +184,33 @@ public class AlertConfigService {
 
         String typed = StringUtils.hasText(form.getWebhookUrl())
                 ? form.getWebhookUrl().trim() : null;
+        if (typed != null && isMaskedDisplay(typed)) {
+            // The page echoes the stored address back into the field at the configured
+            // masking level; submitting that placeholder unchanged must not replace the
+            // real URL with its dots.
+            typed = null;
+        }
+        if (typed != null) {
+            // At FULL the echo is the real URL. Submitting it unchanged is not a
+            // replacement — otherwise the field's presence would silently defeat the
+            // "clear the saved address" switch (a replacement always wins over clear).
+            // The baseline is what THIS page rendered, not the row's current value: a tab
+            // opened before someone else changed the URL must not overwrite that change
+            // with its stale echo (and must not revive an address another tab cleared).
+            boolean unchanged = typed.equals(form.getWebhookUrlRendered());
+            if (!unchanged) {
+                String current;
+                try {
+                    current = decryptOrNull(config.getWebhookUrl());
+                } catch (RuntimeException e) {
+                    current = null;   // unreadable under the current key: treat as no baseline
+                }
+                unchanged = typed.equals(current);
+            }
+            if (unchanged) {
+                typed = null;
+            }
+        }
         if (typed != null) {
             validateUrl(typed);
         }
@@ -196,6 +250,11 @@ public class AlertConfigService {
         // Same replacement-wins-over-clear rule for the signing secret.
         String typedSecret = form.getWebhookSignSecret() == null ? null
                 : form.getWebhookSignSecret().trim();
+        if (typedSecret != null && isMaskedDisplay(typedSecret)) {
+            // The field echoes the saved secret as a mask; submitting it back unchanged
+            // must keep the real value instead of storing the dots.
+            typedSecret = null;
+        }
         if (typedSecret != null && !typedSecret.isEmpty()) {
             if (typedSecret.length() > 256) {
                 throw new IllegalArgumentException("error.alert.sign.secretTooLong");

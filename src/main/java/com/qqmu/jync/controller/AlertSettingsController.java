@@ -26,6 +26,8 @@ import com.qqmu.jync.model.AuditAction;
 import com.qqmu.jync.model.SmtpSecurity;
 import com.qqmu.jync.service.AdminAuditService;
 import com.qqmu.jync.service.alert.AlertConfigService;
+import com.qqmu.jync.service.auth.AccessGuard;
+import com.qqmu.jync.model.UserRole;
 import com.qqmu.jync.service.alert.AlertEmailNotifier;
 import com.qqmu.jync.service.alert.AlertNotifier;
 import com.qqmu.jync.service.alert.SmtpSettings;
@@ -125,7 +127,6 @@ public class AlertSettingsController {
             // Keep what was typed on screen — except the two credentials (webhook URL, SMTP
             // password), which the page promises never to render back. The template resolves
             // the i18n key. Nothing was written.
-            form.setWebhookUrl(null);
             form.setClearWebhookUrl(false);
             form.setSmtpPassword(null);
             form.setClearSmtpPassword(false);
@@ -143,8 +144,14 @@ public class AlertSettingsController {
                        @RequestParam(value = "tab", required = false) String tab,
                        RedirectAttributes flash) {
         String back = backTo(activeTab(tab));
-        boolean typed = StringUtils.hasText(form.getWebhookUrl());
-        String url = typed ? form.getWebhookUrl().trim() : storedUrl();
+        String stored = storedUrl();
+        String typedValue = StringUtils.hasText(form.getWebhookUrl())
+                && !AlertConfigService.isMaskedDisplay(form.getWebhookUrl().trim())
+                ? form.getWebhookUrl().trim() : null;
+        // An unchanged echo is not a typed address: the stored value was validated when it
+        // was saved, and a policy raised later must not reject this instance's own channel.
+        boolean typed = typedValue != null && !typedValue.equals(stored);
+        String url = typed ? typedValue : stored;
         if (url == null) {
             flash.addFlashAttribute("error", "error.alert.url.required");
             return back;
@@ -164,12 +171,13 @@ public class AlertSettingsController {
         AlertWebhookFormat format = form.getFormat() == null
                 ? AlertWebhookFormat.GENERIC : form.getFormat();
         String typedSecret = StringUtils.hasText(form.getWebhookSignSecret())
+                && !AlertConfigService.isMaskedDisplay(form.getWebhookSignSecret().trim())
                 ? form.getWebhookSignSecret().trim() : configService.webhookSignSecretOrNull();
         String typedTemplate = StringUtils.hasText(form.getWebhookMessageTemplate())
                 ? form.getWebhookMessageTemplate().trim()
                 : configService.webhookMessageTemplateOrNull();
         String testText = com.qqmu.jync.service.alert.AlertMessageTemplates.render(
-                typedTemplate, messages.getMessage("alert.kind.alert", null, locale()),
+                typedTemplate, messages.getMessage("alert.kind.test", null, locale()),
                 messages.getMessage("alert.category.test", null, locale()),
                 messages.getMessage("alert.test.subject", null, locale()),
                 messages.getMessage("alert.test.object", null, locale()),
@@ -260,11 +268,15 @@ public class AlertSettingsController {
         return sentence + (chinese ? "（" + detail + "）" : " (" + detail + ")");
     }
 
-    /** Back to the page, reopening the tab the action came from (the fragment drives it). */
+    /**
+     * Back to the page, reopening the tab the action came from. The query parameter makes
+     * the SERVER render that panel (the client-side fragment is not sent with fetch(), so
+     * the partial-save flow would otherwise land on the first tab).
+     */
     private static String backTo(String activeTab) {
         return "categories".equals(activeTab)
                 ? "redirect:/alert-settings"
-                : "redirect:/alert-settings#tab-" + activeTab;
+                : "redirect:/alert-settings?tab=" + activeTab + "#tab-" + activeTab;
     }
 
     private String storedUrl() {
@@ -283,15 +295,62 @@ public class AlertSettingsController {
         model.addAttribute("categories", AlertCategory.values());
         model.addAttribute("formats", AlertWebhookFormat.values());
         model.addAttribute("securities", SmtpSecurity.values());
-        String masked = configService.maskedUrl();
-        model.addAttribute("maskedUrl", masked);
-        model.addAttribute("urlSet", masked != null);
-        model.addAttribute("secretSet", configService.webhookSignSecretOrNull() != null);
+        String preview = webhookUrlPreview();
+        model.addAttribute("webhookUrlPreview", preview);
+        model.addAttribute("urlSet", preview != null);
+        // The saved address is echoed into the field itself (the operator asked for it):
+        // a blank field next to a hidden value read as "did my save work?". The service
+        // treats a submitted masked echo as "unchanged", so the dots can never overwrite
+        // the stored URL at the 脱敏/严格 levels.
+        form.setWebhookUrlRendered(preview);
+        if (!org.springframework.util.StringUtils.hasText(form.getWebhookUrl())) {
+            form.setWebhookUrl(preview);
+        }
+        String signSecret = configService.webhookSignSecretOrNull();
+        model.addAttribute("secretSet", signSecret != null);
+        // Echo the secret as a fixed mask (the field is type=password, so it renders as
+        // dots): "is a secret actually stored?" must be answerable without revealing it,
+        // and a submitted mask is treated as unchanged by the service.
+        // Only fill the mask when the form does not already carry user input: a failed save
+        // keeps the typed secret, and overwriting it with dots would discard it.
+        if (!org.springframework.util.StringUtils.hasText(form.getWebhookSignSecret())) {
+            form.setWebhookSignSecret(signSecret == null ? null : AlertConfigService.SECRET_MASK);
+        }
         model.addAttribute("smtpPasswordSet", configService.smtpPasswordStored());
         // In-memory and instance-wide: a down channel that only wrote debug logs looked
         // healthy from this page, which is the one place an operator checks.
         model.addAttribute("lastDelivery", notifier.lastDelivery());
         model.addAttribute("lastEmailDelivery", emailNotifier.lastDelivery());
+    }
+
+    /** Optional so slice tests keep their constructor; absent reads as the shipped FULL. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.settings.ConnectionDetailsPolicy connectionDetails;
+
+    /**
+     * Echo the saved webhook URL back at the configured masking level, so the operator can
+     * see that the address really is stored. Viewers never get more than the masked form,
+     * regardless of the global level. A URL encrypted under a key this instance no longer
+     * holds reads as "not set" — the page is where it gets re-entered.
+     */
+    private String webhookUrlPreview() {
+        String url;
+        try {
+            url = configService.webhookUrlOrNull();
+        } catch (IllegalStateException e) {
+            return null;
+        }
+        if (url == null) {
+            return null;
+        }
+        com.qqmu.jync.service.settings.ConnectionDetailsPolicy.Level level =
+                connectionDetails == null
+                        ? com.qqmu.jync.service.settings.ConnectionDetailsPolicy.Level.FULL
+                        : connectionDetails.level();
+        if (AccessGuard.current().role() == UserRole.VIEWER) {
+            level = com.qqmu.jync.service.settings.ConnectionDetailsPolicy.Level.MASKED;
+        }
+        return AlertConfigService.maskUrlForDisplay(url, level);
     }
 
     /** The page's four panels; anything else falls back to the default tab. */

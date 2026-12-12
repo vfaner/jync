@@ -967,6 +967,9 @@ fieldset.bare { border: 0; padding: 0; margin: 0; min-width: 0; }
 .field:last-child { margin-bottom: 0; }
 .field label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; color: var(--ink); }
 .field .req { color: var(--danger); margin-left: 2px; }
+
+/* 原生提交进行中：app-init.js 在表单上置 aria-busy，按钮给出等待光标 */
+form[aria-busy="true"] button[type="submit"] { cursor: progress; opacity: .7; }
 /* 字段内的横向单选组（项目目标类型）：.field label 是块级字号 13px 的标签，
    这里要把每个选项还原成小号行内 label，否则两项会各占一行。 */
 .radio-row { display: flex; flex-wrap: wrap; gap: 8px 18px; padding-top: 6px; }

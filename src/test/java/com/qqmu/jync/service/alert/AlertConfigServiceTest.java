@@ -31,8 +31,8 @@ import com.qqmu.jync.util.CryptoUtil;
  * The alerting settings row: defaults, validation, and the webhook URL's stay-at-rest rules.
  *
  * <p>The URL is a bearer credential — anyone holding it can post into the chat room — so it is
- * encrypted like a database password, never handed back to the settings page, and the page is
- * shown only its tail.
+ * encrypted like a database password. The settings page echoes it back only at the configured
+ * connection-details level (完整 / 脱敏 / 严格), so the operator can see that it is stored.
  */
 @ExtendWith(MockitoExtension.class)
 class AlertConfigServiceTest {
@@ -138,8 +138,17 @@ class AlertConfigServiceTest {
 
         assertThat(service.webhookUrlOrNull())
                 .isEqualTo("https://hooks.example.com/services/T000/B000/secret-token-1234");
-        assertThat(service.maskedUrl()).endsWith("1234");
-        assertThat(service.maskedUrl()).doesNotContain("secret-token");
+        // The page echo follows the connection-details level: the token only appears at FULL
+        // (the shipped default); the masked form never contains it.
+        com.qqmu.jync.service.settings.ConnectionDetailsPolicy.Level masked =
+                com.qqmu.jync.service.settings.ConnectionDetailsPolicy.Level.MASKED;
+        // The token lives in the query string for the chat products; MASKED hides it there.
+        String queryUrl = "https://hooks.example.com/services/T000/B000?access_token=secret-token-1234";
+        assertThat(AlertConfigService.maskUrlForDisplay(queryUrl, masked))
+                .doesNotContain("secret-token");
+        assertThat(AlertConfigService.maskUrlForDisplay(service.webhookUrlOrNull(),
+                com.qqmu.jync.service.settings.ConnectionDetailsPolicy.Level.STRICT))
+                .isEqualTo("https://…");
     }
 
     @Test
@@ -159,6 +168,89 @@ class AlertConfigServiceTest {
         verify(repository).save(saved.capture());
         assertThat(crypto.decrypt(saved.getValue().getWebhookUrl()))
                 .isEqualTo("https://hooks.example.com/keep-me-9999");
+    }
+
+    @Test
+    void aMaskedEchoSubmittedUnchangedKeepsTheStoredSecret() {
+        // The page echoes the saved address back into the field; at 脱敏/严格 that echo is
+        // dots. Saving the form untouched must not replace the URL with the mask text.
+        AlertConfig stored = new AlertConfig();
+        stored.setId(AlertConfigService.SINGLETON_ID);
+        stored.setEnabled(true);
+        stored.setWebhookUrl(crypto.encrypt("https://hooks.example.com/real-4242"));
+        when(repository.findById(AlertConfigService.SINGLETON_ID))
+                .thenReturn(Optional.of(stored));
+
+        AlertConfigForm masked = form(true);
+        masked.setWebhookUrl("https://hooks.example.com/real-4242?••••");
+        service.save(masked);
+        AlertConfigForm strict = form(true);
+        strict.setWebhookUrl("https://…");
+        service.save(strict);
+
+        ArgumentCaptor<AlertConfig> saved = ArgumentCaptor.forClass(AlertConfig.class);
+        verify(repository, org.mockito.Mockito.times(2)).save(saved.capture());
+        for (AlertConfig config : saved.getAllValues()) {
+            assertThat(crypto.decrypt(config.getWebhookUrl()))
+                    .isEqualTo("https://hooks.example.com/real-4242");
+        }
+    }
+
+    @Test
+    void theEchoedFullUrlStillHonoursTheClearSwitch() {
+        AlertConfig stored = new AlertConfig();
+        stored.setId(AlertConfigService.SINGLETON_ID);
+        stored.setWebhookUrl(crypto.encrypt("https://hooks.example.com/real-4242"));
+        when(repository.findById(AlertConfigService.SINGLETON_ID))
+                .thenReturn(Optional.of(stored));
+
+        AlertConfigForm form = form(false);
+        form.setWebhookUrl("https://hooks.example.com/real-4242");   // the FULL-level echo
+        form.setClearWebhookUrl(true);
+        service.save(form);
+
+        ArgumentCaptor<AlertConfig> saved = ArgumentCaptor.forClass(AlertConfig.class);
+        verify(repository).save(saved.capture());
+        assertThat(saved.getValue().getWebhookUrl()).isNull();
+    }
+
+    @Test
+    void theEchoedFullUrlResavedUnchangedKeepsTheStoredValue() {
+        AlertConfig stored = new AlertConfig();
+        stored.setId(AlertConfigService.SINGLETON_ID);
+        stored.setEnabled(true);
+        stored.setWebhookUrl(crypto.encrypt("https://hooks.example.com/real-4242"));
+        when(repository.findById(AlertConfigService.SINGLETON_ID))
+                .thenReturn(Optional.of(stored));
+
+        AlertConfigForm form = form(true);
+        form.setWebhookUrl("https://hooks.example.com/real-4242");
+        service.save(form);
+
+        ArgumentCaptor<AlertConfig> saved = ArgumentCaptor.forClass(AlertConfig.class);
+        verify(repository).save(saved.capture());
+        assertThat(crypto.decrypt(saved.getValue().getWebhookUrl()))
+                .isEqualTo("https://hooks.example.com/real-4242");
+    }
+
+    @Test
+    void aMaskedSecretEchoSubmittedUnchangedKeepsTheStoredSecret() {
+        AlertConfig stored = new AlertConfig();
+        stored.setId(AlertConfigService.SINGLETON_ID);
+        stored.setEnabled(true);
+        stored.setWebhookUrl(crypto.encrypt("https://hooks.example.com/real-4242"));
+        stored.setWebhookSignSecret(crypto.encrypt("dingtalk-sign-secret"));
+        when(repository.findById(AlertConfigService.SINGLETON_ID))
+                .thenReturn(Optional.of(stored));
+
+        AlertConfigForm form = form(true);
+        form.setWebhookSignSecret(AlertConfigService.SECRET_MASK);
+        service.save(form);
+
+        ArgumentCaptor<AlertConfig> saved = ArgumentCaptor.forClass(AlertConfig.class);
+        verify(repository).save(saved.capture());
+        assertThat(crypto.decrypt(saved.getValue().getWebhookSignSecret()))
+                .isEqualTo("dingtalk-sign-secret");
     }
 
     @Test
@@ -214,7 +306,7 @@ class AlertConfigServiceTest {
         when(repository.findById(AlertConfigService.SINGLETON_ID))
                 .thenReturn(Optional.of(stored));
 
-        assertThat(service.maskedUrl()).isNull();
+        // The display layer (controller) catches the undecryptable key and shows "not set".
         assertThatThrownBy(service::webhookUrlOrNull).isInstanceOf(IllegalStateException.class);
     }
 
@@ -689,5 +781,36 @@ class AlertConfigServiceTest {
         service.validateImported(config);
         assertThat(config.getSmtpSecurity()).isEqualTo(SmtpSecurity.STARTTLS);
         assertThat(config.emailEnabledOrFalse()).isTrue();
+    }
+
+    @Test
+    void theWebhookUrlEchoFollowsTheConnectionDetailsLevel() {
+        String url = "https://oapi.dingtalk.com/robot/send?access_token=tk-123";
+        assertThat(AlertConfigService.maskUrlForDisplay(url,
+                com.qqmu.jync.service.settings.ConnectionDetailsPolicy.Level.FULL))
+                .isEqualTo(url);
+        assertThat(AlertConfigService.maskUrlForDisplay(url,
+                com.qqmu.jync.service.settings.ConnectionDetailsPolicy.Level.MASKED))
+                .isEqualTo("https://oapi.dingtalk.com/robot/…?••••");
+        // Feishu/Slack keep the token in the last PATH segment — the query-only mask
+        // printed it in full.
+        assertThat(AlertConfigService.maskUrlForDisplay(
+                "https://open.feishu.cn/open-apis/bot/v2/hook/6f3a-uuid",
+                com.qqmu.jync.service.settings.ConnectionDetailsPolicy.Level.MASKED))
+                .isEqualTo("https://open.feishu.cn/open-apis/bot/v2/hook/…");
+        assertThat(AlertConfigService.maskUrlForDisplay(url,
+                com.qqmu.jync.service.settings.ConnectionDetailsPolicy.Level.STRICT))
+                .isEqualTo("https://…");
+        // A URL without a query string has no access token to hide.
+        assertThat(AlertConfigService.maskUrlForDisplay("https://hooks.example.com/x",
+                com.qqmu.jync.service.settings.ConnectionDetailsPolicy.Level.MASKED))
+                .isEqualTo("https://hooks.example.com/…");
+        // userinfo is a credential as well; it never survives the mask.
+        assertThat(AlertConfigService.maskUrlForDisplay("https://user:pw@hooks.example.com/hook/x",
+                com.qqmu.jync.service.settings.ConnectionDetailsPolicy.Level.MASKED))
+                .isEqualTo("https://hooks.example.com/hook/…");
+        assertThat(AlertConfigService.maskUrlForDisplay(null,
+                com.qqmu.jync.service.settings.ConnectionDetailsPolicy.Level.FULL))
+                .isNull();
     }
 }

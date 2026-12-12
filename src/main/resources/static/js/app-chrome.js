@@ -1038,7 +1038,9 @@
 
       // 只取卡片片段（服务端只渲染 #log-card），整页壳与内联字典不再每 5 秒重传。
       // 仍是服务端同一条 Thymeleaf 渲染路径，既没有 JSON 也没有第二份渲染逻辑。
-      var refreshUrl = window.location.href;
+      // pathname + search, not href: appending after an existing '#anchor' would put the
+      // parameter in the fragment and quietly fall back to a full-page fetch.
+      var refreshUrl = window.location.pathname + window.location.search;
       refreshUrl += (refreshUrl.indexOf('?') >= 0 ? '&' : '?') + 'fragment=log-card';
       fetch(refreshUrl, { cache: 'no-store' })
         .then(function (response) {
@@ -1398,31 +1400,43 @@
       });
     });
     var busy = false;
+    var confirmLabel = confirmBtn.textContent;
+    function setBusy(on) {
+      busy = on;
+      confirmBtn.disabled = on;
+      // 按日期删除可能要处理几十万行，接口不是瞬回的。禁用按钮而不改文案时，
+      // 整个弹窗看起来和没点一样 —— 用户会以为按钮坏了，稍等无果就去刷新。
+      confirmBtn.textContent = on ? t('log.purge.busy') : confirmLabel;
+    }
     confirmBtn.addEventListener('click', function () {
       if (busy) return;
       var day = dateInput.value;
-      if (!day) { dateInput.focus(); return; }
+      if (!day) {
+        // 之前这里是静默 return：没选日期时点「删除」没有任何反馈，用户只会
+        // 认为这个删除功能不可用。明确指出缺什么，并直接把日历面板打开。
+        toast(t('log.purge.date.required'), 'warn');
+        if (datePicker) datePicker.open(); else dateInput.focus();
+        return;
+      }
       var body = new URLSearchParams();
       body.set('date', day);
       modal.querySelectorAll('input[data-purge-scope]').forEach(function (input) {
         if (input.value) body.set(input.name, input.value);
       });
-      busy = true;
-      confirmBtn.disabled = true;
+      setBusy(true);
       postJson(url, body).then(function (res) {
-        busy = false;
-        confirmBtn.disabled = false;
         if (res && res.success) {
+          setBusy(false);
           setModalOpen('log-purge-modal', false);
           toast(res.message, 'ok');
           // 列表与计数都变了；稍等让提示被看见再刷新。
           window.setTimeout(function () { window.location.reload(); }, 900);
         } else {
+          setBusy(false);
           toast((res && res.message) || t('error.unexpected'), 'danger');
         }
       }).catch(function () {
-        busy = false;
-        confirmBtn.disabled = false;
+        setBusy(false);
         toast(t('error.network'), 'danger');
       });
     });
@@ -1468,11 +1482,6 @@
       if (e.key === 'Escape') closeAll();
     });
 
-    var logoutBtn = document.getElementById('logout-btn');
-    var logoutForm = document.getElementById('logout-form');
-    if (logoutBtn && logoutForm) {
-      logoutBtn.addEventListener('click', function () { logoutForm.submit(); });
-    }
   }
 
   /* ─── 连接健康点（数据库连接页，仅管理员） ──────────────────

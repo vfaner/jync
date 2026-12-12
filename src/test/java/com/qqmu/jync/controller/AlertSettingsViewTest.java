@@ -64,7 +64,6 @@ class AlertSettingsViewTest {
 
     private String render() throws Exception {
         when(configService.load()).thenReturn(config(true, "enc:super-secret-token-1234"));
-        when(configService.maskedUrl()).thenReturn("••••1234");
         return mvc.perform(get("/alert-settings").header("Accept-Language", "zh-CN")
                         .with(asAdmin()))
                 .andExpect(status().isOk())
@@ -79,7 +78,6 @@ class AlertSettingsViewTest {
     @Test
     void thePageShowsTheMostRecentDeliveryOutcome() throws Exception {
         when(configService.load()).thenReturn(config(true, "enc:super-secret-token-1234"));
-        when(configService.maskedUrl()).thenReturn("••••1234");
         when(notifier.lastDelivery()).thenReturn(new AlertNotifier.Delivery(
                 java.time.Instant.parse("2026-11-14T02:03:04Z"), false,
                 "errcode 93000: invalid webhook url"));
@@ -110,7 +108,6 @@ class AlertSettingsViewTest {
     @Test
     void aRejectedSaveReopensTheTabItCameFrom() throws Exception {
         when(configService.load()).thenReturn(config(true, null));
-        when(configService.maskedUrl()).thenReturn(null);
         org.mockito.Mockito.doThrow(new IllegalArgumentException("error.alert.email.port"))
                 .when(configService).save(any(AlertConfigForm.class));
 
@@ -147,7 +144,7 @@ class AlertSettingsViewTest {
                         .param("emailFrom", "jync@example.com")
                         .param("emailRecipients", "ops@example.com"))
                 .andExpect(status().is3xxRedirection())
-                .andExpect(redirectedUrl("/alert-settings#tab-email"));
+                .andExpect(redirectedUrl("/alert-settings?tab=email#tab-email"));
     }
 
     @Test
@@ -161,7 +158,7 @@ class AlertSettingsViewTest {
                         .param("webhookUrl", "https://hooks.example.com/x")
                         .param("format", "GENERIC"))
                 .andExpect(status().is3xxRedirection())
-                .andExpect(redirectedUrl("/alert-settings#tab-webhook"));
+                .andExpect(redirectedUrl("/alert-settings?tab=webhook#tab-webhook"));
     }
 
     @Test
@@ -173,7 +170,7 @@ class AlertSettingsViewTest {
                         .param("cooldownMinutes", "30")
                         .param("tab", "email"))
                 .andExpect(status().is3xxRedirection())
-                .andExpect(redirectedUrl("/alert-settings#tab-email"));
+                .andExpect(redirectedUrl("/alert-settings?tab=email#tab-email"));
     }
 
     /**
@@ -221,11 +218,63 @@ class AlertSettingsViewTest {
     }
 
     @Test
-    void theStoredWebhookSecretIsNeverRendered() throws Exception {
-        String page = render();
+    void theSavedWebhookUrlIsEchoedBackAsAStoredAddress() throws Exception {
+        // 完整（不脱敏）级别下回显完整地址：「地址填没填上」必须一眼可答。
+        when(configService.load()).thenReturn(config(true, "enc:super-secret-token-1234"));
+        when(configService.webhookUrlOrNull())
+                .thenReturn("https://oapi.dingtalk.com/robot/send?access_token=tk-123");
+        String page = mvc.perform(get("/alert-settings").header("Accept-Language", "zh-CN")
+                        .with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
 
-        assertThat(page).doesNotContain("super-secret-token");
-        assertThat(page).contains("••••1234");
+        assertThat(page).contains(
+                "value=\"https://oapi.dingtalk.com/robot/send?access_token=tk-123\"");
+    }
+
+    @Test
+    void anUndecryptableStoredUrlRendersAsNotSet() throws Exception {
+        // The key file was replaced or sync.crypto-* changed: the page must still open (it is
+        // where the address gets re-entered) and the echo simply disappears.
+        when(configService.load()).thenReturn(config(true, "enc:super-secret-token-1234"));
+        when(configService.webhookUrlOrNull()).thenThrow(new IllegalStateException("bad key"));
+        String page = mvc.perform(get("/alert-settings").header("Accept-Language", "zh-CN")
+                        .with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("id=\"webhookUrl\"");
+        assertThat(page).doesNotContain("value=\"enc:");
+    }
+
+    @Test
+    void aStoredSigningSecretIsEchoedAsAMask() throws Exception {
+        when(configService.load()).thenReturn(config(true, "enc:super-secret-token-1234"));
+        when(configService.webhookSignSecretOrNull()).thenReturn("dingtalk-sign-secret");
+        String page = mvc.perform(get("/alert-settings").header("Accept-Language", "zh-CN")
+                        .with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("value=\"••••••••\"");
+        assertThat(page).doesNotContain("dingtalk-sign-secret");
+    }
+
+    @Test
+    void theStoredPayloadFormatIsSelectedOnThePage() throws Exception {
+        // A saved 钉钉 selection must come back selected; the template's th:field selection
+        // was only covered indirectly (the service is mocked in every other test).
+        when(configService.load()).thenAnswer(invocation -> {
+            AlertConfig stored = config(true, "enc:super-secret-token-1234");
+            stored.setFormat(AlertWebhookFormat.DING_TALK);
+            return stored;
+        });
+        String page = mvc.perform(get("/alert-settings").header("Accept-Language", "zh-CN")
+                        .with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).containsPattern("value=\"DING_TALK\"[^>]*selected");
     }
 
     @Test
@@ -278,7 +327,6 @@ class AlertSettingsViewTest {
     @Test
     void aRejectedSaveComesBackWithAnExplanation() throws Exception {
         when(configService.load()).thenReturn(config(true, null));
-        when(configService.maskedUrl()).thenReturn(null);
         org.mockito.Mockito.doThrow(new IllegalArgumentException("error.alert.url.required"))
                 .when(configService).save(any(AlertConfigForm.class));
 
@@ -299,9 +347,8 @@ class AlertSettingsViewTest {
      * promise on the one path — an error — where nobody thinks to look.
      */
     @Test
-    void aRejectedSaveDoesNotEchoTheTypedUrl() throws Exception {
+    void aRejectedSaveKeepsTheTypedUrlForCorrection() throws Exception {
         when(configService.load()).thenReturn(config(true, null));
-        when(configService.maskedUrl()).thenReturn(null);
         org.mockito.Mockito.doThrow(new IllegalArgumentException("error.alert.cooldown"))
                 .when(configService).save(any(AlertConfigForm.class));
 
@@ -314,7 +361,10 @@ class AlertSettingsViewTest {
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
 
-        assertThat(page).doesNotContain("secret-token");
+        // The operator's own typed address stays on screen so fixing an unrelated field
+        // does not force a retype; stored credentials (signing secret, SMTP password) are
+        // still never rendered.
+        assertThat(page).contains("https://hooks.example.com/secret-token");
         assertThat(page).contains("重复提醒间隔必须在 5 到 1440 分钟之间");
     }
 
@@ -341,7 +391,6 @@ class AlertSettingsViewTest {
         AlertConfig withCompletion = config(true, "enc:super-secret-token-1234");
         withCompletion.setCompletionEvents("ETL_RUN_FINISHED,WORKFLOW_RUN_FINISHED");
         when(configService.load()).thenReturn(withCompletion);
-        when(configService.maskedUrl()).thenReturn("••••1234");
 
         String page = mvc.perform(get("/alert-settings").header("Accept-Language", "zh-CN")
                         .with(asAdmin()))
@@ -363,7 +412,6 @@ class AlertSettingsViewTest {
         AlertConfig withTemplate = config(true, "enc:super-secret-token-1234");
         withTemplate.setWebhookMessageTemplate("【关键词】{kind}｜{object}");
         when(configService.load()).thenReturn(withTemplate);
-        when(configService.maskedUrl()).thenReturn("••••1234");
 
         String page = mvc.perform(get("/alert-settings").header("Accept-Language", "zh-CN")
                         .with(asAdmin()))
@@ -446,7 +494,6 @@ class AlertSettingsViewTest {
         config.setEmailFrom("jync@example.com");
         config.setEmailRecipients("ops@example.com");
         when(configService.load()).thenReturn(config);
-        when(configService.maskedUrl()).thenReturn("••••1234");
         when(configService.smtpPasswordStored()).thenReturn(true);
 
         String page = mvc.perform(get("/alert-settings").header("Accept-Language", "zh-CN")
@@ -491,7 +538,6 @@ class AlertSettingsViewTest {
     @Test
     void aRejectedSaveDoesNotEchoTheTypedSmtpPassword() throws Exception {
         when(configService.load()).thenReturn(config(true, null));
-        when(configService.maskedUrl()).thenReturn(null);
         org.mockito.Mockito.doThrow(new IllegalArgumentException("error.alert.email.port"))
                 .when(configService).save(any(AlertConfigForm.class));
 
