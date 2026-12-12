@@ -663,12 +663,6 @@ public final class PgTestDecodingParser {
     }
 
     /**
-     * Convert an unquoted scalar literal to the Java type matching the JDBC type tag
-     * emitted by test_decoding (e.g. {@code int4}, {@code int8}, {@code numeric}, {@code float8}).
-     * Strings that fail to parse fall back to their raw text — never throw, because a
-     * malformed value must surface as a skipped row one level up, not crash the consumer.
-     */
-    /**
      * Lower-cased type tag with the typmod stripped ({@code numeric(10,2)} → {@code numeric}),
      * memoized per raw spelling: this runs for every unquoted value and the distinct tags of
      * a table are a handful. {@link String#replaceAll} compiles a pattern on every call.
@@ -688,6 +682,12 @@ public final class PgTestDecodingParser {
         return t;
     }
 
+    /**
+     * Convert an unquoted scalar literal to the Java type matching the JDBC type tag
+     * emitted by test_decoding (e.g. {@code int4}, {@code int8}, {@code numeric}, {@code float8}).
+     * Strings that fail to parse fall back to their raw text — never throw, because a
+     * malformed value must surface as a skipped row one level up, not crash the consumer.
+     */
     private static Object coerceByType(String raw, String type) {
         if (type == null || raw.isEmpty()) {
             return raw;

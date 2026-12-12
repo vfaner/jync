@@ -99,7 +99,8 @@ class DataSourceManagerJdbcUrlTest {
         c.setCustomUrl("jdbc:postgresql://h:5432/db?stringtype=varchar");
 
         assertThat(manager.buildJdbcUrl(c))
-                .isEqualTo("jdbc:postgresql://h:5432/db?stringtype=varchar");
+                .isEqualTo("jdbc:postgresql://h:5432/db?stringtype=varchar"
+                        + "&reWriteBatchedInserts=true");
     }
 
     @Test
@@ -115,7 +116,7 @@ class DataSourceManagerJdbcUrlTest {
         c.setCustomUrl("jdbc:gaussdb://192.168.1.10:5160/db?batchMode=on");
 
         assertThat(manager.buildJdbcUrl(c))
-                .isEqualTo("jdbc:gaussdb://192.168.1.10:5160/db?batchMode=on&blobMode=off&stringtype=unspecified");
+                .isEqualTo("jdbc:gaussdb://192.168.1.10:5160/db?batchMode=on&reWriteBatchedInserts=true&blobMode=off&stringtype=unspecified");
     }
 
     @Test
@@ -124,7 +125,7 @@ class DataSourceManagerJdbcUrlTest {
         c.setCustomUrl("jdbc:gaussdb://h:8000/db?note=xblobMode=on");
 
         assertThat(manager.buildJdbcUrl(c))
-                .isEqualTo("jdbc:gaussdb://h:8000/db?note=xblobMode=on&blobMode=off&stringtype=unspecified");
+                .isEqualTo("jdbc:gaussdb://h:8000/db?note=xblobMode=on&reWriteBatchedInserts=true&blobMode=off&stringtype=unspecified");
     }
 
     @Test
@@ -133,7 +134,7 @@ class DataSourceManagerJdbcUrlTest {
         c.setCustomUrl("jdbc:gaussdb://h:8000/db?options=a;blobMode=on");
 
         assertThat(manager.buildJdbcUrl(c))
-                .isEqualTo("jdbc:gaussdb://h:8000/db?options=a;blobMode=on&blobMode=off&stringtype=unspecified");
+                .isEqualTo("jdbc:gaussdb://h:8000/db?options=a;blobMode=on&reWriteBatchedInserts=true&blobMode=off&stringtype=unspecified");
     }
 
     @Test
@@ -142,7 +143,7 @@ class DataSourceManagerJdbcUrlTest {
         c.setCustomUrl("jdbc:gaussdb://h:8000/db?currentSchema=public;");
 
         assertThat(manager.buildJdbcUrl(c))
-                .isEqualTo("jdbc:gaussdb://h:8000/db?currentSchema=public;&blobMode=off&stringtype=unspecified");
+                .isEqualTo("jdbc:gaussdb://h:8000/db?currentSchema=public;&reWriteBatchedInserts=true&blobMode=off&stringtype=unspecified");
     }
 
     @Test
@@ -151,7 +152,7 @@ class DataSourceManagerJdbcUrlTest {
         c.setCustomUrl("jdbc:gaussdb://h:8000/db;batchMode=on");
 
         assertThat(manager.buildJdbcUrl(c)).isEqualTo(
-                "jdbc:gaussdb://h:8000/db;batchMode=on;blobMode=off;stringtype=unspecified");
+                "jdbc:gaussdb://h:8000/db;batchMode=on;reWriteBatchedInserts=true;blobMode=off;stringtype=unspecified");
     }
 
     @Test
@@ -160,7 +161,7 @@ class DataSourceManagerJdbcUrlTest {
         c.setCustomUrl("jdbc:gaussdb://h:8000/db;stringtype=varchar");
 
         assertThat(manager.buildJdbcUrl(c)).isEqualTo(
-                "jdbc:gaussdb://h:8000/db;stringtype=varchar;blobMode=off");
+                "jdbc:gaussdb://h:8000/db;stringtype=varchar;reWriteBatchedInserts=true;blobMode=off");
     }
 
     @Test

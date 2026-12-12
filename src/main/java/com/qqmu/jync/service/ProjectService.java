@@ -2369,6 +2369,7 @@ public class ProjectService {
             // Drop the runner's per-project state (queued rerun, attempt count, stop epoch,
             // heartbeat marker) so a reused id cannot inherit a ghost cycle.
             taskRunner.forget(projectId);
+            evictAdvisory(projectId);
             auditService.record(AuditAction.PROJECT_DELETE,
                     AuditDetail.of("audit.detail.projectDelete", project.getName()));
         }
@@ -2524,6 +2525,11 @@ public class ProjectService {
 
     private final Map<String, CachedAdvisory> advisoryCache =
             new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Drops every advisory answer (a connection's schema/host may have changed). */
+    public void evictAllAdvisory() {
+        advisoryCache.clear();
+    }
 
     /** Drops the advisory probe answers of one project (its config just changed). */
     private void evictAdvisory(Long projectId) {

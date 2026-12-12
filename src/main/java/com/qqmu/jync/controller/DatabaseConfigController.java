@@ -286,6 +286,7 @@ public class DatabaseConfigController {
             service.save(form.toEntity(), rawPassword, rawMinerPassword, AccessGuard.current());
             if (projectService != null && form.getId() != null) {
                 projectService.evictSourceObjects(form.getId());
+                projectService.evictAllAdvisory();
             }
             flash.addFlashAttribute("message", "msg.connection.saved");
             // Land on the tab the new/edited row lives in; the list defaults to SOURCE.
@@ -308,6 +309,7 @@ public class DatabaseConfigController {
             service.delete(id, AccessGuard.current());
             if (projectService != null) {
                 projectService.evictSourceObjects(id);
+                projectService.evictAllAdvisory();
             }
             flash.addFlashAttribute("message", "msg.connection.deleted");
         } catch (IllegalArgumentException | IllegalStateException e) {

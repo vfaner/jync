@@ -40,6 +40,7 @@ public class MessagesScriptController {
             throws IOException {
         Locale locale = request.getLocale();
         String language = request.getParameter("lang");
+        boolean languageInKey = false;
         if (StringUtils.hasText(language)) {
             // The page's own locale decides the body: the URL is the cache key, so it must be
             // the only input besides the build token. Only the two shipped bundles are
@@ -47,8 +48,10 @@ public class MessagesScriptController {
             String tag = language.trim().toLowerCase(Locale.ROOT);
             if (tag.startsWith("zh")) {
                 locale = Locale.SIMPLIFIED_CHINESE;
+                languageInKey = true;
             } else if (tag.startsWith("en")) {
                 locale = Locale.ENGLISH;
+                languageInKey = true;
             }
         }
         // Pass the locale explicitly: WebContext(IWebExchange) takes the thread-bound
@@ -60,6 +63,12 @@ public class MessagesScriptController {
         String script = templateEngine.process("js/messages", context);
         response.setCharacterEncoding("UTF-8");
         response.setContentType("application/javascript;charset=UTF-8");
+        if (!languageInKey) {
+            // Without lang the body follows Accept-Language, which is NOT part of the URL;
+            // the static filter would otherwise mark it immutable and a shared cache could
+            // serve Chinese copy to an English page. Direct hits stay uncached.
+            response.setHeader("Cache-Control", "private, no-cache");
+        }
         response.getWriter().write(script);
     }
 }

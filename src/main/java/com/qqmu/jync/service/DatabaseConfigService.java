@@ -297,11 +297,6 @@ public class DatabaseConfigService {
     }
 
     /**
-     * Loading an arbitrary jar executes its static initializers as the Jync service account.
-     * Operators may configure built-in drivers, but naming a jar file is an administrator
-     * action (the same boundary the system-config import already has).
-     */
-    /**
      * A custom driver class name is loaded reflectively (static initializers included), so
      * changing it is as powerful as changing the jar path: admin-only.
      */
@@ -319,6 +314,11 @@ public class DatabaseConfigService {
         throw new IllegalArgumentException("error.connection.driver.adminOnly");
     }
 
+    /**
+     * Loading an arbitrary jar executes its static initializers as the Jync service account.
+     * Operators may configure built-in drivers, but naming a jar file is an administrator
+     * action (the same boundary the system-config import already has).
+     */
     private static void requireAdminForCustomJar(DatabaseConfig config, String storedJarPath,
                                                  AccessGuard actor) {
         if (config == null || actor == null) {

@@ -370,6 +370,7 @@ public class DataSourceManager {
             }
         }
         url = disableTinyIntBooleanCollapse(appendExtraParams(url, config));
+        url = enableBatchRewrites(url);
         url = disableGaussDbBlobMode(url);
         url = forceUnspecifiedStrings(url);
         url = disableStreamingResultTimeout(url);
@@ -379,6 +380,51 @@ public class DataSourceManager {
         rejectDangerousUrlProperties(url, config.getName());
         rejectSelfMetadataStore(url, config.getName());
         return url;
+    }
+
+    /**
+     * Adds the driver's batch-rewrite flag to a custom URL that does not carry one. The
+     * presets already include it; a pasted {@code jdbc:mysql://…} or
+     * {@code jdbc:postgresql://…} silently lost it, so every {@code executeBatch()} went back
+     * to one network round trip per row. An explicit value (including {@code false}) wins.
+     */
+    static String enableBatchRewrites(String url) {
+        if (url == null) {
+            return null;
+        }
+        String lower = url.toLowerCase(java.util.Locale.ROOT);
+        String key;
+        if (lower.startsWith("jdbc:mysql:") || lower.startsWith("jdbc:mariadb:")
+                || lower.startsWith("jdbc:oceanbase:")) {
+            key = "rewriteBatchedStatements";
+        } else if (lower.startsWith("jdbc:postgresql:")
+                || lower.startsWith("jdbc:kingbase8:")
+                || lower.startsWith("jdbc:opengauss:")
+                || lower.startsWith("jdbc:highgo:")
+                || lower.startsWith("jdbc:vastbase:")
+                || lower.startsWith("jdbc:gaussdb:")) {
+            key = "reWriteBatchedInserts";
+        } else {
+            return url;
+        }
+        if (hasUrlParameter(url, key)) {
+            return url;
+        }
+        String separator = url.indexOf('?') >= 0 ? "&" : (url.indexOf(';') >= 0 ? ";" : "?");
+        return url + separator + key + "=true";
+    }
+
+    private static boolean hasUrlParameter(String url, String key) {
+        // Both separator styles exist in the bundled products; tokens from the scheme/host
+        // portion simply never match the property name.
+        for (String token : url.split("[?&;]")) {
+            int eq = token.indexOf('=');
+            String name = (eq >= 0 ? token.substring(0, eq) : token).trim();
+            if (name.equalsIgnoreCase(key)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
