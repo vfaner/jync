@@ -251,6 +251,13 @@
                     <groupId>org.apache.rocketmq</groupId>
                     <artifactId>rocketmq-rocksdb</artifactId>
                 </exclusion>
+                <!-- rocketmq-logback-classic shades the whole slf4j-api it needs (52/52
+                     classes overlap); shipping both duplicates every shaded class and only
+                     the jar order decides which copy loads. -->
+                <exclusion>
+                    <groupId>io.github.aliyunmq</groupId>
+                    <artifactId>rocketmq-slf4j-api</artifactId>
+                </exclusion>
                 <exclusion>
                     <groupId>org.rocksdb</groupId>
                     <artifactId>rocksdbjni</artifactId>
