@@ -133,7 +133,7 @@ AI 只做**助手**，不参与同步链路：未启用供应商时不产生任�
 | 内存 / 磁盘 | 堆建议 ≥ 512MB，磁盘预留 ≥ 1GB |
 | 工作目录 | `./data`（元数据库 / 密钥 / TLS 证书）与 `./logs` |
 
-从 [Gitee Releases](https://gitee.com/super_rgh/jync/releases/latest) 或 [GitHub Releases](https://github.com/vfaner/jync/releases/latest) 下载 `jync.jar`；源码构建执行 `mvn clean package -DskipTests`，产物为 `target/jync.jar`。
+从[官网下载页](https://jync.qqmu.com/download.html)（GitHub 不可达时可用）、[Gitee Releases](https://gitee.com/super_rgh/jync/releases/latest) 或 [GitHub Releases](https://github.com/vfaner/jync/releases/latest) 下载 `jync.jar`；源码构建执行 `mvn clean package -DskipTests`，产物为 `target/jync.jar`。
 
 ### 1. JAR（默认 H2）
 
@@ -243,6 +243,12 @@ com.qqmu.jync
 
 ## 参与贡献
 
+Jync 的全部能力免费开源：没有付费版，也不做功能阉割。如果它帮到了你，欢迎 **[赞助支持](https://jync.qqmu.com/donate.html)**，让这个开源免费项目继续走下去。
+
+- **反馈与建议**：通过下方任一渠道联系；附上版本号、操作步骤和相关日志，能更快定位问题。
+- **提交代码**：PR 欢迎；动手前先开个 issue 对一下方案，避免方向不一致白做。
+- **点个 Star**：不花钱的支持同样重要，Star ⭐ 能让更多人发现 Jync。
+
 | 渠道 | 账号 |
 |---|---|
 | QQ | [817094](https://wpa.qq.com/msgrd?v=3&uin=817094&site=qq&menu=yes) / [2912167928](https://wpa.qq.com/msgrd?v=3&uin=2912167928&site=qq&menu=yes) |
@@ -250,8 +256,6 @@ com.qqmu.jync
 | 微信 | qqmu66 |
 | 邮箱 | [vfaner@88.com](mailto:vfaner@88.com) |
 | 官网 | <https://jync.qqmu.com> |
-
-问题反馈、功能建议与 PR 欢迎通过以上任一渠道联系；如果 Jync 对你有帮助，欢迎点一个 **Star** ⭐。
 
 ## 开源协议
 

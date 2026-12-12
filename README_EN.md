@@ -229,7 +229,7 @@ Jync runs as a single `jync.jar` with embedded H2 by default. MySQL, PostgreSQL,
 | Memory / disk | heap ≥ 512 MB, about 1 GB free disk |
 | Working directory | `./data` (metadata / keys / TLS) and `./logs` |
 
-Download `jync.jar` from [Gitee Releases](https://gitee.com/super_rgh/jync/releases/latest) or [GitHub Releases](https://github.com/vfaner/jync/releases/latest); build from source with `mvn clean package -DskipTests` (artifact: `target/jync.jar`).
+Download `jync.jar` from the [official download page](https://jync.qqmu.com/download.html) (useful when GitHub is unreachable), [Gitee Releases](https://gitee.com/super_rgh/jync/releases/latest) or [GitHub Releases](https://github.com/vfaner/jync/releases/latest); build from source with `mvn clean package -DskipTests` (artifact: `target/jync.jar`).
 
 ### 1. JAR with embedded H2
 
@@ -350,6 +350,12 @@ Real-database `*IT` suites need Docker; commands are in the verification matrix.
 
 ## Contributing
 
+Every Jync feature is free and open source — no paid tier, no feature gating. If Jync saves you time, please consider **[sponsoring the project](https://jync.qqmu.com/donate.html)** so it can keep going.
+
+- **Bugs and ideas**: reach us through any channel below; the version, steps to reproduce and relevant logs get you a faster answer.
+- **Code**: PRs are welcome. Opening an issue first to agree on the approach saves everyone a rewrite.
+- **A star**: a free way to help — it makes Jync easier for others to find.
+
 | Channel | Account |
 |---|---|
 | QQ | [817094](https://wpa.qq.com/msgrd?v=3&uin=817094&site=qq&menu=yes) / [2912167928](https://wpa.qq.com/msgrd?v=3&uin=2912167928&site=qq&menu=yes) |
@@ -357,8 +363,6 @@ Real-database `*IT` suites need Docker; commands are in the verification matrix.
 | WeChat | qqmu66 |
 | Email | [vfaner@88.com](mailto:vfaner@88.com) |
 | Website | <https://jync.qqmu.com> |
-
-Bug reports, feature requests and PRs are welcome. If Jync helps you, a **Star** ⭐ is appreciated.
 
 ## License
 
