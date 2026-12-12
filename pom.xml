@@ -7,7 +7,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>4.1.2</version>
+        <version>4.1.3</version>
         <relativePath/>
     </parent>
 
@@ -30,6 +30,17 @@
         <maven.compiler.source>17</maven.compiler.source>
         <maven.compiler.target>17</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <!-- 2026-12 依赖安全复核：Boot 4.1.3 之外仍需单独覆盖的补丁版本（BOM 落后）：
+             Tomcat 11.0.30（11.0.27 命中 upgrade/CGI/ExpiresFilter 等）、pgjdbc 42.7.15
+             （42.7.14 命中 Bind 残留 SQL 注入与 TLS 未强制）、mssql-jdbc 13.6.3
+             （<13.6.0 存在 Always Encrypted 校验绕过）、Hibernate 7.4.18
+             （json_* HQL 注入修于 7.4.17）、MongoDB 5.17.0、DB2 12.1.5.0_special_89304。 -->
+        <tomcat.version>11.0.30</tomcat.version>
+        <postgresql.version>42.7.15</postgresql.version>
+        <mssql-jdbc.version>13.6.3.jre11</mssql-jdbc.version>
+        <hibernate.version>7.4.18.Final</hibernate.version>
+        <mongodb.version>5.17.0</mongodb.version>
+        <db2-jdbc.version>12.1.5.0_special_89304</db2-jdbc.version>
         <!-- JVM args for the forked test JVM; the lob-memory-it profile sets a small heap
              so PostgresToOracleLobIT proves the LOB read path does not buffer whole values. -->
         <jync.test.jvmArgs></jync.test.jvmArgs>
@@ -72,6 +83,19 @@
                 <groupId>at.yawk.lz4</groupId>
                 <artifactId>lz4-java</artifactId>
                 <version>1.16.0</version>
+            </dependency>
+            <!-- 2026-12 OSV：zstd-jni 1.5.6-4 命中解压 OOB read/缓冲泄漏
+                 （修于 1.6.0-1）；Kafka 4.x 自带的 1.5.7 线也不够，必须显式钉住。 -->
+            <dependency>
+                <groupId>com.github.luben</groupId>
+                <artifactId>zstd-jni</artifactId>
+                <version>1.6.0-2</version>
+            </dependency>
+            <!-- fastjson2（RocketMQ 传递）2.0.63 无新洞，2.0.66 为当前补丁版。 -->
+            <dependency>
+                <groupId>com.alibaba.fastjson2</groupId>
+                <artifactId>fastjson2</artifactId>
+                <version>2.0.66</version>
             </dependency>
             <!-- MariaDB Connector/J 3.5.10 的四个告警（XA/LOAD DATA/字符集/堆分配）
                  均在 3.5.11 修复；4.x 为大版本，先留 3.5 线。 -->
@@ -206,7 +230,6 @@
         <dependency>
             <groupId>org.apache.kafka</groupId>
             <artifactId>kafka-clients</artifactId>
-            <version>3.9.2</version>
         </dependency>
         <!--
           RocketMQ target/source uses the classic remoting client. Its published POMs drag
@@ -386,7 +409,7 @@
         <dependency>
             <groupId>com.oracle.database.xml</groupId>
             <artifactId>xmlparserv2_sans_jaxp_services</artifactId>
-            <version>23.26.3.0.0</version>
+            <version>${oracle-database.version}</version>
             <scope>runtime</scope>
         </dependency>
         <dependency>
@@ -400,7 +423,7 @@
         <dependency>
             <groupId>org.opengauss</groupId>
             <artifactId>opengauss-jdbc</artifactId>
-            <version>6.0.0-og</version>
+            <version>7.0.0-og</version>
             <scope>runtime</scope>
         </dependency>
         <dependency>
@@ -427,7 +450,7 @@
         <dependency>
             <groupId>com.highgo</groupId>
             <artifactId>HgdbJdbc</artifactId>
-            <version>6.2.4</version>
+            <version>6.2.5</version>
             <scope>runtime</scope>
         </dependency>
         <dependency>

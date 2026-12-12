@@ -653,6 +653,10 @@ public class DataSourceManager {
             // lifecycle interceptors: same "name a class from the URL" shape as the above.
             "SSLFACTORY", "SSLHOSTNAMEVERIFIER", "SSLPASSWORDCALLBACK",
             "CONNECTIONLIFECYCLEINTERCEPTORS",
+            // openGauss's LogFactory instantiates a class named by the "logger" property
+            // (CVE-2026-111440 class of issue), and Kingbase/HighGo forks take a class name
+            // through socketFactoryArg — same "name a class from the URL" shape.
+            "LOGGER", "SOCKETFACTORYARG",
             // Credentials belong in the encrypted username/password columns; a plaintext
             // user/password in extraParams or a custom URL would defeat the at-rest crypto.
             "USER", "PASSWORD", "PASSWD", "PWD", "SECRET", "TOKEN", "APIKEY", "API_KEY",

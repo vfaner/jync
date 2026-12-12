@@ -30,7 +30,6 @@ import com.qqmu.jync.model.KafkaSourceOffset;
 import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.model.SyncSourceKind;
-import com.qqmu.jync.model.SyncTargetKind;
 import com.qqmu.jync.repository.KafkaSourceOffsetRepository;
 import com.qqmu.jync.repository.KafkaTargetRepository;
 import com.qqmu.jync.service.cdc.CdcRuntimeStats;
@@ -598,7 +597,9 @@ public class KafkaSourceManager {
         private void seekToCommitted(KafkaConsumer<String, String> opened) {
             try {
                 for (TopicPartition partition : opened.assignment()) {
-                    OffsetAndMetadata committed = opened.committed(partition);
+                    // Kafka 4.x removed the single-partition overload; ask for the one-key set.
+                    OffsetAndMetadata committed = opened.committed(java.util.Set.of(partition))
+                            .get(partition);
                     if (committed != null) {
                         opened.seek(partition, committed.offset());
                         continue;
