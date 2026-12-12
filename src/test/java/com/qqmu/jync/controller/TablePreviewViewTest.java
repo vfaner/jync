@@ -148,11 +148,10 @@ class TablePreviewViewTest {
      */
     @Test
     void thePreviewModalTitleAndSideLabelsAreInTheJsDictionary() throws Exception {
-        String html = render();
+        String html = messagesTemplate();
 
-        assertThat(html).contains("'preview.title': \"Preview\"");
-        assertThat(html).contains("'preview.source': \"Source\"");
-        assertThat(html).contains("'preview.target': \"Target\"");
+        // Values are resolved per request by /js/messages.js; the template carries keys only.
+        assertThat(html).contains("'preview.title':", "'preview.source':", "'preview.target':");
     }
 
     @Test
@@ -198,17 +197,11 @@ class TablePreviewViewTest {
      */
     @Test
     void theContentAuditLabelsAreInTheJsDictionary() throws Exception {
-        String html = render();
+        String html = messagesTemplate();
 
-        assertThat(html).contains("'contentAudit.running': \"Sampling rows and comparing values...\"");
-        assertThat(html).contains("'contentAudit.status.MISMATCH': \"Content differs\"");
-        assertThat(html).contains("'contentAudit.reason.never-synced': "
-                + "\"This table has no sync record yet; run a sync first\"");
-        assertThat(html).contains("'contentAudit.summary': "
-                + "\"{0} sampled, {1} matched, {2} differ, {3} missing on target\"");
-        assertThat(html).contains("'previewCheck.summary': "
-                + "\"{0} row(s) compared: {1} match, {2} differ, {3} missing on target\"");
-        assertThat(html).contains("'preview.metaSource': \"Source: {0}\"");
+        assertThat(html).contains("'contentAudit.running':", "'contentAudit.status.MISMATCH':",
+                "'contentAudit.reason.never-synced':", "'contentAudit.summary':",
+                "'previewCheck.summary':", "'preview.metaSource':");
     }
 
     @Test
@@ -273,12 +266,16 @@ class TablePreviewViewTest {
      */
     @Test
     void theRowCountStatusLabelsAreInTheJsDictionary() throws Exception {
-        String html = render();
+        String html = messagesTemplate();
 
-        assertThat(html).contains("'rowcount.checking': \"Counting...\"");
-        assertThat(html).contains("'rowcount.consistent': \"Consistent\"");
-        assertThat(html).contains("'rowcount.mismatch': \"Mismatch\"");
-        assertThat(html).contains("'rowcount.timeout': \"Timed out\"");
-        assertThat(html).contains("'rowcount.badgeClean': \"{0} checked, all consistent\"");
+        assertThat(html).contains("'rowcount.checking':", "'rowcount.consistent':",
+                "'rowcount.mismatch':", "'rowcount.timeout':", "'rowcount.badgeClean':");
+    }
+
+    /** The browser dictionary's source template (served as /js/messages.js). */
+    private static String messagesTemplate() throws Exception {
+        return java.nio.file.Files.readString(
+                java.nio.file.Path.of("src/main/resources/templates/js/messages.html"),
+                java.nio.charset.StandardCharsets.UTF_8);
     }
 }

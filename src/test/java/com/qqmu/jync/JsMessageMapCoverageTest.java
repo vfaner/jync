@@ -32,7 +32,8 @@ import org.junit.jupiter.api.Test;
  */
 class JsMessageMapCoverageTest {
 
-    private static final Path LAYOUT = Path.of("src/main/resources/templates/layout.html");
+    /** The dictionary template served as /js/messages.js (no longer inline in layout). */
+    private static final Path LAYOUT = Path.of("src/main/resources/templates/js/messages.html");
 
     /*
      * UpgradeApiController is here for the two keys its ok() bodies carry. Its refusals are
@@ -310,7 +311,7 @@ class JsMessageMapCoverageTest {
         String html = Files.readString(LAYOUT, StandardCharsets.UTF_8);
         Matcher block = Pattern.compile(
                 "window\\.JyncMessages\\s*=\\s*\\{(.*?)\\n\\s*};", Pattern.DOTALL).matcher(html);
-        assertThat(block.find()).as("layout.html defines window.JyncMessages").isTrue();
+        assertThat(block.find()).as("templates/js/messages.html defines window.JyncMessages").isTrue();
         return block.group(1);
     }
 

@@ -360,9 +360,9 @@ class SettingsVersionCardViewTest {
         // 轮询有上限：两分钟后停手并提示手动刷新，不能每秒一直打接口。
         // 文案本身会在内联 JS 字典里做 Unicode 转义，这里只钉住键存在；
         // 中英两份 bundle 的键一致性由 I18nBundleParityTest 兜底。
-        assertThat(page).contains("msg.upgrade.restartTimeout");
+        assertThat(messagesTemplate()).contains("msg.upgrade.restartTimeout");
         // 重启收尾时 app.js 从新版本登录页的字典里取成功文案，字典缺了会显示原始 key。
-        assertThat(page).contains("msg.upgrade.success");
+        assertThat(messagesTemplate()).contains("msg.upgrade.success");
     }
 
     @Test
@@ -498,5 +498,12 @@ class SettingsVersionCardViewTest {
 
         mvc.perform(get("/settings").locale(Locale.SIMPLIFIED_CHINESE).with(as(UserRole.VIEWER)))
                 .andExpect(status().isOk());
+    }
+
+    /** The browser dictionary's source template (served as /js/messages.js). */
+    private static String messagesTemplate() throws Exception {
+        return java.nio.file.Files.readString(
+                java.nio.file.Path.of("src/main/resources/templates/js/messages.html"),
+                java.nio.charset.StandardCharsets.UTF_8);
     }
 }

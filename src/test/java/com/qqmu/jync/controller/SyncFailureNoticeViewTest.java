@@ -85,10 +85,8 @@ class SyncFailureNoticeViewTest {
 
     @Test
     void theToastBundleCarriesTheFailureKeys() throws Exception {
-        String page = render();
-
-        assertThat(page).contains("'msg.sync.completed.errors'", "'msg.sync.errors.hint'");
-        assertThat(page).doesNotContain("??msg.sync");
+        assertThat(messagesTemplate())
+                .contains("'msg.sync.completed.errors'", "'msg.sync.errors.hint'");
     }
 
     @Test
@@ -107,5 +105,12 @@ class SyncFailureNoticeViewTest {
 
     private static String chinese(String key) {
         return ResourceBundle.getBundle("i18n.messages", Locale.SIMPLIFIED_CHINESE).getString(key);
+    }
+
+    /** The browser dictionary's source template (served as /js/messages.js). */
+    private static String messagesTemplate() throws Exception {
+        return java.nio.file.Files.readString(
+                java.nio.file.Path.of("src/main/resources/templates/js/messages.html"),
+                java.nio.charset.StandardCharsets.UTF_8);
     }
 }

@@ -421,9 +421,7 @@ class DatabaseConfigFormViewTest {
     void jsMessageBundleCarriesAllCdcCheckKeys() throws Exception {
         // 连接测试结果由 app.js 用 window.JyncMessages 翻译;Oracle/PG/SQLServer 的
         // check key 没进这本字典,页面就显示 cdc.check.ORACLE_SOURCE 这种 raw key。
-        String page = html(mvc.perform(get("/databases/new").with(as(UserRole.ADMIN)))
-                .andExpect(status().isOk()));
-        assertThat(page).contains(
+        assertThat(messagesTemplate()).contains(
                 "'cdc.probe.title.oracle'", "'cdc.probe.title.postgres'",
                 "'cdc.probe.title.sqlserver'", "'cdc.probe.title.target'",
                 "'cdc.check.ORACLE_SOURCE'", "'cdc.check.CDB_MINING_MODE'",
@@ -431,8 +429,8 @@ class DatabaseConfigFormViewTest {
                 "'cdc.check.TARGET_DDL_PRIVILEGES'",
                 "'cdc.check.PG_SOURCE'", "'cdc.check.PG_WAL_LEVEL'",
                 "'cdc.check.MSSQL_SOURCE'", "'cdc.check.MSSQL_CDC_DB_ENABLED'");
-        // properties 缺 key 时 Thymeleaf 内联会输出 ??cdc.check.XXX_zh_CN??
-        assertThat(page).doesNotContain("??cdc.");
+        // 值由 /js/messages.js 在请求时从资源包解析；缺 key 的防护在
+        // JsMessageMapCoverageTest（两份 bundle 与字典模板逐键比对）。
     }
 
     @Test
@@ -682,5 +680,12 @@ class DatabaseConfigFormViewTest {
         assertThat(extractInput(page, "customUrl")).contains("disabled");
         assertThat(extractInput(page, "customJarPath")).contains("disabled");
         assertThat(extractInput(page, "customDriver")).contains("disabled");
+    }
+
+    /** The browser dictionary's source template (served as /js/messages.js). */
+    private static String messagesTemplate() throws Exception {
+        return java.nio.file.Files.readString(
+                java.nio.file.Path.of("src/main/resources/templates/js/messages.html"),
+                java.nio.charset.StandardCharsets.UTF_8);
     }
 }
