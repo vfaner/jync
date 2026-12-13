@@ -291,9 +291,10 @@ public class SyncProperties {
      * Keyed tables stop adding {@code OR cursor IS NULL} once the cursor column holds more
      * NULL rows than this (probed once per table): those rows were delivered when they were
      * written; re-reading millions of them every poll is worse than leaving new NULL-cursor
-     * rows to a full reload. 0 removes the cap.
+     * rows to a full reload. 0 (the default) removes the cap: dropping NULL-cursor rows
+     * from the window is silent data loss, so the cap is opt-in.
      */
-    private long nullCursorMaxRows = 100_000L;
+    private long nullCursorMaxRows = 0L;
 
     /** Tables without a usable cursor column are full-compared only below this row count. */
     private long fullCompareMaxRows = 20000L;

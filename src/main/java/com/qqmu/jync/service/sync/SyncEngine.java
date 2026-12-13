@@ -1042,9 +1042,14 @@ public class SyncEngine {
      * skipped because recurring FULL_COMPARE on them is skipped after the one-time seed.
      */
     private void warnOversizedFullCompareTables(DatabaseMeta sourceMeta, SyncContext ctx) {
-        boolean projectFullCompare = ctx.getConfig().isSyncData()
-                && ctx.getConfig().getCaptureStrategyOrDefault()
-                        == CaptureStrategy.FULL_COMPARE;
+        if (!ctx.getConfig().isSyncData()
+                || ctx.getConfig().getCaptureStrategyOrDefault().isLogCdc()) {
+            // These advisories describe recurring polling cycles; a log-CDC baseline or a
+            // structure-only project never runs them.
+            return;
+        }
+        boolean projectFullCompare = ctx.getConfig().getCaptureStrategyOrDefault()
+                == CaptureStrategy.FULL_COMPARE;
         long limit = properties.getFullCompareMaxRows();
         long intervalMs = FullCompareLoadEstimator.effectiveIntervalMs(
                 ctx.getConfig(), properties.getPollInterval());

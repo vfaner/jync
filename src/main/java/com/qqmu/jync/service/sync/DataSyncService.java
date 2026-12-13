@@ -1801,7 +1801,7 @@ public class DataSyncService {
         // The lag itself is keyed-table only: replaying margin rows into a keyless target
         // duplicates them, which is the bug this used to cause every cycle.
         long lagCap = properties.getSafetyLagMaxRows();
-        if (lagCap > 0 && stats.read > lagCap) {
+        if (table.hasPrimaryKey() && lagCap > 0 && stats.read > lagCap) {
             // A dense boundary second (or a large catch-up window) would otherwise be
             // re-read every poll forever. Persist the watermark and let the audit cover
             // late commits in this window.

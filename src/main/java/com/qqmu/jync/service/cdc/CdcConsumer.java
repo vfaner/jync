@@ -14,6 +14,7 @@ import java.util.TreeMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -116,6 +117,14 @@ public final class CdcConsumer implements ManagedCdcConsumer {
     private int groupTxns;
     private long groupRows;
     private ScheduledExecutorService groupTimer;
+    /** Layout signatures of every transaction in the open group (position metadata). */
+    private Map<String, String> groupLayouts = new java.util.LinkedHashMap<>();
+    /**
+     * Set when a group apply/commit fails. Until the stream reconnects, no new group may be
+     * opened: its later commit would advance the persisted position past the rolled-back
+     * group, permanently skipping those rows.
+     */
+    private volatile boolean groupPoisoned;
     private final BindingSupplier supplier;
 
     /** Cross-thread stop flag: requestStop is called from manager/scheduler threads. */
@@ -751,6 +760,8 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                                 table, e.toString());
                     }
                 });
+        handler.keepJsonInline(ctx.resolveTargetFamily()
+                == com.qqmu.jync.model.DatabaseType.DialectFamily.MYSQL);
         handler.seedCurrentFile(lastFile);   // mid-file resume: no ROTATE for this file
         handler.attachClient(client);                            // R1:choke 时自行断连
         // A committed transaction that touched no tracked table still moves the log
@@ -800,6 +811,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         client.registerLifecycleListener(new BinaryLogClient.AbstractLifecycleListener() {
             @Override
             public void onConnect(BinaryLogClient client) {
+                groupPoisoned = false;                           // a replay starts from the last persisted position
                 stats.setConnected(true);
                 // C3:吞吐窗口从真实建流时刻起算;连上即宣告上一次失败已成历史——
                 // 面板上的 lastError 随之清空(null,模板据此隐藏整行),瞬态故障
@@ -884,12 +896,16 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             classifyFailure(projectId, e);
             throw e;
         }
-        commitSuccess(projectId, changes, mark);
+        commitSuccess(projectId, layoutSignatures(changes), mark);
     }
 
     /** Applies a transaction into the open group transaction (no commit yet). */
     private void applyToGroup(List<CdcEventStreamHandler.TableChange> changes,
                               CdcPositionMark mark) throws SQLException {
+        if (groupPoisoned) {
+            throw new SQLException("CDC group commit failed; waiting for the stream to"
+                    + " reconnect and replay from the last persisted position");
+        }
         long projectId = project.getId();
         if (groupTarget == null) {
             try {
@@ -903,11 +919,13 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             applyChanges(groupTarget, changes);
         } catch (SQLException | RuntimeException e) {
             rollbackGroupQuietly();
+            groupPoisoned = true;
             classifyFailure(projectId, e);
             throw e;
         }
         groupMark = mark;
         groupLastChanges = changes;
+        groupLayouts.putAll(layoutSignatures(changes));
         groupTxns++;
         groupRows += rowCount(changes);
     }
@@ -928,11 +946,12 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 // The transaction is already unusable; the failure below is the one to report.
             }
             resetGroup();
+            groupPoisoned = true;
             classifyFailure(project.getId(), e);
             throw e;
         }
         target.close();
-        commitSuccess(project.getId(), groupLastChanges, groupMark);
+        commitSuccess(project.getId(), groupLayouts, groupMark);
         resetGroup();
     }
 
@@ -940,6 +959,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         groupTarget = null;
         groupMark = null;
         groupLastChanges = List.of();
+        groupLayouts = new java.util.LinkedHashMap<>();
         groupTxns = 0;
         groupRows = 0L;
     }
@@ -988,13 +1008,13 @@ public final class CdcConsumer implements ManagedCdcConsumer {
     }
 
     /** Data-first position/stats after a landed commit (one transaction or one group). */
-    private void commitSuccess(long projectId, List<CdcEventStreamHandler.TableChange> changes,
+    private void commitSuccess(long projectId, Map<String, String> layouts,
                                CdcPositionMark mark) {
         ctx.requireLease();                                  // 丢租约 → 位点不动,接管方重放
         String file = mark.getFile() != null ? mark.getFile() : lastFile;
         if (file != null) {
             positionStore.advance(projectId, file, mark.getPos(), mark.getGtidSet(),
-                    layoutSignatures(changes), supplier.consumeDdlSeen());
+                    layouts, supplier.consumeDdlSeen());
             stats.recordPosition(file, mark.getPos(), mark.getGtidSet());
             lastFile = file;
         } else {
@@ -1147,14 +1167,14 @@ public final class CdcConsumer implements ManagedCdcConsumer {
          * persisted layouts would flag tables the DDL never touched. Checks resume at the
          * next connection, which reloads layouts from the position.
          */
-        private boolean ddlSeen;
+        private final AtomicBoolean ddlSeen = new AtomicBoolean();
 
         @Override
         public void beginStream(String persistedLayoutSignatures) {
             Map<String, String> decoded = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
             decoded.putAll(CdcPositionStore.decodeLayoutSignatures(persistedLayoutSignatures));
             persistedLayouts = Collections.unmodifiableMap(decoded);
-            ddlSeen = false;
+            ddlSeen.set(false);
             cache.clear();                       // 连接从位点重放:必须按当前 catalog 重读
             missing.clear();
         }
@@ -1222,7 +1242,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
          * {@link #ddlSeen}). A null signature cannot be compared and passes.
          */
         private void verifyLayoutAgainstPosition(CdcTableBinding binding) {
-            if (ddlSeen || !binding.isApplicable() || binding.getLayoutSignature() == null) {
+            if (ddlSeen.get() || !binding.isApplicable() || binding.getLayoutSignature() == null) {
                 return;
             }
             String expected = persistedLayouts.get(
@@ -1241,15 +1261,14 @@ public final class CdcConsumer implements ManagedCdcConsumer {
          * so every untouched table's entry may now describe a layout that no longer exists.
          */
         boolean consumeDdlSeen() {
-            boolean seen = ddlSeen;
-            ddlSeen = false;
-            return seen;
+            // getAndSet: the group-flush timer and the reader thread both consume it.
+            return ddlSeen.getAndSet(false);
         }
 
         @Override
         public void invalidate(String database, String table) {
             if (database == null) {
-                ddlSeen = true;                                  // 之后的 catalog 已新于旧镜像
+                ddlSeen.set(true);                               // 之后的 catalog 已新于旧镜像
                 cache.clear();                                   // DDL:全清(Review Focus #1)
                 missing.clear();
             } else {

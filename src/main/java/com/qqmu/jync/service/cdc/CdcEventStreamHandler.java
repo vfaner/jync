@@ -158,6 +158,17 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
      * oversized value, closed on every path that clears the buffer.
      */
     private volatile CdcLobSpiller spiller;
+    /**
+     * MySQL targets reject a streamed JSON value ("binary" charset), so JSON columns must be
+     * materialized whole. The binlog handler owns its spiller; the other engines pass this
+     * through {@link CdcSpillerHolder}.
+     */
+    private volatile boolean keepJsonInline;
+
+    /** True when the target cannot bind a streamed JSON parameter (MySQL family). */
+    void keepJsonInline(boolean value) {
+        this.keepJsonInline = value;
+    }
 
     /**
      * Table name -> compiled column rules for the spiller, shared across this cycle's
@@ -1042,7 +1053,8 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         if (spillStore == null || spillThresholdBytes <= 0) {
             return CdcLobSpiller.disabled();
         }
-        current = new CdcLobSpiller(spillStore, spillThresholdBytes, config, spillCleansers);
+        current = new CdcLobSpiller(spillStore, spillThresholdBytes, config, spillCleansers,
+                keepJsonInline);
         spiller = current;
         return current;
     }

@@ -93,10 +93,43 @@ public class MySQLMetadataReader extends GenericMetadataReader {
             collation = collations.get(tableName.toLowerCase(java.util.Locale.ROOT));
         }
         if (collation != null && !collation.isBlank()) {
-            table.setCollation(collation);
-            table.setCharset(charsetOf(collation));
+            String tableCharset = charsetOf(collation);
+            // A mixed-charset table cannot be represented by one target default: inheriting
+            // latin1/gbk while a column is explicitly utf8mb4 makes Chinese/emoji values
+            // fail on the target. Fall back to utf8mb4 for that table (the pre-feature
+            // behavior); uniform tables keep their source charset/collation.
+            if (hasMixedColumnCharsets(conn, schema, tableName, tableCharset)) {
+                log.debug("MySQL table {}.{} mixes column charsets; target keeps utf8mb4"
+                        + " instead of inheriting {}", schema, tableName, tableCharset);
+            } else {
+                table.setCollation(collation);
+                table.setCharset(tableCharset);
+            }
         }
         return table;
+    }
+
+    /** Any character column whose charset differs from the table default. */
+    private boolean hasMixedColumnCharsets(Connection conn, String schema,
+                                                  String tableName, String tableCharset) {
+        String catalog = catalogFor(conn, schema);
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS"
+                        + " WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?"
+                        + " AND CHARACTER_SET_NAME IS NOT NULL"
+                        + " AND CHARACTER_SET_NAME <> ?")) {
+            ps.setString(1, catalog == null ? schema : catalog);
+            ps.setString(2, tableName);
+            ps.setString(3, tableCharset);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1) > 0;
+            }
+        } catch (SQLException e) {
+            log.debug("Could not inspect column charsets of {}.{} ({}); keeping the table"
+                    + " charset", schema, tableName, e.getMessage());
+            return false;
+        }
     }
 
     /** MySQL names a collation after its charset: utf8mb4_0900_ai_ci -> utf8mb4. */
