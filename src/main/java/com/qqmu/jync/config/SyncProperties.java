@@ -515,8 +515,20 @@ public class SyncProperties {
      * or the staging table); the client URL must allow local infile (presets do) and the
      * server must have {@code local_infile=ON}. Any failure automatically falls back to the
      * ordinary batched INSERT for the rest of the table. Disable to force the batch path.
+     *
+     * <p>流式大字段不再禁用 LOAD DATA：渲染 TSV 时按
+     * {@link #mysqlLoadDataStreamLobMaxBytes} 逐个物化（可重放值读落盘文件，一次性值
+     * 直接读源流），超限值落盘后该表余下行走批量 INSERT。
      */
     private boolean mysqlLoadDataBaseline = true;
+
+    /**
+     * LOAD DATA 渲染 TSV 时单个流式值最多物化多少字节（TEXT 按字符计）。与 COPY /
+     * BulkCopy 同一口径：可重放值读落盘文件、一次性值直接读源流；超过上限的值落盘后
+     * 该表余下的行回落到批量 INSERT。0 = 流式字段一律不物化，含流式字段的表不进入
+     * LOAD DATA（旧行为）。
+     */
+    private long mysqlLoadDataStreamLobMaxBytes = 8L * 1024 * 1024;
 
     /**
      * 首次全量装载期间临时删除目标表的非唯一索引，装载结束后按原定义重建（v2.8.0，

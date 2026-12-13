@@ -488,6 +488,14 @@ public class OracleDialect extends AbstractSqlDialect {
     }
 
     @Override
+    public boolean bindsEmptyBinaryAsLob() {
+        // An empty RAW is NULL in Oracle. The BLOB rescue is independent of the text
+        // rescue's documentation-oriented toggle: losing a non-null empty binary is a
+        // data change, not a formatting preference.
+        return true;
+    }
+
+    @Override
     public boolean requiresServerSideLob() {
         return true;
     }

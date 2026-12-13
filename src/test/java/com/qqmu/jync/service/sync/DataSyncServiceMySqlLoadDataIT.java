@@ -117,8 +117,41 @@ class DataSyncServiceMySqlLoadDataIT {
         }
     }
 
+    @Test
+    void aStreamedTextColumnIsMaterializedForLoadData() throws Exception {
+        // A CLOB/TEXT column used to disqualify the whole table (the text file cannot take
+        // a live LobValue). With the cap enabled the value is materialized, LOAD DATA is
+        // kept, and the same rows land.
+        try (Connection source = h2Source("CLOB");
+             Connection target = DriverManager.getConnection(url(),
+                     MYSQL.getUsername(), MYSQL.getPassword())) {
+            try (Statement st = target.createStatement()) {
+                st.execute("DROP TABLE IF EXISTS ORDERS");
+                st.execute("CREATE TABLE ORDERS (ID BIGINT PRIMARY KEY, ORDER_NO VARCHAR(32),"
+                        + " AMOUNT DECIMAL(10,2), ACTIVE TINYINT(1), NOTE TEXT)");
+            }
+            DataSyncService.TableSyncResult result =
+                    run(source, target, false, ordersMeta(Types.CLOB));
+
+            assertThat(result.isSuccess()).as(result.getError()).isTrue();
+            // A materialization failure would set the fallback notice; the fast path must
+            // have rendered the streamed value, not disabled itself.
+            assertThat(result.getNotice()).isNull();
+            assertThat(targetRows(target)).containsExactly(
+                    "1|a|1.50|1|a\tb\nc\\d",
+                    "2||2.50|0|",
+                    "3|three|3.50|1|null");
+        }
+    }
+
     private DataSyncService.TableSyncResult run(Connection source, Connection target,
                                                 boolean bulkMerge) throws Exception {
+        return run(source, target, bulkMerge, ordersMeta());
+    }
+
+    private DataSyncService.TableSyncResult run(Connection source, Connection target,
+                                                boolean bulkMerge, TableMeta meta)
+            throws Exception {
         SyncProperties properties = new SyncProperties();
         properties.setChunkSize(0);
         properties.setFullLoadBatchSize(2);
@@ -150,17 +183,21 @@ class DataSyncServiceMySqlLoadDataIT {
                 mock(ChunkCheckpointRepository.class));
         CursorStrategy strategy = CursorStrategy.identity("ID", Types.BIGINT,
                 "numeric primary key");
-        return service.syncTable(source, target, ordersMeta(), strategy,
+        return service.syncTable(source, target, meta, strategy,
                 new SyncProgress(), ctx);
     }
 
     private static Connection h2Source() throws Exception {
+        return h2Source("VARCHAR(100)");
+    }
+
+    private static Connection h2Source(String noteType) throws Exception {
         Connection conn = DriverManager.getConnection(
                 "jdbc:h2:mem:mysql_load_src;DB_CLOSE_DELAY=-1", "sa", "");
         try (Statement st = conn.createStatement()) {
             st.execute("DROP TABLE IF EXISTS ORDERS");
             st.execute("CREATE TABLE ORDERS (ID BIGINT PRIMARY KEY, ORDER_NO VARCHAR(32),"
-                    + " AMOUNT DECIMAL(10,2), ACTIVE BOOLEAN, NOTE VARCHAR(100))");
+                    + " AMOUNT DECIMAL(10,2), ACTIVE BOOLEAN, NOTE " + noteType + ")");
             st.execute("INSERT INTO ORDERS VALUES (1, 'a', 1.50, true, 'a\tb\nc\\d')");
             st.execute("INSERT INTO ORDERS VALUES (2, '', 2.50, false, '')");
             st.execute("INSERT INTO ORDERS VALUES (3, 'three', 3.50, true, NULL)");
@@ -184,6 +221,10 @@ class DataSyncServiceMySqlLoadDataIT {
     }
 
     private static TableMeta ordersMeta() {
+        return ordersMeta(Types.VARCHAR);
+    }
+
+    private static TableMeta ordersMeta(int noteType) {
         ColumnMeta id = new ColumnMeta();
         id.setName("ID");
         id.setJdbcType(Types.BIGINT);
@@ -198,7 +239,7 @@ class DataSyncServiceMySqlLoadDataIT {
         active.setJdbcType(Types.BOOLEAN);
         ColumnMeta note = new ColumnMeta();
         note.setName("NOTE");
-        note.setJdbcType(Types.VARCHAR);
+        note.setJdbcType(noteType);
         TableMeta table = new TableMeta();
         table.setName("ORDERS");
         table.setColumns(List.of(id, orderNo, amount, active, note));

@@ -195,10 +195,14 @@ public final class CdcEventApplier {
         // Reused for bind types and A-compatibility blob columns; the UPDATE statements are
         // built per distinct column set below (there are at most a handful per transaction).
         CdcWritePlanCache.UpsertPlan base = plans.upsertPlan(binding, targetColumns, targetConn);
+        // base.columns is the WRITABLE projection: target generated/computed columns are
+        // already omitted there. Building the UPDATE from targetColumns would name them and
+        // fail with the very error the filter exists to avoid.
+        List<String> writableColumns = base.columns;
         Map<List<String>, List<Map<String, Object>>> groups = new LinkedHashMap<>();
         for (Map<String, Object> row : rows) {
-            List<String> present = new ArrayList<>(targetColumns.size());
-            for (String column : targetColumns) {
+            List<String> present = new ArrayList<>(writableColumns.size());
+            for (String column : writableColumns) {
                 if (row.containsKey(column)) {
                     present.add(column);
                 }

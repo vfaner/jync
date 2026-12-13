@@ -136,6 +136,7 @@ CDC 回放依赖主键定位目标行。没有主键的表无法安全地应用 
 - 缺口列恰好是**主键或唯一键**时无法裁剪，回放会连续失败，项目仍会停摆并提示人工处理；这是有意的——继续写只会写错行。
 - **目标库进程级故障不累计 strike**：Connection refused / Communications link failure 一类（目标库进程 down、端口未监听）按退避重试，任务显示异常并带最近错误，目标库恢复后**自动续跑**，不需要人工重新启用，也不会累计 APPLY_STRIKE_OUT；其余写入失败（死锁、盘满、值被拒）仍按连续 5 次停摆待人工。因此「多任务同时异常 + Connection refused」的第一嫌疑是目标库宿主自身 outage（OOM kill、重启、盘满、防火墙）：Jync 的写入负载只会造成慢或超时，不会造成「连接被拒」，排查请看该时间窗目标库 error log 与宿主 dmesg / df。
 - 删列、收紧类型造成的历史数据损失无法由补齐恢复；补齐只负责「DDL 执行后尚未回放的行值」。
+- **目标表预建的生成列/计算列**：写入列表会自动省略目标目录标记为 generated/computed 的列（`IS_GENERATEDCOLUMN=YES`），由目标按自己的表达式计算，避免 PostgreSQL「cannot insert a non-DEFAULT value」、MySQL 3105、SQL Server 271、Oracle ORA-54013 这类整表写入失败。主键列不会被省略（没有可绑定的值，保留明确报错）。若源端同名列的语义与目标表达式不同，Jync 不会比对两者，请自行保证一致。
 - **MySQL binlog：DDL 漂移会被发现并停车，而不是写错列**。binlog 行镜像按位置编码，值属于哪一列只由事件期的列序决定。Jync 在每份位点里记下本事务解码所用的列序指纹（列名的 SHA-256，大小写不敏感）：重启时若当前结构已对不上（消费者停机期间跑过 DDL），或流里某份 TABLE_MAP 的列数 / 列名（源库开启 `binlog_row_metadata=FULL` 时）与当前结构不符，任务会停在错误上并提示**重建基线**，而不是把值写进相邻的列。只改类型、不改列名的 DDL 不会触发（位置没有变化）。
 - 上述检查有一个已知盲区：源库使用默认的 `binlog_row_metadata=MINIMAL`（不携带列名）时，**列数不变**的重命名 / 换序 DDL 无法被识别；此外，从未被任何已提交事务触及过的表也没有可比较的指纹。若会在停机窗口内做这类 DDL，请改完结构后直接重建基线，或让源库开启 `binlog_row_metadata=FULL`。
 
@@ -147,6 +148,7 @@ CDC 回放依赖主键定位目标行。没有主键的表无法安全地应用 
 - **Oracle LogMiner**：行外（out-of-line）LOB 在 `SQL_REDO` 中没有取值。`sync.cdc.logminer.missing-lob-policy` 默认 `skip`：跳过该变更、计数并在状态面板与限流告警中可见；设为 `fail` 会在第一条此类变更处停住且不推进位点。
 - **PostgreSQL**：`test_decoding` 无法还原**未被修改的 TOAST 大字段**。这类 UPDATE 会整行跳过（绝不写入占位值），按表计数并限流告警。要覆盖这类表，请使用轮询 / 全表比对，或接受该列的滞后。
 - **PostgreSQL 数组列**：逻辑解码给出的是数组的文本表示（如 `{1,2,3}`，含空格的元素按 `{"a b"}` 形式带引号）。Jync 按该文本原样写入：PG 系目标列由服务端按数组字面量解析回 `integer[]`/`text[]`（连接串已带 `stringtype=unspecified`），其他目标存为文本。基线与 CDC 两条路径的取值一致；数组元素内部的空白、引号与反斜杠转义都保留。
+- **Oracle 的非空空二进制值**：Oracle 没有零长度 RAW，`setBytes(new byte[0])` 会写成 NULL。目标列是 BLOB 时 Jync 改用零长度临时 BLOB，保留非空空值（NOT NULL 也能通过）；目标列是 RAW（结构同步给较窄的 `BINARY/VARBINARY` 源列建的列）时 Oracle 本身无法表示非空空值，只能落成 NULL。需要保留空值时请把该目标列建成 BLOB。
 - **MySQL `TIMESTAMP` 的时区表示取决于部署**：基线读取服务器会话显示的墙钟文本，CDC 读取 binlog 里的绝对时刻。JVM 时区与源库会话时区一致时两者写出的值相同（容器镜像默认都按 UTC 对齐）；不一致时同一行可能相差一个时区偏移。请让两端时区保持一致，或把该列交给轮询。MySQL 零日期（`0000-00-00`）基线按字面写入，CDC 则转成 NULL 并计数；目标列不接受零日期时请先清洗源数据。
 - 其他引擎的大字段行为受源库日志配置（如 `binlog_row_image`）与目标库绑定上限影响，部署前应做一次真实数据验证。
 

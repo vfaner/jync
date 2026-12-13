@@ -127,6 +127,10 @@ public class DataSyncService {
     private final Set<String> sentinelCursorNotices =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
+    /** Tables already told that a target generated column is omitted from the write list. */
+    private final Set<String> generatedColumnNotices =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     /**
      * Projects already told that their source cannot sample keys (MySQL 5.7 and its kin), so
      * the explanation appears once instead of on every table of every full load.
@@ -197,6 +201,9 @@ public class DataSyncService {
     private final Map<String, CachedBlobColumns> unicodeTextColumnsByTable =
             new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, CachedBlobColumns> blobColumnsByTable =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    /** Target generated/computed columns, cached like the blob set (same dictionary read). */
+    private final Map<String, CachedBlobColumns> generatedColumnsByTable =
             new java.util.concurrent.ConcurrentHashMap<>();
 
     private record CachedBlobColumns(Set<String> names, long at) {
@@ -815,12 +822,14 @@ public class DataSyncService {
         guardVerdicts.keySet().removeIf(key -> key.startsWith(pipePrefix));
         cursorScales.keySet().removeIf(key -> key.startsWith(pipePrefix));
         blobColumnsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
+        generatedColumnsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
         unicodeTextColumnsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
         copyLatches.keySet().removeIf(key -> key.startsWith(pipePrefix));
         packetCappedBatch.keySet().removeIf(key -> key.startsWith(pipePrefix));
         reusableStagingTables.keySet().removeIf(key -> key.startsWith(pipePrefix));
         stagingUnavailableUntil.keySet().removeIf(key -> key.startsWith(pipePrefix));
         sentinelCursorNotices.removeIf(key -> key.startsWith(pipePrefix));
+        generatedColumnNotices.removeIf(key -> key.startsWith(prefix));
     }
 
     /** Cached schema-wide table sizes, used only to size a full-load chunk. */
@@ -3443,6 +3452,45 @@ public class DataSyncService {
                 List<String> columns = JdbcRowMapper.columnNames(md);
                 List<Integer> jdbcTypes = JdbcRowMapper.columnTypes(md);
                 List<String> typeNames = JdbcRowMapper.columnTypeNames(md);
+                // A target column the catalog marks generated/computed cannot be named in
+                // an INSERT/UPDATE (PostgreSQL "cannot insert a non-DEFAULT value", MySQL
+                // 3105, SQL Server 271, Oracle ORA-54013). The target computes it, so omit
+                // it from the WRITE list. The read plan keeps every source column — it
+                // addresses the result set by ordinal — and the projection is applied to
+                // sqlColumns/bindOrder only. A generated PRIMARY KEY stays in the write
+                // list: there is no valid value to bind, and the existing hard error names
+                // it instead of silently mis-keying the upsert.
+                Set<String> generatedTargets =
+                        generatedTargetColumns(targetConn, ctx, targetTable);
+                List<String> writtenColumns = columns;
+                if (!generatedTargets.isEmpty()) {
+                    List<String> kept = new ArrayList<>(columns.size());
+                    List<String> dropped = new ArrayList<>();
+                    for (String name : columns) {
+                        boolean generated = generatedTargets.contains(
+                                name.toUpperCase(java.util.Locale.ROOT));
+                        boolean key = pkColumns.stream()
+                                .anyMatch(pk -> pk.equalsIgnoreCase(name));
+                        if (generated && !key) {
+                            dropped.add(name);
+                        } else {
+                            kept.add(name);
+                        }
+                    }
+                    if (!dropped.isEmpty()) {
+                        String notice = projectScope(ctx) + ":generated:" + targetTable;
+                        if (generatedColumnNotices.add(notice)) {
+                            log.warn("Target table {} declares generated column(s) {}; writes"
+                                    + " omit them and the target computes their values",
+                                    targetTable, dropped);
+                        }
+                        writtenColumns = kept;
+                    }
+                }
+                Set<String> writtenUpper = new HashSet<>(writtenColumns.size());
+                for (String name : writtenColumns) {
+                    writtenUpper.add(name.toUpperCase(java.util.Locale.ROOT));
+                }
                 // Target metadata by name, so a column's type can be refined by the dialect:
                 // a text LOB lands in a CLOB and must be bound (and null-typed) as one.
                 Map<String, ColumnMeta> metaByColumn = new HashMap<>();
@@ -3456,10 +3504,10 @@ public class DataSyncService {
                         && !hasCaseOnlyDuplicates(columns)
                         ? targetColumnSpellings(targetConn, ctx, targetTable, columns)
                         : Map.of();
-                List<String> sqlColumns = columns;
+                List<String> sqlColumns = writtenColumns;
                 List<String> sqlPkColumns = pkColumns;
                 if (!spellings.isEmpty()) {
-                    sqlColumns = columns.stream()
+                    sqlColumns = writtenColumns.stream()
                             .map(c -> spellings.getOrDefault(
                                     c.toUpperCase(java.util.Locale.ROOT), c))
                             .toList();
@@ -3478,13 +3526,19 @@ public class DataSyncService {
                 // needs typed markers (DB2 MERGE, SQL0418) can wrap each placeholder in CAST.
                 Map<String, String> declarationByColumn = new HashMap<>();
                 for (int i = 0; i < columns.size(); i++) {
+                    String sourceName = columns.get(i);
+                    String upper = sourceName.toUpperCase(java.util.Locale.ROOT);
+                    if (!writtenUpper.contains(upper)) {
+                        continue;             // target computes this generated column
+                    }
                     int effectiveType = effectiveTargetType(ctx.effectiveSourceType(), jdbcTypes.get(i),
                             typeNames.get(i), md.getPrecision(i + 1));
-                    ColumnMeta columnMeta = metaByColumn.get(
-                            columns.get(i).toUpperCase(java.util.Locale.ROOT));
-                    typeByColumn.put(sqlColumns.get(i), bindTypeFor(targetDialect, columnMeta,
+                    ColumnMeta columnMeta = metaByColumn.get(upper);
+                    String targetName = spellings.isEmpty() ? sourceName
+                            : spellings.getOrDefault(upper, sourceName);
+                    typeByColumn.put(targetName, bindTypeFor(targetDialect, columnMeta,
                             ctx.effectiveSourceType(), effectiveType, typeNames.get(i)));
-                    precisionScaleByColumn.put(sqlColumns.get(i),
+                    precisionScaleByColumn.put(targetName,
                             bulkPrecisionScale(targetDialect, columnMeta,
                                     ctx.effectiveSourceType(), effectiveType,
                                     md.getPrecision(i + 1), md.getScale(i + 1)));
@@ -3493,7 +3547,7 @@ public class DataSyncService {
                                 ctx.effectiveSourceType());
                         String castable = mapped == null ? null : targetDialect.castType(mapped);
                         if (castable != null) {
-                            declarationByColumn.put(sqlColumns.get(i), castable);
+                            declarationByColumn.put(targetName, castable);
                         }
                     }
                 }
@@ -3748,7 +3802,11 @@ public class DataSyncService {
                         // their values are byte[] and the text file cannot carry them.
                         && !hasVendorBinary(typeNames)
                         && blobColumns.isEmpty()
-                        && !readPlan.mayStreamLobValue()
+                        // Same contract as COPY/BulkCopy: streamed values are materialized
+                        // up to the cap, so an ordinary TEXT column no longer disqualifies
+                        // the whole table. A cap of 0 keeps the old "batch only" behavior.
+                        && (properties.getMysqlLoadDataStreamLobMaxBytes() > 0
+                                || !readPlan.mayStreamLobValue())
                         && !hasTemporalWithZone(jdbcTypes)
                         && !copyLatch(ctx, targetTable).broken();
                 // Oracle 直接路径：装饰首趟 INSERT 捷径语句为 APPEND_VALUES（提示是建议
@@ -4225,6 +4283,37 @@ public class DataSyncService {
         return names;
     }
 
+    /**
+     * Target columns the catalog marks generated/computed. Empty on any metadata failure:
+     * the column then stays in the write list and the target's own error surfaces, exactly
+     * as before this filter existed.
+     */
+    private Set<String> generatedTargetColumns(Connection targetConn, SyncContext ctx,
+                                               String targetTable) {
+        if (ctx.getTargetConfig() == null) {
+            return Set.of();
+        }
+        String key = ctx.projectId() + "|" + ctx.getTargetSchema() + "|"
+                + targetTable.toUpperCase(java.util.Locale.ROOT) + "|" + targetDbId(ctx);
+        long now = System.currentTimeMillis();
+        CachedBlobColumns cached = generatedColumnsByTable.get(key);
+        if (cached != null && now - cached.at() < GUARD_VERDICT_TTL_MS) {
+            return cached.names();
+        }
+        Set<String> names;
+        try {
+            names = TargetTableVerifier.generatedColumnsByUpperName(targetConn,
+                    ctx.getTargetSchema(), targetTable,
+                    ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase());
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not read the target generated columns of {} ({}); they stay in"
+                    + " the write list", targetTable, e.toString());
+            names = Set.of();
+        }
+        generatedColumnsByTable.put(key, new CachedBlobColumns(names, now));
+        return names;
+    }
+
     /** Target NVARCHAR/NCHAR columns, cached like the A-compatibility blob set. */
     private Set<String> unicodeTextColumns(Connection targetConn, SyncContext ctx,
                                            String targetTable) {
@@ -4439,12 +4528,13 @@ public class DataSyncService {
                         if (LobValues.requiresImmediateExecution(value)) {
                             immediate = true;
                             if (value instanceof com.qqmu.jync.service.lob.LobValue lob
-                                    && lob.length() <= 0) {
+                                    && lob.length() < 0) {
                                 // A one-shot stream whose length is unknown used to be
                                 // charged 0, so a table of large values could accumulate a
                                 // multi-GB transaction. Charge a conservative floor: it
                                 // still batches ordinary values, but bounds the transaction
                                 // to the configured byte budget instead of the row count.
+                                // length() == 0 is a known empty value and is not charged.
                                 rowBytes += 1L << 20;
                             }
                         }
@@ -4746,6 +4836,8 @@ public class DataSyncService {
         List<Map<String, Object>> spare = new ArrayList<>(batchSize);
         Map<String, Object> row = newRow(spare);
         boolean loadDataBroken = false;
+        boolean streamedColumns = readPlan.mayStreamLobValue();
+        long lobMaxBytes = properties.getMysqlLoadDataStreamLobMaxBytes();
         long bufferedBytes = 0L;
         // The row count alone cannot bound wide inline rows: a 2000-row buffer of
         // VARCHAR(65000) columns is hundreds of MB before the TSV is even rendered.
@@ -4760,6 +4852,25 @@ public class DataSyncService {
             long read = System.nanoTime();
             throughput.recordRead(read - mark);
             cleanser.apply(row);
+            if (streamedColumns) {
+                // The TSV needs plain values, and the batched fallback has no immediate-
+                // execution path: materialize what fits the cap (a one-shot is read
+                // exactly once) and spill the rest so it stays replayable BEFORE the
+                // cursor moves. Once a value overflows, LOAD DATA is disabled for the
+                // table — but the remaining rows must still be materialized, because they
+                // will be bound by the batched writer after rs.next().
+                if (!materializeCopyLobs(row, sqlColumns, lobMaxBytes,
+                        spillStore().directory()) && !loadDataBroken) {
+                    loadDataBroken = true;
+                    copyLatch.breakCopy("a streamed LOB value exceeds"
+                            + " sync.mysql-load-data-stream-lob-max-bytes or is not"
+                            + " replayable");
+                    stats.notice = "MySQL LOAD DATA was disabled for the rest of this table ("
+                            + copyLatch.breakReason() + "); rows fall back to batched INSERT";
+                    log.warn("MySQL LOAD DATA disabled for project {}: {}",
+                            ctx.projectId(), copyLatch.breakReason());
+                }
+            }
             buffered.add(row);
             bufferedBytes += rowBytes(row, sqlColumns);
             row = newRow(spare);
@@ -5097,7 +5208,7 @@ public class DataSyncService {
                 }
             } catch (IOException e) {
                 throw new SQLException("Failed to materialize a streamed value of " + column
-                        + " for COPY", e);
+                        + " for the bulk writer", e);
             }
         }
         return allMaterialized;

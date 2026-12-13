@@ -100,7 +100,7 @@ final class CdcWritePlanCache {
     private UpsertPlan buildUpsertPlan(CdcTableBinding binding, List<String> columns,
                                        Connection targetConn) {
         SqlDialect dialect = ctx.getTargetDialect();
-        List<String> kept = List.copyOf(columns);
+        List<String> kept = keepWritable(binding, columns, targetConn);
         List<String> pkColumns = List.copyOf(binding.pkNames());
         Map<String, Integer> types = new LinkedHashMap<>(binding.typeByColumn(
                 dialect, ctx.effectiveSourceType()));
@@ -124,6 +124,45 @@ final class CdcWritePlanCache {
         List<String> bindOrder = List.copyOf(dialect.upsertBindOrder(kept, pkColumns));
         return new UpsertPlan(binding.getTargetTable(), kept, pkColumns, types, blobColumns,
                 sql, bindOrder, false, null, List.of());
+    }
+
+    /**
+     * The source columns that may be named in the target's INSERT/UPDATE. A target column
+     * the catalog marks generated/computed rejects every write (PostgreSQL "cannot insert a
+     * non-DEFAULT value", MySQL 3105, SQL Server 271, Oracle ORA-54013); omitting it lets the
+     * target compute the value and keeps the stream alive. Primary-key columns are never
+     * dropped: the upsert would lose its match target, so the existing hard error stays.
+     */
+    private List<String> keepWritable(CdcTableBinding binding, List<String> columns,
+                                      Connection targetConn) {
+        if (ctx.getTargetConfig() == null || columns.isEmpty()) {
+            return List.copyOf(columns);
+        }
+        Set<String> generated;
+        try {
+            generated = TargetTableVerifier.generatedColumnsByUpperName(targetConn,
+                    ctx.getTargetSchema(), binding.getTargetTable(),
+                    ctx.getTargetConfig().effectiveType(),
+                    ctx.targetPreservesIdentifierCase());
+        } catch (SQLException | RuntimeException e) {
+            return List.copyOf(columns);
+        }
+        if (generated.isEmpty()) {
+            return List.copyOf(columns);
+        }
+        Set<String> keys = new java.util.HashSet<>();
+        for (String pk : binding.pkNames()) {
+            keys.add(pk.toUpperCase(Locale.ROOT));
+        }
+        List<String> kept = new ArrayList<>(columns.size());
+        for (String column : columns) {
+            String upper = column.toUpperCase(Locale.ROOT);
+            if (generated.contains(upper) && !keys.contains(upper)) {
+                continue;
+            }
+            kept.add(column);
+        }
+        return kept.isEmpty() ? List.copyOf(columns) : List.copyOf(kept);
     }
 
     /**

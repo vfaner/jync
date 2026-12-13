@@ -206,6 +206,25 @@ class TargetTableVerifierTest {
     }
 
     @Test
+    void generatedColumnsAreReportedForTheWriteFilter() throws SQLException {
+        // A computed target column rejects every INSERT/UPDATE that names it. The write
+        // path asks this set and omits those columns, letting the target compute them.
+        createTarget("CREATE TABLE T (A INT, B INT, TOTAL INT GENERATED ALWAYS AS (A + B))");
+
+        assertThat(TargetTableVerifier.generatedColumnsByUpperName(conn, null, "T",
+                DatabaseType.H2, false))
+                .containsExactly("TOTAL");
+    }
+
+    @Test
+    void aTableWithoutGeneratedColumnsReportsNone() throws SQLException {
+        createTarget("CREATE TABLE T (A INT, B INT)");
+
+        assertThat(TargetTableVerifier.generatedColumnsByUpperName(conn, null, "T",
+                DatabaseType.H2, false)).isEmpty();
+    }
+
+    @Test
     void preserveCaseFindsAnOracleTargetCreatedWithTheSourceSpelling() throws SQLException {
         // The project option creates the table quoted exactly as the source spells it. The
         // catalog lookup must not fold that name, otherwise every column looks missing and

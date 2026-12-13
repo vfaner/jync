@@ -127,13 +127,18 @@ public final class LobBinder {
                 // size; there is no server-side temporary LOB to create here.
                 return false;
             }
-            if (bytes.length <= dialect.maxInlineBinaryBindBytes()) {
+            // Oracle's zero-length RAW is NULL: an empty byte[] has to travel as an empty
+            // temporary BLOB or the target stores NULL (and NOT NULL rejects it).
+            boolean emptyNeedsLob = bytes.length == 0 && dialect.bindsEmptyBinaryAsLob();
+            if (!emptyNeedsLob && bytes.length <= dialect.maxInlineBinaryBindBytes()) {
                 return false;
             }
             Blob blob = ps.getConnection().createBlob();
             boolean bound = false;
             try {
-                blob.setBytes(1, bytes);
+                if (bytes.length > 0) {
+                    blob.setBytes(1, bytes);
+                }
                 ps.setBlob(index, blob);
                 bound = true;
             } finally {

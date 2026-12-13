@@ -149,9 +149,15 @@ public final class ColumnCleanser {
             return row;
         }
         for (Rule rule : rules) {
-            String key = findKey(row, rule.column());
-            if (key == null) {
-                continue;
+            // The row is keyed by the metadata's spelling, so the common case is an exact
+            // hit. The case-insensitive scan only runs when it misses — previously every
+            // rule scanned every column of every row.
+            String key = rule.column();
+            if (!row.containsKey(key)) {
+                key = findKey(row, key);
+                if (key == null) {
+                    continue;
+                }
             }
             Object value = row.get(key);
             if (!(value instanceof String)) {

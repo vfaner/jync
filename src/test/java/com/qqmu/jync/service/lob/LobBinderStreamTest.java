@@ -99,6 +99,24 @@ class LobBinderStreamTest {
     }
 
     @Test
+    void oracleKeepsANonNullEmptyBinaryAsAnEmptyBlob() throws Exception {
+        // Oracle has no zero-length RAW: setBytes(new byte[0]) binds NULL. A zero-length
+        // temporary BLOB keeps the source's non-null empty value (and satisfies NOT NULL).
+        PreparedStatement ps = mock(PreparedStatement.class);
+        Connection conn = mock(Connection.class);
+        Blob blob = mock(Blob.class);
+        when(ps.getConnection()).thenReturn(conn);
+        when(conn.createBlob()).thenReturn(blob);
+
+        assertThat(LobBinder.bind(ps, 1, new byte[0], Types.BLOB, new OracleDialect(),
+                LobBinder.NOOP)).isTrue();
+
+        verify(conn).createBlob();
+        verify(ps).setBlob(1, blob);
+        verify(blob, never()).setBytes(anyInt(), any(byte[].class));
+    }
+
+    @Test
     void postgresGetsTheReaderWithItsKnownLength() throws Exception {
         PreparedStatement ps = mock(PreparedStatement.class);
         LobValue value = LobValues.text("hello");

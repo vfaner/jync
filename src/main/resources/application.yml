@@ -502,6 +502,8 @@ sync:
   # URL 仍受安全过滤保护）；需要服务端 local_infile=ON，
   # 失败自动回落批量 INSERT。关闭即强制批量，也不再注入该驱动属性。
   mysql-load-data-baseline: true
+  # LOAD DATA 单个流式值最多物化多少字节；0 = 流式字段一律不物化（含流式字段的表走批量）。
+  mysql-load-data-stream-lob-max-bytes: 8388608
   # BulkCopy 单个流式值最多物化多少字节；0 = 流式字段一律不物化。
   mssql-bulk-stream-lob-max-bytes: 8388608
   # BulkCopy 段缓冲达到该字节数就提前提交；0 = 只按批次行数切段。

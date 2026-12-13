@@ -186,6 +186,16 @@ public interface SqlDialect {
     }
 
     /**
+     * Whether an empty {@code byte[]} bound to a binary LOB must be sent as an empty BLOB
+     * rather than bytes. Oracle has no zero-length RAW: {@code setBytes(new byte[0])} lands
+     * as NULL, so a non-null empty value would be lost (and a NOT NULL BLOB would reject
+     * it). A zero-length temporary BLOB keeps it non-null.
+     */
+    default boolean bindsEmptyBinaryAsLob() {
+        return false;
+    }
+
+    /**
      * Returns this dialect with the empty-string LOB rescue switched on or off, for
      * {@code sync.lob.oracle-empty-string-as-empty-clob}. Dialects that have no rescue
      * return themselves unchanged; the ones that do carry the choice into every instance

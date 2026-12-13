@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -189,6 +190,89 @@ public final class TargetTableVerifier {
             names.put(e.getKey(), e.getValue().typeName());
         }
         return names;
+    }
+
+    /**
+     * Upper-cased names of target columns the dictionary marks generated/computed
+     * ({@code IS_GENERATEDCOLUMN}). Writing such a column is rejected by every product
+     * (PostgreSQL "cannot insert a non-DEFAULT value", MySQL 3105, SQL Server 271,
+     * Oracle ORA-54013), so the write path omits them and lets the target compute the
+     * value. Only an explicit YES/TRUE counts: a driver that cannot answer leaves the
+     * column in the write list exactly as before.
+     */
+    public static Set<String> generatedColumnsByUpperName(Connection conn, String schema,
+                                                          String tableName,
+                                                          DatabaseType targetType,
+                                                          boolean preserveCase)
+            throws SQLException {
+        if (targetType != null
+                && targetType.getFamily() == DatabaseType.DialectFamily.MYSQL) {
+            // Connector/J derives IS_GENERATEDCOLUMN as EXTRA LIKE '%GENERATED%', and
+            // MySQL 8 reports "DEFAULT_GENERATED" for a column as ordinary as
+            // `updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`.
+            // Trusting the JDBC flag would omit that column from every write and silently
+            // lose the source value. Ask information_schema for real generated columns.
+            return mysqlGeneratedColumns(conn, schema, tableName);
+        }
+        boolean oracleFamily = isOracleFamily(targetType);
+        Map<String, TargetColumn> columns = readTargetColumns(conn,
+                lookupName(oracleFamily, false, normalizeSchema(schema)),
+                lookupName(oracleFamily, preserveCase, tableName), targetType, preserveCase);
+        Set<String> generated = new java.util.LinkedHashSet<>();
+        for (Map.Entry<String, TargetColumn> entry : columns.entrySet()) {
+            String flag = entry.getValue().generated();
+            if (flag != null) {
+                String value = flag.trim();
+                if ("YES".equalsIgnoreCase(value) || "TRUE".equalsIgnoreCase(value)
+                        || "1".equals(value)) {
+                    generated.add(entry.getKey());
+                }
+            }
+        }
+        return generated;
+    }
+
+    /**
+     * True generated columns of a MySQL-family table. {@code GENERATION_EXPRESSION} is the
+     * definitive signal; the EXTRA spellings cover products whose generation expression is
+     * empty. A source that cannot answer (older MySQL, a restricted account) returns an
+     * empty set so the caller keeps the column rather than dropping it blindly.
+     */
+    private static Set<String> mysqlGeneratedColumns(Connection conn, String schema,
+                                                     String tableName) {
+        Set<String> generated = new LinkedHashSet<>();
+        String catalog = schema == null || schema.isBlank() ? null : schema;
+        if (catalog == null) {
+            try {
+                catalog = conn.getCatalog();
+            } catch (SQLException ignored) {
+                return generated;
+            }
+        }
+        if (catalog == null) {
+            return generated;
+        }
+        try (java.sql.PreparedStatement ps = conn.prepareStatement(
+                "SELECT COLUMN_NAME FROM information_schema.COLUMNS"
+                        + " WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?"
+                        + " AND (EXTRA LIKE '%VIRTUAL GENERATED%'"
+                        + " OR EXTRA LIKE '%STORED GENERATED%'"
+                        + " OR (GENERATION_EXPRESSION IS NOT NULL"
+                        + " AND GENERATION_EXPRESSION <> ''))")) {
+            ps.setString(1, catalog);
+            ps.setString(2, tableName);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String name = rs.getString(1);
+                    if (name != null) {
+                        generated.add(name.toUpperCase(Locale.ROOT));
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            return new LinkedHashSet<>();   // unknown: keep the column in the write list
+        }
+        return generated;
     }
 
     /**
