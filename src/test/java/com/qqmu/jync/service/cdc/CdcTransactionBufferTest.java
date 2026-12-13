@@ -192,6 +192,39 @@ class CdcTransactionBufferTest {
         assertThat(tx.upserts().get(orders).get(0)).containsEntry("name", "before");
     }
 
+    // —— 绑定刷新后的重新归属 ——
+
+    @Test
+    void rebindMovesPartialUpsertsToTheRefreshedBinding() {
+        CdcTableBinding stale = binding("orders");
+        CdcTableBinding refreshed = binding("orders");
+        CdcTransactionBuffer tx = new CdcTransactionBuffer();
+        tx.partialUpsert(stale, partialRow(1L, "stale"));
+
+        tx.rebind(stale, refreshed);
+
+        assertThat(tx.partialUpserts()).doesNotContainKey(stale);
+        assertThat(tx.partialUpserts().get(refreshed)).hasSize(1);
+        assertThat(tx.partialUpserts().get(refreshed).get(0))
+                .containsEntry("name", "stale");
+    }
+
+    @Test
+    void aNewerFullImageUnderTheRefreshedBindingWinsOverTheStalePartial() {
+        CdcTableBinding stale = binding("orders");
+        CdcTableBinding refreshed = binding("orders");
+        CdcTransactionBuffer tx = new CdcTransactionBuffer();
+        tx.partialUpsert(stale, partialRow(1L, "stale"));
+        tx.upsert(refreshed, row(1L, "fresh"));
+
+        tx.rebind(stale, refreshed);
+
+        assertThat(tx.fullUpserts().get(refreshed)).hasSize(1);
+        assertThat(tx.fullUpserts().get(refreshed).get(0)).containsEntry("name", "fresh");
+        // Applying the stale partial after the full image would revert the column.
+        assertThat(tx.partialUpserts()).doesNotContainKey(refreshed);
+    }
+
     // —— 部分行(未变化的 TOAST 列不在流里) ——
 
     private static Map<String, Object> partialRow(long id, String name) {

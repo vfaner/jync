@@ -35,6 +35,11 @@ public final class SqlServerBulkCopyBridge {
         final Method addColumnMapping;
         final Method writeToServer;
         final Class<?> dataInterface;
+        final java.lang.reflect.Constructor<?> newOptions;
+        final Method setKeepIdentity;
+        final Method setTableLock;
+        final Method setBulkCopyTimeout;
+        final Method setBulkCopyOptions;
 
         Handles() throws Exception {
             connectionClass = Class.forName("com.microsoft.sqlserver.jdbc.SQLServerConnection");
@@ -45,6 +50,13 @@ public final class SqlServerBulkCopyBridge {
             writeToServer = copyType.getMethod("writeToServer",
                     Class.forName("com.microsoft.sqlserver.jdbc.ISQLServerBulkData"));
             dataInterface = Class.forName("com.microsoft.sqlserver.jdbc.ISQLServerBulkData");
+            Class<?> optionsType =
+                    Class.forName("com.microsoft.sqlserver.jdbc.SQLServerBulkCopyOptions");
+            newOptions = optionsType.getConstructor();
+            setKeepIdentity = optionsType.getMethod("setKeepIdentity", boolean.class);
+            setTableLock = optionsType.getMethod("setTableLock", boolean.class);
+            setBulkCopyTimeout = optionsType.getMethod("setBulkCopyTimeout", int.class);
+            setBulkCopyOptions = copyType.getMethod("setBulkCopyOptions", optionsType);
         }
     }
 
@@ -84,9 +96,21 @@ public final class SqlServerBulkCopyBridge {
     public static void bulkCopyRows(Connection conn, String qualifiedTable, List<String> columns,
                              Map<String, Integer> typeByColumn,
                              Map<String, int[]> precisionScaleByColumn,
-                             List<Map<String, Object>> rows) throws Exception {
+                             List<Map<String, Object>> rows, int timeoutSeconds)
+            throws Exception {
         Handles h = handles();
         Object copy = h.newCopy.newInstance(conn);
+        // KeepIdentity carries the source's explicit key values into an identity target;
+        // without it the driver drops identity-column mappings even under
+        // SET IDENTITY_INSERT ON and SQL Server generates new keys, so later upserts by
+        // source PK miss. TableLock is safe here: this writer only runs for an empty first
+        // load or a private staging table. The driver's 60 s default timeout is too short
+        // for a 64 MB segment over a slow link.
+        Object options = h.newOptions.newInstance();
+        h.setKeepIdentity.invoke(options, true);
+        h.setTableLock.invoke(options, true);
+        h.setBulkCopyTimeout.invoke(options, Math.max(0, timeoutSeconds));
+        h.setBulkCopyOptions.invoke(copy, options);
         h.setDestination.invoke(copy, qualifiedTable);
         for (int i = 0; i < columns.size(); i++) {
             h.addColumnMapping.invoke(copy, i + 1, columns.get(i));

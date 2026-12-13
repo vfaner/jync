@@ -658,8 +658,8 @@ public class SecurityConfig {
     private static final Pattern FRAGMENT_PATH = Pattern.compile(
             ".*/projects/\\d+/(?:cdc-card|full-load-card|mq-card|fanout-status)"
                     + "|.*/dashboard/(?:resource-gauges|live-stats|activity-feed|activity-series)"
-                    + "|.*/etl-workflow/runs/\\d+/card"
-                    + "|.*/etl-workflow/\\d+/trend-card");
+                    + "|.*/etl/workflows/runs/\\d+/card"
+                    + "|.*/etl/workflows/\\d+/trend-card");
 
     /**
      * True when this request is worth resuming after sign-in: a top-level document navigation.

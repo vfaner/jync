@@ -19,6 +19,8 @@ public final class CdcProbeResult {
     public static final String LOG_BIN = "LOG_BIN";
     public static final String BINLOG_FORMAT = "BINLOG_FORMAT";
     public static final String BINLOG_ROW_IMAGE = "BINLOG_ROW_IMAGE";
+    /** MySQL 8.0.3+: partial JSON images this decoder cannot merge. */
+    public static final String BINLOG_ROW_VALUE_OPTIONS = "BINLOG_ROW_VALUE_OPTIONS";
     public static final String SERVER_ID = "SERVER_ID";
     public static final String REPLICATION_GRANTS = "REPLICATION_GRANTS";
     /**

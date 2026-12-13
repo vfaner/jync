@@ -1929,6 +1929,16 @@ public class SyncEngine {
                 return AuditedProgress.unrepaired(progress);
             }
             long missing = audit.getSourceRows() - audit.getTargetRows();
+            if (!table.hasPrimaryKey()) {
+                // A keyless table has no targeted repair, and clearing its cursor would
+                // force a reload that a non-empty target refuses forever — the table would
+                // wedge instead of healing. Report the drift but keep the cursor.
+                log.warn("Row count audit found {} missing row(s) on keyless table {}; not"
+                        + " clearing the cursor (a keyless reload into a non-empty target is"
+                        + " refused). Reset the cursor manually after emptying the target.",
+                        missing, table.getName());
+                return AuditedProgress.unrepaired(progress);
+            }
             // Read before clearing: clearCursor nulls this field on the same instance.
             String cursor = progress.getLastSyncValue();
             log.warn("Row count audit failed for {}: source has {} row(s) at or below cursor {}"

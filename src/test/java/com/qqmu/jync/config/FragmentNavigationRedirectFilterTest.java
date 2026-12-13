@@ -53,15 +53,15 @@ class FragmentNavigationRedirectFilterTest {
     @Test
     void dashboardAndEtlFragmentsAlsoGoBackToTheirParents() throws Exception {
         assertThat(redirectFor("/dashboard/live-stats")).isEqualTo("/dashboard");
-        assertThat(redirectFor("/etl-workflow/runs/9/card")).isEqualTo("/etl-workflow");
-        assertThat(redirectFor("/etl-workflow/7/trend-card")).isEqualTo("/etl-workflow/7");
+        assertThat(redirectFor("/etl/workflows/runs/9/card")).isEqualTo("/etl/workflows");
+        assertThat(redirectFor("/etl/workflows/7/trend-card")).isEqualTo("/etl/workflows/7");
     }
 
     @Test
     void aRealPageIsNeverRedirected() throws Exception {
         assertThat(redirectFor("/projects/3")).isNull();
         assertThat(redirectFor("/dashboard")).isNull();
-        assertThat(redirectFor("/etl-workflow/7")).isNull();
+        assertThat(redirectFor("/etl/workflows/7")).isNull();
     }
 
     private String redirectFor(String uri) throws Exception {

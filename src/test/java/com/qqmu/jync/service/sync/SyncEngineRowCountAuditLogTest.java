@@ -365,6 +365,7 @@ class SyncEngineRowCountAuditLogTest {
         id.setName("ID");
         id.setJdbcType(Types.BIGINT);
         table.setColumns(List.of(id));
+        table.getPrimaryKeys().add("ID");
         return table;
     }
 }

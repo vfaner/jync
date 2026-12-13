@@ -239,7 +239,7 @@ class ConnectionTestCdcChecksTest {
         ConnectionTestService.TestResult result = service.test(savedMysql());
         assertThat(result.isSuccess()).isTrue();
         List<CdcProbeResult.Check> checks = result.getCdcChecks();
-        assertThat(checks).isNotNull().hasSize(9);
+        assertThat(checks).isNotNull().hasSize(10);
         assertThat(checks).allMatch(CdcProbeResult.Check::isPassed);
     }
 
@@ -255,7 +255,7 @@ class ConnectionTestCdcChecksTest {
         ConnectionTestService.TestResult result = serviceReturning(conn).test(config);
 
         assertThat(result.isSuccess()).isTrue();
-        assertThat(result.getCdcChecks()).hasSize(9);
+        assertThat(result.getCdcChecks()).hasSize(10);
         assertThat(result.getCdcChecks())
                 .anyMatch(c -> CdcProbeResult.BINLOG_EVENT_READABLE.equals(c.getName())
                         && c.isPassed());

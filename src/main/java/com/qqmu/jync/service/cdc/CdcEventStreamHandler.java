@@ -24,6 +24,7 @@ import com.github.shyiko.mysql.binlog.event.RotateEventData;
 import com.github.shyiko.mysql.binlog.event.TableMapEventData;
 import com.github.shyiko.mysql.binlog.event.TableMapEventMetadata;
 import com.github.shyiko.mysql.binlog.event.TransactionPayloadEventData;
+import com.github.shyiko.mysql.binlog.event.XAPrepareEventData;
 import com.github.shyiko.mysql.binlog.event.UpdateRowsEventData;
 import com.github.shyiko.mysql.binlog.event.WriteRowsEventData;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDeserializer;
@@ -412,6 +413,25 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             case XID:
                 onXid(header);
                 break;
+            case XA_PREPARE: {
+                // MySQL 8.0.30+ writes this control event for PREPARE; the row events of
+                // the branch precede it. Without marking the branch prepared here, another
+                // session's commit (an ordinary XID) flushed those rows and advanced the
+                // position, so a later XA ROLLBACK left phantom rows with no replay path.
+                XAPrepareEventData prepare = event.getData();
+                if (prepare != null && !prepare.isOnePhase()) {
+                    prepareXaBranch(prepare.getGtrid(), prepare.getBqual());
+                }
+                break;
+            }
+            case PARTIAL_UPDATE_ROWS_EVENT:
+                // binlog_row_value_options=PARTIAL_JSON emits a partial JSON image this
+                // decoder cannot merge. Silently ignoring it let the next XID advance the
+                // position, losing the update permanently. Park with the remedy.
+                throw new IllegalStateException("CDC partial JSON row event"
+                        + " (binlog_row_value_options includes PARTIAL_JSON) cannot be"
+                        + " decoded; set binlog_row_value_options='' on the source, or"
+                        + " switch this project to polling capture");
             case TRANSACTION_PAYLOAD:
                 onTransactionPayload(header, event.getData());
                 break;
@@ -830,6 +850,20 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         }
         xaPrepared = true;
         xaPreparedXid = xaBranchId(sql);
+        xaBranchOpen = false;
+        trackedRowsWhilePrepared = false;
+    }
+
+    /** XA PREPARE control event (MySQL 8.0.30+); the COMMIT may arrive as a Query. */
+    private void prepareXaBranch(String gtrid, String bqual) {
+        if (xaPrepared) {
+            throw xaOrderingFailure("a second XA branch is prepared while branch "
+                    + describeBranch() + " is still prepared");
+        }
+        xaPrepared = true;
+        // The later COMMIT is a Query whose literal list may include a format id; skip the
+        // identity comparison instead of mis-parking a legitimate serial branch.
+        xaPreparedXid = null;
         xaBranchOpen = false;
         trackedRowsWhilePrepared = false;
     }

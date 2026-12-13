@@ -213,6 +213,84 @@ class DataSyncServiceBulkMergeMssqlIT {
         return table;
     }
 
+
+    /**
+     * An identity target must receive the source's explicit keys. The decision comes from
+     * the TARGET catalog (the source column here is a plain key), IDENTITY_INSERT is armed,
+     * and SQLServerBulkCopy runs with KeepIdentity=true. Before those fixes the driver
+     * dropped the identity mapping and SQL Server generated 1,2 instead of 7,9.
+     */
+    @Test
+    void identityTargetKeepsTheSourceKeysThroughBulkCopy() throws Exception {
+        SyncProperties properties = new SyncProperties();
+        properties.setChunkSize(0);
+        SyncConfig config = new SyncConfig();
+        config.setSyncData(true);
+        config.setObjectSelectionExplicit(true);
+        config.setTables(new LinkedHashSet<>(List.of("IDT")));
+        DatabaseConfig targetConfig = new DatabaseConfig();
+        targetConfig.setType(DatabaseType.SQLSERVER);
+        Project project = new Project();
+        project.setId(10L);
+        SyncContext ctx = SyncContext.builder()
+                .project(project)
+                .config(config)
+                .sourceDialect(new GenericSqlDialect())
+                .targetDialect(new SqlServerDialect())
+                .targetConfig(targetConfig)
+                .targetType(DatabaseType.SQLSERVER)
+                .batchSize(50)
+                .build();
+
+        try (Connection src = DriverManager.getConnection(
+                "jdbc:h2:mem:mssql_identity_src;DB_CLOSE_DELAY=-1", "sa", "");
+             Connection tgt = DriverManager.getConnection(MSSQL.getJdbcUrl(),
+                     MSSQL.getUsername(), MSSQL.getPassword())) {
+            try (Statement st = src.createStatement()) {
+                st.execute("CREATE TABLE IDT (ID BIGINT PRIMARY KEY, NAME VARCHAR(64))");
+                st.execute("INSERT INTO IDT VALUES (7,'seven'), (9,'nine')");
+            }
+            try (Statement st = tgt.createStatement()) {
+                st.execute("IF OBJECT_ID(N'[IDT]', N'U') IS NOT NULL DROP TABLE [IDT]");
+                st.execute("CREATE TABLE [IDT] ([ID] BIGINT IDENTITY(1,1) PRIMARY KEY,"
+                        + " [NAME] NVARCHAR(64))");
+
+                DataSyncService service = new DataSyncService(properties,
+                        org.mockito.Mockito.mock(ChunkCheckpointRepository.class));
+                DataSyncService.TableSyncResult result = service.syncTable(
+                        src, tgt, idtMeta(),
+                        CursorStrategy.identity("ID", java.sql.Types.BIGINT,
+                                "numeric primary key"),
+                        new SyncProgress(), ctx);
+                assertThat(result.isSuccess()).as(result.getError()).isTrue();
+
+                try (ResultSet rs = st.executeQuery("SELECT [ID], [NAME] FROM [IDT]"
+                        + " ORDER BY [ID]")) {
+                    List<String> rows = new ArrayList<>();
+                    while (rs.next()) {
+                        rows.add(rs.getLong(1) + "|" + rs.getString(2));
+                    }
+                    assertThat(rows).containsExactly("7|seven", "9|nine");
+                }
+            }
+        }
+    }
+
+    private static TableMeta idtMeta() {
+        com.qqmu.jync.dto.meta.TableMeta table = new com.qqmu.jync.dto.meta.TableMeta();
+        table.setName("IDT");
+        com.qqmu.jync.dto.meta.ColumnMeta id = new com.qqmu.jync.dto.meta.ColumnMeta();
+        id.setName("ID");
+        id.setJdbcType(java.sql.Types.BIGINT);
+        com.qqmu.jync.dto.meta.ColumnMeta name = new com.qqmu.jync.dto.meta.ColumnMeta();
+        name.setName("NAME");
+        name.setJdbcType(java.sql.Types.VARCHAR);
+        table.getColumns().add(id);
+        table.getColumns().add(name);
+        table.getPrimaryKeys().add("ID");
+        return table;
+    }
+
     private static void addRow(PreparedStatement ps, int id, String orderNo, String amount)
             throws Exception {
         ps.setInt(1, id);

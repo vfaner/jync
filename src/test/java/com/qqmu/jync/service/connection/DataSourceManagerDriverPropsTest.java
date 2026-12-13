@@ -35,17 +35,29 @@ class DataSourceManagerDriverPropsTest {
 
     @Test
     void loadDataEnablesLocalInfileThroughTheDriverProperty() {
-        DataSourceManager manager = new DataSourceManager(null, null, new SyncProperties());
+        SyncProperties properties = new SyncProperties();
+        DataSourceManager manager = new DataSourceManager(null, null, properties);
+        String spill = java.nio.file.Paths.get(properties.getLob().getSpillDir())
+                .toAbsolutePath().normalize().toString();
+        // Connector/J is additionally restricted to Jync's own spill directory, so a
+        // compromised source cannot ask the driver for arbitrary local files.
         assertThat(manager.connectionProperties(config(DatabaseType.MYSQL)))
-                .containsEntry("allowLoadLocalInfile", "true");
-        // MariaDB's lineage (MariaDB, OceanBase) spells the key differently.
+                .containsEntry("allowLoadLocalInfile", "true")
+                .containsEntry("allowLoadLocalInfileInPath", spill);
+        // MariaDB uses allowLocalInfile and has no path-restriction property. OceanBase's
+        // driver is a Connector/J fork and reads allowLoadLocalInfile (a local-infile
+        // option spelled allowLocalInfile is ignored there).
         assertThat(manager.connectionProperties(config(DatabaseType.MARIADB)))
-                .containsEntry("allowLocalInfile", "true");
+                .containsEntry("allowLocalInfile", "true")
+                .doesNotContainKey("allowLoadLocalInfileInPath");
         assertThat(manager.connectionProperties(config(DatabaseType.OCEANBASE)))
-                .containsEntry("allowLocalInfile", "true");
+                .containsEntry("allowLoadLocalInfile", "true")
+                .containsEntry("allowLoadLocalInfileInPath", spill)
+                .doesNotContainKey("allowLocalInfile");
         // Other families never receive either key.
         assertThat(manager.connectionProperties(config(DatabaseType.ORACLE)))
-                .doesNotContainKeys("allowLoadLocalInfile", "allowLocalInfile");
+                .doesNotContainKeys("allowLoadLocalInfile", "allowLocalInfile",
+                        "allowLoadLocalInfileInPath");
     }
 
     @Test
@@ -54,6 +66,7 @@ class DataSourceManagerDriverPropsTest {
         properties.setMysqlLoadDataBaseline(false);
         DataSourceManager manager = new DataSourceManager(null, null, properties);
         assertThat(manager.connectionProperties(config(DatabaseType.MYSQL)))
-                .doesNotContainKey("allowLoadLocalInfile");
+                .doesNotContainKeys("allowLoadLocalInfile",
+                        "allowLoadLocalInfileInPath");
     }
 }

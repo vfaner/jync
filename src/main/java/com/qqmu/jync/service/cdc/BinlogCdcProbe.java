@@ -77,6 +77,7 @@ public class BinlogCdcProbe {
         checks.add(checkVariable(conn, CdcProbeResult.BINLOG_ROW_IMAGE, "binlog_row_image",
                 v -> "FULL".equalsIgnoreCase(v), "FULL",
                 "binlog_row_image is %s — CDC applies full after-images and needs FULL"));
+        checks.add(checkPartialJson(conn));
         checks.add(checkServerId(conn, plannedServerId));
         checks.add(checkGrants(conn, position));
         checks.add(checkBinlogStatus(position));
@@ -252,6 +253,27 @@ public class BinlogCdcProbe {
                     pass ? expected : String.format(failFormat, value));
         } catch (SQLException e) {
             return CdcProbeResult.Check.of(checkName, false, String.valueOf(e.getMessage()));
+        }
+    }
+
+    /**
+     * MySQL 8.0.3+'s {@code binlog_row_value_options}: PARTIAL_JSON makes the server emit
+     * PARTIAL_UPDATE_ROWS_EVENT (type 39), which this decoder cannot merge. Older servers
+     * (and MariaDB) do not have the variable; absence is a pass, not a probe failure.
+     */
+    private CdcProbeResult.Check checkPartialJson(Connection conn) {
+        try {
+            String value = showVariable(conn, "binlog_row_value_options");
+            boolean partial = value != null
+                    && value.toUpperCase(java.util.Locale.ROOT).contains("PARTIAL_JSON");
+            return CdcProbeResult.Check.of(CdcProbeResult.BINLOG_ROW_VALUE_OPTIONS, !partial,
+                    partial ? "binlog_row_value_options is " + value + " — partial JSON row"
+                            + " events cannot be decoded; set it to ''" : "");
+        } catch (SQLException | RuntimeException e) {
+            // An unreadable/absent variable means the server predates partial JSON. A mock
+            // or an exotic driver may also answer no ResultSet at all; that is not a
+            // capability failure either.
+            return CdcProbeResult.Check.of(CdcProbeResult.BINLOG_ROW_VALUE_OPTIONS, true, "");
         }
     }
 

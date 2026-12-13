@@ -665,6 +665,12 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         // covers start_lsn ABOVE the watermark). The catalog query is cheap compared
         // with the change scan and runs only while a window is actually being consumed.
         List<CaptureInstance> instances = captureInstances(conn, true);
+        // One drain's row budget, shared by every capture instance. A per-instance budget
+        // let a 200-table project fold 200 × maxRowsPerCycle before the first flush (the
+        // exact OOM the bound exists to prevent). The fold also holds everything until the
+        // window ends, so the global bound is the effective memory ceiling.
+        RowBudget budget = new RowBudget(
+                properties.getCdc().getMssql().getMaxRowsPerCycle());
         refreshBindingsAfterSourceDdl(conn);
         if (instances.isEmpty()) {
             // Nothing will ever show up past fromLsn without DBA action: do NOT advance the
@@ -701,7 +707,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             String scanEnd = null;
             try {
                 scanEnd = scanCi(conn, ci, changesSql(ci.captureInstance), fromLsn, maxLsn,
-                        fold, out);
+                        fold, out, budget);
             } catch (SQLException e) {
                 // SQL Server error 22054 == "an invalid LSN was specified for the capture
                 // instance": the @from_lsn we passed is BELOW this CI's valid range. It
@@ -766,7 +772,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                                 + " if needed", ci.captureInstance, ci.startLsn, fromLsn,
                                 clampTo, fromLsn, clampTo);
                         scanEnd = scanCi(conn, ci, changesSqlInclusive(ci.captureInstance),
-                                clampTo, maxLsn, fold, out);
+                                clampTo, maxLsn, fold, out, budget);
                         boundedTo = earlierLsn(boundedTo, scanEnd);
                         continue;
                     }
@@ -819,8 +825,14 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             return out;
         }
         // Flush per-transaction in ascending txLsn order (fold.ordered() is a TreeMap).
-        for (Map.Entry<String, Map<CdcTableBinding, SqlServerTxFold.Buffer>> e
-                : fold.ordered().entrySet()) {
+        // Remove each applied transaction as it lands: the fold holds every folded row (and
+        // its spilled LOB handles) until the window ends otherwise, so a large backlog
+        // doubled the memory the row budget was about to bound.
+        java.util.Iterator<Map.Entry<String, Map<CdcTableBinding, SqlServerTxFold.Buffer>>>
+                transactions = fold.ordered().entrySet().iterator();
+        while (transactions.hasNext()) {
+            Map.Entry<String, Map<CdcTableBinding, SqlServerTxFold.Buffer>> e =
+                    transactions.next();
             // A stop between flushes leaves later, unflushed transactions for the restart;
             // already-landed transactions advanced their own LSNs in flushTransaction.
             if (!running || Thread.currentThread().isInterrupted()) {
@@ -843,6 +855,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 }
                 throw ex;
             }
+            transactions.remove();
         }
         // #3: reaching here means the loop completed without aborting — every tracked
         // CI was scanned over (fromLsn, maxLsn] (normally, or from a #2 clamp point).
@@ -899,11 +912,17 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
      *     transaction is never left half-folded, because the fold's net-effect rules depend
      *     on seeing all of it.
      */
+    /** Row budget shared by every capture instance of one drain; 0 configured = unlimited. */
+    private static final class RowBudget {
+        private long remaining;
+        RowBudget(long rows) { this.remaining = rows <= 0 ? Long.MAX_VALUE : rows; }
+        boolean spent() { return remaining <= 0; }
+        void consume() { if (remaining > 0) { remaining--; } }
+    }
+
     private String scanCi(Connection conn, CaptureInstance ci, String sql, String fromBind,
-                          String toLsn, SqlServerTxFold fold, DrainResult out)
+                          String toLsn, SqlServerTxFold fold, DrainResult out, RowBudget budget)
             throws SQLException {
-        long maxRows = properties.getCdc().getMssql().getMaxRowsPerCycle();
-        long rows = 0;
         String currentTx = null;
         // A budget cut returns from here; the lag sample still runs for the transaction
         // actually folded, so the helper is called after the result set is closed.
@@ -987,7 +1006,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                     // Verified on SQL Server 2022 with mssql-jdbc 12.10.2.
                     String startLsn = rs.getString(1);
                     if (!startLsn.equals(currentTx)) {
-                        if (maxRows > 0 && rows >= maxRows) {
+                        if (budget.spent()) {
                             // A new transaction and the budget is spent: stop here. The fold
                             // holds whole transactions only, so everything above `currentTx`
                             // is re-read next cycle — the row just fetched is dropped, not
@@ -1012,7 +1031,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                     }
                     fold.accept(startLsn, binding, op, row);
                     out.rows++;
-                    rows++;
+                    budget.consume();
                 }
             }
         }

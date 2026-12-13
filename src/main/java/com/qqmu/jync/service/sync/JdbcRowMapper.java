@@ -769,9 +769,20 @@ public final class JdbcRowMapper {
             } else {
                 ps.setObject(idx, numeric);
             }
+        } else if (value instanceof CharSequence && isUnicodeTextType(targetType)) {
+            // SQL Server presets run with sendStringParametersAsUnicode=false so varchar
+            // predicates stay index-seekable; a String bound through setObject is then
+            // encoded in the database codepage and loses characters outside it. Jync maps
+            // strings to NVARCHAR targets, so name that parameter type explicitly.
+            ps.setNString(idx, value.toString());
         } else {
             ps.setObject(idx, value);
         }
+    }
+
+    private static boolean isUnicodeTextType(Integer type) {
+        return type != null && (type == Types.NCHAR || type == Types.NVARCHAR
+                || type == Types.LONGNVARCHAR);
     }
 
     /** The literal as a {@code BigDecimal}, or null when it is not a plain decimal. */

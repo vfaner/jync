@@ -121,10 +121,50 @@ final class CdcTransactionBuffer {
      * built against the old column set and are left as they were. A destination entry for the
      * same key always post-dates the refresh, so it wins and the moved copy is dropped.
      */
-    void rebindDeletes(CdcTableBinding from, CdcTableBinding to) {
+    /**
+     * Moves everything buffered under a stale binding to its refreshed one.
+     *
+     * <p>Buffers key by binding identity, and a mid-transaction metadata refresh builds a
+     * new object. Without this, one primary key can sit in two buckets: the fold misses the
+     * pair and the apply order (full upserts, then partial upserts, then deletes) applies
+     * the older image after the newer one — reverting columns, or deleting a row the source
+     * still has. Deletes and partial upserts are both moved; when the refreshed binding
+     * already holds the key, that newer image wins and the stale one is discarded.
+     */
+    void rebind(CdcTableBinding from, CdcTableBinding to) {
         if (from == null || to == null || from == to) {
             return;
         }
+        moveUpserts(from, to);
+        moveDeletes(from, to);
+    }
+
+    private void moveUpserts(CdcTableBinding from, CdcTableBinding to) {
+        Map<List<Object>, Map<String, Object>> moved = upserts.get(from);
+        if (moved == null || moved.isEmpty()) {
+            return;
+        }
+        upserts.remove(from);
+        Map<List<Object>, Map<String, Object>> destination =
+                upserts.computeIfAbsent(to, k -> new LinkedHashMap<>());
+        Set<List<Object>> stalePartials = partialUpsertKeys.get(from);
+        Set<List<Object>> destinationPartials = null;
+        for (Map.Entry<List<Object>, Map<String, Object>> entry : moved.entrySet()) {
+            if (destination.containsKey(entry.getKey())) {
+                continue;           // a newer image under the refreshed binding wins
+            }
+            destination.put(entry.getKey(), entry.getValue());
+            if (stalePartials != null && stalePartials.contains(entry.getKey())) {
+                if (destinationPartials == null) {
+                    destinationPartials = partialKeys(to);
+                }
+                destinationPartials.add(entry.getKey());
+            }
+        }
+        partialUpsertKeys.remove(from);
+    }
+
+    private void moveDeletes(CdcTableBinding from, CdcTableBinding to) {
         Map<List<Object>, Map<String, Object>> moved = deletes.get(from);
         if (moved == null || moved.isEmpty()) {
             return;

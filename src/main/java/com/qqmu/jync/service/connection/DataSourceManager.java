@@ -736,6 +736,15 @@ public class DataSourceManager {
             String key = localInfilePropertyName(config);
             if (key != null) {
                 merged.put(key, "true");
+                if ("allowLoadLocalInfile".equals(key)) {
+                    // Connector/J can be told which directory LOAD DATA may read from.
+                    // Point it at the spill directory that holds Jync's own TSV files:
+                    // even a compromised source server then cannot exfiltrate arbitrary
+                    // local files through a LOCAL INFILE request.
+                    merged.put("allowLoadLocalInfileInPath",
+                            java.nio.file.Paths.get(properties.getLob().getSpillDir())
+                                    .toAbsolutePath().normalize().toString());
+                }
             }
         }
         return merged;
@@ -756,10 +765,13 @@ public class DataSourceManager {
         if (driver == null) {
             return null;
         }
-        if (driver.startsWith("org.mariadb.") || driver.startsWith("com.oceanbase.")) {
+        if (driver.startsWith("org.mariadb.")) {
             return "allowLocalInfile";
         }
-        if (driver.startsWith("com.mysql.")) {
+        if (driver.startsWith("com.mysql.") || driver.startsWith("com.oceanbase.")) {
+            // OceanBase's driver is a Connector/J fork and reads allowLoadLocalInfile;
+            // allowLocalInfile is only an error-message string there (verified in the
+            // 2.4.14 driver sources). Unknown keys never advertise LOCAL_FILES.
             return "allowLoadLocalInfile";
         }
         return null;

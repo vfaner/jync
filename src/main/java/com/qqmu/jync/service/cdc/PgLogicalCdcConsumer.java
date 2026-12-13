@@ -440,6 +440,11 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     stats.setConnected(true);
                     stats.setLastError(null);
                     connectedAtNs.set(System.nanoTime());
+                    if (streaming) {
+                        // The polling drain performs this check itself; the streaming path
+                        // needs it here, before START_REPLICATION captures the publication.
+                        refreshPublicationIfNeeded(conn);
+                    }
                     rowsDrained = streaming ? drainStreaming(slotName) : drain(conn, slotName);
                 } catch (Exception e) {
                     // JDK Errors (OOM, StackOverflow) must kill this thread, not re-enter the
@@ -713,7 +718,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             // fold would miss the pair, and — upserts applied before
             // deletes — that stale delete would run after the upsert and
             // remove a row the source still has. Re-key it first.
-            tx.rebindDeletes(stale, resolved.binding);
+            tx.rebind(stale, resolved.binding);
         }
         CdcTableBinding binding = resolved.binding;
         if (binding == null || !binding.isApplicable()) {
@@ -834,19 +839,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         conn.setAutoCommit(false);
         long idleFlushIntervalMs = properties.getCdc().getPg().getIdleFlushMs();
         long idleFlushIntervalNanos = idleFlushIntervalMs * 1_000_000L;
-        if (pgOutput) {
-            // The publication follows the project's table selection. The baseline created
-            // it; a runtime selection change (auto-sync discovered a table) updates it here
-            // before the next peek, so the stream does not silently ignore the new table.
-            String signature = publicationSignature(ctx);
-            if (!signature.equals(publishedSignature)) {
-                ensurePublication(conn, publicationName, ctx);
-                // Make the DDL durable before recording the signature; a later rollback of
-                // this cycle's stream must not leave a signature for an undone publication.
-                conn.commit();
-                publishedSignature = signature;
-            }
-        }
+        refreshPublicationIfNeeded(conn);
         try {
             while (running && !Thread.currentThread().isInterrupted()) {
                 String idleFlushLsn = null;
@@ -1307,8 +1300,14 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         long configuredBudget = properties.getCdc().getPg().getMaxRowsPerCycle();
         int cycleBudget = configuredBudget <= 0 ? batchSize
                 : (int) Math.min(Integer.MAX_VALUE, configuredBudget);
-        long idleNanos = Math.max(10, properties.getCdc().getPg().getIdleFlushMs())
-                * 1_000_000L;
+        // idle-flush-ms=0 disables the polling idle flush, not the stream's cycle bound: a
+        // 10ms bound would tear down and reopen the replication connection twice a second
+        // on an idle source.
+        long streamingIdleMs = properties.getCdc().getPg().getIdleFlushMs();
+        if (streamingIdleMs <= 0) {
+            streamingIdleMs = 30_000L;
+        }
+        long idleNanos = Math.max(10, streamingIdleMs) * 1_000_000L;
         long cycleNanos = 60_000_000_000L;
         long renewEveryNanos = 5_000_000_000L;
         int total = 0;
@@ -1842,6 +1841,29 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     }
 
     /**
+     * Brings the pgoutput publication in line with the project's current table selection.
+     * Called before every polling drain and every streaming cycle: auto-sync can add a
+     * table between cycles, and a publication that still lists only the old tables would
+     * silently omit the new one from the stream.
+     */
+    private void refreshPublicationIfNeeded(Connection conn) throws SQLException {
+        if (!pgOutput) {
+            return;
+        }
+        String signature = publicationSignature(ctx);
+        if (signature.equals(publishedSignature)) {
+            return;
+        }
+        ensurePublication(conn, publicationName, ctx);
+        // Make the DDL durable before recording the signature; a later rollback of this
+        // cycle's stream must not leave a signature for an undone publication.
+        if (!conn.getAutoCommit()) {
+            conn.commit();
+        }
+        publishedSignature = signature;
+    }
+
+    /**
      * Creates or updates the publication pgoutput needs. The selected tables come from the
      * project config; a legacy project with no explicit selection publishes ALL TABLES
      * (which needs a superuser). Permission failures surface with the remedy in the message.
@@ -1855,12 +1877,16 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             throw new SQLException("pgoutput needs at least one selected table");
         }
         String quotedPub = quotePgIdentifier(publication);
-        boolean exists;
+        boolean exists = false;
+        boolean allTables = false;
         try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT 1 FROM pg_publication WHERE pubname = ?")) {
+                "SELECT puballtables FROM pg_publication WHERE pubname = ?")) {
             ps.setString(1, publication);
             try (ResultSet rs = ps.executeQuery()) {
-                exists = rs.next();
+                if (rs.next()) {
+                    exists = true;
+                    allTables = rs.getBoolean(1);
+                }
             }
         }
         String target;
@@ -1874,9 +1900,14 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             target = "TABLE " + String.join(", ", qualified);
         }
         try (Statement st = conn.createStatement()) {
-            if (exists && tables.isEmpty()) {
-                // ALTER cannot switch an existing publication to ALL TABLES on every
-                // supported version; recreate. No stream is attached during a baseline.
+            if (exists && allTables && tables.isEmpty()) {
+                return;                  // already publishes exactly what this project needs
+            }
+            if (exists && (tables.isEmpty() || allTables)) {
+                // ALTER cannot turn a FOR ALL TABLES publication into an explicit table
+                // list (PostgreSQL rejects SET TABLE on it), nor reliably switch an
+                // existing publication to ALL TABLES on every supported version; recreate.
+                // No stream is attached at this point (checked before a cycle starts).
                 st.execute("DROP PUBLICATION " + quotedPub);
                 exists = false;
             }

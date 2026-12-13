@@ -478,7 +478,8 @@ sync:
   # 流式大字段不再禁用 BulkCopy：按下列上限逐个物化，超限值落盘后该表余下行走批量。
   mssql-bulk-baseline: true
   # MySQL 族空目标全量走 LOAD DATA LOCAL INFILE（连接池按驱动族注入 allowLoadLocalInfile /
-  # allowLocalInfile 驱动属性，URL 仍受安全过滤保护）；需要服务端 local_infile=ON，
+  # allowLocalInfile 驱动属性；Connector/J 另用 allowLoadLocalInfileInPath 限定落盘目录；
+  # URL 仍受安全过滤保护）；需要服务端 local_infile=ON，
   # 失败自动回落批量 INSERT。关闭即强制批量，也不再注入该驱动属性。
   mysql-load-data-baseline: true
   # BulkCopy 单个流式值最多物化多少字节；0 = 流式字段一律不物化。

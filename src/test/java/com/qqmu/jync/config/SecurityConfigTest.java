@@ -874,7 +874,7 @@ class SecurityConfigTest {
         assertThat(SecurityConfig.isFragmentUrl(
                 "https://host/jync/dashboard/live-stats?range=24h")).isTrue();
         assertThat(SecurityConfig.isFragmentUrl(
-                "https://host/jync/etl-workflow/runs/9/card")).isTrue();
+                "https://host/jync/etl/workflows/runs/9/card")).isTrue();
         assertThat(SecurityConfig.isFragmentUrl("https://host/jync/projects/3")).isFalse();
     }
 }

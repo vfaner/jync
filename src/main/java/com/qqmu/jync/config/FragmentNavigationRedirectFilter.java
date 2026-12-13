@@ -19,7 +19,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
  *
  * <p>The project detail, dashboard and ETL monitor refresh individual cards through
  * fragment endpoints ({@code /projects/{id}/cdc-card}, {@code /dashboard/live-stats},
- * {@code /etl-workflow/runs/{id}/card}, ...). Those responses are bare Thymeleaf fragments
+ * {@code /etl/workflows/runs/{id}/card}, ...). Those responses are bare Thymeleaf fragments
  * with no {@code <head>} or stylesheet; when one is opened in the address bar — a bookmark,
  * the browser replaying a saved login request, or a stale tab after an upgrade — the page
  * looks like unstyled HTML.
@@ -35,9 +35,9 @@ public class FragmentNavigationRedirectFilter extends OncePerRequestFilter {
     private static final Pattern PROJECT_FRAGMENT = Pattern.compile(
             "^(.*/projects/\\d+)/(?:cdc-card|full-load-card|mq-card|fanout-status)$");
     private static final Pattern ETL_RUN_CARD = Pattern.compile(
-            "^(.*/etl-workflow)/runs/\\d+/card$");
+            "^(.*/etl/workflows)/runs/\\d+/card$");
     private static final Pattern ETL_TREND_CARD = Pattern.compile(
-            "^(.*/etl-workflow/\\d+)/trend-card$");
+            "^(.*/etl/workflows/\\d+)/trend-card$");
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,

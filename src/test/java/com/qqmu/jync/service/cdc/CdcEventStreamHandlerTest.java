@@ -29,6 +29,7 @@ import com.github.shyiko.mysql.binlog.event.EventData;
 import com.github.shyiko.mysql.binlog.event.EventHeaderV4;
 import com.github.shyiko.mysql.binlog.event.EventType;
 import com.github.shyiko.mysql.binlog.event.QueryEventData;
+import com.github.shyiko.mysql.binlog.event.XAPrepareEventData;
 import com.github.shyiko.mysql.binlog.event.RotateEventData;
 import com.github.shyiko.mysql.binlog.event.TableMapEventData;
 import com.github.shyiko.mysql.binlog.event.TableMapEventMetadata;
@@ -604,6 +605,33 @@ class CdcEventStreamHandlerTest {
         xid(410L);
         assertThat(sink.changes).hasSize(1);
         assertThat(sink.marks).hasSize(1);
+    }
+
+
+    @Test
+    void xaPrepareControlEventArmsTheSerialGuard() {
+        // MySQL 8.0.30+ logs the preparation as an XA_prepare control event, not a Query.
+        // Ignoring it let a later unrelated XID flush the branch and advance the position.
+        tableMap(11L, "app", "orders");
+        query("XA START 'gtrid3'");
+        write(11L, row(1L, "a"));
+        query("XA END 'gtrid3'");
+        XAPrepareEventData prepare = new XAPrepareEventData();
+        prepare.setOnePhase(false);
+        handler.onEvent(event(EventType.XA_PREPARE, prepare, 340L));
+        write(11L, row(2L, "b"));
+        assertThatThrownBy(() -> xid(400L))
+                .hasMessageContaining("Unsupported XA transaction ordering");
+    }
+
+
+    @Test
+    void partialJsonRowEventsParkInsteadOfAdvancing() {
+        // binlog_row_value_options=PARTIAL_JSON: the partial image cannot be merged into
+        // the target row. Ignoring the event let the next XID advance past the change.
+        assertThatThrownBy(() -> handler.onEvent(
+                event(EventType.PARTIAL_UPDATE_ROWS_EVENT, null, 340L)))
+                .hasMessageContaining("partial JSON row event");
     }
 
     // —— XA 只保证「串行分支」:同一时刻只有一个分支在途/已准备,且分支准备期间没有

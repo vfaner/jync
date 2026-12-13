@@ -294,6 +294,9 @@ public class DataSyncService {
                 && ctx.getTargetConfig().effectiveType() == DatabaseType.SQLSERVER
                 ? identityCastTypes(targetConn, ctx, targetTable)
                 : java.util.Map.of();
+        if (casts == null) {
+            return null;                 // identity metadata unavailable: batched upsert
+        }
         String sql = stagingCreateSql(ctx.getTargetDialect(), ctx.getTargetSchema(),
                 name, targetTable, columns, casts);
         // The DDL runs inside the pass's target transaction. A failed CREATE aborts that
@@ -421,7 +424,13 @@ public class DataSyncService {
                 }
             }
         } catch (SQLException e) {
-            log.debug("Could not read identity columns of {}: {}", targetTable, e.getMessage());
+            // A staging table cloned without the CAST keeps the IDENTITY property, and
+            // BulkCopy would generate new keys instead of carrying the source's, so the
+            // merge can never match. Refuse the staging path rather than guess: null tells
+            // the caller to keep the batched upsert for this pass.
+            log.warn("Could not read identity columns of {} ({}); skipping the staging"
+                    + " merge for this pass", targetTable, e.getMessage());
+            return null;
         }
         return casts;
     }
@@ -3203,7 +3212,30 @@ public class DataSyncService {
         // SQL Server rejects explicit identity-column values with error 544 unless the
         // session has run SET IDENTITY_INSERT ON for the target table. Only one table per
         // session can be armed, so it is switched off again in the finally below.
-        boolean hasIdentityColumn = table.getColumns().stream().anyMatch(c -> c.isAutoIncrement());
+        // Decide from the TARGET catalog, not the source: a pre-created target may have a
+        // plain key where the source is auto-increment (SET would fail with 8106), and a
+        // target identity fed by an Oracle sequence has no source auto-increment flag (the
+        // explicit insert would fail with 544).
+        boolean hasIdentityColumn = false;
+        // Only dialects that have the switch need the check (SQL Server; tests may use a
+        // fake dialect that claims it).
+        if (targetDialect.getSetIdentityInsertSql(ctx.getTargetSchema(), targetTable, true)
+                != null) {
+            java.util.Map<String, String> targetIdentities =
+                    identityCastTypes(targetConn, ctx, targetTable);
+            if (targetIdentities != null) {
+                hasIdentityColumn = table.getColumns().stream()
+                        .map(ColumnMeta::getName)
+                        .anyMatch(name -> targetIdentities.keySet().stream()
+                                .anyMatch(id -> id.equalsIgnoreCase(name)));
+            } else {
+                // The target catalog could not be read (permissions, a proxy, a test
+                // double). Keep the historical source-flag behavior rather than never
+                // arming; the failure mode is the old one, not a new one.
+                hasIdentityColumn = table.getColumns().stream()
+                        .anyMatch(ColumnMeta::isAutoIncrement);
+            }
+        }
         String identityOn = hasIdentityColumn
                 ? targetDialect.getSetIdentityInsertSql(ctx.getTargetSchema(), targetTable, true)
                 : null;
@@ -3401,19 +3433,6 @@ public class DataSyncService {
                             table.getName());
                 }
 
-                // Streamed columns no longer disqualify COPY: the writer materializes a
-                // replayable value from its spill file, or a one-shot value from the live
-                // stream up to sync.pg-copy-stream-lob-max-bytes, and spills anything larger
-                // for the batched fallback. The LOB policy stays as before.
-                String copyStatement = properties.isPgCopyBaseline() && insertFirstWrite
-                        && !emulated && commitEachBatch && blobColumns.isEmpty()
-                        && ctx.getTargetConfig() != null
-                        && PgCopyBridge.familySupported(ctx.getTargetConfig().getType())
-                        && (ctx.getTargetConfig().effectiveType() == DatabaseType.POSTGRESQL
-                                || !PgCopyBridge.hasBinaryType(jdbcTypes))
-                        && PgCopyBridge.available(targetConn, ctx.getTargetConfig().getType())
-                        ? targetDialect.getCopyInSql(ctx.getTargetSchema(), writeTable, sqlColumns)
-                        : null;
 
                 ColumnCleanser cleanser = ColumnCleanser.forTable(
                         ctx.getConfig(), table.getName());
@@ -3430,6 +3449,27 @@ public class DataSyncService {
                 // single-worker full load.
                 RowReadPlan readPlan = RowReadPlan.of(
                         columns, jdbcTypes, typeNames, lobPolicy);
+                // Streamed columns no longer disqualify COPY: the writer materializes a
+                // replayable value from its spill file, or a one-shot value from the live
+                // stream up to sync.pg-copy-stream-lob-max-bytes, and spills anything larger
+                // for the batched fallback. The LOB policy stays as before.
+                String copyStatement = properties.isPgCopyBaseline() && insertFirstWrite
+                        && !emulated && commitEachBatch && blobColumns.isEmpty()
+                        // A table whose streamed values cannot be materialized (the knob is
+                        // 0) must keep the native writer: buffering its one-shot streams and
+                        // binding them after the cursor moved is invalid by LobReadPolicy.
+                        && (properties.getPgCopyStreamLobMaxBytes() > 0
+                                || !readPlan.mayStreamLobValue())
+                        // A table whose latch broke earlier in this pass (or within the
+                        // 5-minute TTL) must not re-enter the COPY writer either.
+                        && !copyLatch(ctx, targetTable).broken()
+                        && ctx.getTargetConfig() != null
+                        && PgCopyBridge.familySupported(ctx.getTargetConfig().getType())
+                        && (ctx.getTargetConfig().effectiveType() == DatabaseType.POSTGRESQL
+                                || !PgCopyBridge.hasBinaryType(jdbcTypes))
+                        && PgCopyBridge.available(targetConn, ctx.getTargetConfig().getType())
+                        ? targetDialect.getCopyInSql(ctx.getTargetSchema(), writeTable, sqlColumns)
+                        : null;
                 try {
                     // The same comparability rule the native guard follows: a target column
                     // whose values cannot be compared would make the conditioned UPDATE fail
@@ -3503,7 +3543,7 @@ public class DataSyncService {
                                     throughput, batchSize, spillSession, commitEachBatch,
                                     copyLatch(ctx, targetTable), stagingTable != null)
                             : mssqlBulk
-                                ? writeWithSqlServerBulk(targetConn, sqlColumns, bindOrder,
+                                ? writeWithSqlServerBulk(targetConn, sqlColumns, bindOrder, sqlPkColumns,
                                         typeByColumn, precisionScaleByColumn, rs, readPlan, ctx,
                                         cleanser, pkTrack, sink,
                                         throughput, batchSize, spillSession, commitEachBatch,
@@ -4062,6 +4102,15 @@ public class DataSyncService {
                     for (Object value : row.values()) {
                         if (LobValues.requiresImmediateExecution(value)) {
                             immediate = true;
+                            if (value instanceof com.qqmu.jync.service.lob.LobValue lob
+                                    && lob.length() <= 0) {
+                                // A one-shot stream whose length is unknown used to be
+                                // charged 0, so a table of large values could accumulate a
+                                // multi-GB transaction. Charge a conservative floor: it
+                                // still batches ordinary values, but bounds the transaction
+                                // to the configured byte budget instead of the row count.
+                                rowBytes += 1L << 20;
+                            }
                         }
                         rowBytes += com.qqmu.jync.service.lob.BatchByteBudget.sizeOf(value);
                     }
@@ -4161,7 +4210,7 @@ public class DataSyncService {
      * 重放缓冲行（与 PG COPY 完全同口径）。
      */
     private WriteStats writeWithSqlServerBulk(Connection targetConn, List<String> sqlColumns,
-                                              List<String> bindOrder,
+                                              List<String> bindOrder, List<String> pkColumns,
                                               Map<String, Integer> typeByColumn,
                                               Map<String, int[]> precisionScaleByColumn,
                                               ResultSet rs, RowReadPlan readPlan, SyncContext ctx,
@@ -4222,7 +4271,7 @@ public class DataSyncService {
             stats.read++;
             if (buffered.size() >= batchSize
                     || (segmentBytes > 0 && bufferedBytes >= segmentBytes)) {
-                flushBulkSegment(targetConn, sqlColumns, bindOrder, typeByColumn,
+                flushBulkSegment(targetConn, sqlColumns, bindOrder, pkColumns, typeByColumn,
                         precisionScaleByColumn, buffered, spare,
                         stats, ctx, throughput, commitEachBatch, targetTable, bulkDisabled,
                         copyLatch, stagingMode);
@@ -4232,7 +4281,7 @@ public class DataSyncService {
             mark = System.nanoTime();
         }
         if (!buffered.isEmpty()) {
-            flushBulkSegment(targetConn, sqlColumns, bindOrder, typeByColumn,
+            flushBulkSegment(targetConn, sqlColumns, bindOrder, pkColumns, typeByColumn,
                     precisionScaleByColumn, buffered, spare,
                     stats, ctx, throughput, commitEachBatch, targetTable, bulkDisabled,
                     copyLatch, stagingMode);
@@ -4255,7 +4304,8 @@ public class DataSyncService {
     }
 
     private void flushBulkSegment(Connection targetConn, List<String> sqlColumns,
-                                  List<String> bindOrder, Map<String, Integer> typeByColumn,
+                                  List<String> bindOrder, List<String> pkColumns,
+                                  Map<String, Integer> typeByColumn,
                                   Map<String, int[]> precisionScaleByColumn,
                                   List<Map<String, Object>> buffered,
                                   List<Map<String, Object>> spare, WriteStats stats,
@@ -4269,7 +4319,7 @@ public class DataSyncService {
             // Bulk copy was disabled for the table because a streamed value exceeded the
             // cap. The rows are still buffered and must be written: falling through to the
             // commit below silently dropped the whole segment.
-            writeBufferedUpsert(targetConn, sqlColumns, bindOrder, typeByColumn, buffered,
+            writeBufferedUpsert(targetConn, sqlColumns, bindOrder, pkColumns, typeByColumn, buffered,
                     stats, ctx, throughput, commitEachBatch, targetTable);
             recycle(buffered, spare);
             return;
@@ -4277,7 +4327,8 @@ public class DataSyncService {
         try {
             SqlServerBulkCopyBridge.bulkCopyRows(targetConn,
                     mssqlQualified(ctx.getTargetSchema(), targetTable), sqlColumns,
-                    typeByColumn, precisionScaleByColumn, buffered);
+                    typeByColumn, precisionScaleByColumn, buffered,
+                    properties.getCopyTimeoutSeconds());
             stats.inserted += buffered.size();
         } catch (Exception e) {
             if (!targetConn.getAutoCommit()) {
@@ -4293,7 +4344,7 @@ public class DataSyncService {
             log.warn("SQL Server bulk-copy segment failed for project {}; falling back to "
                     + "batched upsert for {} buffered row(s): {}", ctx.projectId(),
                     buffered.size(), e.toString());
-            writeBufferedUpsert(targetConn, sqlColumns, bindOrder, typeByColumn, buffered,
+            writeBufferedUpsert(targetConn, sqlColumns, bindOrder, pkColumns, typeByColumn, buffered,
                     stats, ctx, throughput, commitEachBatch, targetTable);
             recycle(buffered, spare);
             return;
@@ -4308,14 +4359,14 @@ public class DataSyncService {
 
     /** Writes one buffered bulk segment through the dialect's batched upsert statement. */
     private void writeBufferedUpsert(Connection targetConn, List<String> sqlColumns,
-                                     List<String> bindOrder,
+                                     List<String> bindOrder, List<String> pkColumns,
                                      Map<String, Integer> typeByColumn,
                                      List<Map<String, Object>> buffered, WriteStats stats,
                                      SyncContext ctx, ThroughputMeter throughput,
                                      boolean commitEachBatch, String targetTable)
             throws SQLException {
         String upsertSql = ctx.getTargetDialect().getUpsertSql(ctx.getTargetSchema(),
-                targetTable, sqlColumns, bindOrder, typeByColumn, false, null);
+                targetTable, sqlColumns, pkColumns, typeByColumn, false, null);
         try (PreparedStatement upsert = targetConn.prepareStatement(upsertSql)) {
             JdbcUtil.applyQueryTimeout(upsert, properties.getQueryTimeoutSeconds());
             for (Map<String, Object> bufferedRow : buffered) {
@@ -4349,6 +4400,11 @@ public class DataSyncService {
         List<Map<String, Object>> spare = new ArrayList<>(batchSize);
         Map<String, Object> row = newRow(spare);
         boolean loadDataBroken = false;
+        long bufferedBytes = 0L;
+        // The row count alone cannot bound wide inline rows: a 2000-row buffer of
+        // VARCHAR(65000) columns is hundreds of MB before the TSV is even rendered.
+        long segmentBytes = properties.getLob() == null ? 0L
+                : properties.getLob().getBatchMaxBytes();
         long mark = System.nanoTime();
         while (rs.next()) {
             JdbcRowMapper.readRowInto(rs, readPlan, ctx.effectiveSourceType(), row, spillSession);
@@ -4359,12 +4415,15 @@ public class DataSyncService {
             throughput.recordRead(read - mark);
             cleanser.apply(row);
             buffered.add(row);
+            bufferedBytes += rowBytes(row, sqlColumns);
             row = newRow(spare);
             stats.read++;
-            if (buffered.size() >= batchSize) {
+            if (buffered.size() >= batchSize
+                    || (segmentBytes > 0 && bufferedBytes >= segmentBytes)) {
                 loadDataBroken = flushMySqlLoadData(targetConn, targetTable, sqlColumns,
                         bindOrder, typeByColumn, buffered, spare, stats, ctx, throughput,
                         commitEachBatch, copyLatch, loadDataBroken);
+                bufferedBytes = 0L;
             }
             throughput.recordWrite(System.nanoTime() - read);
             mark = System.nanoTime();
@@ -4387,6 +4446,7 @@ public class DataSyncService {
                                        boolean loadDataBroken) throws SQLException {
         if (!loadDataBroken) {
             Path file = null;
+            boolean loaded = false;
             try {
                 file = Files.createTempFile(spillStore().directory(), "jync-mysql-load-",
                         ".tsv");
@@ -4404,15 +4464,13 @@ public class DataSyncService {
                 String sql = mySqlLoadDataSql(ctx, targetTable, bindOrder, file);
                 try (Statement st = targetConn.createStatement()) {
                     JdbcUtil.applyQueryTimeout(st, properties.getCopyTimeoutSeconds());
-                    int loaded = st.executeUpdate(sql);
-                    stats.inserted += loaded > 0 ? loaded : buffered.size();
+                    int loadedRows = st.executeUpdate(sql);
+                    stats.inserted += loadedRows > 0 ? loadedRows : buffered.size();
                 }
                 if (commitEachBatch) {
                     commitAndRecord(targetConn, throughput);
                 }
-                ctx.requireLease();
-                recycle(buffered, spare);
-                return false;
+                loaded = true;
             } catch (SQLException | RuntimeException | java.io.IOException e) {
                 if (!targetConn.getAutoCommit()) {
                     try {
@@ -4434,6 +4492,15 @@ public class DataSyncService {
                         // The temp directory's retention sweep handles a stuck file.
                     }
                 }
+            }
+            if (loaded) {
+                // Lease/stop checks are control flow, not LOAD DATA failures. Keeping this
+                // outside the catch means a stop after the batch committed propagates
+                // (clean stop) instead of re-sending the committed rows through the plain
+                // INSERT fallback and colliding on the primary key.
+                ctx.requireLease();
+                recycle(buffered, spare);
+                return false;
             }
         }
         writeMySqlBufferedInsert(targetConn, targetTable, sqlColumns, bindOrder, typeByColumn,
@@ -4730,18 +4797,23 @@ public class DataSyncService {
             long read = System.nanoTime();
             throughput.recordRead(read - mark);
             cleanser.apply(row);
+            // Materialize/spill BEFORE the cursor moves, even when COPY is already broken:
+            // the fallback binds these values only at the next segment boundary, and a
+            // one-shot stream is invalid by then. A replayable over-cap value needs no
+            // action; a one-shot over-cap value is spilled by this call.
+            boolean materialized = !streamedColumns
+                    || materializeCopyLobs(row, copyColumns, lobMaxBytes,
+                            spillStore().directory());
             if (!latch.broken()) {
-                if (!streamedColumns
-                        || materializeCopyLobs(row, copyColumns, lobMaxBytes,
-                                spillStore().directory())) {
+                if (materialized) {
                     byte[] line = PgCopyRenderer.renderRow(row, copyColumns, typeByColumn);
                     lines.add(line);
                     renderedBytes += line.length;
                 } else {
-                    // A value the CSV line cannot carry (over the configured cap, unknown
-                    // length, or not replayable). Stop rendering for this table: the rows
-                    // already buffered are flushed through the batched upsert at the next
-                    // segment boundary, where a spilled value still binds normally.
+                    // A value the CSV line cannot carry (over the configured cap or not
+                    // replayable). Stop rendering for this table: the rows already buffered
+                    // are flushed through the batched upsert at the next segment boundary,
+                    // where the spilled value still binds normally.
                     latch.breakCopy("a streamed LOB value exceeds"
                             + " sync.pg-copy-stream-lob-max-bytes or is not replayable");
                     renderedBytes = 0L;

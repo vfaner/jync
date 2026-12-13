@@ -174,7 +174,7 @@ class BinlogCdcProbeTest {
     void healthySourcePassesAllChecks() {
         CdcProbeResult result = probe.probe(conn, config(), 612001L);
         assertThat(result.passed()).isTrue();
-        assertThat(result.getChecks()).hasSize(9);
+        assertThat(result.getChecks()).hasSize(10);
     }
 
     // —— P1-5:位点真实可读检查。SHOW GRANTS 文本匹配不等于 REPLICATION CLIENT

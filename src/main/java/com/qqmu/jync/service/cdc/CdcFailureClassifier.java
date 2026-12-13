@@ -201,7 +201,10 @@ public final class CdcFailureClassifier {
             }
             // A binlog row image whose layout no longer matches the catalog: retrying replays
             // the same positional images into the same wrong columns. A human must re-baseline.
-            if (message.contains("cdc schema drift")) {
+            if (message.contains("cdc schema drift")
+                    // Partial JSON row images cannot be merged by this decoder; the next
+                    // XID would advance past a change that was never applied.
+                    || message.contains("cdc partial json row event")) {
                 return Kind.SCHEMA_DRIFT;
             }
             // A transaction that exceeds the configured buffer cap: replaying it would
