@@ -736,11 +736,23 @@ public class DataSyncService {
         }
     }
 
-    /** Project override when set, otherwise the deployment default. */
+    /**
+     * Project override when set, otherwise the deployment default. Native PostgreSQL and
+     * KingbaseES default it on: staging reuse makes the set-based merge the faster path for
+     * non-empty targets, and the writer falls back to batched upsert when the target refuses
+     * CREATE/DROP. Other families stay opt-in pending real-world benchmarks.
+     */
     private boolean bulkMergeEnabled(SyncContext ctx) {
         Boolean project = ctx.getConfig() == null
                 ? null : ctx.getConfig().getBulkMergeBaseline();
-        return project != null ? project : properties.isBulkMergeBaseline();
+        if (project != null) {
+            return project;
+        }
+        if (properties.isBulkMergeBaseline()) {
+            return true;
+        }
+        DatabaseType target = ctx.effectiveTargetType();
+        return target == DatabaseType.POSTGRESQL || target == DatabaseType.KINGBASE;
     }
 
     private static String stagingPrefix(SyncContext ctx, String targetTable) {

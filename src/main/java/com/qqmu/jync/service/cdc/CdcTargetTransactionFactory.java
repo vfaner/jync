@@ -9,6 +9,7 @@ import java.util.function.IntSupplier;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.model.SyncTargetKind;
 import com.qqmu.jync.model.KafkaTarget;
+import com.qqmu.jync.model.RedisTarget;
 import com.qqmu.jync.service.kafka.KafkaCdcTargetTransaction;
 import com.qqmu.jync.service.kafka.KafkaClients;
 import com.qqmu.jync.service.kafka.KafkaTargetService;
@@ -43,6 +44,12 @@ public class CdcTargetTransactionFactory {
      * CDC transaction); this factory lives exactly as long as the run, so it can.
      */
     private final Map<String, Set<String>> hashColumnsByTable = new ConcurrentHashMap<>();
+    /** Resolved for the life of this run: a target edit requires a consumer restart. */
+    private volatile RedisTarget cachedRedisTarget;
+    private volatile Long cachedRedisTargetId;
+    private volatile KafkaTarget cachedKafkaTarget;
+    private volatile Long cachedKafkaTargetId;
+
 
     /**
      * Statements, bind types and column rules shared by every transaction of this run. Built
@@ -127,13 +134,34 @@ public class CdcTargetTransactionFactory {
                 throw new IllegalStateException("Redis CDC targets need the Redis target and"
                         + " projection beans; this factory was built for JDBC only");
             }
-            return new RedisCdcTargetTransaction(ctx, redisTargets, redisWriter, stats,
+            RedisTarget redisTarget = cachedRedisTarget;
+            Long redisId = project.getTargetRedisId();
+            if (redisTarget == null || redisId == null
+                    || !redisId.equals(cachedRedisTargetId)) {
+                if (redisId == null) {
+                    throw new IllegalStateException("Redis target is not configured for"
+                            + " project " + project.getId());
+                }
+                redisTarget = redisTargets.find(redisId).orElseThrow(() ->
+                        new IllegalStateException("Redis target " + redisId
+                                + " no longer exists"));
+                cachedRedisTarget = redisTarget;
+                cachedRedisTargetId = redisId;
+            }
+            return new RedisCdcTargetTransaction(ctx, redisTarget, redisWriter, stats,
                     hashColumnsByTable);
         }
         if (project.getTargetKindOrDefault() == SyncTargetKind.KAFKA) {
             Long targetId = project.getTargetKafkaId();
-            KafkaTarget target = targetId == null ? null
-                    : kafkaTargets == null ? null : kafkaTargets.find(targetId).orElse(null);
+            KafkaTarget target = targetId == null ? null : cachedKafkaTarget;
+            if (target == null || targetId == null || !targetId.equals(cachedKafkaTargetId)) {
+                target = targetId == null || kafkaTargets == null ? null
+                        : kafkaTargets.find(targetId).orElse(null);
+                if (target != null) {
+                    cachedKafkaTarget = target;
+                    cachedKafkaTargetId = targetId;
+                }
+            }
             if (target != null
                     && target.getMqTypeOrDefault() == com.qqmu.jync.model.MqType.ROCKETMQ) {
                 if (rocketMqClients == null) {

@@ -77,11 +77,21 @@ public class RedisCdcTargetTransaction implements CdcTargetTransaction {
     public RedisCdcTargetTransaction(SyncContext ctx, RedisTargetService targets,
                                      RedisProjectionWriter writer, CdcRuntimeStats stats,
                                      Map<String, Set<String>> hashColumnsByTable) {
+        this(ctx, resolveTarget(ctx, targets), writer, stats, hashColumnsByTable);
+    }
+
+    /**
+     * Uses a target already resolved by the run-scoped factory: target lookups are a
+     * metadata-store round trip per source transaction otherwise.
+     */
+    public RedisCdcTargetTransaction(SyncContext ctx, RedisTarget target,
+                                     RedisProjectionWriter writer, CdcRuntimeStats stats,
+                                     Map<String, Set<String>> hashColumnsByTable) {
         this.ctx = ctx;
         this.hashColumnsByTable = hashColumnsByTable;
         this.writer = writer;
         this.stats = stats;
-        this.target = resolveTarget(ctx, targets);
+        this.target = target;
         this.projection = requireProjection(ctx);
         this.keys = new RedisKeyBuilder(projection.getKeyPrefix());
         this.serializer = projection.getValueFormat() == RedisValueFormat.HASH

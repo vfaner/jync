@@ -499,7 +499,8 @@ sync:
   # 先写暂存表，再用一条集合语句合并（PG/Kingbase: COPY + ON CONFLICT；MySQL: 批量
   # INSERT + ON DUPLICATE KEY UPDATE；Oracle/达梦: 批量 INSERT + MERGE；
   # SQL Server: BulkCopy + MERGE）。
-  # 默认关闭；开启前请用真实目标库压测。表估算行数低于 bulk-merge-min-rows 时仍走批量 upsert。
+  # 默认关闭；原生 PostgreSQL / KingbaseES 目标在未显式配置时默认开启，其它族保持关闭。
+  # 表估算行数低于 bulk-merge-min-rows 时仍走批量 upsert。
   bulk-merge-baseline: false
   bulk-merge-min-rows: 50000
   # COPY/BulkCopy/LOAD DATA 段最大行数（与段字节上限先到者为准）；回落 upsert 时按 apply 批次再切。

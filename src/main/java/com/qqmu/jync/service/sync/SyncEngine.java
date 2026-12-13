@@ -1041,11 +1041,9 @@ public class SyncEngine {
      * skipped because recurring FULL_COMPARE on them is skipped after the one-time seed.
      */
     private void warnOversizedFullCompareTables(DatabaseMeta sourceMeta, SyncContext ctx) {
-        if (!ctx.getConfig().isSyncData()
-                || ctx.getConfig().getCaptureStrategyOrDefault()
-                        != CaptureStrategy.FULL_COMPARE) {
-            return;
-        }
+        boolean projectFullCompare = ctx.getConfig().isSyncData()
+                && ctx.getConfig().getCaptureStrategyOrDefault()
+                        == CaptureStrategy.FULL_COMPARE;
         long limit = properties.getFullCompareMaxRows();
         long intervalMs = FullCompareLoadEstimator.effectiveIntervalMs(
                 ctx.getConfig(), properties.getPollInterval());
@@ -1056,6 +1054,28 @@ public class SyncEngine {
                 continue;
             }
             long rows = table.getApproximateRowCount();
+            CursorStrategy resolved = projectFullCompare ? null
+                    : cursorResolver.resolve(table, ctx.getConfig());
+            boolean fullCompare = projectFullCompare
+                    || (resolved != null
+                        && resolved.getKind() == CursorStrategy.Kind.FULL_COMPARE);
+            boolean rowScn = resolved != null
+                    && resolved.getKind() == CursorStrategy.Kind.ROW_SCN;
+            if (rowScn) {
+                String key = ctx.projectId() + ":"
+                        + table.getName().toUpperCase(java.util.Locale.ROOT) + ":rowscn";
+                if (warnedOversizedFullCompare.add(key)) {
+                    log.warn("Project '{}' polls table '{}' ({} rows) through ORA_ROWSCN:"
+                                    + " every cycle runs MAX(ORA_ROWSCN) and an unindexable"
+                                    + " window, i.e. two full scans. A TIMESTAMP cursor or log"
+                                    + " CDC avoids that load.",
+                            ctx.projectName(), table.getName(), rows);
+                }
+                continue;
+            }
+            if (!fullCompare) {
+                continue;
+            }
             boolean overCap = rows > limit;
             if (!overCap && !FullCompareLoadEstimator.isHeavy(rows, intervalMs)) {
                 continue;

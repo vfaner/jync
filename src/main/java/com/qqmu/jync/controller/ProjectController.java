@@ -964,7 +964,10 @@ public class ProjectController {
                     || target.effectiveType() == DatabaseType.ORACLE
                     || target.effectiveType() == DatabaseType.DM
                     || target.effectiveType() == DatabaseType.SQLSERVER));
-        model.addAttribute("bulkMergeDefault", properties.isBulkMergeBaseline());
+        boolean bulkMergeDefault = properties.isBulkMergeBaseline()
+                || (target != null && (target.effectiveType() == DatabaseType.POSTGRESQL
+                    || target.effectiveType() == DatabaseType.KINGBASE));
+        model.addAttribute("bulkMergeDefault", bulkMergeDefault);
 
         CaptureStrategy current = config.getCaptureStrategyOrDefault();
         // pgoutput is a property of the SOURCE's logical decoding (unlike the target-side
