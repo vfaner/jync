@@ -186,6 +186,17 @@ class AlertNotifierTest {
     }
 
     @Test
+    void feishuAlsoHonoursTheNewerStatusCodeEnvelope() throws Exception {
+        AlertNotifier notifier = new AlertNotifier(true);
+
+        withService(200, "{\"StatusCode\":19001,\"StatusMessage\":\"param invalid\"}", url -> {
+            assertThat(notifier.sendNow(url, AlertWebhookFormat.FEISHU, "x")).isFalse();
+            assertThat(notifier.lastDelivery().detail()).contains("19001")
+                    .contains("param invalid");
+        });
+    }
+
+    @Test
     void aGenericEndpointIsJudgedByStatusAlone() throws Exception {
         AlertNotifier notifier = new AlertNotifier(true);
 
@@ -253,7 +264,8 @@ class AlertNotifierTest {
                 new tools.jackson.databind.ObjectMapper().readTree(body);
         String timestamp = root.get("timestamp").asString();
         String sign = root.get("sign").asString();
-        assertThat(sign).isEqualTo(independentHmacSha256("FSEC", timestamp + "\nFSEC"));
+        // Feishu: KEY = timestamp + "\n" + secret, MESSAGE = empty.
+        assertThat(sign).isEqualTo(independentHmacSha256(timestamp + "\nFSEC", ""));
         assertThat(root.get("msg_type").asString()).isEqualTo("text");
         assertThat(root.get("content").get("text").asString()).isEqualTo("hello");
         assertThat(Long.parseLong(timestamp)).isLessThan(10_000_000_000L);   // seconds, not ms

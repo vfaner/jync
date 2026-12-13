@@ -759,6 +759,85 @@ class SqlDialectTest {
         assertThat(mysql.mapType(price, DatabaseType.ORACLE)).isEqualTo("DECIMAL(12,2)");
     }
 
+    @Test
+    void sameFamilyPostgresKeepsBitMoneyAndTemporalPrecision() {
+        var pg = new PostgresqlDialect();
+        ColumnMeta bit = column("bits", "bit", Types.BIT, 4);
+        assertThat(pg.mapType(bit, DatabaseType.POSTGRESQL)).isEqualTo("BIT(4)");
+        ColumnMeta varbit = column("vbits", "varbit", Types.BIT, 8);
+        assertThat(pg.mapType(varbit, DatabaseType.POSTGRESQL)).isEqualTo("VARBIT(8)");
+        ColumnMeta unboundedVarbit = column("vbits2", "varbit", Types.BIT, 2147483647);
+        assertThat(pg.mapType(unboundedVarbit, DatabaseType.POSTGRESQL))
+                .isEqualTo("VARBIT");
+
+        ColumnMeta money = column("price", "money", Types.DOUBLE, null);
+        assertThat(pg.mapType(money, DatabaseType.POSTGRESQL)).isEqualTo("MONEY");
+
+        ColumnMeta unboundedVarchar =
+                column("note", "varchar", Types.VARCHAR, 2147483647);
+        assertThat(pg.mapType(unboundedVarchar, DatabaseType.POSTGRESQL))
+                .isEqualTo("VARCHAR");
+
+        ColumnMeta ts = column("ts", "timestamp", Types.TIMESTAMP, 26);
+        ts.setDecimalDigits(3);
+        assertThat(pg.mapType(ts, DatabaseType.POSTGRESQL))
+                .isEqualTo("TIMESTAMP(3)");
+        ColumnMeta tstz = column("tstz", "timestamptz", Types.TIMESTAMP_WITH_TIMEZONE, 31);
+        tstz.setDecimalDigits(2);
+        assertThat(pg.mapType(tstz, DatabaseType.POSTGRESQL))
+                .isEqualTo("TIMESTAMPTZ(2)");
+        ColumnMeta time = column("t", "time", Types.TIME, 13);
+        time.setDecimalDigits(4);
+        assertThat(pg.mapType(time, DatabaseType.POSTGRESQL)).isEqualTo("TIME(4)");
+    }
+
+    @Test
+    void sameFamilyOracleKeepsLengthSemanticsAndNativeLobs() {
+        ColumnMeta chars = column("name", "VARCHAR2", Types.VARCHAR, 50);
+        chars.setLengthSemantics("CHAR");
+        assertThat(oracle.mapType(chars, DatabaseType.ORACLE))
+                .isEqualTo("VARCHAR2(50 CHAR)");
+
+        ColumnMeta bytes = column("code", "VARCHAR2", Types.VARCHAR, 50);
+        assertThat(oracle.mapType(bytes, DatabaseType.ORACLE)).isEqualTo("VARCHAR2(50)");
+
+        ColumnMeta raw = column("payload", "RAW", Types.VARBINARY, 16);
+        assertThat(oracle.mapType(raw, DatabaseType.ORACLE)).isEqualTo("RAW(16)");
+
+        ColumnMeta clob = column("notes", "CLOB", Types.CLOB, null);
+        assertThat(oracle.mapType(clob, DatabaseType.ORACLE)).isEqualTo("CLOB");
+
+        ColumnMeta interval =
+                column("elapsed", "INTERVAL DAY(2) TO SECOND(6)", Types.OTHER, 2);
+        interval.setDecimalDigits(6);
+        assertThat(oracle.mapType(interval, DatabaseType.ORACLE))
+                .isEqualTo("INTERVAL DAY(2) TO SECOND(6)");
+
+        ColumnMeta legacyLong = column("body", "LONG", Types.LONGVARCHAR, null);
+        assertThat(oracle.mapType(legacyLong, DatabaseType.ORACLE)).isEqualTo("LONG");
+
+        ColumnMeta longRaw = column("rawbody", "LONG RAW", Types.LONGVARBINARY, null);
+        assertThat(oracle.mapType(longRaw, DatabaseType.ORACLE)).isEqualTo("LONG RAW");
+    }
+
+    /**
+     * Oracle NUMBER(4,6) and PostgreSQL 15+ numeric(2,3) allow scale > precision. Clamping
+     * scale to the precision rounded the fraction away; precision must widen instead.
+     */
+    @Test
+    void scaleWiderThanPrecisionKeepsItsFractionDigits() {
+        ColumnMeta tiny = column("ratio", "NUMBER", Types.NUMERIC, 4);
+        tiny.setDecimalDigits(6);
+        assertThat(mysql.mapType(tiny, DatabaseType.ORACLE)).isEqualTo("DECIMAL(6,6)");
+        // Same-family Oracle keeps the declaration untouched.
+        assertThat(oracle.mapType(tiny, DatabaseType.ORACLE)).isEqualTo("NUMBER(4,6)");
+
+        // MySQL caps scale at 30 even though precision is 65, and must still emit legal DDL.
+        ColumnMeta wide = column("ratio", "NUMBER", Types.NUMERIC, 65);
+        wide.setDecimalDigits(60);
+        assertThat(mysql.mapType(wide, DatabaseType.ORACLE)).isEqualTo("DECIMAL(65,30)");
+    }
+
     /** DB2 rejects a DECIMAL wider than 31 digits, so the shared default must be clamped. */
     @Test
     void db2NeverExceedsItsDecimalCeiling() {

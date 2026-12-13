@@ -15,4 +15,5 @@ public record OpenApiEvent(String type, String entityType, Long entityId, Long r
     public static final String ETL_RUN_FINISHED = "etl.run.finished";
     public static final String WORKFLOW_RUN_FINISHED = "workflow.run.finished";
     public static final String BASELINE_DONE = "project.baseline.done";
+    public static final String MIGRATION_RUN_FINISHED = "migration.run.finished";
 }

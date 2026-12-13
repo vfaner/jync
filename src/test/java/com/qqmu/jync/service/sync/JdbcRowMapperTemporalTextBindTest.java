@@ -201,6 +201,24 @@ class JdbcRowMapperTemporalTextBindTest {
                         && "UTC".equals(calendar.getTimeZone().getID())));
     }
 
+    @Test
+    void timetzTextKeepsItsOffsetForATimeZoneTarget() throws Exception {
+        // PG's stringtype=unspecified parses the literal; converting to java.sql.Time first
+        // made the target attach its own session offset.
+        String value = "10:00:00+05:30";
+        bind(ps, value, Types.TIME_WITH_TIMEZONE, new PostgresDialect());
+
+        verify(ps).setObject(1, value);
+    }
+
+    @Test
+    void timetzTextForAPlainTimeTargetDropsOnlyTheOffset() throws Exception {
+        // Non-PG targets have no zone-bearing time type: keep the wall clock, drop the zone.
+        bind(ps, "10:00:00+05:30", Types.TIME, new MySqlDialect());
+
+        verify(ps, never()).setObject(eq(1), eq("10:00:00+05:30"));
+    }
+
     private static void bind(PreparedStatement ps, Object value, int targetJdbcType,
                              SqlDialect targetDialect) throws Exception {
         Map<String, Object> row = new LinkedHashMap<>();

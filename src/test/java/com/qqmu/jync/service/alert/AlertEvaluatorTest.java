@@ -152,8 +152,9 @@ class AlertEvaluatorTest {
 
         evaluator.evaluate();
 
-        verify(messages).getMessage(eq("alert.category.syncFailure"), any(),
-                eq(Locale.ENGLISH));
+        // Twice: once for the message body, once for the email subject line.
+        verify(messages, org.mockito.Mockito.times(2)).getMessage(
+                eq("alert.category.syncFailure"), any(), eq(Locale.ENGLISH));
         verify(messages).getMessage(eq("alert.webhook.message"), any(), eq(Locale.ENGLISH));
     }
 
@@ -459,7 +460,7 @@ class AlertEvaluatorTest {
 
         evaluator.evaluate();
 
-        verify(emailNotifier).send(eq(EMAIL), eq("alert.email.subject"),
+        verify(emailNotifier).send(eq(EMAIL), eq("alert.email.recoverySubject"),
                 contains("alert.webhook.recovery"));
     }
 }

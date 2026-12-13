@@ -96,7 +96,7 @@ public class DataSourceManager {
             // cache under an unchanged fingerprint — every later call then fails with
             // "pool has been closed" until restart.
             HikariDataSource ds = createDataSource(config,
-                    Math.max(2, properties.getMaxPoolSize()));
+                    com.qqmu.jync.service.task.FullLoadCapacity.poolSize(properties, config));
             CachedDataSource previous = cache.put(config.getId(), new CachedDataSource(fingerprint, ds));
             if (previous != null) {
                 log.info("Connection settings for '{}' changed; rebuilding its pool", config.getName());
@@ -1125,7 +1125,8 @@ public class DataSourceManager {
                 String.valueOf(c.getCustomUrl()),
                 String.valueOf(c.getCustomDriver()),
                 String.valueOf(c.getCustomJarPath()),
-                String.valueOf(c.getExtraParams()));
+                String.valueOf(c.getExtraParams()),
+                String.valueOf(c.getPoolSize()));
     }
 
     /** Drops the cached pool for a configuration, e.g. after it is deleted. */

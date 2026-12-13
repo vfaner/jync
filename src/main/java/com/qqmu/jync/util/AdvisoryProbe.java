@@ -56,8 +56,17 @@ public final class AdvisoryProbe {
      */
     public static <T> T run(String label, long timeoutMs, Supplier<T> probe,
                             java.util.function.Consumer<Throwable> onFailure) {
+        return await(submit(probe), timeoutMs, label, onFailure);
+    }
+
+    /**
+     * Starts a probe now and returns its handle, so a page can run several independent
+     * probes concurrently and collect them under one shared budget. The caller MUST collect
+     * the future ({@link #await}) or it is abandoned at the next timeout.
+     */
+    public static <T> Future<T> submit(Supplier<T> probe) {
         SecurityContext context = SecurityContextHolder.getContext();
-        Future<T> future = POOL.submit(() -> {
+        return POOL.submit(() -> {
             SecurityContext previous = SecurityContextHolder.getContext();
             SecurityContextHolder.setContext(context);
             try {
@@ -66,6 +75,14 @@ public final class AdvisoryProbe {
                 SecurityContextHolder.setContext(previous);
             }
         });
+    }
+
+    /** Collects a submitted probe; null on failure, overrun, or interruption. */
+    public static <T> T await(Future<T> future, long timeoutMs, String label,
+                              java.util.function.Consumer<Throwable> onFailure) {
+        if (future == null) {
+            return null;
+        }
         try {
             return future.get(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {

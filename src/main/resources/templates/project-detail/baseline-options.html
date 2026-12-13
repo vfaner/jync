@@ -60,7 +60,14 @@
             <input type="checkbox" name="syncDeletes" value="true" th:checked="${config.syncDeletes}">
             <span class="track"></span>
             <span class="switch-text">
-                <strong th:text="#{option.syncDeletes}">Sync deletes</strong>
+                <strong>
+                    <span th:text="#{option.syncDeletes}">Sync deletes</span>
+                    <span class="tip-icon" tabindex="0" role="img"
+                          th:attr="aria-label=#{option.syncDeletesTip},
+                                   data-tip=#{option.syncDeletesTip}">
+                        <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                    </span>
+                </strong>
                 <span class="help" th:text="#{option.syncDeletesHelp}">help</span>
             </span>
         </label>

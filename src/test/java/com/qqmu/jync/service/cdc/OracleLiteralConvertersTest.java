@@ -28,14 +28,18 @@ class OracleLiteralConvertersTest {
     void numberAsStringForNumericColumn() {
         // LogMiner ships NUMBER values as quoted strings; for a BIGINT column we keep the
         // text verbatim (JdbcRowMapper.bind coerces via setObject(sqlType, string)).
-        assertThat(OracleLiteralConverters.convert("'1'", Types.BIGINT)).isEqualTo("1");
-        assertThat(OracleLiteralConverters.convert("'-1.5'", Types.DECIMAL)).isEqualTo("-1.5");
+        assertThat(OracleLiteralConverters.convert("'1'", Types.BIGINT))
+                .isEqualTo(new java.math.BigDecimal("1"));
+        assertThat(OracleLiteralConverters.convert("'-1.5'", Types.DECIMAL))
+                .isEqualTo(new java.math.BigDecimal("-1.5"));
     }
 
     @Test
     void bareNumberForNumericColumn() {
-        assertThat(OracleLiteralConverters.convert("42", Types.INTEGER)).isEqualTo("42");
-        assertThat(OracleLiteralConverters.convert("1.2E3", Types.DOUBLE)).isEqualTo("1.2E3");
+        assertThat(OracleLiteralConverters.convert("42", Types.INTEGER))
+                .isEqualTo(new java.math.BigDecimal("42"));
+        assertThat((java.math.BigDecimal) OracleLiteralConverters.convert("1.2E3", Types.DOUBLE))
+                .isEqualByComparingTo("1200");
     }
 
     // —— P2-6:q'[...]' 替代引号去壳(内容逐字,无 '' 转义) ——
@@ -59,7 +63,8 @@ class OracleLiteralConvertersTest {
 
     @Test
     void qQuotedNumericCoercesLikePlainQuoted() {
-        assertThat(OracleLiteralConverters.convert("q'[42]'", Types.INTEGER)).isEqualTo("42");
+        assertThat(OracleLiteralConverters.convert("q'[42]'", Types.INTEGER))
+                .isEqualTo(new java.math.BigDecimal("42"));
     }
 
     @Test
@@ -92,6 +97,21 @@ class OracleLiteralConvertersTest {
         Object v = OracleLiteralConverters.convert(
                 "TO_DATE('2026-10-12','YYYY-MM-DD')", Types.DATE);
         assertThat(v).isEqualTo("2026-10-12");
+    }
+
+    @Test
+    void intervalLiteralsSurviveAsText() {
+        // Structure sync maps INTERVAL to VARCHAR; the interval text is the canonical value.
+        assertThat(OracleLiteralConverters.convert(
+                "TO_YMINTERVAL('+01-02')", Types.VARCHAR)).isEqualTo("+01-02");
+        assertThat(OracleLiteralConverters.convert(
+                "TO_DSINTERVAL('+01 02:03:04.500000')", Types.VARCHAR))
+                .isEqualTo("+01 02:03:04.500000");
+        assertThat(OracleLiteralConverters.convert(
+                "INTERVAL '01-02' YEAR TO MONTH", Types.VARCHAR)).isEqualTo("01-02");
+        assertThat(OracleLiteralConverters.convert(
+                "INTERVAL'1 02:03:04' DAY TO SECOND", Types.VARCHAR))
+                .isEqualTo("1 02:03:04");
     }
 
     @Test

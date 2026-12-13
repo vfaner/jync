@@ -1,11 +1,14 @@
 package com.qqmu.jync.controller;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.flash;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import org.junit.jupiter.api.Test;
@@ -43,6 +46,9 @@ class DatabaseConfigSaveBindingTest {
     @MockitoBean
     private DatabaseConfigService service;
 
+    @MockitoBean
+    private com.qqmu.jync.service.ProjectService projectService;
+
     @Test
     void theFormCannotInjectStoredOnlyFields() throws Exception {
         mvc.perform(post("/databases/save").with(csrf())
@@ -75,6 +81,7 @@ class DatabaseConfigSaveBindingTest {
                         .param("databaseName", "ORCL")
                         .param("schemaName", "APP")
                         .param("username", "app")
+                        .param("poolSize", "10")
                         .param("minerUsername", "C##MINER")
                         .param("customUrl", "jdbc:custom://db.local:1521/ORCL")
                         .param("customDriver", "com.example.Driver")
@@ -93,11 +100,37 @@ class DatabaseConfigSaveBindingTest {
         assertThat(saved.getDatabaseName()).isEqualTo("ORCL");
         assertThat(saved.getSchemaName()).isEqualTo("APP");
         assertThat(saved.getUsername()).isEqualTo("app");
+        assertThat(saved.getPoolSize()).isEqualTo(10);
         assertThat(saved.getMinerUsername()).isEqualTo("C##MINER");
         assertThat(saved.getCustomUrl()).isEqualTo("jdbc:custom://db.local:1521/ORCL");
         assertThat(saved.getCustomDriver()).isEqualTo("com.example.Driver");
         assertThat(saved.getCustomJarPath()).isEqualTo("/opt/driver.jar");
         assertThat(saved.getExtraParams()).isEqualTo("a=1&b=2");
+    }
+
+    /**
+     * A pool smaller than the tasks' parallelism only wastes worker seats; the save must
+     * still succeed and say the shortfall in plain words.
+     */
+    @Test
+    void aTooSmallPoolWarnsInPlainWordsWithoutBlockingTheSave() throws Exception {
+        DatabaseConfig saved = new DatabaseConfig();
+        saved.setId(7L);
+        saved.setName("prod");
+        when(service.save(any(), isNull(), isNull(), any())).thenReturn(saved);
+        when(projectService.poolAdviceForConnection(saved))
+                .thenReturn(new com.qqmu.jync.service.ProjectService.PoolAdvice(
+                        8, 5, 10, false));
+
+        mvc.perform(post("/databases/save").with(csrf())
+                        .param("id", "7")
+                        .param("name", "prod")
+                        .param("type", "MYSQL")
+                        .param("role", "SOURCE")
+                        .param("host", "db.local")
+                        .param("port", "3306"))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(flash().attribute("warning", containsString("10")));
     }
 
     private DatabaseConfig capture() {

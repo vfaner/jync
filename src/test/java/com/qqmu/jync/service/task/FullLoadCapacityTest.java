@@ -73,6 +73,39 @@ class FullLoadCapacityTest {
     }
 
     @Test
+    void aConnectionOverrideRaisesOnlyThatEndpointAndTheNarrowerSideWins() {
+        DatabaseConfig source = db(1L);
+        DatabaseConfig target = db(2L);
+        source.setPoolSize(9);
+        target.setPoolSize(10);
+        assertThat(FullLoadCapacity.poolBound(properties, source, target)).isEqualTo(8);
+        assertThat(FullLoadCapacity.effectiveCap(properties, source, target)).isEqualTo(8);
+
+        // The source pool keeps the old global width: it becomes the binding constraint.
+        source.setPoolSize(null);
+        assertThat(FullLoadCapacity.poolBound(properties, source, target)).isEqualTo(4);
+        assertThat(FullLoadCapacity.effectiveCap(properties, source, target)).isEqualTo(4);
+    }
+
+    @Test
+    void aSharedConnectionUsesItsOwnOverride() {
+        DatabaseConfig shared = db(1L);
+        shared.setPoolSize(11);
+        assertThat(FullLoadCapacity.poolBound(properties, shared, shared)).isEqualTo(4);
+    }
+
+    @Test
+    void anOutOfRangeOverrideIsClampedToThePoolBuilderRange() {
+        DatabaseConfig tiny = db(1L);
+        tiny.setPoolSize(1);
+        assertThat(FullLoadCapacity.poolSize(properties, tiny)).isEqualTo(2);
+
+        DatabaseConfig huge = db(2L);
+        huge.setPoolSize(500);
+        assertThat(FullLoadCapacity.poolSize(properties, huge)).isEqualTo(100);
+    }
+
+    @Test
     void aLoneCycleKeepsTheStaticBound() {
         assertThat(FullLoadCapacity.effectiveCap(properties, db(1L), db(2L), 1, 1))
                 .isEqualTo(4);

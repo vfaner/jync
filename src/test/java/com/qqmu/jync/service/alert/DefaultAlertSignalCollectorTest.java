@@ -70,6 +70,8 @@ class DefaultAlertSignalCollectorTest {
     @Mock private EtlBatchRepository etlBatchRepository;
     @Mock private com.qqmu.jync.repository.EtlWorkflowRepository etlWorkflowRepository;
     @Mock private com.qqmu.jync.repository.EtlWorkflowRunRepository etlWorkflowRunRepository;
+    @Mock private com.qqmu.jync.repository.MigrationTaskRepository migrationTaskRepository;
+    @Mock private com.qqmu.jync.service.SystemMetrics systemMetrics;
 
     private MutableClock clock;
     private DefaultAlertSignalCollector collector;
@@ -94,6 +96,12 @@ class DefaultAlertSignalCollectorTest {
         ReflectionTestUtils.setField(collector, "etlWorkflowRepository", etlWorkflowRepository);
         ReflectionTestUtils.setField(collector, "etlWorkflowRunRepository",
                 etlWorkflowRunRepository);
+        lenient().when(migrationTaskRepository.findAll()).thenReturn(new ArrayList<>());
+        ReflectionTestUtils.setField(collector, "migrationTaskRepository",
+                migrationTaskRepository);
+        lenient().when(systemMetrics.snapshot())
+                .thenReturn(com.qqmu.jync.service.SystemMetrics.Snapshot.UNKNOWN);
+        ReflectionTestUtils.setField(collector, "systemMetrics", systemMetrics);
     }
 
     @Test
@@ -240,6 +248,69 @@ class DefaultAlertSignalCollectorTest {
 
         assertThat(collect()).extracting(AlertEvent::category)
                 .doesNotContain(AlertCategory.ETL_FAILURE);
+    }
+
+    @Test
+    void aNearlyFullMetadataVolumeIsAlerted() {
+        when(systemMetrics.snapshot()).thenReturn(
+                new com.qqmu.jync.service.SystemMetrics.Snapshot(
+                        0, 0, 1, 0, 0, 0, 0, 95, 100, "/data"));
+
+        assertThat(collect()).anySatisfy(event -> {
+            assertThat(event.category()).isEqualTo(AlertCategory.DISK_PRESSURE);
+            assertThat(event.subject()).isEqualTo("/data");
+        });
+    }
+
+    @Test
+    void aFailedMigrationTaskBecomesAMigrationFailureAlert() {
+        com.qqmu.jync.model.MigrationTask task = migrationTask(9L, "mig-orders", true,
+                "0 0 2 * * *", T0.minus(Duration.ofMinutes(10)), false,
+                "FAILED indices=1/3 message=duplicate key");
+        when(migrationTaskRepository.findAll()).thenReturn(List.of(task));
+
+        assertThat(collect()).anySatisfy(event -> {
+            assertThat(event.category()).isEqualTo(AlertCategory.MIGRATION_FAILURE);
+            assertThat(event.subject()).isEqualTo("mig-orders");
+            assertThat(event.object()).isEqualTo("migration:9");
+        });
+    }
+
+    @Test
+    void anOperatorCancelIsNotReportedAsAMigrationFailure() {
+        com.qqmu.jync.model.MigrationTask task = migrationTask(9L, "mig-orders", true,
+                "0 0 2 * * *", T0.minus(Duration.ofMinutes(10)), false,
+                "CANCELLED indices=1/3");
+        when(migrationTaskRepository.findAll()).thenReturn(List.of(task));
+
+        assertThat(collect()).extracting(AlertEvent::category)
+                .doesNotContain(AlertCategory.MIGRATION_FAILURE);
+    }
+
+    @Test
+    void aScheduledMigrationThatHasNotSucceededIsReportedAsNotRunning() {
+        com.qqmu.jync.model.MigrationTask task = migrationTask(9L, "mig-orders", true,
+                "0 0 2 * * *", T0.minus(Duration.ofHours(30)), true, "SUCCESS indices=3/3");
+        when(migrationTaskRepository.findAll()).thenReturn(List.of(task));
+
+        assertThat(collect()).anySatisfy(event -> {
+            assertThat(event.category()).isEqualTo(AlertCategory.MIGRATION_NOT_RUNNING);
+            assertThat(event.object()).isEqualTo("migration:9");
+        });
+    }
+
+    private static com.qqmu.jync.model.MigrationTask migrationTask(
+            Long id, String name, boolean enabled, String cron, Instant lastRunTime,
+            boolean lastRunSuccess, String lastRunResult) {
+        com.qqmu.jync.model.MigrationTask task = new com.qqmu.jync.model.MigrationTask();
+        task.setId(id);
+        task.setName(name);
+        task.setEnabled(enabled);
+        task.setCronExpression(cron);
+        task.setLastRunTime(lastRunTime);
+        task.setLastRunSuccess(lastRunSuccess);
+        task.setLastRunResult(lastRunResult);
+        return task;
     }
 
     private static EtlTaskRepository.EtlAlertView alertView(Long id, String name, boolean enabled,

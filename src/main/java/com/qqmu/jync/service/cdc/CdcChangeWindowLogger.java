@@ -131,6 +131,8 @@ public final class CdcChangeWindowLogger implements AutoCloseable {
         String through = stats.positionLabel();
         boolean applied = false;
         Map<String, Long> rowsByTable = new LinkedHashMap<>();
+        java.util.List<com.qqmu.jync.service.sync.SyncStateWriter.LogRow> logRows =
+                new java.util.ArrayList<>(changes.size());
         for (TableChange change : changes) {
             long total = change.upserts() + change.deletes();
             applied |= total > 0;
@@ -140,14 +142,17 @@ public final class CdcChangeWindowLogger implements AutoCloseable {
             String detail = "CDC window: " + change.upserts() + " upserts, "
                     + change.deletes() + " deletes"
                     + (through != null ? " (through " + through + ")" : "");
-            try {
-                stateWriter.recordLog(projectId, ObjectType.DATA, change.table(),
-                        ChangeType.INFO, detail, true, 0L,
-                        (int) Math.min(Integer.MAX_VALUE, total));
-            } catch (RuntimeException e) {
-                log.warn("Could not write CDC change window for project {} table {}: {}",
-                        projectId, change.table(), e.getMessage());
-            }
+            logRows.add(new com.qqmu.jync.service.sync.SyncStateWriter.LogRow(
+                    ObjectType.DATA, change.table(), ChangeType.INFO, detail, true, 0L,
+                    (int) Math.min(Integer.MAX_VALUE, total)));
+        }
+        try {
+            // One metadata-store transaction for the whole window, not one per table: a
+            // 200-table stream used to pay 200 REQUIRES_NEW commits every flush.
+            stateWriter.recordLogBatch(projectId, logRows);
+        } catch (RuntimeException e) {
+            log.warn("Could not write the CDC change window for project {}: {}",
+                    projectId, e.getMessage());
         }
         if (!rowsByTable.isEmpty()) {
             try {

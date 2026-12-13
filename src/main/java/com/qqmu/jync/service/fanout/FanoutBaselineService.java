@@ -172,8 +172,6 @@ public final class FanoutBaselineService {
             try (ResultSet rs = ps.executeQuery()) {
                 ResultSetMetaData md = rs.getMetaData();
                 int columns = md.getColumnCount();
-                boolean pgFamily = sourceCtx.getSourceFamily()
-                        == com.qqmu.jync.model.DatabaseType.DialectFamily.POSTGRES;
                 // 列名/类型/类型名在整段读取中不变；原先每行每列各查一次元数据，
                 // 一张宽表就是百万级的 JNI/协议往返。
                 String[] labels = new String[columns + 1];
@@ -191,7 +189,8 @@ public final class FanoutBaselineService {
                     Map<String, Object> row = new LinkedHashMap<>();
                     for (int i = 1; i <= columns; i++) {
                         row.put(labels[i], serializableValue(rs, i,
-                                jdbcTypes[i], typeNames[i], pgFamily));
+                                jdbcTypes[i], typeNames[i],
+                                sourceCtx.effectiveSourceType()));
                     }
                     batch.add(row);
                     rows++;
@@ -233,13 +232,20 @@ public final class FanoutBaselineService {
      * otherwise the decode allow-list rejects them (or the target driver cannot infer them).
      */
     private static Object serializableValue(ResultSet rs, int index, int jdbcType,
-                                            String typeName, boolean pgFamily)
+                                            String typeName,
+                                            com.qqmu.jync.model.DatabaseType sourceType)
             throws SQLException {
-        if (pgFamily && (jdbcType == java.sql.Types.OTHER
-                || jdbcType == java.sql.Types.ARRAY)) {
-            return rs.getString(index);
-        }
-        Object value = rs.getObject(index);
+        // Exactly the single-target full-load reader, in the same order: vendor normalization
+        // first (Oracle XMLTYPE/INTERVAL/ROWID, SQL Server DateTimeOffset/uniqueidentifier/
+        // geometry, PG money/...), then the JDBC-type reader (PG bit(n)/arrays/composites,
+        // MySQL YEAR/zero dates/extended TIME). getObject alone left driver objects in the
+        // event, which the codec or the target binder then rejected.
+        Object normalized = com.qqmu.jync.service.sync.JdbcValueNormalizer.read(
+                rs, index, jdbcType, typeName, sourceType);
+        Object value = normalized != com.qqmu.jync.service.sync.JdbcValueNormalizer.UNHANDLED
+                ? normalized
+                : com.qqmu.jync.service.sync.JdbcRowMapper.readValue(
+                        rs, index, jdbcType, typeName, sourceType);
         if (value == null) {
             return null;
         }

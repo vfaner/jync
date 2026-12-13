@@ -745,7 +745,28 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                         return;
                     }
                     lastAutoSyncCheckMs = 0L;
-                    // Move the anchor past this DDL first: if the per-table baseline then
+                    // Data first, position second. Transactions folded into the open group
+                    // are committed to the target before the anchor moves past this DDL;
+                    // advancing first would let a crash (or a failed flush) resume after
+                    // the CREATE and permanently skip those committed source rows.
+                    if (mysqlGroupCommit) {
+                        synchronized (groupLock) {
+                            if (groupTarget != null) {
+                                try {
+                                    flushGroupLocked();
+                                } catch (SQLException | RuntimeException e) {
+                                    groupPoisoned = true;
+                                    log.warn("CDC project {}: new table {}.{} arrived before"
+                                            + " the folded transactions could be committed"
+                                            + " ({}); keeping the stored position so they are"
+                                            + " replayed on the next connection",
+                                            project.getId(), db, table, e.toString());
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    // Move the anchor past this DDL now: if the per-table baseline then
                     // fails, the reconnect must not replay the CREATE and disconnect again
                     // forever (existing tables would stop with it). The table is retried by
                     // the next reconciliation instead.

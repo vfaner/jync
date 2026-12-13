@@ -59,6 +59,34 @@ public class DashboardService {
     private final SyncContextFactory contextFactory;
     private final SyncTaskStore taskStore;
 
+    /**
+     * Config-derived selection facts, keyed by project id and validated against
+     * {@code updatedAt}: the dashboard (live poll included) used to parse every project's
+     * sync_config JSON on every tick.
+     */
+    private record SelectionInfo(java.time.Instant updatedAt, int tables, boolean explicit) {
+    }
+
+    private final Map<Long, SelectionInfo> selectionCache = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private SelectionInfo selectionInfo(Project project) {
+        java.time.Instant updatedAt = project.getUpdatedAt();
+        Long id = project.getId();
+        if (id != null && updatedAt != null) {
+            SelectionInfo cached = selectionCache.get(id);
+            if (cached != null && updatedAt.equals(cached.updatedAt())) {
+                return cached;
+            }
+        }
+        com.qqmu.jync.dto.SyncConfig config = contextFactory.parseConfig(project);
+        SelectionInfo info = new SelectionInfo(updatedAt, config.getTables().size(),
+                config.isObjectSelectionExplicit());
+        if (id != null && updatedAt != null) {
+            selectionCache.put(id, info);
+        }
+        return info;
+    }
+
     public DashboardService(ProjectRepository projectRepository,
                             DatabaseConfigRepository databaseConfigRepository,
                             SyncProgressRepository progressRepository,
@@ -125,10 +153,10 @@ public class DashboardService {
         // must count as zero, not inherit the progress rows of an earlier configuration.
         long selectedTables = 0;
         for (Project project : projects) {
-            SyncConfig config = contextFactory.parseConfig(project);
-            if (!config.getTables().isEmpty()) {
-                selectedTables += config.getTables().size();
-            } else if (!config.isObjectSelectionExplicit()) {
+            SelectionInfo selection = selectionInfo(project);
+            if (selection.tables() > 0) {
+                selectedTables += selection.tables();
+            } else if (!selection.explicit()) {
                 selectedTables += trackedCountByProject.getOrDefault(project.getId(), 0L);
             }
         }

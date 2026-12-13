@@ -72,7 +72,8 @@ class JavaKeyLiteralsExistInBothBundlesTest {
             "project.run.finished",
             "etl.run.finished",
             "workflow.run.finished",
-            "project.baseline.done");
+            "project.baseline.done",
+            "migration.run.finished");
 
     private static final Pattern STRING_LITERAL =
             Pattern.compile("\"([a-z][A-Za-z0-9]*(?:\\.[a-z0-9][A-Za-z0-9_-]*)+)\"");

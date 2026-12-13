@@ -27,6 +27,19 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
     @Query("select p.id as id, p.name as name from Project p")
     List<IdAndName> findAllIdAndName();
 
+    /** Dropdown + ownership projection; avoids loading the large {@code sync_config} LOB. */
+    interface IdNameOwner {
+        Long getId();
+
+        String getName();
+
+        String getOwnerUsername();
+    }
+
+    @Query("select p.id as id, p.name as name, p.ownerUsername as ownerUsername"
+            + " from Project p order by p.name asc")
+    List<IdNameOwner> findAllIdNameOwner();
+
     List<Project> findByEnabledTrue();
 
     /** The sampler only needs the ids; the entity carries the large sync_config text. */

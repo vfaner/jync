@@ -6,6 +6,7 @@ import java.time.Instant;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
+import jakarta.persistence.Index;
 import jakarta.persistence.Table;
 
 import lombok.Getter;
@@ -20,7 +21,9 @@ import lombok.Setter;
  * waiting for a separate cleanup job.
  */
 @Entity
-@Table(name = "etl_progress")
+@Table(name = "etl_progress", indexes = {
+        @Index(name = "idx_etl_progress_heartbeat", columnList = "heartbeat_at")
+})
 @Getter
 @Setter
 public class EtlProgress {

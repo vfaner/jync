@@ -342,6 +342,14 @@ public class GenericMetadataReader implements MetadataReader {
                 col.setJdbcType(rs.getInt("DATA_TYPE"));
                 int size = rs.getInt("COLUMN_SIZE");
                 col.setSize(rs.wasNull() ? null : size);
+                // CHAR_OCTET_LENGTH > COLUMN_SIZE is the portable signal for character
+                // length semantics (Oracle VARCHAR2(50 CHAR) reports 50 / 200; a BYTE column
+                // reports 50 / 50). The same-family Oracle DDL must append CHAR, or a CJK
+                // value that fit 50 characters overflows a 50-byte target column.
+                int octets = rs.getInt("CHAR_OCTET_LENGTH");
+                if (!rs.wasNull() && col.getSize() != null && octets > col.getSize()) {
+                    col.setLengthSemantics("CHAR");
+                }
                 int digits = rs.getInt("DECIMAL_DIGITS");
                 col.setDecimalDigits(rs.wasNull() ? null : digits);
                 col.setNullable(rs.getInt("NULLABLE") != DatabaseMetaData.columnNoNulls);

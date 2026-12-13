@@ -501,6 +501,17 @@ public class MySqlDialect extends AbstractSqlDialect {
     }
 
     @Override
+    protected int maxNumericPrecision() {
+        // MySQL 8 / MariaDB DECIMAL: precision up to 65, scale up to 30.
+        return 65;
+    }
+
+    @Override
+    protected int maxDecimalScale() {
+        return 30;
+    }
+
+    @Override
     protected int maxIdentifierLength() {
         return 64;
     }

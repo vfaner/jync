@@ -192,28 +192,40 @@ public class AlertNotifier {
      * and is accepted — the generic format has no agreed envelope at all.
      */
     private static Delivery verdict(AlertWebhookFormat format, String body) {
-        String field = switch (format) {
-            case DING_TALK, WE_COM -> "errcode";
-            case FEISHU -> "code";
-            default -> null;
-        };
-        if (field == null || body == null || body.isBlank()) {
+        if (body == null || body.isBlank()) {
             return new Delivery(Instant.now(), true, null);
         }
-        JsonNode code;
         try {
             JsonNode root = JSON.readTree(body);
             if (root == null || !root.isObject()) {
                 return new Delivery(Instant.now(), true, null);
             }
-            code = root.get(field);
+            // Feishu has two bot envelopes: older {@code code}/{@code msg}, newer
+            // {@code StatusCode}/{@code StatusMessage}. Reading only "code" accepted a
+            // rejected newer response as delivered.
+            String field = null;
+            JsonNode code = null;
+            if (format == AlertWebhookFormat.FEISHU) {
+                for (String candidate : new String[] {"code", "StatusCode"}) {
+                    JsonNode node = root.get(candidate);
+                    if (node != null && node.isNumber()) {
+                        field = candidate;
+                        code = node;
+                        break;
+                    }
+                }
+            } else if (format == AlertWebhookFormat.DING_TALK
+                    || format == AlertWebhookFormat.WE_COM) {
+                code = root.get("errcode");
+                field = "errcode";
+            }
             if (code == null || !code.isNumber()) {
                 return new Delivery(Instant.now(), true, null);
             }
             if (code.asInt() == 0) {
                 return new Delivery(Instant.now(), true, null);
             }
-            String reason = firstText(root, "errmsg", "msg", "message");
+            String reason = firstText(root, "errmsg", "msg", "message", "StatusMessage");
             return new Delivery(Instant.now(), false,
                     field + " " + code.asInt() + (reason == null ? "" : ": " + reason));
         } catch (RuntimeException e) {
@@ -292,10 +304,14 @@ public class AlertNotifier {
                 + java.net.URLEncoder.encode(sign, StandardCharsets.UTF_8);
     }
 
-    /** Feishu's counterpart: the timestamp (seconds) and sign live in the JSON body. */
+    /**
+     * Feishu's counterpart: the timestamp (seconds) and sign live in the JSON body. Feishu
+     * signs with KEY = {@code timestamp + "\n" + secret} and an EMPTY message — the DingTalk
+     * scheme (key=secret, message=timestamp+"\n"+secret) is always rejected with 19021.
+     */
     private static String feishuSignFields(String secret) {
         long timestamp = System.currentTimeMillis() / 1000L;
-        String sign = base64HmacSha256(secret, timestamp + "\n" + secret);
+        String sign = base64HmacSha256(timestamp + "\n" + secret, "");
         return "\"timestamp\":\"" + timestamp + "\",\"sign\":\"" + escape(sign) + "\",";
     }
 

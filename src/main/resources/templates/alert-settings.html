@@ -139,6 +139,12 @@
                             <span class="track"></span>
                             <span class="switch-text"><strong th:text="#{openapi.event.project.run.finished}">Project cycle finished</strong></span>
                         </label>
+                        <label class="switch" style="margin-top:10px">
+                            <input type="checkbox" name="completionEvents" value="MIGRATION_RUN_FINISHED"
+                                   th:checked="${form.completionEvents != null and #lists.contains(form.completionEvents, 'MIGRATION_RUN_FINISHED')}">
+                            <span class="track"></span>
+                            <span class="switch-text"><strong th:text="#{openapi.event.migration.run.finished}">Migration run finished</strong></span>
+                        </label>
                         <p class="help" th:text="#{alert.completion.link}">
                             Programmatic signed-JSON subscriptions live under Open API → Webhook pushes.
                         </p>

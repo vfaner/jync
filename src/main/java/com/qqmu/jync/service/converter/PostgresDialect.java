@@ -84,10 +84,37 @@ public class PostgresDialect extends AbstractSqlDialect {
         if (preservesPgOnlyTypes() && sourceType != null
                 && sourceType.getFamily() == DatabaseType.DialectFamily.POSTGRES
                 && column.getTypeName() != null) {
-            String preserved = preservedPgOnlyType(
-                    column.getTypeName().trim().toLowerCase(Locale.ROOT));
+            String type = column.getTypeName().trim().toLowerCase(Locale.ROOT);
+            String preserved = preservedPgOnlyType(type);
             if (preserved != null) {
                 return preserved;
+            }
+            // Same-family shape preservation for types the generic portable mapping would
+            // rewrite: bit(4) became SMALLINT, money became DOUBLE PRECISION, and
+            // timestamp(3)/timestamptz(2)/time(4) lost their fractional-second precision.
+            if ("bit".equals(type) || "varbit".equals(type)) {
+                int n = column.getSize() == null ? 0 : column.getSize();
+                boolean unbounded = n <= 0 || n > 10_485_760;
+                if (unbounded) {
+                    return "VARBIT";
+                }
+                return ("bit".equals(type) ? "BIT(" : "VARBIT(") + n + ")";
+            }
+            if ("money".equals(type)) {
+                return "MONEY";
+            }
+            if ("timestamp".equals(type) || "timestamptz".equals(type)
+                    || "time".equals(type) || "timetz".equals(type)) {
+                Integer digits = column.getDecimalDigits();
+                if (digits != null && digits >= 0 && digits <= 6) {
+                    String base = switch (type) {
+                        case "timestamp" -> "TIMESTAMP";
+                        case "timestamptz" -> "TIMESTAMPTZ";
+                        case "time" -> "TIME";
+                        default -> "TIMETZ";
+                    };
+                    return base + "(" + digits + ")";
+                }
             }
         }
         return super.mapType(column, sourceType);
@@ -250,7 +277,10 @@ public class PostgresDialect extends AbstractSqlDialect {
     @Override
     protected String varcharType(int size) {
         if (size <= 0 || size > 10485760) {
-            return "TEXT";
+            // An unbounded source VARCHAR (pgjdbc reports 2147483647) keeps its own type
+            // instead of being rewritten to TEXT: the two are capacity-equivalent, but a
+            // same-family structure comparison then no longer reports a type change.
+            return "VARCHAR";
         }
         return "VARCHAR(" + size + ")";
     }

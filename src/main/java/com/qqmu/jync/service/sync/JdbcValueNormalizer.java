@@ -47,6 +47,8 @@ public final class JdbcValueNormalizer {
             case "XML":
             case "SQL_VARIANT":
             case "ROWID":
+            case "UROWID":
+            case "HIERARCHYID":
             case "INTERVALYM":
             case "INTERVALDS":
             case "INTERVAL YEAR TO MONTH":
@@ -57,7 +59,21 @@ public final class JdbcValueNormalizer {
             case "JSONB":
                 return rs.getString(idx);
             case "MONEY":
-            case "SMALLMONEY":
+            case "SMALLMONEY": {
+                // pgjdbc renders money with the locale's currency/grouping text
+                // ($1,234.56, 1.234,56 €); getBigDecimal rejects the grouped form, so any
+                // value >= 1000 failed the table. Parse the same text CDC does; fall back
+                // to the literal (the binder sends it as text) if it is not a number.
+                String text = rs.getString(idx);
+                if (text == null) {
+                    return null;
+                }
+                try {
+                    return com.qqmu.jync.util.MoneyText.parse(text);
+                } catch (NumberFormatException notMoney) {
+                    return text;
+                }
+            }
             case "DECFLOAT":
                 return rs.getBigDecimal(idx);
             case "GEOMETRY":
@@ -133,6 +149,8 @@ public final class JdbcValueNormalizer {
             case "XMLTYPE":
             case "SQL_VARIANT":
             case "ROWID":
+            case "UROWID":
+            case "HIERARCHYID":
             case "INTERVALYM":
             case "INTERVALDS":
             case "INTERVAL YEAR TO MONTH":
@@ -202,16 +220,13 @@ public final class JdbcValueNormalizer {
         if (typeName == null) {
             return null;
         }
-        String name = typeName.trim().toUpperCase(Locale.ROOT);
-        int open = name.indexOf('(');
-        if (open > 0) {
-            int close = name.indexOf(')', open + 1);
-            if (close > 0) {
-                name = (name.substring(0, open) + " " + name.substring(close + 1))
-                        .replaceAll("\\s+", " ").trim();
-            }
-        }
-        return name;
+        // Remove EVERY parenthesized modifier: Oracle reports INTERVAL DAY(2) TO SECOND(6),
+        // whose second group was left behind by the old single-group strip and stopped the
+        // name from matching the vendor switch.
+        return typeName.trim().toUpperCase(Locale.ROOT)
+                .replaceAll("\\([^)]*\\)", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
     }
 
     private static String normalize(String typeName) {

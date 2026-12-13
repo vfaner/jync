@@ -135,12 +135,26 @@
     if (!modal) return;
 
     var assets = modal.dataset.assets || '/assets/';
+    var qr = document.getElementById('donate-qr');
+    var tip = document.getElementById('donate-tip');
+
+    // 二维码带 data-src 而不是 src：弹窗不可见时大多数浏览器仍会下载 lazy 图片，
+    // 首屏不该付这 20KB。打开弹窗或切换支付方式时再赋值。
+    function loadQr(pay) {
+      if (!qr) return;
+      var base = qr.dataset.src ? qr.dataset.src.replace(/[^/]*$/, '') : assets;
+      var src = base + pay + '.webp';
+      if (qr.getAttribute('src') !== src) qr.src = src;
+    }
 
     // 触发属性是 data-role="open-donate/close-donate" 而不是通用的
     // data-open-modal/data-close-modal，所以事件绑定留在这里；
     // Esc 关闭已由 bindGenericModals 统一处理（#donate-modal 带 .modal 类）
     document.querySelectorAll('[data-role="open-donate"]').forEach(function (btn) {
-      btn.addEventListener('click', function () { setModalOpen(modal.id, true); });
+      btn.addEventListener('click', function () {
+        loadQr('wechat');
+        setModalOpen(modal.id, true);
+      });
     });
     document.querySelectorAll('[data-role="close-donate"]').forEach(function (el) {
       el.addEventListener('click', function () { setModalOpen(modal.id, false); });
@@ -148,14 +162,12 @@
 
     var tabs = modal.querySelector('[data-role="pay-tabs"]');
     if (!tabs) return;
-    var qr = document.getElementById('donate-qr');
-    var tip = document.getElementById('donate-tip');
 
     tabs.addEventListener('click', function (e) {
       var btn = e.target.closest('.pay-tab');
       if (!btn) return;
       if (qr) {
-        qr.src = assets + btn.dataset.pay + '.webp';
+        loadQr(btn.dataset.pay);
         qr.alt = btn.textContent.trim();
       }
       if (tip && btn.dataset.hint) tip.textContent = btn.dataset.hint;

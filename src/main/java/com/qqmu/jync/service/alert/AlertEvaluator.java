@@ -207,21 +207,21 @@ public class AlertEvaluator {
             return;
         }
         Locale locale = config.alertLocale();
-        dispatch(config, channels, message(event, locale), locale);
+        dispatch(config, channels, message(event, locale), locale, alertEmailSubject(event, locale));
     }
 
     /**
      * Hands one announcement to every configured channel. Each channel is fire-and-forget in
      * its own notifier; one being down never keeps the other from receiving the alert.
      */
-    private void dispatch(AlertConfig config, Channels channels, String text, Locale locale) {
+    private void dispatch(AlertConfig config, Channels channels, String text, Locale locale,
+                          String emailSubject) {
         if (channels.webhookUrl() != null) {
             notifier.send(channels.webhookUrl(), config.formatOrDefault(),
                     channels.webhookSignSecret(), text);
         }
         if (channels.email() != null) {
-            emailNotifier.send(channels.email(),
-                    messages.getMessage("alert.email.subject", null, locale), text);
+            emailNotifier.send(channels.email(), emailSubject, text);
         }
     }
 
@@ -263,7 +263,13 @@ public class AlertEvaluator {
             }
             state.setLastNotifiedAt(now);
         }
-        dispatch(config, channels, message(event, locale), locale);
+        dispatch(config, channels, message(event, locale), locale, alertEmailSubject(event, locale));
+    }
+
+    /** Category + subject make the mailbox scannable; a generic "Alert" subject does not. */
+    private String alertEmailSubject(AlertEvent event, Locale locale) {
+        return messages.getMessage("alert.email.subject",
+                new Object[]{categoryLabel(event.category(), locale), event.subject()}, locale);
     }
 
     private void clearance(AlertState state, Set<AlertCategory> enabled, Channels channels,
@@ -293,7 +299,11 @@ public class AlertEvaluator {
                             display(state.getObjectKey())},
                     locale);
         }
-        dispatch(config, channels, recoveryText, locale);
+        dispatch(config, channels, recoveryText, locale,
+                messages.getMessage("alert.email.recoverySubject",
+                        new Object[]{categoryLabel(state.getCategory(), locale),
+                                state.getSubject() == null ? "-" : state.getSubject()},
+                        locale));
     }
 
     private String message(AlertEvent event, Locale locale) {

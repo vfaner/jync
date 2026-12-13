@@ -790,6 +790,17 @@ public final class JdbcRowMapper {
             // mssql-jdbc's RPC path takes BigInteger.longValue() — so bind the exact
             // decimal the target column holds.
             ps.setBigDecimal(idx, new BigDecimal(integer));
+        } else if (value instanceof CharSequence timeChars && targetType != null
+                && (targetType == Types.TIME || targetType == Types.TIME_WITH_TIMEZONE)
+                && isTimetzLiteral(timeChars.toString())) {
+            // A time WITH an offset (PG timetz). A PG TIMETZ target parses the literal with
+            // its offset (stringtype=unspecified); elsewhere the plain TIME column cannot
+            // hold a zone, so only the offset is dropped. Converting to java.sql.Time first
+            // made a PG target attach its own session offset instead.
+            String timeText = timeChars.toString();
+            ps.setObject(idx, targetType == Types.TIME_WITH_TIMEZONE
+                    ? timeText
+                    : TRAILING_UTC_OFFSET.matcher(timeText.trim()).replaceFirst("").trim());
         } else if (typedTemporal && value instanceof CharSequence
                 && targetType != null && CursorTypes.isTemporal(targetType)) {
             // The reader hands MySQL DATETIME/TIME over as the server's wall-clock text
@@ -816,7 +827,8 @@ public final class JdbcRowMapper {
                 // offset independent of session NLS.
                 offsetValue = offsetDateTimeFromText((String) value);
             }
-            if (parsed == null && targetType == Types.TIME) {
+            if (parsed == null && (targetType == Types.TIME
+                    || targetType == Types.TIMESTAMP)) {
                 // A TIME column reaches the binder as the server's literal text on every
                 // source (see readValue), and Oracle has no TIME type: structure sync
                 // creates it as TIMESTAMP. Bound verbatim, Oracle parses "12:34:56"
@@ -1048,6 +1060,20 @@ public final class JdbcRowMapper {
     private static final java.util.regex.Pattern TIME_OF_DAY_PATTERN =
             java.util.regex.Pattern.compile("([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(\\.\\d{1,9})?");
 
+    /** Trailing UTC offset of a PG {@code timetz} literal: {@code +08}, {@code +0530}, {@code +05:30}. */
+    private static final java.util.regex.Pattern TRAILING_UTC_OFFSET =
+            java.util.regex.Pattern.compile("[+-]\\d{2}(:?\\d{2})?$");
+
+    /** A time-of-day text carrying an explicit UTC offset, e.g. {@code 10:00:00+05:30}. */
+    private static boolean isTimetzLiteral(String text) {
+        String t = text.trim();
+        java.util.regex.Matcher offset = TRAILING_UTC_OFFSET.matcher(t);
+        if (!offset.find() || offset.start() == 0) {
+            return false;
+        }
+        return TIME_OF_DAY_PATTERN.matcher(t.substring(0, offset.start())).matches();
+    }
+
     /**
      * The literal as a wall clock on {@value #TIME_OF_DAY_ANCHOR}, or null when it is not a
      * clock time {@code HH:mm:ss[.f…]}. Deliberately strict about the hour of day: the MySQL
@@ -1055,7 +1081,10 @@ public final class JdbcRowMapper {
      * otherwise would write a date the source never meant.
      */
     private static LocalDateTime wallClockFromTimeOfDay(String text) {
-        String t = text.trim();
+        // A timetz literal carries its offset; the port is a plain TIME/TIMESTAMP on every
+        // non-PG target, which cannot hold it. The PG TIMETZ target keeps the original
+        // string instead (handled before this helper is reached).
+        String t = TRAILING_UTC_OFFSET.matcher(text.trim()).replaceFirst("").trim();
         // Two-digit hours only: LocalDateTime.parse reads fixed offsets, so "9:05:07" would
         // be misparsed rather than rejected. Compiled once — String.matches recompiled the
         // pattern for every text value bound to a temporal target.

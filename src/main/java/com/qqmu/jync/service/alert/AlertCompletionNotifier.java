@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.Locale;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.MessageSource;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
@@ -37,6 +38,16 @@ public class AlertCompletionNotifier {
     private final AlertNotifier notifier;
     private final AlertEmailNotifier emailNotifier;
     private final MessageSource messages;
+
+    /** Optional so the hand-built notifier test keeps its constructor. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.ProjectRepository projectRepository;
+    @Autowired(required = false)
+    private com.qqmu.jync.repository.EtlTaskRepository etlTaskRepository;
+    @Autowired(required = false)
+    private com.qqmu.jync.repository.EtlWorkflowRepository etlWorkflowRepository;
+    @Autowired(required = false)
+    private com.qqmu.jync.repository.MigrationTaskRepository migrationTaskRepository;
     /** entityType:entityId:kind -> last sent at (epoch ms); bounded by the entity count. */
     private final java.util.concurrent.ConcurrentHashMap<String, Long> lastSent =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -57,38 +68,48 @@ public class AlertCompletionNotifier {
                 return;
             }
             // Dedupe first: a busy polling project publishes every couple of seconds, and
-            // the row read is not worth paying for events that are certainly dropped.
-            String windowKey = event.entityType() + ":" + event.entityId() + ":" + kind.name();
+            // the row read is not worth paying for events that are certainly dropped. The
+            // run id is part of the key: two distinct ETL/workflow runs of one task inside
+            // five minutes are two notices, not one.
+            String windowKey = event.entityType() + ":" + event.entityId() + ":"
+                    + kind.name() + ":" + (event.runId() == null ? "-" : event.runId());
             long now = System.currentTimeMillis();
-            // Read first, write only when actually sending. Writing on every suppressed
-            // event made the window slide: a project publishing every 2 s refreshed the
-            // timestamp forever and never sent a second notice.
-            Long previous = lastSent.get(windowKey);
-            if (previous != null && now - previous < WINDOW_MS) {
+            // Atomic reservation: get-then-put let two engine threads finishing the same
+            // entity send the same notice twice. The lambda runs under the map's lock.
+            boolean[] acquired = {false};
+            lastSent.compute(windowKey, (k, previous) -> {
+                if (previous != null && now - previous < WINDOW_MS) {
+                    return previous;
+                }
+                acquired[0] = true;
+                return now;
+            });
+            if (!acquired[0]) {
                 return;
             }
             AlertConfig config = configService.load();
             if (!config.isEnabled() || !config.completionEventsOrEmpty().contains(kind)) {
+                // Keep the reservation: repeated events are suppressed for one window even
+                // when the operator has this notice switched off.
                 return;
             }
-            lastSent.put(windowKey, now);
             if (lastSent.size() > 512) {
                 lastSent.entrySet().removeIf(e -> now - e.getValue() >= WINDOW_MS);
             }
             Locale locale = config.alertLocale();
-            String category = messages.getMessage("openapi.event." + event.type(), null, locale);
-            String object = (event.entityType() == null ? "-" : event.entityType())
-                    + (event.entityId() == null ? "" : " #" + event.entityId());
+            // A short, human label ("基线完成", "ETL 完成") instead of the Open API's
+            // developer-facing event name, and the entity's real name instead of "project #10".
+            String category = messages.getMessage(completionLabelKey(kind), null, locale);
+            String subject = entityName(event);
             String detail = event.runId() == null ? ""
                     : messages.getMessage("alert.completion.run",
                             new Object[]{event.runId()}, locale);
             String custom = AlertMessageTemplates.render(config.getWebhookMessageTemplate(),
                     messages.getMessage("alert.kind.completion", null, locale),
-                    category, event.entityType(), object, detail, Instant.now(),
-                    ZoneId.systemDefault());
+                    category, subject, "", detail, Instant.now(), ZoneId.systemDefault());
             String text = custom != null ? custom
                     : messages.getMessage("alert.webhook.completion",
-                            new Object[]{category, object, detail}, locale);
+                            new Object[]{category, subject, detail}, locale);
 
             String url = configService.webhookUrlOrNull();
             if (url != null) {
@@ -99,7 +120,7 @@ public class AlertCompletionNotifier {
             if (email != null) {
                 emailNotifier.send(email,
                         messages.getMessage("alert.email.completionSubject",
-                                new Object[]{category}, locale),
+                                new Object[]{category, subject}, locale),
                         text);
             }
         } catch (RuntimeException e) {
@@ -108,5 +129,49 @@ public class AlertCompletionNotifier {
             log.warn("Completion notification for event {} failed: {}", event.type(),
                     e.toString());
         }
+    }
+
+    private static String completionLabelKey(AlertCompletionKind kind) {
+        return switch (kind) {
+            case BASELINE_DONE -> "alert.completion.baselineDone";
+            case ETL_RUN_FINISHED -> "alert.completion.etlRun";
+            case WORKFLOW_RUN_FINISHED -> "alert.completion.workflowRun";
+            case PROJECT_RUN_FINISHED -> "alert.completion.projectRun";
+            case MIGRATION_RUN_FINISHED -> "alert.completion.migrationRun";
+        };
+    }
+
+    /**
+     * The project/task/workflow's own name, or a readable fallback when it was deleted or the
+     * lookup is unavailable. The Open API event only carries the entity type and id.
+     */
+    private String entityName(OpenApiEvent event) {
+        String type = event.entityType();
+        Long id = event.entityId();
+        String fallback = (type == null ? "-" : type) + (id == null ? "" : " #" + id);
+        if (id == null) {
+            return fallback;
+        }
+        try {
+            if ("project".equals(type) && projectRepository != null) {
+                return projectRepository.findById(id)
+                        .map(com.qqmu.jync.model.Project::getName).orElse(fallback);
+            }
+            if ("etl-task".equals(type) && etlTaskRepository != null) {
+                return etlTaskRepository.findById(id)
+                        .map(com.qqmu.jync.model.EtlTask::getName).orElse(fallback);
+            }
+            if ("workflow".equals(type) && etlWorkflowRepository != null) {
+                return etlWorkflowRepository.findById(id)
+                        .map(com.qqmu.jync.model.EtlWorkflow::getName).orElse(fallback);
+            }
+            if ("migration-task".equals(type) && migrationTaskRepository != null) {
+                return migrationTaskRepository.findById(id)
+                        .map(com.qqmu.jync.model.MigrationTask::getName).orElse(fallback);
+            }
+        } catch (RuntimeException e) {
+            log.debug("Could not resolve the name of {} #{}: {}", type, id, e.toString());
+        }
+        return fallback;
     }
 }

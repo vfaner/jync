@@ -164,6 +164,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * pre-v1.9.0 behavior.
      */
     private volatile PgLogicalDialect dialect = PgLogicalDialect.POSTGRES;
+    /** The capability/version probes behind {@link #dialect} are run once per consumer run. */
+    private volatile boolean dialectDetected;
     /** PG 14+ test_decoding can stream large transactions instead of spilling them whole. */
     private volatile boolean streamingSupported;
 
@@ -353,6 +355,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 try (Connection slotConn =
                              dataSourceManager.getConnection(ctx.getSourceConfig())) {
                     dialect = detectDialect(slotConn);
+                    dialectDetected = true;
                     if (pgOutput) {
                         if (dialect != PgLogicalDialect.POSTGRES) {
                             throw new SQLException("pgoutput CDC is only supported on a"
@@ -439,7 +442,14 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 int rowsDrained;
                 try (Connection conn = dataSourceManager.getConnection(ctx.getSourceConfig())) {
                     currentSource = conn;
-                    dialect = detectDialect(conn);
+                    if (!dialectDetected) {
+                        // Capability + version probes are two extra source round trips;
+                        // re-running them every 500 ms idle poll was pure waste. The source
+                        // product cannot change under a running consumer (a connection edit
+                        // restarts it).
+                        dialect = detectDialect(conn);
+                        dialectDetected = true;
+                    }
                     ensureSlot(conn, slotName, committedLsn, false, decodingPlugin);
                     sampleRetainedWal(conn, slotName, dialect);
                     stats.setConnected(true);
@@ -1443,7 +1453,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         break;
                     }
                     try {
-                        Thread.sleep(10);
+                        // 10 ms made an idle streaming project wake up 100 times a second for
+                        // the whole idle-flush window; 50 ms keeps sub-100 ms CDC latency at a
+                        // fifth of the CPU wakeups.
+                        Thread.sleep(50);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         break;

@@ -652,6 +652,51 @@ class DataSyncServiceChunkedLoadTest {
         assertThat(boundaries.get(0).get(0)).isEqualTo(wall);
     }
 
+    /**
+     * An Oracle default NUMBER reports catalog precision 38, which used to disqualify it
+     * from the cheap [MIN, MAX] range split and forced the NTILE sampling scan (seconds on
+     * a 10M-row source). The exact values are what matter: an integral span within a long
+     * takes the arithmetic split, a fractional or oversized key falls back to sampling.
+     */
+    @Test
+    void theSpanIsDecidedByTheExactMinMaxNotTheCatalogPrecision() throws SQLException {
+        exec(source, "CREATE TABLE WIDE_KEY (ID NUMERIC(38) PRIMARY KEY)");
+        exec(source, "INSERT INTO WIDE_KEY VALUES (1), (2), (3)");
+        DataSyncService.PkSpan span = service(1000).readPkSpan(source,
+                numericKeyMeta("WIDE_KEY", 38, 0), "ID", IDENTITY, null, ctx);
+        assertThat(span).isNotNull();
+        assertThat(span.empty()).isFalse();
+        assertThat(span.min()).isEqualTo(1);
+        assertThat(span.max()).isEqualTo(3);
+
+        exec(source, "CREATE TABLE FRACTIONAL_KEY (ID NUMERIC(10,2) PRIMARY KEY)");
+        exec(source, "INSERT INTO FRACTIONAL_KEY VALUES (1.5)");
+        assertThat(service(1000).readPkSpan(source,
+                numericKeyMeta("FRACTIONAL_KEY", 10, 2), "ID", IDENTITY, null, ctx))
+                .as("a fractional key cannot be cut with long bounds; sampling must handle it")
+                .isNull();
+
+        exec(source, "CREATE TABLE EMPTY_KEY (ID NUMERIC(38) PRIMARY KEY)");
+        DataSyncService.PkSpan empty = service(1000).readPkSpan(source,
+                numericKeyMeta("EMPTY_KEY", 38, 0), "ID", IDENTITY, null, ctx);
+        assertThat(empty).isNotNull();
+        assertThat(empty.empty()).isTrue();
+    }
+
+    private static TableMeta numericKeyMeta(String name, int precision, int scale) {
+        ColumnMeta id = new ColumnMeta();
+        id.setName("ID");
+        id.setJdbcType(Types.NUMERIC);
+        id.setTypeName("NUMERIC");
+        id.setSize(precision);
+        id.setDecimalDigits(scale);
+        TableMeta table = new TableMeta();
+        table.setName(name);
+        table.setColumns(List.of(id));
+        table.setPrimaryKeys(List.of("ID"));
+        return table;
+    }
+
     private DataSyncService service(int chunkSize) {
         SyncProperties properties = new SyncProperties();
         properties.setChunkSize(chunkSize);

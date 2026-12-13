@@ -26,6 +26,7 @@ import com.qqmu.jync.dto.DatabaseConfigForm;
 import com.qqmu.jync.model.ConnectionRole;
 import com.qqmu.jync.model.DatabaseCategory;
 import com.qqmu.jync.model.DatabaseConfig;
+import com.qqmu.jync.service.ProjectService;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.bulk.BulkConnectionCsvService;
@@ -283,12 +284,26 @@ public class DatabaseConfigController {
                        @RequestParam(required = false) String rawMinerPassword,
                        RedirectAttributes flash) {
         try {
-            service.save(form.toEntity(), rawPassword, rawMinerPassword, AccessGuard.current());
+            DatabaseConfig saved = service.save(form.toEntity(), rawPassword,
+                    rawMinerPassword, AccessGuard.current());
             if (projectService != null && form.getId() != null) {
                 projectService.evictSourceObjects(form.getId());
                 projectService.evictAllAdvisory();
             }
             flash.addFlashAttribute("message", "msg.connection.saved");
+            // Soft guardrail: a pool smaller than the tasks' parallelism only wastes worker
+            // seats, it never fails a load — say so, but never block the save.
+            if (projectService != null && messages != null) {
+                ProjectService.PoolAdvice advice =
+                        projectService.poolAdviceForConnection(saved);
+                if (advice != null) {
+                    flash.addFlashAttribute("warning", messages.getMessage(
+                            advice.shared() ? "warn.pool.shared" : "warn.pool.separate",
+                            new Object[]{advice.currentPool(), advice.parallelism(),
+                                    advice.recommendedPool()},
+                            org.springframework.context.i18n.LocaleContextHolder.getLocale()));
+                }
+            }
             // Land on the tab the new/edited row lives in; the list defaults to SOURCE.
             return form.getRole() == ConnectionRole.TARGET
                     ? "redirect:/databases?view=TARGET" : "redirect:/databases?view=SOURCE";

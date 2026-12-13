@@ -68,7 +68,7 @@ class ChangeLogDdlDialogUrlTest {
         when(changeLogService.page(any(), anyBoolean(), any(Pageable.class), org.mockito.ArgumentMatchers.anyLong()))
                 .thenReturn(Page.empty());
         when(changeLogService.count(any(), anyBoolean())).thenReturn(0L);
-        when(projectService.findAll()).thenReturn(List.of());
+        when(projectService.findAllIdNameOwner()).thenReturn(List.of());
 
         String page = mvc.perform(get("/change-logs").with(asAdmin()))
                 .andExpect(status().isOk())

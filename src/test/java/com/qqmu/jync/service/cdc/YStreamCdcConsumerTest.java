@@ -792,11 +792,14 @@ class YStreamCdcConsumerTest {
         consumer.run();
 
         verify(taskStore).markCdcDataApplied(PROJECT);
-        ArgumentCaptor<String> detail = ArgumentCaptor.forClass(String.class);
-        verify(stateWriter).recordLog(eq(PROJECT), eq(com.qqmu.jync.model.ObjectType.DATA),
-                anyString(), eq(com.qqmu.jync.model.ChangeType.INFO), detail.capture(),
-                eq(true), anyLong(), any());
-        assertThat(detail.getValue()).contains("1 upserts");
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<java.util.List<com.qqmu.jync.service.sync.SyncStateWriter.LogRow>> batch =
+                ArgumentCaptor.forClass(java.util.List.class);
+        verify(stateWriter).recordLogBatch(eq(PROJECT), batch.capture());
+        com.qqmu.jync.service.sync.SyncStateWriter.LogRow logged = batch.getValue().get(0);
+        assertThat(logged.objectType()).isEqualTo(com.qqmu.jync.model.ObjectType.DATA);
+        assertThat(logged.changeType()).isEqualTo(com.qqmu.jync.model.ChangeType.INFO);
+        assertThat(logged.details()).contains("1 upserts");
     }
 
     private static YStreamClientAdapter adapter(Deque<YStreamEvent> script) {

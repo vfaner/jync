@@ -29,10 +29,10 @@
             <div class="label-row">
                 <label for="fullLoadParallelism" th:text="#{option.fullLoadParallelism}">并行度</label>
                 <span class="tip-icon" tabindex="0" role="img"
-                      th:attr="aria-label=#{option.fullLoadParallelismTip(${fullLoadParallelismDefault})}">
+                      th:attr="aria-label=#{option.fullLoadParallelismTip(${fullLoadParallelismDefault}, ${fullLoadSourcePool}, ${fullLoadTargetPool}, ${fullLoadParallelismCap})}">
                     <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
                     <span class="tip-body" role="tooltip" id="fullLoadParallelismTip"
-                          th:text="#{option.fullLoadParallelismTip(${fullLoadParallelismDefault})}">tip</span>
+                          th:text="#{option.fullLoadParallelismTip(${fullLoadParallelismDefault}, ${fullLoadSourcePool}, ${fullLoadTargetPool}, ${fullLoadParallelismCap})}">tip</span>
                 </span>
             </div>
             <input type="number" class="input" id="fullLoadParallelism" name="fullLoadParallelism"
@@ -43,7 +43,7 @@
             <!-- 生效上限:引擎按连接池座位数钳制并行度,不给数字的话
                  存 8 看起来就是 8,实际可能只跑 4。 -->
             <div class="help" id="fullLoadParallelismCap"
-                 th:text="#{option.fullLoadParallelismCap(${fullLoadPoolSize}, ${fullLoadParallelismCap})}">cap</div>
+                 th:text="#{option.fullLoadParallelismCap(${fullLoadSourcePool}, ${fullLoadTargetPool}, ${fullLoadParallelismCap})}">cap</div>
         </div>
         <!--/* 只在目标库支持暂存合并时渲染：暂存表和合并语法都落在目标端（PG / MySQL），
              与源库类型无关。三态：留空=跟随部署默认。 */-->

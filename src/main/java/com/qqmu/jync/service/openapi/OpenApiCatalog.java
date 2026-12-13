@@ -134,7 +134,8 @@ public final class OpenApiCatalog {
             OpenApiEvent.PROJECT_RUN_FINISHED,
             OpenApiEvent.ETL_RUN_FINISHED,
             OpenApiEvent.WORKFLOW_RUN_FINISHED,
-            OpenApiEvent.BASELINE_DONE);
+            OpenApiEvent.BASELINE_DONE,
+            OpenApiEvent.MIGRATION_RUN_FINISHED);
 
     private OpenApiCatalog() {
     }

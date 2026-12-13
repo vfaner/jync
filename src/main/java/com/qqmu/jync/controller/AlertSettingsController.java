@@ -222,7 +222,7 @@ public class AlertSettingsController {
             return back;
         }
         AlertEmailNotifier.Delivery delivery = emailNotifier.sendTest(settings,
-                messages.getMessage("alert.email.subject", null, locale()),
+                messages.getMessage("alert.email.testSubject", null, locale()),
                 messages.getMessage("alert.email.test", null, locale()));
         if (delivery.ok()) {
             flash.addFlashAttribute("message", "alert.testEmailSent");

@@ -116,14 +116,14 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.full-load-batch-size` | `2000` | 首次全量每批行数 |
 | `sync.full-load-parallelism` | `4` | 单表全量并行 worker 数，受连接池约束 |
 | `sync.chunk-size` | `100000` | 全量每块行数；`0` 关闭分块 |
-| `sync.max-pool-size` | `5` | 每个数据库连接池上限 |
+| `sync.max-pool-size` | `5` | 每个数据库连接池的全局默认上限；连接编辑页的「连接池大小」可按连接覆盖（留空跟随此值，2–100）。保存连接后该连接的池立即按新值重建，无需重启 |
 | `sync.max-concurrent-tables` | `2` | 多表并发装载上限；受连接池与单表并行度约束 |
 | `sync.small-table-fast-path-rows` | `50000` | 小表快路径阈值（近似行数）；0 关闭 |
 | PG 族预设 URL | 带 `reWriteBatchedInserts=true` | 批写入折多行 VALUES，PG 族目标全量写入的主要提速项 |
 | `sync.row-count-job-timeout-seconds` | `600` | 精确行数后台任务的总预算（源 + 目标共享）；大表可调大 |
 | `sync.crypto-password` / `crypto-salt` | 留空自动生成 | 连接密码与告警地址的加密密钥 |
 | `sync.mssql-bulk-baseline` | `true` | SQL Server 的 SQLServerBulkCopy 快路径：同步基线（首趟 INSERT 捷径、有主键）与 ETL 的 APPEND 写入（不可续跑、列未裁剪）共用；precision/scale 取自目标列参数元数据，驱动答不上来整体回退批量（绝不发 0/0 截断 DECIMAL）；仅 mssql-jdbc 连接生效。**同步基线的流式大字段不再排除**：按 `sync.mssql-bulk-stream-lob-max-bytes` 物化，超限值落盘后该表余下行走批量；ETL 的 APPEND 写入仍要求无流式 LOB 列 |
-| `sync.mysql-load-data-baseline` | `true` | MySQL 族空目标全量的 `LOAD DATA LOCAL INFILE` 快路径：行渲染成本地 TSV，一条语句交给服务端解析；非空目标则在暂存表上使用它，再 `ON DUPLICATE KEY UPDATE` 合并。连接池按驱动族注入 `allowLoadLocalInfile`（Connector/J 系，并同时用 `allowLoadLocalInfileInPath` 限定在 Jync 的 LOB 落盘目录）或 `allowLocalInfile`（MariaDB / OceanBase）驱动属性（URL 里仍被安全过滤拒绝，用户 extraParams 也加不进去），服务端需 `local_infile=ON`；二进制列与带时区的时间列会留在批量路径，**流式大字段按 `sync.mysql-load-data-stream-lob-max-bytes` 物化**；任何失败自动回落批量 INSERT。关闭即强制批量 |
+| `sync.mysql-load-data-baseline` | `true` | MySQL 族空目标全量的 `LOAD DATA LOCAL INFILE` 快路径：行渲染成本地 TSV，一条语句交给服务端解析；非空目标则在暂存表上使用它，再 `ON DUPLICATE KEY UPDATE` 合并。连接池按驱动族注入 `allowLoadLocalInfile`（Connector/J 系，并同时用 `allowLoadLocalInfileInPath` 限定在 Jync 的 LOB 落盘目录）或 `allowLocalInfile`（MariaDB / OceanBase）驱动属性（URL 里仍被安全过滤拒绝，用户 extraParams 也加不进去），服务端需 `local_infile=ON`；Jync 会按目标每 5 分钟探测一次服务端 `local_infile`，为 `OFF` 时直接走批量 INSERT 并只提示一次（不会每张表先写一份注定被服务端拒绝的 TSV），打开方式：`SET PERSIST local_infile = ON`（需 `SYSTEM_VARIABLES_ADMIN`）或在 `[mysqld]` 配 `local-infile=1` 后重启。二进制列与带时区的时间列会留在批量路径，**流式大字段按 `sync.mysql-load-data-stream-lob-max-bytes` 物化**；任何失败自动回落批量 INSERT。关闭即强制批量 |
 | `sync.mysql-load-data-stream-lob-max-bytes` | `8388608` | LOAD DATA 单个流式值最多物化多少字节（TEXT 按字符计）；超过上限的值落盘后该表余下行走批量 INSERT。0 = 流式字段一律不物化（含流式字段的表不进入 LOAD DATA） |
 | `sync.mssql-bulk-stream-lob-max-bytes` | `8388608` | BulkCopy 单个流式值最多物化多少字节（TEXT 按字符计）；超过上限的值落盘后回落到批量 upsert。0 = 流式字段一律不物化（含流式字段的表不进入 BulkCopy） |
 | `sync.mssql-bulk-segment-bytes` | `67108864` | BulkCopy 段缓冲累计到该字节数就提前提交（除批次行数外的第二道切段条件）；0 = 只按批次行数切段 |

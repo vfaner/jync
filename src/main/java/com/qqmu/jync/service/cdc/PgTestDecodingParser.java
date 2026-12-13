@@ -524,6 +524,16 @@ public final class PgTestDecodingParser {
                     && (i + 4 == n || Character.isWhitespace(body.charAt(i + 4)))) {
                 value = null;
                 i += 4;
+            } else if (i < n && (body.charAt(i) == 'E' || body.charAt(i) == 'e')
+                    && i + 1 < n && body.charAt(i + 1) == '\'') {
+                // test_decoding quotes through quote_literal_cstr: a value containing a
+                // backslash is emitted as an escape string, E'...' with backslashes (and
+                // quotes) doubled. Treating the E as an unquoted token corrupted such values
+                // (Windows paths, JSON unicode escapes, bytea hex output) or dropped the whole
+                // row when a space split the token.
+                EString parsed = readEscapeString(body, i + 2);
+                value = parsed.value();
+                i = parsed.next();
             } else if (i < n && body.charAt(i) == '\'') {
                 StringBuilder sb = new StringBuilder();
                 i++; // consume opening quote
@@ -597,6 +607,109 @@ public final class PgTestDecodingParser {
             row.put(name, value);
         }
         return row;
+    }
+
+    /** One decoded {@code E'...'} literal and the index just past its closing quote. */
+    private record EString(String value, int next) {
+    }
+
+    /**
+     * PostgreSQL escape-string rules for the escapes {@code quote_literal_cstr} can emit
+     * ({@code \\}, {@code ''}) plus the standard C escapes; an unknown escape yields the
+     * escaped character itself, exactly like the server.
+     */
+    private static EString readEscapeString(String body, int start) {
+        int n = body.length();
+        int i = start;
+        StringBuilder sb = new StringBuilder();
+        while (i < n) {
+            char c = body.charAt(i);
+            if (c == '\'') {
+                if (i + 1 < n && body.charAt(i + 1) == '\'') {
+                    sb.append('\'');
+                    i += 2;
+                    continue;
+                }
+                i++; // closing quote
+                break;
+            }
+            if (c != '\\' || i + 1 >= n) {
+                sb.append(c);
+                i++;
+                continue;
+            }
+            char e = body.charAt(i + 1);
+            switch (e) {
+                case '\\' -> { sb.append('\\'); i += 2; }
+                case '\'' -> { sb.append('\''); i += 2; }
+                case 'n' -> { sb.append('\n'); i += 2; }
+                case 't' -> { sb.append('\t'); i += 2; }
+                case 'r' -> { sb.append('\r'); i += 2; }
+                case 'b' -> { sb.append('\b'); i += 2; }
+                case 'f' -> { sb.append('\f'); i += 2; }
+                case 'v' -> { sb.append('\u000B'); i += 2; }
+                case 'x', 'X' -> {
+                    int[] hex = readHex(body, i + 2, 2);
+                    if (hex[0] >= 0) {
+                        sb.append((char) hex[0]);
+                        i = hex[1];
+                    } else {
+                        sb.append('x');
+                        i += 2;
+                    }
+                }
+                case 'u', 'U' -> {
+                    int digits = e == 'u' ? 4 : 8;
+                    int[] hex = readHex(body, i + 2, digits);
+                    if (hex[0] >= 0 && hex[1] == i + 2 + digits) {
+                        sb.appendCodePoint(hex[0]);
+                        i = hex[1];
+                    } else {
+                        sb.append(e);
+                        i += 2;
+                    }
+                }
+                default -> {
+                    if (e >= '0' && e <= '7') {
+                        int value = 0;
+                        int end = i + 1;
+                        while (end < n && end < i + 4 && body.charAt(end) >= '0'
+                                && body.charAt(end) <= '7') {
+                            value = value * 8 + (body.charAt(end) - '0');
+                            end++;
+                        }
+                        sb.append((char) (value & 0xFF));
+                        i = end;
+                    } else {
+                        // Unknown escape: PostgreSQL keeps the escaped character.
+                        sb.append(e);
+                        i += 2;
+                    }
+                }
+            }
+        }
+        return new EString(sb.toString(), i);
+    }
+
+    /**
+     * Reads up to {@code maxDigits} hex digits. Returns {@code {value, nextIndex}}; value is
+     * -1 when no digit was consumed.
+     */
+    private static int[] readHex(String body, int from, int maxDigits) {
+        int value = 0;
+        int i = from;
+        int n = body.length();
+        int consumed = 0;
+        while (i < n && consumed < maxDigits) {
+            int digit = Character.digit(body.charAt(i), 16);
+            if (digit < 0) {
+                break;
+            }
+            value = value * 16 + digit;
+            i++;
+            consumed++;
+        }
+        return consumed == 0 ? new int[] {-1, from} : new int[] {value, i};
     }
 
     /**
@@ -890,34 +1003,7 @@ public final class PgTestDecodingParser {
      * catch → raw fallback.
      */
     private static Object parseMoney(String raw) {
-        String body = raw.trim();
-        boolean negative = body.startsWith("(") && body.endsWith(")");
-        if (negative) {
-            body = body.substring(1, body.length() - 1);
-        }
-
-        int lastSeparator = -1;
-        for (int i = 0; i < body.length(); i++) {
-            char c = body.charAt(i);
-            if (c == '.' || c == ',') {
-                lastSeparator = i;
-            }
-        }
-
-        StringBuilder numeric = new StringBuilder(body.length());
-        for (int i = 0; i < body.length(); i++) {
-            char c = body.charAt(i);
-            if (c >= '0' && c <= '9') {
-                numeric.append(c);
-            } else if (c == '-') {
-                negative = true;
-            } else if (i == lastSeparator) {
-                numeric.append('.'); // the decimal point, whichever character the locale uses
-            }
-            // Anything else is decoration: currency symbol, thousands marker, space.
-        }
-        java.math.BigDecimal value = new java.math.BigDecimal(numeric.toString());
-        return negative ? value.negate() : value;
+        return com.qqmu.jync.util.MoneyText.parse(raw);
     }
 
     /**
@@ -936,7 +1022,10 @@ public final class PgTestDecodingParser {
                 java.time.LocalDateTime ldt = java.time.LocalDateTime.parse(
                         body.substring(0, m.start()).trim().replace(' ', 'T'));
                 java.time.ZoneOffset offset = java.time.ZoneOffset.of(m.group());
-                return java.sql.Timestamp.from(ldt.toInstant(offset));
+                // Keep the OffsetDateTime, exactly like the baseline reader: a Timestamp
+                // loses the zone, so Kafka/Redis rendered the value in the JVM zone and the
+                // snapshot and the CDC upsert disagreed for the same row.
+                return java.time.OffsetDateTime.of(ldt, offset);
             } catch (RuntimeException e) {
                 // malformed offset or body — fall through to the wall-time parse
             }
@@ -944,14 +1033,15 @@ public final class PgTestDecodingParser {
         return java.sql.Timestamp.valueOf(body);
     }
 
-    /** timetz: drop the UTC offset (a bare wall time is all Time can carry). */
+    /**
+     * timetz keeps its UTC offset as text. A TIMETZ target is PostgreSQL, whose
+     * {@code stringtype=unspecified} connection lets the server parse the literal back with
+     * its offset; stripping it into {@code java.sql.Time} made the target attach its own
+     * session offset instead (10:00+05:30 became 10:00+00:00). Non-PG targets have no
+     * zone-bearing time type, and the binder drops the offset for their plain TIME column.
+     */
     private static Object parseTimetz(String raw) {
-        String body = raw.trim();
-        java.util.regex.Matcher m = TZ_OFFSET_SUFFIX.matcher(body);
-        if (m.find()) {
-            body = body.substring(0, m.start()).trim();
-        }
-        return java.sql.Time.valueOf(body);
+        return raw.trim();
     }
 
     /** Trailing UTC offset: {@code +HH}, {@code +HHMM} or {@code +HH:MM}. */

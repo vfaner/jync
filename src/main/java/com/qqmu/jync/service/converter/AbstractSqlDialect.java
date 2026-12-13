@@ -116,7 +116,10 @@ public abstract class AbstractSqlDialect implements SqlDialect {
         if (sourceType != null
                 && sourceType.getFamily() == DatabaseType.DialectFamily.POSTGRES
                 && (column.getJdbcType() == java.sql.Types.OTHER
-                    || column.getJdbcType() == java.sql.Types.ARRAY)) {
+                    || column.getJdbcType() == java.sql.Types.ARRAY
+                    // pgjdbc reports a composite as STRUCT with its own type name, which a
+                    // PG target does not have either; route it through the text mapping.
+                    || column.getJdbcType() == java.sql.Types.STRUCT)) {
             return postgresOtherType(column);
         }
         // Unclassified type. Passing the source spelling through is only safe inside the
@@ -344,6 +347,14 @@ public abstract class AbstractSqlDialect implements SqlDialect {
         return 38;
     }
 
+    /**
+     * Largest fractional digits the target's DECIMAL accepts. Defaults to the precision,
+     * which is the SQL-standard rule; MySQL caps scale at 30 even though precision is 65.
+     */
+    protected int maxDecimalScale() {
+        return maxNumericPrecision();
+    }
+
     protected int defaultNumericPrecision() {
         return 38;
     }
@@ -563,7 +574,13 @@ public abstract class AbstractSqlDialect implements SqlDialect {
         }
 
         int p = precisionDeclared ? Math.min(rawPrecision, maxNumericPrecision()) : defaultNumericPrecision();
-        int s = scaleKnown ? Math.max(Math.min(rawScale, p), 0) : 0;
+        int s = scaleKnown ? Math.max(Math.min(rawScale, maxDecimalScale()), 0) : 0;
+        if (s > p) {
+            // Oracle NUMBER(4,6) and PostgreSQL 15+ numeric(2,3) allow scale > precision:
+            // the value is a fraction with more digits than the declared precision. Clamping
+            // scale to p silently rounded it; widen precision to keep every fraction digit.
+            p = Math.min(maxNumericPrecision(), s);
+        }
         return "DECIMAL(" + p + "," + s + ")";
     }
 

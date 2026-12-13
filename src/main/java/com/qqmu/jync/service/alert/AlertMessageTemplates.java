@@ -17,6 +17,10 @@ public final class AlertMessageTemplates {
     private static final DateTimeFormatter TIME =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT);
 
+    /** Known template variables; unknown braces stay untouched. */
+    private static final java.util.regex.Pattern TOKEN =
+            java.util.regex.Pattern.compile("\\{(kind|category|subject|object|detail|time)\\}");
+
     private AlertMessageTemplates() {
     }
 
@@ -28,13 +32,23 @@ public final class AlertMessageTemplates {
         }
         String time = TIME.format((at == null ? Instant.now() : at)
                 .atZone(zone == null ? ZoneId.systemDefault() : zone));
-        return template
-                .replace("{kind}", safe(kind))
-                .replace("{category}", safe(category))
-                .replace("{subject}", safe(subject))
-                .replace("{object}", safe(object))
-                .replace("{detail}", safe(detail))
-                .replace("{time}", time);
+        // One pass, so a value containing "{time}" (say, a detail string) is never expanded
+        // again — chained replace() made the result depend on token order.
+        java.util.regex.Matcher m = TOKEN.matcher(template);
+        StringBuilder out = new StringBuilder(template.length() + 32);
+        while (m.find()) {
+            String value = switch (m.group(1)) {
+                case "kind" -> safe(kind);
+                case "category" -> safe(category);
+                case "subject" -> safe(subject);
+                case "object" -> safe(object);
+                case "detail" -> safe(detail);
+                default -> time;
+            };
+            m.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(value));
+        }
+        m.appendTail(out);
+        return out.toString();
     }
 
     private static String safe(String value) {

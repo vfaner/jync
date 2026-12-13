@@ -743,24 +743,29 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                             groupCsn = -1L;
                         }
                     } else {
-                        try {
-                            flushTransaction(projectId, currentCsn, tx);
-                        } catch (Exception e) {
-                            // 写目标端失败才计入熔断。提交成功后的租约/停止检查也会从
-                            // flushTransaction 抛出,那是一笔已经落库的事务,不是写失败。
-                            if (!isStopUnwind(e)) {
-                                applyFailedThisCycle = true;
+                        // A transaction whose every change was skipped (out-of-line LOB,
+                        // parse rejection) has nothing to write: committing an empty target
+                        // transaction only pays a pool checkout and a BEGIN/COMMIT.
+                        if (!tx.isEmpty()) {
+                            try {
+                                flushTransaction(projectId, currentCsn, tx);
+                            } catch (Exception e) {
+                                // 写目标端失败才计入熔断。提交成功后的租约/停止检查也会从
+                                // flushTransaction 抛出,那是一笔已经落库的事务,不是写失败。
+                                if (!isStopUnwind(e)) {
+                                    applyFailedThisCycle = true;
+                                }
+                                throw e;
                             }
-                            throw e;
+                            if (CdcBudgetEscalation.installed() != null) {
+                                // A transaction landed: the retry allowance refills; the
+                                // raised limit itself stays.
+                                CdcBudgetEscalation.installed().committed(projectId);
+                            }
                         }
                         tx.clear();
                         budget.reset();
                         resetSpiller();
-                        if (CdcBudgetEscalation.installed() != null) {
-                            // A transaction landed: the retry allowance refills; the raised
-                            // limit itself stays.
-                            CdcBudgetEscalation.installed().committed(projectId);
-                        }
                     }
                     currentCsn = row.csn;
                 }

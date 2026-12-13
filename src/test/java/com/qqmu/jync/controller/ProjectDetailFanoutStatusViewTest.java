@@ -112,7 +112,7 @@ class ProjectDetailFanoutStatusViewTest {
         kafka.setId(8L);
         kafka.setName("events");
         kafka.setBootstrapServers("kafka1:9092");
-        when(kafkaTargetService.find(8L)).thenReturn(Optional.of(kafka));
+        when(kafkaTargetService.findAllByIds(List.of(8L))).thenReturn(List.of(kafka));
         when(fanoutPositionStore.list(1L)).thenReturn(List.of());
 
         String html = mvc.perform(get("/projects/1/fanout-status").with(asAdmin()))

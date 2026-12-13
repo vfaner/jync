@@ -208,6 +208,12 @@ public class GlobalModelAdvice {
         return properties.getFullLoadParallelism();
     }
 
+    /** Global pool size, shown as the placeholder of a connection's own override. */
+    @ModelAttribute("poolSizeDefault")
+    public int poolSizeDefault() {
+        return Math.max(2, properties.getMaxPoolSize());
+    }
+
     /** Repository link used by the nav icon and the donate dialog. */
     @ModelAttribute("githubUrl")
     public String githubUrl() {

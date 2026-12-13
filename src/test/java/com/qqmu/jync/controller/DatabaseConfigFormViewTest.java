@@ -186,6 +186,16 @@ class DatabaseConfigFormViewTest {
     }
 
     @Test
+    void theConnectionFormShowsThePoolOverrideWithTheGlobalDefaultAsPlaceholder() throws Exception {
+        String page = html(mvc.perform(get("/databases/new").with(as(UserRole.ADMIN)))
+                .andExpect(status().isOk()));
+
+        assertThat(page).contains("id=\"poolSize\"");
+        // 留空 = 跟随全局 sync.max-pool-size；占位符把那个数摆出来，用户才知道基准。
+        assertThat(page).contains("placeholder=\"5\"");
+    }
+
+    @Test
     void newFormMarksThePrefilledPortAsAutofilled() throws Exception {
         // Without the flag app.js treats the server-prefilled 3306 as a user value and never
         // replaces it when the type changes.

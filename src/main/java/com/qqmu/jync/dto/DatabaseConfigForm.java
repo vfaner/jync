@@ -29,6 +29,8 @@ public class DatabaseConfigForm {
     private String databaseName;
     private String schemaName;
     private String username;
+    /** Null/blank follows the global {@code sync.max-pool-size}. */
+    private Integer poolSize;
     private String minerUsername;
     private String customUrl;
     private String customDriver;
@@ -48,6 +50,7 @@ public class DatabaseConfigForm {
         config.setDatabaseName(databaseName);
         config.setSchemaName(schemaName);
         config.setUsername(username);
+        config.setPoolSize(poolSize);
         config.setMinerUsername(minerUsername);
         config.setCustomUrl(customUrl);
         config.setCustomDriver(customDriver);

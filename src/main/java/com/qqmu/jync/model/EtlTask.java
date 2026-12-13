@@ -9,6 +9,7 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.Index;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
@@ -32,7 +33,9 @@ import com.qqmu.jync.model.type.LongTextJdbcType;
  * claim the target matches the source.
  */
 @Entity
-@Table(name = "etl_task")
+@Table(name = "etl_task", indexes = {
+        @Index(name = "idx_etl_task_batch", columnList = "batch_id")
+})
 @Getter
 @Setter
 public class EtlTask {

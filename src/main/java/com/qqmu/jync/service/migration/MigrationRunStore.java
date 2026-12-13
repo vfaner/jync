@@ -34,6 +34,10 @@ public class MigrationRunStore {
     private final MigrationTaskRepository taskRepository;
     private final MigrationNodeId nodeId;
 
+    /** Optional so hand-built stores keep their constructor; production publishes the event. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.context.ApplicationEventPublisher openApiEvents;
+
     public MigrationRunStore(MigrationRunRepository runRepository,
                              MigrationRunIndexRepository runIndexRepository,
                              MigrationTaskRepository taskRepository,
@@ -122,6 +126,22 @@ public class MigrationRunStore {
         });
         updateTaskSummary(taskId, finishedAt, status == MigrationRunStatus.SUCCESS,
                 summary(status, result));
+        publishRunFinished(taskId, runId, status == MigrationRunStatus.SUCCESS);
+    }
+
+    /** A run-lifecycle fact for the Open API and the completion notices; never fatal. */
+    private void publishRunFinished(Long taskId, Long runId, boolean success) {
+        if (openApiEvents == null) {
+            return;
+        }
+        try {
+            openApiEvents.publishEvent(new com.qqmu.jync.service.openapi.OpenApiEvent(
+                    com.qqmu.jync.service.openapi.OpenApiEvent.MIGRATION_RUN_FINISHED,
+                    "migration-task", taskId, runId, success, java.util.Map.of()));
+        } catch (RuntimeException e) {
+            log.warn("Could not publish the migration run-finished event for run {}: {}",
+                    runId, e.toString());
+        }
     }
 
     /**
@@ -149,6 +169,7 @@ public class MigrationRunStore {
         }
         updateTaskSummary(taskId, finishedAt, false,
                 summary == null || summary.isBlank() ? "FAILED" : "FAILED " + summary);
+        publishRunFinished(taskId, runId, false);
     }
 
     /**

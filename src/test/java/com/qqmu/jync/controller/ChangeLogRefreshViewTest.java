@@ -87,7 +87,7 @@ class ChangeLogRefreshViewTest {
         Page<ChangeLog> page = new PageImpl<>(List.of(entry), pageable, totalEntries);
         when(changeLogService.count(any(), anyBoolean())).thenReturn((long) totalEntries);
         when(changeLogService.page(any(), anyBoolean(), any(Pageable.class), org.mockito.ArgumentMatchers.anyLong())).thenReturn(page);
-        when(projectService.findAll()).thenReturn(List.of());
+        when(projectService.findAllIdNameOwner()).thenReturn(List.of());
     }
 
     private String render(RequestPostProcessor who, String query, String acceptLanguage)
@@ -174,7 +174,7 @@ class ChangeLogRefreshViewTest {
         when(changeLogService.count(any(), anyBoolean())).thenReturn(1L);
         when(changeLogService.page(any(), anyBoolean(), any(Pageable.class),
                 org.mockito.ArgumentMatchers.anyLong())).thenReturn(page);
-        when(projectService.findAll()).thenReturn(List.of());
+        when(projectService.findAllIdNameOwner()).thenReturn(List.of());
 
         String fragment = render(as(UserRole.ADMIN), "?fragment=log-card", "zh-CN");
 

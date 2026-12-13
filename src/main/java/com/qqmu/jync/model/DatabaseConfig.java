@@ -152,6 +152,16 @@ public class DatabaseConfig {
 
     private Integer port;
 
+    /**
+     * Connection-pool size for this database, overriding {@code sync.max-pool-size}; null
+     * or 0 follows the global default. The pool belongs to this connection (every task
+     * using it shares it), so a dedicated source/target pair can be widened without
+     * raising the limit for other deployments on the same Jync instance. Saving the
+     * connection evicts its pool, so the new size applies on the next use.
+     */
+    @Column(name = "pool_size")
+    private Integer poolSize;
+
     /** Database name, SID or service name depending on the product. */
     @Column(name = "database_name", length = 255)
     private String databaseName;

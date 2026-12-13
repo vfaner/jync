@@ -277,6 +277,11 @@ public class ProjectService {
         return projectRepository.findAll();
     }
 
+    /** Id/name/owner only: page dropdowns must not haul every project's config LOB. */
+    public List<ProjectRepository.IdNameOwner> findAllIdNameOwner() {
+        return projectRepository.findAllIdNameOwner();
+    }
+
     /**
      * One page of projects for the list view, ordered by id so pagination is stable.
      * Loading everything and slicing in memory meant the list page read the whole table
@@ -1647,6 +1652,52 @@ public class ProjectService {
 
     private static String normalize(String value) {
         return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    /** A soft, non-blocking warning shown right after a connection is saved. */
+    public record PoolAdvice(int parallelism, int currentPool, int recommendedPool,
+                             boolean shared) {
+    }
+
+    /**
+     * Whether this connection's pool is too small for the full-load parallelism its tasks
+     * ask for. Advisory only: the engine already clamps the worker count, so a save must
+     * not fail. Returns null when there is nothing worth telling the user.
+     */
+    public PoolAdvice poolAdviceForConnection(DatabaseConfig connection) {
+        if (connection == null || connection.getId() == null) {
+            return null;
+        }
+        List<Project> using = projectRepository.findBySourceDbIdOrTargetDbId(
+                connection.getId(), connection.getId());
+        if (using == null || using.isEmpty()) {
+            return null;
+        }
+        int maxParallelism = 0;
+        boolean shared = false;
+        for (Project project : using) {
+            SyncConfig config = parseConfigLenient(project.getSyncConfig());
+            Integer configured = config == null ? null : config.getFullLoadParallelism();
+            int parallelism = configured != null && configured > 0
+                    ? configured : properties.getFullLoadParallelism();
+            maxParallelism = Math.max(maxParallelism,
+                    Math.min(parallelism, com.qqmu.jync.service.task.FullLoadCapacity
+                            .MAX_PARALLELISM));
+            shared |= connection.getId().equals(project.getSourceDbId())
+                    && connection.getId().equals(project.getTargetDbId());
+        }
+        if (maxParallelism <= 0) {
+            return null;
+        }
+        int pool = com.qqmu.jync.service.task.FullLoadCapacity.poolSize(properties, connection);
+        // Warn only when the task literally cannot get its workers: P+1 seats (one per
+        // side, plus the cycle's own connection) for distinct endpoints, 2P+2 when the
+        // connection is both sides. Recommend one spare beyond that; the spare itself is
+        // not a reason to warn (the default 5 / parallelism 4 pair would always fire).
+        int minimum = shared ? maxParallelism * 2 + 2 : maxParallelism + 1;
+        int recommended = shared ? maxParallelism * 2 + 2 : maxParallelism + 2;
+        return pool >= minimum ? null
+                : new PoolAdvice(maxParallelism, pool, recommended, shared);
     }
 
     /** Full config parse of the persisted JSON; null when absent or unreadable. */

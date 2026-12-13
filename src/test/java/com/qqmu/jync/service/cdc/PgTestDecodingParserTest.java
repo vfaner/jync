@@ -218,13 +218,14 @@ class PgTestDecodingParserTest {
         PgTestDecodingParser.SlotLine line = parser.parse(
                 "table public.t: INSERT: a[timestamptz]:'2026-10-13 10:00:00+08'"
                         + " b[timestamp with time zone]:'2026-10-13 10:00:00.123456+05:30'");
-        // 瞬时值语义,与基线通路(rs.getTimestamp)一致:10:00+08 == 02:00Z。
-        assertThat(line.change.row.get("a")).isEqualTo(java.sql.Timestamp.from(
-                java.time.LocalDateTime.parse("2026-10-13T10:00:00")
-                        .toInstant(java.time.ZoneOffset.ofHours(8))));
-        assertThat(line.change.row.get("b")).isEqualTo(java.sql.Timestamp.from(
-                java.time.LocalDateTime.parse("2026-10-13T10:00:00.123456")
-                        .toInstant(java.time.ZoneOffset.ofHoursMinutes(5, 30))));
+        // Keep the offset so Kafka/Redis render the same wall time + offset as the baseline
+        // (a Timestamp would lose it and be formatted in the JVM zone).
+        assertThat(line.change.row.get("a")).isEqualTo(
+                java.time.OffsetDateTime.of(2026, 10, 13, 10, 0, 0, 0,
+                        java.time.ZoneOffset.ofHours(8)));
+        assertThat(line.change.row.get("b")).isEqualTo(
+                java.time.OffsetDateTime.of(2026, 10, 13, 10, 0, 0, 123_456_000,
+                        java.time.ZoneOffset.ofHoursMinutes(5, 30)));
     }
 
     @Test
@@ -236,11 +237,34 @@ class PgTestDecodingParserTest {
     }
 
     @Test
-    void timetzStripsUtcOffset() {
+    void timetzKeepsItsOffsetForTheTargetToParse() {
+        // Stripping the offset into java.sql.Time made a PG target attach its own session
+        // offset; the literal text lets stringtype=unspecified parse it back faithfully.
         PgTestDecodingParser.SlotLine line = parser.parse(
-                "table public.t: INSERT: a[timetz]:'10:00:00+08'");
-        assertThat(line.change.row.get("a"))
-                .isEqualTo(java.sql.Time.valueOf("10:00:00"));
+                "table public.t: INSERT: a[timetz]:'10:00:00+05:30'");
+        assertThat(line.change.row.get("a")).isEqualTo("10:00:00+05:30");
+    }
+
+    @Test
+    void escapeStringLiteralsDecodeBackslashesAndDoubledQuotes() {
+        // quote_literal_cstr emits E'...' whenever the value contains a backslash.
+        PgTestDecodingParser.SlotLine line = parser.parse(
+                "table public.t: INSERT: path[text]:E'C:\\\\temp'"
+                        + " mixed[text]:E'it''s \\\\ok'"
+                        + " spaced[text]:E'C:\\\\Program Files'");
+        assertThat(line.change.row.get("path")).isEqualTo("C:\\temp");
+        assertThat(line.change.row.get("mixed")).isEqualTo("it's \\ok");
+        // The space inside the escape literal must not split the column token.
+        assertThat(line.change.row.get("spaced")).isEqualTo("C:\\Program Files");
+    }
+
+    @Test
+    void escapeStringKeepsJsonBackslashU() {
+        // The JSON text itself contains a backslash-u escape; test_decoding doubles the
+        // backslash, and the decoded value must keep one (the JSON escape, not a character).
+        PgTestDecodingParser.SlotLine line = parser.parse(
+                "table public.t: INSERT: doc[json]:E'{\"a\": \"\\\\u4e2d\"}'");
+        assertThat(line.change.row.get("doc")).isEqualTo("{\"a\": \"\\u4e2d\"}");
     }
 
     // —— P2-1:bytea \x hex → byte[];boolean 大小写不敏感 ——

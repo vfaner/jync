@@ -20,19 +20,35 @@ public final class FullLoadCapacity {
     }
 
     /**
-     * Workers the pool can seat next to the main cycle's connections.
+     * The pool size this connection will actually open with: its own override when set,
+     * otherwise the global {@code sync.max-pool-size}. One rule for the engine, the
+     * connection form and the project page.
+     */
+    public static int poolSize(SyncProperties properties, DatabaseConfig config) {
+        if (config != null && config.getPoolSize() != null && config.getPoolSize() > 0) {
+            return Math.max(2, Math.min(100, config.getPoolSize()));
+        }
+        return Math.max(2, properties.getMaxPoolSize());
+    }
+
+    /**
+     * Workers the pools can seat next to the main cycle's connections.
      *
-     * <p>Distinct endpoints give each side its own pool: the main cycle holds one connection
-     * per side for the whole load, so a pool of {@code P} seats {@code P-1} workers. When both
-     * sides point at the same {@link DatabaseConfig} they share one pool, the main cycle holds
-     * two connections, and every worker borrows one of each — {@code (P-2)/2} workers.
+     * <p>Distinct endpoints give each side its own pool (possibly with its own override):
+     * the main cycle holds one connection per side for the whole load, so each pool of
+     * {@code P} seats {@code P-1} workers and the narrower side wins. When both sides point
+     * at the same {@link DatabaseConfig} they share one pool, the main cycle holds two
+     * connections, and every worker borrows one of each — {@code (P-2)/2} workers.
      */
     public static int poolBound(SyncProperties properties, DatabaseConfig source,
                                 DatabaseConfig target) {
-        int pool = Math.max(2, properties.getMaxPoolSize());
-        boolean sameDatabase = source != null && target != null && source.getId() != null
-                && source.getId().equals(target.getId());
-        return sameDatabase ? Math.max(1, (pool - 2) / 2) : Math.max(1, pool - 1);
+        boolean sameDatabase = sameDatabase(source, target);
+        int sourcePool = poolSize(properties, source);
+        int targetPool = poolSize(properties, target);
+        if (sameDatabase) {
+            return Math.max(1, (sourcePool - 2) / 2);
+        }
+        return Math.max(1, Math.min(sourcePool - 1, targetPool - 1));
     }
 
     /** The largest parallelism any project can reach: the hard ceiling and the pools' seats. */
@@ -54,19 +70,24 @@ public final class FullLoadCapacity {
      */
     public static int effectiveCap(SyncProperties properties, DatabaseConfig source,
                                    DatabaseConfig target, int sourceSeats, int targetSeats) {
-        int pool = Math.max(2, properties.getMaxPoolSize());
-        boolean sameDatabase = source != null && target != null && source.getId() != null
-                && source.getId().equals(target.getId());
-        // A shared configuration seats this cycle twice even when nobody is tracking it
-        // (0 seats means "unknown"), so the floor there is 2, not 1.
-        int seats = sameDatabase
-                ? Math.max(2, Math.max(sourceSeats, targetSeats))
-                : Math.max(1, sourceSeats);
-        int perConfiguration = (pool - seats) / seats;
-        if (!sameDatabase) {
-            int onTarget = pool - Math.max(1, targetSeats);
-            perConfiguration = Math.min(perConfiguration, onTarget / Math.max(1, targetSeats));
+        boolean sameDatabase = sameDatabase(source, target);
+        int sourcePool = poolSize(properties, source);
+        int targetPool = poolSize(properties, target);
+        if (sameDatabase) {
+            // A shared configuration seats this cycle twice even when nobody is tracking it
+            // (0 seats means "unknown"), so the floor there is 2, not 1.
+            int seats = Math.max(2, Math.max(sourceSeats, targetSeats));
+            return Math.max(1, Math.min(MAX_PARALLELISM, (sourcePool - seats) / seats));
         }
+        int sourceHeld = Math.max(1, sourceSeats);
+        int targetHeld = Math.max(1, targetSeats);
+        int perConfiguration = Math.min((sourcePool - sourceHeld) / sourceHeld,
+                (targetPool - targetHeld) / targetHeld);
         return Math.max(1, Math.min(MAX_PARALLELISM, perConfiguration));
+    }
+
+    private static boolean sameDatabase(DatabaseConfig source, DatabaseConfig target) {
+        return source != null && target != null && source.getId() != null
+                && source.getId().equals(target.getId());
     }
 }

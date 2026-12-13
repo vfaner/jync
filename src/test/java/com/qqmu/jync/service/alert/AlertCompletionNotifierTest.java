@@ -109,7 +109,7 @@ class AlertCompletionNotifierTest {
         field.setAccessible(true);
         @SuppressWarnings("unchecked")
         Map<String, Long> lastSent = (Map<String, Long>) field.get(listener);
-        String key = "etl-task:5:ETL_RUN_FINISHED";
+        String key = "etl-task:5:ETL_RUN_FINISHED:9";
         long first = lastSent.get(key);
         org.assertj.core.api.Assertions.assertThat(first).isNotNull();
 
@@ -117,6 +117,17 @@ class AlertCompletionNotifierTest {
         listener.on(etl(true));
 
         org.assertj.core.api.Assertions.assertThat(lastSent.get(key)).isEqualTo(first);
+    }
+
+    @Test
+    void twoDistinctRunsOfTheSameTaskWithinTheWindowBothNotify() {
+        config.setCompletionEvents("ETL_RUN_FINISHED");
+        listener.on(etl(true));
+        listener.on(new OpenApiEvent(OpenApiEvent.ETL_RUN_FINISHED, "etl-task", 5L, 10L,
+                true, Map.of()));
+
+        verify(notifier, org.mockito.Mockito.times(2))
+                .send(anyString(), any(), any(), anyString());
     }
 
     @Test

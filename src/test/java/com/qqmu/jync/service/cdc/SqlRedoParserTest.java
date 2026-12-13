@@ -82,7 +82,7 @@ class SqlRedoParserTest {
                 "insert into \"SRC\".\"MixedT\"(\"Id\",\"FullName\") values ('1','a');", binding);
         assertThat(insert.op).isEqualTo(SqlRedoParser.Op.INSERT);
         assertThat(insert.row).containsOnlyKeys("Id", "FullName");
-        assertThat(insert.row.get("Id")).isEqualTo("1");
+        assertThat(insert.row.get("Id")).isEqualTo(new java.math.BigDecimal("1"));
 
         SqlRedoParser.ParsedChange update = parser.parse(SqlRedoParser.Op.UPDATE,
                 "update \"SRC\".\"MixedT\" set \"FullName\" = 'b'"
@@ -109,7 +109,7 @@ class SqlRedoParserTest {
                 "delete from \"SRC\".\"SPIKE_T\" where \"ID\" = 1;", binding);
 
         assertThat(delete.op).isEqualTo(SqlRedoParser.Op.DELETE);
-        assertThat(delete.row.get("ID")).isEqualTo("1");   // 不是 "1;"
+        assertThat(delete.row.get("ID")).isEqualTo(new java.math.BigDecimal("1"));   // 不是 "1;"
     }
 
     // —— 外联 LOB:LogMiner 的 SQL_REDO 里根本没有这一列 ——
@@ -245,7 +245,7 @@ class SqlRedoParserTest {
         SqlRedoParser.ParsedChange c = parser.parse(SqlRedoParser.Op.INSERT, sql, spikeBinding());
         assertThat(c.op).isEqualTo(SqlRedoParser.Op.INSERT);
         assertThat(c.unsupportedReason).isNull();
-        assertThat(c.row.get("ID")).isEqualTo("1");
+        assertThat(c.row.get("ID")).isEqualTo(new java.math.BigDecimal("1"));
         assertThat(c.row.get("NAME")).isEqualTo("it's");
         assertThat(c.row.get("NOTE")).isEqualTo("hello 世界");
         assertThat(c.row.get("TS")).isEqualTo("12-10月-26 04.29.23.261316 上午");
@@ -256,7 +256,7 @@ class SqlRedoParserTest {
         String sql = "insert into \"SRC\".\"SPIKE_T\"(\"ID\",\"NAME\",\"NOTE\",\"TS\")"
                 + " values ('2',NULL,NULL,NULL);";
         SqlRedoParser.ParsedChange c = parser.parse(SqlRedoParser.Op.INSERT, sql, spikeBinding());
-        assertThat(c.row.get("ID")).isEqualTo("2");
+        assertThat(c.row.get("ID")).isEqualTo(new java.math.BigDecimal("2"));
         assertThat(c.row.get("NAME")).isNull();
         assertThat(c.row.get("NOTE")).isNull();
         assertThat(c.row.get("TS")).isNull();
@@ -280,7 +280,7 @@ class SqlRedoParserTest {
         // SET column wins over the WHERE old image.
         assertThat(c.row.get("NOTE")).isEqualTo("x");
         // Unchanged columns carry the WHERE old image (no NULL overwrite).
-        assertThat(c.row.get("ID")).isEqualTo("1");
+        assertThat(c.row.get("ID")).isEqualTo(new java.math.BigDecimal("1"));
         assertThat(c.row.get("NAME")).isEqualTo("Alice");
         // ROWID is never a real column.
         assertThat(c.row).doesNotContainKey("ROWID");
@@ -485,7 +485,7 @@ class SqlRedoParserTest {
                 + " and \"NAME\" = 'Bob' and ROWID = 'AAAR4TAAYAAAAAPAAB';";
         SqlRedoParser.ParsedChange c = parser.parse(SqlRedoParser.Op.DELETE, sql, spikeBinding());
         assertThat(c.op).isEqualTo(SqlRedoParser.Op.DELETE);
-        assertThat(c.row.get("ID")).isEqualTo("2");
+        assertThat(c.row.get("ID")).isEqualTo(new java.math.BigDecimal("2"));
         // DELETE row map carries only the PK columns (the applier deletes by PK).
         assertThat(c.row).containsOnlyKeys("ID");
     }
@@ -535,7 +535,7 @@ class SqlRedoParserTest {
         assertThat(c.unsupportedReason).isNull();
         assertThat(c.op).isEqualTo(SqlRedoParser.Op.UPDATE);
         assertThat(c.row.get("NOTE")).isEqualTo("go where now");
-        assertThat(c.row.get("ID")).isEqualTo("1");
+        assertThat(c.row.get("ID")).isEqualTo(new java.math.BigDecimal("1"));
     }
 
     // —— 值/标识符里的 U+0130(İ)不得让关键字扫描错位 ——
@@ -557,7 +557,7 @@ class SqlRedoParserTest {
         assertThat(c.unsupportedReason).isNull();
         assertThat(c.op).isEqualTo(SqlRedoParser.Op.UPDATE);
         assertThat(c.row.get("NOTE")).isEqualTo("İstanbul");
-        assertThat(c.row.get("ID")).isEqualTo("1");
+        assertThat(c.row.get("ID")).isEqualTo(new java.math.BigDecimal("1"));
     }
 
     /**

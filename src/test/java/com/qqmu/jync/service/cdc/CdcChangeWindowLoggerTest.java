@@ -50,19 +50,21 @@ class CdcChangeWindowLoggerTest {
 
         clock.set(5_000L);
         logger.flushDue();   // 窗口只活了 4s
-        verify(stateWriter, never()).recordLog(anyLong(), any(), any(), any(),
-                any(), anyBoolean(), anyLong(), any());
+        verify(stateWriter, never()).recordLogBatch(anyLong(), any());
 
         clock.set(11_000L);
         logger.flushDue();
 
-        ArgumentCaptor<String> detail = ArgumentCaptor.forClass(String.class);
-        ArgumentCaptor<Integer> rows = ArgumentCaptor.forClass(Integer.class);
-        verify(stateWriter).recordLog(eq(7L), eq(ObjectType.DATA), eq("ORDERS"),
-                eq(ChangeType.INFO), detail.capture(), eq(true), eq(0L), rows.capture());
-        assertThat(detail.getValue()).contains("123 upserts", "4 deletes",
-                "through SCN 2112284");
-        assertThat(rows.getValue()).isEqualTo(127);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<java.util.List<SyncStateWriter.LogRow>> batch =
+                ArgumentCaptor.forClass(java.util.List.class);
+        verify(stateWriter).recordLogBatch(eq(7L), batch.capture());
+        SyncStateWriter.LogRow row = batch.getValue().get(0);
+        assertThat(row.objectType()).isEqualTo(ObjectType.DATA);
+        assertThat(row.objectName()).isEqualTo("ORDERS");
+        assertThat(row.changeType()).isEqualTo(ChangeType.INFO);
+        assertThat(row.details()).contains("123 upserts", "4 deletes", "through SCN 2112284");
+        assertThat(row.affectedRows()).isEqualTo(127);
         org.mockito.ArgumentCaptor<java.util.Map<String, Long>> progressRows =
                 org.mockito.ArgumentCaptor.forClass(java.util.Map.class);
         verify(stateWriter).recordCdcTableProgressBatch(eq(7L), progressRows.capture(), any());
@@ -71,8 +73,7 @@ class CdcChangeWindowLoggerTest {
         // 已交接:到龄再刷不重复写
         clock.set(20_000L);
         logger.flushDue();
-        verify(stateWriter, org.mockito.Mockito.times(1)).recordLog(anyLong(), any(),
-                any(), any(), any(), anyBoolean(), anyLong(), any());
+        verify(stateWriter, org.mockito.Mockito.times(1)).recordLogBatch(anyLong(), any());
     }
 
     @Test
@@ -84,10 +85,14 @@ class CdcChangeWindowLoggerTest {
 
         logger.close();   // 不推进时钟:未到龄也必须在停机时落库
 
-        ArgumentCaptor<String> detail = ArgumentCaptor.forClass(String.class);
-        verify(stateWriter).recordLog(eq(7L), eq(ObjectType.DATA), eq("AUDIT"),
-                eq(ChangeType.INFO), detail.capture(), eq(true), eq(0L), eq(9));
-        assertThat(detail.getValue()).contains("9 upserts", "through mysql-bin.000003:154");
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<java.util.List<SyncStateWriter.LogRow>> batch =
+                ArgumentCaptor.forClass(java.util.List.class);
+        verify(stateWriter).recordLogBatch(eq(7L), batch.capture());
+        SyncStateWriter.LogRow row = batch.getValue().get(0);
+        assertThat(row.objectName()).isEqualTo("AUDIT");
+        assertThat(row.details()).contains("9 upserts", "through mysql-bin.000003:154");
+        assertThat(row.affectedRows()).isEqualTo(9);
     }
 
     @Test
@@ -95,8 +100,7 @@ class CdcChangeWindowLoggerTest {
         CdcRuntimeStats stats = new CdcRuntimeStats(clock::get);
         stats.addTableDeletes("ORDERS", 2);
         doThrow(new RuntimeException("meta DB down")).when(stateWriter)
-                .recordLog(anyLong(), any(), any(), any(), any(),
-                        anyBoolean(), anyLong(), any());
+                .recordLogBatch(anyLong(), any());
         CdcChangeWindowLogger logger = logger(stats, 10_000L);
         clock.set(20_000L);
 
@@ -112,8 +116,13 @@ class CdcChangeWindowLoggerTest {
 
         logger.flushDue();
 
-        verify(stateWriter).recordLog(eq(7L), eq(ObjectType.DATA), eq("T"),
-                eq(ChangeType.INFO), contains("1 upserts"), eq(true), eq(0L), eq(1));
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<java.util.List<SyncStateWriter.LogRow>> batch =
+                ArgumentCaptor.forClass(java.util.List.class);
+        verify(stateWriter).recordLogBatch(eq(7L), batch.capture());
+        SyncStateWriter.LogRow row = batch.getValue().get(0);
+        assertThat(row.details()).contains("1 upserts");
+        assertThat(row.affectedRows()).isEqualTo(1);
     }
 
     @Test
@@ -146,8 +155,7 @@ class CdcChangeWindowLoggerTest {
         CdcRuntimeStats stats = new CdcRuntimeStats(clock::get);
         stats.addTableDeletes("ORDERS", 2);
         doThrow(new RuntimeException("meta DB down")).when(stateWriter)
-                .recordLog(anyLong(), any(), any(), any(), any(),
-                        anyBoolean(), anyLong(), any());
+                .recordLogBatch(anyLong(), any());
         CdcChangeWindowLogger logger = logger(stats, 10_000L);
         clock.set(20_000L);
 

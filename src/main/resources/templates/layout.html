@@ -536,8 +536,10 @@
         </div>
 
         <div class="qr-shell">
-            <img id="donate-qr" th:src="@{/assets/wechat.webp}" th:alt="#{donate.pay.wechat}"
-                 width="216" height="216" loading="lazy">
+            <!--/* 二维码在弹窗打开时才取：display:none 的 lazy 图片很多浏览器仍会下载，
+                 20KB 不该出现在每个页面的首屏请求里。 */-->
+            <img id="donate-qr" th:attr="data-src=@{/assets/wechat.webp}"
+                 th:alt="#{donate.pay.wechat}" width="216" height="216">
         </div>
         <div class="qr-tip" id="donate-tip" th:text="#{donate.hint.wechat}">Scan with WeChat</div>
 

@@ -614,22 +614,46 @@ public class EtlController {
         return Math.round(run.getAffectedRows() * 1000.0 / run.getDurationMs());
     }
 
-    private Map<Long, String> connectionNames() {
-        Map<Long, String> names = new HashMap<>();
-        for (DatabaseConfig config : etlTaskService.connections()) {
-            names.put(config.getId(), config.getName());
+    /**
+     * Connection/Kafka display names, cached for a few seconds. The ETL list polls every
+     * 2.5-8s and used to re-read every database connection (including encrypted credentials)
+     * and every Kafka target on each tick, although names change only when an operator edits
+     * them.
+     */
+    private record DisplayNames(Map<Long, String> connections, Map<Long, String> kafka,
+                                long at) {
+    }
+
+    private static final long DISPLAY_NAMES_TTL_MS = 10_000L;
+    private volatile DisplayNames displayNames;
+
+    private DisplayNames displayNames() {
+        long now = System.currentTimeMillis();
+        DisplayNames cached = displayNames;
+        if (cached != null && now - cached.at() < DISPLAY_NAMES_TTL_MS) {
+            return cached;
         }
-        return names;
+        Map<Long, String> connections = new HashMap<>();
+        for (DatabaseConfig config : etlTaskService.connections()) {
+            connections.put(config.getId(), config.getName());
+        }
+        Map<Long, String> kafka = new HashMap<>();
+        if (kafkaTargets != null) {
+            for (com.qqmu.jync.model.KafkaTarget target : kafkaTargets.findAll()) {
+                kafka.put(target.getId(), target.getName());
+            }
+        }
+        DisplayNames fresh = new DisplayNames(connections, kafka, now);
+        displayNames = fresh;
+        return fresh;
+    }
+
+    private Map<Long, String> connectionNames() {
+        return displayNames().connections();
     }
 
     /** Kafka ids live in their own space; merging them into connectionNames would collide. */
     private Map<Long, String> kafkaTargetNames() {
-        Map<Long, String> names = new HashMap<>();
-        if (kafkaTargets != null) {
-            for (com.qqmu.jync.model.KafkaTarget target : kafkaTargets.findAll()) {
-                names.put(target.getId(), target.getName());
-            }
-        }
-        return names;
+        return displayNames().kafka();
     }
 }

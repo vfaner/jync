@@ -70,12 +70,14 @@ class ChangeLogDdlOwnershipViewTest {
                 principal, null, principal.getAuthorities()));
     }
 
-    private static Project project(long id, String owner) {
-        Project project = new Project();
-        project.setId(id);
-        project.setName("p" + id);
-        project.setOwnerUsername(owner);
-        return project;
+    private static com.qqmu.jync.repository.ProjectRepository.IdNameOwner projectRef(
+            long id, String owner) {
+        var ref = org.mockito.Mockito.mock(
+                com.qqmu.jync.repository.ProjectRepository.IdNameOwner.class);
+        org.mockito.Mockito.when(ref.getId()).thenReturn(id);
+        org.mockito.Mockito.when(ref.getName()).thenReturn("p" + id);
+        org.mockito.Mockito.when(ref.getOwnerUsername()).thenReturn(owner);
+        return ref;
     }
 
     /** A skipped-DDL entry as the CDC writer stores it: details carry the statement. */
@@ -101,8 +103,9 @@ class ChangeLogDdlOwnershipViewTest {
                 List.of(skippedDdl(1L, 100L), skippedDdl(2L, 200L)), pageable, 2);
         when(changeLogService.count(any(), anyBoolean())).thenReturn(2L);
         when(changeLogService.page(any(), anyBoolean(), any(Pageable.class), org.mockito.ArgumentMatchers.anyLong())).thenReturn(page);
-        when(projectService.findAll())
-                .thenReturn(List.of(project(100L, "alice"), project(200L, "ops")));
+        var alice = projectRef(100L, "alice");
+        var ops = projectRef(200L, "ops");
+        when(projectService.findAllIdNameOwner()).thenReturn(List.of(alice, ops));
     }
 
     private String render(RequestPostProcessor who) throws Exception {

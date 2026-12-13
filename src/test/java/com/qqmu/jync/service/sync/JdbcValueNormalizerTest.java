@@ -62,9 +62,10 @@ class JdbcValueNormalizerTest {
 
     @Test
     void moneyReadsAsBigDecimal() throws SQLException {
-        when(rs.getBigDecimal(1)).thenReturn(new BigDecimal("12.34"));
+        when(rs.getString(1)).thenReturn("12.34");
         assertThat(JdbcValueNormalizer.read(rs, 1, -148, "money", DatabaseType.SQLSERVER))
                 .isEqualTo(new BigDecimal("12.34"));
+        when(rs.getBigDecimal(1)).thenReturn(new BigDecimal("12.34"));
         assertThat(JdbcValueNormalizer.read(rs, 1, -100001, "DECFLOAT", DatabaseType.DB2))
                 .isEqualTo(new BigDecimal("12.34"));
     }
@@ -129,6 +130,26 @@ class JdbcValueNormalizerTest {
         when(rs.getString(1)).thenReturn("2026-10-22 08:30:00 +08:00");
         assertThat(JdbcValueNormalizer.read(rs, 1, -155, "datetimeoffset",
                 DatabaseType.SQLSERVER)).isEqualTo("2026-10-22 08:30:00 +08:00");
+    }
+
+    @Test
+    void moneyWithGroupingParsesInsteadOfFailingTheTable() throws SQLException {
+        when(rs.getString(1)).thenReturn("$1,234.56");
+        assertThat(JdbcValueNormalizer.read(rs, 1, Types.DOUBLE, "MONEY",
+                DatabaseType.POSTGRESQL)).isEqualTo(new BigDecimal("1234.56"));
+
+        when(rs.getString(1)).thenReturn("(1.234,56 €)");
+        assertThat(JdbcValueNormalizer.read(rs, 1, Types.DOUBLE, "MONEY",
+                DatabaseType.POSTGRESQL)).isEqualTo(new BigDecimal("-1234.56"));
+    }
+
+    @Test
+    void everyParenthesizedTypeModifierIsRemoved() {
+        // Oracle reports both modifiers; the old single-group strip left SECONDS(6) on.
+        assertThat(JdbcValueNormalizer.normalizedTypeName("INTERVAL DAY(2) TO SECOND(6)"))
+                .isEqualTo("INTERVAL DAY TO SECOND");
+        assertThat(JdbcValueNormalizer.normalizedTypeName("TIMESTAMP(6) WITH LOCAL TIME ZONE"))
+                .isEqualTo("TIMESTAMP WITH LOCAL TIME ZONE");
     }
 
     @Test

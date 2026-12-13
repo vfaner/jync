@@ -33,6 +33,16 @@ public interface ChunkCheckpointRepository extends JpaRepository<ChunkCheckpoint
     void deleteByProjectIdAndTableName(Long projectId, String tableName);
 
     /**
+     * Drops one parallel range's resume rows. Used when the range is about to be reloaded
+     * from its start: leaving the old {@code (rangeIndex, chunkIndex)} rows behind makes the
+     * next checkpoint INSERT collide on the unique key, or (without it) lets a stale later
+     * chunk seed a resume that skips rows.
+     */
+    @Transactional
+    void deleteByProjectIdAndTableNameAndRangeIndex(Long projectId, String tableName,
+                                                    Integer rangeIndex);
+
+    /**
      * Drops every resume point of the project. Used when the project's endpoints change:
      * checkpoints describe chunk ranges of the OLD source and must not seed a load from
      * the new one.

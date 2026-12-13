@@ -98,7 +98,7 @@ class ChangeLogDismissTest {
         when(changeLogService.page(any(), anyBoolean(), any(Pageable.class), org.mockito.ArgumentMatchers.anyLong()))
                 .thenReturn(new PageImpl<>(java.util.List.of(entry),
                         PageRequest.of(0, 20), 1));
-        when(projectService.findAll()).thenReturn(java.util.List.of());
+        when(projectService.findAllIdNameOwner()).thenReturn(java.util.List.of());
 
         String html = mvc.perform(
                         org.springframework.test.web.servlet.request.MockMvcRequestBuilders

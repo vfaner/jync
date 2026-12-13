@@ -818,6 +818,26 @@ public class ProjectController {
         // non-owner opening the detail page must not get the same source probe (or pay
         // ~15 s of source queries per tab load). Stored state still renders for everyone.
         boolean liveSourceAllowed = AccessGuard.current().canEdit(project.getOwnerUsername());
+        // Start the independent source probes now and collect them where their results are
+        // used. Sequential 3s budgets used to add up to ~14s on a cold page against a slow
+        // source; running them together bounds the page at the slowest one.
+        boolean advisoryProbesApply = project.getTargetKindOrDefault()
+                != SyncTargetKind.REDIS;
+        java.util.concurrent.Future<ProjectService.FullCompareLoadReport> fullCompareProbe =
+                liveSourceAllowed && advisoryProbesApply
+                        ? com.qqmu.jync.util.AdvisoryProbe.submit(
+                                () -> projectService.inspectFullCompareLoad(id, config))
+                        : null;
+        java.util.concurrent.Future<java.util.List<ProjectService.StringConcatWarning>>
+                stringConcatProbe = liveSourceAllowed && advisoryProbesApply
+                        ? com.qqmu.jync.util.AdvisoryProbe.submit(
+                                () -> projectService.findStringConcatenationWarnings(id))
+                        : null;
+        java.util.concurrent.Future<ProjectService.SourceObjects> sourceObjectsProbe =
+                liveSourceAllowed
+                        ? com.qqmu.jync.util.AdvisoryProbe.submit(
+                                () -> projectService.listSourceObjects(id))
+                        : null;
 
         model.addAttribute("project", project);
         model.addAttribute("config", config);
@@ -878,6 +898,11 @@ public class ProjectController {
             }
         }
         model.addAttribute("progressByTable", progressByTable);
+        java.util.concurrent.Future<java.util.Set<String>> cursorIndexProbe =
+                liveSourceAllowed && !config.getCaptureStrategyOrDefault().isLogCdc()
+                        ? com.qqmu.jync.util.AdvisoryProbe.submit(
+                                () -> projectService.findUnindexedCursorTables(id, progressList))
+                        : null;
         Map<String, ProjectService.FullLoadProgress> fullLoad = filterFullLoadToSelection(
                 projectService.findFullLoadProgress(id), config);
         model.addAttribute("statusFragmentData", false);
@@ -945,7 +970,12 @@ public class ProjectController {
         // saved 8 looking effective when the pool seats 4.
         DatabaseConfig target = project.getTargetDbId() == null ? null
                 : databaseConfigService.findById(project.getTargetDbId()).orElse(null);
-        model.addAttribute("fullLoadPoolSize", Math.max(2, properties.getMaxPoolSize()));
+        // Show both pools: a one-sided override silently makes the other side the binding
+        // constraint, and a single number hides which connection to widen.
+        model.addAttribute("fullLoadSourcePool",
+                FullLoadCapacity.poolSize(properties, source));
+        model.addAttribute("fullLoadTargetPool",
+                FullLoadCapacity.poolSize(properties, target));
         model.addAttribute("fullLoadParallelismCap",
                 FullLoadCapacity.effectiveCap(properties, source, target));
         // Only Oracle-family dialects fold bare identifiers, and only they can honour the
@@ -1055,8 +1085,9 @@ public class ProjectController {
         ProjectService.FullCompareLoadReport fullCompareLoad = null;
         if (!isRedisTarget && liveSourceAllowed) {
             try {
-                fullCompareLoad = com.qqmu.jync.util.AdvisoryProbe.run("full-compare-load",
-                        () -> projectService.inspectFullCompareLoad(id, config));
+                fullCompareLoad = com.qqmu.jync.util.AdvisoryProbe.await(
+                        fullCompareProbe, com.qqmu.jync.util.AdvisoryProbe.PAGE_TIMEOUT_MS,
+                        "full-compare-load", null);
             } catch (RuntimeException e) {
                 log.debug("Could not estimate FULL_COMPARE load for project {}: {}",
                         id, e.toString());
@@ -1071,8 +1102,9 @@ public class ProjectController {
         if (!isRedisTarget && liveSourceAllowed) {
             try {
                 model.addAttribute("stringConcatWarnings",
-                        com.qqmu.jync.util.AdvisoryProbe.run("string-concat",
-                                () -> projectService.findStringConcatenationWarnings(id)));
+                        com.qqmu.jync.util.AdvisoryProbe.await(stringConcatProbe,
+                                com.qqmu.jync.util.AdvisoryProbe.PAGE_TIMEOUT_MS,
+                                "string-concat", null));
             } catch (RuntimeException e) {
                 log.debug("Could not inspect '||' usage for project {}: {}", id, e.toString());
             }
@@ -1115,8 +1147,9 @@ public class ProjectController {
         if (!cdcActive && liveSourceAllowed) {
             try {
                 model.addAttribute("unindexedCursorTables",
-                        com.qqmu.jync.util.AdvisoryProbe.run("cursor-index",
-                                () -> projectService.findUnindexedCursorTables(id, progressList)));
+                        com.qqmu.jync.util.AdvisoryProbe.await(cursorIndexProbe,
+                                com.qqmu.jync.util.AdvisoryProbe.PAGE_TIMEOUT_MS,
+                                "cursor-index", null));
             } catch (RuntimeException e) {
                 log.debug("Could not inspect cursor-column indexes for project {}: {}",
                         id, e.toString());
@@ -1152,13 +1185,11 @@ public class ProjectController {
             return "project-detail";
         }
         try {
-            // The picker is core content, so it gets a longer budget than the advisory
-            // hints — but still bounded: a source that takes longer than five seconds (and
-            // a cold cache) must not keep "back to the project page" waiting on every
-            // navigation. The 30-second cache makes the usual back-and-forth instant; the
-            // bound only pays out on the rare cold miss against a slow source.
-            ProjectService.SourceObjects objects = com.qqmu.jync.util.AdvisoryProbe.run(
-                    "source-objects", 5_000L, () -> projectService.listSourceObjects(id),
+            // The picker is core content, so it keeps a longer budget than the advisory
+            // hints. It was started as soon as the page was authorized, so the other probes
+            // and the model assembly ran while it was in flight.
+            ProjectService.SourceObjects objects = com.qqmu.jync.util.AdvisoryProbe.await(
+                    sourceObjectsProbe, 5_000L, "source-objects",
                     e -> log.warn("Could not list source objects for project {}: {}",
                             id, e.getMessage(), e));
             if (objects != null) {
@@ -1381,11 +1412,21 @@ public class ProjectController {
         if (transport == null || transport.isBlank()) {
             transport = properties.getFanout().getTransport().name();
         }
-        // One query for the connections and one for the positions, not two per target:
-        // the card polls every five seconds even with twenty targets.
-        java.util.Map<Long, DatabaseConfig> configs = databaseConfigService.findAll().stream()
+        // One bounded query per kind (connections, Kafka targets) and one for the positions,
+        // not a full table scan plus one lookup per target: the card polls every five seconds
+        // even with twenty targets.
+        List<Long> dbIds = ids.stream().filter(id -> id > 0).distinct().toList();
+        List<Long> kafkaIds = ids.stream().filter(id -> id < 0).map(id -> -id).distinct().toList();
+        java.util.Map<Long, DatabaseConfig> configs = databaseConfigService.findAllById(dbIds)
+                .stream()
                 .collect(java.util.stream.Collectors.toMap(DatabaseConfig::getId,
                         java.util.function.Function.identity(), (a, b) -> a));
+        java.util.Map<Long, com.qqmu.jync.model.KafkaTarget> kafkaTargets =
+                kafkaTargetService == null ? java.util.Map.of()
+                        : kafkaTargetService.findAllByIds(kafkaIds).stream()
+                                .collect(java.util.stream.Collectors.toMap(
+                                        com.qqmu.jync.model.KafkaTarget::getId,
+                                        java.util.function.Function.identity(), (a, b) -> a));
         java.util.Map<Long, com.qqmu.jync.model.FanoutPosition> positions =
                 fanoutPositionStore.list(projectId).stream()
                         .collect(java.util.stream.Collectors.toMap(
@@ -1397,8 +1438,8 @@ public class ProjectController {
             row.put("targetId", targetId);
             row.put("transport", transport);
             DatabaseConfig target = targetId < 0 ? null : configs.get(targetId);
-            com.qqmu.jync.model.KafkaTarget kafka = targetId < 0 && kafkaTargetService != null
-                    ? kafkaTargetService.find(-targetId).orElse(null) : null;
+            com.qqmu.jync.model.KafkaTarget kafka = targetId < 0
+                    ? kafkaTargets.get(-targetId) : null;
             row.put("name", kafka != null ? kafka.getName()
                     : (target == null ? "#" + targetId : target.getName()));
             row.put("type", kafka != null

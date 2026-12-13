@@ -133,6 +133,15 @@
                         </div>
                     </div>
 
+                    <div class="field">
+                        <label for="poolSize" th:text="#{db.poolSize}">Pool size</label>
+                        <!--/* 连接级池大小：留空跟随全局 sync.max-pool-size。保存后该连接的
+                                缓存池会被清掉，下一次取连接按新值重建。 */-->
+                        <input type="number" class="input" id="poolSize" th:field="*{poolSize}"
+                               min="2" max="100" step="1" th:placeholder="${poolSizeDefault}">
+                        <div class="help" th:text="#{db.poolSizeHelp(${poolSizeDefault})}">help</div>
+                    </div>
+
                     <!--/* P0-2: Oracle CDB 挖掘账号——仅「源端 + Oracle」显示;目标库永远
                             不挖日志。首屏由服务端 hidden+disabled,切换类型/用途时 app.js
                             同步(与 custom-section 同纪律:隐藏必须连控件一起禁用,否则

@@ -61,13 +61,14 @@ class SameFamilyTypePreservationTest {
         assertThat(oracle.mapType(col("TIMESTAMP WITH LOCAL TIME ZONE",
                 TIMESTAMP, 11, 6), DatabaseType.ORACLE))
                 .isEqualTo("TIMESTAMP(6) WITH LOCAL TIME ZONE");
-        // The driver-private / physical types keep their portable landing.
+        // XMLTYPE/INTERVAL keep the native column; their readers hand over text, which
+        // Oracle accepts implicitly (INTERVAL conversion verified on a live instance).
         assertThat(oracle.mapType(col("XMLTYPE", OTHER, 0, null), DatabaseType.ORACLE))
                 .isEqualTo("XMLTYPE");
         assertThat(oracle.mapType(col("ROWID", ROWID, 0, null), DatabaseType.ORACLE))
                 .isEqualTo("VARCHAR2(40 CHAR)");
         assertThat(oracle.mapType(col("INTERVAL DAY TO SECOND", OTHER, 0, null),
-                DatabaseType.ORACLE)).isEqualTo("VARCHAR2(64 CHAR)");
+                DatabaseType.ORACLE)).isEqualTo("INTERVAL DAY TO SECOND");
     }
 
     @Test

@@ -27,6 +27,13 @@ public class ColumnMeta {
 
     private Integer decimalDigits;
 
+    /**
+     * {@code CHAR} when the source declares character length semantics (Oracle
+     * {@code VARCHAR2(50 CHAR)}, CHAR_OCTET_LENGTH > COLUMN_SIZE). Null/other means byte
+     * semantics or a product where the distinction does not exist.
+     */
+    private String lengthSemantics;
+
     private boolean nullable = true;
 
     private String defaultValue;

@@ -32,6 +32,12 @@ public enum AlertCategory {
     /** A configured connection failed several consecutive health probes. */
     DB_UNHEALTHY("alert.category.dbUnhealthy"),
 
+    /**
+     * The volume holding the metadata store / spill directory is nearly full. Answerable
+     * from {@code SystemMetrics}; a full disk silently stops every writer on the node.
+     */
+    DISK_PRESSURE("alert.category.diskPressure"),
+
     /** A PostgreSQL logical slot is holding back more WAL than the configured ceiling. */
     PG_SLOT_BACKLOG("alert.category.pgSlotBacklog"),
 
@@ -52,6 +58,12 @@ public enum AlertCategory {
 
     /** An ETL task's latest run failed. */
     ETL_FAILURE("alert.category.etlFailure"),
+
+    /** A dedicated migration task's latest run failed. */
+    MIGRATION_FAILURE("alert.category.migrationFailure"),
+
+    /** An enabled scheduled migration task has not succeeded within the stale window. */
+    MIGRATION_NOT_RUNNING("alert.category.migrationNotRunning"),
 
     /** An ETL task or batch exceeded the configured run-timeout and was canceled. */
     ETL_TIMEOUT("alert.category.etlTimeout"),

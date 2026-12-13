@@ -79,7 +79,7 @@ class ChangeLogPagerViewTest {
         Page<ChangeLog> page = new PageImpl<>(List.of(entry), echo, totalEntries);
         when(changeLogService.count(any(), anyBoolean())).thenReturn(totalEntries);
         when(changeLogService.page(any(), anyBoolean(), any(Pageable.class), org.mockito.ArgumentMatchers.anyLong())).thenReturn(page);
-        when(projectService.findAll()).thenReturn(List.of());
+        when(projectService.findAllIdNameOwner()).thenReturn(List.of());
     }
 
     private String render(String query) throws Exception {
@@ -132,7 +132,7 @@ class ChangeLogPagerViewTest {
         when(changeLogService.count(any(), anyBoolean())).thenReturn(1L);
         when(changeLogService.page(any(), anyBoolean(), any(Pageable.class), org.mockito.ArgumentMatchers.anyLong()))
                 .thenReturn(new PageImpl<>(List.of(entry), PageRequest.of(0, 20), 1));
-        when(projectService.findAll()).thenReturn(List.of());
+        when(projectService.findAllIdNameOwner()).thenReturn(List.of());
 
         String html = render("");
 

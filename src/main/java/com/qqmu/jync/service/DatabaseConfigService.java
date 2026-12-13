@@ -69,6 +69,11 @@ public class DatabaseConfigService {
         return repository.findAllByOrderByNameAsc();
     }
 
+    /** Batched lookup for pages that show names for a handful of ids. */
+    public List<DatabaseConfig> findAllById(java.util.Collection<Long> ids) {
+        return ids == null || ids.isEmpty() ? List.of() : repository.findAllById(ids);
+    }
+
     public List<DatabaseConfig> findByRole(ConnectionRole role) {
         return repository.findByRoleOrderByNameAsc(role);
     }
@@ -274,6 +279,13 @@ public class DatabaseConfigService {
             if (minerApplicable && rawMinerPassword != null && !rawMinerPassword.isEmpty()) {
                 config.setMinerPassword(cryptoUtil.encrypt(rawMinerPassword));
             }
+        }
+
+        // Blank/zero means "follow sync.max-pool-size"; a real override is kept in the same
+        // range the pool builder accepts (2..100).
+        if (config.getPoolSize() != null) {
+            config.setPoolSize(config.getPoolSize() <= 0 ? null
+                    : Math.max(2, Math.min(100, config.getPoolSize())));
         }
 
         // Default the port from the product when the user left it blank — except where a

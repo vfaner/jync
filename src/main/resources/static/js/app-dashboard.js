@@ -146,8 +146,12 @@
               after[i].className += ' is-bump';
             }
           }
-          grid.innerHTML = freshGrid.innerHTML;
-          animateCounters(grid, previousValues);
+          // 与概览表同一规则：内容没变就不动 DOM。每 10 秒无条件换一次 innerHTML 会
+          // 丢焦点/选区，也让大页面白白重排。
+          if (grid.innerHTML !== freshGrid.innerHTML) {
+            grid.innerHTML = freshGrid.innerHTML;
+            animateCounters(grid, previousValues);
+          }
 
           var freshOverview = fresh.getElementById('project-overview');
           // 内容没变就不动 DOM：换 innerHTML 会丢焦点、丢正在拖动的选区，

@@ -91,6 +91,11 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
     private com.qqmu.jync.repository.EtlWorkflowRepository etlWorkflowRepository;
     @Autowired(required = false)
     private com.qqmu.jync.repository.EtlWorkflowRunRepository etlWorkflowRunRepository;
+    @Autowired(required = false)
+    private com.qqmu.jync.repository.MigrationTaskRepository migrationTaskRepository;
+    /** Optional so hand-built collector tests keep their constructor. */
+    @Autowired(required = false)
+    private com.qqmu.jync.service.SystemMetrics systemMetrics;
 
     /** Optional so hand-built tests keep their constructor; production injects the thresholds. */
     @Autowired(required = false)
@@ -167,6 +172,8 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
         collectConnectionHealth(now, events, locale);
         collectEtlConditions(now, events);
         collectWorkflowConditions(now, events);
+        collectMigrationConditions(now, events);
+        collectDiskPressure(now, events);
         collectPrereqDrift(now, events, locale);
         return events;
     }
@@ -267,6 +274,66 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
             } catch (RuntimeException e) {
                 log.debug("Cannot evaluate ETL batch alerts: {}", e.toString());
             }
+        }
+    }
+
+    /**
+     * Dedicated migration tasks mirror the ETL rules: an enabled scheduled task whose last
+     * success is older than the stale window has quietly stopped, and an enabled task whose
+     * latest run failed is a live fault. A CANCELLED run is the operator's own stop, not a
+     * fault; INTERRUPTED (a crash) is.
+     */
+    private void collectMigrationConditions(Instant now, List<AlertEvent> events) {
+        if (migrationTaskRepository == null) {
+            return;
+        }
+        try {
+            Duration staleWindow = Duration.ofHours(24);
+            for (com.qqmu.jync.model.MigrationTask task : migrationTaskRepository.findAll()) {
+                if (!Boolean.TRUE.equals(task.getEnabled())) {
+                    continue;
+                }
+                Instant last = task.getLastRunTime();
+                if (last != null && cron(task.getCronExpression())
+                        && last.isBefore(now.minus(staleWindow))) {
+                    events.add(new AlertEvent(AlertCategory.MIGRATION_NOT_RUNNING, 0L,
+                            task.getName(), "migration:" + task.getId(),
+                            "alert.detail.migrationNotRunning",
+                            new Object[]{staleWindow.toHours()}, now));
+                } else if (last != null && Boolean.FALSE.equals(task.getLastRunSuccess())) {
+                    String result = task.getLastRunResult() == null ? "" : task.getLastRunResult();
+                    if (result.startsWith("CANCELLED")) {
+                        continue;
+                    }
+                    events.add(new AlertEvent(AlertCategory.MIGRATION_FAILURE, 0L,
+                            task.getName(), "migration:" + task.getId(),
+                            "alert.detail.migrationFailure", new Object[]{result}, now));
+                }
+            }
+        } catch (RuntimeException e) {
+            log.debug("Cannot evaluate migration task alerts: {}", e.toString());
+        }
+    }
+
+    /** Warn before a full volume takes every writer on the node down with it. */
+    static final double DISK_PRESSURE_PERCENT = 90.0;
+
+    private void collectDiskPressure(Instant now, List<AlertEvent> events) {
+        if (systemMetrics == null) {
+            return;
+        }
+        try {
+            com.qqmu.jync.service.SystemMetrics.Snapshot snapshot = systemMetrics.snapshot();
+            if (snapshot == null || snapshot.diskPercent() < DISK_PRESSURE_PERCENT) {
+                return;
+            }
+            String volume = snapshot.volumePath() == null || snapshot.volumePath().isBlank()
+                    ? "-" : snapshot.volumePath();
+            events.add(new AlertEvent(AlertCategory.DISK_PRESSURE, 0L, volume, "",
+                    "alert.detail.diskPressure",
+                    new Object[]{snapshot.diskPercentText(), snapshot.diskText()}, now));
+        } catch (RuntimeException e) {
+            log.debug("Cannot evaluate disk pressure: {}", e.toString());
         }
     }
 

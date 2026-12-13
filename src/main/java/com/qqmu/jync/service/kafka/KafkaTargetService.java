@@ -116,6 +116,11 @@ public class KafkaTargetService {
         return targets.findById(id);
     }
 
+    /** Batched lookup for the fan-out status card, which used to query each target separately. */
+    public List<KafkaTarget> findAllByIds(java.util.Collection<Long> ids) {
+        return ids == null || ids.isEmpty() ? List.of() : targets.findAllById(ids);
+    }
+
     public KafkaTargetForm formFor(Long id) {
         return targets.findById(id)
                 .map(KafkaTargetForm::from)

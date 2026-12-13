@@ -307,10 +307,22 @@ public class OracleDialect extends AbstractSqlDialect {
             }
             case "DATE":
                 return "DATE";
+            case "VARCHAR2":
+                return "VARCHAR2(" + (size > 0 ? size : 4000)
+                        + charSemantics(column) + ")";
+            case "CHAR":
+                return "CHAR(" + Math.max(size, 1) + charSemantics(column) + ")";
             case "NCHAR":
                 return "NCHAR(" + Math.max(size, 1) + ")";
             case "NVARCHAR2":
                 return "NVARCHAR2(" + (size > 0 ? size : 2000) + ")";
+            case "CLOB":
+            case "NCLOB":
+            case "BLOB":
+                // Same-family landing keeps the LOB type; values bind as text/bytes.
+                return key;
+            case "RAW":
+                return size > 0 ? "RAW(" + size + ")" : null;
             case "FLOAT":
                 // FLOAT(p) is binary precision (1–126), not bytes or decimal digits.
                 // Dropping it widens the column to the default 126-bit range, so a target
@@ -335,11 +347,28 @@ public class OracleDialect extends AbstractSqlDialect {
                 // accept a string on the XMLTYPE write path; the column keeps its XML
                 // semantics instead of degrading to CLOB.
                 return "XMLTYPE";
+            case "INTERVAL DAY TO SECOND":
+            case "INTERVAL YEAR TO MONTH":
+            case "LONG":
+            case "LONG RAW":
+                // Reader produces text (LONG/INTERVAL) or bytes (LONG RAW); Oracle accepts
+                // both on the native column (verified: setString on INTERVAL DAY TO SECOND
+                // and YEAR TO MONTH converts implicitly). Only the native Oracle target keeps
+                // these: DM/Yashan were not probed for the same conversion and keep the
+                // portable text landing.
+                return keepFloatPrecision ? type : null;
             default:
                 // ROWID, LONG and INTERVAL keep their portable landing: their physical
                 // meaning or bind form cannot be carried safely.
                 return null;
         }
+    }
+
+    /** {@code " CHAR"} when the source declared character semantics, else empty. */
+    private static String charSemantics(ColumnMeta column) {
+        return column.getLengthSemantics() != null
+                && "CHAR".equalsIgnoreCase(column.getLengthSemantics())
+                ? " CHAR" : "";
     }
 
     /** Oracle's fractional-seconds precision (0–9); empty means the default (6). */

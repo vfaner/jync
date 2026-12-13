@@ -151,6 +151,33 @@ class DataSyncServiceParallelLoadTest {
     }
 
     /**
+     * A range invalidated at resume restarts at chunk 0, so its old checkpoint rows must be
+     * deleted first. Leaving them behind makes the new checkpoint INSERT collide on
+     * {@code (project, table, rangeIndex, chunkIndex)} — a permanent failure loop for the
+     * table — and without that constraint a stale later chunk could seed a resume that
+     * skips the reloaded prefix.
+     */
+    @Test
+    void anInvalidatedRangeDropsItsCheckpointsBeforeRestarting() throws SQLException {
+        createItems(8);
+        // The range's recorded count no longer matches the source between its lower edge and
+        // the boundary (rows changed under the interrupted attempt), so it cannot resume and
+        // must restart at chunk 0.
+        exec(target, "INSERT INTO ITEMS VALUES (1,'a'), (2,'b'), (3,'c'), (4,'d')");
+        when(checkpoints.findByProjectIdAndTableName(7L, "ITEMS")).thenReturn(List.of(
+                new ChunkCheckpoint(7L, "ITEMS", 0, 0, "[2]", 4,
+                        ChunkCheckpoint.STATUS_CHUNK, 0L, 4L)));
+        DataSyncService service = service(2, 2);
+
+        DataSyncService.TableSyncResult result = service.syncTable(
+                source, target, itemsMeta(), IDENTITY, new SyncProgress(), ctx);
+
+        assertThat(result.isSuccess()).as(result.getError()).isTrue();
+        verify(checkpoints).deleteByProjectIdAndTableNameAndRangeIndex(7L, "ITEMS", 0);
+        assertThat(count(target, "ITEMS")).isEqualTo(8);
+    }
+
+    /**
      * The reported production failure: a source of more than ten million rows that keeps
      * growing. The split used to be recomputed from the current MIN/MAX on every attempt, so
      * one appended row shifted every boundary of the arithmetic split, the recorded ranges no

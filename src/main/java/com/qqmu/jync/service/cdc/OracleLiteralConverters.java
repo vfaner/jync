@@ -98,6 +98,22 @@ final class OracleLiteralConverters {
             return hexToBytes(trimmed.substring(2));
         }
 
+        // Interval literals are stored as text on every portable target (structure sync
+        // maps INTERVAL to VARCHAR). LogMiner prints Oracle's constructor functions; DM may
+        // print the ANSI form. Surface the inner interval text verbatim.
+        if (trimmed.startsWith("TO_YMINTERVAL(") || trimmed.startsWith("TO_DSINTERVAL(")) {
+            return extractFirstStringArg(trimmed);
+        }
+        if (trimmed.regionMatches(true, 0, "INTERVAL", 0, "INTERVAL".length())) {
+            int open = trimmed.indexOf('\'');
+            if (open >= 0) {
+                int close = trimmed.indexOf('\'', open + 1);
+                if (close > open) {
+                    return trimmed.substring(open + 1, close);
+                }
+            }
+        }
+
         // TO_DATE('...','...') — surface the inner date string verbatim; the target JDBC
         // driver interprets it via setObject(sqlType, string).
         if (trimmed.startsWith("TO_DATE(")) {
@@ -249,10 +265,16 @@ final class OracleLiteralConverters {
     }
 
     private static Object parseNumber(String text) {
-        // Keep it as a string for the target JDBC — JdbcRowMapper.bind handles numeric
-        // coercion via setObject(sqlType, string). This mirrors the binlog path's
-        // "server literal end-to-end" ruling (v1.5.0 fix: TIME values carried as literals).
-        return text;
+        // A real BigDecimal, not the literal text: SQL targets bind either form, but the
+        // Kafka/Redis event paths render a String quoted while the baseline snapshot renders
+        // the number unquoted — a numeric primary key then hashes to a different partition
+        // key/Redis key between SNAPSHOT and UPSERT. Non-numeric spellings (BINARY_DOUBLE's
+        // Infinity/NaN) keep the literal.
+        try {
+            return new java.math.BigDecimal(text.trim());
+        } catch (NumberFormatException notPlain) {
+            return text;
+        }
     }
 
     /**

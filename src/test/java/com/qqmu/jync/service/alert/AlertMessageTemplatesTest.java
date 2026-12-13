@@ -37,6 +37,14 @@ class AlertMessageTemplatesTest {
     }
 
     @Test
+    void aValueContainingAnotherTokenIsNotExpandedAgain() {
+        // Single-pass substitution: the detail text is data, not template syntax.
+        assertThat(AlertMessageTemplates.render("{detail}",
+                "k", "c", "s", "o", "see {time} here", AT,
+                ZoneId.of("UTC"))).isEqualTo("see {time} here");
+    }
+
+    @Test
     void nullValuesRenderAsEmptyNotAsNullText() {
         assertThat(AlertMessageTemplates.render("x{subject}y", "k", null, null, null, null,
                 AT, ZoneId.of("UTC"))).isEqualTo("xy");

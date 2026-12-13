@@ -347,6 +347,51 @@ public class DataSyncService {
         return latch;
     }
 
+    private record LocalInfileProbe(boolean enabled, long at) {
+    }
+
+    private static final long LOCAL_INFILE_PROBE_TTL_MS = 5 * 60_000L;
+
+    /** Server-side {@code local_infile}, asked once per target (5-minute TTL). */
+    private final Map<String, LocalInfileProbe> localInfileProbes =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Whether the MySQL-family target will accept {@code LOAD DATA LOCAL INFILE}.
+     *
+     * <p>The server rejects it with error 3948 when its global {@code local_infile} is OFF,
+     * and no client-side URL parameter can override that. The old behavior paid a full
+     * segment render plus one failed statement and a WARN per table on every full load.
+     * A probe failure (a fork without the variable, a permission error, a transient) keeps
+     * the previous attempt-and-fallback behavior rather than silently disabling the path.
+     */
+    boolean mysqlLocalInfileEnabled(Connection targetConn, SyncContext ctx) {
+        String key = cacheProjectId(ctx) + "|" + targetDbId(ctx);
+        long now = System.currentTimeMillis();
+        LocalInfileProbe cached = localInfileProbes.get(key);
+        if (cached != null && now - cached.at() < LOCAL_INFILE_PROBE_TTL_MS) {
+            return cached.enabled();
+        }
+        boolean enabled = true;
+        try (Statement st = targetConn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT @@global.local_infile")) {
+            if (rs.next()) {
+                enabled = rs.getInt(1) != 0;
+            }
+        } catch (SQLException | RuntimeException unknown) {
+            enabled = true;
+        }
+        boolean firstOff = !enabled && (cached == null || cached.enabled());
+        localInfileProbes.put(key, new LocalInfileProbe(enabled, now));
+        if (firstOff) {
+            log.info("MySQL target for project {} reports local_infile=OFF; full loads use"
+                    + " batched INSERT. Enable it on the server (SET PERSIST local_infile = ON,"
+                    + " requires SYSTEM_VARIABLES_ADMIN) to use the LOAD DATA fast path",
+                    cacheProjectId(ctx));
+        }
+        return enabled;
+    }
+
     /** Unique suffix for the transient UNLOGGED staging tables of a bulk-merge load. */
     /**
      * Staging table reused across the chunks of one table load on one thread. Key
@@ -676,10 +721,13 @@ public class DataSyncService {
     }
 
     private void dropStagingTableQuietly(Connection targetConn, SyncContext ctx, String name) {
-        boolean oracle = ctx.getTargetConfig() != null
-                && ctx.getTargetConfig().effectiveType() == DatabaseType.ORACLE;
-        boolean sqlserver = ctx.getTargetConfig() != null
-                && ctx.getTargetConfig().effectiveType() == DatabaseType.SQLSERVER;
+        DatabaseType stagingTarget = ctx.getTargetConfig() == null ? null
+                : ctx.getTargetConfig().effectiveType();
+        // YashanDB is Oracle-compatible: it has no DROP TABLE IF EXISTS and exposes the
+        // Oracle dictionary, so it follows the same branch as Oracle/DM.
+        boolean oracle = stagingTarget == DatabaseType.ORACLE
+                || stagingTarget == DatabaseType.YASHANDB;
+        boolean sqlserver = stagingTarget == DatabaseType.SQLSERVER;
         String qualified = ctx.getTargetDialect().qualify(ctx.getTargetSchema(), name);
         // Oracle has no DROP TABLE IF EXISTS (missing table = ORA-00942); older SQL Server
         // versions lack it too, so use OBJECT_ID there.
@@ -719,7 +767,8 @@ public class DataSyncService {
         boolean mysql = ctx.resolveTargetFamily() == DatabaseType.DialectFamily.MYSQL;
         DatabaseType targetType = ctx.getTargetConfig().effectiveType();
         boolean oracle = targetType == DatabaseType.ORACLE;
-        boolean oracleCatalog = oracle || targetType == DatabaseType.DM;
+        boolean oracleCatalog = oracle || targetType == DatabaseType.DM
+                || targetType == DatabaseType.YASHANDB;
         boolean sqlserver = targetType == DatabaseType.SQLSERVER;
         boolean pgFamily = targetType == DatabaseType.POSTGRESQL
                 || targetType == DatabaseType.KINGBASE;
@@ -897,6 +946,7 @@ public class DataSyncService {
         generatedColumnsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
         copyLatches.keySet().removeIf(key -> key.startsWith(pipePrefix));
         stagingLatches.keySet().removeIf(key -> key.startsWith(pipePrefix));
+        localInfileProbes.keySet().removeIf(key -> key.startsWith(pipePrefix));
         packetCappedBatch.keySet().removeIf(key -> key.startsWith(pipePrefix));
         reusableStagingTables.keySet().removeIf(key -> key.startsWith(pipePrefix));
         stagingUnavailableUntil.keySet().removeIf(key -> key.startsWith(pipePrefix));
@@ -1342,8 +1392,11 @@ public class DataSyncService {
                         fullLoadFetchSize(ctx), insertFirst, false, false);
             }
         } else {
+            // Pass the table's real key: the classic single-stream load has no chunk
+            // checkpoint, but a keyed table must still get the idempotent retry (insertFirst
+            // only on the first attempt) instead of being mistaken for a keyless table.
             stats = copyFullLoadChunk(sourceConn, targetConn, selectSql, loadParams,
-                    table, targetTable, ctx, null, insertFirst).stats();
+                    table, targetTable, ctx, table.getPrimaryKeys(), insertFirst).stats();
         }
 
         result.rowsWritten = stats.read;
@@ -2953,12 +3006,13 @@ public class DataSyncService {
                                         String sql, List<Object> params, TableMeta table,
                                         String targetTable, SyncContext ctx, List<String> pkColumns,
                                         boolean insertFirst) throws SQLException {
+        boolean keyless = pkColumns == null || pkColumns.isEmpty();
         // A keyless single-statement load has no checkpoint: one retry is worth a transient
         // source/proxy reset, but three full scans of a huge table are not.
-        int maxAttempts = pkColumns == null ? 2 : 3;
+        int maxAttempts = keyless ? 2 : 3;
         Throwable previousFailure = null;
         for (int attempt = 0; attempt < maxAttempts; attempt++) {
-            PkCursor sink = pkColumns == null ? null : new PkCursor();
+            PkCursor sink = keyless ? null : new PkCursor();
             Connection src = sourceConn;
             Connection tgt = targetConn;
             boolean borrowed = false;
@@ -2979,8 +3033,7 @@ public class DataSyncService {
                     borrowed = true;
                     tgt = ctx.getConnectionProvider().openWaiting(ctx.getTargetConfig());
                 }
-                if (attempt > 0 && pkColumns == null
-                        && targetHasRows(tgt, ctx, targetTable)) {
+                if (attempt > 0 && keyless && targetHasRows(tgt, ctx, targetTable)) {
                     // A keyless load has no key for an upsert. If the failed attempt (or the
                     // driver's close/commit path) already committed rows, replaying the whole
                     // SELECT as plain INSERTs would duplicate the table. Refuse the retry and
@@ -3921,6 +3974,9 @@ public class DataSyncService {
                 // It is used only for an empty write target (the real table on a first load,
                 // or the staging table); binary/temporal-with-zone values stay on the
                 // batched path because the text format cannot carry them faithfully.
+                // The server's local_infile is probed once per target: OFF means the
+                // statement can only fail (error 3948), so the batched path is chosen
+                // without rendering a doomed segment.
                 boolean mysqlLoadData = properties.isMysqlLoadDataBaseline()
                         && !pgCopy && !mssqlBulk && !emulated
                         && ctx.resolveTargetFamily() == DatabaseType.DialectFamily.MYSQL
@@ -3935,7 +3991,12 @@ public class DataSyncService {
                         && (properties.getMysqlLoadDataStreamLobMaxBytes() > 0
                                 || !readPlan.mayStreamLobValue())
                         && !hasTemporalWithZone(jdbcTypes, typeNames)
-                        && !copyLatch(ctx, targetTable).broken();
+                        && !copyLatch(ctx, targetTable).broken()
+                        // A server with local_infile=OFF rejects every LOAD DATA with
+                        // error 3948. Ask once per target instead: the old blind attempt
+                        // rendered a whole segment to disk and logged a WARN per table on
+                        // every full load only to fall back anyway.
+                        && mysqlLocalInfileEnabled(targetConn, ctx);
                 // Oracle 直接路径：装饰首趟 INSERT 捷径语句为 APPEND_VALUES（提示是建议
                 // 性的，不适用时优化器自动忽略）。目标表带 INSERT 触发器的部署应关闭
                 // sync.oracle-direct-path-baseline——直接路径按设计跳过触发器。达梦同族
@@ -3958,10 +4019,14 @@ public class DataSyncService {
                     total = pgCopy
                             // 渲染顺序与 COPY 列清单同源（sqlColumns），不跟 bindOrder 走：
                             // 今天 PG 的两者相同，但未来某个方言覆写 bindOrder 时 COPY 不能静默错位。
-                            ? writeWithPgCopy(targetConn, copySql, upsertSql, sqlColumns, bindOrder,
+                            // The fallback statement must target the same table the COPY
+                            // writes: the staging insert when staging, so a failed COPY can
+                            // still fill staging in batches and keep the set-based merge.
+                            ? writeWithPgCopy(targetConn, copySql, writeUpsertSql, sqlColumns,
+                                    bindOrder,
                                     typeByColumn, rs, readPlan, ctx, cleanser, pkTrack, sink,
                                     throughput, bulkRows, spillSession, commitEachBatch,
-                                    copyLatch(ctx, targetTable), stagingTable != null)
+                                    copyLatch(ctx, targetTable))
                             : mssqlBulk
                                 ? writeWithSqlServerBulk(targetConn, sqlColumns, bindOrder, sqlPkColumns,
                                         typeByColumn, precisionScaleByColumn, rs, readPlan, ctx,
@@ -5089,9 +5154,11 @@ public class DataSyncService {
                     binaryColumns[i] = fieldTypes[i] != null && isBinaryBindType(fieldTypes[i]);
                 }
                 try (Writer out = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
-                    // Render each row into one StringBuilder and write it once: the old
-                    // per-character Writer calls took the BufferedWriter lock per character.
+                    // Render each row into one StringBuilder and write its chars once: the
+                    // old per-character Writer calls took the BufferedWriter lock per
+                    // character, and String.toString() allocated a copy per row.
                     StringBuilder line = new StringBuilder(256);
+                    char[] chars = new char[512];
                     for (Map<String, Object> bufferedRow : buffered) {
                         line.setLength(0);
                         for (int i = 0; i < bindOrder.size(); i++) {
@@ -5102,7 +5169,12 @@ public class DataSyncService {
                                     fieldTypes[i]);
                         }
                         line.append('\n');
-                        out.write(line.toString());
+                        int length = line.length();
+                        if (chars.length < length) {
+                            chars = new char[Math.max(length, chars.length * 2)];
+                        }
+                        line.getChars(0, length, chars, 0);
+                        out.write(chars, 0, length);
                     }
                 }
                 String sql = mySqlLoadDataSql(ctx, targetTable, bindOrder, file, binaryColumns);
@@ -5556,7 +5628,7 @@ public class DataSyncService {
                                        ColumnCleanser cleanser, List<String> pkTrack,
                                        PkCursor sink, ThroughputMeter throughput, int batchSize,
                                        LobSpillSession spillSession, boolean commitEachBatch,
-                                       CopyLatch copyLatch, boolean stagingMode)
+                                       CopyLatch copyLatch)
             throws SQLException {
         WriteStats stats = new WriteStats();
         // One segment buffer instead of a per-row byte[] list; the UTF-8 encoder writes
@@ -5633,10 +5705,9 @@ public class DataSyncService {
                             + " sync.pg-copy-stream-lob-max-bytes or is not replayable");
                     renderedBytes = 0L;
                     bufferedBytes += rowBytes(row, copyColumns);
-                    if (stagingMode) {
-                        throw new StagingFallbackException("staging COPY could not"
-                                + " materialize a streamed value: " + latch.breakReason());
-                    }
+                    // In staging mode the fallback statement targets the (empty) staging
+                    // table, so the spilled value simply binds there and the chunk still
+                    // ends with the set-based merge. No reason to abandon staging.
                     stats.notice = "PG COPY was disabled for the rest of this table ("
                             + latch.breakReason() + "); rows fall back to batched upsert";
                     log.warn("PG COPY disabled for project {}: {}", ctx.projectId(),
@@ -5659,7 +5730,7 @@ public class DataSyncService {
                 boolean ok = flushCopySegment(targetConn, copySql, upsertSql,
                         rendered.rawBuffer(), rendered.length(), buffered,
                         spare, bindOrder, typeByColumn, stats, ctx, throughput, commitEachBatch,
-                        latch.broken(), latch, stagingMode);
+                        latch.broken());
                 rendered.reset();
                 renderedBytes = 0L;
                 bufferedBytes = 0L;
@@ -5687,7 +5758,7 @@ public class DataSyncService {
             boolean ok = flushCopySegment(targetConn, copySql, upsertSql,
                     rendered.rawBuffer(), rendered.length(), buffered, spare,
                     bindOrder, typeByColumn, stats, ctx, throughput, commitEachBatch,
-                    latch.broken(), latch, stagingMode);
+                    latch.broken());
             if (attempted) {
                 if (ok) {
                     latch.recordSuccess();
@@ -5714,8 +5785,7 @@ public class DataSyncService {
                                   List<Map<String, Object>> spare,
                                   List<String> bindOrder, Map<String, Integer> typeByColumn,
                                   WriteStats stats, SyncContext ctx, ThroughputMeter throughput,
-                                  boolean commitEachBatch, boolean copyBroken,
-                                  CopyLatch copyLatch, boolean stagingMode)
+                                  boolean commitEachBatch, boolean copyBroken)
             throws SQLException {
         long start = System.nanoTime();
         if (!copyBroken) {
@@ -5738,13 +5808,9 @@ public class DataSyncService {
                 if (!targetConn.getAutoCommit()) {
                     targetConn.rollback();
                 }
-                if (stagingMode) {
-                    // A staging write has no meaningful upsert fallback; break the table
-                    // latch so the chunk retry takes the established batched path.
-                    copyLatch.breakCopy("staging COPY segment failed: " + e.getMessage());
-                    throw new StagingFallbackException(
-                            "staging COPY segment failed: " + e.getMessage(), e);
-                }
+                // The fallback statement targets the same table COPY was writing (the
+                // staging table in staging mode), so a failed COPY only degrades this
+                // chunk's write to batched INSERT; the set-based merge still runs below.
                 copied = false;
             }
             if (copied) {
@@ -6464,6 +6530,28 @@ public class DataSyncService {
         if (invalid.isEmpty()) {
             return usable;
         }
+        // The invalidated ranges restart at chunk 0. Their old rows must go first: a stale
+        // (rangeIndex, 0) row makes the new checkpoint INSERT collide on the unique key, and
+        // a stale later chunk would otherwise seed a resume that skips the reloaded prefix.
+        boolean deleted = true;
+        for (int rangeIndex : invalid) {
+            try {
+                checkpoints.deleteByProjectIdAndTableNameAndRangeIndex(
+                        ctx.projectId(), table.getName(), rangeIndex);
+            } catch (RuntimeException e) {
+                deleted = false;
+                log.warn("Could not drop the stale checkpoints of range {} for {} ({});"
+                        + " restarting the whole table load instead", rangeIndex,
+                        table.getName(), e.getMessage());
+                break;
+            }
+        }
+        if (!deleted) {
+            // Reload every range from its start rather than resume from in-memory rows whose
+            // database counterparts may be gone.
+            checkpoints.deleteByProjectIdAndTableName(ctx.projectId(), table.getName());
+            return List.of();
+        }
         return usable.stream()
                 .filter(c -> c.getRangeIndex() == null || !invalid.contains(c.getRangeIndex()))
                 .toList();
@@ -6625,25 +6713,21 @@ public class DataSyncService {
     }
 
     /**
-     * True when the leading PK column is a plain integer type, so its span can be split.
+     * True when the leading PK column carries an integer domain, so its span can be split.
      * For a composite key the remaining columns ride along inside each leading-column slice.
+     *
+     * <p>NUMERIC/DECIMAL is included regardless of the catalog precision: Oracle's default
+     * {@code NUMBER} reports precision 38, yet its actual values almost always fit a long.
+     * The decision that matters is made from the real MIN/MAX ({@link #readPkSpan}): a
+     * fractional or out-of-long value falls back to boundary sampling instead of being
+     * truncated (a truncated bound would drop rows beyond it).
      */
     private static boolean hasIntegralLeadingKey(TableMeta table) {
         return table.column(table.getPrimaryKeys().get(0)).map(c -> {
             int t = c.getJdbcType();
-            if (t == Types.INTEGER || t == Types.BIGINT
-                    || t == Types.SMALLINT || t == Types.TINYINT) {
-                return true;
-            }
-            // Exact-numeral with scale zero and precision that fits a long is still an
-            // integer domain — this is what a real Oracle NUMBER(18) primary key reports
-            // (NUMERIC, digits 0), and without it Oracle sources could never range-split.
-            // Scale > 0 and precision > 18 (NUMBER(19) can exceed Long.MAX_VALUE) are
-            // refused: truncating either to a long span would break the disjointness
-            // the parallel workers rely on.
-            return (t == Types.NUMERIC || t == Types.DECIMAL)
-                    && c.getDecimalDigits() != null && c.getDecimalDigits() == 0
-                    && c.getSize() != null && c.getSize() <= 18;
+            return t == Types.INTEGER || t == Types.BIGINT
+                    || t == Types.SMALLINT || t == Types.TINYINT
+                    || t == Types.NUMERIC || t == Types.DECIMAL;
         }).orElse(false);
     }
 
@@ -6665,14 +6749,14 @@ public class DataSyncService {
                                         Object upperBound, SyncContext ctx, int chunkSize,
                                         TableSyncResult result, List<ChunkCheckpoint> saved,
                                         int parallelism, boolean insertFirst) throws SQLException {
-        List<KeyRange> ranges;
-        String split;
-        List<ChunkCheckpoint> usable;
+        List<KeyRange> ranges = null;
+        String split = null;
+        List<ChunkCheckpoint> usable = null;
         if (hasIntegralLeadingKey(table)) {
             String pk = table.getPrimaryKeys().get(0);
-            long[] bounds;
+            PkSpan span;
             try {
-                bounds = readPkBounds(sourceConn, table, pk, strategy, upperBound, ctx);
+                span = readPkSpan(sourceConn, table, pk, strategy, upperBound, ctx);
             } catch (SQLException e) {
                 // A bound read can time out on an unindexed cursor column. Sequential
                 // chunking needs no pre-scan; falling back is strictly better than failing
@@ -6683,34 +6767,40 @@ public class DataSyncService {
                         strategy, watermark, upperBound, ctx, chunkSize, result, saved,
                         insertFirst);
             }
-            if (bounds == null) {
+            if (span != null && span.empty()) {
                 // Empty table (within the watermark bound): finalize like the sequential
                 // path, preserving any prefix an interrupted attempt already copied.
                 return finalizeEmptyLoad(table, strategy, watermark, ctx, result,
                         copiedRows(saved));
             }
-            List<KeyRange> resumed = resumeRangeLayout(saved, table, bounds[1]);
-            if (resumed != null) {
-                ranges = resumed;
-                usable = saved;
-                split = "resumed layout";
-            } else {
-                List<long[]> splitRanges = splitRanges(bounds[0], bounds[1], parallelism);
-                if (splitRanges == null) {
-                    // Key span too wide to split without overflow; sequential chunking handles
-                    // any span.
-                    return sequentialChunkedLoad(sourceConn, targetConn, table, targetTable,
-                            strategy, watermark, upperBound, ctx, chunkSize, result, saved,
-                            insertFirst);
+            // A null span means the actual MIN/MAX is fractional or outside a long (for
+            // example Oracle's default NUMBER(38) holds a decimal or a huge key). Sampling
+            // can still split the table; truncating such a bound would drop rows past it.
+            if (span != null) {
+                List<KeyRange> resumed = resumeRangeLayout(saved, table, span.max());
+                if (resumed != null) {
+                    ranges = resumed;
+                    usable = saved;
+                    split = "resumed layout";
+                } else {
+                    List<long[]> splitRanges = splitRanges(span.min(), span.max(), parallelism);
+                    if (splitRanges == null) {
+                        // Key span too wide to split without overflow; sequential chunking
+                        // handles any span.
+                        return sequentialChunkedLoad(sourceConn, targetConn, table, targetTable,
+                                strategy, watermark, upperBound, ctx, chunkSize, result, saved,
+                                insertFirst);
+                    }
+                    ranges = new ArrayList<>(splitRanges.size());
+                    for (long[] r : splitRanges) {
+                        ranges.add(KeyRange.numeric(r[0], r[1]));
+                    }
+                    usable = validRangeCheckpoints(saved, ranges, table, ctx);
+                    split = "key span [" + span.min() + ", " + span.max() + "]";
                 }
-                ranges = new ArrayList<>(splitRanges.size());
-                for (long[] r : splitRanges) {
-                    ranges.add(KeyRange.numeric(r[0], r[1]));
-                }
-                usable = validRangeCheckpoints(saved, ranges, table, ctx);
-                split = "key span [" + bounds[0] + ", " + bounds[1] + "]";
             }
-        } else {
+        }
+        if (ranges == null) {
             // The recorded layout is consulted before sampling: re-sampling is an extra scan
             // and would move every boundary anyway.
             List<KeyRange> resumed = resumeRangeLayout(saved, table, null);
@@ -7137,12 +7227,26 @@ public class DataSyncService {
         }
     }
 
+    /** The exact integer span of the rows this load may see. */
+    record PkSpan(boolean empty, long min, long max) {
+        static PkSpan emptySpan() {
+            return new PkSpan(true, 0L, 0L);
+        }
+    }
+
     /**
      * The inclusive {@code [MIN(pk), MAX(pk)]} span of the rows this load may see (the same
-     * watermark bound the pages use), or null when that set is empty.
+     * watermark bound the pages use). Returns {@link PkSpan#emptySpan()} for an empty set and
+     * {@code null} when the real values are not an exact integer within a {@code long}.
+     *
+     * <p>Reading through {@link BigDecimal#longValueExact()} is what makes an Oracle default
+     * {@code NUMBER} (catalog precision 38) safe: the catalog cannot promise it fits, but the
+     * actual MIN/MAX can. Without this check every such key fell back to the NTILE sampling
+     * query, a full ordered scan of the source (seconds on a 10M-row table) before the
+     * parallel workers could start.
      */
-    private long[] readPkBounds(Connection sourceConn, TableMeta table, String pkColumn,
-                                CursorStrategy strategy, Object upperBound, SyncContext ctx)
+    PkSpan readPkSpan(Connection sourceConn, TableMeta table, String pkColumn,
+                      CursorStrategy strategy, Object upperBound, SyncContext ctx)
             throws SQLException {
         SqlDialect dialect = ctx.getSourceDialect();
         String quotedPk = dialect.quoteIdentifier(pkColumn);
@@ -7167,13 +7271,20 @@ public class DataSyncService {
             }
             try (ResultSet rs = st.executeQuery()) {
                 if (!rs.next()) {
+                    return PkSpan.emptySpan();
+                }
+                java.math.BigDecimal min = rs.getBigDecimal(1);
+                java.math.BigDecimal max = rs.getBigDecimal(2);
+                if (min == null || max == null) {
+                    return PkSpan.emptySpan();
+                }
+                try {
+                    return new PkSpan(false, min.longValueExact(), max.longValueExact());
+                } catch (ArithmeticException notExact) {
+                    // Fractional (scale > 0 with a non-zero fraction) or outside a long:
+                    // boundary sampling handles it without truncating the range.
                     return null;
                 }
-                long min = rs.getLong(1);
-                if (rs.wasNull()) {
-                    return null;
-                }
-                return new long[] {min, rs.getLong(2)};
             }
         }
     }

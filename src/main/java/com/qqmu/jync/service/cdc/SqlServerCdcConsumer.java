@@ -719,6 +719,15 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             if (!running || Thread.currentThread().isInterrupted()) {
                 return out;
             }
+            if (budget.spent()) {
+                // The shared budget was used up by an earlier capture instance. Entering
+                // this scan would stop on its very first row with no transaction seen and
+                // return the incoming from_lsn, lowering boundedTo below every folded
+                // transaction — the flush loop then commits nothing, the watermark does not
+                // move, and the same 100k-row window repeats forever. Leave these instances
+                // unscanned; boundedTo already points at the last complete transaction.
+                break;
+            }
             // from_lsn is INCLUSIVE — pass fn_cdc_increment_lsn to skip the watermark
             // transaction we already applied on the previous cycle. The persisted value
             // remains fromLsn; only the SQL interval shifts.

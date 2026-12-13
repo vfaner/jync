@@ -396,6 +396,38 @@ public class SyncStateWriter {
         changeLogRepository.save(entry);
     }
 
+    /** One change-log row in a batch; same fields as {@link #recordLog}. */
+    public record LogRow(ObjectType objectType, String objectName, ChangeType changeType,
+                         String details, boolean success, long durationMs,
+                         Integer affectedRows) {
+    }
+
+    /**
+     * Appends a batch of change-log entries in ONE transaction. The CDC window logger used
+     * to call {@link #recordLog} per changed table, each REQUIRES_NEW: a 200-table stream
+     * paid 200 metadata-store commits per window.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void recordLogBatch(Long projectId, List<LogRow> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        List<ChangeLog> entries = new java.util.ArrayList<>(rows.size());
+        for (LogRow row : rows) {
+            ChangeLog entry = ChangeLog.of(projectId, row.objectType(), row.objectName(),
+                    row.changeType(), row.details());
+            entry.setSuccess(row.success());
+            entry.setDurationMs(row.durationMs());
+            entry.setAffectedRows(row.affectedRows());
+            String details = row.details();
+            if (details != null && details.length() > 4000) {
+                entry.setDetails(details.substring(0, 4000) + "... (truncated)");
+            }
+            entries.add(entry);
+        }
+        changeLogRepository.saveAll(entries);
+    }
+
     /** Marks a change-log detail as a full DDL statement the CDC stream skipped. */
     public static final String SKIPPED_DDL_PREFIX = "CDC_SKIPPED_DDL:";
 
