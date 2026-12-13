@@ -478,10 +478,11 @@ public class DataSyncService {
         boolean mysql = ctx.resolveTargetFamily() == DatabaseType.DialectFamily.MYSQL;
         DatabaseType targetType = ctx.getTargetConfig().effectiveType();
         boolean oracle = targetType == DatabaseType.ORACLE;
+        boolean oracleCatalog = oracle || targetType == DatabaseType.DM;
         boolean sqlserver = targetType == DatabaseType.SQLSERVER;
         boolean pgFamily = targetType == DatabaseType.POSTGRESQL
                 || targetType == DatabaseType.KINGBASE;
-        if (!mysql && !oracle && !sqlserver && !pgFamily) {
+        if (!mysql && !oracleCatalog && !sqlserver && !pgFamily) {
             return;
         }
         String pattern = stagingPrefix(ctx, targetTable) + "%";
@@ -531,7 +532,7 @@ public class DataSyncService {
                         targetTable, e.getMessage());
                 return;
             }
-        } else if (oracle) {
+        } else if (oracleCatalog) {
             String schema = ctx.getTargetSchema();
             String upper = pattern.toUpperCase(java.util.Locale.ROOT);
             String sql = schema == null || schema.isBlank()
@@ -3083,17 +3084,18 @@ public class DataSyncService {
                             || ctx.getTargetConfig().effectiveType() == DatabaseType.KINGBASE);
                 boolean mysqlTarget = ctx.getTargetConfig() != null
                         && ctx.resolveTargetFamily() == DatabaseType.DialectFamily.MYSQL;
-                // Native Oracle / SQL Server only: 达梦 shares the Oracle family but its
-                // CTAS/MERGE behaviour is not verified for this path.
+                // Native Oracle, DM8 (verified CTAS + MERGE) and SQL Server.
                 boolean oracleTarget = ctx.getTargetConfig() != null
                         && ctx.getTargetConfig().effectiveType() == DatabaseType.ORACLE;
+                boolean dmTarget = ctx.getTargetConfig() != null
+                        && ctx.getTargetConfig().effectiveType() == DatabaseType.DM;
                 boolean sqlserverTarget = ctx.getTargetConfig() != null
                         && ctx.getTargetConfig().effectiveType() == DatabaseType.SQLSERVER;
                 boolean stagingSupported = !emulated && (pgTarget
                         ? properties.isPgCopyBaseline() && blobColumns.isEmpty()
                                 && PgCopyBridge.available(targetConn,
                                         ctx.getTargetConfig().getType())
-                        : mysqlTarget || oracleTarget || sqlserverTarget);
+                        : mysqlTarget || oracleTarget || dmTarget || sqlserverTarget);
                 String stagingTable = bulkMergeEligible && bulkMergeEnabled(ctx)
                         && !insertFirst && !pkColumns.isEmpty() && stagingSupported
                         && (properties.getBulkMergeMinRows() <= 0

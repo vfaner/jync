@@ -956,12 +956,13 @@ public class ProjectController {
         // The staging merge stages in the TARGET database (the COPY/CTAS/MERGE syntax is the
         // target's), so the switch is rendered by target type, not source type. Native
         // PostgreSQL, KingbaseES (PostgreSQL compatibility mode), the MySQL family, native
-        // Oracle and native SQL Server are supported.
+        // Oracle, DM8 and native SQL Server are supported.
         model.addAttribute("bulkMergeTarget", target != null
                 && (target.effectiveType() == DatabaseType.POSTGRESQL
                     || target.effectiveType() == DatabaseType.KINGBASE
                     || target.resolvedFamily() == DatabaseType.DialectFamily.MYSQL
                     || target.effectiveType() == DatabaseType.ORACLE
+                    || target.effectiveType() == DatabaseType.DM
                     || target.effectiveType() == DatabaseType.SQLSERVER));
         model.addAttribute("bulkMergeDefault", properties.isBulkMergeBaseline());
 
