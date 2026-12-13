@@ -347,6 +347,60 @@ public class DataSourceManager {
         return java.sql.DriverManager.getConnection(jdbcUrl, username, password);
     }
 
+    /**
+     * One unpooled connection in PostgreSQL replication mode, for logical replication
+     * streaming. pgjdbc only accepts {@code START_REPLICATION} on a connection opened with
+     * the {@code replication=database} startup property, which no pooled URL carries (the
+     * pool is also the wrong lifetime: the stream outlives every normal cycle). Native
+     * pgjdbc only — the replication API is not part of the Kingbase/openGauss forks.
+     */
+    public Connection openReplicationConnection(DatabaseConfig config) throws SQLException {
+        if (config == null) {
+            throw new SQLException("A source connection is required for replication streaming");
+        }
+        String driverClass = resolveDriverClass(config);
+        if (!driverClass.startsWith("org.postgresql.")) {
+            throw new SQLException("Logical replication streaming needs the PostgreSQL JDBC"
+                    + " driver; connection '" + config.getName() + "' uses " + driverClass);
+        }
+        return openUnpooled(driverClass, config.getCustomJarPath(),
+                replicationUrl(buildJdbcUrl(config)),
+                config.getUsername(), cryptoUtil.decrypt(config.getPassword()));
+    }
+
+    /**
+     * Adds pgjdbc's replication startup properties unless the operator's URL already sets
+     * them. {@code assumeMinServerVersion} is not optional: pgjdbc omits the
+     * {@code replication} startup parameter when its assumed server version is below 9.4,
+     * and the server then answers {@code START_REPLICATION} with a syntax error.
+     */
+    public static String replicationUrl(String url) {
+        if (url == null) {
+            return null;
+        }
+        String result = url.trim();
+        if (!hasUrlParam(result, "replication")) {
+            result = appendUrlParam(result, "replication=database");
+        }
+        if (!hasUrlParam(result, "assumeMinServerVersion")) {
+            result = appendUrlParam(result, "assumeMinServerVersion=9.4");
+        }
+        return result;
+    }
+
+    private static boolean hasUrlParam(String url, String name) {
+        return java.util.regex.Pattern.compile(
+                        "(?i)[?&;]\\s*" + java.util.regex.Pattern.quote(name) + "\\s*=")
+                .matcher(url).find();
+    }
+
+    private static String appendUrlParam(String url, String pair) {
+        if (url.endsWith("?") || url.endsWith("&")) {
+            return url + pair;
+        }
+        return url + (url.contains("?") ? "&" : "?") + pair;
+    }
+
     /** Builds the JDBC URL from the template for the type, or uses the custom URL verbatim. */
     public String buildJdbcUrl(DatabaseConfig config) {
         rejectNativeMongo(config);

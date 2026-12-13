@@ -412,6 +412,9 @@ sync:
       # 把一个 peek 批次内的多个源事务合并成一次目标提交（opt-in）。小事务密集时可省掉
       # 每笔目标 commit 的 WAL flush；目标看到批次最终状态，失败整批幂等重放。
       group-commit: false
+      # 用 START_REPLICATION 流式接收已解码 WAL（opt-in），代替轮询 peek；仅 pgoutput + 原生 PG。
+      # 槽的 confirmed_flush 由目标提交后的 standby 反馈推进，空闲 30 秒结束本轮并重连。
+      streaming: false
   # 大字段与流式(v1.7.8)。大文本/大二进制不再整块读入堆内存:不超过 inline-max-bytes
   # 的值内联,更大的值流式读写,CDC 事务缓冲中超出的值先落到 spill-dir 并按事务边界删除。
   # 关闭 streaming-enabled 即回到 1.7.7 的整块读取行为。

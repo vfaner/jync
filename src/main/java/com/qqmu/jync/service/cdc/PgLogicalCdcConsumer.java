@@ -115,6 +115,13 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      */
     private final PgOutputParser pgOutputParser = new PgOutputParser();
     private final boolean pgOutput;
+    /**
+     * Whether this project reads through START_REPLICATION instead of polling. Resolved once
+     * from the project override (or the global default) and forced off when the effective
+     * plugin is not pgoutput: a deployment-wide default must not park every test_decoding
+     * project (the save path already rejects that contradiction for explicit overrides).
+     */
+    private final boolean streaming;
     /** The resolved plugin name (test_decoding / pgoutput); the slot is created with it. */
     private final String decodingPlugin;
     private final String publicationName;
@@ -126,7 +133,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * binary-changes function; the textual {@code pg_logical_slot_peek_changes} rejects it.
      */
     static final String PG_OUTPUT_PEEK_SQL =
-            "SELECT lsn::text, data FROM pg_logical_slot_peek_binary_changes(?, NULL, ?,"
+            // The casts are not optional: the driver binds max_changes as bigint, and
+            // PostgreSQL has no implicit bigint→integer cast for function resolution, so
+            // the cast-less form fails against a real server ("function ... does not
+            // exist"). test_decoding's SQL already carried ?::integer for the same reason.
+            "SELECT lsn::text, data FROM pg_logical_slot_peek_binary_changes("
+                    + "?::name, NULL::pg_lsn, ?::integer,"
                     + " 'proto_version', '1', 'publication_names', ?)";
     private final BindingSupplier supplier = new BindingSupplier();
 
@@ -138,6 +150,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * stop — and the re-baseline waiting behind it — waiting for the driver's own timeout.
      */
     private volatile Statement activeStatement;
+    /**
+     * The open logical replication stream when the streaming transport is enabled.
+     * {@code requestStop()} closes it: a blocking stream read would otherwise keep a stop
+     * (and a re-baseline waiting behind it) parked until the socket or driver timed out.
+     */
+    private volatile PgReplicationBridge.Stream activeStream;
     /**
      * Server dialect, decided per connection from what the server's catalog can do (the
      * product name is only the fallback — see {@link PgLogicalDialect#detectLive}).
@@ -286,6 +304,15 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         this.partialLobUpdates = properties.getCdc().getPg().isPartialLobUpdate()
                 && directJdbcTarget
                 && !anyFanout;
+        Boolean projectStreaming = ctx == null || ctx.getConfig() == null
+                ? null : ctx.getConfig().getPgStreaming();
+        boolean wantedStreaming = projectStreaming != null
+                ? projectStreaming : properties.getCdc().getPg().isStreaming();
+        this.streaming = wantedStreaming && this.pgOutput;
+        if (wantedStreaming && !this.pgOutput) {
+            log.info("Project {} requested the streaming transport but uses {}; keeping"
+                    + " the polling transport", project.getId(), decodingPlugin);
+        }
     }
 
     @Override
@@ -413,7 +440,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     stats.setConnected(true);
                     stats.setLastError(null);
                     connectedAtNs.set(System.nanoTime());
-                    rowsDrained = drain(conn, slotName);
+                    rowsDrained = streaming ? drainStreaming(slotName) : drain(conn, slotName);
                 } catch (Exception e) {
                     // JDK Errors (OOM, StackOverflow) must kill this thread, not re-enter the
                     // reconnect loop for the same state: the cycle's catch used to swallow
@@ -599,6 +626,159 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     }
 
     /**
+     * Handles one decoded change row. Shared by the polling and streaming transports, so the
+     * skip rules, binding refresh, partial TOAST update and key-move delete cannot diverge
+     * between them.
+     */
+    private void handleChange(PgTestDecodingParser.ParsedChange change, String sample,
+                              CdcTransactionBuffer tx, CdcTransactionBudget budget) {
+        if (change == null || change.isSkipped()) {
+            PgTestDecodingParser.Skip skipKind =
+                    change == null ? null : change.skip;
+            String reason = change == null
+                    ? "null" : change.unsupportedReason;
+            if (skipKind == PgTestDecodingParser.Skip.IGNORABLE) {
+                // Not a change line at all: logical messages (any
+                // client on the source DB can emit them — the slot
+                // decodes the whole database), two-phase bookkeeping,
+                // noise. Counting them as parse failures used to park
+                // a perfectly healthy project after 6 heartbeats while
+                // the synced tables were idle (the counter only clears
+                // on a successful flush). Ignore them silently.
+                log.debug("Ignoring PG slot line: {} (sample: {})",
+                        reason, truncate(sample, 120));
+                return;
+            }
+            if (skipKind == PgTestDecodingParser.Skip.VALUE_UNAVAILABLE) {
+                // test_decoding cannot reproduce an unmodified TOASTed
+                // column, so the value is genuinely absent from the
+                // stream — the same class as LogMiner's out-of-line LOBs
+                // and reported the same way: per-table tally on the CDC
+                // panel, one throttled warning instead of one per row
+                // (a hot table would otherwise flood the log and drown
+                // the rest). Rows of tables this project does not mirror
+                // are not this project's loss and are not counted at all.
+                if (change.qualifiedTable != null
+                        && !matchesProjectTable(change.qualifiedTable)) {
+                    return;
+                }
+                recordMissingLobSkip(change.qualifiedTable, reason);
+                // Deliberately NOT a parse failure: nothing failed to
+                // decode. Counting it here parked healthy projects — the
+                // tally only clears on a successful flush, so six such
+                // rows (one hot table's worth) ended the run with
+                // PARSE_STRIKE_OUT and stopped every table in the project.
+                // A structural, understood skip belongs on the panel as a
+                // per-table tally, not on the strike-out path.
+                return;
+            }
+            stats.addSkippedUnsupported(1);
+            if (skipKind == PgTestDecodingParser.Skip.UNSUPPORTED_EVENT) {
+                // A real change of a kind we do not mirror (TRUNCATE,
+                // …): surface and count it, but the stream is being
+                // decoded — not a strike-out case.
+                log.warn("Skipping PG slot row: {} (sample: {})",
+                        reason, truncate(sample, 120));
+                return;
+            }
+            parseFailures.incrementAndGet();
+            log.warn("Skipping PG slot row: {} (sample: {})",
+                    reason, truncate(sample, 120));
+            return;
+        }
+        // H3 analog (LogMinerCdcConsumer): a row that decoded proves the
+        // stream shape is understood, so it breaks the run of consecutive
+        // poison rows even before the transaction flushes.
+        parseFailures.set(0);
+        if (!matchesProjectTable(change.qualifiedTable)) {
+            return;
+        }
+        Resolution resolved =
+                supplier.resolve(change.qualifiedTable);
+        if (resolved.binding != null && !resolved.describes(change)) {
+            // The slot stream carries no DDL (test_decoding emits row
+            // changes only), so the row shape is the only signal that the
+            // cached metadata went stale — typically a source ADD COLUMN
+            // after the binding was read. Without this, the upsert is
+            // built from the old column list and the new column's value
+            // is dropped silently and permanently.
+            log.info("PG binding for {} no longer matches the change row"
+                    + " shape (source DDL?); re-reading metadata",
+                    change.qualifiedTable);
+            CdcTableBinding stale = resolved.binding;
+            resolved = supplier.refresh(change.qualifiedTable);
+            // The refreshed binding is a NEW object, and the buffer keys
+            // by binding identity: a DELETE of this key buffered earlier
+            // in the same transaction would sit in its own bucket, the
+            // fold would miss the pair, and — upserts applied before
+            // deletes — that stale delete would run after the upsert and
+            // remove a row the source still has. Re-key it first.
+            tx.rebindDeletes(stale, resolved.binding);
+        }
+        CdcTableBinding binding = resolved.binding;
+        if (binding == null || !binding.isApplicable()) {
+            stats.addUnsupportedTable(change.qualifiedTable);
+            return;
+        }
+        List<String> absent = resolved.absentColumns(change);
+        if (!absent.isEmpty()) {
+            // The row is narrower than the binding the metadata still
+            // describes — a tuple committed BEFORE a source ADD COLUMN
+            // replayed after the baseline cached the new shape (the slot
+            // predates the baseline, F-8), or any other metadata/stream
+            // disagreement. Applying it binds NULL for the missing
+            // columns and silently wipes the target's values, one row at
+            // a time. Skip the change and count it, exactly like the SQL
+            // Server consumer does for a capture instance that does not
+            // carry a binding column.
+            stats.addSkippedUnsupported(1);
+            warnAbsentColumns(change.qualifiedTable, absent);
+            return;
+        }
+        if (change.op == PgTestDecodingParser.Op.UPDATE
+                && !change.unchangedColumns.isEmpty()) {
+            // The target keeps its value for these columns; apply the
+            // rest of the row with an update-only statement. A moved key
+            // cannot be applied that way (the new key has no target row),
+            // and fan-out/cache targets need complete rows — both keep
+            // the old skip-and-count behaviour.
+            boolean keyMoved = change.oldImage != null
+                    && CdcPrimaryKey.changed(change.oldImage, change.row,
+                            binding);
+            if (!partialLobUpdates || keyMoved) {
+                recordMissingLobSkip(change.qualifiedTable,
+                        keyMoved
+                                ? "unchanged-toast-datum: the UPDATE moved"
+                                        + " the primary key, so the change"
+                                        + " cannot be applied partially"
+                                : "unchanged-toast-datum: partial updates are"
+                                        + " disabled or the target cannot"
+                                        + " apply them");
+                return;
+            }
+            tx.partialUpsert(binding, spiller().spill(binding, change.row));
+            budget.add(change.row);
+            return;
+        }
+        if (change.op == PgTestDecodingParser.Op.DELETE) {
+            tx.delete(binding, change.row);
+            budget.add(change.row);
+        } else {
+            // Only upserts can carry large payloads to the target; a
+            // delete binds primary keys alone and stays in memory.
+            tx.upsert(binding, spiller().spill(binding, change.row));
+            budget.add(change.row);
+            if (change.oldImage != null
+                    && CdcPrimaryKey.changed(change.oldImage, change.row, binding)) {
+                // The key moved: the new image cannot locate the old row,
+                // so delete it explicitly or it stays on the target forever.
+                tx.delete(binding, change.oldImage);
+                budget.add(change.oldImage);
+            }
+        }
+    }
+
+    /**
      * Drain one cycle: PEEK the slot inside ONE explicit source transaction, buffer per
      * transaction, and as each COMMIT line arrives flush the COMPLETE transaction to the
      * target, then — and only then — move the slot forward explicitly with
@@ -646,7 +826,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         // Bounded by the batch size, so the target transaction is no larger than the rows a
         // single peek can return; a failed commit rolls the whole batch back and the next
         // peek replays it from the same confirmed_flush (idempotent upserts).
-        boolean groupCommit = properties.getCdc().getPg().isGroupCommit();
+        boolean groupCommit = groupCommitEnabled();
         CdcTransactionBuffer tx = new CdcTransactionBuffer();
         CdcTransactionBudget budget = CdcBudgetEscalation.budgetFor(projectId, properties);
         String lastPositionLsn = null;
@@ -811,151 +991,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                 }
                                 continue;
                             }
-                            PgTestDecodingParser.ParsedChange change = line.change;
-                            if (change == null || change.isSkipped()) {
-                                PgTestDecodingParser.Skip skipKind =
-                                        change == null ? null : change.skip;
-                                String reason = change == null
-                                        ? "null" : change.unsupportedReason;
-                                if (skipKind == PgTestDecodingParser.Skip.IGNORABLE) {
-                                    // Not a change line at all: logical messages (any
-                                    // client on the source DB can emit them — the slot
-                                    // decodes the whole database), two-phase bookkeeping,
-                                    // noise. Counting them as parse failures used to park
-                                    // a perfectly healthy project after 6 heartbeats while
-                                    // the synced tables were idle (the counter only clears
-                                    // on a successful flush). Ignore them silently.
-                                    log.debug("Ignoring PG slot line: {} (sample: {})",
-                                            reason, truncate(data, 120));
-                                    continue;
-                                }
-                                if (skipKind == PgTestDecodingParser.Skip.VALUE_UNAVAILABLE) {
-                                    // test_decoding cannot reproduce an unmodified TOASTed
-                                    // column, so the value is genuinely absent from the
-                                    // stream — the same class as LogMiner's out-of-line LOBs
-                                    // and reported the same way: per-table tally on the CDC
-                                    // panel, one throttled warning instead of one per row
-                                    // (a hot table would otherwise flood the log and drown
-                                    // the rest). Rows of tables this project does not mirror
-                                    // are not this project's loss and are not counted at all.
-                                    if (change.qualifiedTable != null
-                                            && !matchesProjectTable(change.qualifiedTable)) {
-                                        continue;
-                                    }
-                                    recordMissingLobSkip(change.qualifiedTable, reason);
-                                    // Deliberately NOT a parse failure: nothing failed to
-                                    // decode. Counting it here parked healthy projects — the
-                                    // tally only clears on a successful flush, so six such
-                                    // rows (one hot table's worth) ended the run with
-                                    // PARSE_STRIKE_OUT and stopped every table in the project.
-                                    // A structural, understood skip belongs on the panel as a
-                                    // per-table tally, not on the strike-out path.
-                                    continue;
-                                }
-                                stats.addSkippedUnsupported(1);
-                                if (skipKind == PgTestDecodingParser.Skip.UNSUPPORTED_EVENT) {
-                                    // A real change of a kind we do not mirror (TRUNCATE,
-                                    // …): surface and count it, but the stream is being
-                                    // decoded — not a strike-out case.
-                                    log.warn("Skipping PG slot row: {} (sample: {})",
-                                            reason, truncate(data, 120));
-                                    continue;
-                                }
-                                parseFailures.incrementAndGet();
-                                log.warn("Skipping PG slot row: {} (sample: {})",
-                                        reason, truncate(data, 120));
-                                continue;
-                            }
-                            // H3 analog (LogMinerCdcConsumer): a row that decoded proves the
-                            // stream shape is understood, so it breaks the run of consecutive
-                            // poison rows even before the transaction flushes.
-                            parseFailures.set(0);
-                            if (!matchesProjectTable(change.qualifiedTable)) {
-                                continue;
-                            }
-                            Resolution resolved =
-                                    supplier.resolve(change.qualifiedTable);
-                            if (resolved.binding != null && !resolved.describes(change)) {
-                                // The slot stream carries no DDL (test_decoding emits row
-                                // changes only), so the row shape is the only signal that the
-                                // cached metadata went stale — typically a source ADD COLUMN
-                                // after the binding was read. Without this, the upsert is
-                                // built from the old column list and the new column's value
-                                // is dropped silently and permanently.
-                                log.info("PG binding for {} no longer matches the change row"
-                                        + " shape (source DDL?); re-reading metadata",
-                                        change.qualifiedTable);
-                                CdcTableBinding stale = resolved.binding;
-                                resolved = supplier.refresh(change.qualifiedTable);
-                                // The refreshed binding is a NEW object, and the buffer keys
-                                // by binding identity: a DELETE of this key buffered earlier
-                                // in the same transaction would sit in its own bucket, the
-                                // fold would miss the pair, and — upserts applied before
-                                // deletes — that stale delete would run after the upsert and
-                                // remove a row the source still has. Re-key it first.
-                                tx.rebindDeletes(stale, resolved.binding);
-                            }
-                            CdcTableBinding binding = resolved.binding;
-                            if (binding == null || !binding.isApplicable()) {
-                                stats.addUnsupportedTable(change.qualifiedTable);
-                                continue;
-                            }
-                            List<String> absent = resolved.absentColumns(change);
-                            if (!absent.isEmpty()) {
-                                // The row is narrower than the binding the metadata still
-                                // describes — a tuple committed BEFORE a source ADD COLUMN
-                                // replayed after the baseline cached the new shape (the slot
-                                // predates the baseline, F-8), or any other metadata/stream
-                                // disagreement. Applying it binds NULL for the missing
-                                // columns and silently wipes the target's values, one row at
-                                // a time. Skip the change and count it, exactly like the SQL
-                                // Server consumer does for a capture instance that does not
-                                // carry a binding column.
-                                stats.addSkippedUnsupported(1);
-                                warnAbsentColumns(change.qualifiedTable, absent);
-                                continue;
-                            }
-                            if (change.op == PgTestDecodingParser.Op.UPDATE
-                                    && !change.unchangedColumns.isEmpty()) {
-                                // The target keeps its value for these columns; apply the
-                                // rest of the row with an update-only statement. A moved key
-                                // cannot be applied that way (the new key has no target row),
-                                // and fan-out/cache targets need complete rows — both keep
-                                // the old skip-and-count behaviour.
-                                boolean keyMoved = change.oldImage != null
-                                        && CdcPrimaryKey.changed(change.oldImage, change.row,
-                                                binding);
-                                if (!partialLobUpdates || keyMoved) {
-                                    recordMissingLobSkip(change.qualifiedTable,
-                                            keyMoved
-                                                    ? "unchanged-toast-datum: the UPDATE moved"
-                                                            + " the primary key, so the change"
-                                                            + " cannot be applied partially"
-                                                    : "unchanged-toast-datum: partial updates are"
-                                                            + " disabled or the target cannot"
-                                                            + " apply them");
-                                    continue;
-                                }
-                                tx.partialUpsert(binding, spiller().spill(binding, change.row));
-                                budget.add(change.row);
-                                continue;
-                            }
-                            if (change.op == PgTestDecodingParser.Op.DELETE) {
-                                tx.delete(binding, change.row);
-                                budget.add(change.row);
-                            } else {
-                                // Only upserts can carry large payloads to the target; a
-                                // delete binds primary keys alone and stays in memory.
-                                tx.upsert(binding, spiller().spill(binding, change.row));
-                                budget.add(change.row);
-                                if (change.oldImage != null
-                                        && CdcPrimaryKey.changed(change.oldImage, change.row, binding)) {
-                                    // The key moved: the new image cannot locate the old row,
-                                    // so delete it explicitly or it stays on the target forever.
-                                    tx.delete(binding, change.oldImage);
-                                    budget.add(change.oldImage);
-                                }
-                            }
+                            handleChange(line.change, data, tx, budget);
                         }
                     }
                 }
@@ -1244,6 +1280,180 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     projectId, e.toString());
             stats.setLastError("auto-sync: " + CdcFailureClassifier.describe(e));
         }
+    }
+
+    /** Standby feedback cadence while streaming; the slot follows the applied/flushed LSN. */
+    private static final int STREAM_STATUS_INTERVAL_SECONDS = 10;
+
+    /** Project override when set, otherwise the deployment default. */
+    private boolean groupCommitEnabled() {
+        Boolean project = ctx == null || ctx.getConfig() == null
+                ? null : ctx.getConfig().getPgGroupCommit();
+        return project != null ? project : properties.getCdc().getPg().isGroupCommit();
+    }
+
+    /**
+     * One streaming cycle: PostgreSQL pushes decoded WAL through START_REPLICATION instead of
+     * the poll loop asking the slot for it. The cycle is bounded (idle timeout, message
+     * budget, wall clock) so the outer lease/backoff/repair loop keeps its structure. The
+     * slot is acknowledged with standby feedback only after the target commit; a buffer cut
+     * inside a source transaction is discarded and replays from confirmed_flush.
+     */
+    int drainStreaming(String slotName) throws Exception {
+        long projectId = project.getId();
+        boolean groupCommit = groupCommitEnabled();
+        int batchSize = (int) Math.min(Integer.MAX_VALUE,
+                properties.getCdc().getPg().getBatchSize());
+        long configuredBudget = properties.getCdc().getPg().getMaxRowsPerCycle();
+        int cycleBudget = configuredBudget <= 0 ? batchSize
+                : (int) Math.min(Integer.MAX_VALUE, configuredBudget);
+        long idleNanos = Math.max(10, properties.getCdc().getPg().getIdleFlushMs())
+                * 1_000_000L;
+        long cycleNanos = 60_000_000_000L;
+        long renewEveryNanos = 5_000_000_000L;
+        int total = 0;
+        CdcTransactionBuffer tx = new CdcTransactionBuffer();
+        CdcTransactionBudget budget = CdcBudgetEscalation.budgetFor(projectId, properties);
+        boolean insideTransaction = false;
+        String pendingLsn = null;
+        int rowsSinceFlush = 0;
+        long started = System.nanoTime();
+        long lastData = started;
+        long lastRenew = started;
+        Connection replication = null;
+        PgReplicationBridge.Stream stream = null;
+        try {
+            replication = dataSourceManager.openReplicationConnection(ctx.getSourceConfig());
+            stream = PgReplicationBridge.open(replication, slotName, publicationName,
+                    STREAM_STATUS_INTERVAL_SECONDS);
+            activeStream = stream;
+            while (running && !Thread.currentThread().isInterrupted()) {
+                long now = System.nanoTime();
+                if (now - lastRenew >= renewEveryNanos) {
+                    lastRenew = now;
+                    if (!lock.renew()) {
+                        throw new LockLostException("PG consumer for project " + projectId
+                                + " lost its lease during streaming");
+                    }
+                }
+                if (now - started >= cycleNanos || total >= cycleBudget) {
+                    break;
+                }
+                byte[] message;
+                try {
+                    message = stream.readPending();
+                } catch (SQLException e) {
+                    if (!running) {
+                        break;             // requestStop closed the stream under us
+                    }
+                    throw e;
+                }
+                now = System.nanoTime();
+                if (message == null) {
+                    if (pendingLsn != null && !insideTransaction) {
+                        flushStreamingBatch(stream, projectId, pendingLsn, tx, budget);
+                        pendingLsn = null;
+                        rowsSinceFlush = 0;
+                    }
+                    if (now - lastData >= idleNanos) {
+                        break;
+                    }
+                    try {
+                        Thread.sleep(10);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                    continue;
+                }
+                lastData = now;
+                total++;
+                rowsSinceFlush++;
+                PgTestDecodingParser.SlotLine line = pgOutputParser.parse(message);
+                if (line == null) {
+                    continue;
+                }
+                if (line.txStart) {
+                    insideTransaction = true;
+                    budget.reset();
+                    if (!groupCommit) {
+                        tx.clear();
+                        resetSpiller();
+                    }
+                    continue;
+                }
+                if (line.txEnd) {
+                    insideTransaction = false;
+                    String commitLsn = stream.lastReceiveLsn();
+                    if (commitLsn == null) {
+                        throw new SQLException("Logical replication stream reported no receive"
+                                + " LSN at a COMMIT; refusing to advance the position");
+                    }
+                    pendingLsn = commitLsn;
+                    if (line.commitMillis != null) {
+                        stats.touchEvent(line.commitMillis);
+                    } else {
+                        stats.touchActivity();
+                    }
+                    if (!groupCommit || rowsSinceFlush >= Math.max(1, batchSize)) {
+                        flushStreamingBatch(stream, projectId, pendingLsn, tx, budget);
+                        pendingLsn = null;
+                        rowsSinceFlush = 0;
+                    }
+                    continue;
+                }
+                handleChange(line.change, "(pgoutput stream)", tx, budget);
+            }
+            // A clean exit at a transaction boundary commits what is buffered; a stop or an
+            // exception leaves it uncommitted (the slot was not acknowledged, so it replays).
+            if (running && !Thread.currentThread().isInterrupted()
+                    && pendingLsn != null && !insideTransaction) {
+                flushStreamingBatch(stream, projectId, pendingLsn, tx, budget);
+            }
+        } finally {
+            activeStream = null;
+            if (stream != null) {
+                stream.close();
+            }
+            closeQuietly(replication);
+            resetSpiller();
+        }
+        return total;
+    }
+
+    /**
+     * Flushes one streaming group: target commit first, then local position, then the standby
+     * feedback that lets the slot's confirmed_flush advance. An empty group still moves the
+     * local position, matching the polling transport.
+     */
+    private void flushStreamingBatch(PgReplicationBridge.Stream stream, long projectId,
+                                     String lsn, CdcTransactionBuffer tx,
+                                     CdcTransactionBudget budget) throws Exception {
+        if (!tx.isEmpty()) {
+            try {
+                flushTransaction(projectId, lsn, tx);
+            } catch (Exception e) {
+                if (!(e instanceof LockLostException)) {
+                    applyFailedThisCycle = true; // 写目标端失败才计入熔断
+                }
+                throw e;
+            }
+        } else {
+            positionStore.advanceLsn(projectId, lsn);
+        }
+        if (running) {
+            // A stop may have closed the stream under us; the target commit and the local
+            // position above are already durable, and the missing feedback only means the
+            // next start replays from the older confirmed_flush (idempotent).
+            stream.applied(lsn);
+        }
+        if (CdcBudgetEscalation.installed() != null) {
+            // A batch landed: the retry allowance refills; the raised limit itself stays.
+            CdcBudgetEscalation.installed().committed(projectId);
+        }
+        tx.clear();
+        budget.reset();
+        resetSpiller();
     }
 
     private void flushTransaction(long projectId, String commitLsn, CdcTransactionBuffer tx)
@@ -1907,6 +2117,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 // Already closed, or the driver does not support cancel — the stop flag
                 // still takes effect as soon as the call returns.
             }
+        }
+        PgReplicationBridge.Stream stream = activeStream;
+        if (stream != null) {
+            // Closing the stream is the only way to unblock a read that is waiting for
+            // the next WAL message; the loop itself also checks `running` between reads.
+            stream.close();
         }
     }
 

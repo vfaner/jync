@@ -91,27 +91,6 @@
                 <span class="help" th:text="#{option.cdcAutoAddColumnsHelp}">help</span>
             </span>
         </label>
-        <!--/* PG 逻辑 CDC 的解码插件：源端属性，仅原生 PostgreSQL + PG_LOGICAL_CDC 时渲染。
-             槽创建时固定插件，切换后必须重建基线。 */-->
-        <div class="field" th:if="${pgPluginSelectable}">
-            <div class="label-row">
-                <label for="pgPlugin" th:text="#{option.pgPlugin}">解码插件</label>
-                <span class="tip-icon" tabindex="0" role="img"
-                      th:attr="aria-label=#{option.pgPluginTip}, data-tip=#{option.pgPluginTip}">
-                    <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
-                </span>
-            </div>
-            <select class="select" id="pgPlugin" name="pgPlugin">
-                <option value="" th:selected="${config.pgPlugin == null}"
-                        th:text="#{option.pgPluginInherit(${pgPluginDefault})}">跟随全局</option>
-                <option value="test_decoding"
-                        th:selected="${config.pgPlugin == 'test_decoding'}"
-                        th:text="#{option.pgPluginTestDecoding}">test_decoding</option>
-                <option value="pgoutput" th:selected="${config.pgPlugin == 'pgoutput'}"
-                        th:text="#{option.pgPluginPgOutput}">pgoutput</option>
-            </select>
-            <div class="help" th:text="#{option.pgPluginHelp}">help</div>
-        </div>
         <th:block th:replace="~{project-detail/baseline-options :: group}"/>
     </div>
 </div>

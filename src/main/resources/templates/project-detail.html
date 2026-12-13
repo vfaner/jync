@@ -66,6 +66,11 @@
                 <th:block th:unless="${isRedisTarget or isKafkaTarget}">
                     <th:block th:replace="~{project-detail/options :: card}"/>
                     <th:block th:replace="~{project-detail/schedule :: card}"/>
+                </th:block>
+                <!--/* PG 源端设置对数据库与事件/缓存目标都生效；放在全量加载性能之前，
+                       因为传输方式/提交节奏比装载参数更贴近 CDC 的日常运行。 */-->
+                <th:block th:replace="~{project-detail/pg-options :: card}"/>
+                <th:block th:unless="${isRedisTarget or isKafkaTarget}">
                     <th:block th:replace="~{project-detail/performance :: card}"/>
                 </th:block>
                 <th:block th:replace="~{project-detail/cdc-idle-poll :: card}"/>

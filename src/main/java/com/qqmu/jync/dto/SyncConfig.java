@@ -221,6 +221,21 @@ public class SyncConfig {
     private String pgPlugin;
 
     /**
+     * PostgreSQL logical CDC transport for this project: {@code true} streams through
+     * {@code START_REPLICATION}, {@code false} polls {@code pg_logical_slot_peek_changes},
+     * or null to use {@code sync.cdc.pg.streaming}. Streaming requires the pgoutput plugin
+     * and a native PostgreSQL source.
+     */
+    private Boolean pgStreaming;
+
+    /**
+     * PostgreSQL logical CDC batch commit for this project: {@code true} folds source
+     * transactions of one batch into one target commit, {@code false} commits per source
+     * transaction, or null to use {@code sync.cdc.pg.group-commit}.
+     */
+    private Boolean pgGroupCommit;
+
+    /**
      * DM only: when the miner sees unarchived changes, switch the source archive log itself
      * (ALTER SYSTEM SWITCH LOGFILE, throttled) so CDC latency drops to one poll interval.
      * DM's LogMiner can only read archived files; without this the latency is the source's

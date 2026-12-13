@@ -874,6 +874,16 @@ public class SyncProperties {
             /** Prefix for the per-project pgoutput publication name. */
             private String publicationPrefix = "jync_pub_";
             /**
+             * Use PostgreSQL's logical replication stream ({@code START_REPLICATION})
+             * instead of polling {@code pg_logical_slot_peek_changes} (opt-in). The server
+             * pushes decoded WAL as it commits, removing the poll interval from the
+             * end-to-end latency and the repeated peek queries from the source. Requires
+             * the pgoutput plugin and a native PostgreSQL source (pgjdbc's replication
+             * API); other products keep polling. The slot/publication lifecycle, target
+             * apply and at-least-once contract are unchanged.
+             */
+            private boolean streaming = false;
+            /**
              * WAL a slot may hold back before the status panel flags it. A slot that stops
              * advancing pins every WAL segment after its {@code restart_lsn}, and a full
              * source disk takes the whole database down. {@code 0} disables the flag; the

@@ -974,6 +974,8 @@ public class ProjectController {
                 && source.getType() == DatabaseType.POSTGRESQL
                 && current == CaptureStrategy.PG_LOGICAL_CDC);
         model.addAttribute("pgPluginDefault", properties.getCdc().getPg().getPlugin());
+        model.addAttribute("pgStreamingDefault", properties.getCdc().getPg().isStreaming());
+        model.addAttribute("pgGroupCommitDefault", properties.getCdc().getPg().isGroupCommit());
         CdcProbeResult cdcProbe = null;
         boolean cdcRecommended = false;
         CaptureStrategy recommendedStrategy = null;
@@ -1132,6 +1134,7 @@ public class ProjectController {
         model.addAttribute("cdcTxBudget", cdcActive && cdcBudgetEscalation != null
                 ? cdcBudgetEscalation.statusFor(id, properties) : null);
         model.addAttribute("cdcSlotName", cdcSlotName(project, current));
+        model.addAttribute("cdcPgTransport", cdcPgTransport(current, config));
         model.addAttribute("cdcPositionAgeSeconds", positionAgeSeconds(cdcPosition));
         model.addAttribute("cdcBaselinePending", cdcActive
                 && (cdcPosition == null || !Boolean.TRUE.equals(cdcPosition.isBaselineDone())));
@@ -1514,6 +1517,25 @@ public class ProjectController {
         }
     }
 
+    /**
+     * The transport the PG logical CDC card reports: streaming only when the effective
+     * plugin is pgoutput, mirroring the consumer's own resolution (a test_decoding project
+     * keeps polling even if streaming was requested globally). Null for other strategies.
+     */
+    private String cdcPgTransport(CaptureStrategy strategy, SyncConfig config) {
+        if (strategy != CaptureStrategy.PG_LOGICAL_CDC) {
+            return null;
+        }
+        String plugin = config == null ? null : config.getPgPlugin();
+        if (plugin == null || plugin.isBlank()) {
+            plugin = properties.getCdc().getPg().getPlugin();
+        }
+        Boolean override = config == null ? null : config.getPgStreaming();
+        boolean streaming = override != null
+                ? override : properties.getCdc().getPg().isStreaming();
+        return streaming && "pgoutput".equalsIgnoreCase(plugin) ? "streaming" : "polling";
+    }
+
     /** Age of the persisted position, including when the consumer lives on another node. */
     private static Long positionAgeSeconds(CdcPosition position) {
         if (position == null || position.getUpdatedAt() == null) {
@@ -1534,8 +1556,8 @@ public class ProjectController {
             // The card's data-refresh-url is built from the project id; keep the fragment
             // self-contained so the browser can keep polling after adopting fresh markup.
             model.addAttribute("project", project);
-            CaptureStrategy strategy = projectService.loadConfig(project)
-                    .getCaptureStrategyOrDefault();
+            SyncConfig pgConfig = projectService.loadConfig(project);
+            CaptureStrategy strategy = pgConfig.getCaptureStrategyOrDefault();
             cdcActive = strategy.isLogCdc();
             if (cdcActive) {
                 cdcPosition = cdcPositionStore.find(id).orElse(null);
@@ -1543,6 +1565,7 @@ public class ProjectController {
                 cdcStats = stats == null ? null : stats.snapshot();
             }
             model.addAttribute("cdcSlotName", cdcSlotName(project, strategy));
+            model.addAttribute("cdcPgTransport", cdcPgTransport(strategy, pgConfig));
         }
         model.addAttribute("cdcActive", cdcActive);
         model.addAttribute("cdcPosition", cdcPosition);
@@ -1753,6 +1776,19 @@ public class ProjectController {
             }
             config.setPgPlugin(pgPlugin == null || pgPlugin.isBlank()
                     ? null : pgPlugin.trim().toLowerCase(java.util.Locale.ROOT));
+            // Streaming pushes the plugin's output over START_REPLICATION, so it only makes
+            // sense with pgoutput. Reject an explicit contradiction at save time instead of
+            // parking the project at the first cycle.
+            if (Boolean.TRUE.equals(form.getPgStreaming())) {
+                String effectivePlugin = pgPlugin == null || pgPlugin.isBlank()
+                        ? properties.getCdc().getPg().getPlugin() : pgPlugin.trim();
+                if (!"pgoutput".equalsIgnoreCase(effectivePlugin)) {
+                    return ConfigSaveOutcome.error(
+                            "error.project.cdc.pgStreaming.requiresPgOutput");
+                }
+            }
+            config.setPgStreaming(form.getPgStreaming());
+            config.setPgGroupCommit(form.getPgGroupCommit());
 
             // The option, schedule and performance cards are not rendered for an event/cache
             // target (see project-detail.html), so their fields are absent from the submission.

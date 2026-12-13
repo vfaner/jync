@@ -55,6 +55,10 @@ public class SyncConfigForm {
     private Long cdcIdlePollMs;
     /** PG logical CDC only: test_decoding / pgoutput; blank = global default. */
     private String pgPlugin;
+    /** PG logical CDC transport: on/off; blank = global default. */
+    private Boolean pgStreaming;
+    /** PG logical CDC group commit: on/off; blank = global default. */
+    private Boolean pgGroupCommit;
     /** DM only; see SyncConfig#isDmSwitchArchiveOnDemand. */
     private boolean dmSwitchArchiveOnDemand;
 

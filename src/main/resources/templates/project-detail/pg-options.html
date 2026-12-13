@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<body>
+<!-- PostgreSQL 高级设置：仅源为原生 PostgreSQL 且采集策略为 PG 逻辑 CDC 时渲染。
+     默认值已针对大多数场景调优，平时保持「跟随全局」即可；只有明确知道取舍时才展开。
+     字段仍在 DOM 中，折叠状态下保存会原样提交当前值。 -->
+<details class="card pg-advanced" th:fragment="card" th:if="${pgPluginSelectable}">
+    <style>
+        .pg-advanced > summary { list-style: none; cursor: pointer; }
+        .pg-advanced > summary::-webkit-details-marker { display: none; }
+        .pg-advanced > summary .pg-advanced-hint { font-weight: 400; font-size: 12px;
+            color: var(--muted, #6b7280); margin-left: 8px; }
+    </style>
+    <summary class="card-head">
+        <h2><svg class="ico"><use href="#database"/></svg>
+            <span th:text="#{project.pgOptions}">PostgreSQL 高级设置</span>
+            <span class="pg-advanced-hint" th:text="#{project.pgOptionsHint}">默认已调优，通常无需修改</span>
+        </h2>
+    </summary>
+    <div class="card-body">
+        <div class="field">
+            <div class="label-row">
+                <label for="pgPlugin" th:text="#{option.pgPlugin}">解码插件</label>
+                <span class="tip-icon" tabindex="0" role="img"
+                      th:attr="aria-label=#{option.pgPluginTip}, data-tip=#{option.pgPluginTip}">
+                    <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                </span>
+            </div>
+            <select class="select" id="pgPlugin" name="pgPlugin">
+                <option value="" th:selected="${config.pgPlugin == null}"
+                        th:text="#{option.pgPluginInherit(${pgPluginDefault})}">跟随全局</option>
+                <option value="test_decoding"
+                        th:selected="${config.pgPlugin == 'test_decoding'}"
+                        th:text="#{option.pgPluginTestDecoding}">test_decoding</option>
+                <option value="pgoutput" th:selected="${config.pgPlugin == 'pgoutput'}"
+                        th:text="#{option.pgPluginPgOutput}">pgoutput</option>
+            </select>
+            <div class="help" th:text="#{option.pgPluginHelp}">help</div>
+        </div>
+        <div class="field">
+            <div class="label-row">
+                <label for="pgStreaming" th:text="#{option.pgStreaming}">传输方式</label>
+                <span class="tip-icon" tabindex="0" role="img"
+                      th:attr="aria-label=#{option.pgStreamingTip}, data-tip=#{option.pgStreamingTip}">
+                    <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                </span>
+            </div>
+            <select class="select" id="pgStreaming" name="pgStreaming">
+                <option value="" th:selected="${config.pgStreaming == null}"
+                        th:text="${pgStreamingDefault}
+                                ? #{option.pgStreamingInheritOn}
+                                : #{option.pgStreamingInheritOff}">跟随全局</option>
+                <option value="true" th:selected="${config.pgStreaming == true}"
+                        th:text="#{option.pgStreamingOn}">流式</option>
+                <option value="false" th:selected="${config.pgStreaming == false}"
+                        th:text="#{option.pgStreamingOff}">轮询</option>
+            </select>
+            <div class="help" th:text="#{option.pgStreamingHelp}">help</div>
+        </div>
+        <div class="field">
+            <div class="label-row">
+                <label for="pgGroupCommit" th:text="#{option.pgGroupCommit}">分组提交</label>
+                <span class="tip-icon" tabindex="0" role="img"
+                      th:attr="aria-label=#{option.pgGroupCommitTip}, data-tip=#{option.pgGroupCommitTip}">
+                    <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                </span>
+            </div>
+            <select class="select" id="pgGroupCommit" name="pgGroupCommit">
+                <option value="" th:selected="${config.pgGroupCommit == null}"
+                        th:text="${pgGroupCommitDefault}
+                                ? #{option.pgGroupCommitInheritOn}
+                                : #{option.pgGroupCommitInheritOff}">跟随全局</option>
+                <option value="true" th:selected="${config.pgGroupCommit == true}"
+                        th:text="#{option.pgGroupCommitOn}">开启</option>
+                <option value="false" th:selected="${config.pgGroupCommit == false}"
+                        th:text="#{option.pgGroupCommitOff}">关闭</option>
+            </select>
+            <div class="help" th:text="#{option.pgGroupCommitHelp}">help</div>
+        </div>
+    </div>
+</details>
+</body>
+</html>
