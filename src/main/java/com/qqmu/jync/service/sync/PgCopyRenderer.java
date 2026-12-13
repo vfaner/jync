@@ -36,16 +36,36 @@ public final class PgCopyRenderer {
 
     public static byte[] renderRow(Map<String, Object> row, List<String> bindOrder,
                             Map<String, Integer> typeByColumn) {
+        Integer[] types = new Integer[bindOrder.size()];
+        for (int i = 0; i < bindOrder.size(); i++) {
+            types[i] = typeByColumn.get(bindOrder.get(i));
+        }
+        return renderRow(row, bindOrder, types);
+    }
+
+    /** As above with the per-column JDBC types resolved once for the whole segment. */
+    public static byte[] renderRow(Map<String, Object> row, List<String> bindOrder,
+                                   Integer[] types) {
         StringBuilder line = new StringBuilder(64);
+        renderRow(row, bindOrder, types, line);
+        return line.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Renders one CSV line into a reusable builder. The COPY writer then copies the chars
+     * into a reusable char[] and lets its UTF-8 encoder append to the segment buffer, so the
+     * hot path allocates neither a per-row StringBuilder nor a per-row String/byte[].
+     */
+    public static void renderRow(Map<String, Object> row, List<String> bindOrder,
+                                 Integer[] types, StringBuilder line) {
+        line.setLength(0);
         for (int i = 0; i < bindOrder.size(); i++) {
             if (i > 0) {
                 line.append(',');
             }
-            line.append(renderField(row.get(bindOrder.get(i)),
-                    typeByColumn.get(bindOrder.get(i))));
+            line.append(renderField(row.get(bindOrder.get(i)), types[i]));
         }
         line.append('\n');
-        return line.toString().getBytes(StandardCharsets.UTF_8);
     }
 
     private static String renderField(Object value, Integer jdbcType) {

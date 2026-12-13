@@ -148,6 +148,23 @@ class PgOutputParserTest {
                 .isEqualTo(new java.math.BigInteger("10"));
     }
 
+    @Test
+    void nonUtf8DatabaseEncodingIsHonoured() throws Exception {
+        PgOutputParser parser = new PgOutputParser();
+        parser.setCharset(java.nio.charset.StandardCharsets.ISO_8859_1);
+        parser.parse(relation());
+
+        byte[] latin1 = "caf\u00e9".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+        PgTestDecodingParser.SlotLine line = parser.parse(insert(
+                field('t', 7),
+                field('t', latin1),
+                field('t', "1.00"),
+                field('t', "t"),
+                field('t', "\\x01")));
+
+        assertThat(line.change.row.get("name")).isEqualTo("caf\u00e9");
+    }
+
     // --- message builders -------------------------------------------------------------
 
     private static byte[] relation() throws Exception {
@@ -245,6 +262,15 @@ class PgOutputParserTest {
             out.writeInt(payload.length);
             out.write(payload);
         }
+        return bytes.toByteArray();
+    }
+
+    private static byte[] field(char kind, byte[] payload) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(bytes);
+        out.writeByte(kind);
+        out.writeInt(payload.length);
+        out.write(payload);
         return bytes.toByteArray();
     }
 

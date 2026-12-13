@@ -45,9 +45,11 @@ final class CdcWritePlanCache {
 
     /**
      * Bound on plans a pathological DDL loop may accumulate. Clearing is safe — the next
-     * transaction rebuilds — and this stream should never get near it.
+     * transaction rebuilds — and this stream should never get near it. Sized well above the
+     * largest supported project (one upsert + one delete plan per table, plus projected
+     * variants) so a 500-table project does not clear the cache while it is still filling.
      */
-    private static final int MAX_PLANS = 256;
+    private static final int MAX_PLANS = 2048;
 
     private final SyncContext ctx;
     private final Map<UpsertKey, UpsertPlan> upsertPlans = new ConcurrentHashMap<>();

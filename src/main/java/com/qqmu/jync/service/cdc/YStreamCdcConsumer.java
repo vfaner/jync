@@ -31,6 +31,7 @@ import com.qqmu.jync.service.cdc.YStreamServiceLifecycle.Outcome;
 import com.qqmu.jync.service.connection.DataSourceManager;
 import com.qqmu.jync.service.metadata.MetadataReader;
 import com.qqmu.jync.service.sync.LockLostException;
+import com.qqmu.jync.service.lob.LobSpillStore;
 import com.qqmu.jync.service.sync.SyncContext;
 import com.qqmu.jync.service.sync.SyncStateWriter;
 import com.qqmu.jync.service.task.SyncLockService;
@@ -106,6 +107,15 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
      */
     private final CdcTargetRepairService targetRepair;
     private final YStreamTransactionAssembler tx = new YStreamTransactionAssembler();
+    /** Owns the files of the buffered transaction(s); reset when their rows are consumed. */
+    private final CdcSpillerHolder spillers = new CdcSpillerHolder();
+    private final LazyLobSpillStore lobSpillStore = new LazyLobSpillStore();
+    /** Cross-transaction group commit window, or null when the opt-in is off. */
+    private final CdcGroupWindow groupWindow;
+    /** Position of the last transaction folded into {@link #groupWindow}. */
+    private YStreamPosition groupPosition;
+    /** When the current group received its first transaction; 0 while empty. */
+    private long groupStartedAtMs;
     /** Replaced after an escalation so the replay uses the raised limit. */
     private CdcTransactionBudget budget;
     private final CdcChangeWindowLogger windowLogger;
@@ -208,6 +218,11 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         this.targetTransactions = targetTransactions;
         this.targetRepair = targetRepair;
         this.budget = CdcBudgetEscalation.budgetFor(project.getId(), properties);
+        this.groupWindow = properties.getCdc().getYstream().isGroupCommit()
+                ? new CdcGroupWindow(
+                        properties.getCdc().getYstream().getGroupCommitTransactions(),
+                        properties.getCdc().getYstream().getGroupCommitMaxRows())
+                : null;
         this.windowLogger = new CdcChangeWindowLogger(project.getId(), stats, stateWriter,
                 taskStore, properties.getCdc().getChangeWindowMs());
     }
@@ -429,6 +444,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                 adapter.close();
             }
             currentAdapter = null;
+            resetSpiller();
             windowLogger.close();
             lock.close();
             stats.setConnected(false);
@@ -611,7 +627,11 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
             reconcileAutoSync(ctx.projectId(), activeServiceName);
             YStreamEvent event = adapter.next();
             if (event == null) {
-                continue;   // a check point tick, not a reason to close the stream
+                // A check point tick: also the only pulse that can flush a partial group
+                // while the source is quiet (the stream stays open for hours).
+                flushGroupIfDue();
+                acknowledgeApplied(adapter);
+                continue;
             }
             applied += handle(event);
             acknowledgeApplied(adapter);
@@ -679,12 +699,18 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         }
         switch (kind) {
             case XACT_BEGIN:
-                if (tx.begin()) {
+                boolean discarded = tx.begin();
+                if (discarded) {
                     // The source rolled its whole transaction back without saying so (the
                     // rollback LCR itself is delivered as BEGIN of the next transaction).
                     log.warn("Project {}: a YStream transaction ended without COMMIT; its"
                             + " buffered rows are dropped and will not be applied",
                             project.getId());
+                }
+                // Only one spiller exists per consumer: it may still own files referenced
+                // by an unflushed group. Reset it only when nothing else is buffered.
+                if (groupWindow == null || !groupWindow.hasTransactions()) {
+                    resetSpiller();
                 }
                 budget.reset();
                 return 0;
@@ -805,7 +831,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
             return;
         }
         budget.add(row);
-        tx.upsert(binding, row);
+        tx.upsert(binding, spiller().spill(binding, row));
     }
 
     /** Whether the image carries every primary-key column — without it the row has no identity. */
@@ -841,6 +867,19 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         this.clock = clock;
     }
 
+    /** This consumer's LOB spiller, disposed when the buffered rows are applied. */
+    private CdcLobSpiller spiller() {
+        return spillers.get(ctx, properties, spillStore());
+    }
+
+    private void resetSpiller() {
+        spillers.reset();
+    }
+
+    private LobSpillStore spillStore() {
+        return lobSpillStore.get(properties, LazyLobSpillStore.spillSafe(project, ctx));
+    }
+
     /** Writes the throttled position; a failure here must never fail the cycle. */
     private void flushPosition(long projectId) {
         try {
@@ -851,7 +890,11 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         }
     }
 
-    private void onDdl(YStreamEvent event) {
+    private void onDdl(YStreamEvent event) throws SQLException {
+        // Commit pre-DDL transactions while their bindings are still valid; mixing them
+        // with post-DDL rows in one group can apply an old-binding DELETE after a
+        // new-binding UPSERT, deleting a row the source still has.
+        flushGroupNow();
         stats.addSkippedDdl(1);
         log.warn("YStream DDL on {} skipped (Jync does not apply source DDL); cached columns"
                 + " of that table are dropped and re-read on its next row", qualifier(event));
@@ -866,6 +909,50 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
     private int flushTransaction(YStreamEvent event) throws SQLException {
         CdcTransactionBuffer committed = tx.take();
         YStreamPosition position = event.position() != null ? event.position() : lastSeen;
+        if (groupWindow == null) {
+            return applyCommitted(committed, position);
+        }
+        groupWindow.add(committed);
+        if (groupStartedAtMs == 0L) {
+            groupStartedAtMs = System.currentTimeMillis();
+        }
+        if (position != null) {
+            groupPosition = position;
+        }
+        if (!groupWindow.shouldFlush()) {
+            return 0;
+        }
+        return flushGroupNow();
+    }
+
+    /** Flushes a partial group when the configured quiet-period bound has elapsed. */
+    private void flushGroupIfDue() throws SQLException {
+        if (groupWindow == null || !groupWindow.hasTransactions()) {
+            return;
+        }
+        long flushMs = properties.getCdc().getYstream().getGroupCommitFlushMs();
+        if (flushMs > 0 && groupStartedAtMs > 0
+                && System.currentTimeMillis() - groupStartedAtMs < flushMs) {
+            return;
+        }
+        flushGroupNow();
+    }
+
+    /** Commits the open group now (transaction/row bound, checkpoint due, or a DDL). */
+    private int flushGroupNow() throws SQLException {
+        if (groupWindow == null || !groupWindow.hasTransactions()) {
+            return 0;
+        }
+        CdcTransactionBuffer folded = groupWindow.take();
+        groupStartedAtMs = 0L;
+        YStreamPosition groupAt = groupPosition;
+        groupPosition = null;
+        return applyCommitted(folded, groupAt);
+    }
+
+    /** Commits one (possibly folded) buffer and advances to {@code position}. */
+    private int applyCommitted(CdcTransactionBuffer committed, YStreamPosition position)
+            throws SQLException {
         int rows = committed.size();
         if (!committed.isEmpty()) {
             // Opening the connection stays outside the try so a failure to borrow one keeps
@@ -905,6 +992,11 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                     attachFrom == null ? "the baseline anchor" : attachFrom.text());
         }
         budget.reset();
+        if (tx.isEmpty()) {
+            // A spilled file must survive while an open source transaction still references
+            // it; the group's own rows are consumed here, hence the tx.isEmpty() guard.
+            resetSpiller();
+        }
         // A transaction genuinely landed: earlier failed cycles are old news.
         applyFailures.set(0);
         if (CdcBudgetEscalation.installed() != null) {
@@ -1006,6 +1098,9 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         private final Object unmappable = new Object();
         private final Map<String, Object> cache =
                 Collections.synchronizedMap(new LinkedHashMap<>());
+        /** Bindings removed by a DDL, so in-flight deletes/partials can be rebound. */
+        private final Map<String, CdcTableBinding> stale =
+                Collections.synchronizedMap(new LinkedHashMap<>());
 
         CdcTableBinding binding(String schema, String table) {
             if (schema == null || table == null) {
@@ -1054,6 +1149,13 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                 // DML; align the target (nullable columns only) while no apply transaction
                 // is open instead of projecting the new column away forever.
                 CdcTargetColumnAutoAdd.addMissingNullableColumns(ctx, binding, stats);
+                CdcTableBinding old = stale.remove(key);
+                if (old != null && old != binding) {
+                    // Deletes and update-only images buffered before the DDL key by the old
+                    // binding; without moving them the fold sees two buckets for one PK and
+                    // the applier's upsert-before-delete order can delete a live row.
+                    tx.rebind(old, binding);
+                }
                 cache.put(key, binding);
                 return binding;
             } catch (SQLException e) {
@@ -1069,7 +1171,9 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                 return;
             }
             String key = (schema + "." + table).toUpperCase(Locale.ROOT);
-            if (cache.remove(key) != null) {
+            Object removed = cache.remove(key);
+            if (removed instanceof CdcTableBinding binding) {
+                stale.put(key, binding);
                 log.info("Invalidated YStream binding for {}.{} after DDL event", schema, table);
             }
         }

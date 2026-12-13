@@ -114,6 +114,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * point in the stream.
      */
     private final PgOutputParser pgOutputParser = new PgOutputParser();
+    private volatile boolean pgEncodingResolved;
     private final boolean pgOutput;
     /**
      * Whether this project reads through START_REPLICATION instead of polling. Resolved once
@@ -444,6 +445,9 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     stats.setConnected(true);
                     stats.setLastError(null);
                     connectedAtNs.set(System.nanoTime());
+                    if (pgOutput) {
+                        ensurePgEncoding(conn);
+                    }
                     if (streaming) {
                         // The polling drain performs this check itself; the streaming path
                         // needs it here, before START_REPLICATION captures the publication.
@@ -1296,6 +1300,83 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * slot is acknowledged with standby feedback only after the target commit; a buffer cut
      * inside a source transaction is discarded and replays from confirmed_flush.
      */
+    /**
+     * Resolves the SOURCE database encoding once. pgoutput carries data fields in the
+     * database encoding (logical decoding does not convert them); decoding those bytes as
+     * UTF-8 corrupts every non-ASCII value on an EUC_CN/GBK/LATIN1 database. The text
+     * transport is unaffected because pgjdbc converts it to client_encoding.
+     */
+    private void ensurePgEncoding(Connection conn) {
+        if (pgEncodingResolved) {
+            return;
+        }
+        try (java.sql.Statement st = conn.createStatement();
+             java.sql.ResultSet rs = st.executeQuery(
+                     "SELECT pg_encoding_to_char(encoding) FROM pg_database"
+                             + " WHERE datname = current_database()")) {
+            if (rs.next()) {
+                pgOutputParser.setCharset(pgCharset(rs.getString(1)));
+            }
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not read the PostgreSQL server encoding ({}); pgoutput text"
+                    + " stays UTF-8", e.toString());
+        }
+        pgEncodingResolved = true;
+    }
+
+    static java.nio.charset.Charset pgCharset(String encoding) {
+        if (encoding == null || encoding.isBlank()) {
+            return java.nio.charset.StandardCharsets.UTF_8;
+        }
+        String name = encoding.trim().toUpperCase(java.util.Locale.ROOT);
+        switch (name) {
+            case "UTF8":
+            case "UNICODE":
+                return java.nio.charset.StandardCharsets.UTF_8;
+            case "SQL_ASCII":
+                return java.nio.charset.StandardCharsets.ISO_8859_1;
+            case "SHIFT_JIS":
+            case "SJIS":
+                return java.nio.charset.Charset.forName("Shift_JIS");
+            case "EUC_JP":
+                return java.nio.charset.Charset.forName("EUC-JP");
+            case "EUC_KR":
+                return java.nio.charset.Charset.forName("EUC-KR");
+            case "EUC_CN":
+                return java.nio.charset.Charset.forName("GB2312");
+            case "WIN1252":
+                return java.nio.charset.Charset.forName("windows-1252");
+            case "LATIN1":
+                return java.nio.charset.Charset.forName("ISO-8859-1");
+            case "LATIN2":
+                return java.nio.charset.Charset.forName("ISO-8859-2");
+            case "LATIN3":
+                return java.nio.charset.Charset.forName("ISO-8859-3");
+            case "LATIN4":
+                return java.nio.charset.Charset.forName("ISO-8859-4");
+            case "LATIN5":
+                return java.nio.charset.Charset.forName("ISO-8859-9");
+            case "LATIN6":
+                return java.nio.charset.Charset.forName("ISO-8859-10");
+            case "LATIN7":
+                return java.nio.charset.Charset.forName("ISO-8859-13");
+            case "LATIN8":
+                return java.nio.charset.Charset.forName("ISO-8859-14");
+            case "LATIN9":
+                return java.nio.charset.Charset.forName("ISO-8859-15");
+            case "LATIN10":
+                return java.nio.charset.Charset.forName("ISO-8859-16");
+            default:
+                try {
+                    return java.nio.charset.Charset.forName(name.replace('_', '-'));
+                } catch (RuntimeException e) {
+                    log.warn("Unknown PostgreSQL server encoding '{}'; pgoutput text is"
+                            + " decoded as UTF-8", encoding);
+                    return java.nio.charset.StandardCharsets.UTF_8;
+                }
+        }
+    }
+
     int drainStreaming(String slotName) throws Exception {
         long projectId = project.getId();
         boolean groupCommit = groupCommitEnabled();

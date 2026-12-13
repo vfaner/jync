@@ -5,7 +5,6 @@ import java.io.IOException;
 import java.io.StringReader;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -106,11 +105,8 @@ public final class CdcLobSpiller implements AutoCloseable {
         Set<String> keepInline = forceInline(binding);
         for (Map.Entry<String, Object> entry : row.entrySet()) {
             Object value = entry.getValue();
-            // The set carries the binding's own spelling too, so the common exact hit costs
-            // no uppercase allocation; the folded key is only a fallback for rows whose
-            // names differ in case from the binding.
-            if (value instanceof LobValue || keepInline.contains(entry.getKey())
-                    || keepInline.contains(key(entry.getKey()))) {
+            // Case-insensitive set: one contains() call, no per-cell uppercase allocation.
+            if (value instanceof LobValue || keepInline.contains(entry.getKey())) {
                 continue;
             }
             if (value instanceof String) {
@@ -151,6 +147,11 @@ public final class CdcLobSpiller implements AutoCloseable {
         }
     }
 
+    /** Bytes this transaction (or folded group) has spilled so far; 0 when disabled. */
+    long spilledBytes() {
+        return session == null ? 0L : session.spilledBytes();
+    }
+
     private LobSpillSession session() {
         if (closed) {
             throw new IllegalStateException("CDC LOB spiller is already closed");
@@ -163,7 +164,7 @@ public final class CdcLobSpiller implements AutoCloseable {
 
     private Set<String> forceInline(CdcTableBinding binding) {
         return forceInline.computeIfAbsent(binding, b -> {
-            Set<String> names = new HashSet<>();
+            Set<String> names = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
             for (String pk : b.pkNames()) {
                 addName(names, pk);
             }
@@ -184,16 +185,10 @@ public final class CdcLobSpiller implements AutoCloseable {
         });
     }
 
-    /** Store the name as written and folded, so an exact row-key hit needs no uppercase. */
     private static void addName(Set<String> names, String column) {
         if (column != null) {
             names.add(column);
-            names.add(key(column));
         }
-    }
-
-    private static String key(String column) {
-        return column == null ? "" : column.toUpperCase(Locale.ROOT);
     }
 
     /** Releases every value this transaction spilled; idempotent. */

@@ -203,6 +203,37 @@ public final class PgCopyBridge {
         return false;
     }
 
+    /**
+     * Streams one already-rendered CSV segment. Writing 64 KiB slices avoids one reflective
+     * call per row while keeping the server's stream parser happy (it is boundary-agnostic).
+     */
+    public static long copyInCsv(Connection conn, String sql, byte[] data) throws Exception {
+        Handles h = handlesFor(conn);
+        if (h == null) {
+            throw new SQLException("COPY is not supported by this target driver");
+        }
+        Object pgConn = conn.unwrap(h.baseConnection);
+        Object manager = h.newManager.newInstance(pgConn);
+        Object copyIn = h.copyIn.invoke(manager, sql);
+        try {
+            int chunk = 64 * 1024;
+            for (int offset = 0; offset < data.length; offset += chunk) {
+                h.writeToCopy.invoke(copyIn, data, offset,
+                        Math.min(chunk, data.length - offset));
+            }
+            return (Long) h.endCopy.invoke(copyIn);
+        } catch (Exception e) {
+            try {
+                if (Boolean.TRUE.equals(h.isActive.invoke(copyIn))) {
+                    h.cancelCopy.invoke(copyIn);
+                }
+            } catch (Exception suppressed) {
+                e.addSuppressed(suppressed);
+            }
+            throw e;
+        }
+    }
+
     /** Streams CSV lines through {@code COPY ... FROM STDIN CSV}; returns the row count. */
     public static long copyInCsv(Connection conn, String sql, Iterable<byte[]> lines) throws Exception {
         Handles h = handlesFor(conn);

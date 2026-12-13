@@ -151,6 +151,26 @@ public class DataSyncService {
     private final Map<String, Boolean> nullCursorOverCap =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /**
+     * Per (project, table, cursor column) delivery state for NULL-cursor rows: the greatest
+     * primary key covered and when a full NULL rescan last ran. In-memory only — a restart
+     * starts with a full scan, which is always safe.
+     */
+    private static final class NullCursorState {
+        private Object pk;
+        private long fullScanAt;
+    }
+
+    private final Map<String, NullCursorState> nullCursorStates =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private record PendingNullScan(String key, Object nextPk, boolean fullScan) {
+    }
+
+    private record NullCursorPlan(String clause, java.util.List<Object> params,
+                                  PendingNullScan pending) {
+    }
+
     private final Set<String> nullCursorChecked =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
@@ -210,6 +230,13 @@ public class DataSyncService {
 
     private record CachedBlobColumns(Set<String> names, long at) {
     }
+
+    /** SQL Server identity column casts for a staging create, cached per table/TTL. */
+    private record CachedIdentityCasts(Map<String, String> casts, long at) {
+    }
+
+    private final Map<String, CachedIdentityCasts> identityCastsByTable =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     private record CachedTargetColumns(
             Map<String, TargetTableVerifier.TargetColumnSnapshot> columns, long at) {
@@ -290,7 +317,7 @@ public class DataSyncService {
     private CopyLatch copyLatch(SyncContext ctx, String targetTable) {
         long now = System.currentTimeMillis();
         copyLatches.entrySet().removeIf(e -> now - e.getValue().at() >= COPY_LATCH_TTL_MS);
-        String key = ctx.projectId() + "|" + targetDbId(ctx) + "|" + ctx.getTargetSchema()
+        String key = cacheProjectId(ctx) + "|" + targetDbId(ctx) + "|" + ctx.getTargetSchema()
                 + "|" + targetTable.toUpperCase(java.util.Locale.ROOT);
         CachedCopyLatch existing = copyLatches.get(key);
         if (existing != null) {
@@ -335,7 +362,7 @@ public class DataSyncService {
         String name = stagingName(ctx, targetTable);
         java.util.Map<String, String> casts = ctx.getTargetConfig() != null
                 && ctx.getTargetConfig().effectiveType() == DatabaseType.SQLSERVER
-                ? identityCastTypes(targetConn, ctx, targetTable)
+                ? identityCastTypesCached(targetConn, ctx, targetTable)
                 : java.util.Map.of();
         if (casts == null) {
             return null;                 // identity metadata unavailable: batched upsert
@@ -447,6 +474,24 @@ public class DataSyncService {
      * expression is a plain column, so the staging BulkCopy carries the explicit source
      * values instead of letting the server generate new keys.
      */
+    /**
+     * The identity-cast map for staging creation, cached for {@link #GUARD_VERDICT_TTL_MS}:
+     * the dictionary query otherwise ran on every pass of a non-empty SQL Server load.
+     */
+    private Map<String, String> identityCastTypesCached(Connection targetConn, SyncContext ctx,
+                                                        String targetTable) {
+        String key = cacheProjectId(ctx) + "|" + ctx.getTargetSchema() + "|"
+                + targetTable.toUpperCase(java.util.Locale.ROOT) + "|" + targetDbId(ctx);
+        long now = System.currentTimeMillis();
+        CachedIdentityCasts cached = identityCastsByTable.get(key);
+        if (cached != null && now - cached.at() < GUARD_VERDICT_TTL_MS) {
+            return cached.casts();
+        }
+        Map<String, String> casts = identityCastTypes(targetConn, ctx, targetTable);
+        identityCastsByTable.put(key, new CachedIdentityCasts(casts, now));
+        return casts;
+    }
+
     static java.util.Map<String, String> identityCastTypes(Connection targetConn,
                                                            SyncContext ctx,
                                                            String targetTable) {
@@ -823,11 +868,13 @@ public class DataSyncService {
         windowFunctionNotices.remove(projectId);
         String pipePrefix = projectId + "|";
         nullCursorOverCap.keySet().removeIf(key -> key.startsWith(pipePrefix));
+        nullCursorStates.keySet().removeIf(key -> key.startsWith(pipePrefix));
         targetColumnSpellings.keySet().removeIf(key -> key.startsWith(pipePrefix));
         tableStats.keySet().removeIf(key -> key.startsWith(pipePrefix));
         guardVerdicts.keySet().removeIf(key -> key.startsWith(pipePrefix));
         cursorScales.keySet().removeIf(key -> key.startsWith(pipePrefix));
         targetColumnsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
+        identityCastsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
         generatedColumnsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
         copyLatches.keySet().removeIf(key -> key.startsWith(pipePrefix));
         packetCappedBatch.keySet().removeIf(key -> key.startsWith(pipePrefix));
@@ -1731,7 +1778,7 @@ public class DataSyncService {
             // Every row currently carries the smallest possible value: MAX cannot move, so
             // this column can never expose the rows inserted after the baseline. The table
             // would look "idle" forever. Say so once, where the operator can act.
-            String key = ctx.projectId() + "|"
+            String key = cacheProjectId(ctx) + "|"
                     + table.getName().toUpperCase(java.util.Locale.ROOT) + "|"
                     + strategy.getColumn();
             if (sentinelCursorNotices.add(key)) {
@@ -1752,13 +1799,19 @@ public class DataSyncService {
             result.error = "Unparseable high-watermark: " + watermark;
             return result;
         }
-        if (lastCursor != null && !isAfter(upperBound, lastCursor)) {
-            // The watermark has not moved past what we already synced.
+        boolean nullCursorTargetable = table.hasPrimaryKey()
+                && !strategy.isPseudoColumn() && cursorMayBeNull(table, strategy);
+        boolean rangeIsEmpty = lastCursor != null && !isAfter(upperBound, lastCursor);
+        if (upperBound == null || (rangeIsEmpty && !nullCursorTargetable)) {
+            // An unparseable watermark binds an untyped NULL on some drivers; and without a
+            // NULL-cursor branch there is nothing an empty range can deliver.
             return result;
         }
 
         SqlDialect sourceDialect = ctx.getSourceDialect();
         String cursorCol = KeysetChunker.sqlRef(sourceDialect, strategy);
+        java.util.List<Object> nullCursorParams = java.util.List.of();
+        PendingNullScan pendingNullScan = null;
         // Value-aware: a special literal bound (-infinity / zero date) needs its cast.
         String lowerPlaceholder = sourceDialect.comparisonPlaceholder(
                 strategy.getJdbcType(), lastCursor);
@@ -1775,13 +1828,18 @@ public class DataSyncService {
             // ORA_ROWSCN is never NULL: no margin rows to re-deliver and no keyless-table
             // warning to raise.
         } else if (table.hasPrimaryKey() && cursorMayBeNull(table, strategy)) {
-            // NULL cursor rows cannot belong to any window. Re-deliver them every cycle;
-            // with a primary key the upsert makes the replay a no-op. A declared NOT NULL
-            // cursor column skips the OR entirely — on MySQL/SQL Server the mixed
-            // range/IS NULL predicate can prevent a plain index range scan. Millions of
-            // NULLs would be re-read forever, so a one-time probe caps that case.
+            // NULL cursor rows cannot belong to any window. With a primary key the upsert
+            // makes a replay a no-op. A declared NOT NULL cursor column skips the OR
+            // entirely — on MySQL/SQL Server the mixed range/IS NULL predicate can
+            // prevent a plain index range scan. A one-time probe still caps the case.
             if (nullCursorWithinCap(sourceConn, table, strategy, ctx)) {
-                selectSql += " OR " + cursorCol + " IS NULL";
+                NullCursorPlan plan = planNullCursor(sourceConn, table, strategy, ctx,
+                        cursorCol);
+                if (plan != null) {
+                    selectSql += plan.clause();
+                    nullCursorParams = plan.params();
+                    pendingNullScan = plan.pending();
+                }
             }
         } else {
             // A keyless replay would duplicate those rows, so they are left to the
@@ -1793,6 +1851,9 @@ public class DataSyncService {
         List<Object> params = new ArrayList<>();
         params.add(lastCursor);
         params.add(upperBound);
+        if (!nullCursorParams.isEmpty()) {
+            params.addAll(nullCursorParams);
+        }
 
         // This window IS replayed: the safety margin rewinds the stored watermark, so the
         // newest rows come back every cycle. On an emulated-upsert target the writer must
@@ -1800,6 +1861,9 @@ public class DataSyncService {
         // same edit in the change log again.
         WriteStats stats = copyRows(sourceConn, targetConn, selectSql, params, table, targetTable,
                 ctx, null, null, ctx.getBatchSize(), properties.getFetchSize(), false, true);
+        if (pendingNullScan != null) {
+            recordNullScan(pendingNullScan);
+        }
         result.rowsWritten = stats.read;
         applyStats(result, stats);
 
@@ -1817,6 +1881,13 @@ public class DataSyncService {
                         + " (safety-margin replay)",
                         stats.read, table.getName(), progress.getLastSyncValue(), watermark);
             }
+        }
+
+        if (rangeIsEmpty) {
+            // The range window matched nothing; only the NULL-cursor branch could have
+            // produced rows. Never move the stored cursor backwards to this watermark.
+            result.newCursorValue = null;
+            return result;
         }
 
         // Rewind the persisted watermark slightly, so a source transaction that committed
@@ -3277,7 +3348,7 @@ public class DataSyncService {
         if (reader == null || sourceConn == null || !reader.reportsTableStats()) {
             return Map.of();
         }
-        String key = ctx.projectId() + "|" + ctx.getSourceSchema();
+        String key = cacheProjectId(ctx) + "|" + ctx.getSourceSchema();
         long now = System.currentTimeMillis();
         CachedTableStats cached = tableStats.get(key);
         if (cached == null || now - cached.at > TABLE_STATS_TTL_MS) {
@@ -3403,7 +3474,7 @@ public class DataSyncService {
         if (targetDialect.getSetIdentityInsertSql(ctx.getTargetSchema(), targetTable, true)
                 != null) {
             java.util.Map<String, String> targetIdentities =
-                    identityCastTypes(targetConn, ctx, targetTable);
+                    identityCastTypesCached(targetConn, ctx, targetTable);
             if (targetIdentities != null) {
                 hasIdentityColumn = table.getColumns().stream()
                         .map(ColumnMeta::getName)
@@ -4029,7 +4100,7 @@ public class DataSyncService {
                 || !message.contains("not found in upsert attrno state initialization")) {
             return;
         }
-        String prefix = ctx.projectId() + "|" + ctx.getTargetSchema() + "|"
+        String prefix = cacheProjectId(ctx) + "|" + ctx.getTargetSchema() + "|"
                 + targetTable.toUpperCase(java.util.Locale.ROOT) + "|";
         int before = targetColumnSpellings.size();
         targetColumnSpellings.keySet().removeIf(key -> key.startsWith(prefix));
@@ -4081,7 +4152,7 @@ public class DataSyncService {
     private Map<String, String> targetColumnSpellings(Connection targetConn, SyncContext ctx,
                                                       String targetTable,
                                                       List<String> sourceColumns) {
-        String key = ctx.projectId() + "|" + ctx.getTargetSchema() + "|"
+        String key = cacheProjectId(ctx) + "|" + ctx.getTargetSchema() + "|"
                 + targetTable.toUpperCase(java.util.Locale.ROOT) + "|"
                 + String.join("|", sourceColumns);
         Map<String, String> cached = targetColumnSpellings.get(key);
@@ -4296,7 +4367,7 @@ public class DataSyncService {
         if (ctx.resolveTargetFamily() == DatabaseType.DialectFamily.MYSQL) {
             // Connector/J's IS_GENERATEDCOLUMN also matches DEFAULT_GENERATED; ask
             // information_schema instead (and cache that answer).
-            String key = ctx.projectId() + "|" + ctx.getTargetSchema() + "|"
+            String key = cacheProjectId(ctx) + "|" + ctx.getTargetSchema() + "|"
                     + targetTable.toUpperCase(java.util.Locale.ROOT) + "|" + targetDbId(ctx);
             long now = System.currentTimeMillis();
             CachedBlobColumns cached = generatedColumnsByTable.get(key);
@@ -4351,7 +4422,7 @@ public class DataSyncService {
         if (ctx.getTargetConfig() == null) {
             return Map.of();
         }
-        String key = ctx.projectId() + "|" + ctx.getTargetSchema() + "|"
+        String key = cacheProjectId(ctx) + "|" + ctx.getTargetSchema() + "|"
                 + targetTable.toUpperCase(java.util.Locale.ROOT) + "|" + targetDbId(ctx);
         long now = System.currentTimeMillis();
         CachedTargetColumns cached = targetColumnsByTable.get(key);
@@ -4940,15 +5011,20 @@ public class DataSyncService {
                     fieldTypes[i] = typeByColumn.get(bindOrder.get(i));
                 }
                 try (Writer out = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
+                    // Render each row into one StringBuilder and write it once: the old
+                    // per-character Writer calls took the BufferedWriter lock per character.
+                    StringBuilder line = new StringBuilder(256);
                     for (Map<String, Object> bufferedRow : buffered) {
+                        line.setLength(0);
                         for (int i = 0; i < bindOrder.size(); i++) {
                             if (i > 0) {
-                                out.write('\t');
+                                line.append('\t');
                             }
-                            writeMySqlField(out, bufferedRow.get(bindOrder.get(i)),
+                            appendMySqlField(line, bufferedRow.get(bindOrder.get(i)),
                                     fieldTypes[i]);
                         }
-                        out.write('\n');
+                        line.append('\n');
+                        out.write(line.toString());
                     }
                 }
                 String sql = mySqlLoadDataSql(ctx, targetTable, bindOrder, file);
@@ -5040,10 +5116,10 @@ public class DataSyncService {
     }
 
     /** MySQL LOAD DATA text field: NULL is {@code \N}; text is backslash-escaped. */
-    private static void writeMySqlField(Writer out, Object value, Integer targetType)
+    private static void appendMySqlField(StringBuilder out, Object value, Integer targetType)
             throws java.io.IOException {
         if (value == null) {
-            out.write("\\N");
+            out.append("\\N");
             return;
         }
         if (value instanceof byte[] bytes) {
@@ -5053,49 +5129,49 @@ public class DataSyncService {
             // cannot be represented in the text file at all, so fail the fast path and
             // let the caller fall back to binds rather than write wrong data.
             if (targetType != null && isNumericBindType(targetType)) {
-                out.write(new java.math.BigInteger(1, bytes).toString());
+                out.append(new java.math.BigInteger(1, bytes));
                 return;
             }
             if ((targetType != null && (targetType == Types.BIT
                     || targetType == Types.BOOLEAN)) && bytes.length == 1) {
-                out.write(bytes[0] != 0 ? "1" : "0");
+                out.append(bytes[0] != 0 ? "1" : "0");
                 return;
             }
             throw new java.io.IOException(
                     "binary value cannot be represented in a LOAD DATA text file");
         }
         if (value instanceof Boolean flag) {
-            out.write(flag ? "1" : "0");
+            out.append(flag ? "1" : "0");
             return;
         }
         if (value instanceof Number || value instanceof java.sql.Timestamp
                 || value instanceof java.sql.Date || value instanceof java.sql.Time) {
-            out.write(value.toString());
+            out.append(value);
             return;
         }
         if (value instanceof java.time.LocalDateTime dateTime) {
-            out.write(dateTime.toString().replace('T', ' '));
+            out.append(dateTime.toString().replace('T', ' '));
             return;
         }
         if (value instanceof java.time.LocalDate || value instanceof java.time.LocalTime) {
-            out.write(value.toString());
+            out.append(value);
             return;
         }
-        writeMySqlEscaped(out, value.toString());
+        appendMySqlEscaped(out, value.toString());
     }
 
-    private static void writeMySqlEscaped(Writer out, String text) throws java.io.IOException {
+    private static void appendMySqlEscaped(StringBuilder out, String text) {
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
             switch (c) {
-                case '\\' -> out.write("\\\\");
-                case '\t' -> out.write("\\t");
-                case '\n' -> out.write("\\n");
-                case '\r' -> out.write("\\r");
-                case '\0' -> out.write("\\0");
-                case '\b' -> out.write("\\b");
-                case '\u001A' -> out.write("\\Z");
-                default -> out.write(c);
+                case '\\' -> out.append("\\\\");
+                case '\t' -> out.append("\\t");
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\0' -> out.append("\\0");
+                case '\b' -> out.append("\\b");
+                case '\u001A' -> out.append("\\Z");
+                default -> out.append(c);
             }
         }
     }
@@ -5400,7 +5476,13 @@ public class DataSyncService {
                                        CopyLatch copyLatch, boolean stagingMode)
             throws SQLException {
         WriteStats stats = new WriteStats();
-        List<byte[]> lines = new ArrayList<>(batchSize);
+        // One segment buffer instead of a per-row byte[] list; the UTF-8 encoder writes
+        // directly into it from a reusable char[].
+        java.io.ByteArrayOutputStream rendered = new java.io.ByteArrayOutputStream(64 * 1024);
+        java.io.OutputStreamWriter renderedWriter = new java.io.OutputStreamWriter(
+                rendered, java.nio.charset.StandardCharsets.UTF_8);
+        StringBuilder line = new StringBuilder(256);
+        char[] lineChars = new char[512];
         List<Map<String, Object>> buffered = new ArrayList<>(batchSize);
         // Row maps are recycled through the segment flush: a 10M-row baseline otherwise
         // allocates and discards 10M short-lived LinkedHashMaps for no reason.
@@ -5419,6 +5501,11 @@ public class DataSyncService {
         long bufferedBytes = 0L;
         long lobMaxBytes = properties.getPgCopyStreamLobMaxBytes();
         long segmentBytes = properties.getPgCopySegmentBytes();
+        // Resolve the render type once per segment instead of per cell.
+        Integer[] copyTypes = new Integer[copyColumns.size()];
+        for (int i = 0; i < copyColumns.size(); i++) {
+            copyTypes[i] = typeByColumn.get(copyColumns.get(i));
+        }
         // Only a streamed column can hand the renderer a LobValue. Skipping the scan on
         // ordinary tables keeps the per-row cost of the fast path unchanged.
         boolean streamedColumns = readPlan.mayStreamLobValue();
@@ -5439,9 +5526,18 @@ public class DataSyncService {
                             spillStore().directory());
             if (!latch.broken()) {
                 if (materialized) {
-                    byte[] line = PgCopyRenderer.renderRow(row, copyColumns, typeByColumn);
-                    lines.add(line);
-                    renderedBytes += line.length;
+                    PgCopyRenderer.renderRow(row, copyColumns, copyTypes, line);
+                    int length = line.length();
+                    if (lineChars.length < length) {
+                        lineChars = new char[Math.max(length, lineChars.length * 2)];
+                    }
+                    line.getChars(0, length, lineChars, 0);
+                    try {
+                        renderedWriter.write(lineChars, 0, length);
+                    } catch (java.io.IOException e) {
+                        throw new SQLException("Failed to render a PG COPY row", e);
+                    }
+                    renderedBytes += length;
                 } else {
                     // A value the CSV line cannot carry (over the configured cap or not
                     // replayable). Stop rendering for this table: the rows already buffered
@@ -5468,10 +5564,17 @@ public class DataSyncService {
             stats.read++;
             if (buffered.size() >= batchSize
                     || (segmentBytes > 0 && renderedBytes + bufferedBytes >= segmentBytes)) {
+                try {
+                    renderedWriter.flush();
+                } catch (java.io.IOException e) {
+                    throw new SQLException("Failed to flush a PG COPY segment", e);
+                }
                 boolean attempted = !latch.broken();
-                boolean ok = flushCopySegment(targetConn, copySql, upsertSql, lines, buffered,
+                boolean ok = flushCopySegment(targetConn, copySql, upsertSql,
+                        rendered.toByteArray(), buffered,
                         spare, bindOrder, typeByColumn, stats, ctx, throughput, commitEachBatch,
                         latch.broken(), latch, stagingMode);
+                rendered.reset();
                 renderedBytes = 0L;
                 bufferedBytes = 0L;
                 if (attempted) {
@@ -5489,8 +5592,14 @@ public class DataSyncService {
             mark = System.nanoTime();
         }
         if (!buffered.isEmpty()) {
+            try {
+                renderedWriter.flush();
+            } catch (java.io.IOException e) {
+                throw new SQLException("Failed to flush a PG COPY segment", e);
+            }
             boolean attempted = !latch.broken();
-            boolean ok = flushCopySegment(targetConn, copySql, upsertSql, lines, buffered, spare,
+            boolean ok = flushCopySegment(targetConn, copySql, upsertSql,
+                    rendered.toByteArray(), buffered, spare,
                     bindOrder, typeByColumn, stats, ctx, throughput, commitEachBatch,
                     latch.broken(), latch, stagingMode);
             if (attempted) {
@@ -5514,7 +5623,7 @@ public class DataSyncService {
      *     false when a COPY attempt failed and the segment fell back
      */
     private boolean flushCopySegment(Connection targetConn, String copySql, String upsertSql,
-                                  List<byte[]> lines, List<Map<String, Object>> buffered,
+                                  byte[] renderedData, List<Map<String, Object>> buffered,
                                   List<Map<String, Object>> spare,
                                   List<String> bindOrder, Map<String, Integer> typeByColumn,
                                   WriteStats stats, SyncContext ctx, ThroughputMeter throughput,
@@ -5530,7 +5639,7 @@ public class DataSyncService {
             // propagating to the chunk retry, exactly as on the batched path.
             boolean copied;
             try {
-                stats.inserted += PgCopyBridge.copyInCsv(targetConn, copySql, lines);
+                stats.inserted += PgCopyBridge.copyInCsv(targetConn, copySql, renderedData);
                 copied = true;
             } catch (Exception e) {
                 log.warn("PG COPY segment failed for project {}; falling back to batched upsert "
@@ -5556,7 +5665,6 @@ public class DataSyncService {
                 }
                 ctx.requireLease();
                 throughput.recordWrite(System.nanoTime() - start);
-                lines.clear();
                 recycle(buffered, spare);
                 return true;
             }
@@ -5578,7 +5686,6 @@ public class DataSyncService {
                 executeBatch(upsert, targetConn, stats, ctx, throughput, commitEachBatch);
             }
         }
-        lines.clear();
         recycle(buffered, spare);
         return false;
     }
@@ -5997,6 +6104,130 @@ public class DataSyncService {
         result.newCursorValue = fullLoadCursorTail(table, strategy,
                 resumeWatermark(saved, watermark), totalRead);
         return true;
+    }
+
+    /**
+     * Plans the NULL-cursor part of an incremental window.
+     *
+     * <p>Re-reading every NULL-cursor row every poll is unbounded, but a row whose cursor is
+     * NULL can never enter a time/key window and its later updates keep it NULL. The plan
+     * combines two bounds:
+     * <ul>
+     *   <li>a full {@code cursor IS NULL} rescan at most once per
+     *       {@code sync.null-cursor-refresh-ms} (updates to already-delivered rows and
+     *       inserts with a non-monotonic key are picked up there);</li>
+     *   <li>between rescans, only NULL rows with a primary key above the last covered key,
+     *       so newly inserted NULL rows are delivered on the next poll. A single comparable
+     *       primary key is required; anything else keeps the full rescan every cycle.</li>
+     * </ul>
+     * Returns null when the table is empty (no NULL rows to add); on a metadata failure it
+     * falls back to the unbounded full rescan, never to skipping.
+     */
+    private NullCursorPlan planNullCursor(Connection sourceConn, TableMeta table,
+                                          CursorStrategy strategy, SyncContext ctx,
+                                          String cursorCol) {
+        long refreshMs = properties.getNullCursorRefreshMs();
+        String pk = singleComparablePk(table);
+        if (refreshMs <= 0 || pk == null) {
+            return new NullCursorPlan(" OR " + cursorCol + " IS NULL", java.util.List.of(),
+                    null);
+        }
+        Object maxPk;
+        try {
+            maxPk = maxPrimaryKey(sourceConn, table, pk, ctx);
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not read MAX({}) of {} ({}); re-reading every NULL row this"
+                    + " cycle", pk, table.getName(), e.toString());
+            return new NullCursorPlan(" OR " + cursorCol + " IS NULL", java.util.List.of(),
+                    null);
+        }
+        if (maxPk == null) {
+            return null;              // empty table: no NULL row can exist
+        }
+        String key = cacheProjectId(ctx) + "|"
+                + (ctx.getSourceSchema() == null ? "" : ctx.getSourceSchema()) + "|"
+                + table.getName() + "|" + strategy.getColumn();
+        NullCursorState state = nullCursorStates.get(key);
+        long now = System.currentTimeMillis();
+        boolean fullScan = state == null || state.pk == null
+                || now - state.fullScanAt >= refreshMs;
+        if (fullScan) {
+            return new NullCursorPlan(" OR " + cursorCol + " IS NULL", java.util.List.of(),
+                    new PendingNullScan(key, maxPk, true));
+        }
+        SqlDialect dialect = ctx.getSourceDialect();
+        ColumnMeta pkColumn = table.column(pk).orElse(null);
+        int pkType = pkColumn == null ? Types.VARCHAR : pkColumn.getJdbcType();
+        String pkRef = dialect.quoteIdentifier(pk);
+        String low = dialect.comparisonPlaceholder(pkType, state.pk);
+        String high = dialect.comparisonPlaceholder(pkType, maxPk);
+        String clause = " OR (" + cursorCol + " IS NULL AND " + pkRef + " > " + low
+                + " AND " + pkRef + " <= " + high + ")";
+        return new NullCursorPlan(clause, java.util.List.of(state.pk, maxPk),
+                new PendingNullScan(key, maxPk, false));
+    }
+
+    /** The greatest primary-key value currently in the table, or null when it holds no rows. */
+    private Object maxPrimaryKey(Connection sourceConn, TableMeta table, String pk,
+                                 SyncContext ctx) throws SQLException {
+        SqlDialect dialect = ctx.getSourceDialect();
+        String sql = "SELECT MAX(" + dialect.quoteIdentifier(pk) + ") FROM "
+                + dialect.qualify(ctx.getSourceSchema(), table.getName());
+        try (Statement st = sourceConn.createStatement()) {
+            JdbcUtil.applyQueryTimeout(st, properties.getMetadataQueryTimeoutSeconds());
+            try (ResultSet rs = st.executeQuery(sql)) {
+                return rs.next() ? rs.getObject(1) : null;
+            }
+        }
+    }
+
+    /** Records a successful NULL-cursor scan; a failed window leaves the state untouched. */
+    private void recordNullScan(PendingNullScan pending) {
+        if (pending == null || pending.nextPk() == null) {
+            return;
+        }
+        NullCursorState state = nullCursorStates.computeIfAbsent(pending.key(),
+                k -> new NullCursorState());
+        state.pk = pending.nextPk();
+        if (pending.fullScan()) {
+            state.fullScanAt = System.currentTimeMillis();
+        }
+    }
+
+    /** A single primary key whose type supports {@code >} in every supported source. */
+    private static String singleComparablePk(TableMeta table) {
+        java.util.List<String> keys = table.getPrimaryKeys();
+        if (keys == null || keys.size() != 1) {
+            return null;
+        }
+        ColumnMeta column = table.column(keys.get(0)).orElse(null);
+        if (column == null || !isComparablePkType(column.getJdbcType())) {
+            return null;
+        }
+        return column.getName();
+    }
+
+    private static boolean isComparablePkType(int type) {
+        switch (type) {
+            case Types.TINYINT:
+            case Types.SMALLINT:
+            case Types.INTEGER:
+            case Types.BIGINT:
+            case Types.NUMERIC:
+            case Types.DECIMAL:
+            case Types.CHAR:
+            case Types.VARCHAR:
+            case Types.LONGVARCHAR:
+            case Types.NCHAR:
+            case Types.NVARCHAR:
+            case Types.DATE:
+            case Types.TIME:
+            case Types.TIMESTAMP:
+            case Types.TIMESTAMP_WITH_TIMEZONE:
+                return true;
+            default:
+                return false;
+        }
     }
 
     /**

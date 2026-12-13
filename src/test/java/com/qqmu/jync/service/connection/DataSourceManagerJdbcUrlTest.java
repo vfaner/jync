@@ -56,6 +56,26 @@ class DataSourceManagerJdbcUrlTest {
     }
 
     @Test
+    void sqlServerUrlsGetTheClientStatementCacheOnce() {
+        String url = manager.buildJdbcUrl(config(DatabaseType.SQLSERVER, "h", 1433));
+        assertThat(url).contains(";disableStatementPooling=false")
+                .contains(";statementPoolingCacheSize=50");
+        assertThat(url.indexOf("disableStatementPooling="))
+                .isEqualTo(url.lastIndexOf("disableStatementPooling="));
+    }
+
+    @Test
+    void anExplicitSqlServerStatementPoolSettingIsRespected() {
+        DatabaseConfig c = config(DatabaseType.SQLSERVER, "h", 1433);
+        c.setCustomUrl("jdbc:sqlserver://h;databaseName=db;disableStatementPooling=true");
+
+        String url = manager.buildJdbcUrl(c);
+        assertThat(url).contains("disableStatementPooling=true")
+                .doesNotContain("disableStatementPooling=false")
+                .contains("statementPoolingCacheSize=50");
+    }
+
+    @Test
     void sqlServerExplicitPortIsStillPinned() {
         DatabaseConfig c = config(DatabaseType.SQLSERVER, "172.16.0.10", 1450);
 

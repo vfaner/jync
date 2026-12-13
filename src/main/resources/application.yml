@@ -275,6 +275,9 @@ sync:
   # 可空光标列的 NULL 行数超过该值后不再每轮附带 OR IS NULL；默认 0 = 始终重读
   # （关闭该分支会让之后写入的 NULL 光标行永不投递，属于静默漏行，明确接受时才开启）。
   null-cursor-max-rows: 0
+  # NULL 光标行每轮全量重扫的最小间隔（毫秒）：两次重扫之间只补投主键大于上次覆盖值的
+  # NULL 行；已投递 NULL 行的后续更新在这个间隔内被发现。0 = 每轮都全量重扫（旧行为）。
+  null-cursor-refresh-ms: 60000
   # Rows per keyset chunk of an initial full load; each chunk commits and checkpoints on its
   # own, so a crash mid-table resumes at the last chunk instead of re-reading everything.
   # 0 disables chunking (classic single streamed read). Keyless tables use this as the OFFSET
@@ -296,14 +299,14 @@ sync:
   # to 8, and further capped by the pool: max-pool-size - 1 for distinct endpoints,
   # (max-pool-size - 2) / 2 when source and target share one database config. 同一连接配置上
   # 有多个任务同时跑时按活跃任务数均分剩余席位(见 PoolActivity), 保证总连接数不超池。 A project may
-  # override it (full-load performance card). Default 2 is balanced: the 500k-row Oracle
-  # benchmark measured ~117k rows/s at 1, ~184k at 2 and ~216k at 4 (+18% for the last step).
-  # Set 1 on databases that are shared with live traffic.
-  full-load-parallelism: 2
-  # Tables the data phase may process at once. 1 keeps the historical sequential order.
-  # Values above 1 are opt-in and are capped by the connection pool and by each table's
-  # full-load worker count; foreign-key waves always finish parents before children.
-  max-concurrent-tables: 1
+  # override it (full-load performance card). Default 4: the 500k-row Oracle benchmark
+  # measured ~117k rows/s at 1, ~184k at 2 and ~216k at 4 (+18% for the last step). The pool
+  # cap still limits the real number; set 1-2 on databases shared with live traffic.
+  full-load-parallelism: 4
+  # Tables the data phase may process at once. Default 2 (up to ~2x for many-small-table
+  # schemas); capped by the connection pool and by each table's full-load worker count;
+  # foreign-key waves always finish parents before children.
+  max-concurrent-tables: 2
   # Tables at or below this approximate row count skip keyset chunking and load as one
   # streamed read (sampling + per-chunk checkpoints cost more than they save). 0 disables.
   small-table-fast-path-rows: 50000
@@ -415,6 +418,16 @@ sync:
     # CDC 状态面板的 skippedMissingLob / missingLobByTable 中可见。
     logminer:
       missing-lob-policy: skip
+      # 把多个源事务折叠成一次目标提交（opt-in，待真 Oracle/达梦验证）。
+      group-commit: false
+      group-commit-transactions: 16
+      group-commit-max-rows: 20000
+    # 崖山 YStream：跨源事务折叠提交（opt-in，待真库验证）。
+    ystream:
+      group-commit: false
+      group-commit-transactions: 16
+      group-commit-max-rows: 20000
+      group-commit-flush-ms: 1000
     # PostgreSQL 逻辑复制(v1.7.0)。
     pg:
       # 低写入源库即使没有数据变更也会产生 WAL(其他库、

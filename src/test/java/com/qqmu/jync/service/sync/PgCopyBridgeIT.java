@@ -90,6 +90,31 @@ class PgCopyBridgeIT {
     }
 
     @Test
+    void aPreRenderedSegmentStreamsAsOneBuffer() throws Exception {
+        try (Connection conn = open(); Statement st = conn.createStatement()) {
+            st.execute("CREATE TABLE v(id INT PRIMARY KEY, name TEXT)");
+            String sql = "COPY v (id, name) FROM STDIN CSV";
+            StringBuilder line = new StringBuilder();
+            Integer[] types = {Types.INTEGER, Types.VARCHAR};
+            PgCopyRenderer.renderRow(Map.of("id", 1, "name", "a"), List.of("id", "name"),
+                    types, line);
+            byte[] first = line.toString().getBytes(StandardCharsets.UTF_8);
+            PgCopyRenderer.renderRow(Map.of("id", 2, "name", "b"), List.of("id", "name"),
+                    types, line);
+            byte[] second = line.toString().getBytes(StandardCharsets.UTF_8);
+            byte[] segment = new byte[first.length + second.length];
+            System.arraycopy(first, 0, segment, 0, first.length);
+            System.arraycopy(second, 0, segment, first.length, second.length);
+
+            assertThat(PgCopyBridge.copyInCsv(conn, sql, segment)).isEqualTo(2);
+            conn.commit();
+            ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM v");
+            rs.next();
+            assertThat(rs.getLong(1)).isEqualTo(2);
+        }
+    }
+
+    @Test
     void aFailedSegmentCancelsAndRollsBackSoTheBatchFallbackStartsClean() throws Exception {
         try (Connection conn = open(); Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE u(id INT PRIMARY KEY, name TEXT)");

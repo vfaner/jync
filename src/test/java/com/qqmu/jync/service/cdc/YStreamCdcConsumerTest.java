@@ -521,6 +521,51 @@ class YStreamCdcConsumerTest {
     }
 
     @Test
+    void groupCommitFoldsTwoSourceTransactionsIntoOneTargetCommit() throws Exception {
+        SyncProperties grouped = new SyncProperties();
+        grouped.getCdc().getYstream().setGroupCommit(true);
+        grouped.getCdc().getYstream().setGroupCommitTransactions(2);
+        YStreamCdcConsumer consumer = new YStreamCdcConsumer(project(), lock, ctx,
+                positionStore, baselineService, taskStore, mock(SyncStateWriter.class),
+                dataSourceManager, new CdcRuntimeStats(), grouped, clientFactory, lifecycle,
+                conn -> new FakeOps(serviceAdded));
+
+        consumer.handle(YStreamEvent.begin(pos(1)));
+        consumer.handle(insert("ORDERS", row(1, "a"), pos(1)));
+        assertThat(consumer.handle(YStreamEvent.commit(pos(2)))).isZero();
+        assertThat(count("1=1")).isZero();
+        verify(positionStore, never()).advanceLsn(any(), anyString());
+
+        consumer.handle(YStreamEvent.begin(pos(3)));
+        consumer.handle(insert("ORDERS", row(2, "b"), pos(3)));
+        assertThat(consumer.handle(YStreamEvent.commit(pos(4)))).isEqualTo(2);
+
+        assertThat(count("1=1")).isEqualTo(2);
+        verify(positionStore).advanceLsn(PROJECT, YStreamPositionCodec.encode(pos(4)));
+    }
+
+    @Test
+    void aDdlFlushesThePreDdlGroupBeforeTheBindingChanges() throws Exception {
+        SyncProperties grouped = new SyncProperties();
+        grouped.getCdc().getYstream().setGroupCommit(true);
+        YStreamCdcConsumer consumer = new YStreamCdcConsumer(project(), lock, ctx,
+                positionStore, baselineService, taskStore, mock(SyncStateWriter.class),
+                dataSourceManager, new CdcRuntimeStats(), grouped, clientFactory, lifecycle,
+                conn -> new FakeOps(serviceAdded));
+
+        consumer.handle(YStreamEvent.begin(pos(1)));
+        consumer.handle(insert("ORDERS", row(1, "a"), pos(1)));
+        assertThat(consumer.handle(YStreamEvent.commit(pos(2)))).isZero();
+        assertThat(count("1=1")).isZero();
+
+        consumer.handle(YStreamEvent.ddl("APP", "ORDERS", pos(3)));
+
+        // Pre-DDL work must land before the cached binding is invalidated.
+        assertThat(count("id=1")).isEqualTo(1);
+        verify(positionStore).advanceLsn(PROJECT, YStreamPositionCodec.encode(pos(2)));
+    }
+
+    @Test
     void anEmptyCommitStillAdvancesThePosition() throws Exception {
         handle(YStreamEvent.begin(pos(1)));
         handle(YStreamEvent.commit(pos(2)));

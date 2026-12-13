@@ -632,6 +632,12 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
         long currentCsn = -1L;
         CdcTransactionBuffer tx = new CdcTransactionBuffer();
         CdcTransactionBudget budget = CdcBudgetEscalation.budgetFor(projectId, properties);
+        CdcGroupWindow group = properties.getCdc().getLogminer().isGroupCommit()
+                ? new CdcGroupWindow(
+                        properties.getCdc().getLogminer().getGroupCommitTransactions(),
+                        properties.getCdc().getLogminer().getGroupCommitMaxRows())
+                : null;
+        long groupCsn = -1L;
         int applied = 0;
         // Only a fully drained cursor proves the last buffered transaction is complete:
         // nextBatch caps at MAX_BATCH_ROWS without aligning to transaction boundaries, so a
@@ -688,6 +694,22 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                         log.debug("Could not file the skipped DDL in the change log: {}",
                                 e.toString());
                     }
+                    if (group != null) {
+                        // Commit everything buffered before the DDL, including the current
+                        // transaction: pre-DDL rows are bound to the old binding, and a group
+                        // that mixed them with post-DDL rows could apply an old-binding
+                        // DELETE after a new-binding UPSERT (the row would vanish).
+                        if (!tx.isEmpty() && currentCsn >= 0) {
+                            group.add(tx);
+                            tx.clear();
+                            groupCsn = currentCsn;
+                        }
+                        budget.reset();
+                        if (!group.isEmpty()) {
+                            flushGroup(projectId, groupCsn, group, budget);
+                        }
+                        groupCsn = -1L;
+                    }
                     supplier.invalidate(row.segOwner, row.tableName);
                     continue;
                 }
@@ -711,23 +733,34 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                 if (currentCsn < 0) {
                     currentCsn = row.csn;
                 } else if (row.csn != currentCsn) {
-                    try {
-                        flushTransaction(projectId, currentCsn, tx);
-                    } catch (Exception e) {
-                        // 写目标端失败才计入熔断。提交成功后的租约/停止检查也会从
-                        // flushTransaction 抛出,那是一笔已经落库的事务,不是写失败。
-                        if (!isStopUnwind(e)) {
-                            applyFailedThisCycle = true;
+                    if (group != null) {
+                        group.add(tx);
+                        tx.clear();
+                        budget.reset();
+                        groupCsn = currentCsn;
+                        if (group.shouldFlush() || spillPressure()) {
+                            flushGroup(projectId, groupCsn, group, budget);
+                            groupCsn = -1L;
                         }
-                        throw e;
-                    }
-                    tx.clear();
-                    budget.reset();
-                    resetSpiller();
-                    if (CdcBudgetEscalation.installed() != null) {
-                        // A transaction landed: the retry allowance refills; the raised
-                        // limit itself stays.
-                        CdcBudgetEscalation.installed().committed(projectId);
+                    } else {
+                        try {
+                            flushTransaction(projectId, currentCsn, tx);
+                        } catch (Exception e) {
+                            // 写目标端失败才计入熔断。提交成功后的租约/停止检查也会从
+                            // flushTransaction 抛出,那是一笔已经落库的事务,不是写失败。
+                            if (!isStopUnwind(e)) {
+                                applyFailedThisCycle = true;
+                            }
+                            throw e;
+                        }
+                        tx.clear();
+                        budget.reset();
+                        resetSpiller();
+                        if (CdcBudgetEscalation.installed() != null) {
+                            // A transaction landed: the retry allowance refills; the raised
+                            // limit itself stays.
+                            CdcBudgetEscalation.installed().committed(projectId);
+                        }
                     }
                     currentCsn = row.csn;
                 }
@@ -819,14 +852,25 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                 applied++;
             }
         }
-        if (cursorDrained && currentCsn >= 0 && !tx.isEmpty()) {
-            try {
-                flushTransaction(projectId, currentCsn, tx);
-            } catch (Exception e) {
-                if (!isStopUnwind(e)) {
-                    applyFailedThisCycle = true;    // 写目标端失败才计入熔断
+        if (cursorDrained) {
+            if (group != null) {
+                if (!tx.isEmpty()) {
+                    group.add(tx);
+                    groupCsn = currentCsn;
+                    tx.clear();
                 }
-                throw e;
+                if (!group.isEmpty()) {
+                    flushGroup(projectId, groupCsn, group, budget);
+                }
+            } else if (currentCsn >= 0 && !tx.isEmpty()) {
+                try {
+                    flushTransaction(projectId, currentCsn, tx);
+                } catch (Exception e) {
+                    if (!isStopUnwind(e)) {
+                        applyFailedThisCycle = true;    // 写目标端失败才计入熔断
+                    }
+                    throw e;
+                }
             }
         }
         if (cursorDrained) {
@@ -876,6 +920,48 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     + " streaming and the new ones are retried on a later scan: {}",
                     projectId, e.toString());
             stats.setLastError("auto-sync: " + CdcFailureClassifier.describe(e));
+        }
+    }
+
+    /**
+     * A folded group shares one LOB spill session; flush before it approaches the configured
+     * cap instead of letting the next transaction trip it (the cap breach parks the project,
+     * so a premature flush is the safer outcome).
+     */
+    private boolean spillPressure() {
+        long cap = properties.getLob() == null ? 0L : properties.getLob().getSpillMaxBytes();
+        if (cap <= 0) {
+            return false;
+        }
+        return spiller().spilledBytes() >= cap - cap / 4L;
+    }
+
+    /**
+     * Commits one folded group and resets the per-group resources (spiller, budget). The
+     * per-transaction failure classification is preserved: only a target write failure
+     * feeds the apply cap; a stop/lease unwind after the commit does not.
+     */
+    private void flushGroup(long projectId, long csn, CdcGroupWindow group,
+                            CdcTransactionBudget budget) throws Exception {
+        if (group.isEmpty()) {
+            // Only empty transactions were folded; drop their counters so the window does
+            // not keep reporting "due" on every transaction boundary.
+            group.clear();
+            return;
+        }
+        CdcTransactionBuffer folded = group.take();
+        try {
+            flushTransaction(projectId, csn, folded);
+        } catch (Exception e) {
+            if (!isStopUnwind(e)) {
+                applyFailedThisCycle = true;
+            }
+            throw e;
+        }
+        budget.reset();
+        resetSpiller();
+        if (CdcBudgetEscalation.installed() != null) {
+            CdcBudgetEscalation.installed().committed(projectId);
         }
     }
 

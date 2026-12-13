@@ -43,6 +43,40 @@ class CdcTransactionBufferTest {
     }
 
     @Test
+    void mergingALaterDeleteKeepsTheNetDelete() {
+        CdcTableBinding orders = binding("orders");
+        CdcTransactionBuffer first = new CdcTransactionBuffer();
+        first.upsert(orders, row(1L, "was here"));
+        CdcTransactionBuffer second = new CdcTransactionBuffer();
+        second.delete(orders, row(1L, "gone"));
+
+        CdcTransactionBuffer group = new CdcTransactionBuffer();
+        group.mergeFrom(first);
+        group.mergeFrom(second);
+
+        assertThat(group.deletes().get(orders)).extracting(r -> r.get("id"))
+                .containsExactly(1L);
+        assertThat(group.upserts()).doesNotContainKey(orders);
+    }
+
+    @Test
+    void mergingALaterUpsertResurrectsAnEarlierDelete() {
+        CdcTableBinding orders = binding("orders");
+        CdcTransactionBuffer first = new CdcTransactionBuffer();
+        first.delete(orders, row(1L, "gone"));
+        CdcTransactionBuffer second = new CdcTransactionBuffer();
+        second.upsert(orders, row(1L, "back"));
+
+        CdcTransactionBuffer group = new CdcTransactionBuffer();
+        group.mergeFrom(first);
+        group.mergeFrom(second);
+
+        assertThat(group.upserts().get(orders)).extracting(r -> r.get("name"))
+                .containsExactly("back");
+        assertThat(group.deletes()).doesNotContainKey(orders);
+    }
+
+    @Test
     void anUpsertCancelsABufferedDeleteOfTheSameKey() {
         CdcTableBinding orders = binding("orders");
         CdcTransactionBuffer tx = new CdcTransactionBuffer();

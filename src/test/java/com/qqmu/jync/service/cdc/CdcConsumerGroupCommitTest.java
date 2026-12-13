@@ -1,5 +1,6 @@
 package com.qqmu.jync.service.cdc;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -53,13 +54,20 @@ class CdcConsumerGroupCommitTest {
         return CdcTableBinding.of("db", "orders", meta, "orders_tgt", null);
     }
 
-    @SuppressWarnings("unchecked")
     private static CdcEventStreamHandler.TableChange change(long id) throws Exception {
+        return change(id, "n" + id);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static final CdcTableBinding BINDING = binding();
+
+    private static CdcEventStreamHandler.TableChange change(long id, Object name)
+            throws Exception {
         CdcEventStreamHandler.TableChange change =
-                new CdcEventStreamHandler.TableChange(binding());
+                new CdcEventStreamHandler.TableChange(BINDING);
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("id", id);
-        row.put("name", "n" + id);
+        row.put("name", name);
         Field upserts = CdcEventStreamHandler.TableChange.class.getDeclaredField("upserts");
         upserts.setAccessible(true);
         ((Map<List<Object>, Map<String, Object>>) upserts.get(change)).put(List.of(id), row);
@@ -100,14 +108,44 @@ class CdcConsumerGroupCommitTest {
         consumer.sinkForTest().apply(List.of(change(1L)),
                 new CdcPositionMark("mysql-bin.000007", 100L, null));
         verify(target, never()).commit();
+        // Rows are folded, not written, until the group flushes.
+        verify(target, never()).applyUpserts(any(), any());
 
         consumer.sinkForTest().apply(List.of(change(2L)),
                 new CdcPositionMark("mysql-bin.000007", 200L, null));
 
         verify(target, times(1)).commit();
-        verify(target, times(2)).applyUpserts(any(), any());
+        org.mockito.ArgumentCaptor<List<Map<String, Object>>> rows =
+                org.mockito.ArgumentCaptor.forClass(List.class);
+        verify(target, times(1)).applyUpserts(any(), rows.capture());
+        assertThat(rows.getValue()).hasSize(2);
         verify(positions, times(1)).advance(anyLong(), anyString(), anyLong(), any(),
                 any(), anyBoolean());
+    }
+
+    @Test
+    void aTransactionCarryingASpilledLobIsAppliedBeforeTheHandlerReleasesIt() throws Exception {
+        CdcTargetTransactionFactory factory = mock(CdcTargetTransactionFactory.class);
+        CdcTargetTransaction target = mock(CdcTargetTransaction.class);
+        when(factory.open(any(), any())).thenReturn(target);
+        SyncProperties properties = new SyncProperties();
+        CdcConsumer consumer = consumer(true, properties, factory,
+                mock(CdcPositionStore.class));
+
+        consumer.sinkForTest().apply(List.of(change(1L)),
+                new CdcPositionMark("mysql-bin.000007", 100L, null));
+        Object lob = com.qqmu.jync.service.lob.LobValues.text("spilled");
+        consumer.sinkForTest().apply(List.of(change(2L, lob)),
+                new CdcPositionMark("mysql-bin.000007", 200L, null));
+
+        org.mockito.ArgumentCaptor<List<Map<String, Object>>> rows =
+                org.mockito.ArgumentCaptor.forClass(List.class);
+        verify(target, times(2)).applyUpserts(any(), rows.capture());
+        assertThat(rows.getAllValues().get(0)).extracting(r -> r.get("id"))
+                .containsExactly(1L);
+        assertThat(rows.getAllValues().get(1)).extracting(r -> r.get("name"))
+                .containsExactly(lob);
+        verify(target).commit();
     }
 
     @Test

@@ -306,6 +306,37 @@ final class CdcTransactionBuffer {
         return copy;
     }
 
+    /**
+     * Folds another transaction's buffer into this one, preserving "last operation per key
+     * wins" across the transaction boundary. A later upsert drops an earlier delete and
+     * vice versa; partial (update-only) images merge exactly as they do inside one
+     * transaction. Used by LogMiner/YStream group commit, where several source
+     * transactions share one target commit.
+     */
+    void mergeFrom(CdcTransactionBuffer other) {
+        if (other == null || other == this) {
+            return;
+        }
+        for (Map.Entry<CdcTableBinding, Map<List<Object>, Map<String, Object>>> entry
+                : other.upserts.entrySet()) {
+            CdcTableBinding binding = entry.getKey();
+            for (Map.Entry<List<Object>, Map<String, Object>> row : entry.getValue().entrySet()) {
+                if (other.isPartial(binding, row.getKey())) {
+                    partialUpsert(binding, row.getValue());
+                } else {
+                    upsert(binding, row.getValue());
+                }
+            }
+        }
+        for (Map.Entry<CdcTableBinding, Map<List<Object>, Map<String, Object>>> entry
+                : other.deletes.entrySet()) {
+            for (Map<String, Object> row : entry.getValue().values()) {
+                delete(entry.getKey(), row);
+            }
+        }
+    }
+
+    /** @see #mergeFrom(CdcTransactionBuffer) */
     /** Replaces this buffer's contents with {@code snapshot}'s (which stays untouched). */
     void restoreFrom(CdcTransactionBuffer snapshot) {
         clear();

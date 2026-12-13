@@ -87,6 +87,11 @@ final class YStreamTransactionAssembler {
         return buffer.isEmpty();
     }
 
+    /** Moves deletes/partial images from a stale binding to its refreshed one. */
+    void rebind(CdcTableBinding from, CdcTableBinding to) {
+        buffer.rebind(from, to);
+    }
+
     /** The transaction's rows, leaving the assembler ready for the next BEGIN. */
     CdcTransactionBuffer take() {
         CdcTransactionBuffer taken = buffer.copy();

@@ -24,7 +24,12 @@ class SyncPropertiesDefaultsTest {
         assertThat(properties.getFullLoadBatchSize()).isEqualTo(2000);
         assertThat(properties.getFullLoadFetchSize()).isEqualTo(2000);
         assertThat(properties.getFullLoadParallelism())
-                .as("2 workers measured ~184k rows/s vs ~117k at 1; 4 added another ~18%")
+                .as("4 workers measured ~216k rows/s vs ~184k at 2 and ~117k at 1;"
+                        + " the connection pool still caps the effective value")
+                .isEqualTo(4);
+        assertThat(properties.getMaxConcurrentTables())
+                .as("two tables at a time roughly doubles many-small-table loads;"
+                        + " the pool and foreign-key waves still bound it")
                 .isEqualTo(2);
 
         assertThat(properties.isInitialLoadInsertFirst())

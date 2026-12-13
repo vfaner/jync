@@ -143,7 +143,11 @@ public final class CdcRowMapper {
 
         if (raw instanceof Long && isTemporal(jdbcType)) {
             long micros = (Long) raw;
-            if (micros == ZERO_DATE_SENTINEL) {
+            // TIMESTAMP/TIMESTAMP_V2 encode '0000-00-00 00:00:00' as epoch 0 (the valid
+            // domain starts at 00:00:01); DATE/DATETIME/TIME use the MIN_VALUE sentinel.
+            boolean zeroTimestamp = micros == 0L && jdbcType == Types.TIMESTAMP
+                    && !isMysqlDatetime(column.getTypeName());
+            if (micros == ZERO_DATE_SENTINEL || zeroTimestamp) {
                 if (stats != null) {
                     stats.addZeroDateCoerced(1);
                 }
@@ -218,6 +222,14 @@ public final class CdcRowMapper {
             throw new CdcUnmappableValueException(column.getName(), column.getTypeName(), raw);
         }
 
+        // The binlog connector returns MySQL unsigned integers as their signed two's-
+        // complement value (it carries no unsigned flag in the row image). The target DDL
+        // is widened for unsigned sources, but a negative primitive would be stored as-is
+        // (or move a primary key to a negative value). Reinterpret by the declared width.
+        if (raw instanceof Number number && isMysqlUnsignedInteger(column)) {
+            return unsignedIntegerValue(number, column.getTypeName());
+        }
+
         if (raw instanceof Integer || raw instanceof Long || raw instanceof java.math.BigDecimal
                 || raw instanceof Double || raw instanceof Float || raw instanceof Boolean
                 || raw instanceof Short || raw instanceof Byte || raw instanceof BigInteger) {
@@ -225,6 +237,47 @@ public final class CdcRowMapper {
         }
 
         throw new CdcUnmappableValueException(column.getName(), column.getTypeName(), raw);
+    }
+
+    private static boolean isMysqlUnsignedInteger(ColumnMeta column) {
+        String name = column.getTypeName();
+        if (name == null
+                || !name.toUpperCase(java.util.Locale.ROOT).contains("UNSIGNED")) {
+            return false;
+        }
+        switch (column.getJdbcType()) {
+            case Types.TINYINT:
+            case Types.SMALLINT:
+            case Types.INTEGER:
+            case Types.BIGINT:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** Reinterprets the connector's signed two's-complement primitive as unsigned. */
+    static Object unsignedIntegerValue(Number number, String typeName) {
+        String name = typeName == null
+                ? "" : typeName.trim().toUpperCase(java.util.Locale.ROOT);
+        if (name.startsWith("TINYINT")) {
+            return number.byteValue() & 0xFF;
+        }
+        if (name.startsWith("SMALLINT")) {
+            return number.shortValue() & 0xFFFF;
+        }
+        if (name.startsWith("MEDIUMINT")) {
+            return number.intValue() & 0xFFFFFF;
+        }
+        if (name.startsWith("INT")) {
+            return Integer.toUnsignedLong(number.intValue());
+        }
+        if (name.startsWith("BIGINT")) {
+            long value = number.longValue();
+            return value >= 0 ? java.math.BigInteger.valueOf(value)
+                    : new java.math.BigInteger(Long.toUnsignedString(value));
+        }
+        return number;
     }
 
     private static boolean isTemporal(int jdbcType) {

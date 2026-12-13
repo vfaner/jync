@@ -16,12 +16,13 @@ table=orders thread=full-load-orders rows=10000000 changed=10000000 elapsed=40.0
 |---|---|---|---|
 | `sync.full-load-batch-size` | `2000` | 1000–5000 | 每批行数；越大提交越少，回滚与内存成本越高 |
 | `sync.full-load-fetch-size` | `2000` | 1000–5000 | 源端结果集批量；大字段表调小 |
-| `sync.full-load-parallelism` | `2` | 1–4 | 单表并行 worker，受连接池约束；1→2 收益最大 |
-| `sync.max-concurrent-tables` | `1` | 1；池足够再调大 | 多表并发装载，按外键波次执行并受连接池约束 |
+| `sync.full-load-parallelism` | `4` | 1–4 | 单表并行 worker，受连接池约束；1→2→4 实测 +18% |
+| `sync.max-concurrent-tables` | `2` | 池足够再调大 | 多表并发装载，按外键波次执行并受连接池约束 |
 | `sync.small-table-fast-path-rows` | `50000` | 0 关闭 | 近似行数不超过该值的表跳过 keyset 分块，单趟流式读完；重试整表重放（幂等吸收） |
 | PG 族 URL 默认 `reWriteBatchedInserts=true` | — | 连接 extraParams 可覆盖 | PostgreSQL/openGauss/GaussDB/KingbaseES/RaseSQL/SeaboxSQL/HighGo 预设 URL 带批重写，executeBatch 折成多行 VALUES；MySQL 族同理自带 `rewriteBatchedStatements=true` |
 | `sync.safety-lag-max-rows` | `1000000` | 增量窗口重读行数超过该值时，本轮不回退位点（直接持久化 watermark），避免密集边界秒被无限重读；该窗口内晚提交的行改由行数审计兜底。`0` 关闭上限 |
 | `sync.null-cursor-max-rows` | `0` | 可空光标列的 NULL 行数超过该值（每表探测一次）后，增量窗口不再附带 `OR cursor IS NULL`。**默认 0 = 不设上限（始终重读）**：关闭该分支会让之后写入的 NULL 光标行永不投递，属于静默漏行，因此只在明确接受时开启 |
+| `sync.null-cursor-refresh-ms` | `60000` | NULL 光标行**全量重扫**的最小间隔：两次重扫之间只补投“单列可比较主键大于上次覆盖值”的新 NULL 行，因此永久为 NULL 的表不再每轮全表扫 NULL。已投递 NULL 行的后续更新在每个间隔内被发现；`0` = 每轮全量重扫（旧行为）；重启后首轮必定全扫 |
 | `sync.row-count-audit-max-tables-per-cycle` | `20` | 一个轮询周期最多审计多少张表的行数（每表一次源/目标 `COUNT(*)`）；按表清单轮转，后续周期轮到其余表。`0` = 不限额 |
 | `sync.structure-interval-ms` | `60000` | 轮询周期重读完整结构元数据（索引、注释、视图、例程）的间隔；间隔内复用上一份快照（列/主键/行估算仍每轮刷新）。DDL 最迟在下一次结构读取时被发现；`0` 恢复每轮读取 |
 | `sync.chunk-size` | `100000` | 5 万–20 万 | 每块行数上限，也是崩溃后最多重读的行数 |
@@ -113,10 +114,10 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.batch-size` | `500` | 增量轮询的 JDBC 批次行数；CDC 回放在 `sync.cdc.apply-batch-size=0` 时回落到此值 |
 | `sync.fetch-size` | `1000` | 增量读取的结果集批量 |
 | `sync.full-load-batch-size` | `2000` | 首次全量每批行数 |
-| `sync.full-load-parallelism` | `2` | 单表全量并行 worker 数，受连接池约束 |
+| `sync.full-load-parallelism` | `4` | 单表全量并行 worker 数，受连接池约束 |
 | `sync.chunk-size` | `100000` | 全量每块行数；`0` 关闭分块 |
 | `sync.max-pool-size` | `5` | 每个数据库连接池上限 |
-| `sync.max-concurrent-tables` | `1` | 多表并发装载上限；受连接池与单表并行度约束 |
+| `sync.max-concurrent-tables` | `2` | 多表并发装载上限；受连接池与单表并行度约束 |
 | `sync.small-table-fast-path-rows` | `50000` | 小表快路径阈值（近似行数）；0 关闭 |
 | PG 族预设 URL | 带 `reWriteBatchedInserts=true` | 批写入折多行 VALUES，PG 族目标全量写入的主要提速项 |
 | `sync.row-count-job-timeout-seconds` | `600` | 精确行数后台任务的总预算（源 + 目标共享）；大表可调大 |
@@ -182,7 +183,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.reconnect-backoff-max-ms` | `60000` | 断线重连的退避上限 |
 | `sync.cdc.jdbc-scoped-connection` | `true` | 直连 JDBC 目标的 CDC 消费者在整个运行期复用**一个**目标连接（每个源事务仍单独提交），不再每事务借还池连接；应用失败会把该连接标记为可疑并在下一事务重新打开，消费者停止时由管理器释放。默认开启：长连接会占用目标池一个席位，且目标端连接空闲超时/故障需由重开逻辑兜底。语句仍按事务准备（驱动缓存生效） |
 | `sync.cdc.idle-backoff-max-ms` | `0` | 会话式轮询引擎（PostgreSQL 轮询、SQL Server CDC、YStream）的空闲退避上限：连续空闲轮询按 2× 递增到该值，任何捞到数据的轮次立即回到零等待，失败轮重置阶梯并走重连退避。`0` 关闭（每次空闲仍按项目/引擎的 `idle-poll-ms`）。LogMiner 始终使用同样的阶梯 |
-| `sync.cdc.mysql-group-commit` | `true` | MySQL binlog：把多个源事务合并成一次目标提交（默认开启；单目标，fan-out 项目除外）。首个事务打开目标事务并逐事务应用，达到事务数/行数上限或刷写间隔时提交；组内空事务先提交当前组再推进位点，避免越过未提交数据。失败整组回滚、位点不前进，从最后已提交位点重放 |
+| `sync.cdc.mysql-group-commit` | `true` | MySQL binlog：把多个源事务合并成一次目标提交（默认开启；单目标，fan-out 项目除外）。事务按主键跨事务折叠（后到操作覆盖先到），达到事务数/行数上限或刷写间隔时一次应用并提交；带落盘/一次性 LOB 的事务会先落地已折叠行再立即应用（LOB 文件在事务结束后即释放），组内空事务先提交当前组再推进位点。失败整组回滚、位点不前进，从最后已提交位点重放 |
 | `sync.cdc.mysql-group-commit-transactions` | `16` | 一组最多合并的源事务数，达到即提交 |
 | `sync.cdc.mysql-group-commit-max-rows` | `20000` | 一组最多行数，达到即提交；`0` 关闭行数上限 |
 | `sync.cdc.mysql-group-commit-flush-ms` | `200` | 低流量时定时提交的最大等待时间；消费者停止时也会先提交当前组 |
@@ -193,6 +194,13 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.logminer.batch-size` | `10000` | LogMiner 单批行数 |
 | `sync.cdc.logminer.idle-poll-ms` | `1000` | LogMiner 真空闲休眠 |
 | `sync.cdc.logminer.missing-lob-policy` | `skip` | 行外 LOB 无法还原时：`skip` 计数继续，`fail` 停车 |
+| `sync.cdc.logminer.group-commit` | `false` | 将多个 LogMiner 源事务按主键跨事务折叠（后到覆盖先到）后合并为一次目标提交，位点推进到组内最后一个 COMMIT。默认关闭：需要和真 Oracle/达梦实例再验证后才能作为默认。失败整组从原 SCN 幂等重放 |
+| `sync.cdc.logminer.group-commit-transactions` | `16` | 一组最多合并的源事务数 |
+| `sync.cdc.logminer.group-commit-max-rows` | `20000` | 一组最多净行数；`0` 关闭行数上限。开启组提交后，`sync.lob.spill-max-bytes` 按**组**而不是单个源事务计（组会跨事务共用 spill 会话），接近上限时 Jync 会提前提交该组 |
+| `sync.cdc.ystream.group-commit` | `false` | YStream 版的跨事务折叠提交；保存点仍只在单个源事务内生效。默认关闭，待真库验证 |
+| `sync.cdc.ystream.group-commit-transactions` | `16` | 一组最多合并的源事务数 |
+| `sync.cdc.ystream.group-commit-max-rows` | `20000` | 一组最多净行数；`0` 关闭行数上限 |
+| `sync.cdc.ystream.group-commit-flush-ms` | `1000` | 部分组在流检查点上的最长等待；`0` 表示每个检查点都提交。源库静默时靠它把已提交事务落地 |
 | `sync.cdc.pg.plugin` | `test_decoding` | PG 逻辑解码输出插件：`test_decoding` 或 `pgoutput`。pgoutput 通过 `pg_logical_slot_peek_binary_changes` 读取紧凑的二进制协议消息，需要 publication（Jync 按 `publication-prefix + 项目 ID` 自动创建/更新，复制账号需有 CREATE 权限和表所有权），且仅支持原生 PostgreSQL（KingbaseES V9 实测没有 pgoutput 插件，openGauss 等其他 PG 系内核未验证）。项目详情 → PG 逻辑 CDC 可按任务覆盖（仅原生 PG 源显示；留空跟随此处默认）；槽在创建时固定插件，切换后必须重建基线 |
 | `sync.cdc.pg.publication-prefix` | `jync_pub_` | pgoutput 的每项目 publication 名称前缀 |
 | `sync.cdc.pg.batch-size` | `5000` | `pg_logical_slot_get_changes` 单批行数 |

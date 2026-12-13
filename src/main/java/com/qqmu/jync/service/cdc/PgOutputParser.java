@@ -78,6 +78,18 @@ public final class PgOutputParser {
     private final Map<Integer, Relation> relations = new HashMap<>();
     private final Map<Integer, String> customTypes = new HashMap<>();
     private Long lastXid;
+    /**
+     * Encoding of the data fields in the binary protocol. pgoutput transmits the server's
+     * database-encoding bytes without conversion (the text path is converted by pgjdbc), so
+     * a non-UTF8 database must set this before parsing.
+     */
+    private java.nio.charset.Charset charset = StandardCharsets.UTF_8;
+
+    public void setCharset(java.nio.charset.Charset value) {
+        if (value != null) {
+            charset = value;
+        }
+    }
 
     /**
      * Decodes one protocol message.
@@ -281,7 +293,7 @@ public final class PgOutputParser {
                     break;
                 case 't': {
                     int length = buf.getInt();
-                    String raw = new String(bytes(buf, length), StandardCharsets.UTF_8);
+                    String raw = new String(bytes(buf, length), charset);
                     // Arrays arrive as their text literal ({1,2,3}); a String binds back
                     // through stringtype=unspecified on a PG target and lands as text on
                     // every other target, exactly like the baseline read. Dropping the
@@ -324,14 +336,13 @@ public final class PgOutputParser {
         return PgTestDecodingParser.SlotLine.row(change);
     }
 
-    private static String cstring(ByteBuffer buf) {
+    private String cstring(ByteBuffer buf) {
         int start = buf.position();
         while (buf.hasRemaining() && buf.get() != 0) {
             // scan
         }
         int end = buf.position() - 1;
-        return new String(buf.array(), start, Math.max(0, end - start),
-                StandardCharsets.UTF_8);
+        return new String(buf.array(), start, Math.max(0, end - start), charset);
     }
 
     private static byte[] bytes(ByteBuffer buf, int length) {

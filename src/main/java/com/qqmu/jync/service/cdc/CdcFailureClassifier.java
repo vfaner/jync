@@ -211,6 +211,7 @@ public final class CdcFailureClassifier {
             // buffer the same rows again (previously until the heap died), so backoff
             // cannot help. Park it with a verdict naming the limits and the remedies.
             if (message.contains("cdc transaction exceeds the configured buffer limit")
+                    || message.contains("spill-max-bytes")
                     || message.contains("kafka event cannot encode")
                     || typeName.contains("recordtoolargeexception")
                     // RocketMQ words its broker-side ceiling differently (MQClientException

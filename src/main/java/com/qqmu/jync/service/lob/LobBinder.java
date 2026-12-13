@@ -217,6 +217,15 @@ public final class LobBinder {
                     if (tracker != null) {
                         tracker.track(clob);
                     }
+                } else if (isUnicodeTextTarget(targetType)) {
+                    // SQL Server encodes setCharacterStream as the database codepage; an
+                    // NVARCHAR/NCHAR target would transliterate Chinese/emoji to '?'. Use
+                    // the Unicode stream so the non-Unicode and streamed paths agree.
+                    if (lob.length() > 0) {
+                        ps.setNCharacterStream(index, reader, lob.length());
+                    } else {
+                        ps.setNCharacterStream(index, reader);
+                    }
                 } else if (lob.length() > 0) {
                     // The int overload on purpose: pgjdbc and the openGauss fork both throw
                     // "not implemented" from setCharacterStream(int, Reader, long) — only the
@@ -361,6 +370,11 @@ public final class LobBinder {
             }
         }
         return bytes;
+    }
+
+    private static boolean isUnicodeTextTarget(Integer jdbcType) {
+        return jdbcType != null && (jdbcType == Types.NCHAR || jdbcType == Types.NVARCHAR
+                || jdbcType == Types.LONGNVARCHAR || jdbcType == Types.NCLOB);
     }
 
     private static boolean isTextLob(int jdbcType) {

@@ -256,10 +256,12 @@ class PgTestDecodingParserTest {
     }
 
     @Test
-    void byteaWithoutHexPrefixFallsBackToRawString() {
+    void byteaWithAnInvalidEscapeFallsBackToRawString() {
+        // Plain printable ASCII is valid bytea_output=escape output; a non-ASCII literal
+        // cannot be escape output and stays as the raw text (never a guessed byte[]).
         PgTestDecodingParser.SlotLine line = parser.parse(
-                "table public.t: INSERT: data[bytea]:oddformat");
-        assertThat(line.change.row.get("data")).isEqualTo("oddformat");
+                "table public.t: INSERT: data[bytea]:caf\u00e9");
+        assertThat(line.change.row.get("data")).isEqualTo("caf\u00e9");
     }
 
     @Test
@@ -505,6 +507,15 @@ class PgTestDecodingParserTest {
 
         assertThat(line.change.row.get("b"))
                 .isEqualTo(new java.math.BigInteger("43690"));
+    }
+
+    @Test
+    void escapeFormatByteaIsDecodedToo() {
+        // bytea_output=escape: non-printable bytes are three-digit octal escapes.
+        assertThat(PgTestDecodingParser.coerceByType("\\001\\002", "bytea"))
+                .isEqualTo(new byte[]{1, 2});
+        assertThat(PgTestDecodingParser.coerceByType("a\\\\b", "bytea"))
+                .isEqualTo(new byte[]{'a', (byte) '\\', 'b'});
     }
 
     @Test

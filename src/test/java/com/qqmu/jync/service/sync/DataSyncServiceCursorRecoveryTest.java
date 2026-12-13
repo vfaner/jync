@@ -36,6 +36,7 @@ class DataSyncServiceCursorRecoveryTest {
 
     private Connection source;
     private Connection target;
+    private SyncProperties properties;
     private DataSyncService service;
     private SyncContext ctx;
     private TableMeta table;
@@ -47,7 +48,8 @@ class DataSyncServiceCursorRecoveryTest {
         exec(source, "CREATE TABLE ITEMS (ID BIGINT PRIMARY KEY, NAME VARCHAR(50))");
         exec(target, "CREATE TABLE ITEMS (ID BIGINT PRIMARY KEY, NAME VARCHAR(50))");
 
-        service = new DataSyncService(new SyncProperties());
+        properties = new SyncProperties();
+        service = new DataSyncService(properties);
         table = new TableMeta();
         table.setName("ITEMS");
         ctx = SyncContext.builder()
@@ -238,6 +240,96 @@ class DataSyncServiceCursorRecoveryTest {
         assertThat(count()).isEqualTo(1);
     }
 
+    /**
+     * A cursor column that is permanently NULL must not make every poll re-read every such
+     * row. Between the periodic full NULL rescans, only NULL rows with a primary key above
+     * the last covered key are read — so a new NULL row arrives next poll, while an UPDATE
+     * to an already-delivered NULL row waits for the rescan.
+     */
+    @Test
+    void nullCursorRowsAreTargetedBetweenPeriodicFullRescans() throws SQLException {
+        exec(source, "ALTER TABLE ITEMS ADD UPDATED TIMESTAMP");
+        exec(target, "ALTER TABLE ITEMS ADD UPDATED TIMESTAMP");
+        exec(source, "INSERT INTO ITEMS VALUES"
+                + " (1, 'a', TIMESTAMP '2026-01-01 00:00:01'),"
+                + " (2, 'b', TIMESTAMP '2026-01-01 00:00:02'),"
+                + " (3, 'c', NULL)");
+        CursorStrategy byUpdated = CursorStrategy.timestamp("UPDATED", Types.TIMESTAMP,
+                "nullable updated timestamp");
+        TableMeta keyed = keyedItems();
+        keyed.column("UPDATED").orElseThrow().setNullable(true);
+
+        SyncProgress progress = new SyncProgress();
+        progress.setInitialLoadDone(true);
+        progress.setLastSyncValue("2026-01-01 00:00:00");
+
+        DataSyncService.TableSyncResult first =
+                service.syncTable(source, target, keyed, byUpdated, progress, ctx);
+        assertThat(first.isSuccess()).isTrue();
+        assertThat(targetName(3)).isEqualTo("c");
+        progress.setLastSyncValue(first.getNewCursorValue());
+
+        // An UPDATE whose cursor stays NULL, plus a new NULL row with a higher key.
+        exec(source, "UPDATE ITEMS SET NAME = 'c2' WHERE ID = 3");
+        exec(source, "INSERT INTO ITEMS VALUES (4, 'd', NULL)");
+
+        DataSyncService.TableSyncResult second =
+                service.syncTable(source, target, keyed, byUpdated, progress, ctx);
+        assertThat(second.isSuccess()).isTrue();
+        assertThat(targetName(4)).as("new NULL row delivered by the PK bound")
+                .isEqualTo("d");
+        assertThat(targetName(3)).as("old NULL row waits for the periodic rescan")
+                .isEqualTo("c");
+
+        // The next window after the refresh interval is a full NULL rescan.
+        properties.setNullCursorRefreshMs(0);
+        progress.setLastSyncValue(second.getNewCursorValue());
+        service.syncTable(source, target, keyed, byUpdated, progress, ctx);
+        assertThat(targetName(3)).isEqualTo("c2");
+    }
+
+    /**
+     * A NULL-cursor row must still arrive when the cursor watermark has not moved at all
+     * (the range window is empty). Numeric identity watermarks are not rewound by the
+     * safety margin, so this is the common shape for a quiet table.
+     */
+    @Test
+    void aNewNullCursorRowArrivesEvenWhenTheWatermarkHasNotMoved() throws SQLException {
+        exec(source, "ALTER TABLE ITEMS ADD SEQ BIGINT");
+        exec(target, "ALTER TABLE ITEMS ADD SEQ BIGINT");
+        exec(source, "INSERT INTO ITEMS VALUES"
+                + " (1, 'a', 10), (2, 'b', 20), (3, 'c', NULL)");
+        TableMeta withSeq = new TableMeta();
+        withSeq.setName("ITEMS");
+        withSeq.getColumns().add(column("ID", Types.BIGINT));
+        withSeq.getColumns().add(column("NAME", Types.VARCHAR));
+        com.qqmu.jync.dto.meta.ColumnMeta seq = column("SEQ", Types.BIGINT);
+        seq.setNullable(true);
+        withSeq.getColumns().add(seq);
+        withSeq.getPrimaryKeys().add("ID");
+        CursorStrategy bySeq = CursorStrategy.identity("SEQ", Types.BIGINT,
+                "nullable numeric cursor");
+
+        SyncProgress progress = new SyncProgress();
+        progress.setInitialLoadDone(true);
+        progress.setLastSyncValue("0");
+
+        DataSyncService.TableSyncResult first =
+                service.syncTable(source, target, withSeq, bySeq, progress, ctx);
+        assertThat(first.isSuccess()).isTrue();
+        assertThat(targetName(3)).isEqualTo("c");
+        progress.setLastSyncValue(first.getNewCursorValue());
+
+        // MAX(SEQ) is still 20: the range window is empty, only the NULL branch can help.
+        exec(source, "INSERT INTO ITEMS VALUES (4, 'd', NULL)");
+
+        DataSyncService.TableSyncResult second =
+                service.syncTable(source, target, withSeq, bySeq, progress, ctx);
+        assertThat(second.isSuccess()).isTrue();
+        assertThat(targetName(4)).isEqualTo("d");
+        assertThat(second.getNewCursorValue()).isNull();
+    }
+
     private static TableMeta keyedItems() {
         TableMeta meta = new TableMeta();
         meta.setName("ITEMS");
@@ -253,6 +345,13 @@ class DataSyncServiceCursorRecoveryTest {
         column.setName(name);
         column.setJdbcType(jdbcType);
         return column;
+    }
+
+    private String targetName(long id) throws SQLException {
+        try (Statement st = target.createStatement();
+             ResultSet rs = st.executeQuery("SELECT NAME FROM ITEMS WHERE ID = " + id)) {
+            return rs.next() ? rs.getString(1) : null;
+        }
     }
 
     private long count() throws SQLException {

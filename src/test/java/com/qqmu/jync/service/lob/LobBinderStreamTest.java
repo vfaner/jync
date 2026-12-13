@@ -117,6 +117,21 @@ class LobBinderStreamTest {
     }
 
     @Test
+    void anNvarcharTargetGetsTheUnicodeStream() throws Exception {
+        // SQL Server encodes setCharacterStream with the database codepage; an NVARCHAR
+        // stream must go through the N-variant or non-codepage characters become '?'.
+        PreparedStatement ps = mock(PreparedStatement.class);
+        LobValue value = LobValues.text("\u4e2d\u6587");
+
+        assertThat(LobBinder.bind(ps, 1, value, Types.NVARCHAR,
+                new com.qqmu.jync.service.converter.SqlServerDialect(), LobBinder.NOOP))
+                .isTrue();
+
+        verify(ps).setNCharacterStream(eq(1), any(Reader.class), eq(2L));
+        verify(ps, never()).setCharacterStream(eq(1), any(Reader.class), eq(2L));
+    }
+
+    @Test
     void postgresGetsTheReaderWithItsKnownLength() throws Exception {
         PreparedStatement ps = mock(PreparedStatement.class);
         LobValue value = LobValues.text("hello");

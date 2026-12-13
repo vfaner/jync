@@ -524,6 +524,34 @@ class CdcRowMapperTest {
     }
 
     @Test
+    void mysqlUnsignedIntegersAreReinterpretedFromTheSignedBinlogValue() {
+        // The connector returns signed two's-complement primitives for unsigned columns.
+        assertThat(CdcRowMapper.unsignedIntegerValue(Byte.valueOf((byte) -56),
+                "TINYINT UNSIGNED")).isEqualTo(200);
+        assertThat(CdcRowMapper.unsignedIntegerValue(Short.valueOf((short) -15536),
+                "SMALLINT UNSIGNED")).isEqualTo(50000);
+        assertThat(CdcRowMapper.unsignedIntegerValue(Integer.valueOf(-8388608),
+                "MEDIUMINT UNSIGNED")).isEqualTo(8388608);
+        assertThat(CdcRowMapper.unsignedIntegerValue(Integer.valueOf(-1294967296),
+                "INT UNSIGNED")).isEqualTo(3000000000L);
+        assertThat(CdcRowMapper.unsignedIntegerValue(Long.valueOf(-1L),
+                "BIGINT UNSIGNED"))
+                .isEqualTo(new java.math.BigInteger("18446744073709551615"));
+    }
+
+    @Test
+    void aZeroTimestampBecomesNullAndIsCounted() throws Exception {
+        CdcRuntimeStats zeroStats = new CdcRuntimeStats();
+        ColumnMeta column = column("c", Types.TIMESTAMP, "TIMESTAMP", null);
+
+        Object value = CdcRowMapper.mapValue((Serializable) Long.valueOf(0L), column,
+                (String) null, zeroStats);
+
+        assertThat(value).isNull();
+        assertThat(zeroStats.snapshot().get("zeroDateCoerced")).isEqualTo(1L);
+    }
+
+    @Test
     void mysqlCharsetAliasesMatchTheDrivers() {
         // MySQL latin1 is cp1252 (Connector/J maps it to Cp1252 on the baseline path), and
         // ucs2/utf32 are big-endian encodings Java does not name "ucs2"/"utf32".

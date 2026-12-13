@@ -220,8 +220,19 @@ final class YstreamLcrAdapter implements YStreamClientAdapter {
             if (column == null || column.getColumn() == null) {
                 continue;
             }
-            values.put(column.getColumn().getColumnName(),
-                    column.isNull() ? null : column.getData());
+            String name = column.getColumn().getColumnName();
+            if (column.isNull()) {
+                values.put(name, null);
+                continue;
+            }
+            // The YStream 1.9.27 column decoder returns null from getData() for the
+            // TIMESTAMP_TZ (3011) / TIMESTAMP_LTZ (3010) types; getString() handles both.
+            // JSON (3009) comes back as a driver-private Yason object no target driver can
+            // bind, while getString() renders its text — the same form the baseline reads.
+            int type = column.getColumn().getDataType();
+            Object data = type == 3010 || type == 3011 || type == 3009
+                    ? column.getString() : column.getData();
+            values.put(name, data);
         }
         return values;
     }

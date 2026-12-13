@@ -785,23 +785,59 @@ public final class PgTestDecodingParser {
      */
     private static Object parseBytea(String raw) {
         String body = raw.trim();
-        if (!body.startsWith("\\x") && !body.startsWith("\\X")) {
-            return raw;
-        }
-        String hex = body.substring(2);
-        if (hex.length() % 2 != 0) {
-            return raw;
-        }
-        byte[] out = new byte[hex.length() / 2];
-        for (int i = 0; i < out.length; i++) {
-            int hi = Character.digit(hex.charAt(i * 2), 16);
-            int lo = Character.digit(hex.charAt(i * 2 + 1), 16);
-            if (hi < 0 || lo < 0) {
+        if (body.startsWith("\\x") || body.startsWith("\\X")) {
+            String hex = body.substring(2);
+            if (hex.length() % 2 != 0) {
                 return raw;
             }
-            out[i] = (byte) ((hi << 4) | lo);
+            byte[] out = new byte[hex.length() / 2];
+            for (int i = 0; i < out.length; i++) {
+                int hi = Character.digit(hex.charAt(i * 2), 16);
+                int lo = Character.digit(hex.charAt(i * 2 + 1), 16);
+                if (hi < 0 || lo < 0) {
+                    return raw;
+                }
+                out[i] = (byte) ((hi << 4) | lo);
+            }
+            return out;
         }
-        return out;
+        // bytea_output=escape: printable ASCII as-is, backslash as \\, other bytes as
+        // three octal digits. Anything that does not parse cleanly keeps the old text.
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(body.length());
+        for (int i = 0; i < body.length(); ) {
+            char c = body.charAt(i);
+            if (c == '\\') {
+                if (i + 1 < body.length() && body.charAt(i + 1) == '\\') {
+                    out.write(0x5C);
+                    i += 2;
+                    continue;
+                }
+                if (i + 3 < body.length()) {
+                    int value = 0;
+                    boolean octal = true;
+                    for (int j = 1; j <= 3; j++) {
+                        int digit = body.charAt(i + j) - '0';
+                        if (digit < 0 || digit > 7) {
+                            octal = false;
+                            break;
+                        }
+                        value = value * 8 + digit;
+                    }
+                    if (octal && value <= 0xFF) {
+                        out.write(value);
+                        i += 4;
+                        continue;
+                    }
+                }
+                return raw;
+            }
+            if (c > 0x7F) {
+                return raw;
+            }
+            out.write(c);
+            i++;
+        }
+        return out.toByteArray();
     }
 
     /** A fixed/variable bit string ({@code 1010}) as its unsigned integer value. */

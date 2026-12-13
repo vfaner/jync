@@ -191,7 +191,7 @@ class ProjectControllerFullLoadPerformanceTest {
                 .andReturn().getResponse().getContentAsString();
 
         assertThat(inputTag(page, "batchSize")).contains("placeholder=\"2000\"");
-        assertThat(inputTag(page, "fullLoadParallelism")).contains("placeholder=\"2\"");
+        assertThat(inputTag(page, "fullLoadParallelism")).contains("placeholder=\"4\"");
         assertThat(page).as("the help text repeats the number for when the field is filled")
                 .contains("2000");
     }

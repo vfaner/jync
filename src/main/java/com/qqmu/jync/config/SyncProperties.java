@@ -233,7 +233,7 @@ public class SyncProperties {
      * Set it to 1 when the databases are shared with live traffic, or raise it for a
      * dedicated pair of servers.
      */
-    private int fullLoadParallelism = 2;
+    private int fullLoadParallelism = 4;
 
     /**
      * Maximum number of tables the data phase may process concurrently.
@@ -244,7 +244,7 @@ public class SyncProperties {
      * never starts before the parent table it references has finished. The per-table
      * {@link #fullLoadParallelism} still applies inside each table.
      */
-    private int maxConcurrentTables = 1;
+    private int maxConcurrentTables = 2;
 
     /**
      * Tables whose source-side approximate row count is at or below this skip keyset
@@ -295,6 +295,16 @@ public class SyncProperties {
      * from the window is silent data loss, so the cap is opt-in.
      */
     private long nullCursorMaxRows = 0L;
+
+    /**
+     * How often the incremental window performs a FULL rescan of NULL-cursor rows (updates
+     * to already-delivered rows, and inserts whose key is not above the last covered key).
+     * Between rescans only NULL rows with a single comparable primary key above the last
+     * covered key are read, so a table of permanent NULLs no longer costs a full NULL scan
+     * every poll. 0 restores the every-poll full rescan. The state is in memory: a restart
+     * begins with a full scan.
+     */
+    private long nullCursorRefreshMs = 60_000L;
 
     /** Tables without a usable cursor column are full-compared only below this row count. */
     private long fullCompareMaxRows = 20000L;
@@ -787,9 +797,12 @@ public class SyncProperties {
         private long idleBackoffMaxMs = 0L;
         /**
          * MySQL binlog: fold several source transactions into one target commit (default on).
-         * The target transaction is opened on the first buffered transaction and committed
-         * when the group reaches its transaction/row limit or the flush interval elapses.
-         * Empty transactions flush the open group before advancing their position.
+         * Rows are folded by primary key across transactions (later operation wins) and
+         * applied once at flush; a transaction carrying a spilled LOB is applied directly
+         * after the rows folded so far. The target transaction is opened on the first
+         * buffered transaction and committed when the group reaches its transaction/row
+         * limit or the flush interval elapses. Empty transactions flush the open group
+         * before advancing their position.
          */
         private boolean mysqlGroupCommit = true;
         /** Source transactions per group before an immediate commit. */
@@ -890,6 +903,9 @@ public class SyncProperties {
         /** SQL Server CDC tuning (v1.7.0) — only consulted when a project runs SQLSERVER_CDC. */
         private final Mssql mssql = new Mssql();
 
+        /** YStream tuning (v1.9.0) — only consulted when a project runs YSTREAM_CDC. */
+        private final Ystream ystream = new Ystream();
+
         @Getter
         @Setter
         public static class Logminer {
@@ -905,6 +921,39 @@ public class SyncProperties {
              * position. Anything else is read as {@code skip}.
              */
             private String missingLobPolicy = "skip";
+            /**
+             * Fold several source transactions into one target commit (opt-in, default off
+             * until validated against real Oracle/DM instances). The group folds by primary
+             * key across transactions (later operation wins) and advances the SCN to the
+             * group's last commit; a failure replays the whole group idempotently.
+             */
+            private boolean groupCommit = false;
+            /** Source transactions per group before an immediate commit. */
+            private int groupCommitTransactions = 16;
+            /** Net rows per group before an immediate commit; 0 disables the row bound. */
+            private long groupCommitMaxRows = 20_000L;
+        }
+
+        @Getter
+        @Setter
+        public static class Ystream {
+            /**
+             * Fold several source transactions into one target commit (opt-in, default off
+             * until validated against a real YStream). Savepoints stay inside a single
+             * source transaction, so this only changes the commit/position cadence.
+             */
+            private boolean groupCommit = false;
+            /** Source transactions per group before an immediate commit. */
+            private int groupCommitTransactions = 16;
+            /** Net rows per group before an immediate commit; 0 disables the row bound. */
+            private long groupCommitMaxRows = 20_000L;
+            /**
+             * Maximum quiet time before a partial group is committed at the next stream
+             * checkpoint. YStream keeps the stream open for hours, so without this a group
+             * that never reaches its transaction/row bound would wait indefinitely. 0 flushes
+             * at every checkpoint.
+             */
+            private long groupCommitFlushMs = 1_000L;
         }
 
         @Getter

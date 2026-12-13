@@ -112,6 +112,8 @@ public final class CdcConsumer implements ManagedCdcConsumer {
     private final Object groupLock = new Object();
     private CdcTargetTransaction groupTarget;
     private CdcPositionMark groupMark;
+    /** Rows of every folded transaction, net by primary key, applied once at flush. */
+    private final CdcTransactionBuffer groupBuffer = new CdcTransactionBuffer();
     private List<CdcEventStreamHandler.TableChange> groupLastChanges = List.of();
     private int groupTxns;
     private long groupRows;
@@ -709,7 +711,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         }
         CdcEventStreamHandler handler = new CdcEventStreamHandler(
                 ctx.getConfig(), ctx.getSourceSchema(), supplier, new CdcRowMapper(), stats,
-                client::getGtidSet, sink, spillStore(),
+                new GtidSetCache(client::getGtidSet), sink, spillStore(),
                 properties.getLob().getCdcSpillThresholdBytes(),
                 CdcBudgetEscalation.budgetFor(project.getId(), properties),
                 (db, sql, file, position) -> {
@@ -784,6 +786,12 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             }
             if (mysqlGroupCommit) {
                 synchronized (groupLock) {
+                    if (groupPoisoned) {
+                        // The open group was rolled back; this empty transaction's mark is
+                        // ahead of rows that still need replaying. Never persist it.
+                        disconnectQuietly(client);
+                        return;
+                    }
                     if (groupTarget != null) {
                         try {
                             flushGroupLocked();
@@ -916,7 +924,21 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             }
         }
         try {
-            applyChanges(groupTarget, changes);
+            if (supplier.peekDdlSeen() && !groupBuffer.isEmpty()) {
+                // Pre-DDL rows are bound to the old binding. Apply them before folding
+                // post-DDL rows, or an old-binding DELETE could land after a new-binding
+                // UPSERT when the folded buffer is applied (upserts first, then deletes).
+                applyFolded(groupTarget);
+            }
+            if (containsLobValue(changes)) {
+                // A spilled value's file is released when the handler's transaction buffer
+                // ends; it must be bound before this call returns, so this transaction is
+                // applied directly after flushing the rows folded so far.
+                applyFolded(groupTarget);
+                applyChanges(groupTarget, changes);
+            } else {
+                foldIntoGroup(changes);
+            }
         } catch (SQLException | RuntimeException e) {
             rollbackGroupQuietly();
             groupPoisoned = true;
@@ -938,6 +960,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         }
         groupTarget = null;
         try {
+            applyFolded(target);
             target.commit();
         } catch (SQLException | RuntimeException e) {
             try {
@@ -973,6 +996,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
 
     private void resetGroup() {
         groupTarget = null;
+        groupBuffer.clear();
         groupMark = null;
         groupLastChanges = List.of();
         groupLayouts = new java.util.LinkedHashMap<>();
@@ -991,6 +1015,53 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             }
         }
         resetGroup();
+    }
+
+    /** Folds one source transaction into the group's net-by-primary-key buffer. */
+    private void foldIntoGroup(List<CdcEventStreamHandler.TableChange> changes) {
+        for (CdcEventStreamHandler.TableChange change : changes) {
+            for (Map<String, Object> row : change.upserts()) {
+                groupBuffer.upsert(change.binding, row);
+            }
+            for (Map<String, Object> row : change.deletes()) {
+                groupBuffer.delete(change.binding, row);
+            }
+        }
+    }
+
+    /** Applies the folded rows to the open target transaction, then empties the buffer. */
+    private static void applyFolded(CdcTargetTransaction target,
+                                    CdcTransactionBuffer buffer) throws SQLException {
+        for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
+                : buffer.upserts().entrySet()) {
+            target.applyUpserts(e.getKey(), e.getValue());
+        }
+        for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
+                : buffer.deletes().entrySet()) {
+            target.applyDeletes(e.getKey(), e.getValue());
+        }
+        buffer.clear();
+    }
+
+    private void applyFolded(CdcTargetTransaction target) throws SQLException {
+        applyFolded(target, groupBuffer);
+    }
+
+    /**
+     * Whether a row carries a spilled/one-shot LOB: such a value must be bound before this
+     * transaction returns, because the handler releases its spill file right afterwards.
+     */
+    private boolean containsLobValue(List<CdcEventStreamHandler.TableChange> changes) {
+        for (CdcEventStreamHandler.TableChange change : changes) {
+            for (Map<String, Object> row : change.upserts()) {
+                for (Object value : row.values()) {
+                    if (value instanceof com.qqmu.jync.service.lob.LobValue) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     private static long rowCount(List<CdcEventStreamHandler.TableChange> changes) {
@@ -1348,6 +1419,34 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         private static final class ColumnDetails {
             private final Map<String, String> charsets = new LinkedHashMap<>();
             private final Map<String, CdcEnumDefinition> enums = new LinkedHashMap<>();
+        }
+    }
+
+    /**
+     * Throttles the GTID-set serialization. BinaryLogClient.getGtidSet() takes a lock and
+     * rebuilds the whole set string; the handler asks for it on every source transaction,
+     * while the position itself is persisted at most once per second. A cache older than
+     * that window is safe: a restart from an older GTID set can only replay idempotent
+     * transactions, never skip one.
+     */
+    private static final class GtidSetCache implements java.util.function.Supplier<String> {
+        private static final long TTL_MS = 1_000L;
+        private final java.util.function.Supplier<String> source;
+        private String value;
+        private long at;
+
+        GtidSetCache(java.util.function.Supplier<String> source) {
+            this.source = source;
+        }
+
+        @Override
+        public String get() {
+            long now = System.currentTimeMillis();
+            if (value == null || now - at >= TTL_MS) {
+                value = source.get();
+                at = now;
+            }
+            return value;
         }
     }
 }

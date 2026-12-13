@@ -111,7 +111,7 @@ class DataSourceManagerExtraParamsTest {
 
         String url = manager.buildJdbcUrl(c);
 
-        assertThat(url).endsWith(";lockTimeout=3000");
+        assertThat(url).contains(";lockTimeout=3000");
         assertThat(url).doesNotContain("autoDeserialize");
     }
 

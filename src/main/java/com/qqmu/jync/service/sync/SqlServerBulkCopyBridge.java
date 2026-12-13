@@ -129,7 +129,11 @@ public final class SqlServerBulkCopyBridge {
         private final List<Integer> types;
         private final List<int[]> precisionScale;
         private final Iterator<Map<String, Object>> iterator;
-        private Object[] current;
+        /**
+         * Reused across rows: the driver reads getRowData() and copies the cells before the
+         * next next() call, and a 20k-row segment otherwise allocates 20k short-lived arrays.
+         */
+        private final Object[] current;
         private final Set<Integer> ordinals = new HashSet<>();
 
         RowSource(List<String> columns, Map<String, Integer> typeByColumn,
@@ -141,6 +145,7 @@ public final class SqlServerBulkCopyBridge {
             this.precisionScale = columns.stream()
                     .map(c -> precisionScaleByColumn == null ? null : precisionScaleByColumn.get(c))
                     .toList();
+            this.current = new Object[columns.size()];
             for (int i = 1; i <= columns.size(); i++) {
                 ordinals.add(i);
             }
@@ -166,15 +171,13 @@ public final class SqlServerBulkCopyBridge {
                     return precisionOrScale(args, 1);
                 case "next":
                     if (!iterator.hasNext()) {
-                        current = null;
+                        java.util.Arrays.fill(current, null);
                         return false;
                     }
                     Map<String, Object> row = iterator.next();
-                    Object[] values = new Object[columns.size()];
                     for (int i = 0; i < columns.size(); i++) {
-                        values[i] = row.get(columns.get(i));
+                        current[i] = row.get(columns.get(i));
                     }
-                    current = values;
                     return true;
                 case "getRowData":
                     return current;
