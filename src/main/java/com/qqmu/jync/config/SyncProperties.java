@@ -473,6 +473,17 @@ public class SyncProperties {
 
     /** BulkCopy 段缓冲累计到该字节数就提前提交；0 = 只按批次行数切段。 */
     private long mssqlBulkSegmentBytes = 64L * 1024 * 1024;
+
+    /**
+     * 非空目标的全量装载走「暂存表 + 集合合并」（v2.8.0，PostgreSQL 优先）。默认关闭：
+     * 目标非空时不再逐行 upsert，而是 COPY 进一张 UNLOGGED 暂存表，再用一条
+     * {@code INSERT ... SELECT ... ON CONFLICT} 合并进目标。暂存表不需要 CREATE/DROP
+     * 权限时会自动回落到原有批量 upsert。
+     */
+    private boolean bulkMergeBaseline = false;
+
+    /** 表估算行数低于该值时仍走批量 upsert，不为小表建暂存表；0 = 不做行数门槛。 */
+    private long bulkMergeMinRows = 50_000L;
     /**
      * Oracle 基线的首趟 INSERT 捷径附加 /*+ APPEND_VALUES *&#47; 直接路径提示（仅原生
      * Oracle 预置、有主键）：绕过缓冲区缓存直写高水位线之上，大表基线可快数倍。提示是

@@ -242,6 +242,21 @@ public class DataSyncService {
         }
     }
 
+    /**
+     * A staging-table bulk merge cannot continue for this pass (COPY/materialization
+     * failure). Retryable: the chunk retry notices the broken table latch and replays the
+     * chunk through the established batched upsert.
+     */
+    private static final class StagingFallbackException extends SQLException {
+        StagingFallbackException(String message) {
+            super(message);
+        }
+
+        StagingFallbackException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
     private record CachedCopyLatch(CopyLatch latch, long at) {
     }
 
@@ -260,6 +275,146 @@ public class DataSyncService {
         CopyLatch latch = new CopyLatch();
         copyLatches.put(key, new CachedCopyLatch(latch, now));
         return latch;
+    }
+
+    /** Unique suffix for the transient UNLOGGED staging tables of a bulk-merge load. */
+    private static final java.util.concurrent.atomic.AtomicLong STAGING_SEQ =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /**
+     * Creates the per-pass staging table for a non-empty target: an UNLOGGED copy of the
+     * target's synced columns (types/collation inherited) with no keys or indexes. Returns
+     * null when the target refuses (no CREATE privilege, a column the target lost, a
+     * non-native PG fork); the caller then keeps the batched upsert for this pass.
+     */
+    private String createStagingTable(Connection targetConn, SyncContext ctx,
+                                      String targetTable, List<String> columns) {
+        try {
+            String name = stagingName(ctx, targetTable);
+            String sql = stagingCreateSql(ctx.getTargetDialect(), ctx.getTargetSchema(),
+                    name, targetTable, columns);
+            try (Statement st = targetConn.createStatement()) {
+                JdbcUtil.applyQueryTimeout(st, properties.getQueryTimeoutSeconds());
+                st.execute(sql);
+            }
+            log.info("Bulk-merge baseline of {} stages its rows in {}", targetTable, name);
+            return name;
+        } catch (SQLException | RuntimeException e) {
+            log.warn("Bulk-merge baseline for {} is unavailable ({}); using batched upsert",
+                    targetTable, e.getMessage());
+            return null;
+        }
+    }
+
+    /** The staging DDL: types/collation cloned from the target, no keys or indexes. */
+    static String stagingCreateSql(SqlDialect dialect, String schema, String stagingTable,
+                                   String targetTable, List<String> columns) {
+        String stage = dialect.qualify(schema, stagingTable);
+        String target = dialect.qualify(schema, targetTable);
+        String columnList = columns.stream().map(dialect::quoteIdentifier)
+                .collect(java.util.stream.Collectors.joining(", "));
+        return "CREATE UNLOGGED TABLE " + stage + " AS SELECT " + columnList + " FROM "
+                + target + " WITH NO DATA";
+    }
+
+    /**
+     * One set-based merge for a staged chunk: {@code INSERT ... SELECT ... ON CONFLICT (pk)
+     * DO UPDATE}. Non-PK unique conflicts still fail exactly like the row-wise upsert does.
+     */
+    private void mergeStagingTable(Connection targetConn, SyncContext ctx, String targetTable,
+                                   String stagingTable, List<String> columns,
+                                   List<String> pkColumns) throws SQLException {
+        String sql = stagingMergeSql(ctx.getTargetDialect(), ctx.getTargetSchema(), targetTable,
+                stagingTable, columns, pkColumns);
+        try (Statement st = targetConn.createStatement()) {
+            JdbcUtil.applyQueryTimeout(st, properties.getCopyTimeoutSeconds());
+            st.executeUpdate(sql);
+        }
+        ctx.requireLease();
+    }
+
+    /** The set-based merge statement; kept static so the SQL shape is unit-testable. */
+    static String stagingMergeSql(SqlDialect dialect, String schema, String targetTable,
+                                  String stagingTable, List<String> columns,
+                                  List<String> pkColumns) {
+        String target = dialect.qualify(schema, targetTable);
+        String stage = dialect.qualify(schema, stagingTable);
+        String columnList = columns.stream().map(dialect::quoteIdentifier)
+                .collect(java.util.stream.Collectors.joining(", "));
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        for (String pk : pkColumns) {
+            keys.add(pk.toUpperCase(java.util.Locale.ROOT));
+        }
+        String conflict = pkColumns.stream().map(dialect::quoteIdentifier)
+                .collect(java.util.stream.Collectors.joining(", "));
+        String updates = columns.stream()
+                .filter(column -> !keys.contains(column.toUpperCase(java.util.Locale.ROOT)))
+                .map(column -> dialect.quoteIdentifier(column) + " = EXCLUDED."
+                        + dialect.quoteIdentifier(column))
+                .collect(java.util.stream.Collectors.joining(", "));
+        return "INSERT INTO " + target + " (" + columnList + ") SELECT " + columnList
+                + " FROM " + stage + " ON CONFLICT (" + conflict + ")"
+                + (updates.isEmpty() ? " DO NOTHING" : " DO UPDATE SET " + updates);
+    }
+
+    /** Best-effort drop; a failed drop is retried by the next full load's cleanup. */
+    private void dropStagingTableQuietly(Connection targetConn, SyncContext ctx, String name) {
+        try (Statement st = targetConn.createStatement()) {
+            st.execute("DROP TABLE IF EXISTS "
+                    + ctx.getTargetDialect().qualify(ctx.getTargetSchema(), name));
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not drop staging table {} ({}); it will be cleaned on the next"
+                    + " full load", name, e.getMessage());
+        }
+    }
+
+    /**
+     * Drops this table's leftover staging tables before a new full load starts. Runs before
+     * any parallel worker exists, so it cannot remove a table another worker is using.
+     */
+    private void cleanupStagingTables(Connection targetConn, SyncContext ctx,
+                                      String targetTable) {
+        if (!properties.isBulkMergeBaseline() || ctx.getTargetConfig() == null
+                || ctx.getTargetConfig().effectiveType() != DatabaseType.POSTGRESQL
+                || ctx.getTargetDialect() == null) {
+            return;
+        }
+        String pattern = stagingPrefix(ctx, targetTable) + "%";
+        String schema = ctx.getTargetSchema();
+        String where = schema == null || schema.isBlank()
+                ? "schemaname = current_schema()" : "schemaname = ?";
+        List<String> stale = new ArrayList<>();
+        try (PreparedStatement ps = targetConn.prepareStatement(
+                "SELECT tablename FROM pg_tables WHERE " + where + " AND tablename LIKE ?")) {
+            int index = 1;
+            if (schema != null && !schema.isBlank()) {
+                ps.setString(index++, schema);
+            }
+            ps.setString(index, pattern);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    stale.add(rs.getString(1));
+                }
+            }
+        } catch (SQLException e) {
+            log.debug("Could not list stale staging tables for {}: {}",
+                    targetTable, e.getMessage());
+            return;
+        }
+        for (String name : stale) {
+            dropStagingTableQuietly(targetConn, ctx, name);
+        }
+    }
+
+    private static String stagingPrefix(SyncContext ctx, String targetTable) {
+        String hash = Integer.toHexString(
+                targetTable.toUpperCase(java.util.Locale.ROOT).hashCode());
+        return "jync_stage_" + ctx.projectId() + "_" + hash + "_";
+    }
+
+    private static String stagingName(SyncContext ctx, String targetTable) {
+        return stagingPrefix(ctx, targetTable)
+                + Long.toHexString(STAGING_SEQ.incrementAndGet());
     }
 
     /**
@@ -513,6 +668,10 @@ public class DataSyncService {
 
             if (isInitialLoad) {
                 result.initialLoad = true;
+                // A crash can leave an UNLOGGED staging table behind; drop this table's
+                // leftovers before any worker starts. Best-effort and only when the opt-in
+                // bulk merge is enabled for a PostgreSQL target.
+                cleanupStagingTables(targetConn, ctx, targetTable);
                 return fullLoad(sourceConn, targetConn, table, targetTable, strategy, ctx, result);
             }
             if (strategy.getKind() == CursorStrategy.Kind.FULL_COMPARE) {
@@ -680,12 +839,26 @@ public class DataSyncService {
         // the failed attempt cannot hold locks against the fresh connection. A hand-built
         // context without a provider keeps the old single attempt (and its original error).
         List<Object> loadParams = watermark != null ? List.of(upperBound) : List.of();
-        WriteStats stats = ctx.getConnectionProvider() == null
-                ? copyRows(sourceConn, targetConn, selectSql, loadParams, table, targetTable,
-                        ctx, null, null, fullLoadBatchSize(ctx), fullLoadFetchSize(ctx),
-                        insertFirst)
-                : copyFullLoadChunk(sourceConn, targetConn, selectSql, loadParams,
-                        table, targetTable, ctx, null, insertFirst).stats();
+        WriteStats stats;
+        if (ctx.getConnectionProvider() == null) {
+            try {
+                stats = copyRows(sourceConn, targetConn, selectSql, loadParams, table,
+                        targetTable, ctx, null, null, fullLoadBatchSize(ctx),
+                        fullLoadFetchSize(ctx), insertFirst, false, true);
+            } catch (StagingFallbackException e) {
+                // A hand-built context has no chunk retry to fall back on; replay the table
+                // through the established batched path instead.
+                log.warn("Staging bulk merge unavailable for {} ({}); retrying the table"
+                        + " through batched upsert", table.getName(), e.getMessage());
+                rollbackQuietly(targetConn);
+                stats = copyRows(sourceConn, targetConn, selectSql, loadParams, table,
+                        targetTable, ctx, null, null, fullLoadBatchSize(ctx),
+                        fullLoadFetchSize(ctx), insertFirst, false, false);
+            }
+        } else {
+            stats = copyFullLoadChunk(sourceConn, targetConn, selectSql, loadParams,
+                    table, targetTable, ctx, null, insertFirst).stats();
+        }
 
         result.rowsWritten = stats.read;
         // A full load counts every row it handed to the target as written, even when the
@@ -2161,7 +2334,7 @@ public class DataSyncService {
                 // table; only the first attempt keeps that shortcut.
                 WriteStats stats = copyRows(src, tgt, sql, params, table, targetTable, ctx,
                         pkColumns, sink, fullLoadBatchSize(ctx), fullLoadFetchSize(ctx),
-                        insertFirst && attempt == 0);
+                        insertFirst && attempt == 0, false, true);
                 return new ChunkCopy(stats, sink);
             } catch (SQLException e) {
                 quarantineIfUnusable(borrowed ? null : src, e);
@@ -2287,6 +2460,11 @@ public class DataSyncService {
     }
 
     static boolean isRetryableCopyFailure(Throwable failure) {
+        if (failure instanceof StagingFallbackException) {
+            // The chunk retry re-reads the page; the broken table latch makes it take the
+            // batched path, which is the whole point of the fallback.
+            return true;
+        }
         if (failure instanceof StopRequestedException
                 || failure instanceof LockLostException
                 || failure instanceof PoolContentionException) {
@@ -2552,7 +2730,7 @@ public class DataSyncService {
                                 int batchSize, int fetchSize, boolean insertFirst)
             throws SQLException {
         return copyRows(sourceConn, targetConn, selectSql, params, table, targetTable, ctx,
-                pkTrack, sink, batchSize, fetchSize, insertFirst, false);
+                pkTrack, sink, batchSize, fetchSize, insertFirst, false, false);
     }
 
     /**
@@ -2566,6 +2744,16 @@ public class DataSyncService {
                                 SyncContext ctx, List<String> pkTrack, PkCursor sink,
                                 int batchSize, int fetchSize, boolean insertFirst,
                                 boolean guardReplayedRows)
+            throws SQLException {
+        return copyRows(sourceConn, targetConn, selectSql, params, table, targetTable, ctx,
+                pkTrack, sink, batchSize, fetchSize, insertFirst, guardReplayedRows, false);
+    }
+
+    private WriteStats copyRows(Connection sourceConn, Connection targetConn, String selectSql,
+                                List<Object> params, TableMeta table, String targetTable,
+                                SyncContext ctx, List<String> pkTrack, PkCursor sink,
+                                int batchSize, int fetchSize, boolean insertFirst,
+                                boolean guardReplayedRows, boolean bulkMergeEligible)
             throws SQLException {
         SqlDialect targetDialect = ctx.getTargetDialect();
         List<String> pkColumns = table.getPrimaryKeys();
@@ -2678,9 +2866,31 @@ public class DataSyncService {
                 Set<String> blobColumns = blobColumnNames(targetConn, ctx, targetTable,
                         targetDialect, jdbcTypes);
 
+                // Non-empty target: COPY into an UNLOGGED staging table, then merge with one
+                // set-based ON CONFLICT. A failed staging attempt breaks the table latch and
+                // the caller retries the chunk through the established batched upsert.
+                String stagingTable = bulkMergeEligible && properties.isBulkMergeBaseline()
+                        && properties.isPgCopyBaseline()
+                        && !insertFirst && !pkColumns.isEmpty() && blobColumns.isEmpty()
+                        && ctx.getTargetConfig() != null
+                        && ctx.getTargetConfig().effectiveType() == DatabaseType.POSTGRESQL
+                        && (properties.getBulkMergeMinRows() <= 0
+                                || table.getApproximateRowCount() == null
+                                || table.getApproximateRowCount()
+                                        >= properties.getBulkMergeMinRows())
+                        && !copyLatch(ctx, targetTable).broken()
+                        && PgCopyBridge.available(targetConn,
+                                ctx.getTargetConfig().getType())
+                        ? createStagingTable(targetConn, ctx, targetTable, sqlColumns)
+                        : null;
+                String writeTable = stagingTable != null ? stagingTable : targetTable;
+                // The staging table is empty by construction, so the COPY/INSERT-first shape
+                // applies to it even though the real target already holds rows.
+                boolean insertFirstWrite = stagingTable != null || insertFirst;
+
                 // An INSERT has no match clause, so the key columns only decide that shape —
                 // the cursor and replay logic above keeps using the real key list.
-                List<String> statementKeys = insertFirst ? List.of() : sqlPkColumns;
+                List<String> statementKeys = insertFirstWrite ? List.of() : sqlPkColumns;
                 boolean emulateUpsert = pkColumns.isEmpty()
                         || (targetDialect instanceof GenericSqlDialect
                             && !((GenericSqlDialect) targetDialect).supportsNativeUpsert())
@@ -2726,14 +2936,14 @@ public class DataSyncService {
                 // replayable value from its spill file, or a one-shot value from the live
                 // stream up to sync.pg-copy-stream-lob-max-bytes, and spills anything larger
                 // for the batched fallback. The LOB policy stays as before.
-                String copyStatement = properties.isPgCopyBaseline() && insertFirst && !emulated
-                        && commitEachBatch && blobColumns.isEmpty()
+                String copyStatement = properties.isPgCopyBaseline() && insertFirstWrite
+                        && !emulated && commitEachBatch && blobColumns.isEmpty()
                         && ctx.getTargetConfig() != null
                         && PgCopyBridge.familySupported(ctx.getTargetConfig().getType())
                         && (ctx.getTargetConfig().effectiveType() == DatabaseType.POSTGRESQL
                                 || !PgCopyBridge.hasBinaryType(jdbcTypes))
                         && PgCopyBridge.available(targetConn, ctx.getTargetConfig().getType())
-                        ? targetDialect.getCopyInSql(ctx.getTargetSchema(), targetTable, sqlColumns)
+                        ? targetDialect.getCopyInSql(ctx.getTargetSchema(), writeTable, sqlColumns)
                         : null;
 
                 ColumnCleanser cleanser = ColumnCleanser.forTable(
@@ -2806,7 +3016,7 @@ public class DataSyncService {
                         ? writeWithPgCopy(targetConn, copySql, upsertSql, sqlColumns, bindOrder,
                                 typeByColumn, rs, readPlan, ctx, cleanser, pkTrack, sink,
                                 throughput, batchSize, spillSession, commitEachBatch,
-                                copyLatch(ctx, targetTable))
+                                copyLatch(ctx, targetTable), stagingTable != null)
                         : mssqlBulk
                             ? writeWithSqlServerBulk(targetConn, sqlColumns, bindOrder,
                                     typeByColumn, precisionScaleByColumn, rs, readPlan, ctx,
@@ -2825,9 +3035,24 @@ public class DataSyncService {
                     if (total.notice == null) {
                         total.notice = copySkipNotice != null ? copySkipNotice : bulkSkipNotice;
                     }
+                    if (stagingTable != null) {
+                        // The staging COPY segments have committed; one set-based merge now
+                        // moves the chunk into the real target. The following DROP rides in
+                        // the same transaction, committed by the pass's final commit.
+                        mergeStagingTable(targetConn, ctx, targetTable, stagingTable,
+                                sqlColumns, sqlPkColumns);
+                        dropStagingTableQuietly(targetConn, ctx, stagingTable);
+                        stagingTable = null;
+                    }
                 } finally {
                     if (spillSession != null) {
                         spillSession.close();
+                    }
+                    if (stagingTable != null) {
+                        // A failed pass leaves the staging table behind only if the drop
+                        // cannot run on an aborted transaction; the next full load's
+                        // cleanup removes it.
+                        dropStagingTableQuietly(targetConn, ctx, stagingTable);
                     }
                 }
                 // INSERT-first has no upsert key, so the driver's affected count cannot be
@@ -3732,7 +3957,7 @@ public class DataSyncService {
                                        ColumnCleanser cleanser, List<String> pkTrack,
                                        PkCursor sink, ThroughputMeter throughput, int batchSize,
                                        LobSpillSession spillSession, boolean commitEachBatch,
-                                       CopyLatch copyLatch)
+                                       CopyLatch copyLatch, boolean stagingMode)
             throws SQLException {
         WriteStats stats = new WriteStats();
         List<byte[]> lines = new ArrayList<>(batchSize);
@@ -3776,6 +4001,10 @@ public class DataSyncService {
                     latch.breakCopy("a streamed LOB value exceeds"
                             + " sync.pg-copy-stream-lob-max-bytes or is not replayable");
                     renderedBytes = 0L;
+                    if (stagingMode) {
+                        throw new StagingFallbackException("staging COPY could not"
+                                + " materialize a streamed value: " + latch.breakReason());
+                    }
                     stats.notice = "PG COPY was disabled for the rest of this table ("
                             + latch.breakReason() + "); rows fall back to batched upsert";
                     log.warn("PG COPY disabled for project {}: {}", ctx.projectId(),
@@ -3790,7 +4019,7 @@ public class DataSyncService {
                 boolean attempted = !latch.broken();
                 boolean ok = flushCopySegment(targetConn, copySql, upsertSql, lines, buffered,
                         spare, bindOrder, typeByColumn, stats, ctx, throughput, commitEachBatch,
-                        latch.broken());
+                        latch.broken(), latch, stagingMode);
                 renderedBytes = 0L;
                 if (attempted) {
                     if (ok) {
@@ -3810,7 +4039,7 @@ public class DataSyncService {
             boolean attempted = !latch.broken();
             boolean ok = flushCopySegment(targetConn, copySql, upsertSql, lines, buffered, spare,
                     bindOrder, typeByColumn, stats, ctx, throughput, commitEachBatch,
-                    latch.broken());
+                    latch.broken(), latch, stagingMode);
             if (attempted) {
                 if (ok) {
                     latch.recordSuccess();
@@ -3836,7 +4065,8 @@ public class DataSyncService {
                                   List<Map<String, Object>> spare,
                                   List<String> bindOrder, Map<String, Integer> typeByColumn,
                                   WriteStats stats, SyncContext ctx, ThroughputMeter throughput,
-                                  boolean commitEachBatch, boolean copyBroken)
+                                  boolean commitEachBatch, boolean copyBroken,
+                                  CopyLatch copyLatch, boolean stagingMode)
             throws SQLException {
         long start = System.nanoTime();
         if (!copyBroken) {
@@ -3857,6 +4087,13 @@ public class DataSyncService {
                 // failed (never committed) segment is rewound — exactly what the buffer re-binds.
                 if (!targetConn.getAutoCommit()) {
                     targetConn.rollback();
+                }
+                if (stagingMode) {
+                    // A staging write has no meaningful upsert fallback; break the table
+                    // latch so the chunk retry takes the established batched path.
+                    copyLatch.breakCopy("staging COPY segment failed: " + e.getMessage());
+                    throw new StagingFallbackException(
+                            "staging COPY segment failed: " + e.getMessage(), e);
                 }
                 copied = false;
             }
