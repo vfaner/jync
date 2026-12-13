@@ -1,6 +1,7 @@
 package com.qqmu.jync.config;
 
 import java.io.IOException;
+import java.util.regex.Pattern;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -621,13 +622,20 @@ public class SecurityConfig {
 
         @Override
         public void saveRequest(HttpServletRequest request, HttpServletResponse response) {
+            // Polling fragments are not pages: resuming one after sign-in renders a bare card
+            // with no layout or CSS (the ".../cdc-card?continue" report). Only a top-level
+            // document navigation is worth resuming.
+            if (!isResumableNavigation(request) || isFragmentUrl(request.getRequestURI())) {
+                return;
+            }
             this.delegate.saveRequest(request, response);
         }
 
         @Override
         public SavedRequest getRequest(HttpServletRequest request, HttpServletResponse response) {
             SavedRequest saved = this.delegate.getRequest(request, response);
-            if (saved != null && carriesDeniedFlag(saved.getRedirectUrl())) {
+            if (saved != null && (carriesDeniedFlag(saved.getRedirectUrl())
+                    || isFragmentUrl(saved.getRedirectUrl()))) {
                 this.delegate.removeRequest(request, response);
                 return null;
             }
@@ -644,6 +652,56 @@ public class SecurityConfig {
         public void removeRequest(HttpServletRequest request, HttpServletResponse response) {
             this.delegate.removeRequest(request, response);
         }
+    }
+
+    /** Polling fragment paths: they render a card, never a full page shell. */
+    private static final Pattern FRAGMENT_PATH = Pattern.compile(
+            ".*/projects/\\d+/(?:cdc-card|full-load-card|mq-card|fanout-status)"
+                    + "|.*/dashboard/(?:resource-gauges|live-stats|activity-feed|activity-series)"
+                    + "|.*/etl-workflow/runs/\\d+/card"
+                    + "|.*/etl-workflow/\\d+/trend-card");
+
+    /**
+     * True when this request is worth resuming after sign-in: a top-level document navigation.
+     * The project and dashboard cards poll fragment endpoints every few seconds with fetch();
+     * when a session expires mid-poll, saving that request made login land on a bare fragment
+     * (no layout, no CSS) at {@code .../cdc-card?continue}. Browsers mark polls with
+     * {@code Sec-Fetch-Mode != navigate} or a non-HTML {@code Accept}, so they are skipped.
+     */
+    static boolean isResumableNavigation(HttpServletRequest request) {
+        if (!"GET".equalsIgnoreCase(request.getMethod())) {
+            return false;
+        }
+        String mode = request.getHeader("Sec-Fetch-Mode");
+        if (mode != null && !"navigate".equalsIgnoreCase(mode)) {
+            return false;
+        }
+        String accept = request.getHeader("Accept");
+        return accept == null || accept.contains("text/html");
+    }
+
+    /** Whether the URL points at a polling fragment rather than a page that renders a shell. */
+    static boolean isFragmentUrl(String url) {
+        if (url == null) {
+            return false;
+        }
+        String path = url;
+        int cut = path.length();
+        int query = path.indexOf('?');
+        if (query >= 0 && query < cut) {
+            cut = query;
+        }
+        int fragment = path.indexOf('#');
+        if (fragment >= 0 && fragment < cut) {
+            cut = fragment;
+        }
+        path = path.substring(0, cut);
+        int scheme = path.indexOf("://");
+        if (scheme >= 0) {
+            int slash = path.indexOf('/', scheme + 3);
+            path = slash >= 0 ? path.substring(slash) : "/";
+        }
+        return FRAGMENT_PATH.matcher(path).matches();
     }
 
     /**

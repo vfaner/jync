@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.test.context.TestPropertySource;
@@ -846,5 +847,34 @@ class SecurityConfigTest {
     @Test
     void theLoopbackDrainEndpointIsReachableWithoutAFormToken() throws Exception {
         assertThat(statusOf(post("/api/cluster/drain"))).isEqualTo(404);
+    }
+
+    // ── 登录保存请求：不保存轮询片段 ──────────────────────────────────
+
+    /**
+     * A card poll must never become the post-login landing page. The detail page refreshes
+     * /projects/{id}/cdc-card every five seconds with fetch(); when the session expires, the
+     * saved request used to send the operator back to a bare fragment (no layout, no CSS) at
+     * ".../cdc-card?continue".
+     */
+    @Test
+    void aFragmentPollIsNotSavedAsThePostLoginDestination() {
+        MockHttpServletRequest poll = new MockHttpServletRequest("GET", "/projects/3/cdc-card");
+        poll.addHeader("Accept", "*/*");
+        poll.addHeader("Sec-Fetch-Mode", "cors");
+        assertThat(SecurityConfig.isResumableNavigation(poll)).isFalse();
+
+        MockHttpServletRequest page = new MockHttpServletRequest("GET", "/projects/3");
+        page.addHeader("Accept", "text/html");
+        page.addHeader("Sec-Fetch-Mode", "navigate");
+        assertThat(SecurityConfig.isResumableNavigation(page)).isTrue();
+
+        assertThat(SecurityConfig.isFragmentUrl(
+                "http://localhost:8081/projects/3/cdc-card?continue")).isTrue();
+        assertThat(SecurityConfig.isFragmentUrl(
+                "https://host/jync/dashboard/live-stats?range=24h")).isTrue();
+        assertThat(SecurityConfig.isFragmentUrl(
+                "https://host/jync/etl-workflow/runs/9/card")).isTrue();
+        assertThat(SecurityConfig.isFragmentUrl("https://host/jync/projects/3")).isFalse();
     }
 }
