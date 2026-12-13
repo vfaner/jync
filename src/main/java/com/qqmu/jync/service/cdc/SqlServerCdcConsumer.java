@@ -1408,6 +1408,10 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             if (!found.contains(name)) {
                 it.remove();
                 knownCaptureInstanceStarts.remove(name);
+                // A disabled instance that is later re-created under a NEW name would
+                // otherwise leave this instance's bindings and column metadata cached
+                // forever; a same-name recreation overwrites, but a renamed one does not.
+                rowReadersByInstance.remove(name);
                 topologyChanged = true;
                 log.warn("SQLServer CDC for project {} no longer sees capture instance {} in"
                         + " cdc.change_tables — CDC was disabled for that table, or the table"

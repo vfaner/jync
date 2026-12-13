@@ -7,7 +7,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.qqmu.jync.dto.ChunkCheckpointStatusRow;
+import com.qqmu.jync.dto.ChunkCheckpointTableRow;
 import com.qqmu.jync.model.ChunkCheckpoint;
 
 @Transactional(readOnly = true)
@@ -23,11 +23,26 @@ public interface ChunkCheckpointRepository extends JpaRepository<ChunkCheckpoint
     /** Every in-flight load of the project, for the detail page's progress panel. */
     List<ChunkCheckpoint> findByProjectId(Long projectId);
 
-    /** Status-panel projection: no resume LOBs. */
-    @Query("select new com.qqmu.jync.dto.ChunkCheckpointStatusRow(c.tableName, c.rangeIndex, "
-            + "c.chunkIndex, c.rowsCopied, c.status, c.updatedAt) from ChunkCheckpoint c "
-            + "where c.projectId = :projectId")
-    List<ChunkCheckpointStatusRow> findStatusRowsByProjectId(@Param("projectId") Long projectId);
+    /**
+     * Status panel, aggregated in the database: one row per table instead of one per
+     * committed chunk. The negative chunk index of a keyless walk's pre-first-page marker is
+     * filtered out (it commits no rows and must not advance the panel).
+     */
+    @Query("select new com.qqmu.jync.dto.ChunkCheckpointTableRow(c.tableName, "
+            + "sum(case when c.status = :rangeDone then 0L else 1L end), "
+            + "sum(case when c.status = :rangeDone then 1L else 0L end), "
+            + "sum(case when c.status = :chunk then coalesce(c.rowsCopied, 0) else 0 end), "
+            + "max(case when c.status = :keyless then coalesce(c.rowsCopied, 0) else 0 end), "
+            + "max(c.updatedAt), max(coalesce(c.rangeIndex, 0))) "
+            + "from ChunkCheckpoint c "
+            + "where c.projectId = :projectId "
+            + "and (c.chunkIndex is null or c.chunkIndex >= 0) "
+            + "group by c.tableName")
+    List<ChunkCheckpointTableRow> findTableSummariesByProjectId(
+            @Param("projectId") Long projectId,
+            @Param("chunk") String chunk,
+            @Param("rangeDone") String rangeDone,
+            @Param("keyless") String keyless);
 
     @Transactional
     void deleteByProjectIdAndTableName(Long projectId, String tableName);

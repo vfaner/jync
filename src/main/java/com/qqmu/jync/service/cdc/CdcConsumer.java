@@ -114,7 +114,6 @@ public final class CdcConsumer implements ManagedCdcConsumer {
     private CdcPositionMark groupMark;
     /** Rows of every folded transaction, net by primary key, applied once at flush. */
     private final CdcTransactionBuffer groupBuffer = new CdcTransactionBuffer();
-    private List<CdcEventStreamHandler.TableChange> groupLastChanges = List.of();
     private int groupTxns;
     private long groupRows;
     private ScheduledExecutorService groupTimer;
@@ -814,15 +813,14 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                         return;
                     }
                     if (groupTarget != null) {
-                        try {
-                            flushGroupLocked();
-                        } catch (Exception e) {
-                            // The group rolled back: advancing this empty transaction's
-                            // position would skip its rows forever. Drop the stream and
-                            // replay from the last persisted position instead.
-                            disconnectQuietly(client);
-                            return;
-                        }
+                        // The binlog is server-wide: an untracked transaction interleaved
+                        // with tracked ones used to force a target commit here, so a source
+                        // with other schemas/tables writing never accumulated a group at
+                        // all. Keep folding instead: the group's own timer and row/txn caps
+                        // still commit it, and skipping this empty mark cannot skip rows —
+                        // the group's final mark covers exactly what it commits, so a crash
+                        // replays from a position at or before those rows.
+                        return;
                     }
                 }
             }
@@ -967,7 +965,6 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             throw e;
         }
         groupMark = mark;
-        groupLastChanges = changes;
         groupLayouts.putAll(layoutSignatures(changes));
         groupTxns++;
         groupRows += rowCount(changes);
@@ -1019,7 +1016,6 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         groupTarget = null;
         groupBuffer.clear();
         groupMark = null;
-        groupLastChanges = List.of();
         groupLayouts = new java.util.LinkedHashMap<>();
         groupTxns = 0;
         groupRows = 0L;

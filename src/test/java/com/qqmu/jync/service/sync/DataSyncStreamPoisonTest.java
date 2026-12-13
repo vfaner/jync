@@ -42,7 +42,7 @@ class DataSyncStreamPoisonTest {
         when(conn.isClosed()).thenReturn(false);
         when(conn.isValid(2)).thenReturn(false);
 
-        DataSyncService.quarantineIfUnusable(conn, new SQLException("eof"));
+        DataSyncService.quarantineIfUnusable(conn);
 
         verify(conn).close();
     }
@@ -54,7 +54,7 @@ class DataSyncStreamPoisonTest {
         when(conn.isValid(2)).thenThrow(
                 new SQLException("Streaming result set is still active"));
 
-        DataSyncService.quarantineIfUnusable(conn, new SQLException("eof"));
+        DataSyncService.quarantineIfUnusable(conn);
 
         verify(conn).close();
     }
@@ -65,14 +65,14 @@ class DataSyncStreamPoisonTest {
         when(conn.isClosed()).thenReturn(false);
         when(conn.isValid(2)).thenReturn(true);
 
-        DataSyncService.quarantineIfUnusable(conn, new SQLException("eof"));
+        DataSyncService.quarantineIfUnusable(conn);
 
         verify(conn, never()).close();
     }
 
     @Test
     void quarantineIgnoresBorrowedConnectionsTheRetryAlreadyCloses() throws Exception {
-        DataSyncService.quarantineIfUnusable(null, new SQLException("eof"));
+        DataSyncService.quarantineIfUnusable(null);
         // no exception, nothing to verify: the borrowed pair is closed by the retry finally
     }
 }

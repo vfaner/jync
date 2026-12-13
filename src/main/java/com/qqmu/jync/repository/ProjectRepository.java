@@ -5,6 +5,7 @@ import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.Project;
@@ -26,6 +27,48 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
 
     @Query("select p.id as id, p.name as name from Project p")
     List<IdAndName> findAllIdAndName();
+
+    /**
+     * The list/overview scalars without the {@code sync_config} LOB. The dashboard polls
+     * every 10 s; loading every project's multi-KB config just to read name/id/description/
+     * enabled was the dominant metadata-store read.
+     */
+    interface ProjectView {
+        Long getId();
+
+        String getName();
+
+        String getDescription();
+
+        Boolean getEnabled();
+
+        java.time.Instant getUpdatedAt();
+
+        com.qqmu.jync.model.SyncSourceKind getSourceKind();
+
+        com.qqmu.jync.model.SyncTargetKind getTargetKind();
+    }
+
+    @Query("select p.id as id, p.name as name, p.description as description,"
+            + " p.enabled as enabled, p.updatedAt as updatedAt,"
+            + " p.sourceKind as sourceKind, p.targetKind as targetKind"
+            + " from Project p order by p.id")
+    List<ProjectView> findAllProjectViews();
+
+    /** Two scalars the metrics poll needs; avoids loading the sync_config LOB every 3 s. */
+    interface Access {
+        Boolean getEnabled();
+
+        String getOwnerUsername();
+    }
+
+    @Query("select p.enabled as enabled, p.ownerUsername as ownerUsername"
+            + " from Project p where p.id = :id")
+    Optional<Access> findAccessById(@Param("id") Long id);
+
+    /** The config JSON alone, for the dashboard's selected-table count on a cache miss. */
+    @Query("select p.syncConfig from Project p where p.id = :id")
+    String findSyncConfigById(@Param("id") Long id);
 
     /** Dropdown + ownership projection; avoids loading the large {@code sync_config} LOB. */
     interface IdNameOwner {

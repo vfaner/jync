@@ -223,6 +223,11 @@ class ProjectPerformanceViewTest {
         project.setTargetDbId(3L);
         project.setEnabled(enabled);
         when(projectService.findById(1L)).thenReturn(Optional.of(project));
+        var access = org.mockito.Mockito.mock(
+                com.qqmu.jync.repository.ProjectRepository.Access.class);
+        when(access.getEnabled()).thenReturn(enabled);
+        when(access.getOwnerUsername()).thenReturn("ops");
+        when(projectService.findAccess(1L)).thenReturn(Optional.of(access));
         when(databaseConfigService.findById(2L)).thenReturn(Optional.of(connection(2L, "src")));
         when(databaseConfigService.findById(3L)).thenReturn(Optional.of(connection(3L, "tgt")));
         when(metricsService.project(eq(1L), any())).thenAnswer(invocation -> {

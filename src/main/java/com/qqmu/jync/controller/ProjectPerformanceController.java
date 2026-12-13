@@ -73,18 +73,21 @@ public class ProjectPerformanceController {
     @ResponseBody
     public ResponseEntity<ProjectMetricsView> metrics(@PathVariable Long id,
                                                       @RequestParam(required = false) String range) {
-        Project project = projectService.findById(id).orElse(null);
-        if (project == null) {
+        // Scalars only: this endpoint is polled every few seconds and the entity would load
+        // the project's sync_config LOB each time.
+        com.qqmu.jync.repository.ProjectRepository.Access access =
+                projectService.findAccess(id).orElse(null);
+        if (access == null) {
             return ResponseEntity.notFound().build();
         }
-        AccessGuard.current().requireEditable(project.getOwnerUsername());
+        AccessGuard.current().requireEditable(access.getOwnerUsername());
         ProjectMetricsView view = metricsQueryService.project(id, MetricsRange.parse(range));
         // 与列表/详情同一条口径：ERROR 帽优先，否则 enabled ? RUNNING : STOPPED。不读采样里
         // 残留的 task.status RUNNING——干净停机后采样停更，最后一条仍是 RUNNING，会误显"正在运行"。
         SyncTask task = projectService.findTask(id).orElse(null);
         boolean err = task != null && task.getStatus() == TaskStatus.ERROR;
         String status = err ? TaskStatus.ERROR.name()
-                : (Boolean.TRUE.equals(project.getEnabled())
+                : (Boolean.TRUE.equals(access.getEnabled())
                         ? TaskStatus.RUNNING.name() : TaskStatus.STOPPED.name());
         return ResponseEntity.ok(new ProjectMetricsView(view.lastSample(), status,
                 view.series(), view.current(), view.changeShare(), view.hotObjects()));

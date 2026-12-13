@@ -266,6 +266,14 @@ public class OracleDialect extends AbstractSqlDialect {
      */
     private String preservedDmType(ColumnMeta column, DatabaseType sourceType) {
         String type = column.getTypeName().trim().toUpperCase(Locale.ROOT);
+        // DM's dictionary and tooling spell VARCHAR2 as VARCHAR. Keeping the native name
+        // (and the column's own length semantics) avoids the portable mapping's "1000
+        // characters or CLOB" rewrite, which widened byte-semantics columns and turned long
+        // ones into CLOBs the structure compare then reported as drift (and a CLOB cannot
+        // carry a primary or unique key).
+        if ("VARCHAR".equals(type.replaceAll("\\(\\d+\\)", "").trim())) {
+            return preservedNativeVarchar(column);
+        }
         if ("DATE".equals(type) && sourceType != DatabaseType.DM) {
             // Oracle DATE carries a time of day, DM DATE only the calendar day: widen so the
             // value survives instead of being truncated to midnight.
@@ -281,6 +289,16 @@ public class OracleDialect extends AbstractSqlDialect {
             return "DOUBLE PRECISION";
         }
         return preservedOracleType(column, false);
+    }
+
+    /**
+     * The native VARCHAR declaration for products whose dictionary spells VARCHAR2 that
+     * way (DM, and Yashan when it reports the name): the source length and its CHAR/BYTE
+     * qualifier are kept instead of falling into the portable 1000-character/CLOB rule.
+     */
+    protected static String preservedNativeVarchar(ColumnMeta column) {
+        int size = column.getSize() == null ? 0 : column.getSize();
+        return "VARCHAR(" + (size > 0 ? size : 4000) + charSemantics(column) + ")";
     }
 
     /** The native type for the Oracle-family types whose value binding is unchanged. */

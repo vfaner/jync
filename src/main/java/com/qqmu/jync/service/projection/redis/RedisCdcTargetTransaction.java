@@ -2,7 +2,6 @@ package com.qqmu.jync.service.projection.redis;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -49,8 +48,12 @@ public class RedisCdcTargetTransaction implements CdcTargetTransaction {
     private final RedisRowSerializer serializer;
     private final int maxCommandsPerTransaction;
 
-    /** Table name -> cleanser; the rules are static for the run, so one instance per table suffices. */
-    private final Map<String, ColumnCleanser> cleansers = new HashMap<>();
+    /**
+     * Table name -> cleanser. Owned by the run-scoped factory: a transaction object lives
+     * for one source transaction, so a per-instance map recompiled every table's regex
+     * rules for every transaction.
+     */
+    private final Map<String, ColumnCleanser> cleansers;
     /**
      * "database.table" -> the column names last seen, HASH mode only. Owned by the factory and
      * therefore shared by every transaction of one consumer run: a DDL cannot happen inside a
@@ -77,7 +80,19 @@ public class RedisCdcTargetTransaction implements CdcTargetTransaction {
     public RedisCdcTargetTransaction(SyncContext ctx, RedisTargetService targets,
                                      RedisProjectionWriter writer, CdcRuntimeStats stats,
                                      Map<String, Set<String>> hashColumnsByTable) {
-        this(ctx, resolveTarget(ctx, targets), writer, stats, hashColumnsByTable);
+        this(ctx, resolveTarget(ctx, targets), writer, stats, hashColumnsByTable,
+                new ConcurrentHashMap<>());
+    }
+
+    /**
+     * @param cleansers the run-scoped column-rule cache; the factory passes the same map to
+     *                  every transaction it opens
+     */
+    public RedisCdcTargetTransaction(SyncContext ctx, RedisTargetService targets,
+                                     RedisProjectionWriter writer, CdcRuntimeStats stats,
+                                     Map<String, Set<String>> hashColumnsByTable,
+                                     Map<String, ColumnCleanser> cleansers) {
+        this(ctx, resolveTarget(ctx, targets), writer, stats, hashColumnsByTable, cleansers);
     }
 
     /**
@@ -87,8 +102,16 @@ public class RedisCdcTargetTransaction implements CdcTargetTransaction {
     public RedisCdcTargetTransaction(SyncContext ctx, RedisTarget target,
                                      RedisProjectionWriter writer, CdcRuntimeStats stats,
                                      Map<String, Set<String>> hashColumnsByTable) {
+        this(ctx, target, writer, stats, hashColumnsByTable, new ConcurrentHashMap<>());
+    }
+
+    public RedisCdcTargetTransaction(SyncContext ctx, RedisTarget target,
+                                     RedisProjectionWriter writer, CdcRuntimeStats stats,
+                                     Map<String, Set<String>> hashColumnsByTable,
+                                     Map<String, ColumnCleanser> cleansers) {
         this.ctx = ctx;
         this.hashColumnsByTable = hashColumnsByTable;
+        this.cleansers = cleansers;
         this.writer = writer;
         this.stats = stats;
         this.target = target;

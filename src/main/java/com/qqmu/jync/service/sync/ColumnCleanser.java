@@ -29,6 +29,9 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public final class ColumnCleanser {
 
+    /** Immutable and thread-safe: one instance instead of one allocation per masked cell. */
+    private static final java.util.HexFormat HEX = java.util.HexFormat.of();
+
     /** Rules for one table, with column names and regexes resolved once per batch. */
     private record Rule(String column, ColumnRuleType type, String arg, String replacement,
                         Pattern pattern) {
@@ -329,7 +332,7 @@ public final class ColumnCleanser {
     private static String sha256Hex(String value) {
         MessageDigest digest = SHA256.get();
         digest.reset();
-        return HexFormat.of().formatHex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
+        return HEX.formatHex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
     }
 
     private static String findKey(Map<String, Object> row, String column) {

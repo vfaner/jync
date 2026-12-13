@@ -40,6 +40,16 @@ class PgCopyRendererTest {
     }
 
     @Test
+    void mysqlBitBytesBoundToANumericTargetGoOutAsTheNumber() {
+        // MySQL BIT(n>1) is read as a big-endian byte[] and the metadata maps the target
+        // column to an integer; COPY has no bind conversion, so the renderer must emit the
+        // decimal. The hex form made every COPY segment of such a table fail on the target.
+        String line = new String(PgCopyRenderer.renderRow(Map.of("v", new byte[]{0x05}),
+                List.of("v"), Map.of("v", Types.SMALLINT)), StandardCharsets.UTF_8);
+        assertThat(line.trim()).isEqualTo("5");
+    }
+
+    @Test
     void byteaGoesOutAsHexAndTemporalsAsIsoText() {
         String line = render(Map.of("a", 7, "b", "x", "c", new byte[]{0x0A, (byte) 0xFF},
                 "d", false, "e", java.sql.Timestamp.valueOf("2026-12-11 01:02:03.456")));

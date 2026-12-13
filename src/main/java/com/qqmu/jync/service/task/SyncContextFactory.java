@@ -425,6 +425,19 @@ public class SyncContextFactory {
         return parseConfig(project, objectMapper);
     }
 
+    /** Parses raw config JSON, for callers that fetched only the config column. */
+    public SyncConfig parseConfigJson(String json) {
+        if (json == null || json.isBlank()) {
+            return new SyncConfig();
+        }
+        try {
+            return objectMapper.readValue(json, SyncConfig.class);
+        } catch (Exception e) {
+            log.error("Could not parse a sync config; using defaults: {}", e.getMessage());
+            return new SyncConfig();
+        }
+    }
+
     /** Shared with the preview page: a corrupt config means defaults, never a dead page. */
     public static SyncConfig parseConfig(Project project, ObjectMapper objectMapper) {
         String json = project.getSyncConfig();

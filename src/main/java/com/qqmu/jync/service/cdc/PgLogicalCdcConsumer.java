@@ -955,7 +955,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                     // the local position moves with the same flush.
                                     groupCommitLsn = commitLsn;
                                 } else {
-                                    if (!tx.isEmpty()) {
+                                    boolean appliedRows = !tx.isEmpty();
+                                    if (appliedRows) {
                                         try {
                                             flushTransaction(projectId, commitLsn, tx);
                                         } catch (Exception e) {
@@ -976,9 +977,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                     // panel) stuck at the last committed transaction, and
                                     // after a slot recreation the gap check reads that
                                     // ancient LSN and reports a purge that never happened.
-                                    // Monotonic/equal is a no-op for the flushTransaction
-                                    // path above.
-                                    positionStore.advanceLsn(projectId, commitLsn);
+                                    // flushTransaction already advanced the position for a
+                                    // transaction that carried rows; advancing again is a
+                                    // string compare under the project monitor per commit.
+                                    if (!appliedRows) {
+                                        positionStore.advanceLsn(projectId, commitLsn);
+                                    }
                                     lastPositionLsn = commitLsn;
                                     if (CdcBudgetEscalation.installed() != null) {
                                         // A transaction landed: the retry allowance refills;

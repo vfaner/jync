@@ -1,6 +1,7 @@
 package com.qqmu.jync.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
@@ -117,7 +118,7 @@ class ProjectDetailCursorIndexViewTest {
         stubProject();
         when(projectService.findProgress(1L))
                 .thenReturn(List.of(cursor("EVENTS", "NONE")));
-        when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
+        when(projectService.findTableSyncStatuses(eq(1L), any(), any(), anyBoolean(), any())).thenReturn(List.of(
                 new ProjectService.TableSyncStatus("EVENTS", ProjectService.SyncState.COMPLETED,
                         1L, null, null, null, "NONE", "UPDATED", true, null,
                         ProjectService.IncrementalState.LIMITED)));
@@ -159,7 +160,7 @@ class ProjectDetailCursorIndexViewTest {
         when(projectService.findTask(1L)).thenReturn(Optional.empty());
         when(projectService.findProgress(1L))
                 .thenReturn(List.of(cursor("EVENTS"), cursor("LOGS")));
-        when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
+        when(projectService.findTableSyncStatuses(eq(1L), any(), any(), anyBoolean(), any())).thenReturn(List.of(
                 new ProjectService.TableSyncStatus("EVENTS", ProjectService.SyncState.COMPLETED,
                         1L, null, null, null, "TIMESTAMP", "UPDATED", true, null,
                         ProjectService.IncrementalState.PAUSED),

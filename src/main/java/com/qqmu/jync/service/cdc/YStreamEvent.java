@@ -93,12 +93,6 @@ public record YStreamEvent(Kind kind, Operation operation, String schema, String
 
     public static YStreamEvent row(Operation operation, String schema, String table,
                                    Map<String, Object> newValues, Map<String, Object> oldValues,
-                                   YStreamPosition position) {
-        return row(operation, schema, table, newValues, oldValues, position, 0L);
-    }
-
-    public static YStreamEvent row(Operation operation, String schema, String table,
-                                   Map<String, Object> newValues, Map<String, Object> oldValues,
                                    YStreamPosition position, long sourceTimeMillis) {
         return new YStreamEvent(Kind.DML, operation, schema, table, newValues, oldValues,
                 false, position, sourceTimeMillis);

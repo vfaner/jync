@@ -341,9 +341,10 @@ class PgLogicalCdcConsumerDrainTest {
         // 顺序钉死:目标落库 → 本地位点 → slot 确认。slot 位点取 COMMIT 行 LSN。
         InOrder order = inOrder(source, positionStore, advancePs);
         order.verify(source).setAutoCommit(false);
-        // flushTransaction persists the position, then the COMMIT branch persists it again
-        // (monotonic/idempotent) — both happen before the batched slot advance.
-        order.verify(positionStore, times(2)).advanceLsn(eq(1L), anyString());
+        // flushTransaction persists the position for a transaction that carried rows; the
+        // COMMIT branch only persists an empty transaction's LSN. Both precede the batched
+        // slot advance.
+        order.verify(positionStore, times(1)).advanceLsn(eq(1L), anyString());
         order.verify(advancePs).setString(eq(1), eq("jync_1"));
         order.verify(advancePs).setString(eq(2), eq("0/1002"));
         order.verify(advancePs).executeQuery();
@@ -375,8 +376,9 @@ class PgLogicalCdcConsumerDrainTest {
 
         assertThat(total).isEqualTo(6);
         assertThat(targetRowCount()).isEqualTo(2);
-        // Two persistence calls per transaction (flushTransaction + the COMMIT branch).
-        verify(positionStore, times(4)).advanceLsn(eq(1L), anyString());
+        // One persistence call per transaction that carried rows (flushTransaction); the
+        // COMMIT branch no longer advances the same LSN a second time.
+        verify(positionStore, times(2)).advanceLsn(eq(1L), anyString());
         verify(advancePs, times(1)).executeQuery();
         verify(advancePs).setString(2, "0/1005");
     }

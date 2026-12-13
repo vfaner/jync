@@ -378,7 +378,12 @@
     });
 
     applyProgressColumn();
-    refresh();
+    // The server-rendered card already carries the current state; a first fetch is only
+    // needed when something is (or may be) moving. A stopped project used to trigger one
+    // extra full fragment render per page open, for data that cannot have changed.
+    if (!document.hidden && (active || projectActive)) {
+      refresh();
+    }
   }
 
 

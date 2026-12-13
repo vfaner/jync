@@ -94,6 +94,9 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class DataSyncService {
 
+    /** Immutable and thread-safe: one instance instead of one allocation per binary cell. */
+    private static final java.util.HexFormat HEX_FORMAT = java.util.HexFormat.of();
+
     private final SyncProperties properties;
 
     /**
@@ -3057,7 +3060,7 @@ public class DataSyncService {
                         insertFirst && attempt == 0, false, true);
                 return new ChunkCopy(stats, sink);
             } catch (SQLException e) {
-                quarantineIfUnusable(borrowed ? null : src, e);
+                quarantineIfUnusable(borrowed ? null : src);
                 halveBatchOnPacketTooLarge(table, targetTable, ctx, e);
                 if (attempt + 1 >= maxAttempts || !isRetryableCopyFailure(e)) {
                     throw e;
@@ -3066,7 +3069,7 @@ public class DataSyncService {
                 log.warn("Full-load chunk of {} failed on attempt {} ({}); retrying on fresh"
                                 + " connections", table.getName(), attempt + 1, e.getMessage());
             } catch (RuntimeException e) {
-                quarantineIfUnusable(borrowed ? null : src, e);
+                quarantineIfUnusable(borrowed ? null : src);
                 halveBatchOnPacketTooLarge(table, targetTable, ctx, e);
                 if (attempt + 1 >= maxAttempts || !isRetryableCopyFailure(e)) {
                     throw e;
@@ -3162,7 +3165,7 @@ public class DataSyncService {
      * cycle. Probe the connection after such a failure; an unusable one is closed so the
      * cycle converges to a clean retry instead of cascading.
      */
-    static void quarantineIfUnusable(Connection conn, Throwable failure) {
+    static void quarantineIfUnusable(Connection conn) {
         if (conn == null) {
             return;
         }
@@ -3357,7 +3360,7 @@ public class DataSyncService {
      * the very first load, while column widths are already in the metadata snapshot.
      */
     int chunkSizeFor(TableMeta table) {
-        return chunkSizeFor(table, estimatedRowBytes(table));
+        return chunkSizeFor(estimatedRowBytes(table));
     }
 
     /**
@@ -3371,10 +3374,10 @@ public class DataSyncService {
             return properties.getChunkSize();
         }
         long rowBytes = actualRowBytes(table, sourceConn, ctx);
-        return chunkSizeFor(table, rowBytes > 0 ? rowBytes : estimatedRowBytes(table));
+        return chunkSizeFor(rowBytes > 0 ? rowBytes : estimatedRowBytes(table));
     }
 
-    private int chunkSizeFor(TableMeta table, long rowBytes) {
+    private int chunkSizeFor(long rowBytes) {
         int configured = properties.getChunkSize();
         if (configured <= 0 || !properties.isAdaptiveChunkSize() || rowBytes <= 0) {
             return configured;
@@ -5036,7 +5039,7 @@ public class DataSyncService {
             JdbcUtil.applyQueryTimeout(upsert, properties.getQueryTimeoutSeconds());
             // The bulk segment may hold many more rows than the row-wise apply batch;
             // execute it in apply-sized chunks (SQL Server's 2100-parameter limit).
-            int applyBatch = Math.max(1, fullLoadBatchSize(ctx));
+            int applyBatch = Math.max(1, fullLoadBatchSize(ctx, targetTable));
             int inBatch = 0;
             for (Map<String, Object> bufferedRow : buffered) {
                 JdbcRowMapper.bind(upsert, bufferedRow, bindOrder, typeByColumn,
@@ -5080,8 +5083,7 @@ public class DataSyncService {
         long bufferedBytes = 0L;
         // The row count alone cannot bound wide inline rows: a 2000-row buffer of
         // VARCHAR(65000) columns is hundreds of MB before the TSV is even rendered.
-        long segmentBytes = properties.getLob() == null ? 0L
-                : properties.getLob().getBatchMaxBytes();
+        long segmentBytes = properties.getMysqlLoadDataSegmentBytes();
         long mark = System.nanoTime();
         while (rs.next()) {
             JdbcRowMapper.readRowInto(rs, readPlan, ctx.effectiveSourceType(), row, spillSession);
@@ -5241,7 +5243,7 @@ public class DataSyncService {
                 targetTable, sqlColumns, List.of());
         try (PreparedStatement ps = targetConn.prepareStatement(insertSql)) {
             JdbcUtil.applyQueryTimeout(ps, properties.getQueryTimeoutSeconds());
-            int applyBatch = Math.max(1, fullLoadBatchSize(ctx));
+            int applyBatch = Math.max(1, fullLoadBatchSize(ctx, targetTable));
             int inBatch = 0;
             for (Map<String, Object> row : buffered) {
                 JdbcRowMapper.bind(ps, row, bindOrder, typeByColumn, ctx.getTargetDialect());
@@ -5304,7 +5306,7 @@ public class DataSyncService {
             // let the caller fall back to binds rather than write wrong data.
             if (targetType != null && isBinaryBindType(targetType)) {
                 // UNHEX in the LOAD DATA SET clause decodes this hex cell to the exact bytes.
-                out.append(java.util.HexFormat.of().formatHex(bytes));
+                out.append(HEX_FORMAT.formatHex(bytes));
                 return;
             }
             if (targetType != null && isNumericBindType(targetType)) {
@@ -5825,6 +5827,7 @@ public class DataSyncService {
         }
         try (PreparedStatement upsert = targetConn.prepareStatement(upsertSql)) {
             JdbcUtil.applyQueryTimeout(upsert, properties.getQueryTimeoutSeconds());
+            // PG COPY is never the MySQL packet-cap target, so the one-argument size is exact.
             int applyBatch = Math.max(1, fullLoadBatchSize(ctx));
             int inBatch = 0;
             for (Map<String, Object> bufferedRow : buffered) {
@@ -8371,10 +8374,6 @@ public class DataSyncService {
         try {
             executor.execute(ctx.getTargetDialect().getTruncateSql(ctx.getTargetSchema(),
                     targetTable), false);
-            if (ctx.getProject() != null) {
-                knownNonEmptyTargets.remove(ctx.projectId() + ":"
-                        + targetTable.toUpperCase(java.util.Locale.ROOT));
-            }
             log.info("Truncated target table {} before initial load", targetTable);
         } catch (SQLException e) {
             // TRUNCATE may be refused for a referenced table; DELETE is the fallback.
@@ -8385,6 +8384,13 @@ public class DataSyncService {
             executor.execute("DELETE FROM "
                     + ctx.getTargetDialect().qualify(ctx.getTargetSchema(), targetTable), false);
             log.info("Deleted all rows from target table {} before initial load", targetTable);
+        }
+        // Either path emptied the table, so the "proven non-empty" verdict must go too:
+        // leaving it behind silently kept the next load off the INSERT/COPY/BulkCopy fast
+        // path (the cache is only consulted, never re-probed, for the rest of the process).
+        if (ctx.getProject() != null) {
+            knownNonEmptyTargets.remove(ctx.projectId() + ":"
+                    + targetTable.toUpperCase(java.util.Locale.ROOT));
         }
         // The table is empty now, so any resume point describes rows that no longer exist.
         // Keeping them would let the next chunked load skip the ranges they mark as copied,

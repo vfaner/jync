@@ -747,12 +747,11 @@ public final class JdbcRowMapper {
             // integer target: decode it as the unsigned integer it represents. BIT(1)
             // may also arrive as a 1-byte array headed for a boolean column. Genuine
             // binary columns (BINARY/VARBINARY/BLOB) keep the raw bytes.
-            if (isNumericType(targetType)) {
-                ps.setObject(idx, new java.math.BigInteger(1, bytes));
-            } else if (targetType != null
-                    && (targetType == Types.BIT || targetType == Types.BOOLEAN)
-                    && bytes.length == 1) {
-                ps.setBoolean(idx, bytes[0] != 0);
+            Object decoded = decodeBitBytes(bytes, targetType);
+            if (decoded instanceof java.math.BigInteger integer) {
+                ps.setObject(idx, integer);
+            } else if (decoded instanceof Boolean flag) {
+                ps.setBoolean(idx, flag);
             } else if (blobTarget) {
                 // The catalog says this column is the A-compatibility blob type: the driver
                 // declares setBytes as bytea, and the server then decodes the payload as
@@ -1124,6 +1123,25 @@ public final class JdbcRowMapper {
     /** Boolean-like target columns: {@code BOOLEAN} and the {@code BIT} a MySQL source reports. */
     private static boolean isBooleanType(Integer jdbcType) {
         return jdbcType != null && (jdbcType == Types.BIT || jdbcType == Types.BOOLEAN);
+    }
+
+    /**
+     * The byte[] → numeric/boolean coercion the batch bind applies; the COPY and BulkCopy
+     * fast paths bypass {@link PreparedStatement}, so they share it instead of sending the
+     * raw BIT(n&gt;1) bytes to a numeric target (which failed every segment).
+     *
+     * @return the BigInteger/Boolean the target type expects, or null for a genuine binary
+     *         column that must keep its bytes
+     */
+    public static Object decodeBitBytes(byte[] bytes, Integer targetType) {
+        if (isNumericType(targetType)) {
+            return new java.math.BigInteger(1, bytes);
+        }
+        if (targetType != null && (targetType == Types.BIT || targetType == Types.BOOLEAN)
+                && bytes.length == 1) {
+            return bytes[0] != 0;
+        }
+        return null;
     }
 
     private static boolean isNumericType(Integer jdbcType) {

@@ -207,14 +207,14 @@ public class AlertEvaluator {
             return;
         }
         Locale locale = config.alertLocale();
-        dispatch(config, channels, message(event, locale), locale, alertEmailSubject(event, locale));
+        dispatch(config, channels, message(event, locale), alertEmailSubject(event, locale));
     }
 
     /**
      * Hands one announcement to every configured channel. Each channel is fire-and-forget in
      * its own notifier; one being down never keeps the other from receiving the alert.
      */
-    private void dispatch(AlertConfig config, Channels channels, String text, Locale locale,
+    private void dispatch(AlertConfig config, Channels channels, String text,
                           String emailSubject) {
         if (channels.webhookUrl() != null) {
             notifier.send(channels.webhookUrl(), config.formatOrDefault(),
@@ -263,7 +263,7 @@ public class AlertEvaluator {
             }
             state.setLastNotifiedAt(now);
         }
-        dispatch(config, channels, message(event, locale), locale, alertEmailSubject(event, locale));
+        dispatch(config, channels, message(event, locale), alertEmailSubject(event, locale));
     }
 
     /** Category + subject make the mailbox scannable; a generic "Alert" subject does not. */
@@ -299,7 +299,7 @@ public class AlertEvaluator {
                             display(state.getObjectKey())},
                     locale);
         }
-        dispatch(config, channels, recoveryText, locale,
+        dispatch(config, channels, recoveryText,
                 messages.getMessage("alert.email.recoverySubject",
                         new Object[]{categoryLabel(state.getCategory(), locale),
                                 state.getSubject() == null ? "-" : state.getSubject()},

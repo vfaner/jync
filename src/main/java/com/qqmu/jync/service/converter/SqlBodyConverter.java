@@ -594,7 +594,7 @@ public class SqlBodyConverter {
                     j++;
                 }
                 if (j < n && sql.charAt(j) == '(') {
-                    int close = findCloseParen(sql, j, from);
+                    int close = findCloseParen(sql, j);
                     if (close > 0) {
                         calls.add(new ConditionalCall(kind, i, j, close + 1));
                         i = close + 1;
@@ -634,7 +634,7 @@ public class SqlBodyConverter {
      * Given an open parenthesis at {@code open}, returns the index of the matching close
      * parenthesis, or -1 if none. Quote (single/double), comment and nesting aware.
      */
-    private int findCloseParen(String sql, int open, DatabaseType.DialectFamily from) {
+    private int findCloseParen(String sql, int open) {
         int depth = 0;
         int i = open;
         int n = sql.length();
@@ -961,7 +961,7 @@ public class SqlBodyConverter {
                     j++;
                 }
                 if (j < n && sql.charAt(j) == '(') {
-                    int close = findCloseParen(sql, j, DatabaseType.DialectFamily.GENERIC);
+                    int close = findCloseParen(sql, j);
                     if (close > 0) {
                         calls.add(new TypeCall(name, i, j, close + 1));
                         i = close + 1;
@@ -1638,7 +1638,7 @@ public class SqlBodyConverter {
         java.util.List<LastDayRewrite> rewrites = new ArrayList<>();
         while (m.find()) {
             int open = masked.indexOf('(', m.start());
-            int close = open < 0 ? -1 : findCloseParen(sql, open, from);
+            int close = open < 0 ? -1 : findCloseParen(sql, open);
             if (close < 0) {
                 continue;
             }

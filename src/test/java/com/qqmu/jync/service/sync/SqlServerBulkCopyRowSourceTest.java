@@ -54,6 +54,23 @@ class SqlServerBulkCopyRowSourceTest {
     }
 
     @Test
+    void bitBytesIntoANumericColumnBecomeTheNumber() throws Exception {
+        // MySQL BIT(n>1) arrives as byte[] while the column type says SMALLINT; a raw
+        // byte[] failed the driver's encoder for the whole segment.
+        SqlServerBulkCopyBridge.RowSource source = new SqlServerBulkCopyBridge.RowSource(
+                List.of("flag"),
+                Map.of("flag", Types.SMALLINT),
+                Map.of(),
+                List.of(Map.of("flag", new byte[]{0x05})));
+
+        Method next = ISQLServerBulkData.class.getMethod("next");
+        assertThat(source.invoke(null, next, new Object[0])).isEqualTo(true);
+        Method rowData = ISQLServerBulkData.class.getMethod("getRowData");
+        Object[] row = (Object[]) source.invoke(null, rowData, new Object[0]);
+        assertThat(row[0]).isEqualTo(java.math.BigInteger.valueOf(5));
+    }
+
+    @Test
     void aNullMapIsTolerated() throws Exception {
         SqlServerBulkCopyBridge.RowSource source = new SqlServerBulkCopyBridge.RowSource(
                 List.of("name"),

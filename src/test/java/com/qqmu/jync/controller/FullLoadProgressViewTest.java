@@ -1,6 +1,7 @@
 package com.qqmu.jync.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
@@ -101,7 +102,7 @@ class FullLoadProgressViewTest {
                 checkpoint(0, 1, ChunkCheckpoint.STATUS_CHUNK),
                 checkpoint(0, 2, ChunkCheckpoint.STATUS_CHUNK)))));
 
-                when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
+                when(projectService.findTableSyncStatuses(eq(1L), any(), any(), anyBoolean(), any())).thenReturn(List.of(
                 new ProjectService.TableSyncStatus("ITEMS", ProjectService.SyncState.IN_PROGRESS,
                         null, null, 300L, java.time.Instant.now())));
 
@@ -122,7 +123,7 @@ class FullLoadProgressViewTest {
                 checkpoint(0, 2, ChunkCheckpoint.STATUS_RANGE_DONE),
                 checkpoint(1, 0, ChunkCheckpoint.STATUS_CHUNK)))));
 
-                when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
+                when(projectService.findTableSyncStatuses(eq(1L), any(), any(), anyBoolean(), any())).thenReturn(List.of(
                 new ProjectService.TableSyncStatus("ITEMS", ProjectService.SyncState.IN_PROGRESS,
                         null, null, 300L, java.time.Instant.now())));
 
@@ -139,7 +140,7 @@ class FullLoadProgressViewTest {
                 checkpoint(0, 0, ChunkCheckpoint.STATUS_CHUNK),
                 checkpoint(0, 1, ChunkCheckpoint.STATUS_CHUNK)))));
 
-        when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
+        when(projectService.findTableSyncStatuses(eq(1L), any(), any(), anyBoolean(), any())).thenReturn(List.of(
                 new ProjectService.TableSyncStatus("ITEMS", ProjectService.SyncState.IN_PROGRESS,
                         null, null, 200L, java.time.Instant.now())));
 
@@ -176,7 +177,7 @@ class FullLoadProgressViewTest {
         config.setTables(new LinkedHashSet<>(List.of("ITEMS")));
         config.setObjectSelectionExplicit(true);
         when(projectService.loadConfig(any(Project.class))).thenReturn(config);
-        when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
+        when(projectService.findTableSyncStatuses(eq(1L), any(), any(), anyBoolean(), any())).thenReturn(List.of(
                 new ProjectService.TableSyncStatus("ITEMS", ProjectService.SyncState.IN_PROGRESS,
                         null, null, 8_300_000L, Instant.now())));
 
@@ -194,7 +195,7 @@ class FullLoadProgressViewTest {
     @Test
     void theFullProgressColumnIsHiddenWhenEveryVisibleValueIsOneHundred() throws Exception {
         stubDetail(Map.of());
-        when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
+        when(projectService.findTableSyncStatuses(eq(1L), any(), any(), anyBoolean(), any())).thenReturn(List.of(
                 new ProjectService.TableSyncStatus("ITEMS", ProjectService.SyncState.COMPLETED,
                         0L, null, null, null, null, null, null, null,
                         ProjectService.IncrementalState.PAUSED, null, null, false, 100, null)));
@@ -210,7 +211,7 @@ class FullLoadProgressViewTest {
     void anUnfinishedLoadAtOneHundredPercentDoesNotHideTheColumn() throws Exception {
         stubDetail(Map.of("ITEMS", ProjectService.FullLoadProgress.of(List.of(
                 checkpoint(0, 0, ChunkCheckpoint.STATUS_CHUNK)))));
-        when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
+        when(projectService.findTableSyncStatuses(eq(1L), any(), any(), anyBoolean(), any())).thenReturn(List.of(
                 new ProjectService.TableSyncStatus("ITEMS", ProjectService.SyncState.IN_PROGRESS,
                         0L, null, 300L, java.time.Instant.now(), null, null, null, null,
                         ProjectService.IncrementalState.NOT_STARTED, null, null, false, 100,
@@ -229,7 +230,7 @@ class FullLoadProgressViewTest {
     void theFullProgressColumnStaysVisibleForAnUnfinishedLoad() throws Exception {
         stubDetail(Map.of("ITEMS", ProjectService.FullLoadProgress.of(List.of(
                 checkpoint(0, 0, ChunkCheckpoint.STATUS_CHUNK)))));
-        when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
+        when(projectService.findTableSyncStatuses(eq(1L), any(), any(), anyBoolean(), any())).thenReturn(List.of(
                 new ProjectService.TableSyncStatus("ITEMS", ProjectService.SyncState.IN_PROGRESS,
                         0L, null, 300L, java.time.Instant.now(), null, null, null, null,
                         ProjectService.IncrementalState.NOT_STARTED, null, null, false, 22,
@@ -251,7 +252,7 @@ class FullLoadProgressViewTest {
     @Test
     void thePolledFragmentCarriesTheCursorColumnSoTheRowUpdatesWithoutAReload() throws Exception {
         stubDetail(Map.of());
-        when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
+        when(projectService.findTableSyncStatuses(eq(1L), any(), any(), anyBoolean(), any())).thenReturn(List.of(
                 new ProjectService.TableSyncStatus("COURSE",
                         ProjectService.SyncState.COMPLETED, 10L, java.time.Instant.now(),
                         null, null, "TIMESTAMP", "UPDATE_TIME", true, false,
@@ -286,7 +287,7 @@ class FullLoadProgressViewTest {
         completed.setObjectName("ITEMS");
         completed.setInitialLoadDone(true);
         when(projectService.findProgress(1L)).thenReturn(List.of(completed));
-        when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
+        when(projectService.findTableSyncStatuses(eq(1L), any(), any(), anyBoolean(), any())).thenReturn(List.of(
                 new ProjectService.TableSyncStatus("ITEMS", ProjectService.SyncState.COMPLETED,
                         null, null, null, null)));
 
@@ -302,7 +303,7 @@ class FullLoadProgressViewTest {
     @Test
     void theAllTablesStatusCardListsUnstartedTablesToo() throws Exception {
         stubDetail(Map.of());
-        when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
+        when(projectService.findTableSyncStatuses(eq(1L), any(), any(), anyBoolean(), any())).thenReturn(List.of(
                 new ProjectService.TableSyncStatus("DONE", ProjectService.SyncState.COMPLETED,
                         10L, java.time.Instant.now(), null, null),
                 new ProjectService.TableSyncStatus("TODO", ProjectService.SyncState.NOT_STARTED,
@@ -319,7 +320,7 @@ class FullLoadProgressViewTest {
     @Test
     void theFullLoadFragmentCarriesFreshStatusRowsAndSummaryForLiveRefresh() throws Exception {
         stubDetail(Map.of());
-        when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
+        when(projectService.findTableSyncStatuses(eq(1L), any(), any(), anyBoolean(), any())).thenReturn(List.of(
                 new ProjectService.TableSyncStatus("DONE", ProjectService.SyncState.COMPLETED,
                         10L, java.time.Instant.now(), null, null),
                 new ProjectService.TableSyncStatus("TODO", ProjectService.SyncState.NOT_STARTED,
@@ -345,7 +346,7 @@ class FullLoadProgressViewTest {
     void theMergedCardShowsBothStatesAndTheRowCountModalCoversUnstartedTables() throws Exception {
         stubDetail(Map.of());
         java.time.Instant now = java.time.Instant.now();
-        when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
+        when(projectService.findTableSyncStatuses(eq(1L), any(), any(), anyBoolean(), any())).thenReturn(List.of(
                 new ProjectService.TableSyncStatus("DONE", ProjectService.SyncState.COMPLETED,
                         10L, now, null, null, "TIMESTAMP", "UPDATED_AT", true, null,
                         ProjectService.IncrementalState.RUNNING),
@@ -398,7 +399,7 @@ class FullLoadProgressViewTest {
     @Test
     void theFirstChunkWindowShowsLoadingAndTheCurrentTableWithoutACheckpoint() throws Exception {
         stubDetail(Map.of());
-        when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
+        when(projectService.findTableSyncStatuses(eq(1L), any(), any(), anyBoolean(), any())).thenReturn(List.of(
                 new ProjectService.TableSyncStatus("COURSE", ProjectService.SyncState.IN_PROGRESS,
                         null, null, null, null)));
 
@@ -426,7 +427,7 @@ class FullLoadProgressViewTest {
         keyless.setObjectName("LOGS");
         keyless.setResumableLoad(false);
         when(projectService.findProgress(1L)).thenReturn(List.of(keyless));
-        when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
+        when(projectService.findTableSyncStatuses(eq(1L), any(), any(), anyBoolean(), any())).thenReturn(List.of(
                 new ProjectService.TableSyncStatus("LOGS", ProjectService.SyncState.COMPLETED,
                         null, null, null, null, null, null, false, null,
                         ProjectService.IncrementalState.RUNNING, null, null, false, null, null,
@@ -449,7 +450,7 @@ class FullLoadProgressViewTest {
     @Test
     void aSmallTableFastPathRowShowsNoResumeWarning() throws Exception {
         stubDetail(Map.of());
-        when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
+        when(projectService.findTableSyncStatuses(eq(1L), any(), any(), anyBoolean(), any())).thenReturn(List.of(
                 new ProjectService.TableSyncStatus("STUDENT", ProjectService.SyncState.COMPLETED,
                         null, null, null, null, null, null, false, null,
                         ProjectService.IncrementalState.RUNNING, null, null, false, null, null,
@@ -465,7 +466,7 @@ class FullLoadProgressViewTest {
     @Test
     void aLegacyRowWithoutReasonShowsNoWarning() throws Exception {
         stubDetail(Map.of());
-        when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
+        when(projectService.findTableSyncStatuses(eq(1L), any(), any(), anyBoolean(), any())).thenReturn(List.of(
                 new ProjectService.TableSyncStatus("OLD", ProjectService.SyncState.COMPLETED,
                         null, null, null, null, null, null, false, null,
                         ProjectService.IncrementalState.RUNNING)));

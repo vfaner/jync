@@ -621,14 +621,15 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
     private int drain(YStreamClientAdapter adapter) throws Exception {
         int applied = 0;
         while (running && !Thread.currentThread().isInterrupted()) {
-            // A healthy YStream stream stays open for hours, so the attach loop's own
-            // between-cycles scan would never run: checkpoints (event == null) are the
-            // only recurring pulse the drain gives us. The scan itself is throttled.
-            reconcileAutoSync(ctx.projectId(), activeServiceName);
             YStreamEvent event = adapter.next();
             if (event == null) {
-                // A check point tick: also the only pulse that can flush a partial group
-                // while the source is quiet (the stream stays open for hours).
+                // A check point tick: the only recurring pulse this long-lived stream gives
+                // us, so the between-cycles auto-sync scan runs here (it is throttled
+                // internally). It used to run before next(), i.e. once per row, which cost
+                // a string build and map/system-property lookups on the hot path.
+                reconcileAutoSync(ctx.projectId(), activeServiceName);
+                // Also the only pulse that can flush a partial group while the source is
+                // quiet (the stream stays open for hours).
                 flushGroupIfDue();
                 acknowledgeApplied(adapter);
                 continue;

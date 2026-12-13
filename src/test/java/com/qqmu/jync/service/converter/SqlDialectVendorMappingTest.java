@@ -85,10 +85,16 @@ class SqlDialectVendorMappingTest {
     }
 
     @Test
-    void db2TargetMapsDecfloatToDecimal() {
+    void db2TargetKeepsNativeDecfloatButOtherSourcesStillGetDecimal() {
+        // Same-family: the DECIMAL landing has no fractional scale, so it truncated
+        // DECFLOAT values; the native declaration keeps them exact.
         String mapped = new Db2Dialect().mapType(column(-100001, "DECFLOAT"), DatabaseType.DB2);
-        assertThat(mapped).startsWith("DECIMAL");
-        assertThat(mapped).doesNotContainIgnoringCase("DECFLOAT");
+        assertThat(mapped).startsWith("DECFLOAT");
+        // Cross-family keeps the portable landing.
+        String portable = new Db2Dialect().mapType(column(-100001, "DECFLOAT"),
+                DatabaseType.MYSQL);
+        assertThat(portable).startsWith("DECIMAL");
+        assertThat(portable).doesNotContainIgnoringCase("DECFLOAT");
     }
 
     /** A code no product table knows still must not name an invalid cross-family type. */

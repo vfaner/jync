@@ -44,6 +44,13 @@ public class CdcTargetTransactionFactory {
      * CDC transaction); this factory lives exactly as long as the run, so it can.
      */
     private final Map<String, Set<String>> hashColumnsByTable = new ConcurrentHashMap<>();
+    /**
+     * Table name -> compiled column rules, shared by every MQ/Redis transaction of this run.
+     * Those transactions live for one source transaction, so compiling the rules per
+     * transaction re-read every rule and recompiled every REGEX_REPLACE pattern.
+     */
+    private final Map<String, com.qqmu.jync.service.sync.ColumnCleanser> cleansersByTable =
+            new ConcurrentHashMap<>();
     /** Resolved for the life of this run: a target edit requires a consumer restart. */
     private volatile RedisTarget cachedRedisTarget;
     /** Opt-in run-scoped target connection (see {@link #setScopedConnection}). */
@@ -188,7 +195,7 @@ public class CdcTargetTransactionFactory {
                 cachedRedisTargetId = redisId;
             }
             return new RedisCdcTargetTransaction(ctx, redisTarget, redisWriter, stats,
-                    hashColumnsByTable);
+                    hashColumnsByTable, cleansersByTable);
         }
         if (project.getTargetKindOrDefault() == SyncTargetKind.KAFKA) {
             Long targetId = project.getTargetKafkaId();
@@ -208,7 +215,7 @@ public class CdcTargetTransactionFactory {
                             + " client bean; this factory was built without it");
                 }
                 return new com.qqmu.jync.service.kafka.RocketMqCdcTargetTransaction(
-                        ctx, target, rocketMqClients.producer(target), stats);
+                        ctx, target, rocketMqClients.producer(target), stats, cleansersByTable);
             }
             if (kafkaTargets == null || kafkaClients == null) {
                 throw new IllegalStateException("Kafka CDC targets need the Kafka target and"
@@ -219,7 +226,7 @@ public class CdcTargetTransactionFactory {
                         + project.getId());
             }
             return new KafkaCdcTargetTransaction(ctx, target,
-                    kafkaClients.producer(target), stats);
+                    kafkaClients.producer(target), stats, cleansersByTable);
         }
         if (scopedConnection) {
             return new JdbcCdcTargetTransaction(ctx, scopedConnection(ctx), stats,

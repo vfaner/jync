@@ -282,6 +282,16 @@ public class ProjectService {
         return projectRepository.findAllIdNameOwner();
     }
 
+    /** Enabled/owner scalars for the metrics poll; no config LOB. */
+    public Optional<ProjectRepository.Access> findAccess(Long id) {
+        return projectRepository.findAccessById(id);
+    }
+
+    /** List scalars for the Open API; paging/filtering happens on these, never on LOBs. */
+    public List<ProjectRepository.ProjectView> findAllProjectViews() {
+        return projectRepository.findAllProjectViews();
+    }
+
     /**
      * One page of projects for the list view, ordered by id so pagination is stable.
      * Loading everything and slicing in memory meant the list page read the whole table
@@ -3060,23 +3070,54 @@ public class ProjectService {
      * not finished"; the counts tell how far it got and whether it will resume.
      */
     public Map<String, FullLoadProgress> findFullLoadProgress(Long projectId) {
-        // Group case-insensitively: the rest of the status view already matches table names
-        // by upper case, and a checkpoint row left under another spelling would otherwise
-        // become a second entry — its rows counted twice in the summary while the table row
-        // showed only one of them.
-        Map<String, java.util.List<com.qqmu.jync.dto.ChunkCheckpointStatusRow>> byTable =
-                new LinkedHashMap<>();
+        // The database already summed each stored spelling (one row per table, not one per
+        // committed chunk); two spellings of the same table are merged here. Grouping
+        // case-insensitively matches the rest of the status view, so a checkpoint row left
+        // under another spelling cannot become a second entry whose rows are counted twice
+        // in the summary while the table row shows only one of them.
+        Map<String, TableAggregate> byTable = new LinkedHashMap<>();
         Map<String, String> displayNames = new LinkedHashMap<>();
-        for (com.qqmu.jync.dto.ChunkCheckpointStatusRow c
-                : checkpointRepository.findStatusRowsByProjectId(projectId)) {
-            String key = c.tableName() == null ? "" : c.tableName().toUpperCase(Locale.ROOT);
-            byTable.computeIfAbsent(key, k -> new ArrayList<>()).add(c);
-            displayNames.putIfAbsent(key, c.tableName());
+        for (com.qqmu.jync.dto.ChunkCheckpointTableRow row
+                : checkpointRepository.findTableSummariesByProjectId(projectId,
+                        com.qqmu.jync.model.ChunkCheckpoint.STATUS_CHUNK,
+                        com.qqmu.jync.model.ChunkCheckpoint.STATUS_RANGE_DONE,
+                        com.qqmu.jync.model.ChunkCheckpoint.STATUS_KEYLESS_CHUNK)) {
+            String key = row.tableName() == null ? "" : row.tableName().toUpperCase(Locale.ROOT);
+            TableAggregate agg = byTable.computeIfAbsent(key, k -> new TableAggregate());
+            agg.chunks += row.chunks() == null ? 0L : row.chunks();
+            agg.rangesDone += row.rangesDone() == null ? 0L : row.rangesDone();
+            agg.keyedRows += row.keyedRows() == null ? 0L : row.keyedRows();
+            long keylessRows = row.keylessRows() == null ? 0L : row.keylessRows();
+            if (keylessRows > agg.keylessRows) {
+                agg.keylessRows = keylessRows;
+            }
+            if (row.lastUpdatedAt() != null && (agg.lastUpdatedAt == null
+                    || row.lastUpdatedAt().isAfter(agg.lastUpdatedAt))) {
+                agg.lastUpdatedAt = row.lastUpdatedAt();
+            }
+            int maxRange = row.maxRangeIndex() == null ? 0 : row.maxRangeIndex();
+            if (maxRange > agg.maxRange) {
+                agg.maxRange = maxRange;
+            }
+            displayNames.putIfAbsent(key, row.tableName());
         }
         Map<String, FullLoadProgress> result = new LinkedHashMap<>();
-        byTable.forEach((key, rows) ->
-                result.put(displayNames.get(key), FullLoadProgress.ofStatusRows(rows)));
+        byTable.forEach((key, agg) -> result.put(displayNames.get(key),
+                new FullLoadProgress((int) Math.min(agg.chunks, Integer.MAX_VALUE),
+                        agg.maxRange + 1,
+                        (int) Math.min(agg.rangesDone, Integer.MAX_VALUE),
+                        agg.keyedRows + agg.keylessRows, agg.lastUpdatedAt)));
         return result;
+    }
+
+    /** Sums of one table's checkpoint rows, before the case-insensitive merge. */
+    private static final class TableAggregate {
+        private long chunks;
+        private long rangesDone;
+        private long keyedRows;
+        private long keylessRows;
+        private int maxRange;
+        private Instant lastUpdatedAt;
     }
 
     /** A row of the detail page's all-table status panel. */
@@ -3159,10 +3200,22 @@ public class ProjectService {
      */
     public List<TableSyncStatus> findTableSyncStatuses(Long projectId, SyncConfig config,
                                                        Map<String, FullLoadProgress> inFlight) {
+        Project project = projectRepository.findById(projectId).orElse(null);
+        return findTableSyncStatuses(projectId, config, inFlight,
+                project != null && Boolean.TRUE.equals(project.getEnabled()),
+                project == null ? null : project.getTargetDbId());
+    }
+
+    /**
+     * Same view with the two project scalars the view needs supplied by the caller. The
+     * detail page and its polling fragment already hold the project; re-reading it here
+     * loaded the {@code sync_config} LOB again on every 2–5 second poll.
+     */
+    public List<TableSyncStatus> findTableSyncStatuses(Long projectId, SyncConfig config,
+                                                       Map<String, FullLoadProgress> inFlight,
+                                                       boolean enabled, Long targetDbId) {
         Map<String, FullLoadProgress> loads = inFlight == null
                 ? findFullLoadProgress(projectId) : inFlight;
-        Project project = projectRepository.findById(projectId).orElse(null);
-        boolean enabled = project != null && Boolean.TRUE.equals(project.getEnabled());
         SyncTask task = taskStore.find(projectId).orElse(null);
         boolean taskError = task != null && task.getStatus() == TaskStatus.ERROR;
         boolean leaseHeld = task != null && task.getLockOwner() != null
@@ -3201,8 +3254,8 @@ public class ProjectService {
                     }
                 }
             }
-            if (project != null && project.getTargetDbId() != null) {
-                targetIds.add(project.getTargetDbId());
+            if (targetDbId != null) {
+                targetIds.add(targetDbId);
             }
             fanoutTargets = targetIds.size();
             for (com.qqmu.jync.model.FanoutProgress row
@@ -3236,6 +3289,17 @@ public class ProjectService {
         Map<String, FullLoadProgress> loadsByUpper = new LinkedHashMap<>();
         loads.forEach((table, load) ->
                 loadsByUpper.put(table.toUpperCase(Locale.ROOT), load));
+        // The external-dump table list is one long text; the per-table check used to split and
+        // upper-case it again for every selected table, which is O(tables²) on a 2000-table
+        // project polled every few seconds. Parse it once per call instead.
+        boolean externalBaselineAll = cdcPosition != null
+                && cdcPosition.externalBaselineIsAllTables();
+        Set<String> externalBaselineUpper = new java.util.HashSet<>();
+        if (cdcPosition != null && !externalBaselineAll) {
+            for (String coveredName : cdcPosition.externalBaselineTableNames()) {
+                externalBaselineUpper.add(coveredName.trim().toUpperCase(Locale.ROOT));
+            }
+        }
         Set<String> names = new java.util.LinkedHashSet<>(config.getTables());
         if (names.isEmpty()) {
             // A legacy project selected "all" and has no source metadata here; the progress
@@ -3264,7 +3328,8 @@ public class ProjectService {
             // classic/keyless reload may never create a checkpoint at all — do not keep
             // painting that table as externally seeded and complete while it is rewritten.
             boolean externalBaseline = load == null && !baselinePending && cdcPosition != null
-                    && cdcPosition.externalBaselineCovers(name)
+                    && (externalBaselineAll
+                            || externalBaselineUpper.contains(name.trim().toUpperCase(Locale.ROOT)))
                     && progress == null;
             // clearCursor deliberately keeps initialLoadDone (it must not re-arm truncate),
             // but nulls the cursor to request a full reload. Without this flag the table
@@ -3455,41 +3520,6 @@ public class ProjectService {
                     lastUpdatedAt = c.getUpdatedAt();
                 }
                 int range = c.getRangeIndex() == null ? 0 : c.getRangeIndex();
-                rangesSeen = Math.max(rangesSeen, range + 1);
-            }
-            return new FullLoadProgress(chunks, rangesSeen, rangesDone,
-                    keyedRows + keylessRows, lastUpdatedAt);
-        }
-
-        /** Same aggregation as {@link #of(List)} over the projection (no LOB columns). */
-        public static FullLoadProgress ofStatusRows(
-                java.util.List<com.qqmu.jync.dto.ChunkCheckpointStatusRow> rows) {
-            int chunks = 0;
-            int rangesDone = 0;
-            int rangesSeen = 0;
-            long keyedRows = 0;
-            long keylessRows = 0;
-            Instant lastUpdatedAt = null;
-            for (var c : rows) {
-                if (c.chunkIndex() != null && c.chunkIndex() < 0) {
-                    continue;
-                }
-                if (ChunkCheckpoint.STATUS_RANGE_DONE.equals(c.status())) {
-                    rangesDone++;
-                } else {
-                    chunks++;
-                }
-                if (ChunkCheckpoint.STATUS_KEYLESS_CHUNK.equals(c.status())) {
-                    keylessRows = Math.max(keylessRows,
-                            c.rowsCopied() == null ? 0L : c.rowsCopied());
-                } else if (ChunkCheckpoint.STATUS_CHUNK.equals(c.status())) {
-                    keyedRows += c.rowsCopied() == null ? 0L : c.rowsCopied();
-                }
-                if (c.updatedAt() != null
-                        && (lastUpdatedAt == null || c.updatedAt().isAfter(lastUpdatedAt))) {
-                    lastUpdatedAt = c.updatedAt();
-                }
-                int range = c.rangeIndex() == null ? 0 : c.rangeIndex();
                 rangesSeen = Math.max(rangesSeen, range + 1);
             }
             return new FullLoadProgress(chunks, rangesSeen, rangesDone,

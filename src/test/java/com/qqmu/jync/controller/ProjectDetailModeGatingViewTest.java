@@ -1,6 +1,7 @@
 package com.qqmu.jync.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -91,14 +92,14 @@ class ProjectDetailModeGatingViewTest {
             progress.setObjectType(ObjectType.TABLE);
             progress.setObjectName("orders");
             when(projectService.findProgress(1L)).thenReturn(List.of(progress));
-            when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of(
+            when(projectService.findTableSyncStatuses(eq(1L), any(), any(), anyBoolean(), any())).thenReturn(List.of(
                     new ProjectService.TableSyncStatus("orders",
                             ProjectService.SyncState.COMPLETED, 10L, null, null, null,
                             "TIMESTAMP", "UPDATED_AT", true, null,
                             ProjectService.IncrementalState.RUNNING)));
         } else {
             when(projectService.findProgress(1L)).thenReturn(List.of());
-            when(projectService.findTableSyncStatuses(eq(1L), any(), any())).thenReturn(List.of());
+            when(projectService.findTableSyncStatuses(eq(1L), any(), any(), anyBoolean(), any())).thenReturn(List.of());
         }
         return project;
     }

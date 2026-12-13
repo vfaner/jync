@@ -541,6 +541,14 @@ public class SyncProperties {
     private long mysqlLoadDataStreamLobMaxBytes = 8L * 1024 * 1024;
 
     /**
+     * LOAD DATA 段缓冲累计到该字节数就提前提交（除批次行数外的第二道切段条件），与
+     * {@link #pgCopySegmentBytes}/{@link #mssqlBulkSegmentBytes} 同口径。此前借用
+     * {@code sync.lob.batch-max-bytes}（默认 16 MB），运维为限制 CDC 事务内存调小它时
+     * 会连带把全量切成小段。0 = 只按批次行数切段。
+     */
+    private long mysqlLoadDataSegmentBytes = 64L * 1024 * 1024;
+
+    /**
      * 首次全量装载期间临时删除目标表的非唯一索引，装载结束后按原定义重建（v2.8.0，
      * 仅 PostgreSQL / KingbaseES 目标）。大表逐行维护二级索引是基线的主要开销之一；
      * 唯一/主键/排他索引和分区表不动，保证装载期间约束语义不变（表达式索引由

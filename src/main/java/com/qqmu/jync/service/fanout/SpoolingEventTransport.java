@@ -116,6 +116,13 @@ public final class SpoolingEventTransport implements EventTransport {
         private final Path logPath;
         private final Path offsetPath;
         private final RandomAccessFile spool;
+        /**
+         * Cached file length, maintained under the same monitor as every append/ack. The
+         * baseline publishes one event per row and used to call {@code spool.length()} (a
+         * stat syscall) for each of them; a multi-million-row baseline paid that per row per
+         * target. Only this class truncates the file, so the cache cannot drift.
+         */
+        private long size;
         private long readPosition;
         private long ackPosition;
         private volatile boolean closed;
@@ -154,6 +161,7 @@ public final class SpoolingEventTransport implements EventTransport {
                     Files.writeString(offsetPath, "0");
                 }
                 truncateIncompleteTail();
+                this.size = spool.length();
             } catch (IOException | RuntimeException e) {
                 try {
                     spool.close();
@@ -210,23 +218,24 @@ public final class SpoolingEventTransport implements EventTransport {
                 throw new IllegalStateException("subscription '" + group + "' is closed");
             }
             try {
-                long size = spool.length();
-                if (size + 4L + bytes.length > maxBytesPerTarget) {
+                long current = size;
+                if (current + 4L + bytes.length > maxBytesPerTarget) {
                     throw new IllegalStateException("fan-out spool for target '" + group
                             + "' reached its " + maxBytesPerTarget + "-byte cap; the target is"
                             + " too far behind (or dead) — fix it, then restart the group");
                 }
                 // Headroom warning: the cap failure arrives with no notice otherwise, and
                 // by then the target's spool must be reset and re-baselined.
-                if (!capWarned && size > maxBytesPerTarget * 4 / 5) {
+                if (!capWarned && current > maxBytesPerTarget * 4 / 5) {
                     capWarned = true;
                     log.warn("Fan-out spool for target '{}' passed 80% of its {}-byte cap"
                             + " ({} byte(s)); the target is falling behind", group,
-                            maxBytesPerTarget, size);
+                            maxBytesPerTarget, current);
                 }
-                spool.seek(size);
+                spool.seek(current);
                 spool.writeInt(bytes.length);
                 spool.write(bytes);
+                size = current + 4L + bytes.length;
                 // Wake a poller parked on the end of the file; without this every target
                 // worker would busy-spin at EOF instead of sleeping between records.
                 notifyAll();
@@ -334,13 +343,14 @@ public final class SpoolingEventTransport implements EventTransport {
                 }
                 // Caught up: the whole file is acknowledged, so truncating it cannot drop
                 // unread events and keeps a long-running spool from growing forever.
-                if (ackPosition == spool.length() && ackPosition > 0) {
+                if (ackPosition == size && ackPosition > 0) {
                     spool.setLength(0);
+                    size = 0;
                     readPosition = 0;
                     ackPosition = 0;
                     Files.writeString(offsetPath, "0");
                 }
-                if (capWarned && spool.length() < maxBytesPerTarget / 2) {
+                if (capWarned && size < maxBytesPerTarget / 2) {
                     capWarned = false;
                 }
             } catch (IOException e) {

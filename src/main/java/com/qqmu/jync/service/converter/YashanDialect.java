@@ -59,6 +59,9 @@ final class YashanDialect extends OracleDialect {
         if ("NCHAR".equals(key) || "NVARCHAR2".equals(key) || "XMLTYPE".equals(key)) {
             return null;
         }
+        if ("VARCHAR".equals(key)) {
+            return preservedNativeVarchar(column);
+        }
         return preservedOracleType(column, false);
     }
 

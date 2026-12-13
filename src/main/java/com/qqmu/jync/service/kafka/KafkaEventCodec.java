@@ -286,21 +286,6 @@ public final class KafkaEventCodec {
         json.append('}');
     }
 
-    private static void appendObject(StringBuilder json, Map<String, Object> values) {
-        json.append('{');
-        boolean first = true;
-        for (Map.Entry<String, Object> entry : values.entrySet()) {
-            if (!first) {
-                json.append(',');
-            }
-            first = false;
-            appendQuoted(json, entry.getKey());
-            json.append(':');
-            appendJson(json, entry.getValue());
-        }
-        json.append('}');
-    }
-
     static void appendJson(StringBuilder out, Object value) {
         if (value == null) {
             out.append("null");

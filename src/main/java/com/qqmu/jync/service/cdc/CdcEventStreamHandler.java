@@ -431,7 +431,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                 // position, so a later XA ROLLBACK left phantom rows with no replay path.
                 XAPrepareEventData prepare = event.getData();
                 if (prepare != null && !prepare.isOnePhase()) {
-                    prepareXaBranch(prepare.getGtrid(), prepare.getBqual());
+                    prepareXaBranch();
                 }
                 break;
             }
@@ -866,7 +866,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     }
 
     /** XA PREPARE control event (MySQL 8.0.30+); the COMMIT may arrive as a Query. */
-    private void prepareXaBranch(String gtrid, String bqual) {
+    private void prepareXaBranch() {
         if (xaPrepared) {
             throw xaOrderingFailure("a second XA branch is prepared while branch "
                     + describeBranch() + " is still prepared");

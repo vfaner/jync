@@ -37,7 +37,12 @@ public class KafkaCdcTargetTransaction implements CdcTargetTransaction {
     private final Producer<String, String> producer;
     private final CdcRuntimeStats stats;
     private final KafkaEventCodec codec = new KafkaEventCodec();
-    private final Map<String, ColumnCleanser> cleansers = new HashMap<>();
+    /**
+     * Table name -> cleanser. Owned by the run-scoped factory: a transaction object lives
+     * for one source transaction, so a per-instance map recompiled every table's regex
+     * rules for every transaction.
+     */
+    private final Map<String, ColumnCleanser> cleansers;
     private final AtomicReference<Exception> sendFailure = new AtomicReference<>();
     private final Map<String, Long> upsertsByTable = new HashMap<>();
     private final Map<String, Long> deletesByTable = new HashMap<>();
@@ -46,10 +51,21 @@ public class KafkaCdcTargetTransaction implements CdcTargetTransaction {
 
     public KafkaCdcTargetTransaction(SyncContext ctx, KafkaTarget target,
                                      Producer<String, String> producer, CdcRuntimeStats stats) {
+        this(ctx, target, producer, stats, new java.util.concurrent.ConcurrentHashMap<>());
+    }
+
+    /**
+     * @param cleansers the run-scoped column-rule cache; the factory passes the same map to
+     *                  every transaction it opens
+     */
+    public KafkaCdcTargetTransaction(SyncContext ctx, KafkaTarget target,
+                                     Producer<String, String> producer, CdcRuntimeStats stats,
+                                     Map<String, ColumnCleanser> cleansers) {
         this.ctx = ctx;
         this.target = target;
         this.producer = producer;
         this.stats = stats;
+        this.cleansers = cleansers;
     }
 
     @Override

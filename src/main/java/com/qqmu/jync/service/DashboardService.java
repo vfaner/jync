@@ -12,7 +12,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -78,7 +77,10 @@ public class DashboardService {
                 return cached;
             }
         }
-        com.qqmu.jync.dto.SyncConfig config = contextFactory.parseConfig(project);
+        // The project object here is a scalar projection, so the config JSON is fetched only
+        // on a cache miss (never on the steady-state poll).
+        com.qqmu.jync.dto.SyncConfig config = contextFactory.parseConfigJson(
+                id == null ? null : projectRepository.findSyncConfigById(id));
         SelectionInfo info = new SelectionInfo(updatedAt, config.getTables().size(),
                 config.isObjectSelectionExplicit());
         if (id != null && updatedAt != null) {
@@ -135,9 +137,19 @@ public class DashboardService {
                 etlTaskRepository.countByEnabledTrue() + etlBatchRepository.countByEnabledTrue());
         stats.setDatabaseCount(databaseConfigRepository.count());
 
-        // Ordered by id: both the selected-table counting and the first-five overview
-        // rows below depend on the order, and findAll() without a Sort is unspecified.
-        List<Project> projects = projectRepository.findAll(Sort.by("id"));
+        // Scalars only: the live dashboard used to select every project's sync_config LOB
+        // (tens of KB each) on every 10-second poll just to read id/name/description/enabled.
+        List<ProjectRepository.ProjectView> views = projectRepository.findAllProjectViews();
+        List<Project> projects = new ArrayList<>(views.size());
+        for (ProjectRepository.ProjectView view : views) {
+            Project project = new Project();
+            project.setId(view.getId());
+            project.setName(view.getName());
+            project.setDescription(view.getDescription());
+            project.setEnabled(view.getEnabled());
+            project.setUpdatedAt(view.getUpdatedAt());
+            projects.add(project);
+        }
 
         // Tracked-table counts for every project in ONE grouped query. Reused both for the
         // synced-tables total below and for the per-project overview rows, instead of issuing

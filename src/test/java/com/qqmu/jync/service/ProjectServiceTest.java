@@ -41,7 +41,7 @@ import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.model.SyncTargetKind;
-import com.qqmu.jync.dto.ChunkCheckpointStatusRow;
+import com.qqmu.jync.dto.ChunkCheckpointTableRow;
 import com.qqmu.jync.dto.ProgressStatusRow;
 import com.qqmu.jync.model.SyncProgress;
 import com.qqmu.jync.model.SyncTask;
@@ -120,19 +120,30 @@ class ProjectServiceTest {
         return p;
     }
 
+    /** Stubs the per-table checkpoint summary the status panel reads. */
+    private void stubCheckpoints(ChunkCheckpointTableRow... rows) {
+        when(checkpointRepository.findTableSummariesByProjectId(eq(1L),
+                eq(com.qqmu.jync.model.ChunkCheckpoint.STATUS_CHUNK),
+                eq(com.qqmu.jync.model.ChunkCheckpoint.STATUS_RANGE_DONE),
+                eq(com.qqmu.jync.model.ChunkCheckpoint.STATUS_KEYLESS_CHUNK)))
+                .thenReturn(java.util.List.of(rows));
+    }
+
+    private static ChunkCheckpointTableRow summary(String table, long chunks, long rangesDone,
+                                                   long keyedRows, int keylessRows,
+                                                   Instant updatedAt, int maxRange) {
+        return new ChunkCheckpointTableRow(table, chunks, rangesDone, keyedRows, keylessRows,
+                updatedAt, maxRange);
+    }
+
     // --- full-load progress (A5 UI panel) -------------------------------------------------
 
     @Test
     void fullLoadProgressGroupsCheckpointsPerTableAndCountsRanges() {
-        when(checkpointRepository.findStatusRowsByProjectId(1L)).thenReturn(java.util.List.of(
-                new ChunkCheckpointStatusRow("A", 0, 0, 2,
-                        com.qqmu.jync.model.ChunkCheckpoint.STATUS_CHUNK, java.time.Instant.now()),
-                new ChunkCheckpointStatusRow("A", 0, 1, 2,
-                        com.qqmu.jync.model.ChunkCheckpoint.STATUS_CHUNK, java.time.Instant.now()),
-                new ChunkCheckpointStatusRow("B", 0, 2, 0,
-                        com.qqmu.jync.model.ChunkCheckpoint.STATUS_RANGE_DONE, java.time.Instant.now()),
-                new ChunkCheckpointStatusRow("B", 1, 0, 2,
-                        com.qqmu.jync.model.ChunkCheckpoint.STATUS_CHUNK, java.time.Instant.now())));
+        java.time.Instant now = java.time.Instant.now();
+        stubCheckpoints(
+                summary("A", 2, 0, 4, 0, now, 0),
+                summary("B", 1, 1, 2, 0, now, 1));
 
         java.util.Map<String, ProjectService.FullLoadProgress> progress =
                 service.findFullLoadProgress(1L);
@@ -150,13 +161,10 @@ class ProjectServiceTest {
     @Test
     void theKeylessWalkMarkerIsNotCountedAsACommittedChunk() {
         // The keyless walk writes a marker (chunk index -1) before its first page so a crash
-        // there is not read as a target somebody else filled. It commits no rows, so the
-        // panel must not tell the user a chunk has landed.
-        when(checkpointRepository.findStatusRowsByProjectId(1L)).thenReturn(java.util.List.of(
-                new ChunkCheckpointStatusRow("EVENTS", 0, -1, 0,
-                        com.qqmu.jync.model.ChunkCheckpoint.STATUS_KEYLESS_CHUNK, java.time.Instant.now()),
-                new ChunkCheckpointStatusRow("EVENTS", 0, 0, 2,
-                        com.qqmu.jync.model.ChunkCheckpoint.STATUS_KEYLESS_CHUNK, java.time.Instant.now())));
+        // there is not read as a target somebody else filled. The repository query filters
+        // that marker out (see ChunkCheckpointSummaryTest); this checks that the remaining
+        // cumulative offset is reported as-is rather than summed.
+        stubCheckpoints(summary("EVENTS", 1, 0, 0, 2, java.time.Instant.now(), 0));
 
         java.util.Map<String, ProjectService.FullLoadProgress> progress =
                 service.findFullLoadProgress(1L);
@@ -172,11 +180,10 @@ class ProjectServiceTest {
         // The status view matches table names case-insensitively; two checkpoint spellings
         // must not become two entries (the summary would count the rows twice while the
         // table row showed only one entry).
-        when(checkpointRepository.findStatusRowsByProjectId(1L)).thenReturn(java.util.List.of(
-                new ChunkCheckpointStatusRow("ItEmS", 0, 0, 5,
-                        com.qqmu.jync.model.ChunkCheckpoint.STATUS_CHUNK, java.time.Instant.now()),
-                new ChunkCheckpointStatusRow("ITEMS", 0, 1, 7,
-                        com.qqmu.jync.model.ChunkCheckpoint.STATUS_CHUNK, java.time.Instant.now())));
+        java.time.Instant now = java.time.Instant.now();
+        stubCheckpoints(
+                summary("ItEmS", 1, 0, 5, 0, now, 0),
+                summary("ITEMS", 1, 0, 7, 0, now, 0));
 
         java.util.Map<String, ProjectService.FullLoadProgress> progress =
                 service.findFullLoadProgress(1L);
@@ -187,7 +194,7 @@ class ProjectServiceTest {
 
     @Test
     void fullLoadProgressIsEmptyWhenNoLoadIsInFlight() {
-        when(checkpointRepository.findStatusRowsByProjectId(1L)).thenReturn(java.util.List.of());
+        stubCheckpoints();
 
         assertThat(service.findFullLoadProgress(1L)).isEmpty();
     }
@@ -1720,7 +1727,7 @@ class ProjectServiceTest {
         when(taskStore.find(1L)).thenReturn(Optional.empty());
         when(progressRepository.findStatusRowsByProjectId(1L, com.qqmu.jync.model.ObjectType.TABLE))
                 .thenReturn(java.util.List.of(done));
-        when(checkpointRepository.findStatusRowsByProjectId(1L)).thenReturn(java.util.List.of());
+        stubCheckpoints();
 
         assertThat(service.findTableSyncStatuses(1L, config).get(0).incremental())
                 .isEqualTo(ProjectService.IncrementalState.RUNNING);
@@ -1751,7 +1758,7 @@ class ProjectServiceTest {
         when(taskStore.find(1L)).thenReturn(Optional.empty());
         when(progressRepository.findStatusRowsByProjectId(1L, com.qqmu.jync.model.ObjectType.TABLE))
                 .thenReturn(java.util.List.of(done));
-        when(checkpointRepository.findStatusRowsByProjectId(1L)).thenReturn(java.util.List.of());
+        stubCheckpoints();
         when(positionStore.find(1L)).thenReturn(Optional.empty());
 
         assertThat(service.findTableSyncStatuses(1L, cdc).get(0).incremental())
@@ -1783,7 +1790,7 @@ class ProjectServiceTest {
         when(taskStore.find(1L)).thenReturn(Optional.empty());
         when(progressRepository.findStatusRowsByProjectId(1L, com.qqmu.jync.model.ObjectType.TABLE))
                 .thenReturn(java.util.List.of());
-        when(checkpointRepository.findStatusRowsByProjectId(1L)).thenReturn(java.util.List.of());
+        stubCheckpoints();
         when(positionStore.find(1L)).thenReturn(Optional.of(position));
 
         java.util.List<ProjectService.TableSyncStatus> statuses =
@@ -1830,10 +1837,7 @@ class ProjectServiceTest {
         when(positionStore.find(1L)).thenReturn(Optional.of(position));
         when(progressRepository.findStatusRowsByProjectId(1L, com.qqmu.jync.model.ObjectType.TABLE))
                 .thenReturn(java.util.List.of(reloading));
-        when(checkpointRepository.findStatusRowsByProjectId(1L)).thenReturn(java.util.List.of(
-                new ChunkCheckpointStatusRow("ORDERS", 0, 0, 50,
-                        com.qqmu.jync.model.ChunkCheckpoint.STATUS_CHUNK,
-                        java.time.Instant.now())));
+        stubCheckpoints(summary("ORDERS", 1, 0, 50, 0, java.time.Instant.now(), 0));
 
         ProjectService.TableSyncStatus status = service.findTableSyncStatuses(1L, cdc).get(0);
 
@@ -1861,7 +1865,7 @@ class ProjectServiceTest {
         when(positionStore.find(1L)).thenReturn(Optional.of(position));
         when(progressRepository.findStatusRowsByProjectId(1L, com.qqmu.jync.model.ObjectType.TABLE))
                 .thenReturn(java.util.List.of(reloading));
-        when(checkpointRepository.findStatusRowsByProjectId(1L)).thenReturn(java.util.List.of());
+        stubCheckpoints();
 
         ProjectService.TableSyncStatus status = service.findTableSyncStatuses(1L, cdc).get(0);
 
@@ -1886,7 +1890,7 @@ class ProjectServiceTest {
         when(taskStore.find(1L)).thenReturn(Optional.empty());
         when(progressRepository.findStatusRowsByProjectId(1L, com.qqmu.jync.model.ObjectType.TABLE))
                 .thenReturn(java.util.List.of());
-        when(checkpointRepository.findStatusRowsByProjectId(1L)).thenReturn(java.util.List.of());
+        stubCheckpoints();
         when(positionStore.find(1L)).thenReturn(Optional.of(position));
 
         ProjectService.TableSyncStatus status = service.findTableSyncStatuses(1L, cdc).get(0);
@@ -1912,7 +1916,7 @@ class ProjectServiceTest {
         when(taskStore.find(1L)).thenReturn(Optional.of(running));
         when(progressRepository.findStatusRowsByProjectId(1L, com.qqmu.jync.model.ObjectType.TABLE))
                 .thenReturn(java.util.List.of(started));
-        when(checkpointRepository.findStatusRowsByProjectId(1L)).thenReturn(java.util.List.of());
+        stubCheckpoints();
 
         ProjectService.TableSyncStatus status = service.findTableSyncStatuses(1L, config).get(0);
 
@@ -1937,9 +1941,7 @@ class ProjectServiceTest {
         when(taskStore.find(1L)).thenReturn(Optional.of(running));
         when(progressRepository.findStatusRowsByProjectId(1L, com.qqmu.jync.model.ObjectType.TABLE))
                 .thenReturn(java.util.List.of(started));
-        when(checkpointRepository.findStatusRowsByProjectId(1L)).thenReturn(java.util.List.of(
-                new ChunkCheckpointStatusRow("ORDERS", 0, 0, 100,
-                        com.qqmu.jync.model.ChunkCheckpoint.STATUS_CHUNK, java.time.Instant.now())));
+        stubCheckpoints(summary("ORDERS", 1, 0, 100, 0, java.time.Instant.now(), 0));
 
         ProjectService.TableSyncStatus status = service.findTableSyncStatuses(1L, config).get(0);
 
@@ -1965,9 +1967,7 @@ class ProjectServiceTest {
         when(progressRepository.findStatusRowsByProjectId(1L, com.qqmu.jync.model.ObjectType.TABLE))
                 .thenReturn(java.util.List.of(started));
         java.time.Instant chunkAt = java.time.Instant.parse("2026-11-27T15:10:22Z");
-        when(checkpointRepository.findStatusRowsByProjectId(1L)).thenReturn(java.util.List.of(
-                new ChunkCheckpointStatusRow("ORDERS", 0, 0, 300,
-                        com.qqmu.jync.model.ChunkCheckpoint.STATUS_CHUNK, chunkAt)));
+        stubCheckpoints(summary("ORDERS", 1, 0, 300, 0, chunkAt, 0));
 
         ProjectService.TableSyncStatus status = service.findTableSyncStatuses(1L, config).get(0);
 
@@ -1995,10 +1995,7 @@ class ProjectServiceTest {
         when(taskStore.find(1L)).thenReturn(Optional.of(running));
         when(progressRepository.findStatusRowsByProjectId(1L, com.qqmu.jync.model.ObjectType.TABLE))
                 .thenReturn(java.util.List.of(started));
-        when(checkpointRepository.findStatusRowsByProjectId(1L)).thenReturn(java.util.List.of(
-                new ChunkCheckpointStatusRow("ORDERS", 0, 0, 50,
-                        com.qqmu.jync.model.ChunkCheckpoint.STATUS_CHUNK,
-                        java.time.Instant.now())));
+        stubCheckpoints(summary("ORDERS", 1, 0, 50, 0, java.time.Instant.now(), 0));
 
         ProjectService.TableSyncStatus status = service.findTableSyncStatuses(1L, config).get(0);
 
@@ -2021,7 +2018,7 @@ class ProjectServiceTest {
         when(taskStore.find(1L)).thenReturn(Optional.empty());
         when(progressRepository.findStatusRowsByProjectId(1L, com.qqmu.jync.model.ObjectType.TABLE))
                 .thenReturn(java.util.List.of(cleared));
-        when(checkpointRepository.findStatusRowsByProjectId(1L)).thenReturn(java.util.List.of());
+        stubCheckpoints();
 
         ProjectService.TableSyncStatus status = service.findTableSyncStatuses(1L, config).get(0);
 
@@ -2042,7 +2039,7 @@ class ProjectServiceTest {
         when(taskStore.find(1L)).thenReturn(Optional.empty());
         when(progressRepository.findStatusRowsByProjectId(1L, com.qqmu.jync.model.ObjectType.TABLE))
                 .thenReturn(java.util.List.of(done));
-        when(checkpointRepository.findStatusRowsByProjectId(1L)).thenReturn(java.util.List.of());
+        stubCheckpoints();
 
         ProjectService.TableSyncStatus status = service.findTableSyncStatuses(1L, config).get(0);
 
@@ -2064,9 +2061,7 @@ class ProjectServiceTest {
         when(taskStore.find(1L)).thenReturn(Optional.empty());
         when(progressRepository.findStatusRowsByProjectId(1L, com.qqmu.jync.model.ObjectType.TABLE))
                 .thenReturn(java.util.List.of(partial));
-        when(checkpointRepository.findStatusRowsByProjectId(1L)).thenReturn(java.util.List.of(
-                new ChunkCheckpointStatusRow("ORDERS", 0, 0, 10,
-                        com.qqmu.jync.model.ChunkCheckpoint.STATUS_CHUNK, java.time.Instant.now())));
+        stubCheckpoints(summary("ORDERS", 1, 0, 10, 0, java.time.Instant.now(), 0));
 
         ProjectService.TableSyncStatus status = service.findTableSyncStatuses(1L, config).get(0);
 

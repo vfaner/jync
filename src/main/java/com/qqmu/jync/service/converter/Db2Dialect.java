@@ -98,6 +98,45 @@ public class Db2Dialect extends AbstractSqlDialect {
         return "CLOB(2G)";
     }
 
+    /**
+     * Same-family DB2 keeps the two declarations the portable mapping loses information on:
+     * fractional-second precision (a bare TIMESTAMP stores 6 digits, so TIMESTAMP(9)/(12)
+     * values were silently rounded) and DECFLOAT (the DECIMAL fallback has no fractional
+     * scale, so DECFLOAT(16) values were truncated to integers).
+     */
+    @Override
+    public String mapType(ColumnMeta column, DatabaseType sourceType) {
+        if (sourceType != null
+                && sourceType.getFamily() == DatabaseType.DialectFamily.DB2
+                && column.getTypeName() != null) {
+            String preserved = preservedDb2Type(column);
+            if (preserved != null) {
+                return preserved;
+            }
+        }
+        return super.mapType(column, sourceType);
+    }
+
+    private String preservedDb2Type(ColumnMeta column) {
+        String type = column.getTypeName().trim().toUpperCase(java.util.Locale.ROOT);
+        String key = type.replaceAll("\\(\\d+\\)", "").replaceAll("\\s+", " ").trim();
+        int size = column.getSize() == null ? 0 : column.getSize();
+        Integer precision = column.getDecimalDigits();
+        switch (key) {
+            case "TIMESTAMP":
+                return precision != null && precision >= 0 && precision <= 12
+                        ? "TIMESTAMP(" + precision + ")" : "TIMESTAMP";
+            case "TIME":
+                return precision != null && precision >= 0 && precision <= 12
+                        ? "TIME(" + precision + ")" : "TIME";
+            case "DECFLOAT":
+                // The bare declaration defaults to 34 digits; keep an explicit 16.
+                return size == 16 || size == 34 ? "DECFLOAT(" + size + ")" : "DECFLOAT";
+            default:
+                return null;
+        }
+    }
+
     @Override
     protected String varcharType(int size) {
         // Row-size limits make anything above ~32KB impractical inline.

@@ -27,7 +27,7 @@ public final class JdbcValueNormalizer {
 
     public static Object read(ResultSet rs, int idx, int jdbcType, String typeName,
                        DatabaseType sourceType) throws SQLException {
-        return readNormalized(rs, idx, jdbcType, normalize(typeName), sourceType);
+        return readNormalized(rs, idx, jdbcType, normalizedTypeName(typeName), sourceType);
     }
 
     /**
@@ -133,12 +133,7 @@ public final class JdbcValueNormalizer {
         return out;
     }
 
-    /** True when {@link #read} has a rule for this type name; lets callers skip the lookup. */
-    public static boolean handles(String typeName) {
-        return handlesNormalized(normalize(typeName));
-    }
-
-    /** @see #handles(String) — for a name already produced by {@link #normalizedTypeName}. */
+    /** Whether a name already produced by {@link #normalizedTypeName} has a reader rule. */
     public static boolean handlesNormalized(String name) {
         if (name == null) {
             return false;
@@ -229,7 +224,4 @@ public final class JdbcValueNormalizer {
                 .trim();
     }
 
-    private static String normalize(String typeName) {
-        return normalizedTypeName(typeName);
-    }
 }

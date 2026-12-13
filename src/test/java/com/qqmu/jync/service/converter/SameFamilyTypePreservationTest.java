@@ -103,6 +103,15 @@ class SameFamilyTypePreservationTest {
         // A DM→DM DATE is already date-only and stays DATE.
         assertThat(dm.mapType(col("DATE", TIMESTAMP, 7, null), DatabaseType.DM))
                 .isEqualTo("DATE");
+        // DM's dictionary spells VARCHAR2 as VARCHAR; the portable mapping would turn a
+        // VARCHAR(2000) into CLOB (which cannot carry a key) and a byte-semantics column
+        // into a wider CHAR one.
+        assertThat(dm.mapType(col("VARCHAR", VARCHAR, 2000, null), DatabaseType.DM))
+                .isEqualTo("VARCHAR(2000)");
+        ColumnMeta dmCharSemantics = col("VARCHAR", VARCHAR, 100, null);
+        dmCharSemantics.setLengthSemantics("CHAR");
+        assertThat(dm.mapType(dmCharSemantics, DatabaseType.DM))
+                .isEqualTo("VARCHAR(100 CHAR)");
         // INTERVAL stays portable (DM rejects a String bound to it); XMLTYPE is preserved
         // because the reader supplies text and DM accepts it on the write path. The
         // portable string rendering uses DM's own type name: VARCHAR2 would be accepted,
@@ -127,6 +136,31 @@ class SameFamilyTypePreservationTest {
                 .isEqualTo("CHAR(10 CHAR)");
         assertThat(yashan.mapType(col("XMLTYPE", OTHER, 0, null), DatabaseType.ORACLE))
                 .doesNotContain("XMLTYPE");
+        // A native VARCHAR survives a Yashan→Yashan sync with its own length.
+        assertThat(yashan.mapType(col("VARCHAR", VARCHAR, 2000, null), DatabaseType.YASHANDB))
+                .isEqualTo("VARCHAR(2000)");
+    }
+
+    @Test
+    void db2KeepsFractionalSecondsAndDecfloat() {
+        Db2Dialect db2 = new Db2Dialect();
+        // A bare TIMESTAMP stores 6 fractional digits; TIMESTAMP(9)/(12) columns were
+        // silently rounded by the portable mapping.
+        assertThat(db2.mapType(col("TIMESTAMP", TIMESTAMP, 26, 9), DatabaseType.DB2))
+                .isEqualTo("TIMESTAMP(9)");
+        assertThat(db2.mapType(col("TIMESTAMP", TIMESTAMP, 26, 6), DatabaseType.DB2))
+                .isEqualTo("TIMESTAMP(6)");
+        assertThat(db2.mapType(col("TIME", TIME, 8, 3), DatabaseType.DB2))
+                .isEqualTo("TIME(3)");
+        // DECFLOAT's portable DECIMAL landing has no fractional scale and truncated the
+        // values; the native declaration keeps both precision variants.
+        assertThat(db2.mapType(col("DECFLOAT", NUMERIC, 16, 0), DatabaseType.DB2))
+                .isEqualTo("DECFLOAT(16)");
+        assertThat(db2.mapType(col("DECFLOAT", NUMERIC, 34, 0), DatabaseType.DB2))
+                .isEqualTo("DECFLOAT(34)");
+        // A different product still gets the portable mapping.
+        assertThat(db2.mapType(col("DECFLOAT", NUMERIC, 16, 0), DatabaseType.ORACLE))
+                .containsIgnoringCase("DECIMAL");
     }
 
     @Test

@@ -313,7 +313,7 @@ public class SyncEngine {
             // 索引同样不在这一轮的范围里(修复只读点名的表,列表之外的表不该被碰)。
             if (!repairRun && !noTableSelected && ctx.getConfig().isSyncStructure()
                     && ctx.getConfig().isSyncIndexes()) {
-                retryFailedIndexes(targetConn, ctx, result);
+                retryFailedIndexes(targetConn, ctx);
             }
 
             Set<String> blockedTables = Set.of();
@@ -569,7 +569,7 @@ public class SyncEngine {
     }
 
     /** Retries secondary indexes that failed during table creation in earlier cycles. */
-    private void retryFailedIndexes(Connection targetConn, SyncContext ctx, SyncResult result) {
+    private void retryFailedIndexes(Connection targetConn, SyncContext ctx) {
         ctx.requireLease();
         for (String detail : structureSync.retryPendingIndexes(targetConn, ctx)) {
             log.info("Project '{}': {}", ctx.projectName(), detail);

@@ -906,7 +906,7 @@ public class ProjectController {
         Map<String, ProjectService.FullLoadProgress> fullLoad = filterFullLoadToSelection(
                 projectService.findFullLoadProgress(id), config);
         model.addAttribute("statusFragmentData", false);
-        addTableStatuses(id, config, fullLoad, model);
+        addTableStatuses(project, config, fullLoad, model);
         Set<String> columnRuleTables = new TreeSet<>();
         for (ColumnRule r : config.getColumnRules()) {
             if (r.getTable() != null && !r.getTable().isBlank()) {
@@ -1239,7 +1239,7 @@ public class ProjectController {
                 projectService.findFullLoadProgress(id), config);
         model.addAttribute("project", project);
         model.addAttribute("statusFragmentData", true);
-        addTableStatuses(id, config, fullLoad, model);
+        addTableStatuses(project, config, fullLoad, model);
         addFullLoadProgress(fullLoad, model);
         return "project-detail/full-load-progress :: data";
     }
@@ -1249,11 +1249,16 @@ public class ProjectController {
      * counters the summary badge needs. Shared by the detail page and the 2-second
      * full-load fragment so both always describe the same table list.
      */
-    private void addTableStatuses(Long id, SyncConfig config,
+    private void addTableStatuses(Project project, SyncConfig config,
                                   Map<String, ProjectService.FullLoadProgress> fullLoad,
                                   Model model) {
+        // The caller already holds the project: passing its scalars avoids a second
+        // sync_config LOB read on every 2–5 second poll of the fragment.
         List<ProjectService.TableSyncStatus> tableStatuses =
-                projectService.findTableSyncStatuses(id, config, fullLoad);
+                projectService.findTableSyncStatuses(
+                        project == null ? null : project.getId(), config, fullLoad,
+                        project != null && Boolean.TRUE.equals(project.getEnabled()),
+                        project == null ? null : project.getTargetDbId());
         if (tableStatuses == null) {
             return;
         }

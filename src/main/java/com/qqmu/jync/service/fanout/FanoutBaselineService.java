@@ -176,11 +176,14 @@ public final class FanoutBaselineService {
                 // 一张宽表就是百万级的 JNI/协议往返。
                 String[] labels = new String[columns + 1];
                 int[] jdbcTypes = new int[columns + 1];
-                String[] typeNames = new String[columns + 1];
+                String[] normalizedTypes = new String[columns + 1];
                 for (int i = 1; i <= columns; i++) {
                     labels[i] = md.getColumnLabel(i);
                     jdbcTypes[i] = md.getColumnType(i);
-                    typeNames[i] = md.getColumnTypeName(i);
+                    // Normalize once per column; the per-cell path used to trim/upper-case/
+                    // regex the type name again for every row of every column.
+                    normalizedTypes[i] = com.qqmu.jync.service.sync.JdbcValueNormalizer
+                            .normalizedTypeName(md.getColumnTypeName(i));
                 }
                 List<Map<String, Object>> batch = new ArrayList<>(ROW_BATCH);
                 long batchBytes = 0L;
@@ -189,7 +192,7 @@ public final class FanoutBaselineService {
                     Map<String, Object> row = new LinkedHashMap<>();
                     for (int i = 1; i <= columns; i++) {
                         row.put(labels[i], serializableValue(rs, i,
-                                jdbcTypes[i], typeNames[i],
+                                jdbcTypes[i], normalizedTypes[i],
                                 sourceCtx.effectiveSourceType()));
                     }
                     batch.add(row);
@@ -232,7 +235,7 @@ public final class FanoutBaselineService {
      * otherwise the decode allow-list rejects them (or the target driver cannot infer them).
      */
     private static Object serializableValue(ResultSet rs, int index, int jdbcType,
-                                            String typeName,
+                                            String normalizedTypeName,
                                             com.qqmu.jync.model.DatabaseType sourceType)
             throws SQLException {
         // Exactly the single-target full-load reader, in the same order: vendor normalization
@@ -240,12 +243,12 @@ public final class FanoutBaselineService {
         // geometry, PG money/...), then the JDBC-type reader (PG bit(n)/arrays/composites,
         // MySQL YEAR/zero dates/extended TIME). getObject alone left driver objects in the
         // event, which the codec or the target binder then rejected.
-        Object normalized = com.qqmu.jync.service.sync.JdbcValueNormalizer.read(
-                rs, index, jdbcType, typeName, sourceType);
+        Object normalized = com.qqmu.jync.service.sync.JdbcValueNormalizer.readNormalized(
+                rs, index, jdbcType, normalizedTypeName, sourceType);
         Object value = normalized != com.qqmu.jync.service.sync.JdbcValueNormalizer.UNHANDLED
                 ? normalized
                 : com.qqmu.jync.service.sync.JdbcRowMapper.readValue(
-                        rs, index, jdbcType, typeName, sourceType);
+                        rs, index, jdbcType, normalizedTypeName, sourceType);
         if (value == null) {
             return null;
         }

@@ -17,9 +17,10 @@ import com.qqmu.jync.service.cdc.CdcConsumerManager;
 import com.qqmu.jync.service.cdc.CdcPositionStore;
 
 /**
- * MySQL binlog 分组提交的真库验收：目标事务跨多个源事务保持打开，按 2 个事务或空闲
- * 定时器提交；组内出现“只碰未跟踪表”的空事务时，必须先提交当前组再推进位点，否则
- * 位点会越过尚未提交的数据。这里写 3 个数据事务 + 1 个空事务，行必须全部到达目标。
+ * MySQL binlog 分组提交的真库验收：目标事务跨多个源事务保持打开，按事务数上限或空闲
+ * 定时器提交。组内出现“只碰未跟踪表”的空事务时既不提交当前组、也不推进它的位点——
+ * 位点若越过尚未提交的数据，崩溃重放就会跳过那些行。这里写 3 个数据事务 + 1 个夹在
+ * 中间的空事务，行必须全部到达目标。
  */
 class MysqlCdcGroupCommitIT extends CdcMySqlContainerHarnessIT {
 
@@ -41,7 +42,9 @@ class MysqlCdcGroupCommitIT extends CdcMySqlContainerHarnessIT {
         boolean previous = properties.getCdc().isMysqlGroupCommit();
         int previousSize = properties.getCdc().getMysqlGroupCommitTransactions();
         properties.getCdc().setMysqlGroupCommit(true);
-        properties.getCdc().setMysqlGroupCommitTransactions(2);
+        // The empty transaction no longer forces a commit, so the group fills on the 3rd
+        // tracked transaction; the long timer keeps the flush attributable to the cap.
+        properties.getCdc().setMysqlGroupCommitTransactions(3);
         properties.getCdc().setMysqlGroupCommitFlushMs(60_000);
         SyncConfig config = new SyncConfig();
         config.setCaptureStrategy(CaptureStrategy.BINLOG_CDC);
@@ -56,7 +59,8 @@ class MysqlCdcGroupCommitIT extends CdcMySqlContainerHarnessIT {
             try (Connection src = sourceJdbc(); Statement st = src.createStatement()) {
                 st.execute("INSERT INTO src.gc_t VALUES (2, 'two')");
                 // A source transaction that touches no tracked table: the handler reports
-                // an empty transaction. The grouped sink must commit the open group first.
+                // an empty transaction, which must neither commit the open group nor move
+                // the position past it.
                 st.execute("INSERT INTO src.gc_noise VALUES (1)");
                 st.execute("INSERT INTO src.gc_t VALUES (3, 'three')");
                 st.execute("INSERT INTO src.gc_t VALUES (4, 'four')");

@@ -47,7 +47,6 @@ import com.qqmu.jync.model.EtlRun;
 import com.qqmu.jync.model.EtlWorkflow;
 import com.qqmu.jync.model.EtlWorkflowRun;
 import com.qqmu.jync.model.EtlWorkflowRunStatus;
-import com.qqmu.jync.model.Project;
 import com.qqmu.jync.service.AdminAuditService;
 import com.qqmu.jync.service.ChangeLogService;
 import com.qqmu.jync.service.ProjectService;
@@ -153,26 +152,37 @@ public class ChangeLogController {
 
         model.addAttribute("logs", logs);
         model.addAttribute("pager", pager);
-        // Projection, not entities: the dropdown and the ownership check need only
-        // id/name/owner, while the entity also carries the full sync_config LOB. The 5 s
-        // auto-refresh fragment does not render the dropdown at all.
-        List<com.qqmu.jync.repository.ProjectRepository.IdNameOwner> projects =
-                projectService.findAllIdNameOwner();
-        if (!"log-card".equals(fragment)) {
-            model.addAttribute("projects", projects);
+        // The skipped-DDL button is rendered only for a row in review (resolutionStatus).
+        // The 5 s auto-refresh fragment otherwise needs neither the project list nor the
+        // target's database name, yet both used to cost a query (and a sync_config LOB read)
+        // on every tick.
+        boolean reviewableRows = logs.getContent().stream()
+                .anyMatch(log -> log.getResolutionStatus() != null);
+        boolean renderDropdown = !"log-card".equals(fragment);
+        if (renderDropdown || reviewableRows) {
+            // Projection, not entities: the dropdown and the ownership check need only
+            // id/name/owner, while the entity also carries the full sync_config LOB.
+            List<com.qqmu.jync.repository.ProjectRepository.IdNameOwner> projects =
+                    projectService.findAllIdNameOwner();
+            if (renderDropdown) {
+                model.addAttribute("projects", projects);
+            }
+            // The skipped-DDL button posts to a handler that requires editing the log's
+            // project. Rendering it for a foreign project would hand the operator a button
+            // whose answer is a 302 the page's fetch cannot parse; an administrator passes
+            // that check everywhere.
+            AccessGuard actor = AccessGuard.current();
+            model.addAttribute("editableProjectIds", projects.stream()
+                    .filter(project -> actor.canEdit(project.getOwnerUsername()))
+                    .map(com.qqmu.jync.repository.ProjectRepository.IdNameOwner::getId)
+                    .collect(Collectors.toSet()));
+        } else {
+            model.addAttribute("editableProjectIds", java.util.Set.of());
         }
-        // The skipped-DDL button posts to a handler that requires editing the log's project.
-        // Rendering it for a foreign project would hand the operator a button whose answer is
-        // a 302 the page's fetch cannot parse; an administrator passes that check everywhere.
-        AccessGuard actor = AccessGuard.current();
-        model.addAttribute("editableProjectIds", projects.stream()
-                .filter(project -> actor.canEdit(project.getOwnerUsername()))
-                .map(com.qqmu.jync.repository.ProjectRepository.IdNameOwner::getId)
-                .collect(Collectors.toSet()));
         model.addAttribute("selectedProjectId", projectId);
         // A binlog DDL qualifies the table with the source database; the target's own name
         // is what the statement has to run against.
-        model.addAttribute("targetDatabaseName", ddlTaskService == null
+        model.addAttribute("targetDatabaseName", !reviewableRows || ddlTaskService == null
                 ? null : ddlTaskService.targetDatabaseName(projectId));
         model.addAttribute("failedOnly", errorsOnly);
         // The purge picker may not offer today: today's rows always survive a date purge.

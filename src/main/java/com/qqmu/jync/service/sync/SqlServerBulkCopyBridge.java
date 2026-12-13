@@ -176,7 +176,17 @@ public final class SqlServerBulkCopyBridge {
                     }
                     Map<String, Object> row = iterator.next();
                     for (int i = 0; i < columns.size(); i++) {
-                        current[i] = row.get(columns.get(i));
+                        Object value = row.get(columns.get(i));
+                        if (value instanceof byte[] bytes) {
+                            // MySQL BIT(n>1) bytes into the integer column the metadata
+                            // maps them to; BulkCopy has no bind conversion, and a raw
+                            // byte[] paired with SMALLINT/INT failed the whole segment.
+                            Object decoded = JdbcRowMapper.decodeBitBytes(bytes, types.get(i));
+                            if (decoded != null) {
+                                value = decoded;
+                            }
+                        }
+                        current[i] = value;
                     }
                     return true;
                 case "getRowData":

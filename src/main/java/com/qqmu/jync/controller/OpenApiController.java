@@ -132,22 +132,38 @@ public class OpenApiController {
                                @RequestParam(required = false) String q) {
         require("read");
         int capped = Math.min(Math.max(size, 1), 200);
-        String query = q == null ? "" : q.trim();
-        long total = query.isEmpty() ? projects.count() : projects.count(query);
-        List<Project> rows = query.isEmpty()
-                ? projects.findPage(page * capped, capped)
-                : projects.findPage(page * capped, capped, query);
+        String query = q == null ? "" : q.trim().toLowerCase(java.util.Locale.ROOT);
+        // Scalars only: the entity list pulled every project's sync_config LOB for a 200-row
+        // page even though the response carries eight small fields.
+        List<com.qqmu.jync.repository.ProjectRepository.ProjectView> all =
+                projects.findAllProjectViews();
+        List<com.qqmu.jync.repository.ProjectRepository.ProjectView> filtered =
+                new ArrayList<>(all.size());
+        for (var view : all) {
+            if (query.isEmpty() || (view.getName() != null
+                    && view.getName().toLowerCase(java.util.Locale.ROOT).contains(query))) {
+                filtered.add(view);
+            }
+        }
+        long total = filtered.size();
+        int from = Math.min(page * capped, filtered.size());
+        int to = Math.min(from + capped, filtered.size());
+        List<com.qqmu.jync.repository.ProjectRepository.ProjectView> rows =
+                filtered.subList(from, to);
         Map<Long, SyncTask> tasks = projects.findTasks(
-                rows.stream().map(Project::getId).toList());
+                rows.stream().map(com.qqmu.jync.repository.ProjectRepository.ProjectView::getId)
+                        .toList());
         List<Map<String, Object>> items = new ArrayList<>();
-        for (Project project : rows) {
+        for (var project : rows) {
             SyncTask task = tasks.get(project.getId());
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("id", project.getId());
             item.put("name", project.getName());
             item.put("description", project.getDescription());
-            item.put("sourceKind", project.getSourceKindOrDefault().name());
-            item.put("targetKind", project.getTargetKindOrDefault().name());
+            item.put("sourceKind", (project.getSourceKind() == null
+                    ? com.qqmu.jync.model.SyncSourceKind.JDBC : project.getSourceKind()).name());
+            item.put("targetKind", (project.getTargetKind() == null
+                    ? com.qqmu.jync.model.SyncTargetKind.JDBC : project.getTargetKind()).name());
             item.put("enabled", Boolean.TRUE.equals(project.getEnabled()));
             item.put("running", isRunning(project, task));
             item.put("lastSync", task == null || task.getLastSyncTime() == null
@@ -160,7 +176,8 @@ public class OpenApiController {
 
     /** Same rule as {@link com.qqmu.jync.service.ProjectService#isRunning}, using the task row
      *  already loaded for this page instead of one SELECT per project. */
-    private static boolean isRunning(Project project, SyncTask task) {
+    private static boolean isRunning(
+            com.qqmu.jync.repository.ProjectRepository.ProjectView project, SyncTask task) {
         if (Boolean.TRUE.equals(project.getEnabled())) {
             return true;
         }

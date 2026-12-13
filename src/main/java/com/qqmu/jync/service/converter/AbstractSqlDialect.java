@@ -290,7 +290,7 @@ public abstract class AbstractSqlDialect implements SqlDialect {
                     return family() == DatabaseType.DialectFamily.MYSQL
                             ? "YEAR" : smallIntType();
                 }
-                return dateTypeFor(c, sourceType);
+                return dateTypeFor(sourceType);
             case Types.TIME:
                 return timeType();
             case Types.TIME_WITH_TIMEZONE:
@@ -394,7 +394,7 @@ public abstract class AbstractSqlDialect implements SqlDialect {
      * date-arithmetic semantics for no benefit. That leaves Oracle → 达梦 (DM) unwidened;
      * DM's DATE precision is not verified here, so confirm it before relying on that path.
      */
-    protected String dateTypeFor(ColumnMeta c, DatabaseType sourceType) {
+    protected String dateTypeFor(DatabaseType sourceType) {
         if (sourceType != null
                 && sourceType.getFamily() == DatabaseType.DialectFamily.ORACLE
                 && family() != DatabaseType.DialectFamily.ORACLE) {

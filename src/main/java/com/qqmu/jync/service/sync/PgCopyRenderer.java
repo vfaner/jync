@@ -18,6 +18,9 @@ import java.util.Map;
  */
 public final class PgCopyRenderer {
 
+    /** Immutable and thread-safe: one instance instead of one allocation per binary cell. */
+    private static final java.util.HexFormat HEX = java.util.HexFormat.of();
+
     private PgCopyRenderer() {
     }
 
@@ -82,6 +85,16 @@ public final class PgCopyRenderer {
                     "streamed LOB value cannot be rendered as a COPY field");
         }
         if (value instanceof byte[] bytes) {
+            // MySQL BIT(n>1) arrives as bytes but is built onto an integer target; COPY has
+            // no bind conversion, so apply the same rule as the JDBC batch path. Sending
+            // the hex form made every COPY segment of that table fail on the target.
+            Object decoded = JdbcRowMapper.decodeBitBytes(bytes, jdbcType);
+            if (decoded instanceof java.math.BigInteger integer) {
+                return integer.toString();
+            }
+            if (decoded instanceof Boolean flag) {
+                return flag ? "true" : "false";
+            }
             return "\\x" + hex(bytes);
         }
         if (value instanceof Boolean flag) {
@@ -121,6 +134,6 @@ public final class PgCopyRenderer {
     }
 
     private static String hex(byte[] bytes) {
-        return java.util.HexFormat.of().formatHex(bytes);
+        return HEX.formatHex(bytes);
     }
 }

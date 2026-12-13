@@ -34,7 +34,8 @@ public final class RocketMqCdcTargetTransaction implements CdcTargetTransaction 
     private final DefaultMQProducer producer;
     private final CdcRuntimeStats stats;
     private final KafkaEventCodec codec = new KafkaEventCodec();
-    private final Map<String, ColumnCleanser> cleansers = new LinkedHashMap<>();
+    /** Run-scoped column-rule cache, shared by every transaction of one consumer run. */
+    private final Map<String, ColumnCleanser> cleansers;
     private final Map<String, Long> upsertsByTable = new LinkedHashMap<>();
     private final Map<String, Long> deletesByTable = new LinkedHashMap<>();
     /**
@@ -52,10 +53,21 @@ public final class RocketMqCdcTargetTransaction implements CdcTargetTransaction 
 
     public RocketMqCdcTargetTransaction(SyncContext ctx, KafkaTarget target,
                                        DefaultMQProducer producer, CdcRuntimeStats stats) {
+        this(ctx, target, producer, stats, new java.util.concurrent.ConcurrentHashMap<>());
+    }
+
+    /**
+     * @param cleansers the run-scoped column-rule cache; the factory passes the same map to
+     *                  every transaction it opens
+     */
+    public RocketMqCdcTargetTransaction(SyncContext ctx, KafkaTarget target,
+                                       DefaultMQProducer producer, CdcRuntimeStats stats,
+                                       Map<String, ColumnCleanser> cleansers) {
         this.ctx = ctx;
         this.target = target;
         this.producer = producer;
         this.stats = stats;
+        this.cleansers = cleansers;
     }
 
     @Override
