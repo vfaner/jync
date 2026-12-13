@@ -38,7 +38,7 @@ public enum DatabaseType {
      */
     MYSQL("db.type.MYSQL", "com.mysql.cj.jdbc.Driver",
             "jdbc:mysql://%s:%d/%s?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
-                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
+                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true&allowLoadLocalInfile=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
                     + "&cachePrepStmts=true&prepStmtCacheSize=64",
@@ -49,7 +49,7 @@ public enum DatabaseType {
             // ON DUPLICATE KEY UPDATE that changed nothing, which the safety margin's
             // replay would report as an update every idle cycle; affected-rows semantics
             // answer 0 and also give the 1-insert / 2-update classification.
-            "jdbc:mariadb://%s:%d/%s?useAffectedRows=true",
+            "jdbc:mariadb://%s:%d/%s?useAffectedRows=true&allowLocalInfile=true",
             3306, DialectFamily.MYSQL),
 
     /**
@@ -127,7 +127,8 @@ public enum DatabaseType {
             // rewriteBatchedStatements=false，executeBatch 会逐行发送，全量装载被
             // 往返延迟掐死；useAffectedRows 默认 false（found-rows），ODKU 未改行的
             // 会报 1，既污染增量计数也拿不到 1/2/0 分类。两个都是纯客户端行为。
-            "jdbc:oceanbase://%s:%d/%s?useAffectedRows=true&rewriteBatchedStatements=true",
+            "jdbc:oceanbase://%s:%d/%s?useAffectedRows=true&rewriteBatchedStatements=true"
+                    + "&allowLocalInfile=true",
             2883, DialectFamily.MYSQL),
 
     /**
@@ -137,7 +138,7 @@ public enum DatabaseType {
      */
     TIDB("db.type.TIDB", "com.mysql.cj.jdbc.Driver",
             "jdbc:mysql://%s:%d/%s?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
-                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
+                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true&allowLoadLocalInfile=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
                     + "&cachePrepStmts=true&prepStmtCacheSize=64",
@@ -155,7 +156,7 @@ public enum DatabaseType {
      */
     GOLDENDB("db.type.GOLDENDB", "com.mysql.cj.jdbc.Driver",
             "jdbc:mysql://%s:%d/%s?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
-                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
+                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true&allowLoadLocalInfile=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
                     + "&cachePrepStmts=true&prepStmtCacheSize=64",
@@ -170,7 +171,7 @@ public enum DatabaseType {
      */
     TDSQL("db.type.TDSQL", "com.mysql.cj.jdbc.Driver",
             "jdbc:mysql://%s:%d/%s?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
-                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
+                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true&allowLoadLocalInfile=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
                     + "&cachePrepStmts=true&prepStmtCacheSize=64",
@@ -184,7 +185,7 @@ public enum DatabaseType {
      */
     POLARDB("db.type.POLARDB", "com.mysql.cj.jdbc.Driver",
             "jdbc:mysql://%s:%d/%s?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
-                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
+                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true&allowLoadLocalInfile=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
                     + "&cachePrepStmts=true&prepStmtCacheSize=64",
@@ -200,7 +201,7 @@ public enum DatabaseType {
      */
     GREATDB("db.type.GREATDB", "com.mysql.cj.jdbc.Driver",
             "jdbc:mysql://%s:%d/%s?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
-                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
+                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true&allowLoadLocalInfile=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
                     + "&cachePrepStmts=true&prepStmtCacheSize=64",
@@ -213,7 +214,7 @@ public enum DatabaseType {
      */
     UPDRDB("db.type.UPDRDB", "com.mysql.cj.jdbc.Driver",
             "jdbc:mysql://%s:%d/%s?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
-                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
+                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true&allowLoadLocalInfile=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
                     + "&cachePrepStmts=true&prepStmtCacheSize=64",
@@ -227,7 +228,7 @@ public enum DatabaseType {
      */
     KUNDB("db.type.KUNDB", "com.mysql.cj.jdbc.Driver",
             "jdbc:mysql://%s:%d/%s?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
-                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
+                    + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true&allowLoadLocalInfile=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
                     + "&cachePrepStmts=true&prepStmtCacheSize=64",

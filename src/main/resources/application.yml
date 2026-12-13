@@ -395,7 +395,14 @@ sync:
     # CDC 状态面板的 skippedMissingLob / missingLobByTable 中可见。
     logminer:
       missing-lob-policy: skip
-    # PostgreSQL 逻辑复制(v1.7.0)。低写入源库即使没有数据变更也会产生 WAL(其他库、
+    # PostgreSQL 逻辑复制(v1.7.0)。
+    # 输出插件：test_decoding（默认）或 pgoutput（二进制消息，需 publication；仅原生 PG）。
+    # pgoutput 走 pg_logical_slot_peek_binary_changes；publication 由 Jync 自动创建/更新
+    # （名称=前缀+项目ID），复制账号需 CREATE 权限和表所有权。
+    # 槽在创建时固定插件，切换后必须重建基线。
+    plugin: test_decoding
+    publication-prefix: jync_pub_
+    # 低写入源库即使没有数据变更也会产生 WAL(其他库、
     # autovacuum、checkpoint);Jync 只在 COMMIT 时推进槽,空闲时槽会一直保留 WAL,
     # 最终撞到 max_slot_wal_keep_size 被 PostgreSQL 判为失效。空闲时定期把槽推进到
     # peek 前捕获的 pg_current_wal_flush_lsn(),即可释放 WAL;0 关闭。仅 PostgreSQL,
@@ -464,6 +471,9 @@ sync:
   # SQL Server 基线 SQLServerBulkCopy 快路径；段失败自动回落批量 upsert。
   # 流式大字段不再禁用 BulkCopy：按下列上限逐个物化，超限值落盘后该表余下行走批量。
   mssql-bulk-baseline: true
+  # MySQL 族空目标全量走 LOAD DATA LOCAL INFILE（驱动 URL 已允许本地文件）；
+  # 需要服务端 local_infile=ON，失败自动回落批量 INSERT。关闭即强制批量。
+  mysql-load-data-baseline: true
   # BulkCopy 单个流式值最多物化多少字节；0 = 流式字段一律不物化。
   mssql-bulk-stream-lob-max-bytes: 8388608
   # BulkCopy 段缓冲达到该字节数就提前提交；0 = 只按批次行数切段。

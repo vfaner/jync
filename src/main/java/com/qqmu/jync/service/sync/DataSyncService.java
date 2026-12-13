@@ -289,33 +289,83 @@ public class DataSyncService {
      */
     private String createStagingTable(Connection targetConn, SyncContext ctx,
                                       String targetTable, List<String> columns) {
+        String name = stagingName(ctx, targetTable);
+        java.util.Map<String, String> casts = ctx.getTargetConfig() != null
+                && ctx.getTargetConfig().effectiveType() == DatabaseType.SQLSERVER
+                ? identityCastTypes(targetConn, ctx, targetTable)
+                : java.util.Map.of();
+        String sql = stagingCreateSql(ctx.getTargetDialect(), ctx.getTargetSchema(),
+                name, targetTable, columns, casts);
+        // The DDL runs inside the pass's target transaction. A failed CREATE aborts that
+        // transaction on PostgreSQL, which would make the promised batched fallback die on
+        // 25P02; a savepoint keeps the connection usable.
+        java.sql.Savepoint savepoint = null;
         try {
-            String name = stagingName(ctx, targetTable);
-            String sql = stagingCreateSql(ctx.getTargetDialect(), ctx.getTargetSchema(),
-                    name, targetTable, columns);
-            try (Statement st = targetConn.createStatement()) {
-                JdbcUtil.applyQueryTimeout(st, properties.getQueryTimeoutSeconds());
-                st.execute(sql);
-            }
-            log.info("Bulk-merge baseline of {} stages its rows in {}", targetTable, name);
+            savepoint = targetConn.setSavepoint("jync_stage");
+        } catch (SQLException | RuntimeException ignored) {
+            // Autocommit or a driver without savepoints: a failed DDL is either harmless
+            // (implicit commit on MySQL/Oracle) or the caller's rollback handles it.
+        }
+        try (Statement st = targetConn.createStatement()) {
+            JdbcUtil.applyQueryTimeout(st, properties.getQueryTimeoutSeconds());
+            st.execute(sql);
+            log.debug("Bulk-merge baseline of {} stages its rows in {}", targetTable, name);
             return name;
         } catch (SQLException | RuntimeException e) {
+            if (savepoint != null) {
+                try {
+                    targetConn.rollback(savepoint);
+                } catch (SQLException | RuntimeException rollbackError) {
+                    log.warn("Could not roll back the failed staging DDL for {} ({}); the"
+                            + " transaction may be left aborted", targetTable,
+                            rollbackError.getMessage());
+                }
+            }
             log.warn("Bulk-merge baseline for {} is unavailable ({}); using batched upsert",
                     targetTable, e.getMessage());
             return null;
+        } finally {
+            if (savepoint != null) {
+                try {
+                    targetConn.releaseSavepoint(savepoint);
+                } catch (SQLException | RuntimeException ignored) {
+                    // Releasing after a rollback-to-savepoint may fail; harmless.
+                }
+            }
         }
     }
 
     /** The staging DDL: types cloned from the target, no keys or indexes. */
     static String stagingCreateSql(SqlDialect dialect, String schema, String stagingTable,
                                    String targetTable, List<String> columns) {
+        return stagingCreateSql(dialect, schema, stagingTable, targetTable, columns,
+                java.util.Map.of());
+    }
+
+    /**
+     * @param castTypes SQL Server only: columns to wrap as {@code CAST(col AS type)}. SQL
+     *     Server's {@code SELECT ... INTO} copies the IDENTITY property (verified on 2022),
+     *     which would make the staging BulkCopy generate new keys instead of carrying the
+     *     source's explicit values; a CAST expression drops it. Empty elsewhere.
+     */
+    static String stagingCreateSql(SqlDialect dialect, String schema, String stagingTable,
+                                   String targetTable, List<String> columns,
+                                   java.util.Map<String, String> castTypes) {
         String stage = dialect.qualify(schema, stagingTable);
         String target = dialect.qualify(schema, targetTable);
         String columnList = columns.stream().map(dialect::quoteIdentifier)
                 .collect(java.util.stream.Collectors.joining(", "));
         if (dialect.family() == DatabaseType.DialectFamily.SQLSERVER) {
             // T-SQL's CTAS is SELECT ... INTO; an always-false predicate keeps it empty.
-            return "SELECT " + columnList + " INTO " + stage + " FROM " + target
+            String select = columns.stream()
+                    .map(column -> {
+                        String quoted = dialect.quoteIdentifier(column);
+                        String cast = castTypes == null ? null : castTypes.get(column);
+                        return cast == null ? quoted
+                                : "CAST(" + quoted + " AS " + cast + ") AS " + quoted;
+                    })
+                    .collect(java.util.stream.Collectors.joining(", "));
+            return "SELECT " + select + " INTO " + stage + " FROM " + target
                     + " WHERE 1=0";
         }
         if (dialect.family() == DatabaseType.DialectFamily.MYSQL
@@ -343,6 +393,37 @@ public class DataSyncService {
             st.executeUpdate(sql);
         }
         ctx.requireLease();
+    }
+
+    /**
+     * SQL Server: identity columns of the target, with the type to CAST them to in the
+     * staging SELECT. {@code SELECT ... INTO} copies the IDENTITY property; a CAST
+     * expression is a plain column, so the staging BulkCopy carries the explicit source
+     * values instead of letting the server generate new keys.
+     */
+    static java.util.Map<String, String> identityCastTypes(Connection targetConn,
+                                                           SyncContext ctx,
+                                                           String targetTable) {
+        java.util.Map<String, String> casts = new java.util.LinkedHashMap<>();
+        String qualified = mssqlQualified(ctx.getTargetSchema(), targetTable);
+        String sql = "SELECT c.name, t.name, c.precision, c.scale FROM sys.columns c"
+                + " JOIN sys.types t ON c.user_type_id = t.user_type_id"
+                + " WHERE c.object_id = OBJECT_ID(?) AND c.is_identity = 1";
+        try (PreparedStatement ps = targetConn.prepareStatement(sql)) {
+            ps.setString(1, qualified);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String type = rs.getString(2).toLowerCase(java.util.Locale.ROOT);
+                    if ("decimal".equals(type) || "numeric".equals(type)) {
+                        type = "decimal(" + rs.getInt(3) + "," + rs.getInt(4) + ")";
+                    }
+                    casts.put(rs.getString(1), type);
+                }
+            }
+        } catch (SQLException e) {
+            log.debug("Could not read identity columns of {}: {}", targetTable, e.getMessage());
+        }
+        return casts;
     }
 
     /** The set-based merge statement; kept static so the SQL shape is unit-testable. */
@@ -3221,6 +3302,21 @@ public class DataSyncService {
                 String bulkSkipNotice = !mssqlBulk && insertFirst
                         ? mssqlBulkSkipNotice(emulated, !pkColumns.isEmpty(), targetConn, ctx)
                         : null;
+                // MySQL has no COPY/BulkCopy protocol. LOAD DATA LOCAL INFILE is its bulk
+                // path: rows go to a local TSV and the server parses it in one statement.
+                // It is used only for an empty write target (the real table on a first load,
+                // or the staging table); binary/temporal-with-zone values stay on the
+                // batched path because the text format cannot carry them faithfully.
+                boolean mysqlLoadData = properties.isMysqlLoadDataBaseline()
+                        && !pgCopy && !mssqlBulk && !emulated
+                        && ctx.resolveTargetFamily() == DatabaseType.DialectFamily.MYSQL
+                        && insertFirstWrite
+                        && commitEachBatch
+                        && !PgCopyBridge.hasBinaryType(jdbcTypes)
+                        && blobColumns.isEmpty()
+                        && !readPlan.mayStreamLobValue()
+                        && !hasTemporalWithZone(jdbcTypes)
+                        && !copyLatch(ctx, targetTable).broken();
                 // Oracle 直接路径：装饰首趟 INSERT 捷径语句为 APPEND_VALUES（提示是建议
                 // 性的，不适用时优化器自动忽略）。目标表带 INSERT 触发器的部署应关闭
                 // sync.oracle-direct-path-baseline——直接路径按设计跳过触发器。达梦同族
@@ -3246,6 +3342,11 @@ public class DataSyncService {
                                         throughput, batchSize, spillSession, commitEachBatch,
                                         writeTable, copyLatch(ctx, targetTable),
                                         stagingTable != null)
+                                : mysqlLoadData
+                                ? writeWithMySqlLoadData(targetConn, writeTable, sqlColumns,
+                                        bindOrder, typeByColumn, rs, readPlan, ctx, cleanser,
+                                        pkTrack, sink, throughput, batchSize, spillSession,
+                                        commitEachBatch, copyLatch(ctx, targetTable))
                                 : emulated
                                 ? writeWithEmulatedUpsert(targetConn, targetTable, sqlColumns, sqlPkColumns,
                                         typeByColumn, blobColumns, rs, readPlan, ctx, cleanser, pkTrack,
@@ -3997,49 +4098,264 @@ public class DataSyncService {
                                   boolean stagingMode)
             throws SQLException {
         long start = System.nanoTime();
-        if (!bulkDisabled) {
-            try {
-                SqlServerBulkCopyBridge.bulkCopyRows(targetConn,
-                        mssqlQualified(ctx.getTargetSchema(), targetTable), sqlColumns,
-                        typeByColumn, precisionScaleByColumn, buffered);
-                stats.inserted += buffered.size();
-            } catch (Exception e) {
-                if (!targetConn.getAutoCommit()) {
-                    targetConn.rollback();
-                }
-                if (stagingMode) {
-                    // A staging write has no meaningful upsert fallback; break the table
-                    // latch so the chunk retry takes the established batched path.
-                    copyLatch.breakCopy("staging bulk segment failed: " + e.getMessage());
-                    throw new StagingFallbackException(
-                            "staging bulk segment failed: " + e, e);
-                }
-                log.warn("SQL Server bulk-copy segment failed for project {}; falling back to "
-                        + "batched upsert for {} buffered row(s): {}", ctx.projectId(),
-                        buffered.size(), e.toString());
-                String upsertSql = ctx.getTargetDialect().getUpsertSql(ctx.getTargetSchema(),
-                        targetTable, sqlColumns, bindOrder, typeByColumn, false, null);
-                try (PreparedStatement upsert = targetConn.prepareStatement(upsertSql)) {
-                    JdbcUtil.applyQueryTimeout(upsert, properties.getQueryTimeoutSeconds());
-                    for (Map<String, Object> bufferedRow : buffered) {
-                        JdbcRowMapper.bind(upsert, bufferedRow, bindOrder, typeByColumn,
-                                ctx.getTargetDialect());
-                        upsert.addBatch();
-                    }
-                    executeBatch(upsert, targetConn, stats, ctx, throughput, commitEachBatch);
-                }
-                recycle(buffered, spare);
-                return;
-            }
+        if (bulkDisabled) {
+            // Bulk copy was disabled for the table because a streamed value exceeded the
+            // cap. The rows are still buffered and must be written: falling through to the
+            // commit below silently dropped the whole segment.
+            writeBufferedUpsert(targetConn, sqlColumns, bindOrder, typeByColumn, buffered,
+                    stats, ctx, throughput, commitEachBatch, targetTable);
+            recycle(buffered, spare);
+            return;
         }
-        // Bulk copy succeeded (or was disabled before the attempt): the rows are in the
-        // target, so commit on the same cadence and release their values.
+        try {
+            SqlServerBulkCopyBridge.bulkCopyRows(targetConn,
+                    mssqlQualified(ctx.getTargetSchema(), targetTable), sqlColumns,
+                    typeByColumn, precisionScaleByColumn, buffered);
+            stats.inserted += buffered.size();
+        } catch (Exception e) {
+            if (!targetConn.getAutoCommit()) {
+                targetConn.rollback();
+            }
+            if (stagingMode) {
+                // A staging write has no meaningful upsert fallback; break the table
+                // latch so the chunk retry takes the established batched path.
+                copyLatch.breakCopy("staging bulk segment failed: " + e.getMessage());
+                throw new StagingFallbackException(
+                        "staging bulk segment failed: " + e, e);
+            }
+            log.warn("SQL Server bulk-copy segment failed for project {}; falling back to "
+                    + "batched upsert for {} buffered row(s): {}", ctx.projectId(),
+                    buffered.size(), e.toString());
+            writeBufferedUpsert(targetConn, sqlColumns, bindOrder, typeByColumn, buffered,
+                    stats, ctx, throughput, commitEachBatch, targetTable);
+            recycle(buffered, spare);
+            return;
+        }
         if (commitEachBatch) {
             commitAndRecord(targetConn, throughput);
         }
         ctx.requireLease();
         throughput.recordWrite(System.nanoTime() - start);
         recycle(buffered, spare);
+    }
+
+    /** Writes one buffered bulk segment through the dialect's batched upsert statement. */
+    private void writeBufferedUpsert(Connection targetConn, List<String> sqlColumns,
+                                     List<String> bindOrder,
+                                     Map<String, Integer> typeByColumn,
+                                     List<Map<String, Object>> buffered, WriteStats stats,
+                                     SyncContext ctx, ThroughputMeter throughput,
+                                     boolean commitEachBatch, String targetTable)
+            throws SQLException {
+        String upsertSql = ctx.getTargetDialect().getUpsertSql(ctx.getTargetSchema(),
+                targetTable, sqlColumns, bindOrder, typeByColumn, false, null);
+        try (PreparedStatement upsert = targetConn.prepareStatement(upsertSql)) {
+            JdbcUtil.applyQueryTimeout(upsert, properties.getQueryTimeoutSeconds());
+            for (Map<String, Object> bufferedRow : buffered) {
+                JdbcRowMapper.bind(upsert, bufferedRow, bindOrder, typeByColumn,
+                        ctx.getTargetDialect());
+                upsert.addBatch();
+            }
+            executeBatch(upsert, targetConn, stats, ctx, throughput, commitEachBatch);
+        }
+    }
+
+    /**
+     * MySQL bulk path: render the buffered rows as a local TSV and let the server parse it
+     * with one {@code LOAD DATA LOCAL INFILE}. Used only for an empty write target (real
+     * table first load or staging table). A failure breaks the table latch and the buffered
+     * segment falls back to the ordinary batched INSERT, so a driver without local-infile
+     * permission (or a server with {@code local_infile=OFF}) still works.
+     */
+    private WriteStats writeWithMySqlLoadData(Connection targetConn, String targetTable,
+                                              List<String> sqlColumns, List<String> bindOrder,
+                                              Map<String, Integer> typeByColumn,
+                                              ResultSet rs, RowReadPlan readPlan,
+                                              SyncContext ctx, ColumnCleanser cleanser,
+                                              List<String> pkTrack, PkCursor sink,
+                                              ThroughputMeter throughput, int batchSize,
+                                              LobSpillSession spillSession,
+                                              boolean commitEachBatch, CopyLatch copyLatch)
+            throws SQLException {
+        WriteStats stats = new WriteStats();
+        List<Map<String, Object>> buffered = new ArrayList<>(batchSize);
+        List<Map<String, Object>> spare = new ArrayList<>(batchSize);
+        Map<String, Object> row = newRow(spare);
+        boolean loadDataBroken = false;
+        long mark = System.nanoTime();
+        while (rs.next()) {
+            JdbcRowMapper.readRowInto(rs, readPlan, ctx.effectiveSourceType(), row, spillSession);
+            if (sink != null) {
+                extractPkInto(row, pkTrack, sink.values);
+            }
+            long read = System.nanoTime();
+            throughput.recordRead(read - mark);
+            cleanser.apply(row);
+            buffered.add(row);
+            row = newRow(spare);
+            stats.read++;
+            if (buffered.size() >= batchSize) {
+                loadDataBroken = flushMySqlLoadData(targetConn, targetTable, sqlColumns,
+                        bindOrder, typeByColumn, buffered, spare, stats, ctx, throughput,
+                        commitEachBatch, copyLatch, loadDataBroken);
+            }
+            throughput.recordWrite(System.nanoTime() - read);
+            mark = System.nanoTime();
+        }
+        if (!buffered.isEmpty()) {
+            flushMySqlLoadData(targetConn, targetTable, sqlColumns, bindOrder, typeByColumn,
+                    buffered, spare, stats, ctx, throughput, commitEachBatch, copyLatch,
+                    loadDataBroken);
+        }
+        return stats;
+    }
+
+    private boolean flushMySqlLoadData(Connection targetConn, String targetTable,
+                                       List<String> sqlColumns, List<String> bindOrder,
+                                       Map<String, Integer> typeByColumn,
+                                       List<Map<String, Object>> buffered,
+                                       List<Map<String, Object>> spare, WriteStats stats,
+                                       SyncContext ctx, ThroughputMeter throughput,
+                                       boolean commitEachBatch, CopyLatch copyLatch,
+                                       boolean loadDataBroken) throws SQLException {
+        if (!loadDataBroken) {
+            Path file = null;
+            try {
+                file = Files.createTempFile(spillStore().directory(), "jync-mysql-load-",
+                        ".tsv");
+                try (Writer out = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
+                    for (Map<String, Object> bufferedRow : buffered) {
+                        for (int i = 0; i < bindOrder.size(); i++) {
+                            if (i > 0) {
+                                out.write('\t');
+                            }
+                            writeMySqlField(out, bufferedRow.get(bindOrder.get(i)));
+                        }
+                        out.write('\n');
+                    }
+                }
+                String sql = mySqlLoadDataSql(ctx, targetTable, bindOrder, file);
+                try (Statement st = targetConn.createStatement()) {
+                    JdbcUtil.applyQueryTimeout(st, properties.getCopyTimeoutSeconds());
+                    int loaded = st.executeUpdate(sql);
+                    stats.inserted += loaded > 0 ? loaded : buffered.size();
+                }
+                if (commitEachBatch) {
+                    commitAndRecord(targetConn, throughput);
+                }
+                ctx.requireLease();
+                recycle(buffered, spare);
+                return false;
+            } catch (SQLException | RuntimeException | java.io.IOException e) {
+                if (!targetConn.getAutoCommit()) {
+                    try {
+                        targetConn.rollback();
+                    } catch (SQLException rollbackError) {
+                        log.warn("Rollback after a failed MySQL LOAD DATA failed: {}",
+                                rollbackError.getMessage());
+                    }
+                }
+                copyLatch.breakCopy("LOAD DATA failed: " + e.getMessage());
+                log.warn("MySQL LOAD DATA failed for project {}; using batched INSERT for"
+                        + " the rest of this table: {}", ctx.projectId(), e.toString());
+                loadDataBroken = true;
+            } finally {
+                if (file != null) {
+                    try {
+                        Files.deleteIfExists(file);
+                    } catch (java.io.IOException ignored) {
+                        // The temp directory's retention sweep handles a stuck file.
+                    }
+                }
+            }
+        }
+        writeMySqlBufferedInsert(targetConn, targetTable, sqlColumns, bindOrder, typeByColumn,
+                buffered, stats, ctx, throughput, commitEachBatch);
+        recycle(buffered, spare);
+        return loadDataBroken;
+    }
+
+    /** The fallback for a failed/disabled LOAD DATA: a plain batched INSERT. */
+    private void writeMySqlBufferedInsert(Connection targetConn, String targetTable,
+                                          List<String> sqlColumns, List<String> bindOrder,
+                                          Map<String, Integer> typeByColumn,
+                                          List<Map<String, Object>> buffered, WriteStats stats,
+                                          SyncContext ctx, ThroughputMeter throughput,
+                                          boolean commitEachBatch) throws SQLException {
+        String insertSql = ctx.getTargetDialect().getUpsertSql(ctx.getTargetSchema(),
+                targetTable, sqlColumns, List.of());
+        try (PreparedStatement ps = targetConn.prepareStatement(insertSql)) {
+            JdbcUtil.applyQueryTimeout(ps, properties.getQueryTimeoutSeconds());
+            for (Map<String, Object> row : buffered) {
+                JdbcRowMapper.bind(ps, row, bindOrder, typeByColumn, ctx.getTargetDialect());
+                ps.addBatch();
+            }
+            executeBatch(ps, targetConn, stats, ctx, throughput, commitEachBatch);
+        }
+    }
+
+    private String mySqlLoadDataSql(SyncContext ctx, String targetTable, List<String> columns,
+                                    Path file) {
+        SqlDialect dialect = ctx.getTargetDialect();
+        String path = file.toAbsolutePath().toString()
+                .replace("\\", "\\\\").replace("'", "''");
+        String columnList = columns.stream().map(dialect::quoteIdentifier)
+                .collect(java.util.stream.Collectors.joining(", "));
+        return "LOAD DATA LOCAL INFILE '" + path + "' INTO TABLE "
+                + dialect.qualify(ctx.getTargetSchema(), targetTable)
+                + " CHARACTER SET utf8mb4 FIELDS TERMINATED BY '\\t' ESCAPED BY '\\\\'"
+                + " LINES TERMINATED BY '\\n' (" + columnList + ")";
+    }
+
+    /** MySQL LOAD DATA text field: NULL is {@code \N}; text is backslash-escaped. */
+    private static void writeMySqlField(Writer out, Object value) throws java.io.IOException {
+        if (value == null) {
+            out.write("\\N");
+            return;
+        }
+        if (value instanceof Boolean flag) {
+            out.write(flag ? "1" : "0");
+            return;
+        }
+        if (value instanceof Number || value instanceof java.sql.Timestamp
+                || value instanceof java.sql.Date || value instanceof java.sql.Time) {
+            out.write(value.toString());
+            return;
+        }
+        if (value instanceof java.time.LocalDateTime dateTime) {
+            out.write(dateTime.toString().replace('T', ' '));
+            return;
+        }
+        if (value instanceof java.time.LocalDate || value instanceof java.time.LocalTime) {
+            out.write(value.toString());
+            return;
+        }
+        writeMySqlEscaped(out, value.toString());
+    }
+
+    private static void writeMySqlEscaped(Writer out, String text) throws java.io.IOException {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            switch (c) {
+                case '\\' -> out.write("\\\\");
+                case '\t' -> out.write("\\t");
+                case '\n' -> out.write("\\n");
+                case '\r' -> out.write("\\r");
+                case '\0' -> out.write("\\0");
+                case '\b' -> out.write("\\b");
+                case '\u001A' -> out.write("\\Z");
+                default -> out.write(c);
+            }
+        }
+    }
+
+    private static boolean hasTemporalWithZone(List<Integer> jdbcTypes) {
+        for (int type : jdbcTypes) {
+            if (type == Types.TIMESTAMP_WITH_TIMEZONE || type == Types.TIME_WITH_TIMEZONE) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** SQL Server 的多段名称：[schema].[table]，] 转义为 ]]。 */

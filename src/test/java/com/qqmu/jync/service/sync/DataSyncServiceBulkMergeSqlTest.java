@@ -3,6 +3,7 @@ package com.qqmu.jync.service.sync;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
@@ -140,6 +141,15 @@ class DataSyncServiceBulkMergeSqlTest {
                 + " WHEN MATCHED THEN UPDATE SET t.[ORDER_NO] = s.[ORDER_NO],"
                 + " t.[AMOUNT] = s.[AMOUNT] WHEN NOT MATCHED THEN INSERT ([ID], [ORDER_NO],"
                 + " [AMOUNT]) VALUES (s.[ID], s.[ORDER_NO], s.[AMOUNT]);");
+    }
+
+    @Test
+    void sqlServerStagingCastsIdentityColumnsAway() {
+        String sql = DataSyncService.stagingCreateSql(mssql, "dbo", "STG", "ORDERS",
+                List.of("ID", "NAME"), Map.of("ID", "int"));
+
+        assertThat(sql).isEqualTo("SELECT CAST([ID] AS int) AS [ID], [NAME] INTO"
+                + " [dbo].[STG] FROM [dbo].[ORDERS] WHERE 1=0");
     }
 
     @Test

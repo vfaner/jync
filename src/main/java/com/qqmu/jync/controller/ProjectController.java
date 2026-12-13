@@ -967,6 +967,13 @@ public class ProjectController {
         model.addAttribute("bulkMergeDefault", properties.isBulkMergeBaseline());
 
         CaptureStrategy current = config.getCaptureStrategyOrDefault();
+        // pgoutput is a property of the SOURCE's logical decoding (unlike the target-side
+        // staging merge): only native PostgreSQL in PG logical CDC mode can offer it.
+        // KingbaseES V9 was measured to lack the plugin entirely.
+        model.addAttribute("pgPluginSelectable", source != null
+                && source.getType() == DatabaseType.POSTGRESQL
+                && current == CaptureStrategy.PG_LOGICAL_CDC);
+        model.addAttribute("pgPluginDefault", properties.getCdc().getPg().getPlugin());
         CdcProbeResult cdcProbe = null;
         boolean cdcRecommended = false;
         CaptureStrategy recommendedStrategy = null;
@@ -1738,6 +1745,14 @@ public class ProjectController {
             if (cdcIdlePollMs != null && cdcIdlePollMs < CdcReconnectBackoff.MIN_IDLE_POLL_MS) {
                 return ConfigSaveOutcome.error("error.project.cdc.idle.poll.too.small");
             }
+            String pgPlugin = form.getPgPlugin();
+            if (pgPlugin != null && !pgPlugin.isBlank()
+                    && !"test_decoding".equalsIgnoreCase(pgPlugin.trim())
+                    && !"pgoutput".equalsIgnoreCase(pgPlugin.trim())) {
+                return ConfigSaveOutcome.error("error.project.cdc.pgPlugin.invalid");
+            }
+            config.setPgPlugin(pgPlugin == null || pgPlugin.isBlank()
+                    ? null : pgPlugin.trim().toLowerCase(java.util.Locale.ROOT));
 
             // The option, schedule and performance cards are not rendered for an event/cache
             // target (see project-detail.html), so their fields are absent from the submission.

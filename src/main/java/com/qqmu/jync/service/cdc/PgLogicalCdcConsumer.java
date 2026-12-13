@@ -21,6 +21,7 @@ import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.CdcPosition;
 import com.qqmu.jync.model.ChangeType;
+import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.service.connection.DataSourceManager;
@@ -106,6 +107,27 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      */
     private final CdcTargetRepairService targetRepair;
     private final PgTestDecodingParser parser = new PgTestDecodingParser();
+
+    /**
+     * pgoutput reads binary protocol messages through the same peek/advance function. The
+     * relation cache lives for the whole consumer run; a relation message can arrive at any
+     * point in the stream.
+     */
+    private final PgOutputParser pgOutputParser = new PgOutputParser();
+    private final boolean pgOutput;
+    /** The resolved plugin name (test_decoding / pgoutput); the slot is created with it. */
+    private final String decodingPlugin;
+    private final String publicationName;
+    /** Table-selection signature the publication currently reflects; null = not ensured. */
+    private volatile String publishedSignature;
+
+    /**
+     * pgoutput produces binary output, so it must be read through PostgreSQL's
+     * binary-changes function; the textual {@code pg_logical_slot_peek_changes} rejects it.
+     */
+    static final String PG_OUTPUT_PEEK_SQL =
+            "SELECT lsn::text, data FROM pg_logical_slot_peek_binary_changes(?, NULL, ?,"
+                    + " 'proto_version', '1', 'publication_names', ?)";
     private final BindingSupplier supplier = new BindingSupplier();
 
     private volatile boolean running = true;
@@ -227,6 +249,28 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         this.dataSourceManager = dataSourceManager;
         this.stats = stats;
         this.properties = properties;
+        String configuredPlugin = ctx == null || ctx.getConfig() == null
+                ? null : ctx.getConfig().getPgPlugin();
+        if (configuredPlugin == null || configuredPlugin.isBlank()) {
+            configuredPlugin = properties.getCdc().getPg().getPlugin();
+        }
+        // Other PG-family presets (KingbaseES measured: no pgoutput file) cannot run the
+        // plugin. Do not merely hide the UI option — a deployment-level pgoutput default
+        // must not park every such project. Fall back to test_decoding instead.
+        boolean pgOutputCapable = ctx == null || ctx.getSourceConfig() == null
+                || ctx.getSourceConfig().getType() == DatabaseType.POSTGRESQL
+                || ctx.getSourceConfig().getType() == DatabaseType.CUSTOM;
+        if ("pgoutput".equalsIgnoreCase(configuredPlugin) && !pgOutputCapable) {
+            log.info("Source type {} does not provide the pgoutput plugin; project {} uses"
+                            + " test_decoding", ctx.getSourceConfig().getType(),
+                    project.getId());
+            configuredPlugin = "test_decoding";
+        }
+        this.decodingPlugin = "pgoutput".equalsIgnoreCase(configuredPlugin)
+                ? "pgoutput" : "test_decoding";
+        this.pgOutput = "pgoutput".equals(this.decodingPlugin);
+        this.publicationName = properties.getCdc().getPg().getPublicationPrefix()
+                + project.getId();
         this.targetTransactions = targetTransactions;
         this.targetRepair = targetRepair;
         this.windowLogger = new CdcChangeWindowLogger(project.getId(), stats, stateWriter,
@@ -281,6 +325,26 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 try (Connection slotConn =
                              dataSourceManager.getConnection(ctx.getSourceConfig())) {
                     dialect = detectDialect(slotConn);
+                    if (pgOutput) {
+                        if (dialect != PgLogicalDialect.POSTGRES) {
+                            throw new SQLException("pgoutput CDC is only supported on a"
+                                    + " native PostgreSQL source; this connection is"
+                                    + " openGauss or another PostgreSQL-compatible product");
+                        }
+                        if (ctx.getSourceConfig() != null) {
+                            DatabaseType sourceType = ctx.getSourceConfig().getType();
+                            if (sourceType != DatabaseType.POSTGRESQL
+                                    && sourceType != DatabaseType.CUSTOM) {
+                                // KingbaseES V9 was measured: it does not ship the
+                                // pgoutput plugin ("could not access file pgoutput").
+                                throw new SQLException("pgoutput is only available on native"
+                                        + " PostgreSQL; source type " + sourceType
+                                        + " does not provide the plugin — use"
+                                        + " test_decoding");
+                            }
+                        }
+                        ensurePublication(slotConn, publicationName, ctx);
+                    }
                     // A null position is a truly fresh baseline (first run, or rebaseline
                     // deleted the row): a missing or invalid slot can be recreated/dropped.
                     // A not-done position keeps the original anchor and chunk checkpoints
@@ -289,7 +353,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     // recreate and park with the purge verdict instead.
                     ensureSlot(slotConn, slotName,
                             position == null ? null : position.getLsn(),
-                            position == null);
+                            position == null, decodingPlugin);
                 }
                 // The drain loop samples the slot's retained WAL once per cycle, but the
                 // chunked full load below can run for hours without reaching that loop. A
@@ -344,7 +408,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 try (Connection conn = dataSourceManager.getConnection(ctx.getSourceConfig())) {
                     currentSource = conn;
                     dialect = detectDialect(conn);
-                    ensureSlot(conn, slotName, committedLsn);
+                    ensureSlot(conn, slotName, committedLsn, false, decodingPlugin);
                     sampleRetainedWal(conn, slotName, dialect);
                     stats.setConnected(true);
                     stats.setLastError(null);
@@ -584,6 +648,19 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         conn.setAutoCommit(false);
         long idleFlushIntervalMs = properties.getCdc().getPg().getIdleFlushMs();
         long idleFlushIntervalNanos = idleFlushIntervalMs * 1_000_000L;
+        if (pgOutput) {
+            // The publication follows the project's table selection. The baseline created
+            // it; a runtime selection change (auto-sync discovered a table) updates it here
+            // before the next peek, so the stream does not silently ignore the new table.
+            String signature = publicationSignature(ctx);
+            if (!signature.equals(publishedSignature)) {
+                ensurePublication(conn, publicationName, ctx);
+                // Make the DDL durable before recording the signature; a later rollback of
+                // this cycle's stream must not leave a signature for an undone publication.
+                conn.commit();
+                publishedSignature = signature;
+            }
+        }
         try {
             while (running && !Thread.currentThread().isInterrupted()) {
                 String idleFlushLsn = null;
@@ -615,19 +692,35 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 // position write still happen per transaction; only the source-side round
                 // trip is amortized (a batch is up to sync.cdc.pg.batch-size changes).
                 String pendingSlotLsn = null;
-                try (PreparedStatement ps = conn.prepareStatement(
-                        dialect.peekChangesSql(streamingSupported))) {
+                String peekSql = pgOutput ? PG_OUTPUT_PEEK_SQL
+                        : dialect.peekChangesSql(streamingSupported);
+                try (PreparedStatement ps = conn.prepareStatement(peekSql)) {
                     ps.setString(1, slotName);
                     ps.setLong(2, batchSize);
+                    if (pgOutput) {
+                        ps.setString(3, publicationName);
+                    }
                     ps.setFetchSize(batchSize);
                     activeStatement = ps;
                     try (ResultSet rs = ps.executeQuery()) {
                         while (running && !Thread.currentThread().isInterrupted() && rs.next()) {
                             String lsn = rs.getString(1);
-                            String data = rs.getString(2);
-                            PgTestDecodingParser.SlotLine line = parser.parse(data);
+                            String data;
+                            PgTestDecodingParser.SlotLine line;
+                            if (pgOutput) {
+                                line = pgOutputParser.parse(rs.getBytes(2));
+                                data = "(pgoutput message)";
+                            } else {
+                                data = rs.getString(2);
+                                line = parser.parse(data);
+                            }
                             rowsThisCall++;
                             total++;
+                            if (line == null) {
+                                // Relation / Type / Origin / logical-message rows: stream
+                                // metadata, not an application change.
+                                continue;
+                            }
                             if (line.txStart) {
                                 // F-11:BEGIN means the whole transaction starts here. Peek
                                 // never returns a half transaction, but discarding any
@@ -1141,6 +1234,11 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 committedLsn == null || committedLsn.isBlank());
     }
 
+    static void ensureSlot(Connection conn, String slotName, String committedLsn,
+                           boolean freshBaseline) throws SQLException {
+        ensureSlot(conn, slotName, committedLsn, freshBaseline, "test_decoding");
+    }
+
     /**
      * @param committedLsn the recorded source position, or null/blank when none is known
      * @param freshBaseline true only when no baseline row exists at all (first run, or a
@@ -1151,34 +1249,40 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      *                      be silently skipped while the baseline "resumes".
      */
     static void ensureSlot(Connection conn, String slotName, String committedLsn,
-                           boolean freshBaseline) throws SQLException {
+                           boolean freshBaseline, String plugin) throws SQLException {
         String quotedSlot = slotName.replace("'", "''");
         try (Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery(
-                     "SELECT restart_lsn FROM pg_replication_slots WHERE slot_name = '"
+                     "SELECT restart_lsn, plugin FROM pg_replication_slots WHERE slot_name = '"
                              + quotedSlot + "'")) {
             if (rs.next()) {
                 String restartLsn = rs.getString(1);
-                if (restartLsn != null && !restartLsn.isBlank()) {
-                    return;
-                }
-                // The row survives but the slot has no restart_lsn: PostgreSQL marked it
-                // lost (max_slot_wal_keep_size, disk pressure, restore/failover) or it was
-                // created but never reserved WAL. It cannot deliver anything.
-                if (!freshBaseline) {
-                    throw invalidSlotPurge(slotName, committedLsn);
-                }
-                // A truly fresh baseline has applied nothing yet, so dropping the invalid
-                // slot is safe. Recreate it below so a re-baseline does not keep hitting
-                // the same invalid slot.
-                try {
-                    st.execute("SELECT pg_drop_replication_slot('" + quotedSlot + "')");
-                    log.info("Dropped invalid PG replication slot '{}' before recreating it",
-                            slotName);
-                } catch (SQLException e) {
-                    if (!"42704".equals(e.getSQLState())) {
-                        throw e;   // active slot (55006) or a real permission/config error
+                String existingPlugin = rs.getString(2);
+                if (existingPlugin != null && !existingPlugin.equalsIgnoreCase(plugin)) {
+                    if (!freshBaseline) {
+                        throw new SQLException("PG cdc: replication slot '" + slotName
+                                + "' was created with plugin '" + existingPlugin
+                                + "', but this project now configures '" + plugin
+                                + "'. Rebuild the baseline to switch the slot plugin.");
                     }
+                    // A fresh baseline may replace the slot; below recreates it with the
+                    // configured plugin at the new anchor.
+                    dropSlotQuietlyNoLog(st, slotName);
+                    log.info("Dropped PG slot '{}' created with plugin '{}' before recreating"
+                            + " it with '{}'", slotName, existingPlugin, plugin);
+                } else if (restartLsn != null && !restartLsn.isBlank()) {
+                    return;
+                } else {
+                    // The row survives but the slot has no restart_lsn: PostgreSQL marked it
+                    // lost (max_slot_wal_keep_size, disk pressure, restore/failover) or it was
+                    // created but never reserved WAL. It cannot deliver anything.
+                    if (!freshBaseline) {
+                        throw invalidSlotPurge(slotName, committedLsn);
+                    }
+                    // A truly fresh baseline has applied nothing yet, so dropping the invalid
+                    // slot is safe. Recreate it below so a re-baseline does not keep hitting
+                    // the same invalid slot.
+                    dropSlotQuietlyNoLog(st, slotName);
                 }
             }
         }
@@ -1193,10 +1297,11 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         if (!freshBaseline) {
             throw missingSlotPurge(slotName, committedLsn);
         }
-        log.info("Creating PG logical replication slot '{}'", slotName);
+        log.info("Creating PG logical replication slot '{}' with plugin '{}'", slotName, plugin);
         try (Statement st = conn.createStatement()) {
             st.execute("SELECT pg_create_logical_replication_slot('"
-                    + slotName.replace("'", "''") + "', 'test_decoding')");
+                    + slotName.replace("'", "''") + "', '"
+                    + plugin.replace("'", "''") + "')");
         } catch (SQLException e) {
             if ("42710".equals(e.getSQLState())) {
                 log.debug("slot '{}' created concurrently (42710 duplicate_object)"
@@ -1204,6 +1309,19 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 return;
             }
             throw e;
+        }
+    }
+
+    /** Drops a slot during slot setup; the caller logs the reason. Missing is tolerated. */
+    private static void dropSlotQuietlyNoLog(Statement st, String slotName)
+            throws SQLException {
+        try {
+            st.execute("SELECT pg_drop_replication_slot('"
+                    + slotName.replace("'", "''") + "')");
+        } catch (SQLException e) {
+            if (!"42704".equals(e.getSQLState())) {
+                throw e;   // active slot (55006) or a real permission/config error
+            }
         }
     }
 
@@ -1426,6 +1544,91 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     }
 
     /**
+     * Creates or updates the publication pgoutput needs. The selected tables come from the
+     * project config; a legacy project with no explicit selection publishes ALL TABLES
+     * (which needs a superuser). Permission failures surface with the remedy in the message.
+     */
+    private static void ensurePublication(Connection conn, String publication, SyncContext ctx)
+            throws SQLException {
+        List<String> tables = ctx.getConfig() == null ? List.of()
+                : new ArrayList<>(ctx.getConfig().getTables());
+        if (tables.isEmpty() && ctx.getConfig() != null
+                && ctx.getConfig().isObjectSelectionExplicit()) {
+            throw new SQLException("pgoutput needs at least one selected table");
+        }
+        String quotedPub = quotePgIdentifier(publication);
+        boolean exists;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT 1 FROM pg_publication WHERE pubname = ?")) {
+            ps.setString(1, publication);
+            try (ResultSet rs = ps.executeQuery()) {
+                exists = rs.next();
+            }
+        }
+        String target;
+        if (tables.isEmpty()) {
+            target = "ALL TABLES";
+        } else {
+            List<String> qualified = new ArrayList<>(tables.size());
+            for (String table : tables) {
+                qualified.add(quotePgQualified(ctx.getSourceSchema(), table));
+            }
+            target = "TABLE " + String.join(", ", qualified);
+        }
+        try (Statement st = conn.createStatement()) {
+            if (exists && tables.isEmpty()) {
+                // ALTER cannot switch an existing publication to ALL TABLES on every
+                // supported version; recreate. No stream is attached during a baseline.
+                st.execute("DROP PUBLICATION " + quotedPub);
+                exists = false;
+            }
+            st.execute((exists ? "ALTER PUBLICATION " + quotedPub + " SET "
+                    : "CREATE PUBLICATION " + quotedPub + " FOR ") + target);
+        } catch (SQLException e) {
+            throw new SQLException("pgoutput needs a publication; configuring " + quotedPub
+                    + " failed (the replication user needs CREATE on the database and"
+                    + " ownership of the published tables): " + e.getMessage(), e);
+        }
+    }
+
+    private static String publicationSignature(SyncContext ctx) {
+        if (ctx.getConfig() == null) {
+            return "none";
+        }
+        java.util.Set<String> tables = ctx.getConfig().getTables();
+        if (tables == null || tables.isEmpty()) {
+            return ctx.getConfig().isObjectSelectionExplicit() ? "none" : "ALL";
+        }
+        List<String> sorted = new ArrayList<>(tables);
+        java.util.Collections.sort(sorted);
+        return String.join(",", sorted);
+    }
+
+    private static String quotePgIdentifier(String name) {
+        return "\"" + name.replace("\"", "\"\"") + "\"";
+    }
+
+    private static String quotePgQualified(String schema, String table) {
+        String quotedTable = quotePgIdentifier(table);
+        return schema == null || schema.isBlank() ? quotedTable
+                : quotePgIdentifier(schema) + "." + quotedTable;
+    }
+
+    /** Best-effort publication release; missing publications are ignored. */
+    private static void dropPublicationQuietly(Connection conn, long projectId,
+                                               SyncProperties properties) {
+        String prefix = properties.getCdc().getPg().getPublicationPrefix();
+        String name = (prefix == null ? "jync_pub_" : prefix) + projectId;
+        try (Statement st = conn.createStatement()) {
+            st.execute("DROP PUBLICATION IF EXISTS " + quotePgIdentifier(name));
+            log.info("Released PG publication '{}' of project {}", name, projectId);
+        } catch (SQLException | RuntimeException e) {
+            log.warn("Could not release PG publication '{}' of project {}: {}",
+                    name, projectId, e.getMessage());
+        }
+    }
+
+    /**
      * Best-effort slot release for every path that leaves the slot with no consumer: the
      * project is deleted, its capture strategy moves away from PG logical decoding, or its
      * source moves to another server. A replication slot outlives the process that created
@@ -1443,7 +1646,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         // — the WARN names the prefix instead of the slot.
         String slotName = null;
         try {
+            // Validate the prefix before sending ANY SQL (P2-10): an invalid configuration
+            // must never block project deletion. The publication drop follows validation;
+            // it is IF EXISTS and also covers a project-level pgoutput override while the
+            // deployment default is test_decoding.
             slotName = slotName(projectId, properties);
+            dropPublicationQuietly(conn, projectId, properties);
             try (Statement st = conn.createStatement()) {
                 st.execute("SELECT pg_drop_replication_slot('"
                         + slotName.replace("'", "''") + "')");

@@ -468,6 +468,15 @@ public class SyncProperties {
      */
     private boolean mssqlBulkBaseline = true;
 
+    /**
+     * MySQL-family full-load fast path: render rows to a local TSV and issue one
+     * {@code LOAD DATA LOCAL INFILE}. Used only for an empty write target (real first load
+     * or the staging table); the client URL must allow local infile (presets do) and the
+     * server must have {@code local_infile=ON}. Any failure automatically falls back to the
+     * ordinary batched INSERT for the rest of the table. Disable to force the batch path.
+     */
+    private boolean mysqlLoadDataBaseline = true;
+
     /** BulkCopy 单个流式值最多物化多少字节（TEXT 按字符计）；0 = 流式字段一律不物化。 */
     private long mssqlBulkStreamLobMaxBytes = 8L * 1024 * 1024;
 
@@ -833,6 +842,17 @@ public class SyncProperties {
             private long idleFlushMs = 30_000L;
             /** Prefix for the per-project replication slot name; final name is {@code jync_<projectId>}. */
             private String slotPrefix = "jync_";
+            /**
+             * Logical decoding output plugin: {@code test_decoding} (default) or
+             * {@code pgoutput}. pgoutput is read through the same peek/advance SQL function,
+             * but produces compact binary messages instead of text; it needs a publication
+             * (Jync creates/updates one named by {@link #publicationPrefix}) and a native
+             * PostgreSQL source. Existing slots keep their creation plugin — switching this
+             * value requires a baseline rebuild.
+             */
+            private String plugin = "test_decoding";
+            /** Prefix for the per-project pgoutput publication name. */
+            private String publicationPrefix = "jync_pub_";
             /**
              * WAL a slot may hold back before the status panel flags it. A slot that stops
              * advancing pins every WAL segment after its {@code restart_lsn}, and a full

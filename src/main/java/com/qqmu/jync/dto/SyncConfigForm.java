@@ -53,6 +53,8 @@ public class SyncConfigForm {
 
     private String captureStrategy;
     private Long cdcIdlePollMs;
+    /** PG logical CDC only: test_decoding / pgoutput; blank = global default. */
+    private String pgPlugin;
     /** DM only; see SyncConfig#isDmSwitchArchiveOnDemand. */
     private boolean dmSwitchArchiveOnDemand;
 

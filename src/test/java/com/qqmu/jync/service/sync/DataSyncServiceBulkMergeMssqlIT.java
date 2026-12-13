@@ -11,6 +11,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.MSSQLServerContainer;
@@ -161,6 +162,37 @@ class DataSyncServiceBulkMergeMssqlIT {
                             "1|NEW-1|11.00", "2|NEW-2|22.00", "3|NEW-3|33.00");
                 }
             }
+        }
+    }
+
+    /**
+     * SELECT ... INTO must not copy the IDENTITY property: the staging table receives the
+     * source's explicit key values through BulkCopy, and the MERGE writes them into the
+     * identity target (with IDENTITY_INSERT armed by the load).
+     */
+    @Test
+    void selectIntoDoesNotCarryIdentityIntoTheStagingTable() throws Exception {
+        try (Connection conn = DriverManager.getConnection(MSSQL.getJdbcUrl(),
+                MSSQL.getUsername(), MSSQL.getPassword());
+             Statement st = conn.createStatement()) {
+            st.execute("IF OBJECT_ID(N'[SRC]', N'U') IS NOT NULL DROP TABLE [SRC]");
+            st.execute("IF OBJECT_ID(N'[STG]', N'U') IS NOT NULL DROP TABLE [STG]");
+            st.execute("CREATE TABLE [SRC] ([ID] INT IDENTITY(1,1) PRIMARY KEY,"
+                    + " [NAME] NVARCHAR(20))");
+            st.execute("INSERT INTO [SRC] ([NAME]) VALUES ('a')");
+
+            SyncContext ctx = SyncContext.builder().targetSchema("dbo").build();
+            Map<String, String> casts = DataSyncService.identityCastTypes(conn, ctx, "SRC");
+            assertThat(casts).containsEntry("ID", "int");
+            st.execute(DataSyncService.stagingCreateSql(dialect, "dbo", "STG", "SRC",
+                    List.of("ID", "NAME"), casts));
+            try (ResultSet rs = st.executeQuery(
+                    "SELECT COLUMNPROPERTY(OBJECT_ID(N'[dbo].[STG]'), N'ID', N'IsIdentity')")) {
+                rs.next();
+                assertThat(rs.getInt(1)).isZero();
+            }
+            st.execute("DROP TABLE [SRC]");
+            st.execute("DROP TABLE [STG]");
         }
     }
 

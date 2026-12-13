@@ -214,6 +214,13 @@ public class SyncConfig {
     private Long cdcIdlePollMs;
 
     /**
+     * PostgreSQL logical decoding output plugin for this project: {@code test_decoding},
+     * {@code pgoutput}, or null to use {@code sync.cdc.pg.plugin}. The slot's plugin is
+     * fixed at creation, so changing this value requires a baseline rebuild.
+     */
+    private String pgPlugin;
+
+    /**
      * DM only: when the miner sees unarchived changes, switch the source archive log itself
      * (ALTER SYSTEM SWITCH LOGFILE, throttled) so CDC latency drops to one poll interval.
      * DM's LogMiner can only read archived files; without this the latency is the source's

@@ -688,7 +688,7 @@ public final class PgTestDecodingParser {
      * Strings that fail to parse fall back to their raw text — never throw, because a
      * malformed value must surface as a skipped row one level up, not crash the consumer.
      */
-    private static Object coerceByType(String raw, String type) {
+    static Object coerceByType(String raw, String type) {
         if (type == null || raw.isEmpty()) {
             return raw;
         }
