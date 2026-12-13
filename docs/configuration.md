@@ -180,6 +180,10 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.reconnect-backoff-ms` | `1000` | 断线重连的初始退避 |
 | `sync.cdc.reconnect-backoff-max-ms` | `60000` | 断线重连的退避上限 |
 | `sync.cdc.jdbc-scoped-connection` | `false` | 直连 JDBC 目标的 CDC 消费者在整个运行期复用**一个**目标连接（每个源事务仍单独提交），不再每事务借还池连接；应用失败会把该连接标记为可疑并在下一事务重新打开，消费者停止时由管理器释放。opt-in：长连接会占用目标池一个席位，且目标端连接空闲超时/故障需由重开逻辑兜底。语句仍按事务准备（驱动缓存生效） |
+| `sync.cdc.mysql-group-commit` | `false` | MySQL binlog：把多个源事务合并成一次目标提交（opt-in）。首个事务打开目标事务并逐事务应用，达到事务数/行数上限或刷写间隔时提交；组内空事务先提交当前组再推进位点，避免越过未提交数据。失败整组回滚、位点不前进，从最后已提交位点重放 |
+| `sync.cdc.mysql-group-commit-transactions` | `16` | 一组最多合并的源事务数，达到即提交 |
+| `sync.cdc.mysql-group-commit-max-rows` | `20000` | 一组最多行数，达到即提交；`0` 关闭行数上限 |
+| `sync.cdc.mysql-group-commit-flush-ms` | `200` | 低流量时定时提交的最大等待时间；消费者停止时也会先提交当前组 |
 | `sync.cdc.apply-batch-size` | `2000` | 一个 CDC 事务写目标端时每批行数（所有 CDC 引擎共用；驱动会折成多行 INSERT/upsert）。大事务吞吐主要受它影响，事务缓冲与每批字节预算仍限制内存；`0` 回落到 `sync.batch-size` |
 | `sync.cdc.max-transaction-rows` / `max-transaction-bytes` | `1000000` / `512 MiB` | 单个源事务的缓冲上限，超限先自动抬升重放（见下），仍超则按非瞬态失败停车；`0` 不限 |
 | `sync.cdc.auto-escalate-too-large` | `true` | 超限自动抬升：上限翻倍但不超过 min(配置×4, 堆的 25%)，每笔事务最多两次，要求空闲堆覆盖新增缓冲；关闭后超限即停车 |

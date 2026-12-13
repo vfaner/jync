@@ -764,6 +764,19 @@ public class SyncProperties {
          */
         private boolean jdbcScopedConnection = false;
         /**
+         * MySQL binlog: fold several source transactions into one target commit (opt-in).
+         * The target transaction is opened on the first buffered transaction and committed
+         * when the group reaches its transaction/row limit or the flush interval elapses.
+         * Empty transactions flush the open group before advancing their position.
+         */
+        private boolean mysqlGroupCommit = false;
+        /** Source transactions per group before an immediate commit. */
+        private int mysqlGroupCommitTransactions = 16;
+        /** Rows per group before an immediate commit; 0 disables the row bound. */
+        private long mysqlGroupCommitMaxRows = 20_000L;
+        /** Maximum time a buffered group may wait before the timer commits it. */
+        private long mysqlGroupCommitFlushMs = 200L;
+        /**
          * Base for the fake replica server id this tool presents to the source.
          * Effective id = serverIdOffset + projectId, so parallel projects never collide.
          */

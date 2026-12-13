@@ -11,6 +11,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -22,6 +25,7 @@ import com.qqmu.jync.model.CdcPosition;
 import com.qqmu.jync.model.ChangeType;
 import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.Project;
+import com.qqmu.jync.model.SyncTargetKind;
 import com.qqmu.jync.service.connection.DataSourceManager;
 import com.qqmu.jync.service.lob.LobSpillStore;
 import com.qqmu.jync.service.metadata.MetadataReader;
@@ -100,6 +104,18 @@ public final class CdcConsumer implements ManagedCdcConsumer {
      */
     private final CdcTargetRepairService targetRepair;
     private final CdcEventStreamHandler.TransactionSink sink;
+    /** Opt-in: buffer several source transactions into one target transaction. */
+    private final boolean mysqlGroupCommit;
+    private final int groupTransactions;
+    private final long groupMaxRows;
+    private final long groupFlushMs;
+    private final Object groupLock = new Object();
+    private CdcTargetTransaction groupTarget;
+    private CdcPositionMark groupMark;
+    private List<CdcEventStreamHandler.TableChange> groupLastChanges = List.of();
+    private int groupTxns;
+    private long groupRows;
+    private ScheduledExecutorService groupTimer;
     private final BindingSupplier supplier;
 
     /** Cross-thread stop flag: requestStop is called from manager/scheduler threads. */
@@ -204,6 +220,13 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         // 聚合变更日志:按表累计 upsert/delete,到龄一条;停机兜底刷剩余。
         this.windowLogger = new CdcChangeWindowLogger(project.getId(), stats, stateWriter,
                 taskStore, properties.getCdc().getChangeWindowMs());
+        this.mysqlGroupCommit = properties.getCdc().isMysqlGroupCommit()
+                && project.getTargetKindOrDefault() == SyncTargetKind.JDBC
+                && !fanoutTargets(ctx);
+        this.groupTransactions = Math.max(1,
+                properties.getCdc().getMysqlGroupCommitTransactions());
+        this.groupMaxRows = properties.getCdc().getMysqlGroupCommitMaxRows();
+        this.groupFlushMs = Math.max(20, properties.getCdc().getMysqlGroupCommitFlushMs());
         this.sink = transactionSink();
         this.supplier = new BindingSupplier();
     }
@@ -218,6 +241,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             if (targetRepair != null) {
                 targetRepair.resetAttempts(projectId);
             }
+            startGroupTimer();
             // The stop line alone reads like a crash loop on the change log: every restart
             // writes "stopped" but nothing says a new consumer came up. Pair it with a start
             // line so a restart is visibly one stop + one start. Best-effort: a failed audit
@@ -447,6 +471,8 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 log.error("CDC consumer for project {} failed", projectId, e);
             }
         } finally {
+            stopGroupTimer();
+            flushGroupOnStop();
             disconnectQuietly(this.client);                      // 覆盖 stop 落在建流窗口的边界
             windowLogger.close();                                // 先断流再兜底刷聚合日志,顺序在 stop 标记之前
             lock.close();                                        // 释放租约:他节点可立即接管
@@ -745,6 +771,21 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 }
                 return;
             }
+            if (mysqlGroupCommit) {
+                synchronized (groupLock) {
+                    if (groupTarget != null) {
+                        try {
+                            flushGroupLocked();
+                        } catch (Exception e) {
+                            // The group rolled back: advancing this empty transaction's
+                            // position would skip its rows forever. Drop the stream and
+                            // replay from the last persisted position instead.
+                            disconnectQuietly(client);
+                            return;
+                        }
+                    }
+                }
+            }
             String file = mark.getFile() != null ? mark.getFile() : lastFile;
             if (file == null) {
                 return;                                          // NULL-FILE 守卫
@@ -806,75 +847,225 @@ public final class CdcConsumer implements ManagedCdcConsumer {
      * at-least-once)。NULL-FILE 守卫:handler 的 currentFile 在首个 ROTATE 之前为 null,
      * 中途续读也不产生初始 ROTATE——用最近已知文件名兜底,绝不把 null 传给 advance。
      */
+    private static boolean fanoutTargets(SyncContext ctx) {
+        if (ctx == null || ctx.getConfig() == null) {
+            return false;
+        }
+        return (ctx.getConfig().getFanoutTargetDbIds() != null
+                    && !ctx.getConfig().getFanoutTargetDbIds().isEmpty())
+                || (ctx.getConfig().getFanoutKafkaTargetIds() != null
+                    && !ctx.getConfig().getFanoutKafkaTargetIds().isEmpty());
+    }
+
     private CdcEventStreamHandler.TransactionSink transactionSink() {
         return (changes, mark) -> {
-            long projectId = project.getId();
-            try (CdcTargetTransaction target = targetTransactions.open(project, ctx)) {
-                for (CdcEventStreamHandler.TableChange tc : changes) {
-                    target.applyUpserts(tc.binding, tc.upserts());
-                    target.applyDeletes(tc.binding, tc.deletes());
+            if (!mysqlGroupCommit) {
+                applyOne(changes, mark);
+                return;
+            }
+            synchronized (groupLock) {
+                applyToGroup(changes, mark);
+                if (groupTxns >= groupTransactions
+                        || (groupMaxRows > 0 && groupRows >= groupMaxRows)) {
+                    flushGroupLocked();
                 }
-                target.commit();
+            }
+        };
+    }
+
+    /** One source transaction = one target commit (the default behavior). */
+    private void applyOne(List<CdcEventStreamHandler.TableChange> changes,
+                          CdcPositionMark mark) throws SQLException {
+        long projectId = project.getId();
+        try (CdcTargetTransaction target = targetTransactions.open(project, ctx)) {
+            applyChanges(target, changes);
+            target.commit();
+        } catch (SQLException | RuntimeException e) {
+            classifyFailure(projectId, e);
+            throw e;
+        }
+        commitSuccess(projectId, changes, mark);
+    }
+
+    /** Applies a transaction into the open group transaction (no commit yet). */
+    private void applyToGroup(List<CdcEventStreamHandler.TableChange> changes,
+                              CdcPositionMark mark) throws SQLException {
+        long projectId = project.getId();
+        if (groupTarget == null) {
+            try {
+                groupTarget = targetTransactions.open(project, ctx);
             } catch (SQLException | RuntimeException e) {
-                // Marks the rethrown failure as a target apply failure, so the reconnect loop
-                // does not also charge it to the deserialization budget (see takeFailure).
-                targetFailure.set(true);
-                // The failure is rethrown unchanged: the handler's choke path must still
-                // drop the connection and leave the position untouched. This only makes the
-                // replayed failure visible in the change log together with the DDL that
-                // caused the target to fall behind.
-                if (isSchemaMismatch(e)) {
-                    // The target lacks a column the source has. The applier has turned the
-                    // projection on, so the replayed transaction gets that column projected
-                    // away; a successful transaction clears the counter below.
-                    schemaMismatchFailures.incrementAndGet();
-                } else if (CdcFailureClassifier.isTargetConnectivity(e)) {
-                    // Target process down / connection refused: every replay cycle meets the
-                    // same closed door, and counting those strikes would park the project
-                    // through the outage AND keep it parked after the target recovers — the
-                    // exact incident users read as "the sync died and never came back".
-                    // Connectivity loss rides the capped-backoff reconnect instead: the task
-                    // shows 异常 with the last error meanwhile and resumes on its own.
-                } else {
-                    // Any other apply failure (deadlock, disk full, value rejected) is a
-                    // target problem, not a binlog one; parked under its own verdict.
-                    applyFailures.incrementAndGet();
-                }
-                recordFlushFailure(projectId, e);
+                classifyFailure(projectId, e);
                 throw e;
             }
-            ctx.requireLease();                                  // 丢租约 → 位点不动,接管方重放
-            String file = mark.getFile() != null ? mark.getFile() : lastFile;
-            if (file != null) {
-                positionStore.advance(projectId, file, mark.getPos(), mark.getGtidSet(),
-                        layoutSignatures(changes), supplier.consumeDdlSeen());
-                stats.recordPosition(file, mark.getPos(), mark.getGtidSet());
-                lastFile = file;
-            } else {
-                log.warn("CDC position for project {} not advanced: binlog file is still"
-                        + " unknown (no ROTATE event and no resume file); the transaction"
-                        + " will replay after the next reconnect", projectId);
+        }
+        try {
+            applyChanges(groupTarget, changes);
+        } catch (SQLException | RuntimeException e) {
+            rollbackGroupQuietly();
+            classifyFailure(projectId, e);
+            throw e;
+        }
+        groupMark = mark;
+        groupLastChanges = changes;
+        groupTxns++;
+        groupRows += rowCount(changes);
+    }
+
+    /** Commits the buffered group. The caller holds {@link #groupLock}. */
+    private void flushGroupLocked() throws SQLException {
+        CdcTargetTransaction target = groupTarget;
+        if (target == null) {
+            return;
+        }
+        groupTarget = null;
+        try {
+            target.commit();
+        } catch (SQLException | RuntimeException e) {
+            try {
+                target.close();
+            } catch (RuntimeException ignored) {
+                // The transaction is already unusable; the failure below is the one to report.
             }
-            // 每个行事件已经用 binlog 头里的事件时间 touchEvent() 测过延迟；提交时再
-            // 按「现在」touch 一次会把那个数字覆盖成 0，延迟卡片就永远是 0。
-            stats.touchActivity();
-            deserializationFailures.set(0);                      // 成功事务:清零连败计数
-            schemaMismatchFailures.set(0);                      // 成功事务:结构漂移连败也清零
-            applyFailures.set(0);                               // 成功事务:写入连败同样清零
-            if (CdcBudgetEscalation.installed() != null) {
-                // A transaction landed under the current limit: the retry allowance
-                // refills; the raised limit itself stays (the project needs the room).
-                CdcBudgetEscalation.installed().committed(projectId);
+            resetGroup();
+            classifyFailure(project.getId(), e);
+            throw e;
+        }
+        target.close();
+        commitSuccess(project.getId(), groupLastChanges, groupMark);
+        resetGroup();
+    }
+
+    private void resetGroup() {
+        groupTarget = null;
+        groupMark = null;
+        groupLastChanges = List.of();
+        groupTxns = 0;
+        groupRows = 0L;
+    }
+
+    private void rollbackGroupQuietly() {
+        CdcTargetTransaction target = groupTarget;
+        groupTarget = null;
+        if (target != null) {
+            try {
+                target.close();
+            } catch (RuntimeException ignored) {
+                // Rollback/return is best-effort; the original failure is rethrown by the caller.
             }
-            if (targetRepair != null) {
-                // A committed transaction proves the target is healthy again, so a later
-                // deletion gets the full repair budget instead of the exhausted one.
-                targetRepair.resetAttempts(projectId);
+        }
+        resetGroup();
+    }
+
+    private static long rowCount(List<CdcEventStreamHandler.TableChange> changes) {
+        long rows = 0;
+        for (CdcEventStreamHandler.TableChange tc : changes) {
+            rows += tc.upserts().size() + tc.deletes().size();
+        }
+        return rows;
+    }
+
+    private static void applyChanges(CdcTargetTransaction target,
+                                     List<CdcEventStreamHandler.TableChange> changes)
+            throws SQLException {
+        for (CdcEventStreamHandler.TableChange tc : changes) {
+            target.applyUpserts(tc.binding, tc.upserts());
+            target.applyDeletes(tc.binding, tc.deletes());
+        }
+    }
+
+    /** The sink's failure classification; the caller rethrows the original exception. */
+    private void classifyFailure(long projectId, Exception e) {
+        targetFailure.set(true);
+        if (isSchemaMismatch(e)) {
+            schemaMismatchFailures.incrementAndGet();
+        } else if (CdcFailureClassifier.isTargetConnectivity(e)) {
+            // Connectivity loss rides the capped-backoff reconnect instead of strike-out.
+        } else {
+            applyFailures.incrementAndGet();
+        }
+        recordFlushFailure(projectId, e);
+    }
+
+    /** Data-first position/stats after a landed commit (one transaction or one group). */
+    private void commitSuccess(long projectId, List<CdcEventStreamHandler.TableChange> changes,
+                               CdcPositionMark mark) {
+        ctx.requireLease();                                  // 丢租约 → 位点不动,接管方重放
+        String file = mark.getFile() != null ? mark.getFile() : lastFile;
+        if (file != null) {
+            positionStore.advance(projectId, file, mark.getPos(), mark.getGtidSet(),
+                    layoutSignatures(changes), supplier.consumeDdlSeen());
+            stats.recordPosition(file, mark.getPos(), mark.getGtidSet());
+            lastFile = file;
+        } else {
+            log.warn("CDC position for project {} not advanced: binlog file is still"
+                    + " unknown (no ROTATE event and no resume file); the transaction"
+                    + " will replay after the next reconnect", projectId);
+        }
+        // 每个行事件已经用 binlog 头里的事件时间 touchEvent() 测过延迟；提交时再
+        // 按「现在」touch 一次会把那个数字覆盖成 0，延迟卡片就永远是 0。
+        stats.touchActivity();
+        deserializationFailures.set(0);                      // 成功事务:清零连败计数
+        schemaMismatchFailures.set(0);                      // 成功事务:结构漂移连败也清零
+        applyFailures.set(0);                               // 成功事务:写入连败同样清零
+        if (CdcBudgetEscalation.installed() != null) {
+            // A transaction landed under the current limit: the retry allowance
+            // refills; the raised limit itself stays (the project needs the room).
+            CdcBudgetEscalation.installed().committed(projectId);
+        }
+        if (targetRepair != null) {
+            // A committed transaction proves the target is healthy again, so a later
+            // deletion gets the full repair budget instead of the exhausted one.
+            targetRepair.resetAttempts(projectId);
+        }
+        // 目标已跟上:此前的跳过 DDL 不再解释之后的失败(列投影也已生效),
+        // 留着会把一个已解决的结构问题挂到无关的写失败上。
+        lastSkippedDdl.set(null);
+    }
+
+    private void startGroupTimer() {
+        if (!mysqlGroupCommit || groupTimer != null) {
+            return;
+        }
+        groupTimer = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "jync-cdc-group-" + project.getId());
+            t.setDaemon(true);
+            return t;
+        });
+        groupTimer.scheduleWithFixedDelay(() -> {
+            synchronized (groupLock) {
+                try {
+                    flushGroupLocked();
+                } catch (Exception e) {
+                    // The group rolled back; drop the stream so the reconnect replays from
+                    // the last persisted position.
+                    disconnectQuietly(client);
+                }
             }
-            // 目标已跟上:此前的跳过 DDL 不再解释之后的失败(列投影也已生效),
-            // 留着会把一个已解决的结构问题挂到无关的写失败上。
-            lastSkippedDdl.set(null);
-        };
+        }, groupFlushMs, groupFlushMs, TimeUnit.MILLISECONDS);
+    }
+
+    private void stopGroupTimer() {
+        ScheduledExecutorService timer = groupTimer;
+        groupTimer = null;
+        if (timer != null) {
+            timer.shutdownNow();
+        }
+    }
+
+    /** Clean stop: land the buffered group so the position reflects it. */
+    private void flushGroupOnStop() {
+        if (!mysqlGroupCommit) {
+            return;
+        }
+        synchronized (groupLock) {
+            try {
+                flushGroupLocked();
+            } catch (Exception e) {
+                log.warn("Could not flush the buffered CDC group of project {} on stop;"
+                        + " the next start replays it: {}", project.getId(), e.getMessage());
+            }
+        }
     }
 
     /** Files a replayed flush failure with the complete DDL that left the target behind. */
