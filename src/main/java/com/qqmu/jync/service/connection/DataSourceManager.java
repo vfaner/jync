@@ -795,7 +795,7 @@ public class DataSourceManager {
             // defaultRowPrefetch=500：目录/字典、删除比对与审计这类短查询此前每次只取
             // 10 行，宽表/多列键要多跑几十个往返；显式 setFetchSize 的流式读不受影响。
             return Map.of(
-                    "oracle.jdbc.implicitStatementCacheSize", "50",
+                    "oracle.jdbc.implicitStatementCacheSize", "200",
                     // OracleConnection.CONNECTION_PROPERTY_DEFAULT_ROW_PREFETCH — the
                     // unprefixed name is what the driver looks up in the connection props.
                     "defaultRowPrefetch", "500");

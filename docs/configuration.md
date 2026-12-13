@@ -134,9 +134,9 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.bulk-segment-rows` | `20000` | COPY / BulkCopy / LOAD DATA 段的最大行数（与 64 MB 字节上限先到者为准）；逐行 upsert 仍用 `full-load-batch-size`。段回落到 upsert 时按 apply 批次再切分，避免 SQL Server 2100 参数上限 |
 | `sync.bulk-merge-min-rows` | `50000` | 表估算行数低于该值时维持批量 upsert，不为小表建暂存表；`0` = 不做行数门槛 |
 | `sync.full-load-drop-indexes` | `false` | 首次全量装载期间临时删除目标表（仅 **PostgreSQL / KingbaseES**）的**非唯一、非主键、非排他**二级索引，装载结束后按 `pg_get_indexdef` 返回的原文重建，省去大表基线逐行维护二级索引的开销。唯一索引（含 upsert 匹配的主键）与分区表始终不动，装载期间约束语义不变。需要目标账号是表的属主；删除或重建失败不会让装载失败，重建失败会在 ERROR 日志里给出可直接执行的 `CREATE INDEX` 原文，需要人工补建。只作用于首次全量，后续增量与 full-compare 轮次不触发 |
-| Oracle 预置连接 | `oracle.jdbc.implicitStatementCacheSize=50` | 隐式 PreparedStatement 缓存，省 CDC apply/轮询的重复软解析（纯客户端） |
+| Oracle 预置连接 | `oracle.jdbc.implicitStatementCacheSize=200` | 隐式 PreparedStatement 缓存，省 CDC apply/轮询的重复软解析（纯客户端） |
 | SQL Server 预置 URL | 带 `sendStringParametersAsUnicode=false` | 字符串参数按 varchar 发送，varchar 游标/键列比较不走隐式 nvarchar 转换（避免索引扫描） |
-| MySQL 系预置 URL | 带 `rewriteBatchedStatements=true` 与 `cachePrepStmts=true&prepStmtCacheSize=64&prepStmtCacheSqlLimit=16384` | 批写折多行 VALUES + 客户端语句缓存；跨广域网的源可在 extraParams 加 `compressionAlgorithms=zstd,deflate` 启 wire 压缩（局域网不建议：CPU 换不到带宽） |
+| MySQL 系预置 URL | 带 `rewriteBatchedStatements=true` 与 `cachePrepStmts=true&prepStmtCacheSize=256&prepStmtCacheSqlLimit=16384` | 批写折多行 VALUES + 客户端语句缓存；跨广域网的源可在 extraParams 加 `compressionAlgorithms=zstd,deflate` 启 wire 压缩（局域网不建议：CPU 换不到带宽） |
 | `sync.crypto-suite` | `default` | 存储加密与摘要套件的**默认值**：`default`（AES-256-GCM / SHA-256）或 `gm`（SM4-GCM / SM3）。实际以系统配置 → 安全加固 的「加密套件」为准（保存即生效，无需重启），此处只决定从未在页面切换过时的取值。只影响新写入，存量 `enc:` 值与旧 API 令牌两种套件下都可读，切换无需迁移。连接信息脱敏档位同样在系统配置 → 安全加固 |
 | `sync.ai.enabled` | `true` | 置 `false` 则 AI 菜单与接口一并下线；这是部署级硬关，「系统管理 → 系统配置 → AI 辅助」的页面开关置灰且无法覆盖。留空/`true` 时由页面开关决定（默认开） |
 | `sync.ai.digest-enabled` | `false` | 每日运维摘要：汇总 24h 项目 / 变更日志 / 告警 / ETL 情况，经 AI 写成摘要后推送到告警 Webhook 或邮件。需要已启用的 AI 提供方与至少一个告警通道；页面无开关 |

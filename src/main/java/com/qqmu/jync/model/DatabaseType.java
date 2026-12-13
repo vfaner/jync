@@ -41,7 +41,7 @@ public enum DatabaseType {
                     + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
-                    + "&cachePrepStmts=true&prepStmtCacheSize=64&prepStmtCacheSqlLimit=16384",
+                    + "&cachePrepStmts=true&prepStmtCacheSize=256&prepStmtCacheSqlLimit=16384",
             3306, DialectFamily.MYSQL),
 
     MARIADB("db.type.MARIADB", "org.mariadb.jdbc.Driver",
@@ -82,11 +82,11 @@ public enum DatabaseType {
             50000, DialectFamily.DB2),
 
     POSTGRESQL("db.type.POSTGRESQL", "org.postgresql.Driver",
-            "jdbc:postgresql://%s:%d/%s?reWriteBatchedInserts=true",
+            "jdbc:postgresql://%s:%d/%s?reWriteBatchedInserts=true&preparedStatementCacheQueries=1024",
             5432, DialectFamily.POSTGRES),
 
     OPENGAUSS("db.type.OPENGAUSS", "org.opengauss.Driver",
-            "jdbc:opengauss://%s:%d/%s?reWriteBatchedInserts=true",
+            "jdbc:opengauss://%s:%d/%s?reWriteBatchedInserts=true&preparedStatementCacheQueries=1024",
             5432, DialectFamily.POSTGRES),
 
     /**
@@ -102,7 +102,7 @@ public enum DatabaseType {
      * too; an explicit operator setting wins.
      */
     GAUSSDB("db.type.GAUSSDB", "com.huawei.gaussdb.jdbc.Driver",
-            "jdbc:gaussdb://%s:%d/%s?reWriteBatchedInserts=true",
+            "jdbc:gaussdb://%s:%d/%s?reWriteBatchedInserts=true&preparedStatementCacheQueries=1024",
             8000, DialectFamily.POSTGRES),
 
     // No path segment: the DM driver treats the URL path as a SCHEMA and rejects the
@@ -113,7 +113,7 @@ public enum DatabaseType {
             5236, DialectFamily.ORACLE),
 
     KINGBASE("db.type.KINGBASE", "com.kingbase8.Driver",
-            "jdbc:kingbase8://%s:%d/%s?reWriteBatchedInserts=true",
+            "jdbc:kingbase8://%s:%d/%s?reWriteBatchedInserts=true&preparedStatementCacheQueries=1024",
             54321, DialectFamily.POSTGRES),
 
     /**
@@ -140,7 +140,7 @@ public enum DatabaseType {
                     + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
-                    + "&cachePrepStmts=true&prepStmtCacheSize=64&prepStmtCacheSqlLimit=16384",
+                    + "&cachePrepStmts=true&prepStmtCacheSize=256&prepStmtCacheSqlLimit=16384",
             4000, DialectFamily.MYSQL),
 
     /**
@@ -158,7 +158,7 @@ public enum DatabaseType {
                     + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
-                    + "&cachePrepStmts=true&prepStmtCacheSize=64&prepStmtCacheSqlLimit=16384",
+                    + "&cachePrepStmts=true&prepStmtCacheSize=256&prepStmtCacheSqlLimit=16384",
             8880, DialectFamily.MYSQL),
 
     /**
@@ -173,7 +173,7 @@ public enum DatabaseType {
                     + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
-                    + "&cachePrepStmts=true&prepStmtCacheSize=64&prepStmtCacheSqlLimit=16384",
+                    + "&cachePrepStmts=true&prepStmtCacheSize=256&prepStmtCacheSqlLimit=16384",
             3306, DialectFamily.MYSQL),
 
     /**
@@ -187,7 +187,7 @@ public enum DatabaseType {
                     + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
-                    + "&cachePrepStmts=true&prepStmtCacheSize=64&prepStmtCacheSqlLimit=16384",
+                    + "&cachePrepStmts=true&prepStmtCacheSize=256&prepStmtCacheSqlLimit=16384",
             3306, DialectFamily.MYSQL),
 
     /**
@@ -203,7 +203,7 @@ public enum DatabaseType {
                     + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
-                    + "&cachePrepStmts=true&prepStmtCacheSize=64&prepStmtCacheSqlLimit=16384",
+                    + "&cachePrepStmts=true&prepStmtCacheSize=256&prepStmtCacheSqlLimit=16384",
             3306, DialectFamily.MYSQL),
 
     /**
@@ -216,7 +216,7 @@ public enum DatabaseType {
                     + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
-                    + "&cachePrepStmts=true&prepStmtCacheSize=64&prepStmtCacheSqlLimit=16384",
+                    + "&cachePrepStmts=true&prepStmtCacheSize=256&prepStmtCacheSqlLimit=16384",
             3306, DialectFamily.MYSQL),
 
     /**
@@ -230,7 +230,7 @@ public enum DatabaseType {
                     + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
-                    + "&cachePrepStmts=true&prepStmtCacheSize=64&prepStmtCacheSqlLimit=16384",
+                    + "&cachePrepStmts=true&prepStmtCacheSize=256&prepStmtCacheSqlLimit=16384",
             9669, DialectFamily.MYSQL),
 
     /**
@@ -238,7 +238,7 @@ public enum DatabaseType {
      * driver, dialect and metadata reader apply unchanged.
      */
     RASESQL("db.type.RASESQL", "org.postgresql.Driver",
-            "jdbc:postgresql://%s:%d/%s?reWriteBatchedInserts=true",
+            "jdbc:postgresql://%s:%d/%s?reWriteBatchedInserts=true&preparedStatementCacheQueries=1024",
             5432, DialectFamily.POSTGRES),
 
     /**
@@ -247,16 +247,16 @@ public enum DatabaseType {
      * built from several SeaboxSQL instances and is reached through the same protocol.
      */
     SEABOXSQL("db.type.SEABOXSQL", "org.postgresql.Driver",
-            "jdbc:postgresql://%s:%d/%s?reWriteBatchedInserts=true",
+            "jdbc:postgresql://%s:%d/%s?reWriteBatchedInserts=true&preparedStatementCacheQueries=1024",
             5432, DialectFamily.POSTGRES),
 
     HIGHGO("db.type.HIGHGO", "com.highgo.jdbc.Driver",
-            "jdbc:highgo://%s:%d/%s?reWriteBatchedInserts=true",
+            "jdbc:highgo://%s:%d/%s?reWriteBatchedInserts=true&preparedStatementCacheQueries=1024",
             5866, DialectFamily.POSTGRES),
 
     VASTBASE("db.type.VASTBASE", "cn.com.vastbase.Driver",
             // PG 派生的驱动：与其余 PG 族预设同开批重写，未知属性最坏被忽略。
-            "jdbc:vastbase://%s:%d/%s?reWriteBatchedInserts=true",
+            "jdbc:vastbase://%s:%d/%s?reWriteBatchedInserts=true&preparedStatementCacheQueries=1024",
             5432, DialectFamily.POSTGRES),
 
     /**
