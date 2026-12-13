@@ -24,6 +24,9 @@ public final class JdbcCdcTargetTransaction implements CdcTargetTransaction {
     private final Connection connection;
     private final CdcEventApplier applier;
     private final boolean originalAutoCommit;
+    private final boolean shared;
+    /** Marks the run-scoped connection suspect after a failed apply; null when not shared. */
+    private final Runnable failureHook;
     private boolean committed;
 
     public JdbcCdcTargetTransaction(SyncContext ctx, CdcRuntimeStats stats,
@@ -58,30 +61,79 @@ public final class JdbcCdcTargetTransaction implements CdcTargetTransaction {
         }
         this.connection = opened;
         this.originalAutoCommit = original;
+        this.shared = false;
+        this.failureHook = null;
     }
+
+    /**
+     * Run-scoped mode (opt-in): the factory owns {@code sharedConnection} for the whole
+     * consumer run and this handle only commits/rolls back; {@link #close()} leaves the
+     * connection checked out for the next source transaction. A failed apply marks it
+     * suspect so the factory reopens it instead of reusing a broken handle.
+     */
+    public JdbcCdcTargetTransaction(SyncContext ctx, Connection sharedConnection,
+                                    CdcRuntimeStats stats, int queryTimeoutSeconds,
+                                    CdcWritePlanCache plans,
+                                    java.util.function.IntSupplier batchSize,
+                                    Runnable failureHook) throws SQLException {
+        this.applier = new CdcEventApplier(ctx, stats, queryTimeoutSeconds, plans, true,
+                batchSize);
+        this.connection = sharedConnection;
+        this.originalAutoCommit = sharedConnection.getAutoCommit();
+        sharedConnection.setAutoCommit(false);
+        this.shared = true;
+        this.failureHook = failureHook;
+    }
+
 
     @Override
     public void applyUpserts(CdcTableBinding binding, List<Map<String, Object>> rows)
             throws SQLException {
-        applier.applyUpserts(connection, binding, rows);
+        try {
+            applier.applyUpserts(connection, binding, rows);
+        } catch (SQLException | RuntimeException e) {
+            markSuspect();
+            throw e;
+        }
     }
 
     @Override
     public void applyDeletes(CdcTableBinding binding, List<Map<String, Object>> rows)
             throws SQLException {
-        applier.applyDeletes(connection, binding, rows);
+        try {
+            applier.applyDeletes(connection, binding, rows);
+        } catch (SQLException | RuntimeException e) {
+            markSuspect();
+            throw e;
+        }
     }
 
     @Override
     public int applyPartialUpdates(CdcTableBinding binding, List<Map<String, Object>> rows)
             throws SQLException {
-        return applier.applyPartialUpdates(connection, binding, rows);
+        try {
+            return applier.applyPartialUpdates(connection, binding, rows);
+        } catch (SQLException | RuntimeException e) {
+            markSuspect();
+            throw e;
+        }
+    }
+
+    private void markSuspect() {
+        if (failureHook != null) {
+            failureHook.run();
+        }
     }
 
     @Override
     public void commit() throws SQLException {
-        connection.commit();
-        committed = true;
+        try {
+            connection.commit();
+            committed = true;
+        } catch (SQLException e) {
+            markSuspect();
+            throw e;
+        }
     }
 
     @Override
@@ -93,6 +145,9 @@ public final class JdbcCdcTargetTransaction implements CdcTargetTransaction {
                 // The failure that brought us here is the one worth reporting; a broken
                 // connection cannot be rolled back, and closing it still returns the seat.
             }
+        }
+        if (shared) {
+            return;                  // the factory keeps it for the next source transaction
         }
         try {
             if (originalAutoCommit) {

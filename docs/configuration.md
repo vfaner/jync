@@ -179,6 +179,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.connect-timeout-ms` | `10000` | 连接源库的超时时间 |
 | `sync.cdc.reconnect-backoff-ms` | `1000` | 断线重连的初始退避 |
 | `sync.cdc.reconnect-backoff-max-ms` | `60000` | 断线重连的退避上限 |
+| `sync.cdc.jdbc-scoped-connection` | `false` | 直连 JDBC 目标的 CDC 消费者在整个运行期复用**一个**目标连接（每个源事务仍单独提交），不再每事务借还池连接；应用失败会把该连接标记为可疑并在下一事务重新打开，消费者停止时由管理器释放。opt-in：长连接会占用目标池一个席位，且目标端连接空闲超时/故障需由重开逻辑兜底。语句仍按事务准备（驱动缓存生效） |
 | `sync.cdc.apply-batch-size` | `2000` | 一个 CDC 事务写目标端时每批行数（所有 CDC 引擎共用；驱动会折成多行 INSERT/upsert）。大事务吞吐主要受它影响，事务缓冲与每批字节预算仍限制内存；`0` 回落到 `sync.batch-size` |
 | `sync.cdc.max-transaction-rows` / `max-transaction-bytes` | `1000000` / `512 MiB` | 单个源事务的缓冲上限，超限先自动抬升重放（见下），仍超则按非瞬态失败停车；`0` 不限 |
 | `sync.cdc.auto-escalate-too-large` | `true` | 超限自动抬升：上限翻倍但不超过 min(配置×4, 堆的 25%)，每笔事务最多两次，要求空闲堆覆盖新增缓冲；关闭后超限即停车 |

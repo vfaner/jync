@@ -46,6 +46,45 @@ public class CdcTargetTransactionFactory {
     private final Map<String, Set<String>> hashColumnsByTable = new ConcurrentHashMap<>();
     /** Resolved for the life of this run: a target edit requires a consumer restart. */
     private volatile RedisTarget cachedRedisTarget;
+    /** Opt-in run-scoped target connection (see {@link #setScopedConnection}). */
+    private boolean scopedConnection;
+    private volatile java.sql.Connection scopedTarget;
+    private volatile boolean scopedBroken;
+
+    /** Opt-in: hold one target JDBC connection for the consumer run, committing per tx. */
+    public void setScopedConnection(boolean enabled) {
+        this.scopedConnection = enabled;
+    }
+
+    private java.sql.Connection scopedConnection(SyncContext ctx) throws SQLException {
+        java.sql.Connection current = scopedTarget;
+        if (current != null && !scopedBroken && !current.isClosed()) {
+            return current;
+        }
+        closeQuietly(current);
+        scopedTarget = ctx.getConnectionProvider().open(ctx.getTargetConfig());
+        scopedBroken = false;
+        return scopedTarget;
+    }
+
+    /** Releases the run-scoped connection; called by the consumer manager on stop. */
+    public void closeScoped() {
+        java.sql.Connection current = scopedTarget;
+        scopedTarget = null;
+        closeQuietly(current);
+    }
+
+    private static void closeQuietly(java.sql.Connection connection) {
+        if (connection == null) {
+            return;
+        }
+        try {
+            connection.close();
+        } catch (SQLException | RuntimeException ignored) {
+            // Teardown is best-effort; the pool/connection is being discarded anyway.
+        }
+    }
+
     private volatile Long cachedRedisTargetId;
     private volatile KafkaTarget cachedKafkaTarget;
     private volatile Long cachedKafkaTargetId;
@@ -181,6 +220,11 @@ public class CdcTargetTransactionFactory {
             }
             return new KafkaCdcTargetTransaction(ctx, target,
                     kafkaClients.producer(target), stats);
+        }
+        if (scopedConnection) {
+            return new JdbcCdcTargetTransaction(ctx, scopedConnection(ctx), stats,
+                    queryTimeoutSeconds, writePlans(ctx), batchSize,
+                    () -> scopedBroken = true);
         }
         return new JdbcCdcTargetTransaction(ctx, stats, queryTimeoutSeconds, writePlans(ctx),
                 batchSize);

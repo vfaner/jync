@@ -758,6 +758,12 @@ public class SyncProperties {
          */
         private int applyBatchSize = 2_000;
         /**
+         * Reuse one target JDBC connection for the whole CDC consumer run instead of
+         * borrowing one per source transaction. Opt-in: the connection is held until the
+         * consumer stops, and a broken connection is reopened on the next transaction.
+         */
+        private boolean jdbcScopedConnection = false;
+        /**
          * Base for the fake replica server id this tool presents to the source.
          * Effective id = serverIdOffset + projectId, so parallel projects never collide.
          */

@@ -88,13 +88,17 @@ public class CdcConsumerManager {
          * twice is a no-op (see {@link SyncLockService.LockHandle#close}).
          */
         final SyncLockService.LockHandle lock;
+        /** Owns the run-scoped target connection when the opt-in is enabled. */
+        final CdcTargetTransactionFactory targetTransactions;
 
         Registration(ManagedCdcConsumer consumer, Thread thread, CdcRuntimeStats stats,
-                     SyncLockService.LockHandle lock) {
+                     SyncLockService.LockHandle lock,
+                     CdcTargetTransactionFactory targetTransactions) {
             this.consumer = consumer;
             this.thread = thread;
             this.stats = stats;
             this.lock = lock;
+            this.targetTransactions = targetTransactions;
         }
     }
 
@@ -404,7 +408,9 @@ public class CdcConsumerManager {
             };
             CaptureStrategy strategy = strategyOf(project);
             CdcRuntimeStats stats = new CdcRuntimeStats();
-            ManagedCdcConsumer consumer = consumerFor(project, lock, ctx, strategy, stats);
+            CdcTargetTransactionFactory targetTransactions = newTargetTransactionFactory(stats);
+            ManagedCdcConsumer consumer = consumerFor(project, lock, ctx, strategy, stats,
+                    targetTransactions);
             synchronized (this) {
                 if (stopGenerations.getOrDefault(projectId, 0L) != stopGeneration) {
                     // A stop ran while we were connecting. It found nothing to stop and
@@ -425,7 +431,8 @@ public class CdcConsumerManager {
                     return;
                 }
                 Thread thread = starter.start(consumer, "jync-cdc-" + projectId);
-                registry.put(projectId, new Registration(consumer, thread, stats, lock));
+                registry.put(projectId, new Registration(consumer, thread, stats, lock,
+                        targetTransactions));
                 // The drift watcher re-probes exactly the consumers this node runs; a
                 // subject registered elsewhere would double-probe the same source.
                 driftSubjects.put(projectId, new DriftSubject(projectId, project.getName(),
@@ -477,9 +484,20 @@ public class CdcConsumerManager {
      * <p>Constructors only wire fields — no I/O — so this runs outside the monitor, right
      * before the registration half of {@link #ensureStarted}.
      */
+    /** One factory per consumer run; the single place that knows a cache target is not JDBC. */
+    private CdcTargetTransactionFactory newTargetTransactionFactory(CdcRuntimeStats stats) {
+        CdcTargetTransactionFactory factory = new CdcTargetTransactionFactory(
+                stats, properties.getQueryTimeoutSeconds(), redisTargets, redisProjectionWriter,
+                fanoutRuntimes, properties::cdcApplyBatchSize, kafkaTargets, kafkaClients);
+        factory.setRocketMqClients(rocketMqClients);
+        factory.setScopedConnection(properties.getCdc().isJdbcScopedConnection());
+        return factory;
+    }
+
     private ManagedCdcConsumer consumerFor(Project project, SyncLockService.LockHandle lock,
                                            SyncContext ctx, CaptureStrategy strategy,
-                                           CdcRuntimeStats stats) {
+                                           CdcRuntimeStats stats,
+                                           CdcTargetTransactionFactory targetTransactions) {
         boolean fanout = fanoutFactory != null
                 && project.getTargetKindOrDefault() == SyncTargetKind.JDBC
                 && (hasItems(ctx.getConfig().getFanoutTargetDbIds())
@@ -487,14 +505,6 @@ public class CdcConsumerManager {
         if (strategy == CaptureStrategy.BINLOG_CDC && fanout) {
             return fanoutFactory.create(project, lock, ctx, stats);
         }
-        // One factory per consumer run, shared by whichever engine the strategy picks: it
-        // carries this run's stats and statement timeout, and it is the single place that
-        // knows a cache target is not a JDBC target. With a fan-out runtime registered for
-        // the project it hands out publishing transactions instead of direct writes.
-        CdcTargetTransactionFactory targetTransactions = new CdcTargetTransactionFactory(
-                stats, properties.getQueryTimeoutSeconds(), redisTargets, redisProjectionWriter,
-                fanoutRuntimes, properties::cdcApplyBatchSize, kafkaTargets, kafkaClients);
-        targetTransactions.setRocketMqClients(rocketMqClients);
         ManagedCdcConsumer engine = engineConsumer(project, lock, ctx, strategy, stats,
                 targetTransactions);
         if (fanout && strategy.isLogCdc()) {
@@ -631,6 +641,9 @@ public class CdcConsumerManager {
                     projectId);
             confirmInterruptedStop(projectId, registration.thread, deadline);
         }
+        // The consumer thread has stopped (or is being abandoned); the run-scoped target
+        // connection must not stay checked out of its pool.
+        registration.targetTransactions.closeScoped();
     }
 
     /** Post-interrupt grace window of {@link #ensureStopped} (final review FIX 2). */
@@ -708,6 +721,7 @@ public class CdcConsumerManager {
                 return false;
             }
             log.info("Pruning dead CDC consumer registration for project {}", entry.getKey());
+            entry.getValue().targetTransactions.closeScoped();
             // Release the lease with the registration. A consumer that died before its own
             // finally (a failure in its prelude — the task-store mark, the slot-name check)
             // never closed the handle, and an unclosed handle keeps the per-project JVM
@@ -818,6 +832,11 @@ public class CdcConsumerManager {
                 thread.interrupt();
                 log.warn("Interrupted during CDC shutdown; remaining consumers may lag");
                 break;
+            }
+        }
+        for (Registration registration : consumers.values()) {
+            if (!registration.thread.isAlive()) {
+                registration.targetTransactions.closeScoped();
             }
         }
         registry.clear();
