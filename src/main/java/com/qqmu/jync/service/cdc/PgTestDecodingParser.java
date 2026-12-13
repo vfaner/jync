@@ -68,16 +68,6 @@ public final class PgTestDecodingParser {
     private static final Pattern TYPE_WHITESPACE = Pattern.compile("\\s+");
     private static final Map<String, String> TYPE_NAMES = new ConcurrentHashMap<>();
 
-    /**
-     * Parsed in place of an array value. test_decoding prints an array as its text
-     * representation ({@code arr[integer[]]:'{1,2,3}'}), and a String cannot be bound to an
-     * array-typed target column — every driver rejects it, so writing it out would either
-     * fail the transaction forever or (on a text target) store a value that means something
-     * else. The marker keeps the row out of the applier so the caller can classify the skip
-     * per table, the same way it handles {@link #UNCHANGED_TOAST_MARKER}.
-     */
-    private static final Object ARRAY_VALUE_MARKER = new Object();
-
     /** "new-tuple:" starts the new image of an UPDATE that logged the old tuple. */
     private static final String NEW_TUPLE_MARKER = "new-tuple:";
 
@@ -330,29 +320,6 @@ public final class PgTestDecodingParser {
                                 + " on " + op + " for " + qualified));
             }
         }
-        if (row.containsValue(ARRAY_VALUE_MARKER)) {
-            if (op == Op.DELETE) {
-                // A DELETE binds only the key columns (REPLICA IDENTITY FULL still prints
-                // the whole old row), so dropping the un-appliable array value keeps the
-                // delete exact and the remaining columns parse on.
-                row.values().removeIf(value -> value == ARRAY_VALUE_MARKER);
-            } else {
-                StringBuilder columns = new StringBuilder();
-                for (Map.Entry<String, Object> entry : row.entrySet()) {
-                    if (entry.getValue() == ARRAY_VALUE_MARKER) {
-                        if (columns.length() > 0) {
-                            columns.append(", ");
-                        }
-                        columns.append(entry.getKey());
-                    }
-                }
-                return SlotLine.row(ParsedChange.valueUnavailable(unquoteQualified(qualified),
-                        "array-typed column(s) " + columns + ": test_decoding prints an array as"
-                                + " its text representation, which cannot be applied to a target"
-                                + " array column; the row is skipped on " + op + " for "
-                                + qualified));
-            }
-        }
         return SlotLine.row(ParsedChange.ok(op, unquoteQualified(qualified), row, oldImage,
                 unchangedColumns));
     }
@@ -575,6 +542,43 @@ public final class PgTestDecodingParser {
                     i++;
                 }
                 value = sb.toString();
+            } else if (isArrayType(type) && i < n && body.charAt(i) == '{') {
+                // test_decoding prints an array unquoted but its text form can contain
+                // spaces inside quoted elements ({a b,c}); stopping at whitespace would
+                // truncate it. Scan to the matching brace, honouring quoted elements and
+                // their backslash escapes, and keep the literal verbatim: the target
+                // driver binds it as text (stringtype=unspecified on PG targets lets the
+                // server parse it back into the array column; other targets store text).
+                int start = i;
+                int depth = 0;
+                boolean quoted = false;
+                while (i < n) {
+                    char c = body.charAt(i);
+                    if (quoted) {
+                        if (c == '\\' && i + 1 < n) {
+                            i += 2;
+                            continue;
+                        }
+                        if (c == '"') {
+                            quoted = false;
+                        }
+                        i++;
+                        continue;
+                    }
+                    if (c == '"') {
+                        quoted = true;
+                    } else if (c == '{') {
+                        depth++;
+                    } else if (c == '}') {
+                        depth--;
+                        if (depth <= 0) {
+                            i++;
+                            break;
+                        }
+                    }
+                    i++;
+                }
+                value = body.substring(start, i);
             } else {
                 int start = i;
                 while (i < n && !Character.isWhitespace(body.charAt(i))) i++;
@@ -589,9 +593,6 @@ public final class PgTestDecodingParser {
             // type bigint but expression is of type character varying").
             if (value instanceof String s) {
                 value = coerceByType(s, type);
-            }
-            if (value != null && value != UNCHANGED_TOAST_MARKER && isArrayType(type)) {
-                value = ARRAY_VALUE_MARKER;
             }
             row.put(name, value);
         }
@@ -729,6 +730,20 @@ public final class PgTestDecodingParser {
                     // real byte[] so target drivers can bind it; the raw "\x..." string
                     // fails against bytea/blob columns on every target.
                     return parseBytea(raw);
+                case "bit":
+                case "bit varying":
+                case "varbit":
+                    // PostgreSQL prints bit strings as 0/1 text. The target column is
+                    // the integer the structure sync built for BIT(n>1) (BIT(1) may be
+                    // boolean), and binding the string directly lets the server parse
+                    // "1010" as decimal 1010 — silent corruption. Parse the bits.
+                    return parseBitString(raw);
+                case "geometry":
+                case "geography":
+                    // PostGIS renders the value as hex EWKB (no \x prefix). The target
+                    // column is bytea/BLOB, where the hex text fails to parse; decode it
+                    // so baseline and CDC land the same bytes.
+                    return parseEwkb(raw);
                 case "timestamp":
                 case "timestamp without time zone":
                 case "abstime":
@@ -779,6 +794,43 @@ public final class PgTestDecodingParser {
         for (int i = 0; i < out.length; i++) {
             int hi = Character.digit(hex.charAt(i * 2), 16);
             int lo = Character.digit(hex.charAt(i * 2 + 1), 16);
+            if (hi < 0 || lo < 0) {
+                return raw;
+            }
+            out[i] = (byte) ((hi << 4) | lo);
+        }
+        return out;
+    }
+
+    /** A fixed/variable bit string ({@code 1010}) as its unsigned integer value. */
+    static Object parseBitString(String raw) {
+        String body = raw.trim();
+        if (body.isEmpty()) {
+            return raw;
+        }
+        for (int i = 0; i < body.length(); i++) {
+            char c = body.charAt(i);
+            if (c != '0' && c != '1') {
+                return raw;
+            }
+        }
+        return new java.math.BigInteger(body, 2);
+    }
+
+    /**
+     * PostGIS {@code geometry}/{@code geography} text is hex EWKB without a {@code \x}
+     * prefix. Decode when the whole value is hex with an even digit count; anything else
+     * keeps the raw string rather than guessing at binary content.
+     */
+    static Object parseEwkb(String raw) {
+        String body = raw.trim();
+        if (body.isEmpty() || body.length() % 2 != 0) {
+            return raw;
+        }
+        byte[] out = new byte[body.length() / 2];
+        for (int i = 0; i < out.length; i++) {
+            int hi = Character.digit(body.charAt(i * 2), 16);
+            int lo = Character.digit(body.charAt(i * 2 + 1), 16);
             if (hi < 0 || lo < 0) {
                 return raw;
             }

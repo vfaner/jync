@@ -447,26 +447,27 @@ class PgTestDecodingParserTest {
     // 旧的「读到第一个 ']'」把类型截成 "integer["、i 停在多余的 ']' 上，整行判
     // malformed column payload → DECODE_FAILURE;消费端累计 6 行就 PARSE_STRIKE_OUT
     // 把项目 park 掉，而该表的每一行都会这样 —— 一张带数组列的表就能停掉整个项目。
-    // 数组值本身是 PG 的文本表示（'{1,2,3}'），无法原样绑定到目标的数组列，
-    // 所以按「值不在可应用形态」跳过并按表计数（与 TOAST 同口径），绝不 park。
+    // 数组值本身是 PG 的文本表示（'{1,2,3}'）：连接串带 stringtype=unspecified，
+    // PG 目标列由服务端解析回数组，其他目标存文本。整行照常应用，绝不丢行。
 
     @Test
     void arrayTypeTagWithItsOwnBracketsIsParsedAsOneField() {
         PgTestDecodingParser.SlotLine line = parser.parse(
                 "table public.t: INSERT: id[integer]:1 tags[text[]]:'{a,b}'");
 
-        assertThat(line.change.skip).isEqualTo(PgTestDecodingParser.Skip.VALUE_UNAVAILABLE);
+        assertThat(line.change.isSkipped()).isFalse();
         assertThat(line.change.qualifiedTable).isEqualTo("public.t");
-        assertThat(line.change.unsupportedReason).contains("tags");
+        assertThat(line.change.row.get("id")).isEqualTo(1);
+        assertThat(line.change.row.get("tags")).isEqualTo("{a,b}");
     }
 
     @Test
-    void arrayValueOnUpdateIsAValueWeCannotReproduce() {
+    void arrayValueOnUpdateIsApplied() {
         PgTestDecodingParser.SlotLine line = parser.parse(
                 "table public.t: UPDATE: id[integer]:1 nums[integer[]]:'{1,2}'");
 
-        assertThat(line.change.skip).isEqualTo(PgTestDecodingParser.Skip.VALUE_UNAVAILABLE);
-        assertThat(line.change.unsupportedReason).contains("nums");
+        assertThat(line.change.isSkipped()).isFalse();
+        assertThat(line.change.row.get("nums")).isEqualTo("{1,2}");
     }
 
     @Test
@@ -483,15 +484,37 @@ class PgTestDecodingParserTest {
     }
 
     @Test
-    void arrayValueOnDeleteDropsOnlyThatColumnAndKeepsParsingTheKey() {
-        // DELETE 只绑定主键列：丢掉无法应用形态的数组值，主键照常解析（数组在前也
-        // 必须正确跳过它的值，否则后面的主键会被错位吞掉）。REPLICA IDENTITY FULL
-        // 下 DELETE 的旧镜像就是整行，数组列就在里面。
+    void arrayValueOnDeleteKeepsParsingTheKeyAfterIt() {
+        // DELETE 只绑定主键列，但解析器仍必须正确跨过数组值（数组在前也必须按一个
+        // 字段读完），否则后面的主键会被错位吞掉。REPLICA IDENTITY FULL 下 DELETE
+        // 的旧镜像就是整行，数组列就在里面。
         PgTestDecodingParser.SlotLine line = parser.parse(
                 "table public.t: DELETE: nums[integer[]]:'{1,2}' id[integer]:5");
 
         assertThat(line.change.isSkipped()).isFalse();
-        assertThat(line.change.row).containsOnlyKeys("id");
         assertThat(line.change.row.get("id")).isEqualTo(5);
+        assertThat(line.change.row.get("nums")).isEqualTo("{1,2}");
+    }
+
+    @Test
+    void pgBitIsReadAsItsIntegerValueNotDecimalText() {
+        // bit(16) 的目标列是整数。把 "1010101010101010" 按文本绑定会让服务端当十进制
+        // 解析成 1010101010101010；正确值是 43690。
+        PgTestDecodingParser.SlotLine line = parser.parse(
+                "table public.t: INSERT: id[integer]:1 b[bit(16)]:1010101010101010");
+
+        assertThat(line.change.row.get("b"))
+                .isEqualTo(new java.math.BigInteger("43690"));
+    }
+
+    @Test
+    void postgisGeometryTextIsDecodedToEwkbBytes() {
+        // PostGIS 输出十六进制 EWKB（无 \x 前缀），目标列是 bytea/BLOB。
+        PgTestDecodingParser.SlotLine line = parser.parse(
+                "table public.t: INSERT: id[integer]:1 g[geometry]:0101000020E6100000");
+
+        assertThat(line.change.row.get("g"))
+                .isEqualTo(new byte[]{0x01, 0x01, 0x00, 0x00, 0x20, (byte) 0xE6,
+                        0x10, 0x00, 0x00});
     }
 }

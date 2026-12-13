@@ -80,6 +80,18 @@ class JdbcValueNormalizerTest {
     }
 
     @Test
+    void postgisGeometryReadsAsDecodedEwkbBytes() throws SQLException {
+        // pgjdbc does not know PostGIS types: getBytes returns the ASCII bytes of the hex
+        // EWKB text, which would land as text in the bytea/BLOB target. Decode it to the
+        // same bytes CDC produces.
+        when(rs.getString(1)).thenReturn("0101000020E6100000");
+        assertThat(JdbcValueNormalizer.read(rs, 1, Types.OTHER, "geometry",
+                DatabaseType.POSTGRESQL))
+                .isEqualTo(new byte[]{0x01, 0x01, 0x00, 0x00, 0x20, (byte) 0xE6,
+                        0x10, 0x00, 0x00});
+    }
+
+    @Test
     void dateTimeOffsetKeepsItsOffset() throws SQLException {
         OffsetDateTime value = OffsetDateTime.of(2026, 10, 22, 8, 30, 0, 0, ZoneOffset.ofHours(8));
         when(rs.getObject(1, OffsetDateTime.class)).thenReturn(value);

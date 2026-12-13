@@ -1680,7 +1680,12 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                     row.put(col, normalized);
                     continue;
                 }
-                Object value = rs.getObject(index);
+                // TIME: getObject maps time(7) to java.sql.Time, which carries only
+                // milliseconds; the baseline reads the server literal and keeps all
+                // digits. Read the literal so both paths write the same value.
+                Object value = column != null && column.getJdbcType() == java.sql.Types.TIME
+                        ? rs.getString(index)
+                        : rs.getObject(index);
                 // Remaining unknown types (hierarchyid, geography) arrive as
                 // driver-proprietary classes that the target JDBC cannot bind. Fall back
                 // to getString() so the row still flows through — with a string, the

@@ -533,10 +533,18 @@ public abstract class AbstractSqlDialect implements SqlDialect {
         // data: a NUMBER(38,4) going to DB2 has a precision the source stated plainly, it is
         // just wider than DB2's 31-digit ceiling. That needs clamping, not the unconstrained
         // treatment below -- which would discard the declared scale of 4.
-        boolean precisionDeclared = rawPrecision != null && rawPrecision > 0;
+        //
+        // pgjdbc encodes an unconstrained PostgreSQL numeric as precision 131089 / scale 0
+        // (the widest possible numeric's digit count). Taken literally, that is "a declared
+        // integer wider than every target": DECIMAL(38,0), which silently rounds away every
+        // fraction. No real declaration reaches five digits (PostgreSQL's own numeric caps
+        // at 1000, MySQL at 65), so the sentinel is recognised and handled as unconstrained.
+        boolean reportedUnconstrained = rawPrecision != null && rawPrecision > 10_000;
+        boolean precisionDeclared = rawPrecision != null && rawPrecision > 0
+                && !reportedUnconstrained;
         // Oracle marks an unconstrained NUMBER with scale -127, and some drivers report null
         // instead. Either way the value may have a fraction.
-        boolean scaleKnown = rawScale != null && rawScale >= 0;
+        boolean scaleKnown = rawScale != null && rawScale >= 0 && !reportedUnconstrained;
 
         if (scaleKnown && isUnconstrainedOracleNumber(c, sourceType, precisionDeclared)) {
             // Drivers also report this case as a plain 0, which is indistinguishable from a

@@ -297,6 +297,17 @@ public class DataSyncService {
     private final Map<String, String> reusableStagingTables =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /**
+     * Staging keys whose CREATE failed (no privilege, missing column, fork refusal). The
+     * pass calls the writer once per chunk, so without this every chunk of every table
+     * would retry the same doomed DDL — hundreds of failed statements and WARNs per pass
+     * for a target account that simply cannot create tables.
+     */
+    private final Map<String, Long> stagingUnavailableUntil =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static final long STAGING_UNAVAILABLE_TTL_MS = 300_000L;
+
     private static final java.util.concurrent.atomic.AtomicLong STAGING_SEQ =
             new java.util.concurrent.atomic.AtomicLong();
 
@@ -808,6 +819,7 @@ public class DataSyncService {
         copyLatches.keySet().removeIf(key -> key.startsWith(pipePrefix));
         packetCappedBatch.keySet().removeIf(key -> key.startsWith(pipePrefix));
         reusableStagingTables.keySet().removeIf(key -> key.startsWith(pipePrefix));
+        stagingUnavailableUntil.keySet().removeIf(key -> key.startsWith(pipePrefix));
         sentinelCursorNotices.removeIf(key -> key.startsWith(pipePrefix));
     }
 
@@ -3473,7 +3485,9 @@ public class DataSyncService {
                     typeByColumn.put(sqlColumns.get(i), bindTypeFor(targetDialect, columnMeta,
                             ctx.effectiveSourceType(), effectiveType, typeNames.get(i)));
                     precisionScaleByColumn.put(sqlColumns.get(i),
-                            new int[]{md.getPrecision(i + 1), md.getScale(i + 1)});
+                            bulkPrecisionScale(targetDialect, columnMeta,
+                                    ctx.effectiveSourceType(), effectiveType,
+                                    md.getPrecision(i + 1), md.getScale(i + 1)));
                     if (columnMeta != null) {
                         String mapped = targetDialect.mapType(columnMeta,
                                 ctx.effectiveSourceType());
@@ -3559,18 +3573,31 @@ public class DataSyncService {
                                         >= properties.getBulkMergeMinRows())
                         && !copyLatch(ctx, targetTable).broken()) {
                     stagingKey = stagingReuseKey(ctx, targetTable);
-                    String reusable = reusableStagingTables.get(stagingKey);
-                    if (reusable != null && truncateStagingTable(targetConn, ctx, reusable)) {
-                        stagingTable = reusable;
+                    Long blockedUntil = stagingUnavailableUntil.get(stagingKey);
+                    if (blockedUntil != null && System.currentTimeMillis() < blockedUntil) {
+                        // The target already refused this table's staging DDL; use the
+                        // batched upsert directly instead of repeating the failure.
+                        stagingKey = null;
                     } else {
-                        if (reusable != null) {
-                            reusableStagingTables.remove(stagingKey);
-                            dropStagingTableQuietly(targetConn, ctx, reusable);
-                        }
-                        stagingTable = createStagingTable(targetConn, ctx, targetTable,
-                                sqlColumns);
-                        if (stagingTable != null) {
-                            reusableStagingTables.put(stagingKey, stagingTable);
+                        String reusable = reusableStagingTables.get(stagingKey);
+                        if (reusable != null
+                                && truncateStagingTable(targetConn, ctx, reusable)) {
+                            stagingTable = reusable;
+                        } else {
+                            if (reusable != null) {
+                                reusableStagingTables.remove(stagingKey);
+                                dropStagingTableQuietly(targetConn, ctx, reusable);
+                            }
+                            stagingTable = createStagingTable(targetConn, ctx, targetTable,
+                                    sqlColumns);
+                            if (stagingTable != null) {
+                                reusableStagingTables.put(stagingKey, stagingTable);
+                                stagingUnavailableUntil.remove(stagingKey);
+                            } else {
+                                stagingUnavailableUntil.put(stagingKey,
+                                        System.currentTimeMillis()
+                                                + STAGING_UNAVAILABLE_TTL_MS);
+                            }
                         }
                     }
                 }
@@ -3696,6 +3723,10 @@ public class DataSyncService {
                                 || !readPlan.mayStreamLobValue())
                         && ctx.getTargetConfig() != null
                         && ctx.getTargetConfig().effectiveType() == DatabaseType.SQLSERVER
+                        // mssql-jdbc's writeTypeInfo has no CLOB/BLOB/OTHER/ARRAY case:
+                        // such a bind type throws R_BulkTypeNotSupported for every segment
+                        // (after materializing its LOBs), so the fast path must not engage.
+                        && bulkCopyEncodable(typeByColumn)
                         && !copyLatch(ctx, targetTable).broken()
                         && SqlServerBulkCopyBridge.available(targetConn);
                 String bulkSkipNotice = !mssqlBulk && insertFirst
@@ -3712,6 +3743,10 @@ public class DataSyncService {
                         && insertFirstWrite
                         && commitEachBatch
                         && !PgCopyBridge.hasBinaryType(jdbcTypes)
+                        // Vendor binary types (PostGIS geometry, SQL Server geometry/
+                        // geography) report OTHER/-157/-158, so hasBinaryType misses them;
+                        // their values are byte[] and the text file cannot carry them.
+                        && !hasVendorBinary(typeNames)
                         && blobColumns.isEmpty()
                         && !readPlan.mayStreamLobValue()
                         && !hasTemporalWithZone(jdbcTypes)
@@ -4075,6 +4110,62 @@ public class DataSyncService {
             return java.sql.Types.DECIMAL;
         }
         return sourceJdbcType;
+    }
+
+    /**
+     * The {@code [precision, scale]} the SQL Server bulk stream advertises for a column.
+     * mssql-jdbc writes them verbatim into the TDS column metadata and rounds every value
+     * to that scale, so an "unconstrained" numeric (Oracle {@code NUMBER} reports precision
+     * 0 / scale -127, PostgreSQL {@code numeric} 0/0) cannot be passed through: the stream
+     * is rejected or the fractions are dropped. Use the shape the target DDL actually has.
+     */
+    static int[] bulkPrecisionScale(SqlDialect dialect, ColumnMeta column,
+                                    DatabaseType sourceType, int effectiveType,
+                                    int precision, int scale) {
+        if (effectiveType != Types.NUMERIC && effectiveType != Types.DECIMAL) {
+            return new int[]{precision, scale};
+        }
+        // 38 is SQL Server's TDS ceiling. PostgreSQL reports an unconstrained numeric
+        // as precision 131089 / scale 0, so "positive" is not enough.
+        if (precision > 0 && precision <= 38 && scale >= 0 && scale <= precision) {
+            return new int[]{precision, scale};
+        }
+        if (dialect != null && column != null) {
+            int[] fromDdl = decimalSpec(dialect.mapType(column, sourceType));
+            if (fromDdl != null) {
+                return fromDdl;
+            }
+        }
+        return new int[]{38, Math.max(0, Math.min(scale, 38))};
+    }
+
+    /** {@code DECIMAL(38,10)}-style target declaration to {@code [precision, scale]}. */
+    private static int[] decimalSpec(String mapped) {
+        if (mapped == null) {
+            return null;
+        }
+        String text = mapped.trim().toUpperCase(java.util.Locale.ROOT);
+        int open = text.indexOf('(');
+        int close = text.indexOf(')', open + 1);
+        if (open < 0 || close < 0) {
+            return null;
+        }
+        String head = text.substring(0, open).trim();
+        if (!head.endsWith("DECIMAL") && !head.endsWith("NUMERIC")
+                && !head.endsWith("NUMBER")) {
+            return null;
+        }
+        String[] parts = text.substring(open + 1, close).split(",");
+        try {
+            int precision = Integer.parseInt(parts[0].trim());
+            int scale = parts.length > 1 ? Integer.parseInt(parts[1].trim()) : 0;
+            if (precision <= 0 || scale < 0 || scale > precision) {
+                return null;
+            }
+            return new int[]{precision, scale};
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     /**
@@ -4711,7 +4802,9 @@ public class DataSyncService {
                             if (i > 0) {
                                 out.write('\t');
                             }
-                            writeMySqlField(out, bufferedRow.get(bindOrder.get(i)));
+                            String column = bindOrder.get(i);
+                            writeMySqlField(out, bufferedRow.get(column),
+                                    typeByColumn.get(column));
                         }
                         out.write('\n');
                     }
@@ -4805,10 +4898,29 @@ public class DataSyncService {
     }
 
     /** MySQL LOAD DATA text field: NULL is {@code \N}; text is backslash-escaped. */
-    private static void writeMySqlField(Writer out, Object value) throws java.io.IOException {
+    private static void writeMySqlField(Writer out, Object value, Integer targetType)
+            throws java.io.IOException {
         if (value == null) {
             out.write("\\N");
             return;
+        }
+        if (value instanceof byte[] bytes) {
+            // MySQL BIT(n>1) reads as a big-endian byte array but is built onto an
+            // integer target (see JdbcRowMapper.bindValue). Rendering byte[].toString()
+            // would store "[B@1a2b" (or roll the segment back); a genuine binary value
+            // cannot be represented in the text file at all, so fail the fast path and
+            // let the caller fall back to binds rather than write wrong data.
+            if (targetType != null && isNumericBindType(targetType)) {
+                out.write(new java.math.BigInteger(1, bytes).toString());
+                return;
+            }
+            if ((targetType != null && (targetType == Types.BIT
+                    || targetType == Types.BOOLEAN)) && bytes.length == 1) {
+                out.write(bytes[0] != 0 ? "1" : "0");
+                return;
+            }
+            throw new java.io.IOException(
+                    "binary value cannot be represented in a LOAD DATA text file");
         }
         if (value instanceof Boolean flag) {
             out.write(flag ? "1" : "0");
@@ -4843,6 +4955,69 @@ public class DataSyncService {
                 case '\u001A' -> out.write("\\Z");
                 default -> out.write(c);
             }
+        }
+    }
+
+    /**
+     * Source type names whose values reach the row as {@code byte[]} but that
+     * {@link PgCopyBridge#hasBinaryType} does not recognise: PostGIS {@code geometry}/
+     * {@code geography} (JDBC OTHER) and SQL Server {@code image}. The LOAD DATA text
+     * file cannot carry their bytes, so the table stays on the batched bind path.
+     */
+    private static boolean hasVendorBinary(List<String> typeNames) {
+        for (String raw : typeNames) {
+            if (raw == null) {
+                continue;
+            }
+            String name = raw.trim().toUpperCase(java.util.Locale.ROOT);
+            int paren = name.indexOf('(');
+            if (paren > 0) {
+                name = name.substring(0, paren).trim();
+            }
+            if ("GEOMETRY".equals(name) || "GEOGRAPHY".equals(name)
+                    || "IMAGE".equals(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether every bind type is one mssql-jdbc's bulk stream can encode. */
+    static boolean bulkCopyEncodable(Map<String, Integer> typeByColumn) {
+        for (int type : typeByColumn.values()) {
+            switch (type) {
+                case Types.CLOB:
+                case Types.NCLOB:
+                case Types.BLOB:
+                case Types.OTHER:
+                case Types.ARRAY:
+                case Types.SQLXML:
+                case Types.STRUCT:
+                case Types.JAVA_OBJECT:
+                case Types.DATALINK:
+                case Types.ROWID:
+                    return false;
+                default:
+                    break;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isNumericBindType(int type) {
+        switch (type) {
+            case Types.TINYINT:
+            case Types.SMALLINT:
+            case Types.INTEGER:
+            case Types.BIGINT:
+            case Types.FLOAT:
+            case Types.REAL:
+            case Types.DOUBLE:
+            case Types.NUMERIC:
+            case Types.DECIMAL:
+                return true;
+            default:
+                return false;
         }
     }
 

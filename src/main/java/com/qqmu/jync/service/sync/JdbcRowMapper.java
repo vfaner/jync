@@ -287,6 +287,15 @@ public final class JdbcRowMapper {
                 value = sourceType == com.qqmu.jync.model.DatabaseType.TDENGINE
                         ? rs.getBigDecimal(idx) : rs.getObject(idx);
                 break;
+            case Types.BIGINT:
+                value = rs.getObject(idx);
+                // MySQL BIGINT UNSIGNED above 2^63-1 arrives as a BigInteger; the target
+                // column is DECIMAL, and the SQL Server bulk stream casts every numeric
+                // cell to BigDecimal (a BigInteger there is a ClassCastException).
+                if (value instanceof java.math.BigInteger integer) {
+                    value = new BigDecimal(integer);
+                }
+                break;
             case Types.TIMESTAMP:
             case Types.TIMESTAMP_WITH_TIMEZONE:
                 value = readTemporal(rs, idx, type, typeName, sourceType);
@@ -351,6 +360,17 @@ public final class JdbcRowMapper {
                 }
                 break;
             case Types.BIT:
+                if (sourceType != null
+                        && sourceType.getFamily()
+                                == com.qqmu.jync.model.DatabaseType.DialectFamily.POSTGRES
+                        && typeName != null && "bit".equalsIgnoreCase(typeName.trim())) {
+                    // pgjdbc returns PostgreSQL bit(n) as a PGobject whose text is the
+                    // 0/1 string; no target driver can bind that object. The target
+                    // column is the integer BIT(n>1) maps to, so hand it the number.
+                    // "bool" also reports Types.BIT and keeps its Boolean.
+                    value = pgBitValue(rs.getString(idx));
+                    break;
+                }
                 value = rs.getObject(idx);
                 // Connector/J reports MySQL TINYINT(1) as BIT and hands the cell over as
                 // Boolean, so 2..127 collapse to true — a status column stored 5 comes
@@ -721,6 +741,13 @@ public final class JdbcRowMapper {
             // the number is kept and setObject sends it through unchanged. Boolean targets
             // on every other family still need the flag (dialect null keeps the old path).
             ps.setBoolean(idx, ((Number) value).doubleValue() != 0d);
+        } else if (value instanceof java.math.BigInteger integer
+                && (targetType == null || isNumericType(targetType))) {
+            // A unsigned 64-bit value (MySQL BIGINT UNSIGNED, PG bit(64)) exceeds signed
+            // long. A plain setObject lets the target driver's own coercion truncate it —
+            // mssql-jdbc's RPC path takes BigInteger.longValue() — so bind the exact
+            // decimal the target column holds.
+            ps.setBigDecimal(idx, new BigDecimal(integer));
         } else if (typedTemporal && value instanceof CharSequence
                 && targetType != null && CursorTypes.isTemporal(targetType)) {
             // The reader hands MySQL DATETIME/TIME over as the server's wall-clock text
@@ -778,6 +805,24 @@ public final class JdbcRowMapper {
         } else {
             ps.setObject(idx, value);
         }
+    }
+
+    /** PostgreSQL bit(n) text ({@code 1010}) as its unsigned integer value. */
+    static Object pgBitValue(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String body = raw.trim();
+        if (body.isEmpty()) {
+            return raw;
+        }
+        for (int i = 0; i < body.length(); i++) {
+            char c = body.charAt(i);
+            if (c != '0' && c != '1') {
+                return raw;
+            }
+        }
+        return new java.math.BigInteger(body, 2);
     }
 
     private static boolean isUnicodeTextType(Integer type) {

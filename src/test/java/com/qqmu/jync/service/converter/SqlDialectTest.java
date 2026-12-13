@@ -726,6 +726,23 @@ class SqlDialectTest {
         }
     }
 
+    /**
+     * pgjdbc reports an unconstrained {@code numeric} as precision 131089 / scale 0. A
+     * literal reading ("declared integer, clamp to 38 digits") maps DECIMAL(38,0) and
+     * silently rounds every fraction away; the sentinel must take the unconstrained path.
+     */
+    @Test
+    void postgresUnconstrainedNumericKeepsFractionalDigits() {
+        ColumnMeta numeric = column("amount", "numeric", Types.NUMERIC, 131089);
+        numeric.setDecimalDigits(0);
+        for (SqlDialect dialect : allDialects) {
+            String mapped = dialect.mapType(numeric, DatabaseType.POSTGRESQL);
+            assertThat(mapped)
+                    .as("dialect %s", dialect.getClass().getSimpleName())
+                    .doesNotEndWith(",0)");
+        }
+    }
+
     @Test
     void aGenuinelyIntegerNumericKeepsScaleZero() {
         // NUMBER(10) really is an integer: the precision is present, so scale 0 is a fact

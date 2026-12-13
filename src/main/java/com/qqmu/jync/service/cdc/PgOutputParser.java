@@ -60,14 +60,11 @@ public final class PgOutputParser {
             Map.entry(1184, "timestamptz"),
             Map.entry(1186, "text"),    // interval
             Map.entry(1266, "timetz"),
+            Map.entry(1560, "bit"),
+            Map.entry(1562, "varbit"),
             Map.entry(1700, "numeric"),
             Map.entry(2950, "text"),    // uuid
             Map.entry(3802, "text"));   // jsonb
-
-    /** Built-in array OIDs; their textual form cannot be bound to an array target column. */
-    private static final Set<Integer> ARRAY_TYPES = Set.of(
-            1000, 1001, 1005, 1007, 1009, 1014, 1015, 1016, 1021, 1022, 1028,
-            1115, 1182, 1183, 1185, 1187, 1231, 199, 3807, 2951, 2201, 2210);
 
     private record Column(String name, int typeOid, boolean key) {
     }
@@ -285,13 +282,10 @@ public final class PgOutputParser {
                 case 't': {
                     int length = buf.getInt();
                     String raw = new String(bytes(buf, length), StandardCharsets.UTF_8);
-                    if (ARRAY_TYPES.contains(column.typeOid)) {
-                        return new Tuple(null, Set.of(),
-                                PgTestDecodingParser.ParsedChange.valueUnavailable(
-                                        relation.qualified(),
-                                        "array column " + column.name
-                                                + " cannot be bound from pgoutput text"));
-                    }
+                    // Arrays arrive as their text literal ({1,2,3}); a String binds back
+                    // through stringtype=unspecified on a PG target and lands as text on
+                    // every other target, exactly like the baseline read. Dropping the
+                    // row would lose every INSERT/UPDATE of a table with an array column.
                     values.put(column.name, PgTestDecodingParser.coerceByType(raw,
                             typeName(column.typeOid)));
                     break;

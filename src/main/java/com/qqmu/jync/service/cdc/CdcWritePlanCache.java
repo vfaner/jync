@@ -2,15 +2,18 @@ package com.qqmu.jync.service.cdc;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import com.qqmu.jync.dto.meta.ColumnMeta;
+import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.service.converter.GenericSqlDialect;
 import com.qqmu.jync.service.converter.SqlDialect;
 import com.qqmu.jync.service.sync.ColumnCleanser;
@@ -99,8 +102,9 @@ final class CdcWritePlanCache {
         SqlDialect dialect = ctx.getTargetDialect();
         List<String> kept = List.copyOf(columns);
         List<String> pkColumns = List.copyOf(binding.pkNames());
-        Map<String, Integer> types = immutable(binding.typeByColumn(
+        Map<String, Integer> types = new LinkedHashMap<>(binding.typeByColumn(
                 dialect, ctx.effectiveSourceType()));
+        upgradeUnicodeBinds(types, binding, targetConn);
         Set<String> blobColumns = blobColumns(binding, targetConn);
         boolean genericEmulation = dialect instanceof GenericSqlDialect generic
                 && !generic.supportsNativeUpsert();
@@ -120,6 +124,79 @@ final class CdcWritePlanCache {
         List<String> bindOrder = List.copyOf(dialect.upsertBindOrder(kept, pkColumns));
         return new UpsertPlan(binding.getTargetTable(), kept, pkColumns, types, blobColumns,
                 sql, bindOrder, false, null, List.of());
+    }
+
+    /**
+     * SQL Server presets bind strings as varchar ({@code sendStringParametersAsUnicode=
+     * false}) so varchar predicates stay index-seekable; a String bound that way into an
+     * NVARCHAR column is encoded in the database codepage and loses Chinese/emoji. The full
+     * load already names the target column's type explicitly; CDC derived its bind types
+     * from the source metadata alone, so the same text that was written correctly by the
+     * baseline came back as {@code ?} through the stream. Map text-ish bind types onto
+     * NVARCHAR/NCHAR where the target catalog says so — one metadata read per plan, and
+     * the plan is cached for the run.
+     */
+    private void upgradeUnicodeBinds(Map<String, Integer> types, CdcTableBinding binding,
+                                     Connection targetConn) {
+        if (ctx.getTargetConfig() == null
+                || ctx.getTargetConfig().effectiveType() != DatabaseType.SQLSERVER) {
+            return;
+        }
+        Map<String, String> targetTypes;
+        try {
+            targetTypes = TargetTableVerifier.columnTypeNamesByUpperName(targetConn,
+                    ctx.getTargetSchema(), binding.getTargetTable(),
+                    ctx.getTargetConfig().effectiveType(), false);
+        } catch (SQLException | RuntimeException e) {
+            return;                       // metadata unreadable: keep the default binds
+        }
+        if (targetTypes.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<String, Integer> entry : types.entrySet()) {
+            if (!isTextBindType(entry.getValue())) {
+                continue;
+            }
+            String declared = targetTypes.get(
+                    entry.getKey().toUpperCase(Locale.ROOT));
+            if (declared == null) {
+                continue;
+            }
+            String name = declared.trim().toUpperCase(Locale.ROOT);
+            int paren = name.indexOf('(');
+            if (paren > 0) {
+                name = name.substring(0, paren).trim();
+            }
+            if ("NVARCHAR".equals(name) || "NCHAR".equals(name)
+                    || "NTEXT".equals(name)) {
+                entry.setValue(Types.NVARCHAR);
+            }
+        }
+    }
+
+    /**
+     * Text-borne bind types, including the generic OTHER/ARRAY a PostgreSQL enum, uuid or
+     * array arrives as (their value is a String, and the target column is NVARCHAR).
+     */
+    private static boolean isTextBindType(Integer type) {
+        if (type == null) {
+            return false;
+        }
+        switch (type) {
+            case Types.CHAR:
+            case Types.VARCHAR:
+            case Types.LONGVARCHAR:
+            case Types.CLOB:
+            case Types.NCHAR:
+            case Types.NVARCHAR:
+            case Types.LONGNVARCHAR:
+            case Types.NCLOB:
+            case Types.OTHER:
+            case Types.ARRAY:
+                return true;
+            default:
+                return false;
+        }
     }
 
     /**
@@ -191,8 +268,9 @@ final class CdcWritePlanCache {
     private DeletePlan buildDeletePlan(CdcTableBinding binding, Connection targetConn) {
         SqlDialect dialect = ctx.getTargetDialect();
         List<String> pkColumns = List.copyOf(binding.pkNames());
-        Map<String, Integer> types = immutable(binding.typeByColumn(
+        Map<String, Integer> types = new LinkedHashMap<>(binding.typeByColumn(
                 dialect, ctx.effectiveSourceType()));
+        upgradeUnicodeBinds(types, binding, targetConn);
         String sql = dialect.getDeleteByPkSql(ctx.getTargetSchema(),
                 binding.getTargetTable(), pkColumns);
         return new DeletePlan(pkColumns, types, blobColumns(binding, targetConn), sql);

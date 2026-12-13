@@ -58,6 +58,16 @@ class JdbcRowMapperBitBindTest {
     }
 
     @Test
+    void unsignedBigIntegerBindsAsExactDecimal() throws Exception {
+        // mssql-jdbc's RPC path truncates a BigInteger through longValue(); the target
+        // column is DECIMAL, so bind the exact decimal instead of letting setObject run.
+        java.math.BigInteger value =
+                new java.math.BigInteger("18446744073709551615");
+        bind(ps, "c", value, Types.DECIMAL);
+        verify(ps).setBigDecimal(1, new java.math.BigDecimal(value));
+    }
+
+    @Test
     void booleanValueToNumericTargetBindsAsInteger() throws Exception {
         // Some binlog decoders surface BIT(1) as Boolean even when the target column was
         // hand-built as TINYINT; Boolean→SMALLINT does not coerce implicitly.

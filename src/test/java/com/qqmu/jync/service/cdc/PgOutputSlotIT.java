@@ -42,11 +42,13 @@ class PgOutputSlotIT {
                 assertThat(level.getString(1)).isEqualTo("logical");
             }
             st.execute("CREATE TABLE t (id int PRIMARY KEY, name text,"
-                    + " amount numeric(10,2), active boolean, data bytea)");
+                    + " amount numeric(10,2), active boolean, data bytea,"
+                    + " tags text[], flags bit(4))");
             st.execute("CREATE PUBLICATION jync_it_pub FOR TABLE t");
             st.execute("SELECT pg_create_logical_replication_slot('jync_it_slot', 'pgoutput')");
 
-            st.execute("INSERT INTO t VALUES (1, 'a', 1.50, true, '\\x0102')");
+            st.execute("INSERT INTO t VALUES (1, 'a', 1.50, true, '\\x0102',"
+                    + " '{x,y}', B'1010')");
             st.execute("UPDATE t SET name = 'b' WHERE id = 1");
             st.execute("DELETE FROM t WHERE id = 1");
 
@@ -84,6 +86,11 @@ class PgOutputSlotIT {
                 assertThat(change.row.get("amount")).isEqualTo(new java.math.BigDecimal("1.50"));
                 assertThat(change.row.get("active")).isEqualTo(Boolean.TRUE);
                 assertThat((byte[]) change.row.get("data")).containsExactly(1, 2);
+                // Arrays arrive as their text literal and are applied (previously the
+                // whole row was skipped); bit(4) is decoded to its integer value.
+                assertThat(change.row.get("tags")).isEqualTo("{x,y}");
+                assertThat(change.row.get("flags"))
+                        .isEqualTo(new java.math.BigInteger("10"));
             });
             assertThat(changes).anySatisfy(change -> {
                 assertThat(change.op).isEqualTo(PgTestDecodingParser.Op.UPDATE);

@@ -61,7 +61,15 @@ public final class JdbcValueNormalizer {
                 return rs.getBigDecimal(idx);
             case "GEOMETRY":
             case "GEOGRAPHY":
-                // WKB bytes: portable, and what a BLOB target column stores.
+                // SQL Server's driver hands back WKB bytes. pgjdbc does not know the
+                // PostGIS type and returns the server's text output — hex EWKB without
+                // the \x prefix — through getBytes as its ASCII bytes, so the baseline
+                // would store text in the bytea/BLOB column. Decode it to the same bytes
+                // CDC produces.
+                if (sourceType != null
+                        && sourceType.getFamily() == DatabaseType.DialectFamily.POSTGRES) {
+                    return ewkbOrText(rs.getString(idx));
+                }
                 return rs.getBytes(idx);
             case "DATETIMEOFFSET":
             case "TIMESTAMPTZ":
@@ -73,6 +81,27 @@ public final class JdbcValueNormalizer {
             default:
                 return UNHANDLED;
         }
+    }
+
+    /** Hex EWKB text to bytes; anything that is not plain even-length hex stays as text. */
+    private static Object ewkbOrText(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String body = raw.trim();
+        if (body.isEmpty() || body.length() % 2 != 0) {
+            return raw;
+        }
+        byte[] out = new byte[body.length() / 2];
+        for (int i = 0; i < out.length; i++) {
+            int hi = Character.digit(body.charAt(i * 2), 16);
+            int lo = Character.digit(body.charAt(i * 2 + 1), 16);
+            if (hi < 0 || lo < 0) {
+                return raw;
+            }
+            out[i] = (byte) ((hi << 4) | lo);
+        }
+        return out;
     }
 
     /** True when {@link #read} has a rule for this type name; lets callers skip the lookup. */

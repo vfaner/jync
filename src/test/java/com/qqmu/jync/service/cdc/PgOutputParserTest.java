@@ -123,6 +123,31 @@ class PgOutputParserTest {
         assertThat(commit.commitMillis).isNotNull();
     }
 
+    @Test
+    void arrayAndBitColumnsDecodeToBindableValues() throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(bytes);
+        out.writeByte('R');
+        out.writeInt(REL);
+        cstring(out, "public");
+        cstring(out, "items");
+        out.writeByte('d');
+        out.writeShort(3);
+        column(out, "id", 23, true);            // int4
+        column(out, "tags", 1007, false);       // integer[] (built-in array OID)
+        column(out, "flags", 1560, false);      // bit(4)
+        PgOutputParser parser = new PgOutputParser();
+        parser.parse(bytes.toByteArray());
+
+        PgTestDecodingParser.SlotLine line = parser.parse(insert(
+                field('t', 7), field('t', "{1,2,3}"), field('t', "1010")));
+
+        assertThat(line.change.isSkipped()).isFalse();
+        assertThat(line.change.row.get("tags")).isEqualTo("{1,2,3}");
+        assertThat(line.change.row.get("flags"))
+                .isEqualTo(new java.math.BigInteger("10"));
+    }
+
     // --- message builders -------------------------------------------------------------
 
     private static byte[] relation() throws Exception {

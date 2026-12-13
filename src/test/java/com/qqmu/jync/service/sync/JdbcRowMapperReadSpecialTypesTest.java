@@ -271,6 +271,53 @@ class JdbcRowMapperReadSpecialTypesTest {
         assertThat(row.get("c")).isSameAs(value);
     }
 
+    @Test
+    void postgresBitStringIsReadAsItsIntegerValue() throws Exception {
+        // pgjdbc returns bit(n) as a PGobject no target driver can bind; the target column
+        // is the integer the BIT mapping built, and "1010101010101010" as text would be
+        // parsed by the server as decimal 1010101010101010 instead of 43690.
+        ResultSet rs = mockRow(Types.BIT, "bit");
+        when(rs.getString(1)).thenReturn("1010101010101010");
+        when(rs.wasNull()).thenReturn(false);
+
+        Map<String, Object> row = JdbcRowMapper.readRow(rs, List.of("c"),
+                List.of(Types.BIT), List.of("bit"),
+                com.qqmu.jync.model.DatabaseType.POSTGRESQL);
+
+        assertThat(row.get("c")).isEqualTo(new java.math.BigInteger("43690"));
+    }
+
+    @Test
+    void unsignedBigintIsReadAsBigDecimal() throws Exception {
+        // Connector/J answers BIGINT UNSIGNED as a BigInteger. The target column is
+        // DECIMAL, whose bind and SQL Server bulk paths expect a BigDecimal.
+        ResultSet rs = mockRow(Types.BIGINT, "BIGINT UNSIGNED");
+        when(rs.getObject(1)).thenReturn(new java.math.BigInteger("18446744073709551615"));
+        when(rs.wasNull()).thenReturn(false);
+
+        Map<String, Object> row = JdbcRowMapper.readRow(rs, List.of("c"),
+                List.of(Types.BIGINT), List.of("BIGINT UNSIGNED"),
+                com.qqmu.jync.model.DatabaseType.MYSQL);
+
+        assertThat(row.get("c"))
+                .isEqualTo(new java.math.BigDecimal("18446744073709551615"));
+    }
+
+    @Test
+    void postgresBooleanIsNotMistakenForABitString() throws Exception {
+        // pgjdbc reports bool as Types.BIT too; only the "bit" type name means a bit
+        // string. Reading a bool through getString would bind "t" into a BOOLEAN column.
+        ResultSet rs = mockRow(Types.BIT, "bool");
+        when(rs.getObject(1)).thenReturn(Boolean.TRUE);
+        when(rs.wasNull()).thenReturn(false);
+
+        Map<String, Object> row = JdbcRowMapper.readRow(rs, List.of("c"),
+                List.of(Types.BIT), List.of("bool"),
+                com.qqmu.jync.model.DatabaseType.POSTGRESQL);
+
+        assertThat(row.get("c")).isEqualTo(Boolean.TRUE);
+    }
+
     private static ResultSet mockRow(int jdbcType, String typeName) throws Exception {
         ResultSetMetaData md = mock(ResultSetMetaData.class);
         when(md.getColumnCount()).thenReturn(1);
