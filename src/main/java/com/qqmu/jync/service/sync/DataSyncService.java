@@ -313,9 +313,15 @@ public class DataSyncService {
         String target = dialect.qualify(schema, targetTable);
         String columnList = columns.stream().map(dialect::quoteIdentifier)
                 .collect(java.util.stream.Collectors.joining(", "));
-        if (dialect.family() == DatabaseType.DialectFamily.MYSQL) {
-            // MySQL has no UNLOGGED; CTAS with an always-false predicate copies the column
-            // types without rows, indexes or constraints.
+        if (dialect.family() == DatabaseType.DialectFamily.SQLSERVER) {
+            // T-SQL's CTAS is SELECT ... INTO; an always-false predicate keeps it empty.
+            return "SELECT " + columnList + " INTO " + stage + " FROM " + target
+                    + " WHERE 1=0";
+        }
+        if (dialect.family() == DatabaseType.DialectFamily.MYSQL
+                || dialect.family() == DatabaseType.DialectFamily.ORACLE) {
+            // MySQL and Oracle have no UNLOGGED; CTAS with an always-false predicate copies
+            // the column types without rows, indexes or constraints.
             return "CREATE TABLE " + stage + " AS SELECT " + columnList + " FROM " + target
                     + " WHERE 1=0";
         }
@@ -353,6 +359,52 @@ public class DataSyncService {
         }
         String conflict = pkColumns.stream().map(dialect::quoteIdentifier)
                 .collect(java.util.stream.Collectors.joining(", "));
+        if (dialect.family() == DatabaseType.DialectFamily.SQLSERVER) {
+            String on = pkColumns.stream()
+                    .map(column -> "t." + dialect.quoteIdentifier(column) + " = s."
+                            + dialect.quoteIdentifier(column))
+                    .collect(java.util.stream.Collectors.joining(" AND "));
+            String updates = columns.stream()
+                    .filter(column -> !keys.contains(column.toUpperCase(java.util.Locale.ROOT)))
+                    .map(column -> "t." + dialect.quoteIdentifier(column) + " = s."
+                            + dialect.quoteIdentifier(column))
+                    .collect(java.util.stream.Collectors.joining(", "));
+            String insertValues = columns.stream()
+                    .map(column -> "s." + dialect.quoteIdentifier(column))
+                    .collect(java.util.stream.Collectors.joining(", "));
+            StringBuilder merge = new StringBuilder("MERGE INTO ").append(target)
+                    .append(" AS t USING (SELECT ").append(columnList).append(" FROM ")
+                    .append(stage).append(") AS s ON (").append(on).append(')');
+            if (!updates.isEmpty()) {
+                merge.append(" WHEN MATCHED THEN UPDATE SET ").append(updates);
+            }
+            merge.append(" WHEN NOT MATCHED THEN INSERT (").append(columnList)
+                    .append(") VALUES (").append(insertValues).append(");");
+            return merge.toString();
+        }
+        if (dialect.family() == DatabaseType.DialectFamily.ORACLE) {
+            String on = pkColumns.stream()
+                    .map(column -> "t." + dialect.quoteIdentifier(column) + " = s."
+                            + dialect.quoteIdentifier(column))
+                    .collect(java.util.stream.Collectors.joining(" AND "));
+            String updates = columns.stream()
+                    .filter(column -> !keys.contains(column.toUpperCase(java.util.Locale.ROOT)))
+                    .map(column -> "t." + dialect.quoteIdentifier(column) + " = s."
+                            + dialect.quoteIdentifier(column))
+                    .collect(java.util.stream.Collectors.joining(", "));
+            String insertValues = columns.stream()
+                    .map(column -> "s." + dialect.quoteIdentifier(column))
+                    .collect(java.util.stream.Collectors.joining(", "));
+            StringBuilder merge = new StringBuilder("MERGE INTO ").append(target)
+                    .append(" t USING (SELECT ").append(columnList).append(" FROM ")
+                    .append(stage).append(") s ON (").append(on).append(')');
+            if (!updates.isEmpty()) {
+                merge.append(" WHEN MATCHED THEN UPDATE SET ").append(updates);
+            }
+            merge.append(" WHEN NOT MATCHED THEN INSERT (").append(columnList)
+                    .append(") VALUES (").append(insertValues).append(')');
+            return merge.toString();
+        }
         if (dialect.family() == DatabaseType.DialectFamily.MYSQL) {
             // MySQL has no ON CONFLICT: its duplicate-key clause fires on ANY unique key,
             // not just the primary key (docs note the difference from the PG form).
@@ -383,10 +435,31 @@ public class DataSyncService {
 
     /** Best-effort drop; a failed drop is retried by the next full load's cleanup. */
     private void dropStagingTableQuietly(Connection targetConn, SyncContext ctx, String name) {
+        boolean oracle = ctx.getTargetConfig() != null
+                && ctx.getTargetConfig().effectiveType() == DatabaseType.ORACLE;
+        boolean sqlserver = ctx.getTargetConfig() != null
+                && ctx.getTargetConfig().effectiveType() == DatabaseType.SQLSERVER;
+        String qualified = ctx.getTargetDialect().qualify(ctx.getTargetSchema(), name);
+        // Oracle has no DROP TABLE IF EXISTS (missing table = ORA-00942); older SQL Server
+        // versions lack it too, so use OBJECT_ID there.
+        String sql;
+        if (oracle) {
+            sql = "DROP TABLE " + qualified;
+        } else if (sqlserver) {
+            sql = "IF OBJECT_ID(N'" + qualified.replace("'", "''")
+                    + "', N'U') IS NOT NULL DROP TABLE " + qualified;
+        } else {
+            sql = "DROP TABLE IF EXISTS " + qualified;
+        }
         try (Statement st = targetConn.createStatement()) {
-            st.execute("DROP TABLE IF EXISTS "
-                    + ctx.getTargetDialect().qualify(ctx.getTargetSchema(), name));
-        } catch (SQLException | RuntimeException e) {
+            st.execute(sql);
+        } catch (SQLException e) {
+            if (oracle && e.getErrorCode() == 942) {
+                return;
+            }
+            log.debug("Could not drop staging table {} ({}); it will be cleaned on the next"
+                    + " full load", name, e.getMessage());
+        } catch (RuntimeException e) {
             log.debug("Could not drop staging table {} ({}); it will be cleaned on the next"
                     + " full load", name, e.getMessage());
         }
@@ -403,7 +476,10 @@ public class DataSyncService {
             return;
         }
         boolean mysql = ctx.resolveTargetFamily() == DatabaseType.DialectFamily.MYSQL;
-        if (!mysql && ctx.getTargetConfig().effectiveType() != DatabaseType.POSTGRESQL) {
+        boolean oracle = ctx.getTargetConfig().effectiveType() == DatabaseType.ORACLE;
+        boolean sqlserver = ctx.getTargetConfig().effectiveType() == DatabaseType.SQLSERVER;
+        if (!mysql && !oracle && !sqlserver
+                && ctx.getTargetConfig().effectiveType() != DatabaseType.POSTGRESQL) {
             return;
         }
         String pattern = stagingPrefix(ctx, targetTable) + "%";
@@ -420,6 +496,52 @@ public class DataSyncService {
                     ps.setString(index++, schema);
                 }
                 ps.setString(index, pattern);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        stale.add(rs.getString(1));
+                    }
+                }
+            } catch (SQLException e) {
+                log.debug("Could not list stale staging tables for {}: {}",
+                        targetTable, e.getMessage());
+                return;
+            }
+        } else if (sqlserver) {
+            String schema = ctx.getTargetSchema();
+            String where = schema == null || schema.isBlank()
+                    ? "TABLE_SCHEMA = SCHEMA_NAME()" : "TABLE_SCHEMA = ?";
+            try (PreparedStatement ps = targetConn.prepareStatement(
+                    "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES"
+                            + " WHERE TABLE_TYPE = 'BASE TABLE' AND " + where
+                            + " AND TABLE_NAME LIKE ?")) {
+                int index = 1;
+                if (schema != null && !schema.isBlank()) {
+                    ps.setString(index++, schema);
+                }
+                ps.setString(index, pattern);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        stale.add(rs.getString(1));
+                    }
+                }
+            } catch (SQLException e) {
+                log.debug("Could not list stale staging tables for {}: {}",
+                        targetTable, e.getMessage());
+                return;
+            }
+        } else if (oracle) {
+            String schema = ctx.getTargetSchema();
+            String upper = pattern.toUpperCase(java.util.Locale.ROOT);
+            String sql = schema == null || schema.isBlank()
+                    ? "SELECT table_name FROM user_tables WHERE UPPER(table_name) LIKE ?"
+                    : "SELECT table_name FROM all_tables WHERE UPPER(owner) = UPPER(?)"
+                            + " AND UPPER(table_name) LIKE ?";
+            try (PreparedStatement ps = targetConn.prepareStatement(sql)) {
+                int index = 1;
+                if (schema != null && !schema.isBlank()) {
+                    ps.setString(index++, schema);
+                }
+                ps.setString(index, upper);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         stale.add(rs.getString(1));
@@ -466,14 +588,21 @@ public class DataSyncService {
     }
 
     private static String stagingPrefix(SyncContext ctx, String targetTable) {
+        // Compact on purpose: Oracle 11g identifiers are limited to 30 bytes. Base-36
+        // project/sequence plus a six-character table hash stays well inside that limit and
+        // is still unique per project + table + pass.
+        String project = Long.toString(ctx.projectId(), 36);
         String hash = Integer.toHexString(
                 targetTable.toUpperCase(java.util.Locale.ROOT).hashCode());
-        return "jync_stage_" + ctx.projectId() + "_" + hash + "_";
+        if (hash.length() > 6) {
+            hash = hash.substring(0, 6);
+        }
+        return "jy_stg_" + project + "_" + hash + "_";
     }
 
     private static String stagingName(SyncContext ctx, String targetTable) {
         return stagingPrefix(ctx, targetTable)
-                + Long.toHexString(STAGING_SEQ.incrementAndGet());
+                + Long.toString(STAGING_SEQ.incrementAndGet(), 36);
     }
 
     /**
@@ -2947,11 +3076,17 @@ public class DataSyncService {
                         && ctx.getTargetConfig().effectiveType() == DatabaseType.POSTGRESQL;
                 boolean mysqlTarget = ctx.getTargetConfig() != null
                         && ctx.resolveTargetFamily() == DatabaseType.DialectFamily.MYSQL;
+                // Native Oracle / SQL Server only: 达梦 shares the Oracle family but its
+                // CTAS/MERGE behaviour is not verified for this path.
+                boolean oracleTarget = ctx.getTargetConfig() != null
+                        && ctx.getTargetConfig().effectiveType() == DatabaseType.ORACLE;
+                boolean sqlserverTarget = ctx.getTargetConfig() != null
+                        && ctx.getTargetConfig().effectiveType() == DatabaseType.SQLSERVER;
                 boolean stagingSupported = !emulated && (pgTarget
                         ? properties.isPgCopyBaseline() && blobColumns.isEmpty()
                                 && PgCopyBridge.available(targetConn,
                                         ctx.getTargetConfig().getType())
-                        : mysqlTarget);
+                        : mysqlTarget || oracleTarget || sqlserverTarget);
                 String stagingTable = bulkMergeEligible && bulkMergeEnabled(ctx)
                         && !insertFirst && !pkColumns.isEmpty() && stagingSupported
                         && (properties.getBulkMergeMinRows() <= 0
@@ -2985,6 +3120,13 @@ public class DataSyncService {
                 String writeUpsertSql = stagingTable == null ? upsertSql
                         : targetDialect.getUpsertSql(ctx.getTargetSchema(), stagingTable,
                                 sqlColumns, List.of());
+                if (stagingTable != null && properties.isOracleDirectPathBaseline()
+                        && !emulated && ctx.getTargetConfig() != null
+                        && ctx.getTargetConfig().effectiveType() == DatabaseType.ORACLE) {
+                    // The staging table is empty and trigger-free: the direct-path hint is
+                    // exactly as safe there as on the empty-target INSERT shortcut.
+                    writeUpsertSql = targetDialect.directPathInsertSql(writeUpsertSql);
+                }
                 List<String> bindOrder = targetDialect.upsertBindOrder(sqlColumns, statementKeys);
                 // A keyless table has no key to absorb a partial replay. Commit only at the
                 // end of the pass so a retried chunk rolls the whole thing back; per-batch
@@ -3056,7 +3198,7 @@ public class DataSyncService {
                 // writeWithSqlServerBulk 会像 COPY 一样按上限物化，超限值落盘后该段
                 // 直接走批量 upsert；不再为 BulkCopy 把大值整块读进堆内存。
                 boolean mssqlBulk = !pgCopy
-                        && properties.isMssqlBulkBaseline() && insertFirst && !emulated
+                        && properties.isMssqlBulkBaseline() && insertFirstWrite && !emulated
                         && commitEachBatch
                         // The bulk fallback is a plain batched upsert with no immediate-
                         // execution path for a live stream, so a table with streamed columns
@@ -3093,7 +3235,8 @@ public class DataSyncService {
                                         typeByColumn, precisionScaleByColumn, rs, readPlan, ctx,
                                         cleanser, pkTrack, sink,
                                         throughput, batchSize, spillSession, commitEachBatch,
-                                        targetTable, copyLatch(ctx, targetTable))
+                                        writeTable, copyLatch(ctx, targetTable),
+                                        stagingTable != null)
                                 : emulated
                                 ? writeWithEmulatedUpsert(targetConn, targetTable, sqlColumns, sqlPkColumns,
                                         typeByColumn, blobColumns, rs, readPlan, ctx, cleanser, pkTrack,
@@ -3738,7 +3881,7 @@ public class DataSyncService {
                                               PkCursor sink, ThroughputMeter throughput,
                                               int batchSize, LobSpillSession spillSession,
                                               boolean commitEachBatch, String targetTable,
-                                              CopyLatch copyLatch)
+                                              CopyLatch copyLatch, boolean stagingMode)
             throws SQLException {
         WriteStats stats = new WriteStats();
         List<Map<String, Object>> buffered = new ArrayList<>(batchSize);
@@ -3772,6 +3915,11 @@ public class DataSyncService {
                         // native writer, which streams one-shot values without spilling them.
                         copyLatch.breakCopy("a streamed LOB value exceeds"
                                 + " sync.mssql-bulk-stream-lob-max-bytes or is not replayable");
+                        if (stagingMode) {
+                            throw new StagingFallbackException("staging bulk copy could not"
+                                    + " materialize a streamed value: "
+                                    + copyLatch.breakReason());
+                        }
                         stats.notice = "SQL Server bulk copy was disabled for the rest of"
                                 + " this table (" + copyLatch.breakReason() + "); rows fall"
                                 + " back to batched upsert";
@@ -3788,7 +3936,8 @@ public class DataSyncService {
                     || (segmentBytes > 0 && bufferedBytes >= segmentBytes)) {
                 flushBulkSegment(targetConn, sqlColumns, bindOrder, typeByColumn,
                         precisionScaleByColumn, buffered, spare,
-                        stats, ctx, throughput, commitEachBatch, targetTable, bulkDisabled);
+                        stats, ctx, throughput, commitEachBatch, targetTable, bulkDisabled,
+                        copyLatch, stagingMode);
                 bufferedBytes = 0L;
             }
             throughput.recordWrite(System.nanoTime() - read);
@@ -3797,7 +3946,8 @@ public class DataSyncService {
         if (!buffered.isEmpty()) {
             flushBulkSegment(targetConn, sqlColumns, bindOrder, typeByColumn,
                     precisionScaleByColumn, buffered, spare,
-                    stats, ctx, throughput, commitEachBatch, targetTable, bulkDisabled);
+                    stats, ctx, throughput, commitEachBatch, targetTable, bulkDisabled,
+                    copyLatch, stagingMode);
         }
         return stats;
     }
@@ -3823,7 +3973,8 @@ public class DataSyncService {
                                   List<Map<String, Object>> spare, WriteStats stats,
                                   SyncContext ctx, ThroughputMeter throughput,
                                   boolean commitEachBatch, String targetTable,
-                                  boolean bulkDisabled)
+                                  boolean bulkDisabled, CopyLatch copyLatch,
+                                  boolean stagingMode)
             throws SQLException {
         long start = System.nanoTime();
         if (!bulkDisabled) {
@@ -3833,12 +3984,19 @@ public class DataSyncService {
                         typeByColumn, precisionScaleByColumn, buffered);
                 stats.inserted += buffered.size();
             } catch (Exception e) {
-                log.warn("SQL Server bulk-copy segment failed for project {}; falling back to "
-                        + "batched upsert for {} buffered row(s): {}", ctx.projectId(),
-                        buffered.size(), e.toString());
                 if (!targetConn.getAutoCommit()) {
                     targetConn.rollback();
                 }
+                if (stagingMode) {
+                    // A staging write has no meaningful upsert fallback; break the table
+                    // latch so the chunk retry takes the established batched path.
+                    copyLatch.breakCopy("staging bulk segment failed: " + e.getMessage());
+                    throw new StagingFallbackException(
+                            "staging bulk segment failed: " + e, e);
+                }
+                log.warn("SQL Server bulk-copy segment failed for project {}; falling back to "
+                        + "batched upsert for {} buffered row(s): {}", ctx.projectId(),
+                        buffered.size(), e.toString());
                 String upsertSql = ctx.getTargetDialect().getUpsertSql(ctx.getTargetSchema(),
                         targetTable, sqlColumns, bindOrder, typeByColumn, false, null);
                 try (PreparedStatement upsert = targetConn.prepareStatement(upsertSql)) {

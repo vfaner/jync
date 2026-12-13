@@ -7,7 +7,9 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import com.qqmu.jync.service.converter.MySqlDialect;
+import com.qqmu.jync.service.converter.OracleDialect;
 import com.qqmu.jync.service.converter.PostgresqlDialect;
+import com.qqmu.jync.service.converter.SqlServerDialect;
 
 /**
  * The opt-in non-empty-target bulk merge is only as safe as its two SQL shapes: the staging
@@ -18,6 +20,8 @@ class DataSyncServiceBulkMergeSqlTest {
 
     private final PostgresqlDialect dialect = new PostgresqlDialect();
     private final MySqlDialect mysql = new MySqlDialect();
+    private final OracleDialect oracle = new OracleDialect();
+    private final SqlServerDialect mssql = new SqlServerDialect();
 
     @Test
     void stagingTableClonesTheTargetColumnsWithoutData() {
@@ -84,5 +88,66 @@ class DataSyncServiceBulkMergeSqlTest {
                 List.of("id"), List.of("id"));
 
         assertThat(sql).contains("ON DUPLICATE KEY UPDATE `id` = `id`");
+    }
+
+    @Test
+    void oracleStagingClonesColumnsWithoutRows() {
+        String sql = DataSyncService.stagingCreateSql(oracle, null, "JY_STG_1_AB_1", "ORDERS",
+                List.of("ID", "ORDER_NO", "AMOUNT"));
+
+        assertThat(sql).isEqualTo("CREATE TABLE \"JY_STG_1_AB_1\" AS SELECT \"ID\","
+                + " \"ORDER_NO\", \"AMOUNT\" FROM \"ORDERS\" WHERE 1=0");
+    }
+
+    @Test
+    void oracleMergesWithMatchedUpdateAndNotMatchedInsert() {
+        String sql = DataSyncService.stagingMergeSql(oracle, null, "ORDERS", "JY_STG_1_AB_1",
+                List.of("ID", "ORDER_NO", "AMOUNT"), List.of("ID"));
+
+        assertThat(sql).isEqualTo("MERGE INTO \"ORDERS\" t USING (SELECT \"ID\","
+                + " \"ORDER_NO\", \"AMOUNT\" FROM \"JY_STG_1_AB_1\") s ON"
+                + " (t.\"ID\" = s.\"ID\") WHEN MATCHED THEN UPDATE SET"
+                + " t.\"ORDER_NO\" = s.\"ORDER_NO\", t.\"AMOUNT\" = s.\"AMOUNT\""
+                + " WHEN NOT MATCHED THEN INSERT (\"ID\", \"ORDER_NO\", \"AMOUNT\")"
+                + " VALUES (s.\"ID\", s.\"ORDER_NO\", s.\"AMOUNT\")");
+    }
+
+    @Test
+    void oracleKeyOnlyTableOmitsTheMatchedClause() {
+        String sql = DataSyncService.stagingMergeSql(oracle, null, "ORDERS", "STAGE",
+                List.of("ID"), List.of("ID"));
+
+        assertThat(sql).doesNotContain("WHEN MATCHED");
+        assertThat(sql).contains("WHEN NOT MATCHED THEN INSERT (\"ID\") VALUES (s.\"ID\")");
+    }
+
+    @Test
+    void sqlServerStagingUsesSelectInto() {
+        String sql = DataSyncService.stagingCreateSql(mssql, null, "JY_STG_1", "ORDERS",
+                List.of("ID", "ORDER_NO", "AMOUNT"));
+
+        assertThat(sql).isEqualTo("SELECT [ID], [ORDER_NO], [AMOUNT] INTO [JY_STG_1]"
+                + " FROM [ORDERS] WHERE 1=0");
+    }
+
+    @Test
+    void sqlServerMergesWithMatchedUpdateAndNotMatchedInsert() {
+        String sql = DataSyncService.stagingMergeSql(mssql, null, "ORDERS", "JY_STG_1",
+                List.of("ID", "ORDER_NO", "AMOUNT"), List.of("ID"));
+
+        assertThat(sql).isEqualTo("MERGE INTO [ORDERS] AS t USING (SELECT [ID], [ORDER_NO],"
+                + " [AMOUNT] FROM [JY_STG_1]) AS s ON (t.[ID] = s.[ID])"
+                + " WHEN MATCHED THEN UPDATE SET t.[ORDER_NO] = s.[ORDER_NO],"
+                + " t.[AMOUNT] = s.[AMOUNT] WHEN NOT MATCHED THEN INSERT ([ID], [ORDER_NO],"
+                + " [AMOUNT]) VALUES (s.[ID], s.[ORDER_NO], s.[AMOUNT]);");
+    }
+
+    @Test
+    void sqlServerKeyOnlyTableOmitsTheMatchedClause() {
+        String sql = DataSyncService.stagingMergeSql(mssql, null, "ORDERS", "STAGE",
+                List.of("ID"), List.of("ID"));
+
+        assertThat(sql).doesNotContain("WHEN MATCHED");
+        assertThat(sql).contains("WHEN NOT MATCHED THEN INSERT ([ID]) VALUES (s.[ID]);");
     }
 }

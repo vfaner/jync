@@ -953,13 +953,15 @@ public class ProjectController {
         // rendered there at all.
         model.addAttribute("isOracleTarget", target != null
                 && target.resolvedFamily() == DatabaseType.DialectFamily.ORACLE);
-        // The staging merge stages in the TARGET database (COPY/SQL syntax is the target's),
-        // so the switch is rendered by target type, not source type. Native PostgreSQL and
-        // the MySQL family are supported; Kingbase joins once its COPY/staging path is
-        // verified on a real instance.
+        // The staging merge stages in the TARGET database (the COPY/CTAS/MERGE syntax is the
+        // target's), so the switch is rendered by target type, not source type. Native
+        // PostgreSQL, the MySQL family, native Oracle and native SQL Server are supported;
+        // Kingbase joins once its COPY/staging path is verified on a real instance.
         model.addAttribute("bulkMergeTarget", target != null
                 && (target.effectiveType() == DatabaseType.POSTGRESQL
-                    || target.resolvedFamily() == DatabaseType.DialectFamily.MYSQL));
+                    || target.resolvedFamily() == DatabaseType.DialectFamily.MYSQL
+                    || target.effectiveType() == DatabaseType.ORACLE
+                    || target.effectiveType() == DatabaseType.SQLSERVER));
         model.addAttribute("bulkMergeDefault", properties.isBulkMergeBaseline());
 
         CaptureStrategy current = config.getCaptureStrategyOrDefault();
