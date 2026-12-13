@@ -3629,7 +3629,8 @@ public class DataSyncService {
                         ctx.getConfig(), table.getName());
                 LobReadPolicy lobPolicy = buildLobPolicy(table, columns, md,
                         pkColumns, pkTrack, cleanser, emulated,
-                        !ctx.getSourceDialect().streamsValidAcrossColumns());
+                        !ctx.getSourceDialect().streamsValidAcrossColumns(),
+                        ctx.resolveTargetFamily() == DatabaseType.DialectFamily.MYSQL);
                 // An emulated upsert binds the same row up to three times, and a source whose
                 // driver invalidates a stream once the next column is read cannot keep a live
                 // reader at all: both cases need the value on disk before the row moves on.
@@ -4198,7 +4199,8 @@ public class DataSyncService {
     private LobReadPolicy buildLobPolicy(TableMeta table, List<String> columns,
                                          ResultSetMetaData md, List<String> pkColumns,
                                          List<String> pkTrack, ColumnCleanser cleanser,
-                                         boolean emulatedUpsert, boolean drainEagerly)
+                                         boolean emulatedUpsert, boolean drainEagerly,
+                                         boolean mysqlTarget)
             throws SQLException {
         SyncProperties.Lob config = properties.getLob();
         if (config == null || !config.isStreamingEnabled()) {
@@ -4212,16 +4214,23 @@ public class DataSyncService {
         forceInline.addAll(cleanser.columns());
 
         Map<String, Long> declaredSizes = new HashMap<>();
+        List<String> jsonColumns = new ArrayList<>();
         for (int i = 0; i < columns.size(); i++) {
             long precision = md.getPrecision(i + 1);
             if (precision > 0) {
                 declaredSizes.put(columns.get(i), precision);
+            }
+            if (mysqlTarget && VendorTypeMap.isJsonTypeName(md.getColumnTypeName(i + 1))) {
+                // MySQL's driver rejects a streamed JSON parameter ("binary" charset), so the
+                // document has to be materialized before it is bound.
+                jsonColumns.add(columns.get(i));
             }
         }
         return LobReadPolicy.forTable(table.getName(),
                         emulatedUpsert || drainEagerly ? LobReadPolicy.Mode.SPILL
                                 : LobReadPolicy.Mode.ONE_SHOT,
                         config.getInlineMaxBytes(), config.getForceInlineMaxBytes(), forceInline)
+                .withJsonColumns(jsonColumns)
                 .withDeclaredSizes(declaredSizes);
     }
 

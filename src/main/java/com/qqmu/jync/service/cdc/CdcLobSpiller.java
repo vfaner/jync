@@ -15,6 +15,7 @@ import com.qqmu.jync.service.lob.LobBinder;
 import com.qqmu.jync.service.lob.LobSpillSession;
 import com.qqmu.jync.service.lob.LobSpillStore;
 import com.qqmu.jync.service.lob.LobValue;
+import com.qqmu.jync.service.converter.VendorTypeMap;
 import com.qqmu.jync.service.sync.ColumnCleanser;
 
 import lombok.extern.slf4j.Slf4j;
@@ -50,6 +51,12 @@ public final class CdcLobSpiller implements AutoCloseable {
      * run-scoped cache so a stream that spills every commit compiles each rule once.
      */
     private final Function<String, ColumnCleanser> cleansers;
+    /**
+     * JSON columns stay in memory when the target rejects a streamed JSON parameter
+     * (MySQL's driver sends it as a binary string). Spilling one would move the failure
+     * from the buffer to the target write.
+     */
+    private final boolean keepJsonInline;
 
     /** binding -> upper-cased names of columns that must stay in memory (PKs + ruled). */
     private final Map<CdcTableBinding, Set<String>> forceInline = new HashMap<>();
@@ -63,7 +70,7 @@ public final class CdcLobSpiller implements AutoCloseable {
     }
 
     public CdcLobSpiller(LobSpillStore store, long thresholdBytes, SyncConfig config) {
-        this(store, thresholdBytes, config, null);
+        this(store, thresholdBytes, config, null, false);
     }
 
     /**
@@ -72,10 +79,16 @@ public final class CdcLobSpiller implements AutoCloseable {
      */
     public CdcLobSpiller(LobSpillStore store, long thresholdBytes, SyncConfig config,
                          Function<String, ColumnCleanser> cleansers) {
+        this(store, thresholdBytes, config, cleansers, false);
+    }
+
+    public CdcLobSpiller(LobSpillStore store, long thresholdBytes, SyncConfig config,
+                         Function<String, ColumnCleanser> cleansers, boolean keepJsonInline) {
         this.store = store;
         this.thresholdBytes = Math.max(0L, thresholdBytes);
         this.config = config;
         this.cleansers = cleansers;
+        this.keepJsonInline = keepJsonInline;
     }
 
     public boolean enabled() {
@@ -144,6 +157,13 @@ public final class CdcLobSpiller implements AutoCloseable {
             Set<String> names = new HashSet<>();
             for (String pk : b.pkNames()) {
                 names.add(key(pk));
+            }
+            if (keepJsonInline && b.getMeta() != null) {
+                for (com.qqmu.jync.dto.meta.ColumnMeta column : b.getMeta().getColumns()) {
+                    if (column != null && VendorTypeMap.isJsonTypeName(column.getTypeName())) {
+                        names.add(key(column.getName()));
+                    }
+                }
             }
             ColumnCleanser cleanser = cleansers == null
                     ? ColumnCleanser.forTable(config, b.getTable())

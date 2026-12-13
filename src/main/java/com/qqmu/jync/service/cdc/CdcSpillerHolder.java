@@ -41,7 +41,9 @@ final class CdcSpillerHolder {
                     : new CdcLobSpiller(store, properties.getLob().getCdcSpillThresholdBytes(),
                             ctx.getConfig(),
                             table -> cleansers.computeIfAbsent(table,
-                                    name -> ColumnCleanser.forTable(ctx.getConfig(), name)));
+                                    name -> ColumnCleanser.forTable(ctx.getConfig(), name)),
+                            ctx.resolveTargetFamily()
+                                    == com.qqmu.jync.model.DatabaseType.DialectFamily.MYSQL);
         }
         return spiller;
     }

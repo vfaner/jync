@@ -98,6 +98,25 @@ class LobReadPolicyTest {
         assertThat(policy.declaredSize("absent")).isZero();
     }
 
+    /**
+     * MySQL rejects a streamed JSON parameter ("Cannot create a JSON value from a string
+     * with CHARACTER SET 'binary'"), so a JSON column must be materialized even when the
+     * metadata declares a huge width or the type is a LONGVARCHAR.
+     */
+    @Test
+    void jsonColumnsStayInlineForAMySqlTargetRegardlessOfSize() {
+        LobReadPolicy policy = LobReadPolicy.forTable("t_doc", LobReadPolicy.Mode.ONE_SHOT,
+                1024, 8192, List.of())
+                .withJsonColumns(List.of("doc"));
+
+        assertThat(policy.modeFor("doc", Types.LONGVARCHAR, 100_000_000))
+                .isEqualTo(LobReadPolicy.Mode.INLINE);
+        assertThat(policy.modeFor("DOC", Types.LONGVARCHAR, 0))
+                .isEqualTo(LobReadPolicy.Mode.INLINE);
+        assertThat(policy.modeFor("body", Types.LONGVARCHAR, 0))
+                .isEqualTo(LobReadPolicy.Mode.ONE_SHOT);
+    }
+
     @Test
     void spillModeIsUsedForReplayableTargets() {
         LobReadPolicy policy = LobReadPolicy.forTable("t_doc", LobReadPolicy.Mode.SPILL,

@@ -155,6 +155,26 @@ class CdcLobSpillerTest {
         }
     }
 
+    /**
+     * MySQL rejects a streamed JSON parameter ("binary" charset), so a JSON document must
+     * stay a String even above the spill threshold when the target is MySQL.
+     */
+    @Test
+    void jsonColumnsStayInMemoryWhenTheTargetCannotStreamJson() {
+        CdcLobSpiller jsonSpiller = new CdcLobSpiller(store, 50, new SyncConfig(), null, true);
+        try {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("ID", 1L);
+            row.put("DOC", "{\"k\":\"" + "x".repeat(100) + "\"}");
+
+            jsonSpiller.spill(jsonDocs(), row);
+
+            assertThat(row.get("DOC")).isInstanceOf(String.class);
+        } finally {
+            jsonSpiller.close();
+        }
+    }
+
     @Test
     void closeDeletesEverySpilledFile() {
         spiller.spill(docs(), row("中".repeat(100)));
@@ -225,6 +245,23 @@ class CdcLobSpillerTest {
         row.put("BODY", body);
         row.put("PAYLOAD", new byte[] {1, 2, 3});
         return row;
+    }
+
+    private static CdcTableBinding jsonDocs() {
+        TableMeta meta = new TableMeta();
+        meta.setName("docs");
+        ColumnMeta id = new ColumnMeta();
+        id.setName("ID");
+        id.setJdbcType(Types.BIGINT);
+        id.setPrimaryKey(true);
+        ColumnMeta doc = new ColumnMeta();
+        doc.setName("DOC");
+        doc.setJdbcType(Types.LONGVARCHAR);
+        doc.setTypeName("JSON");
+        meta.getColumns().add(id);
+        meta.getColumns().add(doc);
+        meta.getPrimaryKeys().add("ID");
+        return CdcTableBinding.of("app", "docs", meta, "docs_dst", null);
     }
 
     private static CdcTableBinding docs() {
