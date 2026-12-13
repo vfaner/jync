@@ -83,6 +83,16 @@ final class CdcWritePlanCache {
         return plan;
     }
 
+    /**
+     * Drops every plan. Called when a write proves the target's shape changed under us (a
+     * generated column was added, for one) so the replay rebuilds from fresh metadata
+     * instead of reusing a cached write list that names the new column.
+     */
+    void invalidateAll() {
+        upsertPlans.clear();
+        deletePlans.clear();
+    }
+
     /** The delete-by-PK plan for this binding. */
     DeletePlan deletePlan(CdcTableBinding binding, Connection targetConn) {
         DeletePlan plan = deletePlans.get(binding);

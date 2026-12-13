@@ -1,6 +1,7 @@
 package com.qqmu.jync.service.sync;
 
 import java.util.List;
+import java.util.Set;
 
 import com.qqmu.jync.service.lob.LobReadPolicy;
 
@@ -24,16 +25,19 @@ final class RowReadPlan {
     private final LobReadPolicy.Mode[] modes;
     /** Normalized type name for a column the vendor normalizer handles; null otherwise. */
     private final String[] vendorNames;
+    /** Columns the target computes itself and the writer will not bind. */
+    private final boolean[] skip;
     private final LobReadPolicy policy;
 
     private RowReadPlan(List<String> columns, int[] types, String[] typeNames,
-                        LobReadPolicy.Mode[] modes, String[] vendorNames,
+                        LobReadPolicy.Mode[] modes, String[] vendorNames, boolean[] skip,
                         LobReadPolicy policy) {
         this.columns = columns;
         this.types = types;
         this.typeNames = typeNames;
         this.modes = modes;
         this.vendorNames = vendorNames;
+        this.skip = skip;
         this.policy = policy;
     }
 
@@ -44,12 +48,24 @@ final class RowReadPlan {
      */
     static RowReadPlan of(List<String> columns, List<Integer> types, List<String> typeNames,
                           LobReadPolicy policy) {
+        return of(columns, types, typeNames, policy, Set.of());
+    }
+
+    /**
+     * As the 4-arg form, with {@code skipColumns} naming source columns the target computes
+     * itself (target generated/computed columns). Their result-set positions are still
+     * walked, so later columns keep their indexes, but no getter is called and the row map
+     * does not carry them.
+     */
+    static RowReadPlan of(List<String> columns, List<Integer> types, List<String> typeNames,
+                          LobReadPolicy policy, Set<String> skipColumns) {
         LobReadPolicy effective = policy == null ? LobReadPolicy.disabled() : policy;
         int size = columns.size();
         int[] jdbcTypes = new int[size];
         String[] names = new String[size];
         LobReadPolicy.Mode[] modes = new LobReadPolicy.Mode[size];
         String[] vendorNames = new String[size];
+        boolean[] skip = new boolean[size];
         for (int i = 0; i < size; i++) {
             int type = types.get(i);
             String typeName = typeNames == null ? null : typeNames.get(i);
@@ -59,8 +75,21 @@ final class RowReadPlan {
             // Normalize once here: the per-cell path then skips trim+upper for every value.
             String normalized = JdbcValueNormalizer.normalizedTypeName(typeName);
             vendorNames[i] = JdbcValueNormalizer.handlesNormalized(normalized) ? normalized : null;
+            skip[i] = isSkipped(columns.get(i), skipColumns);
         }
-        return new RowReadPlan(columns, jdbcTypes, names, modes, vendorNames, effective);
+        return new RowReadPlan(columns, jdbcTypes, names, modes, vendorNames, skip, effective);
+    }
+
+    private static boolean isSkipped(String column, Set<String> skipColumns) {
+        if (skipColumns == null || skipColumns.isEmpty()) {
+            return false;
+        }
+        for (String skipped : skipColumns) {
+            if (skipped != null && skipped.equalsIgnoreCase(column)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The policy the streamed branches consult for their inline threshold and spill mode. */
@@ -86,6 +115,11 @@ final class RowReadPlan {
 
     int size() {
         return columns.size();
+    }
+
+    /** Whether the target computes this column and the writer must not read or bind it. */
+    boolean skip(int index) {
+        return skip[index];
     }
 
     String column(int index) {

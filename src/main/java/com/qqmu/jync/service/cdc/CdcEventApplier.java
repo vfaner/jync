@@ -145,6 +145,19 @@ public final class CdcEventApplier {
             if (isMissingTable(e)) {
                 throw targetTableMissing(binding, e);
             }
+            if (isGeneratedColumnError(e)) {
+                // The target grew a generated/computed column after this plan was built
+                // (or the first catalog read failed). Drop the cached write list and let
+                // the replay rebuild it with the column omitted.
+                plans.invalidateAll();
+                stats.invalidateTargetColumns();
+                stats.addSchemaMismatch();
+                log.warn("Target {} rejected a write because of a generated column; the"
+                                + " write plan is reloaded and the transaction replayed: {}",
+                        binding.getTargetTable(), e.getMessage());
+                throw new SQLException("cdc schema mismatch: target generated column: "
+                        + e.getMessage(), e);
+            }
             if (!isMissingColumn(e)) {
                 throw e;
             }
@@ -258,6 +271,16 @@ public final class CdcEventApplier {
             if (isMissingTable(e)) {
                 throw targetTableMissing(binding, e);
             }
+            if (isGeneratedColumnError(e)) {
+                plans.invalidateAll();
+                stats.invalidateTargetColumns();
+                stats.addSchemaMismatch();
+                log.warn("Target {} rejected a partial update because of a generated column;"
+                                + " the write plan is reloaded and the transaction replayed: {}",
+                        binding.getTargetTable(), e.getMessage());
+                throw new SQLException("cdc schema mismatch: target generated column: "
+                        + e.getMessage(), e);
+            }
             if (!isMissingColumn(e)) {
                 throw e;
             }
@@ -329,6 +352,35 @@ public final class CdcEventApplier {
             String message = current.getMessage();
             if (message != null && message.toLowerCase(Locale.ROOT).contains("unknown column")) {
                 return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether the write named a generated/computed column. Every product reports this with
+     * its own code: PostgreSQL 428C9 ("cannot insert a non-DEFAULT value"), MySQL 3105,
+     * SQL Server 271, Oracle ORA-54013. Recognizing it lets the applier drop the cached
+     * write plan and replay with the column omitted instead of striking out.
+     */
+    static boolean isGeneratedColumnError(SQLException failure) {
+        for (SQLException current = failure; current != null;
+                current = current.getNextException() == current
+                        ? null : current.getNextException()) {
+            if ("428C9".equals(current.getSQLState())
+                    || current.getErrorCode() == 3105
+                    || current.getErrorCode() == 271
+                    || current.getErrorCode() == 54013) {
+                return true;
+            }
+            String message = current.getMessage();
+            if (message != null) {
+                String lower = message.toLowerCase(Locale.ROOT);
+                if (lower.contains("generated column") || lower.contains("virtual column")
+                        || lower.contains("non-default value")
+                        || lower.contains("computed column")) {
+                    return true;
+                }
             }
         }
         return false;

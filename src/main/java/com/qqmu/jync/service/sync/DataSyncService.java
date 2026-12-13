@@ -3463,6 +3463,7 @@ public class DataSyncService {
                 Set<String> generatedTargets =
                         generatedTargetColumns(targetConn, ctx, targetTable);
                 List<String> writtenColumns = columns;
+                Set<String> skippedReadColumns = Set.of();
                 if (!generatedTargets.isEmpty()) {
                     List<String> kept = new ArrayList<>(columns.size());
                     List<String> dropped = new ArrayList<>();
@@ -3485,6 +3486,7 @@ public class DataSyncService {
                                     targetTable, dropped);
                         }
                         writtenColumns = kept;
+                        skippedReadColumns = Set.copyOf(dropped);
                     }
                 }
                 Set<String> writtenUpper = new HashSet<>(writtenColumns.size());
@@ -3721,7 +3723,7 @@ public class DataSyncService {
                 // functions of the column, and re-deriving them per row cost ~9% of a
                 // single-worker full load.
                 RowReadPlan readPlan = RowReadPlan.of(
-                        columns, jdbcTypes, typeNames, lobPolicy);
+                        columns, jdbcTypes, typeNames, lobPolicy, skippedReadColumns);
                 // Streamed columns no longer disqualify COPY: the writer materializes a
                 // replayable value from its spill file, or a one-shot value from the live
                 // stream up to sync.pg-copy-stream-lob-max-bytes, and spills anything larger

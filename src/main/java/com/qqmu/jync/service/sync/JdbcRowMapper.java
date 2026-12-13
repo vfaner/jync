@@ -176,6 +176,11 @@ public final class JdbcRowMapper {
             throws SQLException {
         row.clear();
         for (int i = 0; i < plan.size(); i++) {
+            if (plan.skip(i)) {
+                // The target computes this column; walking the position keeps later
+                // columns aligned while avoiding a pointless getter (and a huge read).
+                continue;
+            }
             String column = plan.column(i);
             int idx = i + 1;
             int type = plan.type(i);
