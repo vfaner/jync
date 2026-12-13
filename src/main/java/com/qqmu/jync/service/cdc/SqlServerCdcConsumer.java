@@ -201,7 +201,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                                 CdcRuntimeStats stats, SyncProperties properties) {
         this(project, lock, ctx, positionStore, baselineService, taskStore, stateWriter,
                 dataSourceManager, stats, properties,
-                new CdcTargetTransactionFactory(stats, properties.getQueryTimeoutSeconds(), properties::getBatchSize));
+                new CdcTargetTransactionFactory(stats, properties.getQueryTimeoutSeconds(), properties::cdcApplyBatchSize));
     }
 
     public SqlServerCdcConsumer(Project project, SyncLockService.LockHandle lock,

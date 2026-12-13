@@ -922,6 +922,14 @@ public class CdcOperationsService {
         // Re-read AFTER the stop: the row may have been disabled while the join waited.
         Project fresh = projectRepository.findById(projectId)
                 .orElseThrow(() -> new IllegalArgumentException("error.project.not.found"));
+        // A rebuild starts from a brand-new anchor. Every other engine records its anchor in
+        // CdcPosition, so deleting the row makes the next stream start after the new
+        // snapshot; the PostgreSQL slot lives on the source and must be dropped explicitly.
+        // Left in place it kept the stream at the OLD confirmed position: the rebuilt
+        // snapshot's overlap was replayed (a parked stream met its poison transaction after
+        // every rebuild) and WAL stayed pinned. The consumer's ensureSlot recreates a
+        // missing slot at the new anchor. After the local reset, before any restart.
+        releasePgSlotForRebaseline(fresh);
         boolean restarted = Boolean.TRUE.equals(fresh.getEnabled());
         if (restarted) {
             taskStore.markCdcRunning(projectId);                 // ERROR 帽子必须先摘
@@ -960,6 +968,46 @@ public class CdcOperationsService {
                 AuditDetail.of("audit.detail.cdcRebaseline", String.valueOf(projectId),
                         "@rebaseline:" + (restarted ? "rebuilt" : "reset")));
         return restarted;
+    }
+
+    /**
+     * Releases the source-side PostgreSQL replication slot before a rebuild.
+     *
+     * <p>Every other CDC engine records its anchor in {@code CdcPosition}: deleting the row
+     * and recording a fresh anchor makes the next stream start after the new snapshot. The
+     * PG logical slot also lives on the source, and keeping it meant the rebuilt stream
+     * started from the OLD {@code confirmed_flush_lsn}: transactions the fresh snapshot
+     * already contains were replayed, a transaction that failed repeatedly parked the
+     * project again after every rebuild, and the slot kept pinning WAL. The consumer's
+     * {@code ensureSlot(freshBaseline=true)} recreates a missing slot at the new anchor,
+     * so dropping it here is exactly the "start over" semantics the button promises.
+     *
+     * <p>Best-effort like every other slot release: an unreachable source must not block the
+     * local reset. When the drop fails the old slot survives and the next stream resumes
+     * from it — the pre-fix behaviour, not a corruption.
+     */
+    private void releasePgSlotForRebaseline(Project project) {
+        if (properties == null
+                || CaptureStrategyParser.parse(project.getSyncConfig())
+                        != CaptureStrategy.PG_LOGICAL_CDC) {
+            return;
+        }
+        Long sourceDbId = project.getSourceDbId();
+        DatabaseConfig source = sourceDbId == null ? null
+                : databaseConfigRepository.findById(sourceDbId).orElse(null);
+        if (source == null) {
+            log.warn("Rebaseline of PG-logical project {} cannot release its replication"
+                    + " slot: source database {} is not configured; the old slot (if any)"
+                    + " keeps pinning WAL", project.getId(), sourceDbId);
+            return;
+        }
+        try (Connection conn = dataSourceManager.getConnection(source)) {
+            PgLogicalCdcConsumer.dropSlotQuietly(conn, project.getId(), properties);
+        } catch (SQLException | RuntimeException e) {
+            log.warn("Rebaseline of PG-logical project {} could not reach its source to"
+                    + " release the replication slot: {}; keeping the old slot", project.getId(),
+                    e.getMessage());
+        }
     }
 
     /**

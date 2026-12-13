@@ -313,7 +313,7 @@ public class KafkaSourceManager {
             CdcRuntimeStats stats = new CdcRuntimeStats();
             this.targets = new CdcTargetTransactionFactory(stats,
                     properties.getQueryTimeoutSeconds(),
-                    redisTargets, redisWriter, null, properties::getBatchSize, null, null);
+                    redisTargets, redisWriter, null, properties::cdcApplyBatchSize, null, null);
             this.bindings = new KafkaSourceTableBindings(ctx, config);
         }
 

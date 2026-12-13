@@ -180,6 +180,20 @@ class ChangeLogDetailsLocalizerTest {
                 .isEqualTo("AUTH_FAILURE: access denied");
     }
 
+    /**
+     * A target-side unique index that is not the sync primary key is the top support question:
+     * the upsert cannot resolve it, but the parked line should name the direction instead of
+     * leaving only the driver's "duplicate key" text.
+     */
+    @Test
+    void aUniqueConstraintFailureExplainsTheNonPrimaryKeyConstraint() {
+        assertThat(localizer.localize("APPLY_STRIKE_OUT: ERROR: duplicate key value violates"
+                + " unique constraint \"pacs_apply_series_un\"", ZH))
+                .contains("写入连续失败")
+                .contains("非主键唯一约束")
+                .contains("无需重新全量");
+    }
+
     /** The targeted-repair feature parks with its own reason; the status and reason are ours. */
     @Test
     void aParkedTargetedRepairExplainsItsReason() {
@@ -311,6 +325,14 @@ class ChangeLogDetailsLocalizerTest {
         assertThat(localizer.localize("Incremental sync: 3 row(s) inserted (8 scanned)"
                 + " via identity strategy on id", ZH))
                 .isEqualTo("增量同步：插入 3 行（扫描 8 行），使用 identity 策略，列 id");
+        assertThat(localizer.localize(
+                        "CDC baseline full load: 4 row(s) inserted via identity strategy"
+                                + " on created_at", ZH))
+                .isEqualTo("CDC 基线全量：插入 4 行，使用 identity 策略，列 created_at");
+        assertThat(localizer.localize(
+                        "CDC baseline catch-up: 2 row(s) updated via timestamp strategy"
+                                + " on updated_at", ZH))
+                .isEqualTo("CDC 基线补齐：更新 2 行，使用 timestamp 策略，列 updated_at");
         assertThat(localizer.localize("7 row(s) removed to match source", ZH))
                 .isEqualTo("已按源库删除 7 行");
     }

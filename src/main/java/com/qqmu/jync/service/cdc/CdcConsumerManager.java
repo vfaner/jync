@@ -493,7 +493,7 @@ public class CdcConsumerManager {
         // the project it hands out publishing transactions instead of direct writes.
         CdcTargetTransactionFactory targetTransactions = new CdcTargetTransactionFactory(
                 stats, properties.getQueryTimeoutSeconds(), redisTargets, redisProjectionWriter,
-                fanoutRuntimes, properties::getBatchSize, kafkaTargets, kafkaClients);
+                fanoutRuntimes, properties::cdcApplyBatchSize, kafkaTargets, kafkaClients);
         targetTransactions.setRocketMqClients(rocketMqClients);
         ManagedCdcConsumer engine = engineConsumer(project, lock, ctx, strategy, stats,
                 targetTransactions);

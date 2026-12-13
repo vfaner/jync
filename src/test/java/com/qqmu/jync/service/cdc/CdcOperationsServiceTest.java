@@ -31,6 +31,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.model.AuditAction;
 import com.qqmu.jync.model.ChangeLog;
@@ -436,6 +437,64 @@ class CdcOperationsServiceTest {
 
         verify(fanoutProgress).deleteByProjectId(1L);
         verify(fanoutPosition).deleteByProjectId(1L);
+    }
+
+    /**
+     * A rebuild must reset the source-side slot too. Left in place, it kept the stream at
+     * the old confirmed position: the rebuilt baseline's replay hit the same poison
+     * transaction again (observed live: six rebuilds, one 23505) and WAL stayed pinned.
+     */
+    @Test
+    void rebaselineDropsThePgSlotBeforeTheFreshBaseline() throws SQLException {
+        Project stale = cdcProject("stale");
+        stale.setSyncConfig("{\"captureStrategy\":\"PG_LOGICAL_CDC\"}");
+        stale.setSourceDbId(5L);
+        Project fresh = cdcProject("fresh");
+        fresh.setSyncConfig("{\"captureStrategy\":\"PG_LOGICAL_CDC\"}");
+        fresh.setSourceDbId(5L);
+        when(projectRepository.findById(1L))
+                .thenReturn(Optional.of(stale), Optional.of(fresh));
+        DatabaseConfig source = new DatabaseConfig();
+        source.setId(5L);
+        source.setType(DatabaseType.POSTGRESQL);
+        when(databaseConfigRepository.findById(5L)).thenReturn(Optional.of(source));
+        ReflectionTestUtils.setField(service, "properties", new SyncProperties());
+        Connection conn = org.mockito.Mockito.mock(Connection.class);
+        java.sql.Statement statement = org.mockito.Mockito.mock(java.sql.Statement.class);
+        when(dataSourceManager.getConnection(source)).thenReturn(conn);
+        when(conn.createStatement()).thenReturn(statement);
+
+        service.rebaseline(1L);
+
+        InOrder sequence = inOrder(cdcManager, positionStore, statement, taskStore);
+        sequence.verify(cdcManager).ensureStopped(1L);
+        sequence.verify(positionStore).delete(1L);
+        sequence.verify(statement).execute("SELECT pg_drop_replication_slot('jync_1')");
+        sequence.verify(taskStore).markCdcRunning(1L);
+    }
+
+    @Test
+    void rebaselineKeepsTheSlotWhenTheSourceIsUnreachable() throws Exception {
+        Project stale = cdcProject("stale");
+        stale.setSyncConfig("{\"captureStrategy\":\"PG_LOGICAL_CDC\"}");
+        stale.setSourceDbId(5L);
+        Project fresh = cdcProject("fresh");
+        fresh.setSyncConfig("{\"captureStrategy\":\"PG_LOGICAL_CDC\"}");
+        fresh.setSourceDbId(5L);
+        when(projectRepository.findById(1L))
+                .thenReturn(Optional.of(stale), Optional.of(fresh));
+        DatabaseConfig source = new DatabaseConfig();
+        source.setId(5L);
+        when(databaseConfigRepository.findById(5L)).thenReturn(Optional.of(source));
+        ReflectionTestUtils.setField(service, "properties", new SyncProperties());
+        when(dataSourceManager.getConnection(source))
+                .thenThrow(new SQLException("source unreachable"));
+
+        // The local reset still commits: an unreachable source must not block the rebuild
+        // (the old slot stays and the next stream resumes from it, as before).
+        assertThat(service.rebaseline(1L)).isTrue();
+        verify(positionStore).delete(1L);
+        verify(cdcManager).ensureStarted(same(fresh));
     }
 
     /**

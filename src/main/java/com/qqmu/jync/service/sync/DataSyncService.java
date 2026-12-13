@@ -1,6 +1,15 @@
 package com.qqmu.jync.service.sync;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.Reader;
+import java.io.Writer;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
@@ -42,6 +51,7 @@ import com.qqmu.jync.service.converter.VastbaseDialect;
 import com.qqmu.jync.service.converter.VendorTypeMap;
 import com.qqmu.jync.service.lob.LobReadPolicy;
 import com.qqmu.jync.service.lob.LobSpillSession;
+import com.qqmu.jync.service.lob.LobValue;
 import com.qqmu.jync.service.lob.LobSpillStore;
 import com.qqmu.jync.service.lob.LobValues;
 import com.qqmu.jync.service.metadata.MetadataReader;
@@ -193,9 +203,28 @@ public class DataSyncService {
     private static final class CopyLatch {
         private int failures;
         private boolean broken;
+        private String breakReason;
 
         synchronized boolean broken() {
             return broken;
+        }
+
+        /**
+         * Disables COPY for the rest of this table without a failed round trip — a streamed
+         * value the CSV renderer cannot take (too large, or not replayable) makes every
+         * later attempt pointless. @return true when this call broke the latch.
+         */
+        synchronized boolean breakCopy(String reason) {
+            if (broken) {
+                return false;
+            }
+            broken = true;
+            breakReason = reason;
+            return true;
+        }
+
+        synchronized String breakReason() {
+            return breakReason;
         }
 
         /** @return true when this failure crossed the threshold (log the warning then). */
@@ -378,6 +407,12 @@ public class DataSyncService {
         private long inserted;
         private long updated;
         private long unclassified;
+        /**
+         * One operator-facing line about the write path that was actually used, e.g. why a
+         * COPY/bulk fast path did not engage. Surfaced through {@link TableSyncResult#notice}
+         * and therefore the change log; null when there is nothing to say.
+         */
+        private String notice;
 
         /** Rows the target actually inserted or updated; zero for an unchanged full-compare pass. */
         long changedRows() {
@@ -389,6 +424,9 @@ public class DataSyncService {
         result.rowsInserted = stats.inserted;
         result.rowsUpdated = stats.updated;
         result.rowsChangedUnclassified = stats.unclassified;
+        if (result.notice == null) {
+            result.notice = stats.notice;
+        }
     }
 
     /**
@@ -724,6 +762,43 @@ public class DataSyncService {
         }
         return !hasUniqueIndexBeyondPrimaryKey(targetConn, ctx.getTargetSchema(), targetTable,
                 pkColumns);
+    }
+
+    /**
+     * One operator-facing sentence explaining why a fresh, empty target did not take the
+     * PostgreSQL COPY fast path. Silence is correct when COPY is not applicable to this
+     * target at all (another product family): a MySQL or Oracle load is not "missing" it.
+     * The notice reaches the change log through {@link TableSyncResult#notice}, so an
+     * operator can act on the reason (enable the config, add a key, drop a target-side
+     * binary-LOB binding) instead of guessing why the baseline is slow.
+     */
+    private String pgCopySkipNotice(boolean emulated, boolean hasPk, Set<String> blobColumns,
+                                    List<Integer> jdbcTypes, Connection targetConn,
+                                    String copyStatement, SyncContext ctx) {
+        if (ctx.getTargetConfig() == null
+                || !PgCopyBridge.familySupported(ctx.getTargetConfig().getType())) {
+            return null;
+        }
+        String reason;
+        if (!properties.isPgCopyBaseline()) {
+            reason = "sync.pg-copy-baseline is disabled";
+        } else if (emulated) {
+            reason = "the target requires the emulated upsert path";
+        } else if (!hasPk) {
+            reason = "the table has no primary key";
+        } else if (!blobColumns.isEmpty()) {
+            reason = "target binary LOB column(s) " + blobColumns + " are bound directly";
+        } else if (ctx.getTargetConfig().effectiveType() != DatabaseType.POSTGRESQL
+                && PgCopyBridge.hasBinaryType(jdbcTypes)) {
+            reason = "the non-native PostgreSQL target has binary columns";
+        } else if (!PgCopyBridge.available(targetConn, ctx.getTargetConfig().getType())) {
+            reason = "the target driver does not expose the COPY API";
+        } else if (copyStatement == null) {
+            reason = "the target dialect cannot build a COPY statement";
+        } else {
+            return null;
+        }
+        return "Full load uses batched upsert instead of COPY: " + reason;
     }
 
     /**
@@ -2622,6 +2697,20 @@ public class DataSyncService {
                             table.getName());
                 }
 
+                // Streamed columns no longer disqualify COPY: the writer materializes a
+                // replayable value from its spill file, or a one-shot value from the live
+                // stream up to sync.pg-copy-stream-lob-max-bytes, and spills anything larger
+                // for the batched fallback. The LOB policy stays as before.
+                String copyStatement = properties.isPgCopyBaseline() && insertFirst && !emulated
+                        && commitEachBatch && blobColumns.isEmpty()
+                        && ctx.getTargetConfig() != null
+                        && PgCopyBridge.familySupported(ctx.getTargetConfig().getType())
+                        && (ctx.getTargetConfig().effectiveType() == DatabaseType.POSTGRESQL
+                                || !PgCopyBridge.hasBinaryType(jdbcTypes))
+                        && PgCopyBridge.available(targetConn, ctx.getTargetConfig().getType())
+                        ? targetDialect.getCopyInSql(ctx.getTargetSchema(), targetTable, sqlColumns)
+                        : null;
+
                 ColumnCleanser cleanser = ColumnCleanser.forTable(
                         ctx.getConfig(), table.getName());
                 LobReadPolicy lobPolicy = buildLobPolicy(table, columns, md,
@@ -2643,33 +2732,19 @@ public class DataSyncService {
                     // on every row, so such a table keeps the plain update-then-insert (and
                     // its extra log line for a replayed row) instead.
                     boolean guardEmulated = guardReplayedRows && canGuard;
-                    // COPY 快路径只在「首趟 INSERT 捷径 + 非模拟 upsert + 无流式 LOB 列 +
-                // 方言提供 COPY 语句 + 配置类型就是原生 PG + 连接真是 pgjdbc」时启用；
-                // 段失败回落批量 upsert，块级重试仍走原生 upsert 吸收重复（insertFirst
-                // 只给 attempt 0）。commitEachBatch 为真（有主键）才走 COPY：无主键表
-                // 整块一个事务，段失败回滚会吞掉同块已 COPY 未提交的段，回落批量也补
-                // 不回来。类型闸不可省：RaseSQL/SeaboxSQL 等 PG 系预设直接复用
-                // org.postgresql.Driver，isWrapperFor 分不出来（与 ETL 路径同口径）。
-                String copySql = properties.isPgCopyBaseline() && insertFirst && !emulated
-                        && commitEachBatch
-                        && blobColumns.isEmpty()
-                        && !PgCopyBridge.hasStreamLobType(typeByColumn.values())
-                        // 流式读取会把超过内联阈值的大值变成 LobValue，而 COPY 只渲染
-                        // 原始值；宽 VARCHAR（PG varchar(n) 声明宽度很大）不在 JDBC LOB
-                        // 类型里，靠 mayStreamLobValue 才能挡住——否则写进目标的是
-                        // LobValue 的对象标识字符串。
-                        && !readPlan.mayStreamLobValue()
-                        && ctx.getTargetConfig() != null
-                        && PgCopyBridge.familySupported(ctx.getTargetConfig().getType())
-                        // 非原生 PG 的二进制列（尤其 openGauss A 兼容 blob）在 CSV 里
-                        // 的解析不保证与 bytea 一致：宁可留在绑定路径。
-                        && (ctx.getTargetConfig().effectiveType() == DatabaseType.POSTGRESQL
-                                || !PgCopyBridge.hasBinaryType(jdbcTypes))
-                        ? ctx.getTargetDialect().getCopyInSql(
-                                ctx.getTargetSchema(), targetTable, sqlColumns)
-                        : null;
-                boolean pgCopy = copySql != null
-                        && PgCopyBridge.available(targetConn, ctx.getTargetConfig().getType());
+                    // COPY 快路径的条件：首趟 INSERT 捷径、非模拟 upsert、有主键、无二进制
+                    // LOB 绑定列、原生 PG/Kingbase 驱动。流式大字段不再排除——渲染时按上限
+                    // 物化（可重放值读落盘文件，一次性值直接读源流）；超过上限的值落盘后让
+                    // 该表余下行走批量 upsert，而不是把大值整块读进堆内存。段失败回落批量
+                    // upsert，块级重试仍走原生 upsert 吸收重复。
+                    String copySql = copyStatement;
+                    boolean pgCopy = copySql != null;
+                    // Carried past the writer assignment below: a fresh WriteStats replaces
+                    // `total`, so the reason has to be attached to whatever the writer returns.
+                    String copySkipNotice = !pgCopy && insertFirst
+                            ? pgCopySkipNotice(emulated, !pkColumns.isEmpty(), blobColumns,
+                                    jdbcTypes, targetConn, copyStatement, ctx)
+                            : null;
                 // SQL Server 的批量拷贝协议（mssql-jdbc 自带，6.x 起稳定）：与 PG COPY 同
                 // 一套门槛与回落语义；两个快路径互斥（族不同，自然只有一个成立）。
                 boolean mssqlBulk = !pgCopy
@@ -2710,6 +2785,11 @@ public class DataSyncService {
                             : writeWithNativeUpsert(targetConn, upsertSql, bindOrder, typeByColumn,
                                     blobColumns, rs, readPlan, ctx, cleanser, pkTrack,
                                     sink, throughput, batchSize, spillSession, commitEachBatch);
+                    // The writer's own notice (COPY failed / was disabled at runtime) wins;
+                    // otherwise explain why it never engaged in the first place.
+                    if (total.notice == null) {
+                        total.notice = copySkipNotice;
+                    }
                 } finally {
                     if (spillSession != null) {
                         spillSession.close();
@@ -3292,6 +3372,10 @@ public class DataSyncService {
     private static void recycle(List<Map<String, Object>> buffered,
                                 List<Map<String, Object>> spare) {
         for (Map<String, Object> map : buffered) {
+            // The segment is committed (COPY succeeded or the batched fallback ran): any
+            // spilled value it carried — including the temp file the COPY LOB materializer
+            // created for an over-cap one-shot — can go now.
+            releaseRowLobs(map);
             map.clear();
             spare.add(map);
         }
@@ -3406,6 +3490,152 @@ public class DataSyncService {
 
 
     /**
+     * Replaces streamed LOB values with heap values so {@link PgCopyRenderer} can put them
+     * on a CSV line.
+     *
+     * <p>A replayable value (already spilled by the LOB policy) is read from its file. A
+     * one-shot value is read straight from the live source stream — the common case, with
+     * no disk round trip — but only up to {@code sync.pg-copy-stream-lob-max-bytes}. Once
+     * that cap is crossed the already-read prefix and the rest of the stream are written to
+     * a spill file, so the batched fallback can still bind the value after this method
+     * disables COPY for the table; the source stream is consumed exactly once either way.
+     *
+     * @return true when the row is ready to render (no streamed value left), false when the
+     *     caller must stop using COPY for this table
+     */
+    static boolean materializeCopyLobs(Map<String, Object> row, List<String> columns,
+                                       long maxBytes, Path spillDir) throws SQLException {
+        for (String column : columns) {
+            Object value = row.get(column);
+            if (!(value instanceof LobValue lob)) {
+                continue;
+            }
+            if (maxBytes <= 0) {
+                // Materialization is switched off: leave even a one-shot stream unconsumed
+                // so the batched path can bind it directly.
+                return false;
+            }
+            try {
+                if (lob.replayable()) {
+                    if (lob.length() < 0 || lob.length() > maxBytes) {
+                        return false;
+                    }
+                    Object materialized = readLobFully(lob);
+                    lob.release();
+                    row.put(column, materialized);
+                } else {
+                    Object materialized = readOrSpillLob(lob, maxBytes, spillDir);
+                    row.put(column, materialized);
+                    if (materialized instanceof LobValue) {
+                        return false;
+                    }
+                }
+            } catch (IOException e) {
+                throw new SQLException("Failed to materialize a streamed value of " + column
+                        + " for COPY", e);
+            }
+        }
+        return true;
+    }
+
+    /** Reads a replayable value whose size is already known to be within the cap. */
+    private static Object readLobFully(LobValue lob) throws IOException {
+        if (lob.kind() == LobValue.Kind.TEXT) {
+            StringBuilder text = new StringBuilder((int) Math.min(lob.length(), 1L << 20));
+            try (Reader reader = lob.openReader()) {
+                char[] buffer = new char[8192];
+                int n;
+                while ((n = reader.read(buffer)) != -1) {
+                    text.append(buffer, 0, n);
+                }
+            }
+            return text.toString();
+        }
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream(
+                (int) Math.min(lob.length(), 1L << 20));
+        try (InputStream in = lob.openStream()) {
+            byte[] buffer = new byte[8192];
+            int n;
+            while ((n = in.read(buffer)) != -1) {
+                bytes.write(buffer, 0, n);
+            }
+        }
+        return bytes.toByteArray();
+    }
+
+    /**
+     * Reads a one-shot value up to {@code maxBytes}. Within the cap it returns a String or
+     * byte[]; beyond it the prefix plus the remaining stream land in a spill file and a
+     * replayable {@link LobValue} is returned instead.
+     */
+    private static Object readOrSpillLob(LobValue lob, long maxBytes, Path spillDir)
+            throws IOException {
+        if (lob.kind() == LobValue.Kind.TEXT) {
+            StringBuilder prefix = new StringBuilder();
+            char[] buffer = new char[8192];
+            long chars = 0;
+            boolean overflow = false;
+            try (Reader reader = lob.openReader()) {
+                int n;
+                while ((n = reader.read(buffer)) != -1) {
+                    prefix.append(buffer, 0, n);
+                    chars += n;
+                    if (chars > maxBytes) {
+                        overflow = true;
+                        break;
+                    }
+                }
+                if (!overflow) {
+                    return prefix.toString();
+                }
+                Path file = Files.createTempFile(spillDir, LobSpillSession.FILE_PREFIX, ".lob");
+                try (Writer out = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
+                    out.write(prefix.toString());
+                    int m;
+                    while ((m = reader.read(buffer)) != -1) {
+                        out.write(buffer, 0, m);
+                        chars += m;
+                    }
+                } catch (IOException | RuntimeException e) {
+                    Files.deleteIfExists(file);
+                    throw e;
+                }
+                return LobValues.spilled(file, LobValue.Kind.TEXT, chars);
+            }
+        }
+        ByteArrayOutputStream prefix = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        boolean overflow = false;
+        try (InputStream in = lob.openStream()) {
+            int n;
+            while ((n = in.read(buffer)) != -1) {
+                prefix.write(buffer, 0, n);
+                if (prefix.size() > maxBytes) {
+                    overflow = true;
+                    break;
+                }
+            }
+            if (!overflow) {
+                return prefix.toByteArray();
+            }
+            Path file = Files.createTempFile(spillDir, LobSpillSession.FILE_PREFIX, ".lob");
+            long bytes = prefix.size();
+            try (OutputStream out = Files.newOutputStream(file)) {
+                prefix.writeTo(out);
+                int m;
+                while ((m = in.read(buffer)) != -1) {
+                    out.write(buffer, 0, m);
+                    bytes += m;
+                }
+            } catch (IOException | RuntimeException e) {
+                Files.deleteIfExists(file);
+                throw e;
+            }
+            return LobValues.spilled(file, LobValue.Kind.BINARY, bytes);
+        }
+    }
+
+    /**
      * PG 基线快路径：整段行渲染成 CSV 行后经 COPY 协议流入，段大小即批量大小。
      * 段失败（类型渲染/约束/连接）时该段尚未提交，缓冲行原样回落批量 upsert，
      * 逐行错误粒度与现有路径一致；已提交的段由块级重试的 upsert 语义吸收。
@@ -3432,6 +3662,12 @@ public class DataSyncService {
         // load invokes this writer once per page, and a per-call latch re-probed the same
         // doomed COPY twice on every page.
         CopyLatch latch = copyLatch;
+        long renderedBytes = 0L;
+        long lobMaxBytes = properties.getPgCopyStreamLobMaxBytes();
+        long segmentBytes = properties.getPgCopySegmentBytes();
+        // Only a streamed column can hand the renderer a LobValue. Skipping the scan on
+        // ordinary tables keeps the per-row cost of the fast path unchanged.
+        boolean streamedColumns = readPlan.mayStreamLobValue();
         while (rs.next()) {
             JdbcRowMapper.readRowInto(rs, readPlan, ctx.effectiveSourceType(), row, spillSession);
             if (sink != null) {
@@ -3441,20 +3677,42 @@ public class DataSyncService {
             throughput.recordRead(read - mark);
             cleanser.apply(row);
             if (!latch.broken()) {
-                lines.add(PgCopyRenderer.renderRow(row, copyColumns, typeByColumn));
+                if (!streamedColumns
+                        || materializeCopyLobs(row, copyColumns, lobMaxBytes,
+                                spillStore().directory())) {
+                    byte[] line = PgCopyRenderer.renderRow(row, copyColumns, typeByColumn);
+                    lines.add(line);
+                    renderedBytes += line.length;
+                } else {
+                    // A value the CSV line cannot carry (over the configured cap, unknown
+                    // length, or not replayable). Stop rendering for this table: the rows
+                    // already buffered are flushed through the batched upsert at the next
+                    // segment boundary, where a spilled value still binds normally.
+                    latch.breakCopy("a streamed LOB value exceeds"
+                            + " sync.pg-copy-stream-lob-max-bytes or is not replayable");
+                    renderedBytes = 0L;
+                    stats.notice = "PG COPY was disabled for the rest of this table ("
+                            + latch.breakReason() + "); rows fall back to batched upsert";
+                    log.warn("PG COPY disabled for project {}: {}", ctx.projectId(),
+                            latch.breakReason());
+                }
             }
             buffered.add(row);
             row = newRow(spare);
             stats.read++;
-            if (buffered.size() >= batchSize) {
+            if (buffered.size() >= batchSize
+                    || (segmentBytes > 0 && renderedBytes >= segmentBytes)) {
                 boolean attempted = !latch.broken();
                 boolean ok = flushCopySegment(targetConn, copySql, upsertSql, lines, buffered,
                         spare, bindOrder, typeByColumn, stats, ctx, throughput, commitEachBatch,
                         latch.broken());
+                renderedBytes = 0L;
                 if (attempted) {
                     if (ok) {
                         latch.recordSuccess();
                     } else if (latch.recordFailure()) {
+                        stats.notice = "PG COPY failed twice for this table; the rest of the"
+                                + " rows use batched upsert";
                         log.warn("PG COPY failed twice for project {}; keeping the batched "
                                 + "upsert path for the rest of this table", ctx.projectId());
                     }
@@ -3471,8 +3729,11 @@ public class DataSyncService {
             if (attempted) {
                 if (ok) {
                     latch.recordSuccess();
-                } else {
-                    latch.recordFailure();
+                } else if (latch.recordFailure()) {
+                    stats.notice = "PG COPY failed twice for this table; the rest of the rows"
+                            + " use batched upsert";
+                    log.warn("PG COPY failed twice for project {}; keeping the batched upsert"
+                            + " path for the rest of this table", ctx.projectId());
                 }
             }
         }
@@ -3897,6 +4158,9 @@ public class DataSyncService {
             result.rowsInserted += stats.inserted;
             result.rowsUpdated += stats.updated;
             result.rowsChangedUnclassified += stats.unclassified;
+            if (result.notice == null) {
+                result.notice = stats.notice;
+            }
             // Checkpoint only after the page's rows are committed on the target: a page that
             // died mid-write leaves no boundary behind and is simply re-read next time. The
             // attempt's watermark rides along so a later resume rewinds the cursor to it.
@@ -4144,6 +4408,9 @@ public class DataSyncService {
         result.rowsInserted += total.inserted;
         result.rowsUpdated += total.updated;
         result.rowsChangedUnclassified += total.unclassified;
+        if (result.notice == null) {
+            result.notice = total.notice;
+        }
         // Same rewind as the sequential path: only the ranges kept from an earlier attempt
         // describe rows copied under that attempt's watermark.
         result.newCursorValue = fullLoadCursorTail(table, strategy,
@@ -4176,6 +4443,9 @@ public class DataSyncService {
                 total.inserted += w.inserted;
                 total.updated += w.updated;
                 total.unclassified += w.unclassified;
+                if (total.notice == null) {
+                    total.notice = w.notice;
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 if (stopped == null) {

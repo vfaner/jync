@@ -2108,7 +2108,16 @@ public class SyncEngine {
                                long rows, long durationMs, String cause) {
         String scanned = scanDetail(rows, tableResult.getRowsChanged(),
                 tableResult.getRowsWritten(), tableResult.isInitialLoad());
-        String phase = tableResult.isInitialLoad() ? "Initial load: " : "Incremental sync: ";
+        // A CDC baseline reuses this engine, so its rows were logged exactly like polling —
+        // operators read "Incremental sync … identity strategy" and concluded the CDC
+        // project had fallen back to polling. Name the phase for what it actually is.
+        String phase;
+        if (ctx.isCdcBaselineRun()) {
+            phase = tableResult.isInitialLoad()
+                    ? "CDC baseline full load: " : "CDC baseline catch-up: ";
+        } else {
+            phase = tableResult.isInitialLoad() ? "Initial load: " : "Incremental sync: ";
+        }
         String verb = changeType == ChangeType.INSERT ? " inserted" : " updated";
         stateWriter.recordLog(ctx.projectId(), ObjectType.DATA, table.getName(), changeType,
                 phase + rows + " row(s)" + verb + scanned + " via "

@@ -149,6 +149,6 @@ public class FanoutRuntimeFactory {
         // service's attempt budget is per project, which is shared by all targets.
         return new FanoutRuntime(sourceCtx, targets, stats, structureSync, progressStore,
                 positionStore, targetRepair, properties.getQueryTimeoutSeconds(), transport,
-                properties::getBatchSize, kafkaClients, rocketMqClients);
+                properties::cdcApplyBatchSize, kafkaClients, rocketMqClients);
     }
 }

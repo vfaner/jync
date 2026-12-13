@@ -372,6 +372,9 @@ sync:
   cdc:
     reconnect-backoff-ms: 1000
     reconnect-backoff-max-ms: 60000
+    # 一个 CDC 事务写目标端时每批多少行（所有引擎共用）。批越大，驱动折成多行
+    # INSERT/upsert 后往返越少；事务缓冲与每批字节预算仍会限制内存。0 回落到 sync.batch-size。
+    apply-batch-size: 2000
     server-id-offset: 612000
     lock-ttl-ms: 30000
     supervise-interval-ms: 10000
@@ -449,8 +452,15 @@ sync:
   # 只影响新写入；存量 enc: 值与旧 API 令牌按前缀/双摘要识别，两种套件下都能读，
   # 切换后无需迁移数据。改动需重启。
   crypto-suite: default
-  # PG 族基线 COPY 快路径（仅原生 PostgreSQL 预置生效）；段失败自动回落批量 upsert。
+  # PG 族基线 COPY 快路径（仅原生 PostgreSQL / KingbaseES 预置生效）；段失败自动回落批量 upsert。
+  # 流式大字段不再禁用 COPY：渲染 CSV 时按下列上限逐个物化（可重放值读落盘文件，
+  # 一次性值直接读源流）；超过上限的值落盘后让该表余下的行走批量 upsert，
+  # 不会为捷径把大值整块读进堆内存。
   pg-copy-baseline: true
+  # COPY 单个流式值最多物化多少字节；0 = 流式字段一律不物化（大字段表回落批量）。
+  pg-copy-stream-lob-max-bytes: 8388608
+  # COPY 段渲染出的 CSV 达到该字节数就提前提交；0 = 只按批次行数切段。
+  pg-copy-segment-bytes: 67108864
   # SQL Server 基线 SQLServerBulkCopy 快路径；段失败自动回落批量 upsert。
   mssql-bulk-baseline: true
   # Oracle 基线首趟 INSERT 附加 APPEND_VALUES 直接路径提示（绕过缓冲区缓存，大表快数倍）。

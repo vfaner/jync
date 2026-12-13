@@ -21,7 +21,7 @@ import java.util.List;
  */
 public final class LobSpillSession implements AutoCloseable {
 
-    static final String FILE_PREFIX = "jync-lob-";
+    public static final String FILE_PREFIX = "jync-lob-";
 
     private final LobSpillStore store;
     private final List<LobValue> values = new ArrayList<>();

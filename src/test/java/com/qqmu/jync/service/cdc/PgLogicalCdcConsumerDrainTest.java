@@ -56,9 +56,9 @@ import com.qqmu.jync.service.task.SyncTaskStore;
  * <p>契约(本测试钉住):
  * <ul>
  *   <li>drain 用 {@code pg_logical_slot_peek_changes}(非破坏读),不用 get_changes;</li>
- *   <li>一个事务在目标 commit + 本地位点落定之后,才调
- *       {@code pg_replication_slot_advance(slot, commitLsn)} 显式确认 —— 该调用效果
- *       同样不支持事务回滚(实证),故顺序不可提前;</li>
+ *   <li>一个 peek 批次里的事务都完成目标 commit + 本地位点后,才按批次最后一个 COMMIT
+ *       LSN 调一次 {@code pg_replication_slot_advance(slot, commitLsn)} 显式确认 ——
+ *       该调用效果同样不支持事务回滚(实证),故顺序不可提前;</li>
  *   <li>flush 失败 / 半事务:绝不 advance,下周期 peek 原样拿到同一事务,幂等重放;</li>
  *   <li>行数预算切断事务后再次 peek,同一事务会从头返回:BEGIN 时必须清掉半截缓冲,
  *       不得把同一行重复落两次;</li>
@@ -339,7 +339,9 @@ class PgLogicalCdcConsumerDrainTest {
         // 顺序钉死:目标落库 → 本地位点 → slot 确认。slot 位点取 COMMIT 行 LSN。
         InOrder order = inOrder(source, positionStore, advancePs);
         order.verify(source).setAutoCommit(false);
-        order.verify(positionStore).advanceLsn(eq(1L), anyString());
+        // flushTransaction persists the position, then the COMMIT branch persists it again
+        // (monotonic/idempotent) — both happen before the batched slot advance.
+        order.verify(positionStore, times(2)).advanceLsn(eq(1L), anyString());
         order.verify(advancePs).setString(eq(1), eq("jync_1"));
         order.verify(advancePs).setString(eq(2), eq("0/1002"));
         order.verify(advancePs).executeQuery();
@@ -349,6 +351,32 @@ class PgLogicalCdcConsumerDrainTest {
         for (Connection conn : openedTargets) {
             assertThat(conn.isClosed()).as("target connection returned to the pool").isTrue();
         }
+    }
+
+    /**
+     * A busy batch used to pay one {@code pg_replication_slot_advance} round trip per
+     * source transaction. Commits are now acknowledged once per peek batch, to its last
+     * COMMIT LSN — the target commits and the local position writes still happen per
+     * transaction, so a crash before the batched advance replays them idempotently.
+     */
+    @Test
+    void twoTransactionsInOnePeekAdvanceTheSlotOnceToTheLastCommit() throws Exception {
+        scriptCall(
+                new String[]{"0/1000", BEGIN},
+                new String[]{"0/1001", insert(1L, "a")},
+                new String[]{"0/1002", COMMIT},
+                new String[]{"0/1003", BEGIN},
+                new String[]{"0/1004", insert(2L, "b")},
+                new String[]{"0/1005", COMMIT});
+
+        int total = consumer.drain(source, "jync_1");
+
+        assertThat(total).isEqualTo(6);
+        assertThat(targetRowCount()).isEqualTo(2);
+        // Two persistence calls per transaction (flushTransaction + the COMMIT branch).
+        verify(positionStore, times(4)).advanceLsn(eq(1L), anyString());
+        verify(advancePs, times(1)).executeQuery();
+        verify(advancePs).setString(2, "0/1005");
     }
 
     @Test

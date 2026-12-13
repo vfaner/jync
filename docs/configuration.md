@@ -106,7 +106,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `sync.poll-interval` | `2000` | 全局轮询间隔（毫秒） |
-| `sync.batch-size` | `500` | 增量轮询与 CDC 回放的 JDBC 批次行数 |
+| `sync.batch-size` | `500` | 增量轮询的 JDBC 批次行数；CDC 回放在 `sync.cdc.apply-batch-size=0` 时回落到此值 |
 | `sync.fetch-size` | `1000` | 增量读取的结果集批量 |
 | `sync.full-load-batch-size` | `2000` | 首次全量每批行数 |
 | `sync.full-load-parallelism` | `2` | 单表全量并行 worker 数，受连接池约束 |
@@ -119,7 +119,9 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.crypto-password` / `crypto-salt` | 留空自动生成 | 连接密码与告警地址的加密密钥 |
 | `sync.mssql-bulk-baseline` | `true` | SQL Server 的 SQLServerBulkCopy 快路径：同步基线（首趟 INSERT 捷径、有主键、无流式 LOB 列）与 ETL 的 APPEND 写入（不可续跑、列未裁剪）共用；precision/scale 取自目标列参数元数据，驱动答不上来整体回退批量（绝不发 0/0 截断 DECIMAL）；仅 mssql-jdbc 连接生效 |
 | `sync.oracle-direct-path-baseline` | `true` | Oracle 首趟 INSERT（同步基线与 ETL 的 APPEND）附加 `APPEND_VALUES` 直接路径提示：绕过缓冲区缓存直写高水位线之上，大表快数倍；提示建议性、不适用的形状自动回落。**直接路径跳过 INSERT 触发器并在提交前持表级排他锁**，目标表带触发器时请关闭；仅原生 Oracle 预置生效（达梦同族语义不同，保持批量） |
-| `sync.pg-copy-baseline` | `true` | PG 族基线 COPY 快路径开关：原生 PostgreSQL 与 **KingbaseES** 预置可用（金仓驱动同一套 CopyManager API，已在真库验证 NULL/空串、引号、内嵌换行与 DECIMAL 语义；openGauss 实测会丢失 NULL 与空串的区别，HighGo / Vastbase 未验证，均保持批量）。仅首趟 INSERT 捷径、有主键（逐段提交）、无流式 LOB 列时生效（无主键表整块单事务，段失败回滚会吞已拷贝段，故保持批量）；非原生 PG 目标带二进制列时同样保持批量。ETL 的 APPEND 写入（不可续跑、无流式 LOB 列）同口径；COPY 段失败自动回落批量 upsert（逐行错误粒度不丢），**连续失败两次后本轮剩余段直接走批量**，块级重试仍走原生 upsert 吸收重复 |
+| `sync.pg-copy-baseline` | `true` | PG 族基线 COPY 快路径开关：原生 PostgreSQL 与 **KingbaseES** 预置可用（金仓驱动同一套 CopyManager API，已在真库验证 NULL/空串、引号、内嵌换行与 DECIMAL 语义；openGauss 实测会丢失 NULL 与空串的区别，HighGo / Vastbase 未验证，均保持批量）。仅首趟 INSERT 捷径、有主键（逐段提交）时生效（无主键表整块单事务，段失败回滚会吞已拷贝段，故保持批量）；非原生 PG 目标带二进制列时同样保持批量。**同步基线的流式大字段不再排除**：渲染 CSV 时逐个物化（可重放值读落盘文件，一次性值直接读源流），单个值超过 `sync.pg-copy-stream-lob-max-bytes` 时落盘并让该表余下行走批量 upsert；ETL 的 APPEND 写入仍要求无流式 LOB 列。COPY 段失败自动回落批量 upsert（逐行错误粒度不丢），**连续失败两次后本轮剩余段直接走批量**，块级重试仍走原生 upsert 吸收重复 |
+| `sync.pg-copy-stream-lob-max-bytes` | `8388608` | COPY 单个流式值最多物化多少字节（TEXT 按字符计）；超过上限的值不会为 COPY 整块读进堆内存，而是落盘后回落到批量 upsert。0 = 流式字段一律不物化（等价于旧行为：含流式字段的表走批量） |
+| `sync.pg-copy-segment-bytes` | `67108864` | 一个 COPY 段渲染出的 CSV 达到该字节数就提前提交，而不只按批次行数切段；宽行/大字段表据此压低段内存。0 = 只按批次行数切段 |
 | Oracle 预置连接 | `oracle.jdbc.implicitStatementCacheSize=50` | 隐式 PreparedStatement 缓存，省 CDC apply/轮询的重复软解析（纯客户端） |
 | SQL Server 预置 URL | 带 `sendStringParametersAsUnicode=false` | 字符串参数按 varchar 发送，varchar 游标/键列比较不走隐式 nvarchar 转换（避免索引扫描） |
 | MySQL 系预置 URL | 带 `rewriteBatchedStatements=true` 与 `cachePrepStmts=true&prepStmtCacheSize=64` | 批写折多行 VALUES + 客户端语句缓存；跨广域网的源可在 extraParams 加 `compressionAlgorithms=zstd,deflate` 启 wire 压缩（局域网不建议：CPU 换不到带宽） |
@@ -165,6 +167,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.connect-timeout-ms` | `10000` | 连接源库的超时时间 |
 | `sync.cdc.reconnect-backoff-ms` | `1000` | 断线重连的初始退避 |
 | `sync.cdc.reconnect-backoff-max-ms` | `60000` | 断线重连的退避上限 |
+| `sync.cdc.apply-batch-size` | `2000` | 一个 CDC 事务写目标端时每批行数（所有 CDC 引擎共用；驱动会折成多行 INSERT/upsert）。大事务吞吐主要受它影响，事务缓冲与每批字节预算仍限制内存；`0` 回落到 `sync.batch-size` |
 | `sync.cdc.max-transaction-rows` / `max-transaction-bytes` | `1000000` / `512 MiB` | 单个源事务的缓冲上限，超限先自动抬升重放（见下），仍超则按非瞬态失败停车；`0` 不限 |
 | `sync.cdc.auto-escalate-too-large` | `true` | 超限自动抬升：上限翻倍但不超过 min(配置×4, 堆的 25%)，每笔事务最多两次，要求空闲堆覆盖新增缓冲；关闭后超限即停车 |
 | `sync.cdc.prereq-drift-ms` | `600000` | 运行中 CDC 源库前提漂移复查间隔（binlog_format / wal_level / ARCHIVELOG / 补充日志等）；漂移按告警「CDC 前提漂移」通知，0 关闭 |

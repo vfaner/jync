@@ -326,7 +326,7 @@ public class RocketMqSourceManager {
             CdcRuntimeStats stats = new CdcRuntimeStats();
             this.targets = new CdcTargetTransactionFactory(stats,
                     properties.getQueryTimeoutSeconds(), redisTargets, redisWriter, null,
-                    properties::getBatchSize, null, null);
+                    properties::cdcApplyBatchSize, null, null);
             this.bindings = new KafkaSourceTableBindings(ctx, config);
             this.targets.setRocketMqClients(clients);
         }

@@ -81,7 +81,8 @@ public class ChangeLogDetailsLocalizer {
             "^could not enumerate the target tables: (.+)$", Pattern.DOTALL);
 
     private static final Pattern DATA_ROWS = Pattern.compile(
-            "^(Initial load|Incremental sync): (\\d+) row\\(s\\) (inserted|updated)"
+            "^(Initial load|Incremental sync|CDC baseline full load"
+                    + "|CDC baseline catch-up): (\\d+) row\\(s\\) (inserted|updated)"
                     + "( \\(\\d+ scanned(?:, \\d+ already up to date)?\\))?"
                     + " via (\\w+) strategy(?: on (\\S+))?(.*)$");
     private static final Pattern DATA_SCANNED =
@@ -378,8 +379,35 @@ public class ChangeLogDetailsLocalizer {
     /** "&lt;VERDICT&gt;: &lt;cause&gt;" — the row a parked consumer leaves in the change log. */
     private String parked(String label, String cause, Locale locale) {
         String labelText = get(locale, "log.detail.cdc.label." + labelKey(label));
-        return labelText == null ? null
-                : get(locale, "log.detail.cdc.parked", labelText, parkedCause(cause, locale));
+        if (labelText == null) {
+            return null;
+        }
+        String causeText = parkedCause(cause, locale);
+        if ("APPLY_STRIKE_OUT".equals(label) && isUniqueConstraintText(cause)) {
+            // 目标表的主键之外还有唯一约束时，ON CONFLICT (主键) 管不到它。
+            // 这不是程序能安全自动处理的冲突（更新哪一行业务上并不确定），
+            // 但至少要把排查方向直接写在用户看得到的地方。
+            String hint = get(locale, "log.detail.cdc.uniqueConstraintHint");
+            if (hint != null) {
+                causeText = causeText + " " + hint;
+            }
+        }
+        return get(locale, "log.detail.cdc.parked", labelText, causeText);
+    }
+
+    /** Raw driver text for a unique violation (PG 23505, MySQL/SQL Server/Oracle 23000). */
+    static boolean isUniqueConstraintText(String cause) {
+        if (cause == null) {
+            return false;
+        }
+        String lower = cause.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("duplicate key")
+                || lower.contains("duplicate entry")
+                || lower.contains("unique constraint")
+                || lower.contains("ora-00001")
+                || lower.contains("sqlstate 23505")
+                || lower.contains("sqlstate 23000")
+                || cause.contains("唯一约束");
     }
 
     private String parkedCause(String cause, Locale locale) {
@@ -672,8 +700,14 @@ public class ChangeLogDetailsLocalizer {
      * the punctuation each language needs around it.
      */
     private String dataRows(Matcher m, Locale locale) {
-        String phase = get(locale, "Initial load".equals(m.group(1))
-                ? "log.detail.data.phase.initial" : "log.detail.data.phase.incremental");
+        String phaseKey = switch (m.group(1)) {
+            case "Initial load" -> "log.detail.data.phase.initial";
+            case "Incremental sync" -> "log.detail.data.phase.incremental";
+            case "CDC baseline full load" -> "log.detail.data.phase.cdcBaselineFull";
+            case "CDC baseline catch-up" -> "log.detail.data.phase.cdcBaselineCatchUp";
+            default -> null;
+        };
+        String phase = phaseKey == null ? null : get(locale, phaseKey);
         String verb = get(locale, "inserted".equals(m.group(3))
                 ? "log.detail.data.verb.inserted" : "log.detail.data.verb.updated");
         if (phase == null || verb == null) {

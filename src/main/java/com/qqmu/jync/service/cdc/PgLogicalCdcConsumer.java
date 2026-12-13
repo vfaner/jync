@@ -41,10 +41,11 @@ import lombok.extern.slf4j.Slf4j;
  * catch-all quiet-vs-park distinction, finally-block lease release.
  *
  * <p>Position discipline (data-first): one peeked transaction = one target commit →
- * lease re-check → {@code positionStore.advanceLsn(commitLsn)} →
- * {@code pg_replication_slot_advance(commitLsn)}. A crash anywhere after the target
- * commit replays the whole transaction against idempotent upserts; a crash before the
- * slot advance re-peeks it verbatim (F-11).
+ * lease re-check → {@code positionStore.advanceLsn(commitLsn)}; the source-side
+ * {@code pg_replication_slot_advance} is then issued once per peek batch, to that batch's
+ * last committed LSN (one source round trip instead of one per transaction). A crash
+ * anywhere after a target commit replays the affected transactions against idempotent
+ * upserts; a crash before the batched slot advance re-peeks them verbatim (F-11).
  *
  * <p>Slot ownership: on start, the consumer ensures the per-project slot
  * ({@code jync_<projectId>}) exists. Stopping does NOT drop it — re-enabling would then
@@ -196,7 +197,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                 CdcRuntimeStats stats, SyncProperties properties) {
         this(project, lock, ctx, positionStore, baselineService, taskStore, stateWriter,
                 dataSourceManager, stats, properties,
-                new CdcTargetTransactionFactory(stats, properties.getQueryTimeoutSeconds(), properties::getBatchSize));
+                new CdcTargetTransactionFactory(stats, properties.getQueryTimeoutSeconds(), properties::cdcApplyBatchSize));
     }
 
     public PgLogicalCdcConsumer(Project project, SyncLockService.LockHandle lock,
@@ -609,6 +610,11 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     }
                 }
                 int rowsThisCall = 0;
+                // Commits in this peek batch are acknowledged in one slot advance after the
+                // batch, not one advance per transaction. The target commit and the local
+                // position write still happen per transaction; only the source-side round
+                // trip is amortized (a batch is up to sync.cdc.pg.batch-size changes).
+                String pendingSlotLsn = null;
                 try (PreparedStatement ps = conn.prepareStatement(
                         dialect.peekChangesSql(streamingSupported))) {
                     ps.setString(1, slotName);
@@ -655,14 +661,18 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                     budget.reset();
                                 }
                                 resetSpiller();
-                                advanceSlot(conn, slotName, commitLsn);
-                                // The slot is the resume authority and it just moved; persist
-                                // the same LSN even when this transaction carried no tracked
-                                // rows. Leaving it behind keeps cdc_position.lsn (and the
-                                // panel) stuck at the last committed transaction, and after a
-                                // slot recreation the gap check reads that ancient LSN and
-                                // reports a purge that never happened. Monotonic/equal is a
-                                // no-op for the flushTransaction path above.
+                                // Acknowledge the slot after the whole peek batch. The
+                                // target is already committed and the local position is
+                                // written below, so a crash before the batched advance just
+                                // replays this batch through idempotent upserts.
+                                pendingSlotLsn = commitLsn;
+                                // The slot is the resume authority; persist the same LSN even
+                                // when this transaction carried no tracked rows. Leaving it
+                                // behind keeps cdc_position.lsn (and the panel) stuck at the
+                                // last committed transaction, and after a slot recreation the
+                                // gap check reads that ancient LSN and reports a purge that
+                                // never happened. Monotonic/equal is a no-op for the
+                                // flushTransaction path above.
                                 positionStore.advanceLsn(projectId, commitLsn);
                                 lastPositionLsn = commitLsn;
                                 if (CdcBudgetEscalation.installed() != null) {
@@ -830,6 +840,15 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 }
                 if (!running || Thread.currentThread().isInterrupted()) {
                     break; // shutdown mid-drain; the slot was not advanced
+                }
+                // The peek batch has been consumed. Move the slot once to its last COMMIT
+                // before any re-peek (half transaction, budget cut) would restart from
+                // confirmed_flush and re-read the whole batch. A failed apply threw before
+                // this line, so nothing is acknowledged and the retry replays the batch.
+                if (pendingSlotLsn != null) {
+                    ctx.requireLease();
+                    advanceSlot(conn, slotName, pendingSlotLsn);
+                    pendingSlotLsn = null;
                 }
                 boolean holdsHalfTransaction = !tx.isEmpty();
                 if (holdsHalfTransaction) {

@@ -107,7 +107,8 @@ public final class LobSpillStore {
         }
     }
 
-    Path directory() {
+    /** The directory spill files are created in (also used by the COPY LOB materializer). */
+    public Path directory() {
         return dir;
     }
 

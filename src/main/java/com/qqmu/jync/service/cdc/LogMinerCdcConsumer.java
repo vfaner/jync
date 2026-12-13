@@ -152,7 +152,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                                LogMinerSessionFactory sessionFactory) {
         this(project, lock, ctx, positionStore, baselineService, taskStore, stateWriter,
                 dataSourceManager, stats, properties, sessionFactory,
-                new CdcTargetTransactionFactory(stats, properties.getQueryTimeoutSeconds(), properties::getBatchSize));
+                new CdcTargetTransactionFactory(stats, properties.getQueryTimeoutSeconds(), properties::cdcApplyBatchSize));
     }
 
     public LogMinerCdcConsumer(Project project, SyncLockService.LockHandle lock,

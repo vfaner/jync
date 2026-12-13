@@ -436,10 +436,28 @@ public class SyncProperties {
      */
     private String cryptoSuite = "default";
     /**
-     * PG 族基线写入走 COPY 快路径（仅原生 PostgreSQL 预置、首趟 INSERT Shortcut、无流式
-     * LOB 列时）；COPY 段失败自动回落批量 upsert，逐行错误粒度不丢。关闭即全走批量。
+     * PG 族基线写入走 COPY 快路径（仅原生 PostgreSQL / KingbaseES 预置、首趟 INSERT 捷径、
+     * 有主键时）；COPY 段失败自动回落批量 upsert，逐行错误粒度不丢。关闭即全走批量。
+     *
+     * <p>流式大字段不再禁用 COPY：渲染 CSV 时按 {@link #pgCopyStreamLobMaxBytes} 逐个
+     * 物化（可重放值读落盘文件，一次性值直接读源流）；超过上限的值落盘后让该表余下的
+     * 行回落到批量 upsert，值仍可重放读取。
      */
     private boolean pgCopyBaseline = true;
+
+    /**
+     * COPY 渲染 CSV 时单个流式值允许物化的最大字节数（TEXT 按字符计）。超过上限的值
+     * 不会为了让 COPY 成功而整块读进堆内存：当前批次余下的行走批量 upsert，继续用可
+     * 重放的落盘值写入。0 表示流式字段一律不物化（等价于旧行为，只对大字段表回落批量）。
+     */
+    private long pgCopyStreamLobMaxBytes = 8L * 1024 * 1024;
+
+    /**
+     * 一个 COPY 段渲染出的 CSV 字节数达到该值就提前提交，而不只按行数（批次大小）切段。
+     * 宽行/大字段表若按行数切段，单个段的堆内存可能远超预期；按字节切段把它压回配置
+     * 范围。0 表示只按批次大小切段（旧行为）。
+     */
+    private long pgCopySegmentBytes = 64L * 1024 * 1024;
     /**
      * SQL Server 基线走 SQLServerBulkCopy 快路径（与 PG COPY 同口径：首趟 INSERT 捷径、
      * 有主键、无流式 LOB 列）；段失败回落批量 upsert。关闭即全走批量。
@@ -638,6 +656,11 @@ public class SyncProperties {
     /** MySQL binlog CDC settings (v1.5.0, task book 阶段 B). Bound from {@code sync.cdc.*}. */
     private final Cdc cdc = new Cdc();
 
+    /** The CDC apply batch size, with the hand-built-context fallback documented on the field. */
+    public int cdcApplyBatchSize() {
+        return cdc.getApplyBatchSize();
+    }
+
     @Getter
     @Setter
     public static class Cdc {
@@ -645,6 +668,15 @@ public class SyncProperties {
         private long reconnectBackoffMs = 1_000L;
         /** Cap for the exponential reconnect backoff (task book B7: 1s → 60s). */
         private long reconnectBackoffMaxMs = 60_000L;
+        /**
+         * Rows per JDBC batch when one CDC transaction is applied to the target, for every
+         * engine (binlog / LogMiner / PG logical / SQL Server / YStream). Larger batches
+         * amortize round trips — the drivers fold them into multi-row statements via
+         * {@code reWriteBatchedInserts} / {@code rewriteBatchedStatements} — while the
+         * transaction buffer and its byte budget still bound memory. 0 falls back to
+         * {@code sync.batch-size}.
+         */
+        private int applyBatchSize = 2_000;
         /**
          * Base for the fake replica server id this tool presents to the source.
          * Effective id = serverIdOffset + projectId, so parallel projects never collide.
