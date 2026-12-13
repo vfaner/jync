@@ -314,17 +314,36 @@ public class DataSyncService {
     private final Map<String, CachedCopyLatch> copyLatches =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /**
+     * Staging has its own latch: a broken COPY/LOAD DATA protocol must not disable the
+     * set-based staging merge for the remaining chunks. The staging table is empty, so the
+     * ordinary batched INSERT can fill it without either protocol, and the merge still runs
+     * as one statement. Only a failure of the staging write/merge itself (reported as
+     * {@link StagingFallbackException}) breaks this one.
+     */
+    private final Map<String, CachedCopyLatch> stagingLatches =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private CopyLatch copyLatch(SyncContext ctx, String targetTable) {
+        return latchFor(copyLatches, ctx, targetTable);
+    }
+
+    private CopyLatch stagingLatch(SyncContext ctx, String targetTable) {
+        return latchFor(stagingLatches, ctx, targetTable);
+    }
+
+    private static CopyLatch latchFor(Map<String, CachedCopyLatch> latches, SyncContext ctx,
+                                      String targetTable) {
         long now = System.currentTimeMillis();
-        copyLatches.entrySet().removeIf(e -> now - e.getValue().at() >= COPY_LATCH_TTL_MS);
+        latches.entrySet().removeIf(e -> now - e.getValue().at() >= COPY_LATCH_TTL_MS);
         String key = cacheProjectId(ctx) + "|" + targetDbId(ctx) + "|" + ctx.getTargetSchema()
                 + "|" + targetTable.toUpperCase(java.util.Locale.ROOT);
-        CachedCopyLatch existing = copyLatches.get(key);
+        CachedCopyLatch existing = latches.get(key);
         if (existing != null) {
             return existing.latch();
         }
         CopyLatch latch = new CopyLatch();
-        copyLatches.put(key, new CachedCopyLatch(latch, now));
+        latches.put(key, new CachedCopyLatch(latch, now));
         return latch;
     }
 
@@ -877,6 +896,7 @@ public class DataSyncService {
         identityCastsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
         generatedColumnsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
         copyLatches.keySet().removeIf(key -> key.startsWith(pipePrefix));
+        stagingLatches.keySet().removeIf(key -> key.startsWith(pipePrefix));
         packetCappedBatch.keySet().removeIf(key -> key.startsWith(pipePrefix));
         reusableStagingTables.keySet().removeIf(key -> key.startsWith(pipePrefix));
         stagingUnavailableUntil.keySet().removeIf(key -> key.startsWith(pipePrefix));
@@ -3732,7 +3752,10 @@ public class DataSyncService {
                                 || table.getApproximateRowCount() == null
                                 || table.getApproximateRowCount()
                                         >= properties.getBulkMergeMinRows())
-                        && !copyLatch(ctx, targetTable).broken()) {
+                        // Only a staging failure disables staging. A broken COPY/LOAD DATA
+                        // latch merely means the empty staging table is filled through the
+                        // ordinary batched INSERT; the set-based merge still applies.
+                        && !stagingLatch(ctx, targetTable).broken()) {
                     stagingKey = stagingReuseKey(ctx, targetTable);
                     Long blockedUntil = stagingUnavailableUntil.get(stagingKey);
                     if (blockedUntil != null && System.currentTimeMillis() < blockedUntil) {
@@ -3917,13 +3940,18 @@ public class DataSyncService {
                 // 性的，不适用时优化器自动忽略）。目标表带 INSERT 触发器的部署应关闭
                 // sync.oracle-direct-path-baseline——直接路径按设计跳过触发器。达梦同族
                 // 方言但语义不同，类型闸只放原生 Oracle。
-                if (properties.isOracleDirectPathBaseline() && insertFirst && !emulated
+                if (stagingTable == null && properties.isOracleDirectPathBaseline()
+                        && insertFirst && !emulated
                         && commitEachBatch
                         && ctx.getTargetConfig() != null
                         && (ctx.getTargetConfig().effectiveType() == DatabaseType.ORACLE
                             || ctx.getTargetConfig().effectiveType()
                                     == DatabaseType.YASHANDB)) {
-                    upsertSql = ctx.getTargetDialect().directPathInsertSql(upsertSql);
+                    // The native writer consumes writeUpsertSql (upsertSql only feeds the
+                    // PG COPY fallback), so decorating upsertSql here was a dead
+                    // assignment: Oracle's empty-target shortcut never actually ran with
+                    // APPEND_VALUES. The staging insert was already decorated above.
+                    writeUpsertSql = ctx.getTargetDialect().directPathInsertSql(writeUpsertSql);
                 }
                 int bulkRows = Math.max(batchSize, properties.getBulkSegmentRows());
                 try {
@@ -3955,13 +3983,19 @@ public class DataSyncService {
                                         pkTrack, sink, throughput, batchSize, spillSession,
                                         commitEachBatch);
                 } catch (SQLException e) {
-                    if (stagingTable != null && !(e instanceof StagingFallbackException)) {
-                        // MySQL stages through the ordinary writer; any failure there means
-                        // the chunk retry should use the established batched path.
-                        copyLatch(ctx, targetTable).breakCopy(
+                    if (stagingTable != null) {
+                        // Any failure while writing the staging table means the chunk retry
+                        // must not pick staging again. The protocol latch is broken too, so
+                        // the retry's batched path does not re-probe the same broken COPY/
+                        // LOAD DATA.
+                        stagingLatch(ctx, targetTable).breakCopy(
                                 "staging load failed: " + e.getMessage());
-                        throw new StagingFallbackException(
-                                "staging load failed: " + e.getMessage(), e);
+                        if (!(e instanceof StagingFallbackException)) {
+                            copyLatch(ctx, targetTable).breakCopy(
+                                    "staging load failed: " + e.getMessage());
+                            throw new StagingFallbackException(
+                                    "staging load failed: " + e.getMessage(), e);
+                        }
                     }
                     throw e;
                 }
@@ -3982,6 +4016,8 @@ public class DataSyncService {
                             // ON CONFLICT, a data/unique conflict) must not trap the chunk
                             // in a staging retry loop: break the latch so the retry uses
                             // the established batched path and reports its own error.
+                            stagingLatch(ctx, targetTable).breakCopy(
+                                    "staging merge failed: " + e.getMessage());
                             copyLatch(ctx, targetTable).breakCopy(
                                     "staging merge failed: " + e.getMessage());
                             throw new StagingFallbackException(
@@ -4810,6 +4846,49 @@ public class DataSyncService {
         return stats;
     }
 
+    /**
+     * UTF-8 length of the first {@code length} chars without allocating the byte[]:
+     * {@code String.length()} would let a CJK segment grow to three times the byte cap.
+     */
+    static long utf8Length(CharSequence text, int length) {
+        long bytes = 0L;
+        for (int i = 0; i < length; i++) {
+            char c = text.charAt(i);
+            if (c < 0x80) {
+                bytes += 1L;
+            } else if (c < 0x800) {
+                bytes += 2L;
+            } else if (Character.isHighSurrogate(c) && i + 1 < length
+                    && Character.isLowSurrogate(text.charAt(i + 1))) {
+                bytes += 4L;
+                i++;
+            } else {
+                bytes += 3L;
+            }
+        }
+        return bytes;
+    }
+
+    /**
+     * Exposes the internal buffer so a COPY segment can be streamed to the driver without
+     * the full-size copy {@code toByteArray()} allocates (reset() keeps the capacity, so
+     * the next segment reuses it).
+     */
+    private static final class ReusableByteArrayOutputStream
+            extends java.io.ByteArrayOutputStream {
+        ReusableByteArrayOutputStream(int size) {
+            super(size);
+        }
+
+        byte[] rawBuffer() {
+            return buf;
+        }
+
+        int length() {
+            return count;
+        }
+    }
+
     /** Approximate heap bytes a buffered row carries for a byte-budget segment flush. */
     private static long rowBytes(Map<String, Object> row, List<String> columns) {
         long bytes = 0L;
@@ -5032,9 +5111,6 @@ public class DataSyncService {
                     int loadedRows = st.executeUpdate(sql);
                     stats.inserted += loadedRows > 0 ? loadedRows : buffered.size();
                 }
-                if (commitEachBatch) {
-                    commitAndRecord(targetConn, throughput);
-                }
                 loaded = true;
             } catch (SQLException | RuntimeException | java.io.IOException e) {
                 if (!targetConn.getAutoCommit()) {
@@ -5059,6 +5135,14 @@ public class DataSyncService {
                 }
             }
             if (loaded) {
+                // The commit stays outside the catch, like the PG COPY segment: a commit
+                // that fails after the server already committed is not a LOAD DATA
+                // failure, and routing it through the plain INSERT fallback would re-send
+                // rows the server kept (duplicate key, or duplicates on a keyless table).
+                // It must propagate to the chunk retry instead.
+                if (commitEachBatch) {
+                    commitAndRecord(targetConn, throughput);
+                }
                 // Lease/stop checks are control flow, not LOAD DATA failures. Keeping this
                 // outside the catch means a stop after the batch committed propagates
                 // (clean stop) instead of re-sending the committed rows through the plain
@@ -5477,7 +5561,7 @@ public class DataSyncService {
         WriteStats stats = new WriteStats();
         // One segment buffer instead of a per-row byte[] list; the UTF-8 encoder writes
         // directly into it from a reusable char[].
-        java.io.ByteArrayOutputStream rendered = new java.io.ByteArrayOutputStream(64 * 1024);
+        ReusableByteArrayOutputStream rendered = new ReusableByteArrayOutputStream(64 * 1024);
         java.io.OutputStreamWriter renderedWriter = new java.io.OutputStreamWriter(
                 rendered, java.nio.charset.StandardCharsets.UTF_8);
         StringBuilder line = new StringBuilder(256);
@@ -5536,7 +5620,10 @@ public class DataSyncService {
                     } catch (java.io.IOException e) {
                         throw new SQLException("Failed to render a PG COPY row", e);
                     }
-                    renderedBytes += length;
+                    // The budget is bytes on the wire, but `length` counts UTF-16 units:
+                    // 64 Mi chars of CJK is ~192 MiB in the buffer. Count the UTF-8 form
+                    // the writer actually emits (no allocation).
+                    renderedBytes += utf8Length(line, length);
                 } else {
                     // A value the CSV line cannot carry (over the configured cap or not
                     // replayable). Stop rendering for this table: the rows already buffered
@@ -5570,7 +5657,7 @@ public class DataSyncService {
                 }
                 boolean attempted = !latch.broken();
                 boolean ok = flushCopySegment(targetConn, copySql, upsertSql,
-                        rendered.toByteArray(), buffered,
+                        rendered.rawBuffer(), rendered.length(), buffered,
                         spare, bindOrder, typeByColumn, stats, ctx, throughput, commitEachBatch,
                         latch.broken(), latch, stagingMode);
                 rendered.reset();
@@ -5598,7 +5685,7 @@ public class DataSyncService {
             }
             boolean attempted = !latch.broken();
             boolean ok = flushCopySegment(targetConn, copySql, upsertSql,
-                    rendered.toByteArray(), buffered, spare,
+                    rendered.rawBuffer(), rendered.length(), buffered, spare,
                     bindOrder, typeByColumn, stats, ctx, throughput, commitEachBatch,
                     latch.broken(), latch, stagingMode);
             if (attempted) {
@@ -5622,7 +5709,8 @@ public class DataSyncService {
      *     false when a COPY attempt failed and the segment fell back
      */
     private boolean flushCopySegment(Connection targetConn, String copySql, String upsertSql,
-                                  byte[] renderedData, List<Map<String, Object>> buffered,
+                                  byte[] renderedData, int renderedLength,
+                                  List<Map<String, Object>> buffered,
                                   List<Map<String, Object>> spare,
                                   List<String> bindOrder, Map<String, Integer> typeByColumn,
                                   WriteStats stats, SyncContext ctx, ThroughputMeter throughput,
@@ -5638,7 +5726,8 @@ public class DataSyncService {
             // propagating to the chunk retry, exactly as on the batched path.
             boolean copied;
             try {
-                stats.inserted += PgCopyBridge.copyInCsv(targetConn, copySql, renderedData);
+                stats.inserted += PgCopyBridge.copyInCsv(targetConn, copySql, renderedData,
+                        renderedLength);
                 copied = true;
             } catch (Exception e) {
                 log.warn("PG COPY segment failed for project {}; falling back to batched upsert "

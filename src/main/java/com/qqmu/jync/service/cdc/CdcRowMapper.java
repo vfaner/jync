@@ -141,6 +141,14 @@ public final class CdcRowMapper {
             }
         }
 
+        if (raw instanceof Integer year && isMysqlYear(column.getTypeName())) {
+            // mysql-binlog-connector stores YEAR as 1900 + the one-byte value, so a zero
+            // year (0000, the only value below 1901 MySQL can hold) arrives as 1900. The
+            // baseline path reads getInt = 0; carry 0 on both paths instead of letting CDC
+            // rewrite the first touch of the row to a year the source never contained.
+            return year == 1900 ? Integer.valueOf(0) : year;
+        }
+
         if (raw instanceof Long && isTemporal(jdbcType)) {
             long micros = (Long) raw;
             // TIMESTAMP/TIMESTAMP_V2 encode '0000-00-00 00:00:00' as epoch 0 (the valid
@@ -287,6 +295,10 @@ public final class CdcRowMapper {
     /** MySQL's zone-less DATETIME, as opposed to its zone-aware TIMESTAMP. */
     private static boolean isMysqlDatetime(String typeName) {
         return typeName != null && "DATETIME".equalsIgnoreCase(typeName.trim());
+    }
+
+    private static boolean isMysqlYear(String typeName) {
+        return typeName != null && "YEAR".equalsIgnoreCase(typeName.trim());
     }
 
     /**

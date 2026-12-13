@@ -194,6 +194,15 @@ public class CdcBaselineService {
             try {
                 activeFloor = dialect.oldestActiveTransactionScn(conn);
             } catch (SQLException e) {
+                if (!isActiveTransactionViewUnavailable(e)) {
+                    // Only the documented grant gap may degrade the floor. A transient read
+                    // failure (connection reset, timeout, out-of-memory) must fail the
+                    // baseline: anchoring at the current SCN after one would permanently
+                    // skip a transaction that was open at snapshot time and commits later
+                    // (the baseline row would already say done).
+                    throw new IllegalStateException("Failed to read the source active-"
+                            + "transaction watermark: " + e.getMessage(), e);
+                }
                 // The floor is a safety enhancement, not a prerequisite: a PDB account
                 // granted only the documented V$DATABASE/V$LOG/V$LOGMINER views cannot
                 // read V$TRANSACTION (ORA-00942 on 23ai). Failing the whole baseline
@@ -671,6 +680,26 @@ public class CdcBaselineService {
 
     private static String quoted(String identifier) {
         return "\"" + identifier.replace("\"", "\"\"") + "\"";
+    }
+
+    /**
+     * True only for the documented grant gap around {@code V$TRANSACTION}: the view is
+     * absent or not readable by this account. Everything else (I/O, timeout, session
+     * death) must fail the baseline instead of silently anchoring above an open
+     * transaction, because the stored baseline-done position would never retry it.
+     */
+    private static boolean isActiveTransactionViewUnavailable(SQLException failure) {
+        for (Throwable t = failure; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            String message = t.getMessage() == null ? ""
+                    : t.getMessage().toLowerCase(java.util.Locale.ROOT);
+            if (message.contains("ora-00942") || message.contains("ora-01031")) {
+                return true;
+            }
+            if (t instanceof SQLException sql && "42501".equals(sql.getSQLState())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public void runBaseline(SyncContext ctx, BooleanSupplier lockRenewer) {

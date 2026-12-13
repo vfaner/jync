@@ -945,8 +945,13 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                             CdcTransactionBudget budget) throws Exception {
         if (group.isEmpty()) {
             // Only empty transactions were folded; drop their counters so the window does
-            // not keep reporting "due" on every transaction boundary.
+            // not keep reporting "due" on every transaction boundary. Their fold may have
+            // cancelled every row (insert+delete, REPLACE churn, an update superseding a
+            // large LOB), so the group's spill files must be released here too — otherwise
+            // spillPressure() keeps firing while no flush ever reclaims the bytes, and a
+            // net-empty LOB stream eventually trips the cap and parks the project.
             group.clear();
+            resetSpiller();
             return;
         }
         CdcTransactionBuffer folded = group.take();

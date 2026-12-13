@@ -159,6 +159,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
      * changes.
      */
     private record CachedReaders(CdcTableBinding binding, Set<String> availableCols,
+                                 List<String> columnOrder,
                                  RowReader reader, RowReader keysOnly) {
     }
 
@@ -979,6 +980,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 // (an empty window must not cost a metadata read) — RowReader consults it
                 // to distinguish "not captured" from genuine errors.
                 Set<String> availableCols = null;
+                List<String> columnOrder = null;
                 CdcTableBinding binding = null;
                 RowReader reader = null;
                 RowReader keysOnlyReader = null;
@@ -990,14 +992,20 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                         // cycles still lands on a fresh binding).
                         binding = supplier.binding(ci);
                         availableCols = availableColumns(rs);
+                        columnOrder = availableColumnOrder(rs);
                         CachedReaders cached = rowReadersByInstance.get(ci.captureInstance);
+                        // The order must match, not just the name set: RowReader freezes
+                        // ResultSet indexes at build time. Re-enabling CDC under the same
+                        // capture-instance name with a different @captured_column_list
+                        // writes no cdc.ddl_history row, so a set-only check would keep the
+                        // old indexes and read swapped columns until the process restarts.
                         if (cached != null && cached.binding() == binding
-                                && cached.availableCols().equals(availableCols)) {
+                                && cached.columnOrder().equals(columnOrder)) {
                             reader = cached.reader();
                             keysOnlyReader = cached.keysOnly();
                         } else {
                             CachedReaders prepared = prepareReaders(ci, binding,
-                                    availableCols, rs);
+                                    availableCols, columnOrder, rs);
                             binding = prepared.binding();
                             reader = prepared.reader();
                             keysOnlyReader = prepared.keysOnly();
@@ -1507,8 +1515,13 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
 
     /** Column names actually present in the CT ResultSet (lowercased for lookup). */
     private static Set<String> availableColumns(ResultSet rs) throws SQLException {
-        Set<String> out = new HashSet<>();
+        return new HashSet<>(availableColumnOrder(rs));
+    }
+
+    /** The CT's column names in ResultSet order; the cached reader's indexes depend on it. */
+    private static List<String> availableColumnOrder(ResultSet rs) throws SQLException {
         int n = rs.getMetaData().getColumnCount();
+        List<String> out = new ArrayList<>(n);
         for (int i = 1; i <= n; i++) {
             String name = rs.getMetaData().getColumnName(i);
             if (name != null && !name.isBlank()) {
@@ -1580,7 +1593,8 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
      * capture instance still carries every column the cached binding expects.
      */
     private CachedReaders prepareReaders(CaptureInstance ci, CdcTableBinding binding,
-                                         Set<String> availableCols, ResultSet rs)
+                                         Set<String> availableCols, List<String> columnOrder,
+                                         ResultSet rs)
             throws SQLException {
         if (hasUnboundCapturedColumn(binding, availableCols)) {
             // The capture instance now carries a column the cached binding does not know
@@ -1616,7 +1630,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         // row-level check counts the whole table as unsupported instead of dereferencing it.
         RowReader keysOnlyReader = binding == null || binding.pkNames().isEmpty() ? reader
                 : RowReader.of(rs, binding, availableCols, new HashSet<>(binding.pkNames()));
-        CachedReaders prepared = new CachedReaders(binding, availableCols, reader,
+        CachedReaders prepared = new CachedReaders(binding, availableCols, columnOrder, reader,
                 keysOnlyReader);
         rowReadersByInstance.put(ci.captureInstance, prepared);
         return prepared;

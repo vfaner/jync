@@ -29,6 +29,7 @@ import com.qqmu.jync.model.SyncProgress;
 import com.qqmu.jync.repository.ChunkCheckpointRepository;
 import com.qqmu.jync.service.converter.GenericSqlDialect;
 import com.qqmu.jync.service.converter.MySqlDialect;
+import com.qqmu.jync.service.converter.OracleDialect;
 import com.qqmu.jync.service.converter.PostgresDialect;
 import com.qqmu.jync.service.converter.SqlDialect;
 import com.qqmu.jync.service.converter.VastbaseDialect;
@@ -48,6 +49,7 @@ class DataSyncServiceInsertFirstWriteTest {
     private Connection source;
     private Connection target;
     private final List<String> prepared = new CopyOnWriteArrayList<>();
+    private final List<String> executed = new CopyOnWriteArrayList<>();
     private final List<String> probed = new CopyOnWriteArrayList<>();
 
     @BeforeEach
@@ -90,7 +92,17 @@ class DataSyncServiceInsertFirstWriteTest {
 
         assertThat(result.isSuccess()).as(result.getError()).isTrue();
         assertThat(countOrders()).isEqualTo(4);
-        assertThat(prepared).anyMatch(sql -> sql.contains("ON DUPLICATE KEY UPDATE"));
+        // The merge into the non-empty target is one set-based ODKU statement, executed
+        // directly (not prepared).
+        assertThat(executed).anyMatch(sql -> sql.contains("ON DUPLICATE KEY UPDATE"));
+        // H2 refuses LOAD DATA, so the first chunk already breaks the protocol latch.
+        // Staging has its own latch: the second chunk must still fill its empty staging
+        // table with batched INSERTs and merge, not degrade to row-wise ODKU.
+        assertThat(prepared.stream()
+                .filter(sql -> sql.startsWith("INSERT INTO `jy_stg_"))
+                .count())
+                .as("every chunk keeps the set-based staging merge after LOAD DATA fails")
+                .isGreaterThanOrEqualTo(2);
     }
 
     @Test
@@ -105,9 +117,11 @@ class DataSyncServiceInsertFirstWriteTest {
         DataSyncService.TableSyncResult result = load(new MySqlDialect(), DatabaseType.MYSQL);
 
         assertThat(result.isSuccess()).as(result.getError()).isTrue();
-        assertThat(prepared).anyMatch(sql -> sql.contains("ON DUPLICATE KEY UPDATE"));
-        assertThat(prepared).noneMatch(sql -> sql.startsWith("INSERT INTO `ORDERS` (")
-                && !sql.contains("ON DUPLICATE KEY"));
+        // The staging merge is the statement that absorbs the secondary-unique collision
+        // (ON DUPLICATE KEY matches any unique key), so it is ODKU even though the target
+        // is empty.
+        assertThat(executed).anyMatch(sql -> sql.contains("ON DUPLICATE KEY UPDATE"));
+        assertThat(prepared).noneMatch(sql -> sql.startsWith("INSERT INTO `ORDERS` ("));
         // The two rows colliding on the secondary unique key collapse into one, exactly as
         // they already do when the target was not empty.
         assertThat(countOrders()).isEqualTo(2);
@@ -127,6 +141,24 @@ class DataSyncServiceInsertFirstWriteTest {
         assertThat(probed).contains("SELECT 1 FROM \"ORDERS\" LIMIT 1");
         assertThat(prepared).anyMatch(sql -> sql.startsWith("INSERT INTO \"ORDERS\" ("));
         assertThat(prepared).noneMatch(sql -> sql.contains("ON CONFLICT"));
+    }
+
+    @Test
+    void anEmptyOracleTargetUsesTheAppendValuesHint() throws SQLException {
+        // The hint must decorate the statement the native writer actually prepares
+        // (writeUpsertSql). Decorating a different local variable made the shortcut a
+        // silent no-op: the target was loaded with a conventional INSERT.
+        target = DriverManager.getConnection(
+                "jdbc:h2:mem:ins_tgt_ora;MODE=Oracle;DB_CLOSE_DELAY=-1", "sa", "");
+        exec(target, "CREATE TABLE ORDERS (ID NUMBER(19) PRIMARY KEY, NAME VARCHAR2(50))");
+
+        DataSyncService.TableSyncResult result =
+                load(new OracleDialect(), DatabaseType.ORACLE);
+
+        assertThat(result.isSuccess()).as(result.getError()).isTrue();
+        assertThat(countOrders()).isEqualTo(3);
+        assertThat(prepared).anyMatch(sql ->
+                sql.startsWith("INSERT /*+ APPEND_VALUES */ INTO \"ORDERS\""));
     }
 
     @Test
@@ -158,6 +190,9 @@ class DataSyncServiceInsertFirstWriteTest {
         sourceCfg.setId(1L);
         DatabaseConfig targetCfg = new DatabaseConfig();
         targetCfg.setId(2L);
+        // The direct-path gate (and other target-specific fast paths) read the config's
+        // effective type, not just the builder's targetType.
+        targetCfg.setType(targetType);
         Project project = new Project();
         project.setId(3L);
         SyncContext ctx = SyncContext.builder()
@@ -206,6 +241,10 @@ class DataSyncServiceInsertFirstWriteTest {
                     if ("executeQuery".equals(method.getName()) && args != null
                             && args.length > 0 && args[0] instanceof String) {
                         probed.add((String) args[0]);
+                    }
+                    if ("executeUpdate".equals(method.getName()) && args != null
+                            && args.length > 0 && args[0] instanceof String) {
+                        executed.add((String) args[0]);
                     }
                     return invoke(real, method, args);
                 });

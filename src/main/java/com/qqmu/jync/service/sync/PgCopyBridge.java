@@ -208,6 +208,16 @@ public final class PgCopyBridge {
      * call per row while keeping the server's stream parser happy (it is boundary-agnostic).
      */
     public static long copyInCsv(Connection conn, String sql, byte[] data) throws Exception {
+        return copyInCsv(conn, sql, data, data.length);
+    }
+
+    /**
+     * Streams the first {@code length} bytes of {@code data}. The caller may pass its
+     * reusable segment buffer directly (length = current fill), avoiding a full-size copy
+     * on every segment.
+     */
+    public static long copyInCsv(Connection conn, String sql, byte[] data, int length)
+            throws Exception {
         Handles h = handlesFor(conn);
         if (h == null) {
             throw new SQLException("COPY is not supported by this target driver");
@@ -217,9 +227,9 @@ public final class PgCopyBridge {
         Object copyIn = h.copyIn.invoke(manager, sql);
         try {
             int chunk = 64 * 1024;
-            for (int offset = 0; offset < data.length; offset += chunk) {
+            for (int offset = 0; offset < length; offset += chunk) {
                 h.writeToCopy.invoke(copyIn, data, offset,
-                        Math.min(chunk, data.length - offset));
+                        Math.min(chunk, length - offset));
             }
             return (Long) h.endCopy.invoke(copyIn);
         } catch (Exception e) {

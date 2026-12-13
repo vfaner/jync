@@ -157,6 +157,17 @@ class CdcRowMapperTest {
         assertThat(stats.snapshot().get("zeroDateCoerced")).isEqualTo(1L);
     }
 
+    @Test
+    void yearDecodedAs1900IsTheZeroYearAndCarriesTheBaselineValue() throws Exception {
+        // mysql-binlog-connector returns 1900 + byte; YEAR(0000) is byte 0. MySQL's
+        // storable YEAR domain starts at 1901, so 1900 can only be the zero year — the
+        // baseline path reads getInt = 0, and CDC must not rewrite it to 1900.
+        assertThat(map(Integer.valueOf(1900), column("c_year", Types.DATE, "YEAR", null), null))
+                .isEqualTo(0);
+        assertThat(map(Integer.valueOf(2026), column("c_year", Types.DATE, "YEAR", null), null))
+                .isEqualTo(2026);
+    }
+
     // —— 字符串 / JSON / 字符集 ——
 
     @Test

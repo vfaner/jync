@@ -689,6 +689,32 @@ class CdcBaselineServiceTest {
                 .isEqualTo(44_500L);
     }
 
+    @Test
+    void readCurrentScnDegradesOnlyForTheDocumentedMissingViewGrant() throws SQLException {
+        Statement st = dmConnection(44_740L, false);
+        when(st.executeQuery(contains("FROM V$TRX"))).thenThrow(
+                new SQLException("ORA-00942: table or view does not exist"));
+
+        assertThat(service.readCurrentScn(source()))
+                .as("a missing V$TRANSACTION grant is the one case allowed to give up the"
+                        + " open-transaction floor")
+                .isEqualTo(44_740L);
+    }
+
+    @Test
+    void readCurrentScnFailsOnATransientActiveTransactionReadFailure() throws SQLException {
+        Statement st = dmConnection(44_740L, false);
+        when(st.executeQuery(contains("FROM V$TRX")))
+                .thenThrow(new SQLException("ORA-03113: end-of-file on communication channel"));
+
+        assertThatThrownBy(() -> service.readCurrentScn(source()))
+                .as("anchoring after a transient failure would mark the baseline done and"
+                        + " permanently skip an open transaction that commits later")
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("active-transaction watermark")
+                .hasMessageContaining("ORA-03113");
+    }
+
     /**
      * Nothing archived = nothing mineable, and the anchor would be meaningless: DM only
      * mines archived files, so the project cannot start until a file has been switched.
