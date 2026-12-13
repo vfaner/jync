@@ -5,6 +5,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -300,6 +301,24 @@ public class StructureSyncService {
         }
     }
 
+    /**
+     * MySQL error 1273 is an unknown collation and 1253 an unknown character set. The
+     * driver message is checked as well because the exception reaches here wrapped by
+     * {@link DdlExecutor} with its code preserved but its message prefixed.
+     */
+    static boolean isUnknownCharset(SQLException e) {
+        if (e.getErrorCode() == 1273 || e.getErrorCode() == 1253) {
+            return true;
+        }
+        String message = e.getMessage();
+        if (message == null) {
+            return false;
+        }
+        String lower = message.toLowerCase(Locale.ROOT);
+        return lower.contains("unknown collation") || lower.contains("unknown character set")
+                || lower.contains("unknown charset");
+    }
+
     private ApplyOutcome applyTable(Connection targetConn, DdlExecutor executor,
                                     ChangeEvent event, SyncContext ctx) throws SQLException {
         TableMeta table = (TableMeta) event.getPayload();
@@ -326,7 +345,22 @@ public class StructureSyncService {
 
         // Tolerate "already exists": the target may have been created by a previous run that
         // crashed before its snapshot was written, or pre-created by hand.
-        boolean created = executor.executeIdempotentCreate(createSql);
+        boolean created;
+        try {
+            created = executor.executeIdempotentCreate(createSql);
+        } catch (SQLException e) {
+            if (!isUnknownCharset(e)) {
+                throw e;
+            }
+            // The source collation exists on the source server but not on this target (for
+            // example utf8mb4_0900_ai_ci from MySQL 8.0 into a 5.7 target). Creating the
+            // table with the old utf8mb4 default is better than blocking the whole table;
+            // the retry is the exact same DDL minus the inherited charset/collation.
+            log.warn("Target does not know the source charset/collation for table {}: {};"
+                    + " retrying with utf8mb4", targetTable, e.getMessage());
+            created = executor.executeIdempotentCreate(dialect.getCreateTableSqlWithoutCharset(
+                    table, ctx.getTargetSchema(), targetTable, ctx.effectiveSourceType()));
+        }
 
         // 表本来就在，并不意味着它装得下源端的行：手工预建、或者上一版跑出来的表都可能少列
         // （实测：源库后来加了 gender，目标的 TEACHER 还是老结构）。缺列是纯增量差异，补上

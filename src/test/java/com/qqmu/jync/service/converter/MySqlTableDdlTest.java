@@ -283,6 +283,44 @@ class MySqlTableDdlTest {
                 .doesNotContain("x".repeat(2049));
     }
 
+    @Test
+    void aMySqlSourceTableKeepsItsCharsetAndCollation() {
+        TableMeta table = table(column("ID", Types.BIGINT, 0, null));
+        table.setCharset("gbk");
+        table.setCollation("gbk_chinese_ci");
+
+        String sql = dialect.getCreateTableSql(table, "db", "t", DatabaseType.MYSQL);
+
+        assertThat(sql).contains("ENGINE=InnoDB DEFAULT CHARSET=gbk COLLATE=gbk_chinese_ci");
+    }
+
+    @Test
+    void anUnsafeCharsetNameFallsBackToUtf8mb4() {
+        TableMeta table = table(column("ID", Types.BIGINT, 0, null));
+        table.setCharset("utf8mb4; DROP TABLE x");
+        table.setCollation("gbk_chinese_ci");
+
+        String sql = dialect.getCreateTableSql(table, "db", "t", DatabaseType.MYSQL);
+
+        assertThat(sql).contains("ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        assertThat(sql).doesNotContain("DROP TABLE");
+    }
+
+    @Test
+    void theTargetFallbackDropsTheInheritedCharsetButKeepsTheComment() {
+        TableMeta table = table(column("ID", Types.BIGINT, 0, null));
+        table.setRemarks("客户表");
+        table.setCharset("utf8mb4");
+        table.setCollation("utf8mb4_0900_ai_ci");
+
+        String sql = dialect.getCreateTableSqlWithoutCharset(table, "db", "t",
+                DatabaseType.MYSQL);
+
+        assertThat(sql).contains("ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        assertThat(sql).doesNotContain("COLLATE=");
+        assertThat(sql).contains("COMMENT='客户表'");
+    }
+
     private static int count(String haystack, String needle) {
         int count = 0;
         int at = 0;

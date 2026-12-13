@@ -576,13 +576,47 @@ public class MySqlDialect extends AbstractSqlDialect {
         return truncateIdentifier("uk_" + table + "_" + column);
     }
 
+    /** Charset and collation names are catalog identifiers, never free-form SQL. */
+    private static final Pattern CHARSET_NAME = Pattern.compile("[A-Za-z0-9_]+");
+
+    /**
+     * INNODB plus the source table's own charset/collation when the catalog reported them.
+     *
+     * <p>Creating every MySQL target table as utf8mb4 silently changed the schema when the
+     * source used gbk / utf8mb3 or a different utf8mb4 collation: index key widths, string
+     * comparison and unique-key behaviour all follow the table charset. Older targets that
+     * do not know a source collation are handled by
+     * {@link #createTableSuffixWithoutCharset} at execution time.
+     */
     @Override
     protected String createTableSuffix(TableMeta table) {
+        StringBuilder sb = new StringBuilder(" ENGINE=InnoDB");
+        String charset = table.getCharset();
+        String collation = table.getCollation();
+        if (charset != null && CHARSET_NAME.matcher(charset).matches()) {
+            sb.append(" DEFAULT CHARSET=").append(charset);
+            if (collation != null && CHARSET_NAME.matcher(collation).matches()
+                    && collation.startsWith(charset + "_")) {
+                sb.append(" COLLATE=").append(collation);
+            }
+        } else {
+            sb.append(" DEFAULT CHARSET=utf8mb4");
+        }
+        appendComment(sb, table);
+        return sb.toString();
+    }
+
+    @Override
+    protected String createTableSuffixWithoutCharset(TableMeta table) {
         StringBuilder sb = new StringBuilder(" ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        appendComment(sb, table);
+        return sb.toString();
+    }
+
+    private void appendComment(StringBuilder sb, TableMeta table) {
         if (table.getRemarks() != null && !table.getRemarks().isBlank()) {
             sb.append(" COMMENT='").append(escape(tableComment(table.getRemarks()))).append('\'');
         }
-        return sb.toString();
     }
 
     /**

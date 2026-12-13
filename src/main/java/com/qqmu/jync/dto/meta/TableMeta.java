@@ -21,6 +21,16 @@ public class TableMeta {
 
     private String remarks;
 
+    /**
+     * Source table default character set (MySQL family), copied so a target table created by
+     * Jync keeps the source's storage width and comparison rules. Null when the source does
+     * not report one or the target is not MySQL-family.
+     */
+    private String charset;
+
+    /** Source table default collation; paired with {@link #charset}. */
+    private String collation;
+
     private List<ColumnMeta> columns = new ArrayList<>();
 
     /** Primary key column names in key order. Empty when the table has no PK. */

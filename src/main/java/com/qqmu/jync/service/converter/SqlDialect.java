@@ -448,6 +448,16 @@ public interface SqlDialect {
     String getCreateTableSql(TableMeta table, String targetSchema, String targetTable,
                              DatabaseType sourceType);
 
+    /**
+     * Same as {@link #getCreateTableSql} but without inheriting the source table's charset
+     * and collation. MySQL targets retry with this when the server does not know the source
+     * collation (for example an 8.0 {@code utf8mb4_0900_ai_ci} source into a 5.7 target).
+     */
+    default String getCreateTableSqlWithoutCharset(TableMeta table, String targetSchema,
+                                                   String targetTable, DatabaseType sourceType) {
+        return getCreateTableSql(table, targetSchema, targetTable, sourceType);
+    }
+
     /** DDL to add one column to an existing table. */
     String getAddColumnSql(String schema, String table, ColumnMeta column, DatabaseType sourceType);
 

@@ -59,6 +59,17 @@ public class MySQLMetadataReader extends GenericMetadataReader {
     private final java.util.Map<String, CommentCache> commentCache =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /**
+     * Table-level charset/collation share the same five-minute schema-wide cache: one extra
+     * query per schema (not per table) is what lets generated DDL keep the source's storage
+     * widths and comparison rules instead of hardcoding utf8mb4.
+     */
+    private record CollationCache(java.util.Map<String, String> collations, long loadedAt) {
+    }
+
+    private final java.util.Map<String, CollationCache> collationCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     @Override
     protected TableMeta readTable(Connection conn, String schema, String tableName,
                                   boolean includeDetail, boolean includeForeignKeys)
@@ -76,7 +87,59 @@ public class MySQLMetadataReader extends GenericMetadataReader {
                 table.setRemarks(comment);
             }
         }
+        java.util.Map<String, String> collations = collationsFor(conn, schema);
+        String collation = collations.get(tableName);
+        if (collation == null) {
+            collation = collations.get(tableName.toLowerCase(java.util.Locale.ROOT));
+        }
+        if (collation != null && !collation.isBlank()) {
+            table.setCollation(collation);
+            table.setCharset(charsetOf(collation));
+        }
         return table;
+    }
+
+    /** MySQL names a collation after its charset: utf8mb4_0900_ai_ci -> utf8mb4. */
+    static String charsetOf(String collation) {
+        int underscore = collation.indexOf('_');
+        return underscore > 0 ? collation.substring(0, underscore) : collation;
+    }
+
+    private Map<String, String> collationsFor(Connection conn, String schema) {
+        String catalog = catalogFor(conn, schema);
+        String key = catalog == null ? "" : catalog;
+        CollationCache cached = collationCache.get(key);
+        long now = System.currentTimeMillis();
+        if (cached != null && now - cached.loadedAt() < COMMENT_TTL_MS) {
+            return cached.collations();
+        }
+        Map<String, String> collations = readTableCollations(conn, key);
+        collationCache.put(key, new CollationCache(collations, now));
+        return collations;
+    }
+
+    /** One schema-wide read of table collations; a source that cannot answer keeps null. */
+    static Map<String, String> readTableCollations(Connection conn, String catalog) {
+        Map<String, String> collations = new java.util.HashMap<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT TABLE_NAME, TABLE_COLLATION FROM information_schema.TABLES "
+                        + "WHERE TABLE_SCHEMA = ? AND TABLE_COLLATION IS NOT NULL")) {
+            ps.setString(1, catalog);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String name = rs.getString(1);
+                    String collation = rs.getString(2);
+                    if (name != null && collation != null && !collation.isBlank()) {
+                        collations.put(name, collation);
+                        collations.putIfAbsent(name.toLowerCase(java.util.Locale.ROOT), collation);
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            log.debug("Could not read table collations from information_schema for {}: {}",
+                    catalog, e.getMessage());
+        }
+        return collations;
     }
 
     private Map<String, String> commentsFor(Connection conn, String schema) {

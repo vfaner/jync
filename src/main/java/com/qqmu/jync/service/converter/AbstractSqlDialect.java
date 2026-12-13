@@ -585,6 +585,27 @@ public abstract class AbstractSqlDialect implements SqlDialect {
     @Override
     public String getCreateTableSql(TableMeta table, String targetSchema, String targetTable,
                                     DatabaseType sourceType) {
+        return buildCreateTableSql(table, targetSchema, targetTable, sourceType,
+                createTableSuffix(table));
+    }
+
+    @Override
+    public String getCreateTableSqlWithoutCharset(TableMeta table, String targetSchema,
+                                                  String targetTable, DatabaseType sourceType) {
+        return buildCreateTableSql(table, targetSchema, targetTable, sourceType,
+                createTableSuffixWithoutCharset(table));
+    }
+
+    /**
+     * A table clause that cannot fail on an older target: same as {@link #createTableSuffix}
+     * for dialects that do not inherit charset/collation, so only MySQL overrides it.
+     */
+    protected String createTableSuffixWithoutCharset(TableMeta table) {
+        return createTableSuffix(table);
+    }
+
+    private String buildCreateTableSql(TableMeta table, String targetSchema, String targetTable,
+                                       DatabaseType sourceType, String suffix) {
         StringBuilder sb = new StringBuilder();
         sb.append("CREATE TABLE ").append(qualify(targetSchema, targetTable)).append(" (\n");
 
@@ -605,7 +626,7 @@ public abstract class AbstractSqlDialect implements SqlDialect {
         }
         sb.append(String.join(",\n", defs));
         sb.append("\n)");
-        sb.append(createTableSuffix(table));
+        sb.append(suffix);
         return sb.toString();
     }
 

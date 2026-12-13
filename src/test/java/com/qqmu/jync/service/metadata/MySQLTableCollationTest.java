@@ -1,0 +1,53 @@
+package com.qqmu.jync.service.metadata;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+
+/**
+ * MySQL 表级字符集/校对规则：自动建表要继承源表，而不是固定 utf8mb4。
+ */
+class MySQLTableCollationTest {
+
+    @Test
+    void collationsComeFromInformationSchemaWithAnExactAndCaseFoldedKey() throws Exception {
+        Connection conn = mock(Connection.class);
+        PreparedStatement ps = mock(PreparedStatement.class);
+        ResultSet rs = mock(ResultSet.class);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true, true, false);
+        when(rs.getString(1)).thenReturn("STUDENT", "orders");
+        when(rs.getString(2)).thenReturn("utf8mb4_general_ci", "gbk_chinese_ci");
+
+        Map<String, String> collations = MySQLMetadataReader.readTableCollations(conn, "school");
+
+        assertThat(collations).containsEntry("STUDENT", "utf8mb4_general_ci")
+                .containsEntry("student", "utf8mb4_general_ci")
+                .containsEntry("orders", "gbk_chinese_ci");
+    }
+
+    @Test
+    void theCharsetIsTheCollationPrefix() {
+        assertThat(MySQLMetadataReader.charsetOf("utf8mb4_0900_ai_ci")).isEqualTo("utf8mb4");
+        assertThat(MySQLMetadataReader.charsetOf("gbk_chinese_ci")).isEqualTo("gbk");
+        assertThat(MySQLMetadataReader.charsetOf("binary")).isEqualTo("binary");
+    }
+
+    @Test
+    void aSourceWithoutInformationSchemaKeepsTheReadAlive() throws Exception {
+        Connection conn = mock(Connection.class);
+        when(conn.prepareStatement(anyString())).thenThrow(new SQLException("denied"));
+
+        assertThat(MySQLMetadataReader.readTableCollations(conn, "school")).isEmpty();
+    }
+}
