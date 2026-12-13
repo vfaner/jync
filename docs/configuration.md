@@ -128,12 +128,13 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.pg-copy-stream-lob-max-bytes` | `8388608` | COPY 单个流式值最多物化多少字节（TEXT 按字符计）；超过上限的值不会为 COPY 整块读进堆内存，而是落盘后回落到批量 upsert。0 = 流式字段一律不物化（等价于旧行为：含流式字段的表走批量） |
 | `sync.pg-copy-segment-bytes` | `67108864` | 一个 COPY 段渲染出的 CSV 达到该字节数就提前提交，而不只按批次行数切段；宽行/大字段表据此压低段内存。0 = 只按批次行数切段 |
 | `sync.bulk-merge-baseline` | `false` | **非空目标**的全量装载（PostgreSQL / KingbaseES（PG 兼容模式）/ MySQL / Oracle / 达梦 / SQL Server 目标）：先写一张从目标克隆列、无键无索引的暂存表，再用一条集合语句合并进目标——PostgreSQL / KingbaseES 为 COPY + `ON CONFLICT (主键) DO UPDATE`，MySQL 为批量 INSERT + `ON DUPLICATE KEY UPDATE`，Oracle / 达梦 / SQL Server 为批量插入（SQL Server 走 BulkCopy）+ `MERGE`。默认关闭；需要目标账号有 CREATE/DROP 权限，失败自动回落原有批量 upsert。PostgreSQL / KingbaseES / Oracle / 达梦 / SQL Server 的非主键唯一约束冲突仍会报错；MySQL 的 `ON DUPLICATE KEY` 会命中任意唯一键（与其逐行 upsert 同语义）。项目详情 →「全量加载性能」可按任务覆盖（仅目标为 PG / Kingbase / MySQL / Oracle / 达梦 / SQL Server 时显示；留空跟随此处默认） |
+| `sync.jdbc-socket-timeout-ms` | `0` | 连接读超时（0 关闭）。按驱动族换算：MySQL/MariaDB 与 SQL Server 用毫秒，PostgreSQL 及 Kingbase/openGauss/GaussDB/HighGo/Vastbase 用秒（向上取整），Oracle 用 `oracle.jdbc.ReadTimeout`；URL 已显式设置时以 URL 为准 |
 | `sync.bulk-segment-rows` | `20000` | COPY / BulkCopy / LOAD DATA 段的最大行数（与 64 MB 字节上限先到者为准）；逐行 upsert 仍用 `full-load-batch-size`。段回落到 upsert 时按 apply 批次再切分，避免 SQL Server 2100 参数上限 |
 | `sync.bulk-merge-min-rows` | `50000` | 表估算行数低于该值时维持批量 upsert，不为小表建暂存表；`0` = 不做行数门槛 |
 | `sync.full-load-drop-indexes` | `false` | 首次全量装载期间临时删除目标表（仅 **PostgreSQL / KingbaseES**）的**非唯一、非主键、非排他**二级索引，装载结束后按 `pg_get_indexdef` 返回的原文重建，省去大表基线逐行维护二级索引的开销。唯一索引（含 upsert 匹配的主键）与分区表始终不动，装载期间约束语义不变。需要目标账号是表的属主；删除或重建失败不会让装载失败，重建失败会在 ERROR 日志里给出可直接执行的 `CREATE INDEX` 原文，需要人工补建。只作用于首次全量，后续增量与 full-compare 轮次不触发 |
 | Oracle 预置连接 | `oracle.jdbc.implicitStatementCacheSize=50` | 隐式 PreparedStatement 缓存，省 CDC apply/轮询的重复软解析（纯客户端） |
 | SQL Server 预置 URL | 带 `sendStringParametersAsUnicode=false` | 字符串参数按 varchar 发送，varchar 游标/键列比较不走隐式 nvarchar 转换（避免索引扫描） |
-| MySQL 系预置 URL | 带 `rewriteBatchedStatements=true` 与 `cachePrepStmts=true&prepStmtCacheSize=64` | 批写折多行 VALUES + 客户端语句缓存；跨广域网的源可在 extraParams 加 `compressionAlgorithms=zstd,deflate` 启 wire 压缩（局域网不建议：CPU 换不到带宽） |
+| MySQL 系预置 URL | 带 `rewriteBatchedStatements=true` 与 `cachePrepStmts=true&prepStmtCacheSize=64&prepStmtCacheSqlLimit=16384` | 批写折多行 VALUES + 客户端语句缓存；跨广域网的源可在 extraParams 加 `compressionAlgorithms=zstd,deflate` 启 wire 压缩（局域网不建议：CPU 换不到带宽） |
 | `sync.crypto-suite` | `default` | 存储加密与摘要套件的**默认值**：`default`（AES-256-GCM / SHA-256）或 `gm`（SM4-GCM / SM3）。实际以系统配置 → 安全加固 的「加密套件」为准（保存即生效，无需重启），此处只决定从未在页面切换过时的取值。只影响新写入，存量 `enc:` 值与旧 API 令牌两种套件下都可读，切换无需迁移。连接信息脱敏档位同样在系统配置 → 安全加固 |
 | `sync.ai.enabled` | `true` | 置 `false` 则 AI 菜单与接口一并下线；这是部署级硬关，「系统管理 → 系统配置 → AI 辅助」的页面开关置灰且无法覆盖。留空/`true` 时由页面开关决定（默认开） |
 | `sync.ai.digest-enabled` | `false` | 每日运维摘要：汇总 24h 项目 / 变更日志 / 告警 / ETL 情况，经 AI 写成摘要后推送到告警 Webhook 或邮件。需要已启用的 AI 提供方与至少一个告警通道；页面无开关 |

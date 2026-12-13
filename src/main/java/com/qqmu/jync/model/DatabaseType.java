@@ -41,7 +41,7 @@ public enum DatabaseType {
                     + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
-                    + "&cachePrepStmts=true&prepStmtCacheSize=64",
+                    + "&cachePrepStmts=true&prepStmtCacheSize=64&prepStmtCacheSqlLimit=16384",
             3306, DialectFamily.MYSQL),
 
     MARIADB("db.type.MARIADB", "org.mariadb.jdbc.Driver",
@@ -140,7 +140,7 @@ public enum DatabaseType {
                     + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
-                    + "&cachePrepStmts=true&prepStmtCacheSize=64",
+                    + "&cachePrepStmts=true&prepStmtCacheSize=64&prepStmtCacheSqlLimit=16384",
             4000, DialectFamily.MYSQL),
 
     /**
@@ -158,7 +158,7 @@ public enum DatabaseType {
                     + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
-                    + "&cachePrepStmts=true&prepStmtCacheSize=64",
+                    + "&cachePrepStmts=true&prepStmtCacheSize=64&prepStmtCacheSqlLimit=16384",
             8880, DialectFamily.MYSQL),
 
     /**
@@ -173,7 +173,7 @@ public enum DatabaseType {
                     + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
-                    + "&cachePrepStmts=true&prepStmtCacheSize=64",
+                    + "&cachePrepStmts=true&prepStmtCacheSize=64&prepStmtCacheSqlLimit=16384",
             3306, DialectFamily.MYSQL),
 
     /**
@@ -187,7 +187,7 @@ public enum DatabaseType {
                     + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
-                    + "&cachePrepStmts=true&prepStmtCacheSize=64",
+                    + "&cachePrepStmts=true&prepStmtCacheSize=64&prepStmtCacheSqlLimit=16384",
             3306, DialectFamily.MYSQL),
 
     /**
@@ -203,7 +203,7 @@ public enum DatabaseType {
                     + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
-                    + "&cachePrepStmts=true&prepStmtCacheSize=64",
+                    + "&cachePrepStmts=true&prepStmtCacheSize=64&prepStmtCacheSqlLimit=16384",
             3306, DialectFamily.MYSQL),
 
     /**
@@ -216,7 +216,7 @@ public enum DatabaseType {
                     + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
-                    + "&cachePrepStmts=true&prepStmtCacheSize=64",
+                    + "&cachePrepStmts=true&prepStmtCacheSize=64&prepStmtCacheSqlLimit=16384",
             3306, DialectFamily.MYSQL),
 
     /**
@@ -230,7 +230,7 @@ public enum DatabaseType {
                     + "&characterEncoding=utf8&useAffectedRows=true&rewriteBatchedStatements=true"
                     // 客户端 PreparedStatement 缓存：CDC apply 与轮询每轮重备同构语句，
                     // 省去重复的客户端解析开销（纯客户端行为，不改_wire 协议）。
-                    + "&cachePrepStmts=true&prepStmtCacheSize=64",
+                    + "&cachePrepStmts=true&prepStmtCacheSize=64&prepStmtCacheSqlLimit=16384",
             9669, DialectFamily.MYSQL),
 
     /**

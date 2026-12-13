@@ -488,8 +488,8 @@ public class SyncEngine {
                         ctx.getConfig().isSyncViews(), ctx.getConfig().isSyncProcedures());
             }
             if (!repairRun && reconcileAutoSync && structureInterval > 0 && cacheKey != null) {
-                sourceMetaCache.put(cacheKey,
-                        new CachedSourceMeta(meta, fingerprint, nowMs));
+                sourceMetaCache.put(cacheKey, new CachedSourceMeta(meta, fingerprint,
+                        System.currentTimeMillis()));
             }
         }
 
@@ -2276,6 +2276,9 @@ public class SyncEngine {
         verifiedTables.keySet().removeIf(key -> key.startsWith(prefix));
         warnedOversizedFullCompare.removeIf(key -> key.startsWith(prefix));
         warnedDeletionSkips.removeIf(key -> key.startsWith(prefix));
+        sourceMetaCache.remove(projectId);
+        rowAuditRotation.remove(projectId);
+        rowAuditThisCycle.remove(projectId);
         structureSync.evictProject(projectId);
         dataSync.evictProject(projectId);
         if (contentAudit != null) {

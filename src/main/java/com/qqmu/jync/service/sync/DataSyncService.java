@@ -1372,8 +1372,11 @@ public class DataSyncService {
         if (nonEmptyKey != null && knownNonEmptyTargets.contains(nonEmptyKey)) {
             return false;                      // proven non-empty earlier this process
         }
-        if (!Boolean.TRUE.equals(probeTargetEmpty(targetConn, ctx, targetTable))) {
-            if (nonEmptyKey != null) {
+        Boolean emptyProbe = probeTargetEmpty(targetConn, ctx, targetTable);
+        if (!Boolean.TRUE.equals(emptyProbe)) {
+            if (Boolean.FALSE.equals(emptyProbe) && nonEmptyKey != null) {
+                // Cache only an authoritative "a row exists". A failed probe (null) must
+                // not disable the bulk paths for the rest of the process.
                 knownNonEmptyTargets.add(nonEmptyKey);
             }
             return false;
@@ -1779,11 +1782,14 @@ public class DataSyncService {
                 // parsed above, so the safety margin silently disappeared and rows stamped
                 // with the same day/time-of-day were never picked up again.
                 try {
-                    // A DATE cursor cannot express "the previous day": rewinding it by one
-                    // day re-reads the whole previous day on every poll. Keep the value; the
-                    // next window is the day itself.
-                    java.time.LocalDate.parse(text);
-                    return watermark;
+                    // A DATE cursor cannot express a sub-day margin. Keeping the day meant
+                    // the strict lower bound (col > cursor) excluded every row inserted
+                    // later the SAME day, and the equal-watermark early return skipped the
+                    // window entirely. Rewind by one day: the current day is re-read each
+                    // poll (bounded by one day's rows), which is the only correct choice.
+                    // Late rows for the PREVIOUS day still rely on the row-count audit.
+                    java.time.LocalDate day = java.time.LocalDate.parse(text);
+                    return day.minusDays(1).toString();
                 } catch (Exception notDate) {
                     try {
                         java.time.LocalTime original = java.time.LocalTime.parse(text);
@@ -4434,7 +4440,7 @@ public class DataSyncService {
             JdbcUtil.applyQueryTimeout(upsert, properties.getQueryTimeoutSeconds());
             // The bulk segment may hold many more rows than the row-wise apply batch;
             // execute it in apply-sized chunks (SQL Server's 2100-parameter limit).
-            int applyBatch = Math.max(1, properties.getFullLoadBatchSize());
+            int applyBatch = Math.max(1, fullLoadBatchSize(ctx));
             int inBatch = 0;
             for (Map<String, Object> bufferedRow : buffered) {
                 JdbcRowMapper.bind(upsert, bufferedRow, bindOrder, typeByColumn,
@@ -4593,7 +4599,7 @@ public class DataSyncService {
                 targetTable, sqlColumns, List.of());
         try (PreparedStatement ps = targetConn.prepareStatement(insertSql)) {
             JdbcUtil.applyQueryTimeout(ps, properties.getQueryTimeoutSeconds());
-            int applyBatch = Math.max(1, properties.getFullLoadBatchSize());
+            int applyBatch = Math.max(1, fullLoadBatchSize(ctx));
             int inBatch = 0;
             for (Map<String, Object> row : buffered) {
                 JdbcRowMapper.bind(ps, row, bindOrder, typeByColumn, ctx.getTargetDialect());
@@ -5021,7 +5027,7 @@ public class DataSyncService {
         }
         try (PreparedStatement upsert = targetConn.prepareStatement(upsertSql)) {
             JdbcUtil.applyQueryTimeout(upsert, properties.getQueryTimeoutSeconds());
-            int applyBatch = Math.max(1, properties.getFullLoadBatchSize());
+            int applyBatch = Math.max(1, fullLoadBatchSize(ctx));
             int inBatch = 0;
             for (Map<String, Object> bufferedRow : buffered) {
                 JdbcRowMapper.bind(upsert, bufferedRow, bindOrder, typeByColumn,

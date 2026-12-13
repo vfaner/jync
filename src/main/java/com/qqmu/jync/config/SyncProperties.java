@@ -22,6 +22,7 @@ public class SyncProperties {
     void sanitize() {
         pollInterval = Math.max(100L, pollInterval);
         batchSize = clamp(batchSize, 1, 100_000);
+        bulkSegmentRows = clamp(bulkSegmentRows, 100, 100_000);
         fetchSize = clamp(fetchSize, 1, 100_000);
         fullLoadBatchSize = clamp(fullLoadBatchSize, 1, 20_000);
         fullLoadFetchSize = clamp(fullLoadFetchSize, 1, 100_000);

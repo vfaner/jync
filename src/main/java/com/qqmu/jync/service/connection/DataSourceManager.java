@@ -710,8 +710,12 @@ public class DataSourceManager {
         if (lower.startsWith("jdbc:mysql:") || lower.startsWith("jdbc:mysql+srv:")
                 || lower.startsWith("jdbc:mariadb:")) {
             param = "socketTimeout=" + ms;                  // Connector/J: milliseconds
-        } else if (lower.startsWith("jdbc:postgresql:")) {
-            param = "socketTimeout=" + ((ms + 999) / 1000); // pgjdbc: seconds, rounded up
+        } else if (lower.startsWith("jdbc:postgresql:") || lower.startsWith("jdbc:kingbase8:")
+                || lower.startsWith("jdbc:opengauss:") || lower.startsWith("jdbc:gaussdb:")
+                || lower.startsWith("jdbc:highgo:") || lower.startsWith("jdbc:vastbase:")) {
+            param = "socketTimeout=" + ((ms + 999) / 1000); // pgjdbc forks: seconds, rounded up
+        } else if (lower.startsWith("jdbc:sqlserver:")) {
+            param = "socketTimeout=" + ms;                  // mssql-jdbc: milliseconds
         } else if (lower.startsWith("jdbc:oracle:")) {
             param = "oracle.jdbc.ReadTimeout=" + ms;        // Oracle thin: milliseconds
         } else {

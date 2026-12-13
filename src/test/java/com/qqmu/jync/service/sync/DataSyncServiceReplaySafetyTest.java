@@ -399,18 +399,30 @@ class DataSyncServiceReplaySafetyTest {
         DataSyncService.TableSyncResult seed =
                 service.syncTable(source, target, table, dateCursor, progress, ctx);
         assertThat(seed.isSuccess()).as("DATE cursor seed failed: %s", seed.getError()).isTrue();
-        // A DATE cursor cannot express a partial-day margin; rewinding it would re-read
-        // the whole previous day on every poll, so the watermark stays unchanged.
-        assertThat(seed.getNewCursorValue()).isEqualTo("2026-01-01");
+        // A DATE cursor cannot express a sub-day margin: keeping the day made the strict
+        // lower bound exclude every row inserted later that SAME day. Persist the previous
+        // day instead; the current day is re-read each poll.
+        assertThat(seed.getNewCursorValue()).isEqualTo("2025-12-31");
 
         progress.setInitialLoadDone(true);
         progress.setLastSyncValue(seed.getNewCursorValue());
-        exec(source, "INSERT INTO EVENTS VALUES (2, DATE '2026-02-01')");
+        // Same-day late insert: this is the case the old behavior missed forever.
+        exec(source, "INSERT INTO EVENTS VALUES (2, DATE '2026-01-01')");
 
         DataSyncService.TableSyncResult next =
                 service.syncTable(source, target, table, dateCursor, progress, ctx);
-        assertThat(next.isSuccess()).isTrue();
+        assertThat(next.isSuccess()).as(next.getError()).isTrue();
         assertThat(count("EVENTS")).isEqualTo(2);
+        assertThat(next.getNewCursorValue()).isEqualTo("2025-12-31");
+
+        // A later day still advances the window (and persists that day minus one).
+        progress.setLastSyncValue(next.getNewCursorValue());
+        exec(source, "INSERT INTO EVENTS VALUES (3, DATE '2026-02-01')");
+        DataSyncService.TableSyncResult later =
+                service.syncTable(source, target, table, dateCursor, progress, ctx);
+        assertThat(later.isSuccess()).as(later.getError()).isTrue();
+        assertThat(count("EVENTS")).isEqualTo(3);
+        assertThat(later.getNewCursorValue()).isEqualTo("2026-01-31");
     }
 
     @Test
