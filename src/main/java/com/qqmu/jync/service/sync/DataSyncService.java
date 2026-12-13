@@ -476,10 +476,12 @@ public class DataSyncService {
             return;
         }
         boolean mysql = ctx.resolveTargetFamily() == DatabaseType.DialectFamily.MYSQL;
-        boolean oracle = ctx.getTargetConfig().effectiveType() == DatabaseType.ORACLE;
-        boolean sqlserver = ctx.getTargetConfig().effectiveType() == DatabaseType.SQLSERVER;
-        if (!mysql && !oracle && !sqlserver
-                && ctx.getTargetConfig().effectiveType() != DatabaseType.POSTGRESQL) {
+        DatabaseType targetType = ctx.getTargetConfig().effectiveType();
+        boolean oracle = targetType == DatabaseType.ORACLE;
+        boolean sqlserver = targetType == DatabaseType.SQLSERVER;
+        boolean pgFamily = targetType == DatabaseType.POSTGRESQL
+                || targetType == DatabaseType.KINGBASE;
+        if (!mysql && !oracle && !sqlserver && !pgFamily) {
             return;
         }
         String pattern = stagingPrefix(ctx, targetTable) + "%";
@@ -3072,8 +3074,13 @@ public class DataSyncService {
                 // statement. PG stages through COPY; MySQL stages through the ordinary
                 // batched INSERT (no COPY protocol). A failed staging attempt breaks the
                 // table latch and the caller retries the chunk through the batched upsert.
+                // KingbaseES V9 (PostgreSQL compatibility mode) was verified on a real
+                // instance: UNLOGGED CTAS, ON CONFLICT/EXCLUDED and the COPY bridge all work.
+                // An Oracle-mode database would refuse the DDL at staging creation and fall
+                // back to the batched upsert.
                 boolean pgTarget = ctx.getTargetConfig() != null
-                        && ctx.getTargetConfig().effectiveType() == DatabaseType.POSTGRESQL;
+                        && (ctx.getTargetConfig().effectiveType() == DatabaseType.POSTGRESQL
+                            || ctx.getTargetConfig().effectiveType() == DatabaseType.KINGBASE);
                 boolean mysqlTarget = ctx.getTargetConfig() != null
                         && ctx.resolveTargetFamily() == DatabaseType.DialectFamily.MYSQL;
                 // Native Oracle / SQL Server only: 达梦 shares the Oracle family but its
@@ -3265,8 +3272,19 @@ public class DataSyncService {
                         // The staging COPY segments have committed; one set-based merge now
                         // moves the chunk into the real target. The following DROP rides in
                         // the same transaction, committed by the pass's final commit.
-                        mergeStagingTable(targetConn, ctx, targetTable, stagingTable,
-                                sqlColumns, sqlPkColumns);
+                        try {
+                            mergeStagingTable(targetConn, ctx, targetTable, stagingTable,
+                                    sqlColumns, sqlPkColumns);
+                        } catch (SQLException e) {
+                            // A merge the target refuses (an Oracle-mode Kingbase rejecting
+                            // ON CONFLICT, a data/unique conflict) must not trap the chunk
+                            // in a staging retry loop: break the latch so the retry uses
+                            // the established batched path and reports its own error.
+                            copyLatch(ctx, targetTable).breakCopy(
+                                    "staging merge failed: " + e.getMessage());
+                            throw new StagingFallbackException(
+                                    "staging merge failed: " + e.getMessage(), e);
+                        }
                         dropStagingTableQuietly(targetConn, ctx, stagingTable);
                         stagingTable = null;
                     }
