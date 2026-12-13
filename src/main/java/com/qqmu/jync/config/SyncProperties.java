@@ -477,6 +477,16 @@ public class SyncProperties {
      */
     private boolean mysqlLoadDataBaseline = true;
 
+    /**
+     * 首次全量装载期间临时删除目标表的非唯一索引，装载结束后按原定义重建（v2.8.0，
+     * 仅 PostgreSQL / KingbaseES 目标）。大表逐行维护二级索引是基线的主要开销之一；
+     * 唯一/主键/排他索引和分区表不动，保证装载期间约束语义不变（表达式索引由
+     * {@code pg_get_indexdef} 原样重建，可以处理）。
+     * 默认关闭：重建失败会把索引留在删除状态，日志给出可直接执行的
+     * {@code CREATE INDEX} 原文，但仍需要人工介入。
+     */
+    private boolean fullLoadDropIndexes = false;
+
     /** BulkCopy 单个流式值最多物化多少字节（TEXT 按字符计）；0 = 流式字段一律不物化。 */
     private long mssqlBulkStreamLobMaxBytes = 8L * 1024 * 1024;
 

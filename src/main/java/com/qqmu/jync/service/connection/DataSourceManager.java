@@ -252,7 +252,7 @@ public class DataSourceManager {
             hikari.setDriverClassName(driverClass);
             hikari.setUsername(config.getUsername());
             hikari.setPassword(cryptoUtil.decrypt(config.getPassword()));
-            for (Map.Entry<String, String> property : driverProperties(config).entrySet()) {
+            for (Map.Entry<String, String> property : connectionProperties(config).entrySet()) {
                 hikari.addDataSourceProperty(property.getKey(), property.getValue());
             }
             hikari.setPoolName("jync-" + (config.getName() == null ? "adhoc" : config.getName()));
@@ -666,6 +666,49 @@ public class DataSourceManager {
         String sep = endsWithParamSeparator(url) ? ""
                 : (url.indexOf('?') >= 0 ? "&" : (url.indexOf(';') >= 0 ? ";" : "?"));
         return url + sep + param;
+    }
+
+    /**
+     * Properties actually applied to a pool: the per-product defaults above plus the
+     * LOAD DATA local-infile switch for MySQL-family connections. The switch is a driver
+     * property rather than a URL parameter because the URL guard deliberately rejects
+     * local-infile keys everywhere (extraParams and hand-typed custom URLs); enabling it
+     * here is a scoped product decision — only the drivers that spell it, and only while
+     * the {@code sync.mysql-load-data-baseline} fast path is enabled.
+     */
+    Map<String, String> connectionProperties(DatabaseConfig config) {
+        Map<String, String> merged = new java.util.LinkedHashMap<>(driverProperties(config));
+        if (properties.isMysqlLoadDataBaseline()) {
+            String key = localInfilePropertyName(config);
+            if (key != null) {
+                merged.put(key, "true");
+            }
+        }
+        return merged;
+    }
+
+    /**
+     * The local-infile property name of a MySQL-family driver: Connector/J and its forks
+     * spell it {@code allowLoadLocalInfile}; the MariaDB lineage (MariaDB, OceanBase) uses
+     * {@code allowLocalInfile}. Null for every other driver.
+     */
+    static String localInfilePropertyName(DatabaseConfig config) {
+        if (config == null) {
+            return null;
+        }
+        String driver = StringUtils.hasText(config.getCustomDriver())
+                ? config.getCustomDriver().trim()
+                : config.getType() == null ? null : config.getType().getDriverClassName();
+        if (driver == null) {
+            return null;
+        }
+        if (driver.startsWith("org.mariadb.") || driver.startsWith("com.oceanbase.")) {
+            return "allowLocalInfile";
+        }
+        if (driver.startsWith("com.mysql.")) {
+            return "allowLoadLocalInfile";
+        }
+        return null;
     }
 
     /**

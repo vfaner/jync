@@ -471,8 +471,9 @@ sync:
   # SQL Server 基线 SQLServerBulkCopy 快路径；段失败自动回落批量 upsert。
   # 流式大字段不再禁用 BulkCopy：按下列上限逐个物化，超限值落盘后该表余下行走批量。
   mssql-bulk-baseline: true
-  # MySQL 族空目标全量走 LOAD DATA LOCAL INFILE（驱动 URL 已允许本地文件）；
-  # 需要服务端 local_infile=ON，失败自动回落批量 INSERT。关闭即强制批量。
+  # MySQL 族空目标全量走 LOAD DATA LOCAL INFILE（连接池按驱动族注入 allowLoadLocalInfile /
+  # allowLocalInfile 驱动属性，URL 仍受安全过滤保护）；需要服务端 local_infile=ON，
+  # 失败自动回落批量 INSERT。关闭即强制批量，也不再注入该驱动属性。
   mysql-load-data-baseline: true
   # BulkCopy 单个流式值最多物化多少字节；0 = 流式字段一律不物化。
   mssql-bulk-stream-lob-max-bytes: 8388608
@@ -485,6 +486,10 @@ sync:
   # 默认关闭；开启前请用真实目标库压测。表估算行数低于 bulk-merge-min-rows 时仍走批量 upsert。
   bulk-merge-baseline: false
   bulk-merge-min-rows: 50000
+  # 首次全量期间临时删除目标表（仅 PostgreSQL / KingbaseES）的非唯一二级索引，装载结束
+  # 后按原定义重建，减少大表基线的索引维护开销。唯一/主键/排他索引和分区表不动。
+  # 默认关闭；重建失败的索引会在日志里给出可直接执行的 CREATE INDEX 原文。
+  full-load-drop-indexes: false
   # Oracle 基线首趟 INSERT 附加 APPEND_VALUES 直接路径提示（绕过缓冲区缓存，大表快数倍）。
   # 注意：直接路径跳过 INSERT 触发器并在提交前持表级排他锁，目标表带触发器时请关闭。
   oracle-direct-path-baseline: true

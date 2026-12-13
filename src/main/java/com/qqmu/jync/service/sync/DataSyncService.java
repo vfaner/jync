@@ -1028,11 +1028,41 @@ public class DataSyncService {
     /**
      * Reads and upserts the entire table, in pages, then records the current high-watermark
      * so subsequent runs can go incremental.
+     *
+     * <p>Index handling around a first full load: with {@code sync.full-load-drop-indexes} on a
+     * PostgreSQL/KingbaseES target, secondary (non-unique, non-primary, non-exclusion) indexes
+     * are dropped before the load and recreated afterwards: over a large baseline the per-row
+     * maintenance of those indexes is a significant part of the write cost. Unique indexes —
+     * including the primary key the upsert matches on — always stay, so correctness does not
+     * depend on the reload finishing.
+     *
+     * <p>Partitioned tables are left alone: dropping a partitioned index drops every
+     * partition's index, and {@code pg_get_indexdef} only returns the parent definition, so
+     * the children could not be rebuilt from it. A failure to drop or recreate never fails
+     * the load; a recreation failure logs the original {@code CREATE INDEX} statement.
      */
     private TableSyncResult fullLoad(Connection sourceConn, Connection targetConn,
                                      TableMeta table, String targetTable,
                                      CursorStrategy strategy,
                                      SyncContext ctx, TableSyncResult result) throws SQLException {
+        List<DroppedIndex> dropped = List.of();
+        try {
+            if (result.initialLoad && properties.isFullLoadDropIndexes()
+                    && supportsIndexRebuild(ctx)) {
+                dropped = dropNonUniqueIndexes(targetConn, ctx, targetTable);
+            }
+            return doFullLoad(sourceConn, targetConn, table, targetTable, strategy, ctx, result);
+        } finally {
+            if (!dropped.isEmpty()) {
+                recreateIndexes(targetConn, ctx, targetTable, dropped);
+            }
+        }
+    }
+
+    private TableSyncResult doFullLoad(Connection sourceConn, Connection targetConn,
+                                       TableMeta table, String targetTable,
+                                       CursorStrategy strategy,
+                                       SyncContext ctx, TableSyncResult result) throws SQLException {
         // Statistics-only estimate, captured once at the start of the load and persisted by
         // the engine for the progress percentage. A missing statistics row leaves it null;
         // never fall back to COUNT(*) here, because that would put a full scan on the load's
@@ -1169,6 +1199,143 @@ public class DataSyncService {
             }
         }
         return result;
+    }
+
+    /** A secondary index removed for the duration of one full load. */
+    private record DroppedIndex(String schema, String name, String definition) {
+    }
+
+    private static boolean supportsIndexRebuild(SyncContext ctx) {
+        DatabaseType type = ctx.effectiveTargetType();
+        return type == DatabaseType.POSTGRESQL || type == DatabaseType.KINGBASE;
+    }
+
+    /**
+     * Drops every non-unique, non-primary, non-exclusion index of an ordinary table for this
+     * load. Best-effort: a failed drop is logged and the load proceeds with whatever indexes
+     * remain. The returned list is the set of drops that actually succeeded, so the finally
+     * block only recreates those. Uses a fresh provider connection when one exists, so the
+     * DDL cannot inherit an aborted transaction from the caller's target connection.
+     */
+    private List<DroppedIndex> dropNonUniqueIndexes(Connection targetConn, SyncContext ctx,
+                                                    String targetTable) {
+        List<DroppedIndex> dropped = new ArrayList<>();
+        Connection conn = null;
+        boolean borrowed = false;
+        try {
+            conn = openIndexDdlConnection(targetConn, ctx);
+            borrowed = conn != targetConn;
+            String schema = ctx.getTargetSchema();
+            if (schema != null && !schema.isBlank()) {
+                conn.setSchema(schema);
+            }
+            List<DroppedIndex> found = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT n.nspname, ic.relname, pg_get_indexdef(i.indexrelid)"
+                            + " FROM pg_index i"
+                            + " JOIN pg_class ic ON ic.oid = i.indexrelid"
+                            + " JOIN pg_namespace n ON n.oid = ic.relnamespace"
+                            + " JOIN pg_class tc ON tc.oid = i.indrelid"
+                            + " WHERE i.indrelid = to_regclass(?)"
+                            // relkind 'r' = ordinary table. A partitioned table's index cannot
+                            // be rebuilt from the parent definition alone.
+                            + " AND tc.relkind = 'r'"
+                            + " AND NOT i.indisprimary"
+                            + " AND NOT i.indisunique"
+                            + " AND NOT i.indisexclusion")) {
+                ps.setString(1, ctx.getTargetDialect().qualify(schema, targetTable));
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        String definition = rs.getString(3);
+                        if (definition != null) {
+                            found.add(new DroppedIndex(rs.getString(1), rs.getString(2),
+                                    definition));
+                        }
+                    }
+                }
+            }
+            for (DroppedIndex index : found) {
+                String dropSql = "DROP INDEX IF EXISTS "
+                        + ctx.getTargetDialect().qualify(index.schema(), index.name());
+                try (Statement st = conn.createStatement()) {
+                    st.execute(dropSql);
+                    dropped.add(index);
+                } catch (SQLException e) {
+                    log.warn("Could not drop index {} on {} before the full load: {}",
+                            index.name(), targetTable, e.getMessage());
+                }
+            }
+            if (!dropped.isEmpty()) {
+                log.info("Dropped {} secondary index(es) on {} for this full load;"
+                                + " recreating them afterwards", dropped.size(), targetTable);
+            }
+        } catch (SQLException e) {
+            log.warn("Could not inspect indexes on {} ({}); the full load keeps them",
+                    targetTable, e.getMessage());
+        } finally {
+            if (borrowed) {
+                closeQuietly(conn);
+            }
+        }
+        return dropped;
+    }
+
+    /**
+     * Recreates the indexes dropped by {@link #dropNonUniqueIndexes}. Failures are logged at
+     * error level with the original {@code CREATE INDEX} statement: the table stays usable
+     * but without that index, and only an operator can rebuild it.
+     */
+    private void recreateIndexes(Connection targetConn, SyncContext ctx, String targetTable,
+                                 List<DroppedIndex> indexes) {
+        Connection conn = null;
+        boolean borrowed = false;
+        try {
+            conn = openIndexDdlConnection(targetConn, ctx);
+            borrowed = conn != targetConn;
+            String schema = ctx.getTargetSchema();
+            if (schema != null && !schema.isBlank()) {
+                conn.setSchema(schema);
+            }
+            for (DroppedIndex index : indexes) {
+                try (Statement st = conn.createStatement()) {
+                    st.execute(index.definition());
+                    log.info("Recreated index {} on {}", index.name(), targetTable);
+                } catch (SQLException e) {
+                    log.error("Could not recreate index {} on {}. Run manually: {} ({})",
+                            index.name(), targetTable, index.definition(), e.getMessage());
+                }
+            }
+        } catch (SQLException e) {
+            log.error("Could not connect to recreate {} index(es) on {}. Run manually: {} ({})",
+                    indexes.size(), targetTable,
+                    indexes.stream().map(DroppedIndex::definition).toList(), e.getMessage());
+        } catch (RuntimeException e) {
+            // Never let a rebuild defect mask the load's own outcome; the definitions above
+            // are enough for an operator to restore what was dropped.
+            log.error("Unexpected failure recreating {} index(es) on {}. Run manually: {}",
+                    indexes.size(), targetTable,
+                    indexes.stream().map(DroppedIndex::definition).toList(), e);
+        } finally {
+            if (borrowed) {
+                closeQuietly(conn);
+            }
+        }
+    }
+
+    /**
+     * A fresh provider connection for index DDL; the caller's target connection is only a
+     * fallback for hand-built contexts (unit tests, ad-hoc callers) that have no provider.
+     */
+    private static Connection openIndexDdlConnection(Connection fallback, SyncContext ctx)
+            throws SQLException {
+        ConnectionProvider provider = ctx.getConnectionProvider();
+        if (provider != null && ctx.getTargetConfig() != null) {
+            Connection conn = provider.openWaiting(ctx.getTargetConfig());
+            if (conn != null) {
+                return conn;
+            }
+        }
+        return fallback;
     }
 
     /**

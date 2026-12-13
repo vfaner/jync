@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.Test;
 
+import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 
@@ -30,5 +31,29 @@ class DataSourceManagerDriverPropsTest {
         assertThat(DataSourceManager.driverProperties(config(DatabaseType.MYSQL))).isEmpty();
         assertThat(DataSourceManager.driverProperties(config(DatabaseType.MONGODB)))
                 .containsEntry("database", "db1");
+    }
+
+    @Test
+    void loadDataEnablesLocalInfileThroughTheDriverProperty() {
+        DataSourceManager manager = new DataSourceManager(null, null, new SyncProperties());
+        assertThat(manager.connectionProperties(config(DatabaseType.MYSQL)))
+                .containsEntry("allowLoadLocalInfile", "true");
+        // MariaDB's lineage (MariaDB, OceanBase) spells the key differently.
+        assertThat(manager.connectionProperties(config(DatabaseType.MARIADB)))
+                .containsEntry("allowLocalInfile", "true");
+        assertThat(manager.connectionProperties(config(DatabaseType.OCEANBASE)))
+                .containsEntry("allowLocalInfile", "true");
+        // Other families never receive either key.
+        assertThat(manager.connectionProperties(config(DatabaseType.ORACLE)))
+                .doesNotContainKeys("allowLoadLocalInfile", "allowLocalInfile");
+    }
+
+    @Test
+    void disablingTheLoadDataFastPathStopsInjectingTheProperty() {
+        SyncProperties properties = new SyncProperties();
+        properties.setMysqlLoadDataBaseline(false);
+        DataSourceManager manager = new DataSourceManager(null, null, properties);
+        assertThat(manager.connectionProperties(config(DatabaseType.MYSQL)))
+                .doesNotContainKey("allowLoadLocalInfile");
     }
 }

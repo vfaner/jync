@@ -118,7 +118,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.row-count-job-timeout-seconds` | `600` | 精确行数后台任务的总预算（源 + 目标共享）；大表可调大 |
 | `sync.crypto-password` / `crypto-salt` | 留空自动生成 | 连接密码与告警地址的加密密钥 |
 | `sync.mssql-bulk-baseline` | `true` | SQL Server 的 SQLServerBulkCopy 快路径：同步基线（首趟 INSERT 捷径、有主键）与 ETL 的 APPEND 写入（不可续跑、列未裁剪）共用；precision/scale 取自目标列参数元数据，驱动答不上来整体回退批量（绝不发 0/0 截断 DECIMAL）；仅 mssql-jdbc 连接生效。**同步基线的流式大字段不再排除**：按 `sync.mssql-bulk-stream-lob-max-bytes` 物化，超限值落盘后该表余下行走批量；ETL 的 APPEND 写入仍要求无流式 LOB 列 |
-| `sync.mysql-load-data-baseline` | `true` | MySQL 族空目标全量的 `LOAD DATA LOCAL INFILE` 快路径：行渲染成本地 TSV，一条语句交给服务端解析；非空目标则在暂存表上使用它，再 `ON DUPLICATE KEY UPDATE` 合并。驱动 URL 已带 `allowLoadLocalInfile`/`allowLocalInfile`，服务端需 `local_infile=ON`；二进制列、带时区的时间列和流式 LOB 会留在批量路径；任何失败自动回落批量 INSERT。关闭即强制批量 |
+| `sync.mysql-load-data-baseline` | `true` | MySQL 族空目标全量的 `LOAD DATA LOCAL INFILE` 快路径：行渲染成本地 TSV，一条语句交给服务端解析；非空目标则在暂存表上使用它，再 `ON DUPLICATE KEY UPDATE` 合并。连接池按驱动族注入 `allowLoadLocalInfile`（Connector/J 系）或 `allowLocalInfile`（MariaDB / OceanBase）驱动属性（URL 里仍被安全过滤拒绝，用户 extraParams 也加不进去），服务端需 `local_infile=ON`；二进制列、带时区的时间列和流式 LOB 会留在批量路径；任何失败自动回落批量 INSERT。关闭即强制批量 |
 | `sync.mssql-bulk-stream-lob-max-bytes` | `8388608` | BulkCopy 单个流式值最多物化多少字节（TEXT 按字符计）；超过上限的值落盘后回落到批量 upsert。0 = 流式字段一律不物化（含流式字段的表不进入 BulkCopy） |
 | `sync.mssql-bulk-segment-bytes` | `67108864` | BulkCopy 段缓冲累计到该字节数就提前提交（除批次行数外的第二道切段条件）；0 = 只按批次行数切段 |
 | `sync.oracle-direct-path-baseline` | `true` | Oracle 首趟 INSERT（同步基线与 ETL 的 APPEND）附加 `APPEND_VALUES` 直接路径提示：绕过缓冲区缓存直写高水位线之上，大表快数倍；提示建议性、不适用的形状自动回落。**直接路径跳过 INSERT 触发器并在提交前持表级排他锁**，目标表带触发器时请关闭；仅原生 Oracle 预置生效（达梦同族语义不同，保持批量） |
@@ -127,6 +127,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.pg-copy-segment-bytes` | `67108864` | 一个 COPY 段渲染出的 CSV 达到该字节数就提前提交，而不只按批次行数切段；宽行/大字段表据此压低段内存。0 = 只按批次行数切段 |
 | `sync.bulk-merge-baseline` | `false` | **非空目标**的全量装载（PostgreSQL / KingbaseES（PG 兼容模式）/ MySQL / Oracle / 达梦 / SQL Server 目标）：先写一张从目标克隆列、无键无索引的暂存表，再用一条集合语句合并进目标——PostgreSQL / KingbaseES 为 COPY + `ON CONFLICT (主键) DO UPDATE`，MySQL 为批量 INSERT + `ON DUPLICATE KEY UPDATE`，Oracle / 达梦 / SQL Server 为批量插入（SQL Server 走 BulkCopy）+ `MERGE`。默认关闭；需要目标账号有 CREATE/DROP 权限，失败自动回落原有批量 upsert。PostgreSQL / KingbaseES / Oracle / 达梦 / SQL Server 的非主键唯一约束冲突仍会报错；MySQL 的 `ON DUPLICATE KEY` 会命中任意唯一键（与其逐行 upsert 同语义）。项目详情 →「全量加载性能」可按任务覆盖（仅目标为 PG / Kingbase / MySQL / Oracle / 达梦 / SQL Server 时显示；留空跟随此处默认） |
 | `sync.bulk-merge-min-rows` | `50000` | 表估算行数低于该值时维持批量 upsert，不为小表建暂存表；`0` = 不做行数门槛 |
+| `sync.full-load-drop-indexes` | `false` | 首次全量装载期间临时删除目标表（仅 **PostgreSQL / KingbaseES**）的**非唯一、非主键、非排他**二级索引，装载结束后按 `pg_get_indexdef` 返回的原文重建，省去大表基线逐行维护二级索引的开销。唯一索引（含 upsert 匹配的主键）与分区表始终不动，装载期间约束语义不变。需要目标账号是表的属主；删除或重建失败不会让装载失败，重建失败会在 ERROR 日志里给出可直接执行的 `CREATE INDEX` 原文，需要人工补建。只作用于首次全量，后续增量与 full-compare 轮次不触发 |
 | Oracle 预置连接 | `oracle.jdbc.implicitStatementCacheSize=50` | 隐式 PreparedStatement 缓存，省 CDC apply/轮询的重复软解析（纯客户端） |
 | SQL Server 预置 URL | 带 `sendStringParametersAsUnicode=false` | 字符串参数按 varchar 发送，varchar 游标/键列比较不走隐式 nvarchar 转换（避免索引扫描） |
 | MySQL 系预置 URL | 带 `rewriteBatchedStatements=true` 与 `cachePrepStmts=true&prepStmtCacheSize=64` | 批写折多行 VALUES + 客户端语句缓存；跨广域网的源可在 extraParams 加 `compressionAlgorithms=zstd,deflate` 启 wire 压缩（局域网不建议：CPU 换不到带宽） |
