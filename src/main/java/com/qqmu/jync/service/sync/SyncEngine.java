@@ -449,7 +449,13 @@ public class SyncEngine {
         // probes are always read — the data phase needs those.
         boolean repairRun = ctx.getRepairTables() != null;
         boolean foreignKeys = dataPhaseNeedsForeignKeys(ctx);
+        String sourceIdentity = ctx.getSourceConfig() == null ? ""
+                : ctx.getSourceConfig().getId() + ":" + ctx.getSourceConfig().getHost() + ":"
+                    + ctx.getSourceConfig().getPort() + ":"
+                    + ctx.getSourceConfig().getDatabaseName() + ":"
+                    + ctx.getSourceConfig().getCustomUrl();
         String fingerprint = ctx.getSourceReader().getClass().getName() + "|"
+                + sourceIdentity + "|"
                 + ctx.getSourceSchema() + "|" + ctx.getConfig().isSyncStructure() + "|"
                 + ctx.getConfig().isSyncViews() + "|" + ctx.getConfig().isSyncProcedures()
                 + "|" + foreignKeys + "|" + tables + "|" + views + "|" + procs;

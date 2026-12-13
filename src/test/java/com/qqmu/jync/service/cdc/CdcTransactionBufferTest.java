@@ -225,6 +225,22 @@ class CdcTransactionBufferTest {
         assertThat(tx.partialUpserts()).doesNotContainKey(refreshed);
     }
 
+
+    @Test
+    void aFullImageKeepsItsOriginalBindingAcrossARefresh() {
+        CdcTableBinding stale = binding("orders");
+        CdcTableBinding refreshed = binding("orders");
+        CdcTransactionBuffer tx = new CdcTransactionBuffer();
+        tx.upsert(stale, row(1L, "old-column-set"));
+
+        tx.rebind(stale, refreshed);
+
+        // A full image buffered before an ADD COLUMN lacks the new column; moving it to the
+        // refreshed binding would bind that column as NULL.
+        assertThat(tx.fullUpserts().get(stale)).hasSize(1);
+        assertThat(tx.fullUpserts()).doesNotContainKey(refreshed);
+    }
+
     // —— 部分行(未变化的 TOAST 列不在流里) ——
 
     private static Map<String, Object> partialRow(long id, String name) {

@@ -752,8 +752,8 @@ public class DataSourceManager {
 
     /**
      * The local-infile property name of a MySQL-family driver: Connector/J and its forks
-     * spell it {@code allowLoadLocalInfile}; the MariaDB lineage (MariaDB, OceanBase) uses
-     * {@code allowLocalInfile}. Null for every other driver.
+     * (including OceanBase's Connector/J fork) spell it {@code allowLoadLocalInfile};
+     * only the MariaDB driver uses {@code allowLocalInfile}. Null for every other driver.
      */
     static String localInfilePropertyName(DatabaseConfig config) {
         if (config == null) {

@@ -276,6 +276,75 @@ class DataSyncServiceBulkMergeMssqlIT {
         }
     }
 
+
+    /** A VARCHAR source into an NVARCHAR target must keep non-codepage characters. */
+    @Test
+    void unicodeValuesReachAnNvarcharTarget() throws Exception {
+        SyncProperties properties = new SyncProperties();
+        properties.setChunkSize(0);
+        SyncConfig config = new SyncConfig();
+        config.setSyncData(true);
+        config.setObjectSelectionExplicit(true);
+        config.setTables(new LinkedHashSet<>(List.of("UNI")));
+        DatabaseConfig targetConfig = new DatabaseConfig();
+        targetConfig.setType(DatabaseType.SQLSERVER);
+        Project project = new Project();
+        project.setId(11L);
+        SyncContext ctx = SyncContext.builder()
+                .project(project)
+                .config(config)
+                .sourceDialect(new GenericSqlDialect())
+                .targetDialect(new SqlServerDialect())
+                .targetConfig(targetConfig)
+                .targetType(DatabaseType.SQLSERVER)
+                .batchSize(50)
+                .build();
+
+        try (Connection src = DriverManager.getConnection(
+                "jdbc:h2:mem:mssql_unicode_src;DB_CLOSE_DELAY=-1", "sa", "");
+             Connection tgt = DriverManager.getConnection(MSSQL.getJdbcUrl(),
+                     MSSQL.getUsername(), MSSQL.getPassword())) {
+            try (Statement st = src.createStatement()) {
+                st.execute("CREATE TABLE UNI (ID BIGINT PRIMARY KEY, NAME VARCHAR(64))");
+                st.execute("INSERT INTO UNI VALUES (1, '宝宝😀')");
+            }
+            try (Statement st = tgt.createStatement()) {
+                st.execute("IF OBJECT_ID(N'[UNI]', N'U') IS NOT NULL DROP TABLE [UNI]");
+                st.execute("CREATE TABLE [UNI] ([ID] BIGINT PRIMARY KEY,"
+                        + " [NAME] NVARCHAR(64))");
+
+                DataSyncService service = new DataSyncService(properties,
+                        org.mockito.Mockito.mock(ChunkCheckpointRepository.class));
+                DataSyncService.TableSyncResult result = service.syncTable(
+                        src, tgt, uniMeta(),
+                        CursorStrategy.identity("ID", java.sql.Types.BIGINT,
+                                "numeric primary key"),
+                        new SyncProgress(), ctx);
+                assertThat(result.isSuccess()).as(result.getError()).isTrue();
+
+                try (ResultSet rs = st.executeQuery("SELECT [NAME] FROM [UNI] WHERE [ID] = 1")) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getString(1)).isEqualTo("宝宝😀");
+                }
+            }
+        }
+    }
+
+    private static TableMeta uniMeta() {
+        com.qqmu.jync.dto.meta.TableMeta table = new com.qqmu.jync.dto.meta.TableMeta();
+        table.setName("UNI");
+        com.qqmu.jync.dto.meta.ColumnMeta id = new com.qqmu.jync.dto.meta.ColumnMeta();
+        id.setName("ID");
+        id.setJdbcType(java.sql.Types.BIGINT);
+        com.qqmu.jync.dto.meta.ColumnMeta name = new com.qqmu.jync.dto.meta.ColumnMeta();
+        name.setName("NAME");
+        name.setJdbcType(java.sql.Types.VARCHAR);
+        table.getColumns().add(id);
+        table.getColumns().add(name);
+        table.getPrimaryKeys().add("ID");
+        return table;
+    }
+
     private static TableMeta idtMeta() {
         com.qqmu.jync.dto.meta.TableMeta table = new com.qqmu.jync.dto.meta.TableMeta();
         table.setName("IDT");

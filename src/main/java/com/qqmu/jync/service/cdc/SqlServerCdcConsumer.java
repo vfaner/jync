@@ -1007,11 +1007,12 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                     String startLsn = rs.getString(1);
                     if (!startLsn.equals(currentTx)) {
                         if (budget.spent()) {
-                            // A new transaction and the budget is spent: stop here. The fold
-                            // holds whole transactions only, so everything above `currentTx`
-                            // is re-read next cycle — the row just fetched is dropped, not
-                            // half-folded.
-                            resumeAt = currentTx;
+                            // The budget is shared across capture instances. This instance
+                            // may start with it already spent: `currentTx` is null then, and
+                            // returning null would claim the WHOLE window was read, letting
+                            // the drain advance the watermark past rows this instance never
+                            // scanned. Bound at the incoming from_lsn instead.
+                            resumeAt = currentTx != null ? currentTx : fromBind;
                             break;
                         }
                         currentTx = startLsn;

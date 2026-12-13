@@ -128,8 +128,9 @@ final class CdcTransactionBuffer {
      * new object. Without this, one primary key can sit in two buckets: the fold misses the
      * pair and the apply order (full upserts, then partial upserts, then deletes) applies
      * the older image after the newer one — reverting columns, or deleting a row the source
-     * still has. Deletes and partial upserts are both moved; when the refreshed binding
-     * already holds the key, that newer image wins and the stale one is discarded.
+     * still has. Only partial (update-only) images and deletes move; a full image keeps its
+     * original column set. When the refreshed binding already holds the key, that newer
+     * image wins and the stale one is discarded.
      */
     void rebind(CdcTableBinding from, CdcTableBinding to) {
         if (from == null || to == null || from == to) {
@@ -140,28 +141,38 @@ final class CdcTransactionBuffer {
     }
 
     private void moveUpserts(CdcTableBinding from, CdcTableBinding to) {
-        Map<List<Object>, Map<String, Object>> moved = upserts.get(from);
-        if (moved == null || moved.isEmpty()) {
+        Map<List<Object>, Map<String, Object>> stale = upserts.get(from);
+        Set<List<Object>> stalePartials = partialUpsertKeys.get(from);
+        if (stale == null || stale.isEmpty()
+                || stalePartials == null || stalePartials.isEmpty()) {
+            // Full images keep their original binding on purpose: one buffered before a
+            // mid-transaction ADD COLUMN lacks the new column, and moving it would bind
+            // that column as NULL. Only update-only (partial) images must move, because
+            // they are applied after the full ones and would otherwise hit a stale binding.
             return;
         }
-        upserts.remove(from);
         Map<List<Object>, Map<String, Object>> destination =
                 upserts.computeIfAbsent(to, k -> new LinkedHashMap<>());
-        Set<List<Object>> stalePartials = partialUpsertKeys.get(from);
         Set<List<Object>> destinationPartials = null;
-        for (Map.Entry<List<Object>, Map<String, Object>> entry : moved.entrySet()) {
-            if (destination.containsKey(entry.getKey())) {
+        for (List<Object> key : new ArrayList<>(stalePartials)) {
+            Map<String, Object> row = stale.get(key);
+            stale.remove(key);
+            stalePartials.remove(key);
+            if (row == null || destination.containsKey(key)) {
                 continue;           // a newer image under the refreshed binding wins
             }
-            destination.put(entry.getKey(), entry.getValue());
-            if (stalePartials != null && stalePartials.contains(entry.getKey())) {
-                if (destinationPartials == null) {
-                    destinationPartials = partialKeys(to);
-                }
-                destinationPartials.add(entry.getKey());
+            destination.put(key, row);
+            if (destinationPartials == null) {
+                destinationPartials = partialKeys(to);
             }
+            destinationPartials.add(key);
         }
-        partialUpsertKeys.remove(from);
+        if (stalePartials.isEmpty()) {
+            partialUpsertKeys.remove(from);
+        }
+        if (stale.isEmpty()) {
+            upserts.remove(from);
+        }
     }
 
     private void moveDeletes(CdcTableBinding from, CdcTableBinding to) {

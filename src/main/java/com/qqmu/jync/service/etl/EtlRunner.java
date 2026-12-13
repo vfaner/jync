@@ -1318,7 +1318,7 @@ public class EtlRunner {
         }
         try {
             SqlServerBulkCopyBridge.bulkCopyRows(target, qualifiedTable, columns, types,
-                    precisionScale, rows, properties.getCopyTimeoutSeconds());
+                    precisionScale, rows, properties.getCopyTimeoutSeconds(), false, false);
         } catch (Exception e) {
             log.warn("ETL task {} SQL Server bulk-copy segment failed; replaying {} buffered "
                     + "row(s) through the batched insert: {}", task.getId(), buffered.size(),

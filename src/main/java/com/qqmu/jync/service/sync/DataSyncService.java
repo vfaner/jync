@@ -185,6 +185,9 @@ public class DataSyncService {
      * Same window as the guard verdicts: a stale answer degrades to the bytea bind every
      * earlier release did unconditionally.
      */
+    /** Target columns SQL Server stores as NVARCHAR/NCHAR, cached per table. */
+    private final Map<String, CachedBlobColumns> unicodeTextColumnsByTable =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, CachedBlobColumns> blobColumnsByTable =
             new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -728,6 +731,7 @@ public class DataSyncService {
         guardVerdicts.keySet().removeIf(key -> key.startsWith(pipePrefix));
         cursorScales.keySet().removeIf(key -> key.startsWith(pipePrefix));
         blobColumnsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
+        unicodeTextColumnsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
         copyLatches.keySet().removeIf(key -> key.startsWith(pipePrefix));
         sentinelCursorNotices.removeIf(key -> key.startsWith(pipePrefix));
     }
@@ -3329,6 +3333,24 @@ public class DataSyncService {
                     }
                 }
 
+                // SQL Server presets bind strings as varchar (sendStringParametersAsUnicode
+                // = false) to keep varchar predicates index-seekable. A string bound into an
+                // NVARCHAR column would then be encoded in the database codepage and lose
+                // characters outside it, so the bind type comes from the TARGET column.
+                if (ctx.getTargetConfig() != null
+                        && ctx.getTargetConfig().effectiveType() == DatabaseType.SQLSERVER) {
+                    Set<String> unicode = unicodeTextColumns(targetConn, ctx, targetTable);
+                    if (!unicode.isEmpty()) {
+                        for (int i = 0; i < sqlColumns.size(); i++) {
+                            String column = sqlColumns.get(i);
+                            if (unicode.contains(column.toUpperCase(java.util.Locale.ROOT))
+                                    && isTextBindType(typeByColumn.get(column))) {
+                                typeByColumn.put(column, Types.NVARCHAR);
+                            }
+                        }
+                    }
+                }
+
                 // A table an external migration tool created keeps the tool's types, typically
                 // Oracle-flavoured blob columns. The JDBC type code is binary for both blob and
                 // bytea, so only the catalog tells them apart — and the driver declares a
@@ -3709,6 +3731,7 @@ public class DataSyncService {
         guardVerdicts.keySet().removeIf(key -> key.startsWith(prefix));
         cursorScales.keySet().removeIf(key -> key.startsWith(prefix));
         blobColumnsByTable.keySet().removeIf(key -> key.startsWith(prefix));
+        unicodeTextColumnsByTable.keySet().removeIf(key -> key.startsWith(prefix));
         if (targetColumnSpellings.size() != before) {
             log.info("Dropped the cached column spellings of {} after the target rejected them;"
                     + " the next cycle re-reads the catalog", targetTable);
@@ -3935,6 +3958,45 @@ public class DataSyncService {
         }
         blobColumnsByTable.put(key, new CachedBlobColumns(names, now));
         return names;
+    }
+
+    /** Target NVARCHAR/NCHAR columns, cached like the A-compatibility blob set. */
+    private Set<String> unicodeTextColumns(Connection targetConn, SyncContext ctx,
+                                           String targetTable) {
+        String key = ctx.projectId() + "|" + ctx.getTargetSchema() + "|"
+                + targetTable.toUpperCase(java.util.Locale.ROOT) + "|" + targetDbId(ctx);
+        long now = System.currentTimeMillis();
+        CachedBlobColumns cached = unicodeTextColumnsByTable.get(key);
+        if (cached != null && now - cached.at() < GUARD_VERDICT_TTL_MS) {
+            return cached.names();
+        }
+        Set<String> names = new HashSet<>();
+        try (ResultSet rs = targetConn.getMetaData().getColumns(null,
+                ctx.getTargetSchema(), targetTable, "%")) {
+            while (rs.next()) {
+                int type = rs.getInt("DATA_TYPE");
+                if (type == Types.NCHAR || type == Types.NVARCHAR
+                        || type == Types.LONGNVARCHAR || type == Types.NCLOB) {
+                    String name = rs.getString("COLUMN_NAME");
+                    if (name != null) {
+                        names.add(name.toUpperCase(java.util.Locale.ROOT));
+                    }
+                }
+            }
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not read the target string types of {} ({}); string bindings"
+                    + " keep the source type", targetTable, e.toString());
+        }
+        unicodeTextColumnsByTable.put(key, new CachedBlobColumns(Set.copyOf(names), now));
+        return names;
+    }
+
+    /** Character bind types a SQL Server NVARCHAR/NCHAR target must receive as Unicode. */
+    private static boolean isTextBindType(Integer type) {
+        return type != null && (type == Types.CHAR || type == Types.VARCHAR
+                || type == Types.LONGVARCHAR || type == Types.CLOB
+                || type == Types.NCHAR || type == Types.NVARCHAR
+                || type == Types.LONGNVARCHAR || type == Types.NCLOB);
     }
 
     /**
@@ -4329,7 +4391,7 @@ public class DataSyncService {
             SqlServerBulkCopyBridge.bulkCopyRows(targetConn,
                     mssqlQualified(ctx.getTargetSchema(), targetTable), sqlColumns,
                     typeByColumn, precisionScaleByColumn, buffered,
-                    properties.getCopyTimeoutSeconds());
+                    properties.getCopyTimeoutSeconds(), true, true);
             stats.inserted += buffered.size();
         } catch (Exception e) {
             if (!targetConn.getAutoCommit()) {
@@ -4645,6 +4707,7 @@ public class DataSyncService {
      */
     static boolean materializeCopyLobs(Map<String, Object> row, List<String> columns,
                                        long maxBytes, Path spillDir) throws SQLException {
+        boolean allMaterialized = true;
         for (String column : columns) {
             Object value = row.get(column);
             if (!(value instanceof LobValue lob)) {
@@ -4652,13 +4715,18 @@ public class DataSyncService {
             }
             if (maxBytes <= 0) {
                 // Materialization is switched off: leave even a one-shot stream unconsumed
-                // so the batched path can bind it directly.
+                // so the batched path can bind it directly. The COPY gate keeps streamed
+                // tables out of this path when the knob is 0.
                 return false;
             }
             try {
                 if (lob.replayable()) {
                     if (lob.length() < 0 || lob.length() > maxBytes) {
-                        return false;
+                        // Replayable and over the cap: safe to bind later, but the CSV line
+                        // cannot carry it. Keep scanning: a one-shot value in a later column
+                        // must still be spilled before the cursor moves.
+                        allMaterialized = false;
+                        continue;
                     }
                     Object materialized = readLobFully(lob);
                     lob.release();
@@ -4667,7 +4735,7 @@ public class DataSyncService {
                     Object materialized = readOrSpillLob(lob, maxBytes, spillDir);
                     row.put(column, materialized);
                     if (materialized instanceof LobValue) {
-                        return false;
+                        allMaterialized = false;
                     }
                 }
             } catch (IOException e) {
@@ -4675,7 +4743,7 @@ public class DataSyncService {
                         + " for COPY", e);
             }
         }
-        return true;
+        return allMaterialized;
     }
 
     /** Reads a replayable value whose size is already known to be within the cap. */
@@ -4803,6 +4871,10 @@ public class DataSyncService {
         // doomed COPY twice on every page.
         CopyLatch latch = copyLatch;
         long renderedBytes = 0L;
+        // After the latch breaks nothing is rendered, so the CSV byte count stops moving.
+        // Count the buffered (materialized/spilled) row bytes instead, or the now-20000-row
+        // segment cap would hold thousands of large values in heap before flushing.
+        long bufferedBytes = 0L;
         long lobMaxBytes = properties.getPgCopyStreamLobMaxBytes();
         long segmentBytes = properties.getPgCopySegmentBytes();
         // Only a streamed column can hand the renderer a LobValue. Skipping the scan on
@@ -4836,6 +4908,7 @@ public class DataSyncService {
                     latch.breakCopy("a streamed LOB value exceeds"
                             + " sync.pg-copy-stream-lob-max-bytes or is not replayable");
                     renderedBytes = 0L;
+                    bufferedBytes += rowBytes(row, copyColumns);
                     if (stagingMode) {
                         throw new StagingFallbackException("staging COPY could not"
                                 + " materialize a streamed value: " + latch.breakReason());
@@ -4845,17 +4918,20 @@ public class DataSyncService {
                     log.warn("PG COPY disabled for project {}: {}", ctx.projectId(),
                             latch.breakReason());
                 }
+            } else {
+                bufferedBytes += rowBytes(row, copyColumns);
             }
             buffered.add(row);
             row = newRow(spare);
             stats.read++;
             if (buffered.size() >= batchSize
-                    || (segmentBytes > 0 && renderedBytes >= segmentBytes)) {
+                    || (segmentBytes > 0 && renderedBytes + bufferedBytes >= segmentBytes)) {
                 boolean attempted = !latch.broken();
                 boolean ok = flushCopySegment(targetConn, copySql, upsertSql, lines, buffered,
                         spare, bindOrder, typeByColumn, stats, ctx, throughput, commitEachBatch,
                         latch.broken(), latch, stagingMode);
                 renderedBytes = 0L;
+                bufferedBytes = 0L;
                 if (attempted) {
                     if (ok) {
                         latch.recordSuccess();
@@ -5290,8 +5366,17 @@ public class DataSyncService {
                 // the difference (the cursor advances past it afterwards). Reload from the
                 // start; upserts absorb the overlap.
                 long expected = alreadyCopied;
-                long actual = countSourceAtOrBelowKey(sourceConn, table, strategy,
-                        lastPk.get(0), ctx);
+                long actual;
+                try {
+                    actual = countSourceAtOrBelowKey(sourceConn, table, strategy,
+                            lastPk.get(0), ctx, properties.getQueryTimeoutSeconds());
+                } catch (SQLException e) {
+                    // The check is protective, not required: a transient count failure must
+                    // not fail a table whose checkpoint is still usable.
+                    log.warn("Could not validate the resume boundary of {} ({}); resuming"
+                            + " from the kept checkpoint", table.getName(), e.getMessage());
+                    actual = expected;
+                }
                 if (actual != expected) {
                     log.warn("Chunked full load of {} resumes at key {} but the source holds"
                                     + " {} row(s) at or below it (checkpointed {}); reloading"
@@ -5386,7 +5471,8 @@ public class DataSyncService {
      */
     private static long countSourceAtOrBelowKey(Connection sourceConn, TableMeta table,
                                                 CursorStrategy strategy, Object key,
-                                                SyncContext ctx) throws SQLException {
+                                                SyncContext ctx, int timeoutSeconds)
+            throws SQLException {
         SqlDialect dialect = ctx.getSourceDialect();
         String pk = table.getPrimaryKeys().get(0);
         int type = table.getColumns().stream()
@@ -5398,6 +5484,7 @@ public class DataSyncService {
                 + " WHERE " + dialect.quoteIdentifier(pk) + " <= "
                 + dialect.comparisonPlaceholder(type, key);
         try (PreparedStatement ps = sourceConn.prepareStatement(sql)) {
+            JdbcUtil.applyQueryTimeout(ps, timeoutSeconds);
             JdbcRowMapper.bindParameter(ps, 1, key, dialect);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();

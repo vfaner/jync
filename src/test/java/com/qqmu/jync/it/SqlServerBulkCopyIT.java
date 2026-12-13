@@ -69,7 +69,7 @@ class SqlServerBulkCopyIT {
             two.put("amt", null);
             two.put("ts", null);
             SqlServerBulkCopyBridge.bulkCopyRows(conn, "[dbo].[t]", columns, types,
-                    precisionScale, List.of(one, two), 60);
+                    precisionScale, List.of(one, two), 60, false, false);
             try (Statement st = conn.createStatement();
                  ResultSet rs = st.executeQuery(
                          "SELECT COUNT(*), SUM(CASE WHEN note IS NULL THEN 1 ELSE 0 END) FROM dbo.t")) {

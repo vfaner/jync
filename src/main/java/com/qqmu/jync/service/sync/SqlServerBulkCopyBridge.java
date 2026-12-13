@@ -96,19 +96,19 @@ public final class SqlServerBulkCopyBridge {
     public static void bulkCopyRows(Connection conn, String qualifiedTable, List<String> columns,
                              Map<String, Integer> typeByColumn,
                              Map<String, int[]> precisionScaleByColumn,
-                             List<Map<String, Object>> rows, int timeoutSeconds)
+                             List<Map<String, Object>> rows, int timeoutSeconds,
+                             boolean keepIdentity, boolean tableLock)
             throws Exception {
         Handles h = handles();
         Object copy = h.newCopy.newInstance(conn);
-        // KeepIdentity carries the source's explicit key values into an identity target;
-        // without it the driver drops identity-column mappings even under
-        // SET IDENTITY_INSERT ON and SQL Server generates new keys, so later upserts by
-        // source PK miss. TableLock is safe here: this writer only runs for an empty first
-        // load or a private staging table. The driver's 60 s default timeout is too short
-        // for a 64 MB segment over a slow link.
+        // The caller decides the identity/lock semantics: the sync baseline needs
+        // KeepIdentity (else identity-column mappings are dropped even under
+        // SET IDENTITY_INSERT ON) and owns an empty/staging table, while an ETL APPEND to a
+        // live table must let SQL Server generate keys and must not take a table lock.
+        // The driver's 60 s default timeout is too short for a 64 MB segment over a slow link.
         Object options = h.newOptions.newInstance();
-        h.setKeepIdentity.invoke(options, true);
-        h.setTableLock.invoke(options, true);
+        h.setKeepIdentity.invoke(options, keepIdentity);
+        h.setTableLock.invoke(options, tableLock);
         h.setBulkCopyTimeout.invoke(options, Math.max(0, timeoutSeconds));
         h.setBulkCopyOptions.invoke(copy, options);
         h.setDestination.invoke(copy, qualifiedTable);
