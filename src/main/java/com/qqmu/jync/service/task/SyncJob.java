@@ -113,6 +113,12 @@ public class SyncJob implements Job {
         }
         try {
             SyncTaskRunner.Outcome outcome = runner.runOnce(projectId, false);
+            if (outcome.kind() == SyncTaskRunner.Outcome.Kind.IDLE) {
+                finish(projectId, project, startedAt,
+                        "idle backoff: no changes since the last cycles; skipping this fire",
+                        false);
+                return;
+            }
             String detail = outcome.result()
                     .map(SyncResult::summary)
                     .orElse(outcome.kind() == SyncTaskRunner.Outcome.Kind.BUSY

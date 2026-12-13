@@ -11,8 +11,10 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import jakarta.annotation.PreDestroy;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.dto.SyncResult;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.repository.ProjectRepository;
@@ -92,6 +94,21 @@ public class SyncTaskRunner {
      */
     private final Map<Long, AtomicLong> stopEpochs = new ConcurrentHashMap<>();
 
+    /** Optional in unit-built runners; production injects the deployment defaults. */
+    @Autowired(required = false)
+    private SyncProperties properties;
+
+    /**
+     * Consecutive no-change scheduled cycles per project and the wall-clock time before the
+     * next scheduled fire is allowed to run. A manual "sync now" bypasses and resets it.
+     */
+    private record IdleBackoff(int idleCycles, long nextAllowedAt) {
+    }
+
+    private final Map<Long, IdleBackoff> idleBackoff = new ConcurrentHashMap<>();
+    private static final int IDLE_BACKOFF_AFTER_CYCLES = 3;
+    private static final long IDLE_BACKOFF_MAX_MS = 30_000L;
+
     public SyncTaskRunner(ProjectRepository projectRepository,
                           SyncContextFactory contextFactory,
                           SyncEngine syncEngine,
@@ -132,6 +149,15 @@ public class SyncTaskRunner {
         Project project = maybeProject.get();
         taskStore.ensureTask(project);
 
+        if (!coalesce) {
+            IdleBackoff state = idleBackoff.get(projectId);
+            if (state != null && System.currentTimeMillis() < state.nextAllowedAt()) {
+                // Idle project: skip this scheduled fire. The trigger still fires, but the
+                // cycle (metadata reads, MAX per table, lease bookkeeping) does not run.
+                return Outcome.idle();
+            }
+        }
+
         SyncResult result;
         try (SyncLockService.LockHandle lock = lockService.tryAcquire(projectId)) {
             if (lock == null) {
@@ -148,6 +174,7 @@ public class SyncTaskRunner {
                 return Outcome.queued();
             }
             result = execute(project, lock, null);
+            recordIdleBackoff(projectId, result, coalesce);
         }
         // 队列检查必须排在锁释放之后。持锁时检查的话，"检查为空 → 释放锁"这个窗口里到达的
         // 请求 tryAcquire 失败、入队，却再没有持锁者来消费它——条目会一直残留到该项目
@@ -360,10 +387,33 @@ public class SyncTaskRunner {
      * process restarts. The queue entry is the harmful one: if the id is reused, the new
      * project inherits a queued "ghost" cycle nobody asked for.
      */
+    /**
+     * After {@code after} consecutive successful no-change scheduled cycles, double the wait
+     * before the next scheduled fire up to the cap. A changed/failed cycle resets it; a manual
+     * click resets it and runs immediately.
+     */
+    private void recordIdleBackoff(Long projectId, SyncResult result, boolean manual) {
+        if (manual || result == null || !result.isSuccess() || result.hasChanges()) {
+            idleBackoff.remove(projectId);
+            return;
+        }
+        int idle = idleBackoff.containsKey(projectId)
+                ? idleBackoff.get(projectId).idleCycles() + 1 : 1;
+        long base = properties == null ? 2_000L : Math.max(1_000L, properties.getPollInterval());
+        long delay = base;
+        if (idle > IDLE_BACKOFF_AFTER_CYCLES) {
+            int doublings = Math.min(10, idle - IDLE_BACKOFF_AFTER_CYCLES);
+            delay = Math.min(IDLE_BACKOFF_MAX_MS, base << doublings);
+        }
+        idleBackoff.put(projectId,
+                new IdleBackoff(idle, System.currentTimeMillis() + delay));
+    }
+
     public void forget(Long projectId) {
         queuedReruns.remove(projectId);
         rerunAttempts.remove(projectId);
         stopEpochs.remove(projectId);
+        idleBackoff.remove(projectId);
         SyncJob.forgetProject(projectId);
     }
 
@@ -505,7 +555,7 @@ public class SyncTaskRunner {
     /** What became of a sync request. */
     public static final class Outcome {
 
-        public enum Kind { EXECUTED, QUEUED, BUSY, NO_PROJECT }
+        public enum Kind { EXECUTED, QUEUED, BUSY, NO_PROJECT, IDLE }
 
         private final Kind kind;
         private final SyncResult result;
@@ -517,6 +567,10 @@ public class SyncTaskRunner {
 
         static Outcome executed(SyncResult result) {
             return new Outcome(Kind.EXECUTED, result);
+        }
+
+        static Outcome idle() {
+            return new Outcome(Kind.IDLE, null);
         }
 
         static Outcome queued() {

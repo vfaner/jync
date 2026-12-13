@@ -25,6 +25,7 @@ import com.qqmu.jync.dto.ChangeEvent;
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.dto.SyncResult;
 import com.qqmu.jync.dto.TableContentAudit;
+import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.dto.meta.DatabaseMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.CaptureStrategy;
@@ -1056,6 +1057,9 @@ public class SyncEngine {
             long rows = table.getApproximateRowCount();
             CursorStrategy resolved = projectFullCompare ? null
                     : cursorResolver.resolve(table, ctx.getConfig());
+            if (resolved != null && resolved.getKind() == CursorStrategy.Kind.IDENTITY) {
+                warnUnverifiedAutoIdentity(ctx, table, resolved);
+            }
             boolean fullCompare = projectFullCompare
                     || (resolved != null
                         && resolved.getKind() == CursorStrategy.Kind.FULL_COMPARE);
@@ -1104,6 +1108,46 @@ public class SyncEngine {
                                 + " Consider incremental polling or log CDC.",
                         ctx.projectName(), table.getName(), rows, intervalMs, recommendedMs);
             }
+        }
+    }
+
+    /**
+     * Warns once when the auto-resolver took a single numeric primary key as the incremental
+     * cursor but the column is not flagged auto-increment. The key is only guaranteed
+     * monotonic when the database generates it; an application-assigned/non-monotonic id
+     * misses rows inserted below the watermark until the row-count audit reloads the table.
+     * Advisory only: auto-selection stays for compatibility (Oracle sequences are not
+     * reported as auto-increment), and an explicit cursor column in the project silences it.
+     */
+    private void warnUnverifiedAutoIdentity(SyncContext ctx, TableMeta table,
+                                            CursorStrategy strategy) {
+        List<String> pk = table.getPrimaryKeys();
+        if (pk == null || pk.size() != 1 || strategy.getColumn() == null
+                || !pk.get(0).equalsIgnoreCase(strategy.getColumn())) {
+            return;                  // not the single-PK identity fallback
+        }
+        String configured = ctx.getConfig() == null ? null
+                : ctx.getConfig().cursorColumnFor(table.getName());
+        if (configured != null && !configured.isBlank()) {
+            return;                  // explicitly chosen by the operator
+        }
+        ColumnMeta column = table.getColumns().stream()
+                .filter(c -> c.getName() != null
+                        && c.getName().equalsIgnoreCase(strategy.getColumn()))
+                .findFirst().orElse(null);
+        if (column == null || column.isAutoIncrement()) {
+            return;
+        }
+        String key = ctx.projectId() + ":"
+                + table.getName().toUpperCase(java.util.Locale.ROOT) + ":identity";
+        if (warnedOversizedFullCompare.add(key)) {
+            log.warn("Project '{}' uses the single numeric primary key '{}' of table '{}' as"
+                            + " its incremental cursor, but the column is not flagged"
+                            + " auto-increment. If the source assigns non-monotonic ids, rows"
+                            + " inserted below the watermark are missed until the row-count"
+                            + " audit reloads the table. Verify monotonicity, set an explicit"
+                            + " cursor column, or use log-based CDC.",
+                    ctx.projectName(), strategy.getColumn(), table.getName());
         }
     }
 
