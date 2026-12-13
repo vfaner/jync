@@ -460,9 +460,19 @@ public class SyncProperties {
     private long pgCopySegmentBytes = 64L * 1024 * 1024;
     /**
      * SQL Server 基线走 SQLServerBulkCopy 快路径（与 PG COPY 同口径：首趟 INSERT 捷径、
-     * 有主键、无流式 LOB 列）；段失败回落批量 upsert。关闭即全走批量。
+     * 有主键）；段失败回落批量 upsert。关闭即全走批量。
+     *
+     * <p>流式大字段不再禁用 BulkCopy：值先按 {@link #mssqlBulkStreamLobMaxBytes} 物化
+     * （可重放值读落盘文件，一次性值直接读源流）；超过上限的值落盘后让该表余下的行回落
+     * 到批量 upsert。
      */
     private boolean mssqlBulkBaseline = true;
+
+    /** BulkCopy 单个流式值最多物化多少字节（TEXT 按字符计）；0 = 流式字段一律不物化。 */
+    private long mssqlBulkStreamLobMaxBytes = 8L * 1024 * 1024;
+
+    /** BulkCopy 段缓冲累计到该字节数就提前提交；0 = 只按批次行数切段。 */
+    private long mssqlBulkSegmentBytes = 64L * 1024 * 1024;
     /**
      * Oracle 基线的首趟 INSERT 捷径附加 /*+ APPEND_VALUES *&#47; 直接路径提示（仅原生
      * Oracle 预置、有主键）：绕过缓冲区缓存直写高水位线之上，大表基线可快数倍。提示是

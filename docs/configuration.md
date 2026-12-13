@@ -117,7 +117,9 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | PG 族预设 URL | 带 `reWriteBatchedInserts=true` | 批写入折多行 VALUES，PG 族目标全量写入的主要提速项 |
 | `sync.row-count-job-timeout-seconds` | `600` | 精确行数后台任务的总预算（源 + 目标共享）；大表可调大 |
 | `sync.crypto-password` / `crypto-salt` | 留空自动生成 | 连接密码与告警地址的加密密钥 |
-| `sync.mssql-bulk-baseline` | `true` | SQL Server 的 SQLServerBulkCopy 快路径：同步基线（首趟 INSERT 捷径、有主键、无流式 LOB 列）与 ETL 的 APPEND 写入（不可续跑、列未裁剪）共用；precision/scale 取自目标列参数元数据，驱动答不上来整体回退批量（绝不发 0/0 截断 DECIMAL）；仅 mssql-jdbc 连接生效 |
+| `sync.mssql-bulk-baseline` | `true` | SQL Server 的 SQLServerBulkCopy 快路径：同步基线（首趟 INSERT 捷径、有主键）与 ETL 的 APPEND 写入（不可续跑、列未裁剪）共用；precision/scale 取自目标列参数元数据，驱动答不上来整体回退批量（绝不发 0/0 截断 DECIMAL）；仅 mssql-jdbc 连接生效。**同步基线的流式大字段不再排除**：按 `sync.mssql-bulk-stream-lob-max-bytes` 物化，超限值落盘后该表余下行走批量；ETL 的 APPEND 写入仍要求无流式 LOB 列 |
+| `sync.mssql-bulk-stream-lob-max-bytes` | `8388608` | BulkCopy 单个流式值最多物化多少字节（TEXT 按字符计）；超过上限的值落盘后回落到批量 upsert。0 = 流式字段一律不物化（含流式字段的表不进入 BulkCopy） |
+| `sync.mssql-bulk-segment-bytes` | `67108864` | BulkCopy 段缓冲累计到该字节数就提前提交（除批次行数外的第二道切段条件）；0 = 只按批次行数切段 |
 | `sync.oracle-direct-path-baseline` | `true` | Oracle 首趟 INSERT（同步基线与 ETL 的 APPEND）附加 `APPEND_VALUES` 直接路径提示：绕过缓冲区缓存直写高水位线之上，大表快数倍；提示建议性、不适用的形状自动回落。**直接路径跳过 INSERT 触发器并在提交前持表级排他锁**，目标表带触发器时请关闭；仅原生 Oracle 预置生效（达梦同族语义不同，保持批量） |
 | `sync.pg-copy-baseline` | `true` | PG 族基线 COPY 快路径开关：原生 PostgreSQL 与 **KingbaseES** 预置可用（金仓驱动同一套 CopyManager API，已在真库验证 NULL/空串、引号、内嵌换行与 DECIMAL 语义；openGauss 实测会丢失 NULL 与空串的区别，HighGo / Vastbase 未验证，均保持批量）。仅首趟 INSERT 捷径、有主键（逐段提交）时生效（无主键表整块单事务，段失败回滚会吞已拷贝段，故保持批量）；非原生 PG 目标带二进制列时同样保持批量。**同步基线的流式大字段不再排除**：渲染 CSV 时逐个物化（可重放值读落盘文件，一次性值直接读源流），单个值超过 `sync.pg-copy-stream-lob-max-bytes` 时落盘并让该表余下行走批量 upsert；ETL 的 APPEND 写入仍要求无流式 LOB 列。COPY 段失败自动回落批量 upsert（逐行错误粒度不丢），**连续失败两次后本轮剩余段直接走批量**，块级重试仍走原生 upsert 吸收重复 |
 | `sync.pg-copy-stream-lob-max-bytes` | `8388608` | COPY 单个流式值最多物化多少字节（TEXT 按字符计）；超过上限的值不会为 COPY 整块读进堆内存，而是落盘后回落到批量 upsert。0 = 流式字段一律不物化（等价于旧行为：含流式字段的表走批量） |

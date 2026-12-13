@@ -802,6 +802,31 @@ public class DataSyncService {
     }
 
     /**
+     * The SQL Server counterpart of {@link #pgCopySkipNotice}: explains, once per fresh
+     * table, why SQLServerBulkCopy did not engage. Silence for non-SQL-Server targets.
+     */
+    private String mssqlBulkSkipNotice(boolean emulated, boolean hasPk, Connection targetConn,
+                                       SyncContext ctx) {
+        if (ctx.getTargetConfig() == null
+                || ctx.getTargetConfig().effectiveType() != DatabaseType.SQLSERVER) {
+            return null;
+        }
+        String reason;
+        if (!properties.isMssqlBulkBaseline()) {
+            reason = "sync.mssql-bulk-baseline is disabled";
+        } else if (emulated) {
+            reason = "the target requires the emulated upsert path";
+        } else if (!hasPk) {
+            reason = "the table has no primary key";
+        } else if (!SqlServerBulkCopyBridge.available(targetConn)) {
+            reason = "the target driver does not expose the SQLServerBulkCopy API";
+        } else {
+            return null;
+        }
+        return "Full load uses batched upsert instead of SQL Server bulk copy: " + reason;
+    }
+
+    /**
      * Whether the target carries a unique index the primary key does not imply — e.g. a
      * business key such as {@code uk_order_statistics(shopOrderId, orderType)}.
      *
@@ -2747,14 +2772,24 @@ public class DataSyncService {
                             : null;
                 // SQL Server 的批量拷贝协议（mssql-jdbc 自带，6.x 起稳定）：与 PG COPY 同
                 // 一套门槛与回落语义；两个快路径互斥（族不同，自然只有一个成立）。
+                // SQL Server 的批量拷贝协议与 PG COPY 同口径。流式大字段不再排除：
+                // writeWithSqlServerBulk 会像 COPY 一样按上限物化，超限值落盘后该段
+                // 直接走批量 upsert；不再为 BulkCopy 把大值整块读进堆内存。
                 boolean mssqlBulk = !pgCopy
                         && properties.isMssqlBulkBaseline() && insertFirst && !emulated
                         && commitEachBatch
-                        && !PgCopyBridge.hasStreamLobType(typeByColumn.values())
-                        && !readPlan.mayStreamLobValue()
+                        // The bulk fallback is a plain batched upsert with no immediate-
+                        // execution path for a live stream, so a table with streamed columns
+                        // may enter this writer only when materialization is enabled.
+                        && (properties.getMssqlBulkStreamLobMaxBytes() > 0
+                                || !readPlan.mayStreamLobValue())
                         && ctx.getTargetConfig() != null
                         && ctx.getTargetConfig().effectiveType() == DatabaseType.SQLSERVER
+                        && !copyLatch(ctx, targetTable).broken()
                         && SqlServerBulkCopyBridge.available(targetConn);
+                String bulkSkipNotice = !mssqlBulk && insertFirst
+                        ? mssqlBulkSkipNotice(emulated, !pkColumns.isEmpty(), targetConn, ctx)
+                        : null;
                 // Oracle 直接路径：装饰首趟 INSERT 捷径语句为 APPEND_VALUES（提示是建议
                 // 性的，不适用时优化器自动忽略）。目标表带 INSERT 触发器的部署应关闭
                 // sync.oracle-direct-path-baseline——直接路径按设计跳过触发器。达梦同族
@@ -2777,7 +2812,7 @@ public class DataSyncService {
                                     typeByColumn, precisionScaleByColumn, rs, readPlan, ctx,
                                     cleanser, pkTrack, sink,
                                     throughput, batchSize, spillSession, commitEachBatch,
-                                    targetTable)
+                                    targetTable, copyLatch(ctx, targetTable))
                             : emulated
                             ? writeWithEmulatedUpsert(targetConn, targetTable, sqlColumns, sqlPkColumns,
                                     typeByColumn, blobColumns, rs, readPlan, ctx, cleanser, pkTrack,
@@ -2785,10 +2820,10 @@ public class DataSyncService {
                             : writeWithNativeUpsert(targetConn, upsertSql, bindOrder, typeByColumn,
                                     blobColumns, rs, readPlan, ctx, cleanser, pkTrack,
                                     sink, throughput, batchSize, spillSession, commitEachBatch);
-                    // The writer's own notice (COPY failed / was disabled at runtime) wins;
-                    // otherwise explain why it never engaged in the first place.
+                    // The writer's own notice (COPY/bulk failed or was disabled at runtime)
+                    // wins; otherwise explain why the fast path never engaged.
                     if (total.notice == null) {
-                        total.notice = copySkipNotice;
+                        total.notice = copySkipNotice != null ? copySkipNotice : bulkSkipNotice;
                     }
                 } finally {
                     if (spillSession != null) {
@@ -3394,12 +3429,18 @@ public class DataSyncService {
                                               ColumnCleanser cleanser, List<String> pkTrack,
                                               PkCursor sink, ThroughputMeter throughput,
                                               int batchSize, LobSpillSession spillSession,
-                                              boolean commitEachBatch, String targetTable)
+                                              boolean commitEachBatch, String targetTable,
+                                              CopyLatch copyLatch)
             throws SQLException {
         WriteStats stats = new WriteStats();
         List<Map<String, Object>> buffered = new ArrayList<>(batchSize);
         List<Map<String, Object>> spare = new ArrayList<>(batchSize);
         Map<String, Object> row = newRow(spare);
+        boolean streamedColumns = readPlan.mayStreamLobValue();
+        long lobMaxBytes = properties.getMssqlBulkStreamLobMaxBytes();
+        long segmentBytes = properties.getMssqlBulkSegmentBytes();
+        boolean bulkDisabled = false;
+        long bufferedBytes = 0L;
         long mark = System.nanoTime();
         while (rs.next()) {
             JdbcRowMapper.readRowInto(rs, readPlan, ctx.effectiveSourceType(), row, spillSession);
@@ -3409,13 +3450,38 @@ public class DataSyncService {
             long read = System.nanoTime();
             throughput.recordRead(read - mark);
             cleanser.apply(row);
+            if (streamedColumns) {
+                // The bulk row source needs plain values, and the plain batched fallback
+                // below has no immediate-execution path: materialize what fits the cap (a
+                // live one-shot is read exactly once), spill the rest so it stays replayable,
+                // and stop attempting bulk copy for the table. The eligibility gate
+                // guarantees lobMaxBytes > 0 whenever a column can stream.
+                if (!materializeCopyLobs(row, sqlColumns, lobMaxBytes,
+                        spillStore().directory())) {
+                    if (!bulkDisabled) {
+                        bulkDisabled = true;
+                        // Table-scoped like the PG COPY latch: the next chunk takes the
+                        // native writer, which streams one-shot values without spilling them.
+                        copyLatch.breakCopy("a streamed LOB value exceeds"
+                                + " sync.mssql-bulk-stream-lob-max-bytes or is not replayable");
+                        stats.notice = "SQL Server bulk copy was disabled for the rest of"
+                                + " this table (" + copyLatch.breakReason() + "); rows fall"
+                                + " back to batched upsert";
+                        log.warn("SQL Server bulk copy disabled for project {}: {}",
+                                ctx.projectId(), copyLatch.breakReason());
+                    }
+                }
+            }
             buffered.add(row);
+            bufferedBytes += rowBytes(row, sqlColumns);
             row = newRow(spare);
             stats.read++;
-            if (buffered.size() >= batchSize) {
+            if (buffered.size() >= batchSize
+                    || (segmentBytes > 0 && bufferedBytes >= segmentBytes)) {
                 flushBulkSegment(targetConn, sqlColumns, bindOrder, typeByColumn,
                         precisionScaleByColumn, buffered, spare,
-                        stats, ctx, throughput, commitEachBatch, targetTable);
+                        stats, ctx, throughput, commitEachBatch, targetTable, bulkDisabled);
+                bufferedBytes = 0L;
             }
             throughput.recordWrite(System.nanoTime() - read);
             mark = System.nanoTime();
@@ -3423,9 +3489,23 @@ public class DataSyncService {
         if (!buffered.isEmpty()) {
             flushBulkSegment(targetConn, sqlColumns, bindOrder, typeByColumn,
                     precisionScaleByColumn, buffered, spare,
-                    stats, ctx, throughput, commitEachBatch, targetTable);
+                    stats, ctx, throughput, commitEachBatch, targetTable, bulkDisabled);
         }
         return stats;
+    }
+
+    /** Approximate heap bytes a buffered row carries for a byte-budget segment flush. */
+    private static long rowBytes(Map<String, Object> row, List<String> columns) {
+        long bytes = 0L;
+        for (String column : columns) {
+            Object value = row.get(column);
+            if (value instanceof String text) {
+                bytes += text.length();
+            } else if (value instanceof byte[] binary) {
+                bytes += binary.length;
+            }
+        }
+        return bytes;
     }
 
     private void flushBulkSegment(Connection targetConn, List<String> sqlColumns,
@@ -3434,35 +3514,40 @@ public class DataSyncService {
                                   List<Map<String, Object>> buffered,
                                   List<Map<String, Object>> spare, WriteStats stats,
                                   SyncContext ctx, ThroughputMeter throughput,
-                                  boolean commitEachBatch, String targetTable)
+                                  boolean commitEachBatch, String targetTable,
+                                  boolean bulkDisabled)
             throws SQLException {
         long start = System.nanoTime();
-        try {
-            SqlServerBulkCopyBridge.bulkCopyRows(targetConn,
-                    mssqlQualified(ctx.getTargetSchema(), targetTable), sqlColumns,
-                    typeByColumn, precisionScaleByColumn, buffered);
-            stats.inserted += buffered.size();
-        } catch (Exception e) {
-            log.warn("SQL Server bulk-copy segment failed for project {}; falling back to "
-                    + "batched upsert for {} buffered row(s): {}", ctx.projectId(),
-                    buffered.size(), e.toString());
-            if (!targetConn.getAutoCommit()) {
-                targetConn.rollback();
-            }
-            String upsertSql = ctx.getTargetDialect().getUpsertSql(ctx.getTargetSchema(),
-                    targetTable, sqlColumns, bindOrder, typeByColumn, false, null);
-            try (PreparedStatement upsert = targetConn.prepareStatement(upsertSql)) {
-                JdbcUtil.applyQueryTimeout(upsert, properties.getQueryTimeoutSeconds());
-                for (Map<String, Object> bufferedRow : buffered) {
-                    JdbcRowMapper.bind(upsert, bufferedRow, bindOrder, typeByColumn,
-                            ctx.getTargetDialect());
-                    upsert.addBatch();
+        if (!bulkDisabled) {
+            try {
+                SqlServerBulkCopyBridge.bulkCopyRows(targetConn,
+                        mssqlQualified(ctx.getTargetSchema(), targetTable), sqlColumns,
+                        typeByColumn, precisionScaleByColumn, buffered);
+                stats.inserted += buffered.size();
+            } catch (Exception e) {
+                log.warn("SQL Server bulk-copy segment failed for project {}; falling back to "
+                        + "batched upsert for {} buffered row(s): {}", ctx.projectId(),
+                        buffered.size(), e.toString());
+                if (!targetConn.getAutoCommit()) {
+                    targetConn.rollback();
                 }
-                executeBatch(upsert, targetConn, stats, ctx, throughput, commitEachBatch);
+                String upsertSql = ctx.getTargetDialect().getUpsertSql(ctx.getTargetSchema(),
+                        targetTable, sqlColumns, bindOrder, typeByColumn, false, null);
+                try (PreparedStatement upsert = targetConn.prepareStatement(upsertSql)) {
+                    JdbcUtil.applyQueryTimeout(upsert, properties.getQueryTimeoutSeconds());
+                    for (Map<String, Object> bufferedRow : buffered) {
+                        JdbcRowMapper.bind(upsert, bufferedRow, bindOrder, typeByColumn,
+                                ctx.getTargetDialect());
+                        upsert.addBatch();
+                    }
+                    executeBatch(upsert, targetConn, stats, ctx, throughput, commitEachBatch);
+                }
+                recycle(buffered, spare);
+                return;
             }
-            recycle(buffered, spare);
-            return;
         }
+        // Bulk copy succeeded (or was disabled before the attempt): the rows are in the
+        // target, so commit on the same cadence and release their values.
         if (commitEachBatch) {
             commitAndRecord(targetConn, throughput);
         }

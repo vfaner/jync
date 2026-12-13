@@ -462,7 +462,12 @@ sync:
   # COPY 段渲染出的 CSV 达到该字节数就提前提交；0 = 只按批次行数切段。
   pg-copy-segment-bytes: 67108864
   # SQL Server 基线 SQLServerBulkCopy 快路径；段失败自动回落批量 upsert。
+  # 流式大字段不再禁用 BulkCopy：按下列上限逐个物化，超限值落盘后该表余下行走批量。
   mssql-bulk-baseline: true
+  # BulkCopy 单个流式值最多物化多少字节；0 = 流式字段一律不物化。
+  mssql-bulk-stream-lob-max-bytes: 8388608
+  # BulkCopy 段缓冲达到该字节数就提前提交；0 = 只按批次行数切段。
+  mssql-bulk-segment-bytes: 67108864
   # Oracle 基线首趟 INSERT 附加 APPEND_VALUES 直接路径提示（绕过缓冲区缓存，大表快数倍）。
   # 注意：直接路径跳过 INSERT 触发器并在提交前持表级排他锁，目标表带触发器时请关闭。
   oracle-direct-path-baseline: true
