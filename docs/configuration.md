@@ -183,6 +183,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.pg.plugin` | `test_decoding` | PG 逻辑解码输出插件：`test_decoding` 或 `pgoutput`。pgoutput 通过 `pg_logical_slot_peek_binary_changes` 读取紧凑的二进制协议消息，需要 publication（Jync 按 `publication-prefix + 项目 ID` 自动创建/更新，复制账号需有 CREATE 权限和表所有权），且仅支持原生 PostgreSQL（KingbaseES V9 实测没有 pgoutput 插件，openGauss 等其他 PG 系内核未验证）。项目详情 → PG 逻辑 CDC 可按任务覆盖（仅原生 PG 源显示；留空跟随此处默认）；槽在创建时固定插件，切换后必须重建基线 |
 | `sync.cdc.pg.publication-prefix` | `jync_pub_` | pgoutput 的每项目 publication 名称前缀 |
 | `sync.cdc.pg.batch-size` | `1000` | `pg_logical_slot_get_changes` 单批行数 |
+| `sync.cdc.pg.group-commit` | `false` | 把一个 peek 批次内解码出的多个源事务合并成**一次目标提交**（opt-in）：繁忙流里大量小事务原本每个都要付一次目标 commit 的 WAL flush/fsync，目标只需要最终状态。本地位点只写批次最后一个 COMMIT 的 LSN，槽仍按批次推进；目标读者看到的是批次最终状态而不是每个源事务的中间状态；失败时整批回滚并从原 `confirmed_flush` 幂等重放。批大小受 `batch-size` 限制，一个目标事务持有的行数与现有 peek 批次一致。基准（2 万行、单行事务，PostgreSQL 目标）：每行一提交 2805 ms → 每 16 行一提交 287 ms（9.8×），每 200 行 79 ms（35×） |
 | `sync.cdc.pg.max-rows-per-cycle` | `100000` | 一个 drain 周期最多消费的变更行数，余额在下一周期继续；`0` 回退为 `batch-size` |
 | `sync.cdc.pg.idle-poll-ms` | `500` | PostgreSQL 逻辑解码真空闲休眠 |
 | `sync.cdc.pg.idle-flush-ms` | `30000` | 空闲时把槽推进到 peek 前捕获的 flush LSN，释放低写入源库的 WAL；`0` 关闭；仅 PostgreSQL |

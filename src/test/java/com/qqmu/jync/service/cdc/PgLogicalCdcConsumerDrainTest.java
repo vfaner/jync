@@ -379,6 +379,90 @@ class PgLogicalCdcConsumerDrainTest {
         verify(advancePs).setString(2, "0/1005");
     }
 
+    /**
+     * Opt-in group commit: the source transactions of one peek batch land in one target
+     * transaction, the local position is written once (the last COMMIT), and the slot still
+     * advances once to that LSN.
+     */
+    @Test
+    void groupCommitAppliesOnePeekBatchAsOneTargetTransaction() throws Exception {
+        properties.getCdc().getPg().setGroupCommit(true);
+        scriptCall(
+                new String[]{"0/1000", BEGIN},
+                new String[]{"0/1001", insert(1L, "a")},
+                new String[]{"0/1002", COMMIT},
+                new String[]{"0/1003", BEGIN},
+                new String[]{"0/1004", insert(2L, "b")},
+                new String[]{"0/1005", COMMIT});
+
+        int total = consumer.drain(source, "jync_1");
+
+        assertThat(total).isEqualTo(6);
+        assertThat(targetIds()).containsExactly(1L, 2L);
+        // One target transaction for both source transactions.
+        assertThat(openedTargets).hasSize(1);
+        // One local position write, to the batch's last COMMIT.
+        verify(positionStore, times(1)).advanceLsn(eq(1L), eq("0/1005"));
+        verify(advancePs, times(1)).setString(eq(2), eq("0/1005"));
+        verify(advancePs, times(1)).executeQuery();
+        for (Connection conn : openedTargets) {
+            assertThat(conn.isClosed()).as("target connection returned to the pool").isTrue();
+        }
+    }
+
+    /**
+     * A peek cut inside a source transaction must not publish the complete transactions that
+     * precede the cut: they share the buffer with rows the source never committed. The whole
+     * batch is discarded and re-peeked, and nothing is acknowledged.
+     */
+    @Test
+    void groupCommitDiscardsABatchCutInsideATransaction() throws Exception {
+        properties.getCdc().getPg().setGroupCommit(true);
+        properties.getCdc().getPg().setBatchSize(2);
+        // First peek: one complete transaction, then a BEGIN+row without COMMIT.
+        scriptCall(
+                new String[]{"0/1000", BEGIN},
+                new String[]{"0/1001", insert(1L, "a")},
+                new String[]{"0/1002", COMMIT},
+                new String[]{"0/1003", BEGIN},
+                new String[]{"0/1004", insert(2L, "b")});
+        // The re-peek returns both transactions, now complete.
+        scriptCall(
+                new String[]{"0/1000", BEGIN},
+                new String[]{"0/1001", insert(1L, "a")},
+                new String[]{"0/1002", COMMIT},
+                new String[]{"0/1003", BEGIN},
+                new String[]{"0/1004", insert(2L, "b")},
+                new String[]{"0/1005", COMMIT});
+        scriptCall(); // slot empty
+
+        int total = consumer.drain(source, "jync_1");
+
+        assertThat(total).isEqualTo(11);
+        assertThat(targetIds()).containsExactly(1L, 2L);
+        assertThat(openedTargets).hasSize(1);
+        verify(peekPs, times(3)).executeQuery();
+        verify(advancePs, times(1)).setString(eq(2), eq("0/1005"));
+        verify(advancePs, times(1)).executeQuery();
+    }
+
+    /** An empty batch under group commit still moves the local position with the slot. */
+    @Test
+    void groupCommitStillPersistsAnEmptyTransactionPosition() throws Exception {
+        properties.getCdc().getPg().setGroupCommit(true);
+        scriptCall(
+                new String[]{"0/1000", BEGIN},
+                new String[]{"0/1002", COMMIT});
+
+        int total = consumer.drain(source, "jync_1");
+
+        assertThat(total).isEqualTo(2);
+        assertThat(targetRowCount()).isZero();
+        verify(positionStore, times(1)).advanceLsn(eq(1L), eq("0/1002"));
+        verify(advancePs, times(1)).setString(eq(2), eq("0/1002"));
+        verify(advancePs, times(1)).executeQuery();
+    }
+
     @Test
     void theCommitTimestampBecomesTheMeasuredLag() throws Exception {
         // include-timestamp 让 COMMIT 行带上源提交时刻;用它量延迟才是「处理时已经迟了

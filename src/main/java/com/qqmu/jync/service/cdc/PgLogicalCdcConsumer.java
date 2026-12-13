@@ -641,6 +641,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 : (int) Math.min(Integer.MAX_VALUE, configuredBudget);
         int total = 0;
         int consecutiveHalfPeeks = 0;
+        // Opt-in: fold every source transaction decoded in one peek batch into one target
+        // commit and one local position write (the slot already advances once per batch).
+        // Bounded by the batch size, so the target transaction is no larger than the rows a
+        // single peek can return; a failed commit rolls the whole batch back and the next
+        // peek replays it from the same confirmed_flush (idempotent upserts).
+        boolean groupCommit = properties.getCdc().getPg().isGroupCommit();
         CdcTransactionBuffer tx = new CdcTransactionBuffer();
         CdcTransactionBudget budget = CdcBudgetEscalation.budgetFor(projectId, properties);
         String lastPositionLsn = null;
@@ -688,10 +694,17 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 }
                 int rowsThisCall = 0;
                 // Commits in this peek batch are acknowledged in one slot advance after the
-                // batch, not one advance per transaction. The target commit and the local
-                // position write still happen per transaction; only the source-side round
-                // trip is amortized (a batch is up to sync.cdc.pg.batch-size changes).
+                // batch, not one advance per transaction. By default the target commit and
+                // the local position write still happen per transaction (only the
+                // source-side round trip is amortized); with group commit they move to the
+                // batch end as well (a batch is up to sync.cdc.pg.batch-size changes).
                 String pendingSlotLsn = null;
+                // Group commit state for THIS peek batch. A batch that ends inside a source
+                // transaction cannot be flushed: its buffer holds complete transactions plus
+                // rows the source never committed, so the whole batch is discarded and
+                // re-peeked from the same confirmed_flush.
+                String groupCommitLsn = null;
+                boolean insideTransaction = false;
                 String peekSql = pgOutput ? PG_OUTPUT_PEEK_SQL
                         : dialect.peekChangesSql(streamingSupported);
                 try (PreparedStatement ps = conn.prepareStatement(peekSql)) {
@@ -727,52 +740,67 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                 // stale buffer makes a defensive re-peek (or any server
                                 // quirk) idempotent — buffered rows must never be flushed
                                 // as part of the wrong transaction.
-                                tx.clear();
+                                insideTransaction = true;
                                 budget.reset();
-                                resetSpiller();
+                                if (!groupCommit) {
+                                    // Grouping deliberately keeps the rows of earlier
+                                    // transactions in this batch; their spilled LOB files
+                                    // must stay readable until the group flushes.
+                                    tx.clear();
+                                    resetSpiller();
+                                }
                                 continue;
                             }
                             if (line.txEnd) {
-                                // Commit boundary — flush, then confirm the slot exactly
-                                // to the COMMIT record's LSN (this row), not the last
-                                // data row: confirmed_flush must cover the commit record,
-                                // otherwise the transaction is re-decoded next peek.
-                                // Empty transactions are confirmed too.
+                                // Commit boundary — confirm the slot exactly to the COMMIT
+                                // record's LSN (this row), not the last data row:
+                                // confirmed_flush must cover the commit record, otherwise
+                                // the transaction is re-decoded next peek. Empty
+                                // transactions are confirmed too.
+                                insideTransaction = false;
                                 String commitLsn = lsn;
-                                if (!tx.isEmpty()) {
-                                    try {
-                                        flushTransaction(projectId, commitLsn, tx);
-                                    } catch (Exception e) {
-                                        // 租约被接管不是目标写失败：不计入熔断，由 LockLost
-                                        // 分支安静退出，避免换主时误熔断停车。
-                                        if (!(e instanceof LockLostException)) {
-                                            applyFailedThisCycle = true; // 写目标端失败才计入熔断
+                                if (groupCommit) {
+                                    // Defer the target commit to the end of the peek batch;
+                                    // the local position moves with the same flush.
+                                    groupCommitLsn = commitLsn;
+                                } else {
+                                    if (!tx.isEmpty()) {
+                                        try {
+                                            flushTransaction(projectId, commitLsn, tx);
+                                        } catch (Exception e) {
+                                            // 租约被接管不是目标写失败：不计入熔断，由 LockLost
+                                            // 分支安静退出，避免换主时误熔断停车。
+                                            if (!(e instanceof LockLostException)) {
+                                                applyFailedThisCycle = true; // 写目标端失败才计入熔断
+                                            }
+                                            throw e;
                                         }
-                                        throw e;
+                                        tx.clear();
+                                        budget.reset();
                                     }
-                                    tx.clear();
-                                    budget.reset();
+                                    resetSpiller();
+                                    // The slot is the resume authority; persist the same LSN
+                                    // even when this transaction carried no tracked rows.
+                                    // Leaving it behind keeps cdc_position.lsn (and the
+                                    // panel) stuck at the last committed transaction, and
+                                    // after a slot recreation the gap check reads that
+                                    // ancient LSN and reports a purge that never happened.
+                                    // Monotonic/equal is a no-op for the flushTransaction
+                                    // path above.
+                                    positionStore.advanceLsn(projectId, commitLsn);
+                                    lastPositionLsn = commitLsn;
+                                    if (CdcBudgetEscalation.installed() != null) {
+                                        // A transaction landed: the retry allowance refills;
+                                        // the raised limit itself stays.
+                                        CdcBudgetEscalation.installed().committed(projectId);
+                                    }
                                 }
-                                resetSpiller();
                                 // Acknowledge the slot after the whole peek batch. The
-                                // target is already committed and the local position is
-                                // written below, so a crash before the batched advance just
+                                // target is already committed (or will be, at the batch
+                                // end under group commit) and the local position is written
+                                // with it, so a crash before the batched advance just
                                 // replays this batch through idempotent upserts.
                                 pendingSlotLsn = commitLsn;
-                                // The slot is the resume authority; persist the same LSN even
-                                // when this transaction carried no tracked rows. Leaving it
-                                // behind keeps cdc_position.lsn (and the panel) stuck at the
-                                // last committed transaction, and after a slot recreation the
-                                // gap check reads that ancient LSN and reports a purge that
-                                // never happened. Monotonic/equal is a no-op for the
-                                // flushTransaction path above.
-                                positionStore.advanceLsn(projectId, commitLsn);
-                                lastPositionLsn = commitLsn;
-                                if (CdcBudgetEscalation.installed() != null) {
-                                    // A transaction landed: the retry allowance refills;
-                                    // the raised limit itself stays.
-                                    CdcBudgetEscalation.installed().committed(projectId);
-                                }
                                 // 延迟只认 COMMIT 行里的提交时刻(include-timestamp /
                                 // openGauss 自带);没有时间戳的服务器至少刷新「上次事件」,
                                 // 且不覆盖行事件已经测到的延迟。
@@ -933,6 +961,66 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 }
                 if (!running || Thread.currentThread().isInterrupted()) {
                     break; // shutdown mid-drain; the slot was not advanced
+                }
+                if (groupCommit) {
+                    if (insideTransaction) {
+                        // The peek cut inside a source transaction. The buffer holds rows of
+                        // complete transactions followed by rows the source never committed;
+                        // applying it would publish half a source transaction. Discard the
+                        // whole batch, acknowledge nothing, and re-peek from the same
+                        // confirmed_flush — the complete transactions replay idempotently.
+                        int buffered = tx.size();
+                        tx.clear();
+                        budget.reset();
+                        resetSpiller();
+                        pendingSlotLsn = null;
+                        groupCommitLsn = null;
+                        if (rowsThisCall < batchSize) {
+                            // Defensive only (peek cannot emit a half transaction, F-11):
+                            // the stream ended mid-transaction; nothing was flushed or
+                            // advanced, and the next cycle re-peeks the whole transaction.
+                            log.warn("PG slot for project {} returned a half transaction ({}"
+                                    + " buffered rows discarded, slot not advanced);"
+                                    + " re-peeking next cycle",
+                                    projectId, buffered);
+                            break;
+                        }
+                        if (++consecutiveHalfPeeks >= MAX_HALF_TRANSACTION_PEEKS) {
+                            log.warn("PG slot for project {} kept returning a truncated transaction"
+                                    + " ({} buffered rows after {} peeks, slot not advanced);"
+                                    + " giving up this cycle and retrying from the same position",
+                                    projectId, buffered, consecutiveHalfPeeks);
+                            break;
+                        }
+                        continue;
+                    }
+                    if (groupCommitLsn != null) {
+                        boolean hadRows = !tx.isEmpty();
+                        if (hadRows) {
+                            try {
+                                flushTransaction(projectId, groupCommitLsn, tx);
+                            } catch (Exception e) {
+                                if (!(e instanceof LockLostException)) {
+                                    applyFailedThisCycle = true; // 写目标端失败才计入熔断
+                                }
+                                throw e;
+                            }
+                        } else {
+                            // Empty transactions must still move the local position (parity
+                            // with the per-transaction path): the slot confirmation alone
+                            // would leave cdc_position stuck behind it.
+                            positionStore.advanceLsn(projectId, groupCommitLsn);
+                        }
+                        lastPositionLsn = groupCommitLsn;
+                        if (CdcBudgetEscalation.installed() != null) {
+                            // The batch landed: the retry allowance refills; the raised
+                            // limit itself stays.
+                            CdcBudgetEscalation.installed().committed(projectId);
+                        }
+                        tx.clear();
+                        budget.reset();
+                        resetSpiller();
+                    }
                 }
                 // The peek batch has been consumed. Move the slot once to its last COMMIT
                 // before any re-peek (half transaction, budget cut) would restart from

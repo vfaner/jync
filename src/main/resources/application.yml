@@ -396,19 +396,22 @@ sync:
     logminer:
       missing-lob-policy: skip
     # PostgreSQL 逻辑复制(v1.7.0)。
-    # 输出插件：test_decoding（默认）或 pgoutput（二进制消息，需 publication；仅原生 PG）。
-    # pgoutput 走 pg_logical_slot_peek_binary_changes；publication 由 Jync 自动创建/更新
-    # （名称=前缀+项目ID），复制账号需 CREATE 权限和表所有权。
-    # 槽在创建时固定插件，切换后必须重建基线。
-    plugin: test_decoding
-    publication-prefix: jync_pub_
-    # 低写入源库即使没有数据变更也会产生 WAL(其他库、
-    # autovacuum、checkpoint);Jync 只在 COMMIT 时推进槽,空闲时槽会一直保留 WAL,
-    # 最终撞到 max_slot_wal_keep_size 被 PostgreSQL 判为失效。空闲时定期把槽推进到
-    # peek 前捕获的 pg_current_wal_flush_lsn(),即可释放 WAL;0 关闭。仅 PostgreSQL,
-    # openGauss 没有 pg_current_wal_flush_lsn()。
     pg:
+      # 低写入源库即使没有数据变更也会产生 WAL(其他库、
+      # autovacuum、checkpoint);Jync 只在 COMMIT 时推进槽,空闲时槽会一直保留 WAL,
+      # 最终撞到 max_slot_wal_keep_size 被 PostgreSQL 判为失效。空闲时定期把槽推进到
+      # peek 前捕获的 pg_current_wal_flush_lsn(),即可释放 WAL;0 关闭。仅 PostgreSQL,
+      # openGauss 没有 pg_current_wal_flush_lsn()。
       idle-flush-ms: 30000
+      # 输出插件：test_decoding（默认）或 pgoutput（二进制消息，需 publication；仅原生 PG）。
+      # pgoutput 走 pg_logical_slot_peek_binary_changes；publication 由 Jync 自动创建/更新
+      # （名称=前缀+项目ID），复制账号需 CREATE 权限和表所有权。
+      # 槽在创建时固定插件，切换后必须重建基线。
+      plugin: test_decoding
+      publication-prefix: jync_pub_
+      # 把一个 peek 批次内的多个源事务合并成一次目标提交（opt-in）。小事务密集时可省掉
+      # 每笔目标 commit 的 WAL flush；目标看到批次最终状态，失败整批幂等重放。
+      group-commit: false
   # 大字段与流式(v1.7.8)。大文本/大二进制不再整块读入堆内存:不超过 inline-max-bytes
   # 的值内联,更大的值流式读写,CDC 事务缓冲中超出的值先落到 spill-dir 并按事务边界删除。
   # 关闭 streaming-enabled 即回到 1.7.7 的整块读取行为。

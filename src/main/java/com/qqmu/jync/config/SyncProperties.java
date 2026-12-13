@@ -842,6 +842,16 @@ public class SyncProperties {
             /** Idle poll interval when the slot drained (nothing pending). */
             private long idlePollMs = 500L;
             /**
+             * 把一次 peek 批次里解码出的多个源事务合并成一次目标提交（opt-in）。繁忙流里
+             * 大量小事务会让每个事务都付出一次目标 commit（WAL flush/fsync），而目标本身
+             * 只需要最终状态：一个批次内的所有事务在一个目标事务里提交，本地位点只写最后
+             * 一个 COMMIT 的 LSN，slot 仍按批次推进。目标读者看到的是批次的最终状态，而不是
+             * 每个源事务的中间状态；失败时整批回滚并从原 confirmed_flush 重放（幂等）。
+             * 默认关闭。批大小受 {@link #batchSize} 限制，因此单个目标事务持有的行数上限
+             * 与现有 peek 批次一致。
+             */
+            private boolean groupCommit = false;
+            /**
              * While the slot is idle, advance its confirmed_flush to a WAL position captured
              * just before an empty peek. A low-write source generates WAL (other databases,
              * autovacuum, checkpoints) that a logical slot otherwise retains forever because
