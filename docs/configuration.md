@@ -108,6 +108,8 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 
 `application.yml` 中最常用的 `sync.*` 键（完整清单见[用户操作手册](https://jync.qqmu.com/docs/jync-user-guide.pdf)）：
 
+> **2C4G 低配部署建议**：可以流畅运行普通同步/CDC 与页面浏览，但不要直接套用面向大机器的默认并行度。建议 `sync.full-load-parallelism=2`、`sync.max-concurrent-tables=1~2`、`sync.max-pool-size=5`（按连接覆盖时源/目标各 4~6 条）、`sync.full-load-batch-size=2000`；JVM 建议显式设置 `-XX:MaxRAMPercentage=60`（约 2.4GB 堆上限），给页缓存与系统留余量。大表全量时 COPY/BulkCopy 段缓冲、LOB 落盘会占内存和磁盘，先确认数据盘剩余空间；同时运行多个项目的日志 CDC 会叠加各消费线程与连接池，2 核机器建议错开调度或减少同时启用的项目。页面侧对上千张表的项目详情仍会生成较大的 HTML，低配机器上打开会明显慢于普通页。
+
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `sync.poll-interval` | `2000` | 全局轮询间隔（毫秒） |
