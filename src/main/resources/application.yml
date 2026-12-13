@@ -386,12 +386,15 @@ sync:
     # INSERT/upsert 后往返越少；事务缓冲与每批字节预算仍会限制内存。0 回落到 sync.batch-size。
     apply-batch-size: 2000
     # MySQL binlog：多个源事务合并为一次目标提交（opt-in）；空事务会先提交当前组。
-    mysql-group-commit: false
+    mysql-group-commit: true
     mysql-group-commit-transactions: 16
     mysql-group-commit-max-rows: 20000
     mysql-group-commit-flush-ms: 200
     # 直连 JDBC 目标的 CDC 消费者运行期复用一个目标连接（每源事务仍单独提交）；默认关闭。
-    jdbc-scoped-connection: false
+    jdbc-scoped-connection: true
+    # 空闲轮询退避上限（毫秒）：连续空闲时按 2× 递增到该值，有变更立即恢复；0 关闭。
+    # 适用于 PostgreSQL 轮询、SQL Server CDC 与 YStream（LogMiner 自带同样阶梯）。
+    idle-backoff-max-ms: 0
     server-id-offset: 612000
     lock-ttl-ms: 30000
     supervise-interval-ms: 10000
@@ -426,15 +429,15 @@ sync:
       # 槽在创建时固定插件，切换后必须重建基线。
       plugin: test_decoding
       publication-prefix: jync_pub_
-      # 把一个 peek 批次内的多个源事务合并成一次目标提交（opt-in）。小事务密集时可省掉
+      # 把一个 peek 批次内的多个源事务合并成一次目标提交（默认开启）。小事务密集时可省掉
       # 每笔目标 commit 的 WAL flush；目标看到批次最终状态，失败整批幂等重放。
-      group-commit: false
+      group-commit: true
       # 用 START_REPLICATION 流式接收已解码 WAL（opt-in），代替轮询 peek；仅 pgoutput + 原生 PG。
       # 槽的 confirmed_flush 由目标提交后的 standby 反馈推进，空闲 30 秒结束本轮并重连。
       streaming: false
-    # SQL Server CDC：把一个 drain 窗口内的多个源事务合并为一次目标提交（opt-in）。
+    # SQL Server CDC：把一个 drain 窗口内的多个源事务合并为一次目标提交（默认开启）。
     mssql:
-      group-commit: false
+      group-commit: true
   # 大字段与流式(v1.7.8)。大文本/大二进制不再整块读入堆内存:不超过 inline-max-bytes
   # 的值内联,更大的值流式读写,CDC 事务缓冲中超出的值先落到 spill-dir 并按事务边界删除。
   # 关闭 streaming-enabled 即回到 1.7.7 的整块读取行为。
@@ -512,9 +515,9 @@ sync:
   # 先写暂存表，再用一条集合语句合并（PG/Kingbase: COPY + ON CONFLICT；MySQL: 批量
   # INSERT + ON DUPLICATE KEY UPDATE；Oracle/达梦: 批量 INSERT + MERGE；
   # SQL Server: BulkCopy + MERGE）。
-  # 默认关闭；原生 PostgreSQL / KingbaseES 目标在未显式配置时默认开启，其它族保持关闭。
+  # 默认开启；目标缺少 CREATE/DROP 权限或暂存 DDL 失败时自动回落批量 upsert。
   # 表估算行数低于 bulk-merge-min-rows 时仍走批量 upsert。
-  bulk-merge-baseline: false
+  bulk-merge-baseline: true
   bulk-merge-min-rows: 50000
   # COPY/BulkCopy/LOAD DATA 段最大行数（与段字节上限先到者为准）；回落 upsert 时按 apply 批次再切。
   bulk-segment-rows: 20000
@@ -524,6 +527,7 @@ sync:
   full-load-drop-indexes: false
   # Oracle 基线首趟 INSERT 附加 APPEND_VALUES 直接路径提示（绕过缓冲区缓存，大表快数倍）。
   # 注意：直接路径跳过 INSERT 触发器并在提交前持表级排他锁，目标表带触发器时请关闭。
+  # 原生 Oracle 与崖山 YashanDB 生效；目标表带 INSERT 触发器时请关闭。
   oracle-direct-path-baseline: true
   ai:
     # AI-assisted procedure conversion. This is the only feature that can talk to anything

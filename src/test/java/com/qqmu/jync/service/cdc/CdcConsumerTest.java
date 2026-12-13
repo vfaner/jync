@@ -214,7 +214,7 @@ class CdcConsumerTest {
                 ctx, mock(BinlogClientFactory.class), mock(CdcPositionStore.class),
                 mock(CdcBaselineService.class), mock(SyncTaskStore.class),
                 mock(SyncStateWriter.class), mock(DataSourceManager.class),
-                new CdcRuntimeStats(), new SyncProperties());
+                new CdcRuntimeStats(), legacyCdcProperties());
 
         consumer.sinkForTest().apply(List.of(),
                 new CdcPositionMark("mysql-bin.000004", 120L, null));
@@ -402,7 +402,8 @@ class CdcConsumerTest {
         SyncStateWriter stateWriter = mock(SyncStateWriter.class);
         CdcConsumer consumer = new CdcConsumer(project, lock, ctx, factory, positionStore,
                 mock(CdcBaselineService.class), mock(SyncTaskStore.class), stateWriter,
-                mock(DataSourceManager.class), new CdcRuntimeStats(), new SyncProperties());
+                mock(DataSourceManager.class), new CdcRuntimeStats(),
+                legacyCdcProperties());
         consumerRef.set(consumer);
 
         Thread thread = new Thread(consumer, "cdc-test-21");
@@ -1373,4 +1374,12 @@ class CdcConsumerTest {
         assertThat(CdcConsumer.countsAsDeserialization(null, false)).isFalse();
     }
 
+
+    /** Per-transaction semantics predating the default-on scoped connection / group commit. */
+    private static SyncProperties legacyCdcProperties() {
+        SyncProperties properties = new SyncProperties();
+        properties.getCdc().setJdbcScopedConnection(false);
+        properties.getCdc().setMysqlGroupCommit(false);
+        return properties;
+    }
 }

@@ -197,16 +197,22 @@ public class DataSyncService {
      * Same window as the guard verdicts: a stale answer degrades to the bytea bind every
      * earlier release did unconditionally.
      */
-    /** Target columns SQL Server stores as NVARCHAR/NCHAR, cached per table. */
-    private final Map<String, CachedBlobColumns> unicodeTextColumnsByTable =
+    /**
+     * One target dictionary snapshot per table per window, shared by the generated /
+     * NVARCHAR / A-compatibility-blob decisions (they used to issue up to three
+     * {@code getColumns} calls per table per pass).
+     */
+    private final Map<String, CachedTargetColumns> targetColumnsByTable =
             new java.util.concurrent.ConcurrentHashMap<>();
-    private final Map<String, CachedBlobColumns> blobColumnsByTable =
-            new java.util.concurrent.ConcurrentHashMap<>();
-    /** Target generated/computed columns, cached like the blob set (same dictionary read). */
+    /** MySQL's real generated columns (information_schema), cached separately. */
     private final Map<String, CachedBlobColumns> generatedColumnsByTable =
             new java.util.concurrent.ConcurrentHashMap<>();
 
     private record CachedBlobColumns(Set<String> names, long at) {
+    }
+
+    private record CachedTargetColumns(
+            Map<String, TargetTableVerifier.TargetColumnSnapshot> columns, long at) {
     }
 
     /**
@@ -821,9 +827,8 @@ public class DataSyncService {
         tableStats.keySet().removeIf(key -> key.startsWith(pipePrefix));
         guardVerdicts.keySet().removeIf(key -> key.startsWith(pipePrefix));
         cursorScales.keySet().removeIf(key -> key.startsWith(pipePrefix));
-        blobColumnsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
+        targetColumnsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
         generatedColumnsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
-        unicodeTextColumnsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
         copyLatches.keySet().removeIf(key -> key.startsWith(pipePrefix));
         packetCappedBatch.keySet().removeIf(key -> key.startsWith(pipePrefix));
         reusableStagingTables.keySet().removeIf(key -> key.startsWith(pipePrefix));
@@ -3638,13 +3643,16 @@ public class DataSyncService {
                         && ctx.getTargetConfig().effectiveType() == DatabaseType.ORACLE;
                 boolean dmTarget = ctx.getTargetConfig() != null
                         && ctx.getTargetConfig().effectiveType() == DatabaseType.DM;
+                boolean yashanTarget = ctx.getTargetConfig() != null
+                        && ctx.getTargetConfig().effectiveType() == DatabaseType.YASHANDB;
                 boolean sqlserverTarget = ctx.getTargetConfig() != null
                         && ctx.getTargetConfig().effectiveType() == DatabaseType.SQLSERVER;
                 boolean stagingSupported = !emulated && (pgTarget
                         ? properties.isPgCopyBaseline() && blobColumns.isEmpty()
                                 && PgCopyBridge.available(targetConn,
                                         ctx.getTargetConfig().getType())
-                        : mysqlTarget || oracleTarget || dmTarget || sqlserverTarget);
+                        : mysqlTarget || oracleTarget || dmTarget || yashanTarget
+                                || sqlserverTarget);
                 String stagingTable = null;
                 String stagingKey = null;
                 if (bulkMergeEligible && bulkMergeEnabled(ctx)
@@ -3844,7 +3852,9 @@ public class DataSyncService {
                 if (properties.isOracleDirectPathBaseline() && insertFirst && !emulated
                         && commitEachBatch
                         && ctx.getTargetConfig() != null
-                        && ctx.getTargetConfig().effectiveType() == DatabaseType.ORACLE) {
+                        && (ctx.getTargetConfig().effectiveType() == DatabaseType.ORACLE
+                            || ctx.getTargetConfig().effectiveType()
+                                    == DatabaseType.YASHANDB)) {
                     upsertSql = ctx.getTargetDialect().directPathInsertSql(upsertSql);
                 }
                 int bulkRows = Math.max(batchSize, properties.getBulkSegmentRows());
@@ -4025,8 +4035,7 @@ public class DataSyncService {
         targetColumnSpellings.keySet().removeIf(key -> key.startsWith(prefix));
         guardVerdicts.keySet().removeIf(key -> key.startsWith(prefix));
         cursorScales.keySet().removeIf(key -> key.startsWith(prefix));
-        blobColumnsByTable.keySet().removeIf(key -> key.startsWith(prefix));
-        unicodeTextColumnsByTable.keySet().removeIf(key -> key.startsWith(prefix));
+        targetColumnsByTable.keySet().removeIf(key -> key.startsWith(prefix));
         if (targetColumnSpellings.size() != before) {
             log.info("Dropped the cached column spellings of {} after the target rejected them;"
                     + " the next cycle re-reads the catalog", targetTable);
@@ -4263,26 +4272,14 @@ public class DataSyncService {
                 || !hasBinaryColumn(jdbcTypes)) {
             return Set.of();
         }
-        // Connection id in the key: the blob-column set is a property of the target
-        // instance, not of the project alone (same reasoning as the cursor-scale cache).
-        String key = ctx.projectId() + "|" + ctx.getTargetSchema() + "|"
-                + targetTable.toUpperCase(java.util.Locale.ROOT) + "|" + targetDbId(ctx);
-        long now = System.currentTimeMillis();
-        CachedBlobColumns cached = blobColumnsByTable.get(key);
-        if (cached != null && now - cached.at() < GUARD_VERDICT_TTL_MS) {
-            return cached.names();
+        Set<String> names = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        for (Map.Entry<String, TargetTableVerifier.TargetColumnSnapshot> entry
+                : targetColumnSnapshot(targetConn, ctx, targetTable).entrySet()) {
+            String type = entry.getValue().typeName();
+            if (type != null && "blob".equalsIgnoreCase(type.trim())) {
+                names.add(entry.getKey());
+            }
         }
-        Set<String> names;
-        try {
-            names = TargetTableVerifier.aCompatibilityBlobColumns(targetConn,
-                    ctx.getTargetSchema(), targetTable,
-                    ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase());
-        } catch (SQLException | RuntimeException e) {
-            log.debug("Could not read the target column types of {} ({}); binary values keep"
-                    + " the bytea bind", targetTable, e.toString());
-            names = Set.of();
-        }
-        blobColumnsByTable.put(key, new CachedBlobColumns(names, now));
         return names;
     }
 
@@ -4296,56 +4293,83 @@ public class DataSyncService {
         if (ctx.getTargetConfig() == null) {
             return Set.of();
         }
-        String key = ctx.projectId() + "|" + ctx.getTargetSchema() + "|"
-                + targetTable.toUpperCase(java.util.Locale.ROOT) + "|" + targetDbId(ctx);
-        long now = System.currentTimeMillis();
-        CachedBlobColumns cached = generatedColumnsByTable.get(key);
-        if (cached != null && now - cached.at() < GUARD_VERDICT_TTL_MS) {
-            return cached.names();
+        if (ctx.resolveTargetFamily() == DatabaseType.DialectFamily.MYSQL) {
+            // Connector/J's IS_GENERATEDCOLUMN also matches DEFAULT_GENERATED; ask
+            // information_schema instead (and cache that answer).
+            String key = ctx.projectId() + "|" + ctx.getTargetSchema() + "|"
+                    + targetTable.toUpperCase(java.util.Locale.ROOT) + "|" + targetDbId(ctx);
+            long now = System.currentTimeMillis();
+            CachedBlobColumns cached = generatedColumnsByTable.get(key);
+            if (cached != null && now - cached.at() < GUARD_VERDICT_TTL_MS) {
+                return cached.names();
+            }
+            Set<String> names;
+            try {
+                names = TargetTableVerifier.generatedColumnsByUpperName(targetConn,
+                        ctx.getTargetSchema(), targetTable,
+                        ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase());
+            } catch (SQLException | RuntimeException e) {
+                log.debug("Could not read the target generated columns of {} ({}); they stay"
+                        + " in the write list", targetTable, e.toString());
+                names = Set.of();
+            }
+            generatedColumnsByTable.put(key, new CachedBlobColumns(names, now));
+            return names;
         }
-        Set<String> names;
-        try {
-            names = TargetTableVerifier.generatedColumnsByUpperName(targetConn,
-                    ctx.getTargetSchema(), targetTable,
-                    ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase());
-        } catch (SQLException | RuntimeException e) {
-            log.debug("Could not read the target generated columns of {} ({}); they stay in"
-                    + " the write list", targetTable, e.toString());
-            names = Set.of();
+        Set<String> names = new HashSet<>();
+        for (Map.Entry<String, TargetTableVerifier.TargetColumnSnapshot> entry
+                : targetColumnSnapshot(targetConn, ctx, targetTable).entrySet()) {
+            if (entry.getValue().generated()) {
+                names.add(entry.getKey());
+            }
         }
-        generatedColumnsByTable.put(key, new CachedBlobColumns(names, now));
         return names;
     }
 
-    /** Target NVARCHAR/NCHAR columns, cached like the A-compatibility blob set. */
+    /** Target NVARCHAR/NCHAR columns, from the shared per-table snapshot. */
     private Set<String> unicodeTextColumns(Connection targetConn, SyncContext ctx,
                                            String targetTable) {
+        Set<String> names = new HashSet<>();
+        for (Map.Entry<String, TargetTableVerifier.TargetColumnSnapshot> entry
+                : targetColumnSnapshot(targetConn, ctx, targetTable).entrySet()) {
+            int type = entry.getValue().jdbcType();
+            if (type == Types.NCHAR || type == Types.NVARCHAR
+                    || type == Types.LONGNVARCHAR || type == Types.NCLOB) {
+                names.add(entry.getKey());
+            }
+        }
+        return names;
+    }
+
+    /**
+     * One target dictionary read per table per 60 s window, shared by the generated /
+     * NVARCHAR / blob decisions. Empty on any failure: every caller then keeps its
+     * previous behaviour (the column stays in the write list / source bind type / bytea).
+     */
+    private Map<String, TargetTableVerifier.TargetColumnSnapshot> targetColumnSnapshot(
+            Connection targetConn, SyncContext ctx, String targetTable) {
+        if (ctx.getTargetConfig() == null) {
+            return Map.of();
+        }
         String key = ctx.projectId() + "|" + ctx.getTargetSchema() + "|"
                 + targetTable.toUpperCase(java.util.Locale.ROOT) + "|" + targetDbId(ctx);
         long now = System.currentTimeMillis();
-        CachedBlobColumns cached = unicodeTextColumnsByTable.get(key);
+        CachedTargetColumns cached = targetColumnsByTable.get(key);
         if (cached != null && now - cached.at() < GUARD_VERDICT_TTL_MS) {
-            return cached.names();
+            return cached.columns();
         }
-        Set<String> names = new HashSet<>();
-        try (ResultSet rs = targetConn.getMetaData().getColumns(null,
-                ctx.getTargetSchema(), targetTable, "%")) {
-            while (rs.next()) {
-                int type = rs.getInt("DATA_TYPE");
-                if (type == Types.NCHAR || type == Types.NVARCHAR
-                        || type == Types.LONGNVARCHAR || type == Types.NCLOB) {
-                    String name = rs.getString("COLUMN_NAME");
-                    if (name != null) {
-                        names.add(name.toUpperCase(java.util.Locale.ROOT));
-                    }
-                }
-            }
+        Map<String, TargetTableVerifier.TargetColumnSnapshot> columns;
+        try {
+            columns = TargetTableVerifier.columnsSnapshot(targetConn,
+                    ctx.getTargetSchema(), targetTable,
+                    ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase());
         } catch (SQLException | RuntimeException e) {
-            log.debug("Could not read the target string types of {} ({}); string bindings"
-                    + " keep the source type", targetTable, e.toString());
+            log.debug("Could not snapshot the target columns of {} ({}); keeping the"
+                    + " previous write decisions", targetTable, e.toString());
+            columns = Map.of();
         }
-        unicodeTextColumnsByTable.put(key, new CachedBlobColumns(Set.copyOf(names), now));
-        return names;
+        targetColumnsByTable.put(key, new CachedTargetColumns(columns, now));
+        return columns;
     }
 
     /** Character bind types a SQL Server NVARCHAR/NCHAR target must receive as Unicode. */

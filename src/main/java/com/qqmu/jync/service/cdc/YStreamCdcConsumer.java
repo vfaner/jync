@@ -244,6 +244,10 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                     properties.getCdc().getReconnectBackoffMaxMs());
             long idlePollMs = CdcReconnectBackoff.effectiveIdlePollMs(
                     ctx.getConfig().getCdcIdlePollMs(), ENGINE_IDLE_POLL_MS);
+            CdcIdleLadder idleLadder = properties.getCdc().getIdleBackoffMaxMs() > 0
+                    ? new CdcIdleLadder(idlePollMs,
+                            Math.max(idlePollMs, properties.getCdc().getIdleBackoffMaxMs()))
+                    : null;
             stats.markStarted();
             windowLogger.start();
             while (running && !Thread.currentThread().isInterrupted()) {
@@ -376,7 +380,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                     backoff.reset();
                 }
                 long delay = CdcReconnectBackoff.nextCycleDelayMs(
-                        failure, applied > 0, backoff, idlePollMs);
+                        failure, applied > 0, backoff, idlePollMs, idleLadder);
                 if (failure == null) {
                     stats.setLastError(null);
                     log.debug("YStream cycle for project {} drained; next cycle in {} ms",

@@ -126,11 +126,11 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.mysql-load-data-stream-lob-max-bytes` | `8388608` | LOAD DATA 单个流式值最多物化多少字节（TEXT 按字符计）；超过上限的值落盘后该表余下行走批量 INSERT。0 = 流式字段一律不物化（含流式字段的表不进入 LOAD DATA） |
 | `sync.mssql-bulk-stream-lob-max-bytes` | `8388608` | BulkCopy 单个流式值最多物化多少字节（TEXT 按字符计）；超过上限的值落盘后回落到批量 upsert。0 = 流式字段一律不物化（含流式字段的表不进入 BulkCopy） |
 | `sync.mssql-bulk-segment-bytes` | `67108864` | BulkCopy 段缓冲累计到该字节数就提前提交（除批次行数外的第二道切段条件）；0 = 只按批次行数切段 |
-| `sync.oracle-direct-path-baseline` | `true` | Oracle 首趟 INSERT（同步基线与 ETL 的 APPEND）附加 `APPEND_VALUES` 直接路径提示：绕过缓冲区缓存直写高水位线之上，大表快数倍；提示建议性、不适用的形状自动回落。**直接路径跳过 INSERT 触发器并在提交前持表级排他锁**，目标表带触发器时请关闭；仅原生 Oracle 预置生效（达梦同族语义不同，保持批量） |
+| `sync.oracle-direct-path-baseline` | `true` | Oracle 首趟 INSERT（同步基线与 ETL 的 APPEND）附加 `APPEND_VALUES` 直接路径提示：绕过缓冲区缓存直写高水位线之上，大表快数倍；提示建议性、不适用的形状自动回落。**直接路径跳过 INSERT 触发器并在提交前持表级排他锁**，目标表带触发器时请关闭；原生 Oracle 与崖山 YashanDB 预置生效（崖山为 Oracle 兼容语义，已在 23.4.7.100 真库验证；达梦同族语义不同，保持批量） |
 | `sync.pg-copy-baseline` | `true` | PG 族基线 COPY 快路径开关：原生 PostgreSQL 与 **KingbaseES** 预置可用（金仓驱动同一套 CopyManager API，已在真库验证 NULL/空串、引号、内嵌换行与 DECIMAL 语义；openGauss 实测会丢失 NULL 与空串的区别，HighGo / Vastbase 未验证，均保持批量）。仅首趟 INSERT 捷径、有主键（逐段提交）时生效（无主键表整块单事务，段失败回滚会吞已拷贝段，故保持批量）；非原生 PG 目标带二进制列时同样保持批量。**同步基线的流式大字段不再排除**：渲染 CSV 时逐个物化（可重放值读落盘文件，一次性值直接读源流），单个值超过 `sync.pg-copy-stream-lob-max-bytes` 时落盘并让该表余下行走批量 upsert；ETL 的 APPEND 写入仍要求无流式 LOB 列。COPY 段失败自动回落批量 upsert（逐行错误粒度不丢），**连续失败两次后本轮剩余段直接走批量**，块级重试仍走原生 upsert 吸收重复 |
 | `sync.pg-copy-stream-lob-max-bytes` | `8388608` | COPY 单个流式值最多物化多少字节（TEXT 按字符计）；超过上限的值不会为 COPY 整块读进堆内存，而是落盘后回落到批量 upsert。0 = 流式字段一律不物化（等价于旧行为：含流式字段的表走批量） |
 | `sync.pg-copy-segment-bytes` | `67108864` | 一个 COPY 段渲染出的 CSV 达到该字节数就提前提交，而不只按批次行数切段；宽行/大字段表据此压低段内存。0 = 只按批次行数切段 |
-| `sync.bulk-merge-baseline` | `false` | **非空目标**的全量装载（PostgreSQL / KingbaseES（PG 兼容模式）/ MySQL / Oracle / 达梦 / SQL Server 目标）：先写一张从目标克隆列、无键无索引的暂存表，再用一条集合语句合并进目标——PostgreSQL / KingbaseES 为 COPY + `ON CONFLICT (主键) DO UPDATE`，MySQL 为批量 INSERT + `ON DUPLICATE KEY UPDATE`，Oracle / 达梦 / SQL Server 为批量插入（SQL Server 走 BulkCopy）+ `MERGE`。默认关闭（**原生 PostgreSQL / KingbaseES 目标默认开启**，其它族保持关闭）；需要目标账号有 CREATE/DROP 权限，失败自动回落原有批量 upsert。PostgreSQL / KingbaseES / Oracle / 达梦 / SQL Server 的非主键唯一约束冲突仍会报错；MySQL 的 `ON DUPLICATE KEY` 会命中任意唯一键（与其逐行 upsert 同语义）。项目详情 →「全量加载性能」可按任务覆盖（仅目标为 PG / Kingbase / MySQL / Oracle / 达梦 / SQL Server 时显示；留空跟随此处默认） |
+| `sync.bulk-merge-baseline` | `true` | **非空目标**的全量装载（PostgreSQL / KingbaseES（PG 兼容模式）/ MySQL / Oracle / 达梦 / 崖山 / SQL Server 目标）：先写一张从目标克隆列、无键无索引的暂存表，再用一条集合语句合并进目标——PostgreSQL / KingbaseES 为 COPY + `ON CONFLICT (主键) DO UPDATE`，MySQL 为批量 INSERT + `ON DUPLICATE KEY UPDATE`，Oracle / 达梦 / 崖山 / SQL Server 为批量插入（SQL Server 走 BulkCopy）+ `MERGE`。默认开启（估算行数低于 `bulk-merge-min-rows` 的表仍走批量 upsert）；需要目标账号有 CREATE/DROP 权限，失败自动回落原有批量 upsert（5 分钟负缓存）。PostgreSQL / KingbaseES / Oracle / 达梦 / SQL Server 的非主键唯一约束冲突仍会报错；MySQL 的 `ON DUPLICATE KEY` 会命中任意唯一键（与其逐行 upsert 同语义）。项目详情 →「全量加载性能」可按任务覆盖（仅目标为 PG / Kingbase / MySQL / Oracle / 达梦 / 崖山 / SQL Server 时显示；留空跟随此处默认） |
 | `sync.jdbc-socket-timeout-ms` | `0` | 连接读超时（0 关闭）。按驱动族换算：MySQL/MariaDB 与 SQL Server 用毫秒，PostgreSQL 及 Kingbase/openGauss/GaussDB/HighGo/Vastbase 用秒（向上取整），Oracle 用 `oracle.jdbc.ReadTimeout`；URL 已显式设置时以 URL 为准 |
 | `sync.bulk-segment-rows` | `20000` | COPY / BulkCopy / LOAD DATA 段的最大行数（与 64 MB 字节上限先到者为准）；逐行 upsert 仍用 `full-load-batch-size`。段回落到 upsert 时按 apply 批次再切分，避免 SQL Server 2100 参数上限 |
 | `sync.bulk-merge-min-rows` | `50000` | 表估算行数低于该值时维持批量 upsert，不为小表建暂存表；`0` = 不做行数门槛 |
@@ -180,8 +180,9 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.connect-timeout-ms` | `10000` | 连接源库的超时时间 |
 | `sync.cdc.reconnect-backoff-ms` | `1000` | 断线重连的初始退避 |
 | `sync.cdc.reconnect-backoff-max-ms` | `60000` | 断线重连的退避上限 |
-| `sync.cdc.jdbc-scoped-connection` | `false` | 直连 JDBC 目标的 CDC 消费者在整个运行期复用**一个**目标连接（每个源事务仍单独提交），不再每事务借还池连接；应用失败会把该连接标记为可疑并在下一事务重新打开，消费者停止时由管理器释放。opt-in：长连接会占用目标池一个席位，且目标端连接空闲超时/故障需由重开逻辑兜底。语句仍按事务准备（驱动缓存生效） |
-| `sync.cdc.mysql-group-commit` | `false` | MySQL binlog：把多个源事务合并成一次目标提交（opt-in）。首个事务打开目标事务并逐事务应用，达到事务数/行数上限或刷写间隔时提交；组内空事务先提交当前组再推进位点，避免越过未提交数据。失败整组回滚、位点不前进，从最后已提交位点重放 |
+| `sync.cdc.jdbc-scoped-connection` | `true` | 直连 JDBC 目标的 CDC 消费者在整个运行期复用**一个**目标连接（每个源事务仍单独提交），不再每事务借还池连接；应用失败会把该连接标记为可疑并在下一事务重新打开，消费者停止时由管理器释放。默认开启：长连接会占用目标池一个席位，且目标端连接空闲超时/故障需由重开逻辑兜底。语句仍按事务准备（驱动缓存生效） |
+| `sync.cdc.idle-backoff-max-ms` | `0` | 会话式轮询引擎（PostgreSQL 轮询、SQL Server CDC、YStream）的空闲退避上限：连续空闲轮询按 2× 递增到该值，任何捞到数据的轮次立即回到零等待，失败轮重置阶梯并走重连退避。`0` 关闭（每次空闲仍按项目/引擎的 `idle-poll-ms`）。LogMiner 始终使用同样的阶梯 |
+| `sync.cdc.mysql-group-commit` | `true` | MySQL binlog：把多个源事务合并成一次目标提交（默认开启；单目标，fan-out 项目除外）。首个事务打开目标事务并逐事务应用，达到事务数/行数上限或刷写间隔时提交；组内空事务先提交当前组再推进位点，避免越过未提交数据。失败整组回滚、位点不前进，从最后已提交位点重放 |
 | `sync.cdc.mysql-group-commit-transactions` | `16` | 一组最多合并的源事务数，达到即提交 |
 | `sync.cdc.mysql-group-commit-max-rows` | `20000` | 一组最多行数，达到即提交；`0` 关闭行数上限 |
 | `sync.cdc.mysql-group-commit-flush-ms` | `200` | 低流量时定时提交的最大等待时间；消费者停止时也会先提交当前组 |
@@ -194,8 +195,8 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.logminer.missing-lob-policy` | `skip` | 行外 LOB 无法还原时：`skip` 计数继续，`fail` 停车 |
 | `sync.cdc.pg.plugin` | `test_decoding` | PG 逻辑解码输出插件：`test_decoding` 或 `pgoutput`。pgoutput 通过 `pg_logical_slot_peek_binary_changes` 读取紧凑的二进制协议消息，需要 publication（Jync 按 `publication-prefix + 项目 ID` 自动创建/更新，复制账号需有 CREATE 权限和表所有权），且仅支持原生 PostgreSQL（KingbaseES V9 实测没有 pgoutput 插件，openGauss 等其他 PG 系内核未验证）。项目详情 → PG 逻辑 CDC 可按任务覆盖（仅原生 PG 源显示；留空跟随此处默认）；槽在创建时固定插件，切换后必须重建基线 |
 | `sync.cdc.pg.publication-prefix` | `jync_pub_` | pgoutput 的每项目 publication 名称前缀 |
-| `sync.cdc.pg.batch-size` | `1000` | `pg_logical_slot_get_changes` 单批行数 |
-| `sync.cdc.pg.group-commit` | `false` | 把一个 peek 批次内解码出的多个源事务合并成**一次目标提交**（opt-in）：繁忙流里大量小事务原本每个都要付一次目标 commit 的 WAL flush/fsync，目标只需要最终状态。本地位点只写批次最后一个 COMMIT 的 LSN，槽仍按批次推进；目标读者看到的是批次最终状态而不是每个源事务的中间状态；失败时整批回滚并从原 `confirmed_flush` 幂等重放。批大小受 `batch-size` 限制，一个目标事务持有的行数与现有 peek 批次一致。基准（2 万行、单行事务，PostgreSQL 目标）：每行一提交 2805 ms → 每 16 行一提交 287 ms（9.8×），每 200 行 79 ms（35×）。流式传输下同样生效（按已读消息数达到 batch-size 或空闲时提交）。项目详情 →「PostgreSQL 高级设置」可按任务覆盖（留空跟随此处默认） |
+| `sync.cdc.pg.batch-size` | `5000` | `pg_logical_slot_get_changes` 单批行数 |
+| `sync.cdc.pg.group-commit` | `true` | 把一个 peek 批次内解码出的多个源事务合并成**一次目标提交**（默认开启）：繁忙流里大量小事务原本每个都要付一次目标 commit 的 WAL flush/fsync，目标只需要最终状态。本地位点只写批次最后一个 COMMIT 的 LSN，槽仍按批次推进；目标读者看到的是批次最终状态而不是每个源事务的中间状态；失败时整批回滚并从原 `confirmed_flush` 幂等重放。批大小受 `batch-size` 限制，一个目标事务持有的行数与现有 peek 批次一致。基准（2 万行、单行事务，PostgreSQL 目标）：每行一提交 2805 ms → 每 16 行一提交 287 ms（9.8×），每 200 行 79 ms（35×）。流式传输下同样生效（按已读消息数达到 batch-size 或空闲时提交）。项目详情 →「PostgreSQL 高级设置」可按任务覆盖（留空跟随此处默认） |
 | `sync.cdc.pg.streaming` | `false` | 用 PostgreSQL 逻辑复制流（`START_REPLICATION`）替代轮询 `pg_logical_slot_peek_changes`（opt-in）：服务端在事务提交后主动推送已解码消息，去掉轮询间隔的延迟和重复 peek 查询。仅 **pgoutput 插件 + 原生 PostgreSQL**（pgjdbc 的 replication API；Kingbase/openGauss 等保持轮询），需开启 `plugin: pgoutput`。槽/publication 的创建与缺失检查不变；槽的 `confirmed_flush` 由 standby 反馈推进（目标提交后才确认），停止时关闭流，空闲周期（30 秒）结束后重连。目标写入、at-least-once 与幂等重放语义与轮询完全一致。基准（真实 PG 源 + H2 目标，长驻传输线程）：单事务延迟轮询约 480–510 ms、流式约 11 ms；积压吞吐约 4.3k–5.8k → 6.7k–8.0k tx/s（1.4–1.6×）。项目详情 →「PostgreSQL 高级设置」可按任务覆盖（留空跟随此处默认） |
 | `sync.cdc.pg.max-rows-per-cycle` | `100000` | 一个 drain 周期最多消费的变更行数，余额在下一周期继续；`0` 回退为 `batch-size` |
 | `sync.cdc.pg.idle-poll-ms` | `500` | PostgreSQL 逻辑解码真空闲休眠 |
@@ -206,7 +207,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cluster.shared-sessions` | `false` | 会话写入元数据库（Spring Session JDBC），多实例无需粘性会话；首次开启自动建表 |
 | `sync.cluster.drain-token` | 空 | 回环撤离接口 `POST /api/cluster/drain` 的共享密钥；空值关闭该接口 |
 | `sync.cdc.pg.partial-lob-update` | `true` | UPDATE 因未变化的 TOAST 列缺值时：`true` 只更新流里有值的列（仅直连 JDBC 目标），大字段保留目标原值；`false` 整行跳过并按表计数（fan-out / Redis 目标始终整行跳过） |
-| `sync.cdc.mssql.group-commit` | `false` | 把一个 drain 窗口内的多个源事务合并成一次目标提交（opt-in）：按主键跨事务折叠（后到覆盖先到），窗口行数受 `max-rows-per-cycle` 限制；目标读者看到窗口最终状态，失败整窗从原水位重放。默认关闭 |
+| `sync.cdc.mssql.group-commit` | `true` | 把一个 drain 窗口内的多个源事务合并成一次目标提交（默认开启）：按主键跨事务折叠（后到覆盖先到），窗口行数受 `max-rows-per-cycle` 限制；目标读者看到窗口最终状态，失败整窗从原水位重放 |
 | `sync.cdc.mssql.max-rows-per-cycle` | `100000` | SQL Server CDC 单周期折叠行数上限，在事务边界停下；`0` 不限 |
 | `sync.cdc.mssql.idle-poll-ms` | `1000` | SQL Server CDC 真空闲休眠 |
 | `sync.cdc.change-window-ms` | `10000` | CDC 变更日志按表聚合窗口；`0` 关闭 |

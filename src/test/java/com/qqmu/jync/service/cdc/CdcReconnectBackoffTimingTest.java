@@ -59,6 +59,35 @@ class CdcReconnectBackoffTimingTest {
     }
 
     @Test
+    void anIdleLadderOnlyEscalatesEmptyCycles() {
+        CdcReconnectBackoff backoff = backoff();
+        CdcIdleLadder ladder = new CdcIdleLadder(500L, 5_000L);
+
+        assertThat(CdcReconnectBackoff.nextCycleDelayMs(null, true, backoff, 500L, ladder))
+                .isZero();
+        assertThat(CdcReconnectBackoff.nextCycleDelayMs(null, false, backoff, 500L, ladder))
+                .isEqualTo(500L);
+        assertThat(CdcReconnectBackoff.nextCycleDelayMs(null, false, backoff, 500L, ladder))
+                .isEqualTo(1_000L);
+        assertThat(CdcReconnectBackoff.nextCycleDelayMs(null, true, backoff, 500L, ladder))
+                .isZero();
+    }
+
+    @Test
+    void aFailedCycleResetsTheIdleLadder() {
+        CdcReconnectBackoff backoff = backoff();
+        CdcIdleLadder ladder = new CdcIdleLadder(500L, 5_000L);
+        CdcReconnectBackoff.nextCycleDelayMs(null, false, backoff, 500L, ladder);
+        CdcReconnectBackoff.nextCycleDelayMs(null, false, backoff, 500L, ladder);
+
+        assertThat(CdcReconnectBackoff.nextCycleDelayMs(new RuntimeException("boom"),
+                false, backoff, 500L, ladder)).isEqualTo(1_000L);
+        // Reset: the next empty cycle starts at the base again.
+        assertThat(CdcReconnectBackoff.nextCycleDelayMs(null, false, backoff, 500L, ladder))
+                .isEqualTo(500L);
+    }
+
+    @Test
     void effectiveIdlePollClampsToTheSafetyFloor() {
         // 防脚枪:过小的轮询间隔等于对源库做紧密挖掘循环,服务端读侧统一夹到 50ms 下限,
         // 不依赖界面校验(直接 API/旧客户端也可能写入)。

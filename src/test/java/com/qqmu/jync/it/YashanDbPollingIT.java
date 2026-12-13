@@ -53,6 +53,8 @@ import com.qqmu.jync.util.CryptoUtil;
         "spring.datasource.url=jdbc:h2:mem:yashanit;MODE=MySQL;DB_CLOSE_DELAY=-1;"
                 + "DB_CLOSE_ON_EXIT=FALSE",
         "sync.ai.enabled=false",
+        // Force the non-empty-target staging merge on the second cycle even for 2 rows.
+        "sync.bulk-merge-min-rows=0",
         "app.update-check.enabled=false"
 })
 class YashanDbPollingIT {
@@ -100,6 +102,14 @@ class YashanDbPollingIT {
 
             assertThat(first.isSuccess()).as("首轮错误: %s", first.getErrors()).isTrue();
             assertThat(first.getRowsInserted()).isEqualTo(2);
+            assertThat(targetNames(targetUrl, targetUser, targetPassword, targetSchema))
+                    .containsEntry("1", "ann").containsEntry("2", "bob");
+
+            // Second cycle: the target is now non-empty, so the Yashan staging-merge path
+            // (CTAS clone + MERGE) is exercised instead of the first-load shortcut.
+            SyncResult second = syncEngine.runCycle(
+                    contextFactory.build(project, "it-lock", null));
+            assertThat(second.isSuccess()).as("第二轮错误: %s", second.getErrors()).isTrue();
             assertThat(targetNames(targetUrl, targetUser, targetPassword, targetSchema))
                     .containsEntry("1", "ann").containsEntry("2", "bob");
         } finally {

@@ -26,7 +26,6 @@ import com.qqmu.jync.model.CdcPosition;
 import com.qqmu.jync.model.ChangeType;
 import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.Project;
-import com.qqmu.jync.model.SyncTargetKind;
 import com.qqmu.jync.service.connection.DataSourceManager;
 import com.qqmu.jync.service.lob.LobSpillStore;
 import com.qqmu.jync.service.metadata.MetadataReader;
@@ -229,8 +228,9 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         // 聚合变更日志:按表累计 upsert/delete,到龄一条;停机兜底刷剩余。
         this.windowLogger = new CdcChangeWindowLogger(project.getId(), stats, stateWriter,
                 taskStore, properties.getCdc().getChangeWindowMs());
+        // Any single target can commit a whole group; fan-out still needs per-transaction
+        // delivery order, so it stays excluded.
         this.mysqlGroupCommit = properties.getCdc().isMysqlGroupCommit()
-                && project.getTargetKindOrDefault() == SyncTargetKind.JDBC
                 && !fanoutTargets(ctx);
         this.groupTransactions = Math.max(1,
                 properties.getCdc().getMysqlGroupCommitTransactions());

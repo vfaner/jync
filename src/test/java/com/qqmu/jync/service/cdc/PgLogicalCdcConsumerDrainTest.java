@@ -169,6 +169,8 @@ class PgLogicalCdcConsumerDrainTest {
         dataSourceManager = mock(DataSourceManager.class);
         when(dataSourceManager.getConnection(any())).thenReturn(source);
         properties = new SyncProperties();
+        // The per-transaction contract this class pins predates the default-on group commit.
+        properties.getCdc().getPg().setGroupCommit(false);
 
         Project project = new Project();
         project.setId(1L);

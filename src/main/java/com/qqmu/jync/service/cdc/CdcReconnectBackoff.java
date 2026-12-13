@@ -55,6 +55,27 @@ public final class CdcReconnectBackoff {
     }
 
     /**
+     * As the 4-arg form, with an optional idle ladder. A failed cycle resets the ladder and
+     * uses the reconnect backoff; a drained cycle returns 0 and resets the ladder; an idle
+     * healthy cycle returns the ladder's next step. {@code ladder == null} keeps the
+     * configured idle poll exactly.
+     */
+    public static long nextCycleDelayMs(Throwable failure, boolean drainedAny,
+                                        CdcReconnectBackoff backoff, long idlePollMs,
+                                        CdcIdleLadder ladder) {
+        if (failure != null) {
+            if (ladder != null) {
+                ladder.reset();
+            }
+            return backoff.nextDelayMs();
+        }
+        if (ladder != null) {
+            return ladder.nextDelayMs(drainedAny);
+        }
+        return drainedAny ? 0L : idlePollMs;
+    }
+
+    /**
      * Resolves the per-project idle-poll override against the engine default, applying
      * {@link #MIN_IDLE_POLL_MS} on the read side so neither the form nor a direct API call
      * can configure a source-killing tight loop.

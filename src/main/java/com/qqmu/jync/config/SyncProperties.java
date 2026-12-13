@@ -547,12 +547,12 @@ public class SyncProperties {
     private long mssqlBulkSegmentBytes = 64L * 1024 * 1024;
 
     /**
-     * 非空目标的全量装载走「暂存表 + 集合合并」（v2.8.0，PostgreSQL 优先）。默认关闭：
-     * 目标非空时不再逐行 upsert，而是 COPY 进一张 UNLOGGED 暂存表，再用一条
-     * {@code INSERT ... SELECT ... ON CONFLICT} 合并进目标。暂存表不需要 CREATE/DROP
-     * 权限时会自动回落到原有批量 upsert。
+     * 非空目标的全量装载走「暂存表 + 集合合并」（v2.8.0）。默认开启：
+     * 目标非空时不再逐行 upsert，而是把本段写入暂存表，再用一条集合语句合并进目标。
+     * 目标没有 CREATE/DROP 权限或暂存 DDL 失败时自动回落到原有批量 upsert（负缓存
+     * 5 分钟）；估算行数低于 {@link #bulkMergeMinRows} 的小表仍走批量 upsert。
      */
-    private boolean bulkMergeBaseline = false;
+    private boolean bulkMergeBaseline = true;
 
     /** 表估算行数低于该值时仍走批量 upsert，不为小表建暂存表；0 = 不做行数门槛。 */
     private long bulkMergeMinRows = 50_000L;
@@ -772,17 +772,26 @@ public class SyncProperties {
         private int applyBatchSize = 2_000;
         /**
          * Reuse one target JDBC connection for the whole CDC consumer run instead of
-         * borrowing one per source transaction. Opt-in: the connection is held until the
-         * consumer stops, and a broken connection is reopened on the next transaction.
+         * borrowing one per source transaction. On by default: the connection is held
+         * until the consumer stops, and a broken connection is reopened on the next
+         * transaction.
          */
-        private boolean jdbcScopedConnection = false;
+        private boolean jdbcScopedConnection = true;
         /**
-         * MySQL binlog: fold several source transactions into one target commit (opt-in).
+         * Ceiling for the idle-poll ladder on session-per-cycle engines (PG polling, SQL
+         * Server CDC, YStream): an empty healthy cycle doubles the wait up to this value,
+         * and any drained cycle returns to immediate polling. 0 disables the ladder (each
+         * empty cycle keeps the configured/project idle-poll). LogMiner always uses its
+         * own ladder.
+         */
+        private long idleBackoffMaxMs = 0L;
+        /**
+         * MySQL binlog: fold several source transactions into one target commit (default on).
          * The target transaction is opened on the first buffered transaction and committed
          * when the group reaches its transaction/row limit or the flush interval elapses.
          * Empty transactions flush the open group before advancing their position.
          */
-        private boolean mysqlGroupCommit = false;
+        private boolean mysqlGroupCommit = true;
         /** Source transactions per group before an immediate commit. */
         private int mysqlGroupCommitTransactions = 16;
         /** Rows per group before an immediate commit; 0 disables the row bound. */
@@ -902,7 +911,7 @@ public class SyncProperties {
         @Setter
         public static class Pg {
             /** Rows fetched per pg_logical_slot_get_changes batch. */
-            private long batchSize = 1_000L;
+            private long batchSize = 5_000L;
             /**
              * Rows one drain cycle may consume before it stops at the next transaction
              * boundary. A cycle owns a fresh connection, a dialect probe, the slot checks
@@ -914,15 +923,15 @@ public class SyncProperties {
             /** Idle poll interval when the slot drained (nothing pending). */
             private long idlePollMs = 500L;
             /**
-             * 把一次 peek 批次里解码出的多个源事务合并成一次目标提交（opt-in）。繁忙流里
+             * 把一次 peek 批次里解码出的多个源事务合并成一次目标提交（默认开启）。繁忙流里
              * 大量小事务会让每个事务都付出一次目标 commit（WAL flush/fsync），而目标本身
              * 只需要最终状态：一个批次内的所有事务在一个目标事务里提交，本地位点只写最后
              * 一个 COMMIT 的 LSN，slot 仍按批次推进。目标读者看到的是批次的最终状态，而不是
              * 每个源事务的中间状态；失败时整批回滚并从原 confirmed_flush 重放（幂等）。
-             * 默认关闭。批大小受 {@link #batchSize} 限制，因此单个目标事务持有的行数上限
+             * 批大小受 {@link #batchSize} 限制，因此单个目标事务持有的行数上限
              * 与现有 peek 批次一致。
              */
-            private boolean groupCommit = false;
+            private boolean groupCommit = true;
             /**
              * While the slot is idle, advance its confirmed_flush to a WAL position captured
              * just before an empty peek. A low-write source generates WAL (other databases,
@@ -990,12 +999,12 @@ public class SyncProperties {
             private long idlePollMs = 1_000L;
             /**
              * Fold every source transaction of one drain window (up to the cycle row bound)
-             * into ONE target commit instead of one commit per source transaction. Opt-in:
-             * target readers see the window's final state, and a failure replays the whole
+             * into ONE target commit instead of one commit per source transaction. Default
+             * on: target readers see the window's final state, and a failure replays the whole
              * window. Deletes/upserts are folded by primary key across transactions, so the
              * final state matches per-transaction commits.
              */
-            private boolean groupCommit = false;
+            private boolean groupCommit = true;
         }
     }
 }

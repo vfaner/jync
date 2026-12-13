@@ -300,6 +300,43 @@ public final class TargetTableVerifier {
     }
 
     /**
+     * One target dictionary row, for callers that need several facts about the same table.
+     * The write path used to issue one {@code getColumns} per set (generated, NVARCHAR,
+     * blob); this snapshot lets it pay one read and derive all of them.
+     */
+    public record TargetColumnSnapshot(String name, int jdbcType, int columnSize,
+                                       String typeName, String nullable, String columnDef,
+                                       boolean autoIncrement, boolean generated) {
+    }
+
+    /**
+     * One dictionary snapshot of the target table, keyed by upper-cased column name.
+     * Generated flags come from the driver's {@code IS_GENERATEDCOLUMN}; MySQL callers must
+     * keep using {@link #generatedColumnsByUpperName} there (Connector/J reports
+     * {@code DEFAULT_GENERATED} as generated).
+     */
+    public static Map<String, TargetColumnSnapshot> columnsSnapshot(Connection conn,
+                                                                    String schema,
+                                                                    String tableName,
+                                                                    DatabaseType targetType,
+                                                                    boolean preserveCase)
+            throws SQLException {
+        boolean oracleFamily = isOracleFamily(targetType);
+        Map<String, TargetColumn> columns = readTargetColumns(conn,
+                lookupName(oracleFamily, false, normalizeSchema(schema)),
+                lookupName(oracleFamily, preserveCase, tableName), targetType, preserveCase);
+        Map<String, TargetColumnSnapshot> snapshot = new LinkedHashMap<>();
+        for (Map.Entry<String, TargetColumn> entry : columns.entrySet()) {
+            TargetColumn column = entry.getValue();
+            snapshot.put(entry.getKey(), new TargetColumnSnapshot(column.name(),
+                    column.jdbcType(), column.columnSize(), column.typeName(),
+                    column.nullable(), column.columnDef(), isYesFlag(column.autoIncrement()),
+                    isYesFlag(column.generated())));
+        }
+        return snapshot;
+    }
+
+    /**
      * Upper-cased names of the target columns declared as the A-compatibility {@code blob}
      * type, in a case-insensitive set.
      *

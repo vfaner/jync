@@ -407,6 +407,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             long idlePollMs = CdcReconnectBackoff.effectiveIdlePollMs(
                     ctx.getConfig().getCdcIdlePollMs(),
                     properties.getCdc().getPg().getIdlePollMs());
+            CdcIdleLadder idleLadder = properties.getCdc().getIdleBackoffMaxMs() > 0
+                    ? new CdcIdleLadder(idlePollMs,
+                            Math.max(idlePollMs, properties.getCdc().getIdleBackoffMaxMs()))
+                    : null;
             windowLogger.start();
             // The throughput window covers the whole run, not one poll cycle: the panel divides
             // the cumulative rows applied by the elapsed window. Stamping it inside the loop
@@ -549,7 +553,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 }
                 // 繁忙轮(捞到数据)立即开下一轮;只有真正空闲才休眠 idlePollMs,失败走指数退避。
                 long delay = CdcReconnectBackoff.nextCycleDelayMs(
-                        failure, rowsDrained > 0, backoff, idlePollMs);
+                        failure, rowsDrained > 0, backoff, idlePollMs, idleLadder);
                 // lastError feeds the project panel's "last error" row, which the template
                 // renders only when non-null. A healthy cycle must leave it null, and its
                 // completion line belongs at DEBUG: idle polling runs every 500 ms by
