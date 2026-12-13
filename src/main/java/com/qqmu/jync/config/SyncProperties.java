@@ -565,7 +565,7 @@ public class SyncProperties {
     private boolean bulkMergeBaseline = true;
 
     /** 表估算行数低于该值时仍走批量 upsert，不为小表建暂存表；0 = 不做行数门槛。 */
-    private long bulkMergeMinRows = 50_000L;
+    private long bulkMergeMinRows = 1_000L;
     /**
      * Oracle 基线的首趟 INSERT 捷径附加 /*+ APPEND_VALUES *&#47; 直接路径提示（仅原生
      * Oracle 预置、有主键）：绕过缓冲区缓存直写高水位线之上，大表基线可快数倍。提示是
@@ -922,12 +922,13 @@ public class SyncProperties {
              */
             private String missingLobPolicy = "skip";
             /**
-             * Fold several source transactions into one target commit (opt-in, default off
-             * until validated against real Oracle/DM instances). The group folds by primary
-             * key across transactions (later operation wins) and advances the SCN to the
-             * group's last commit; a failure replays the whole group idempotently.
+             * Fold several source transactions into one target commit. The group folds by
+             * primary key across transactions (later operation wins) and advances the SCN
+             * to the group's last commit; a failure replays the whole group idempotently.
+             * On by default: validated on real Oracle 23ai Free (six transactions with
+             * insert/update/delete converging to the same final state and position).
              */
-            private boolean groupCommit = false;
+            private boolean groupCommit = true;
             /** Source transactions per group before an immediate commit. */
             private int groupCommitTransactions = 16;
             /** Net rows per group before an immediate commit; 0 disables the row bound. */
@@ -938,11 +939,14 @@ public class SyncProperties {
         @Setter
         public static class Ystream {
             /**
-             * Fold several source transactions into one target commit (opt-in, default off
-             * until validated against a real YStream). Savepoints stay inside a single
-             * source transaction, so this only changes the commit/position cadence.
+             * Fold several source transactions into one target commit. Savepoints stay inside
+             * a single source transaction, so this only changes the commit/position cadence.
+             * Default on: validated end-to-end against a live YashanDB 23.4.7.100 YStream
+             * ({@code YStreamGroupCommitIT}) — insert/update/delete across transactions fold
+             * to the same final state, and a partial group is flushed at the stream
+             * checkpoint within {@link #groupCommitFlushMs}.
              */
-            private boolean groupCommit = false;
+            private boolean groupCommit = true;
             /** Source transactions per group before an immediate commit. */
             private int groupCommitTransactions = 16;
             /** Net rows per group before an immediate commit; 0 disables the row bound. */

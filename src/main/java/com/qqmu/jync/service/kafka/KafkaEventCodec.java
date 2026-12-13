@@ -80,10 +80,10 @@ public final class KafkaEventCodec {
         field(json, "table", binding.getTable(), false);
         field(json, "op", op, false);
         json.append(",\"pk\":");
-        appendObject(json, canonicalMap(binding, pk));
+        appendObject(json, pk, binding);
         if (includeAfter) {
             json.append(",\"after\":");
-            appendObject(json, canonicalMap(binding, row));
+            appendObject(json, row, binding);
         }
         if (position != null && !position.isBlank()) {
             field(json, "position", position, false);
@@ -103,7 +103,7 @@ public final class KafkaEventCodec {
             json.append(',');
         }
         json.append("\"pk\":");
-        appendObject(json, canonicalMap(binding, pk));
+        appendObject(json, pk, binding);
         json.append('}');
         return json.toString();
     }
@@ -145,15 +145,6 @@ public final class KafkaEventCodec {
      * identical for both paths, so values are canonicalized against the column metadata
      * before either the key or the payload is written.
      */
-    private static Map<String, Object> canonicalMap(CdcTableBinding binding,
-                                                    Map<String, Object> values) {
-        Map<String, Object> out = new LinkedHashMap<>();
-        for (Map.Entry<String, Object> entry : values.entrySet()) {
-            out.put(entry.getKey(), canonical(binding, entry.getKey(), entry.getValue()));
-        }
-        return out;
-    }
-
     private static Object canonical(CdcTableBinding binding, String column, Object value) {
         if (value == null) {
             return null;
@@ -276,6 +267,23 @@ public final class KafkaEventCodec {
         appendQuoted(json, name);
         json.append(':');
         appendJson(json, value);
+    }
+
+    /** Writes a row while canonicalizing each cell against the binding, without a map copy. */
+    private static void appendObject(StringBuilder json, Map<String, Object> values,
+                                     CdcTableBinding binding) {
+        json.append('{');
+        boolean first = true;
+        for (Map.Entry<String, Object> entry : values.entrySet()) {
+            if (!first) {
+                json.append(',');
+            }
+            first = false;
+            appendQuoted(json, entry.getKey());
+            json.append(':');
+            appendJson(json, canonical(binding, entry.getKey(), entry.getValue()));
+        }
+        json.append('}');
     }
 
     private static void appendObject(StringBuilder json, Map<String, Object> values) {

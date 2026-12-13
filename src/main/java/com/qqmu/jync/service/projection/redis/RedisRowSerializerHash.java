@@ -16,11 +16,13 @@ import java.util.Set;
 public class RedisRowSerializerHash implements RedisRowSerializer {
 
     private final Set<String> excludedColumns;
+    private final boolean hasExclusions;
     private final int maxValueBytes;
     private final long ttlSeconds;
 
     public RedisRowSerializerHash(Set<String> excludedColumns, int maxValueBytes, long ttlSeconds) {
         this.excludedColumns = RedisValues.lowerCase(excludedColumns);
+        this.hasExclusions = !this.excludedColumns.isEmpty();
         this.maxValueBytes = maxValueBytes;
         this.ttlSeconds = ttlSeconds;
     }
@@ -31,7 +33,8 @@ public class RedisRowSerializerHash implements RedisRowSerializer {
         List<String> deleteFields = new ArrayList<>();
         int bytes = 0;
         for (Map.Entry<String, Object> entry : row.entrySet()) {
-            if (excludedColumns.contains(RedisValues.lower(entry.getKey()))) {
+            if (hasExclusions
+                    && excludedColumns.contains(RedisValues.lower(entry.getKey()))) {
                 continue;
             }
             Object value = entry.getValue();

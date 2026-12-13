@@ -15,11 +15,13 @@ import java.util.Set;
 public class RedisRowSerializerJson implements RedisRowSerializer {
 
     private final Set<String> excludedColumns;
+    private final boolean hasExclusions;
     private final int maxValueBytes;
     private final long ttlSeconds;
 
     public RedisRowSerializerJson(Set<String> excludedColumns, int maxValueBytes, long ttlSeconds) {
         this.excludedColumns = RedisValues.lowerCase(excludedColumns);
+        this.hasExclusions = !this.excludedColumns.isEmpty();
         this.maxValueBytes = maxValueBytes;
         this.ttlSeconds = ttlSeconds;
     }
@@ -29,7 +31,8 @@ public class RedisRowSerializerJson implements RedisRowSerializer {
         StringBuilder json = new StringBuilder(64 + row.size() * 16).append('{');
         boolean first = true;
         for (Map.Entry<String, Object> entry : row.entrySet()) {
-            if (excludedColumns.contains(RedisValues.lower(entry.getKey()))) {
+            if (hasExclusions
+                    && excludedColumns.contains(RedisValues.lower(entry.getKey()))) {
                 continue;
             }
             if (!first) {

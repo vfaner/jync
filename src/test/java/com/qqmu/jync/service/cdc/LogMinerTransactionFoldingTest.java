@@ -93,6 +93,9 @@ class LogMinerTransactionFoldingTest {
         properties.getCdc().setReconnectBackoffMs(1L);
         properties.getCdc().setReconnectBackoffMaxMs(1L);
         properties.getCdc().getLogminer().setIdlePollMs(1);
+        // These classes pin per-source-transaction semantics; group commit is a separate
+        // (default-on) batching layer validated by LogMinerGroupCommitIT.
+        properties.getCdc().getLogminer().setGroupCommit(false);
     }
 
     @AfterEach

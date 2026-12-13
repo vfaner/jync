@@ -833,6 +833,12 @@ public class DataSourceManager {
                     // unprefixed name is what the driver looks up in the connection props.
                     "defaultRowPrefetch", "500");
         }
+        if (config != null && config.getType() == DatabaseType.DB2) {
+            // JCC keeps no statement cache by default; CDC apply and polling re-prepare
+            // the same statements every cycle. A small client-side cache removes the
+            // server-side prepare round trip without holding server resources.
+            return Map.of("maxStatements", "100");
+        }
         if (config == null || config.getType() != DatabaseType.MONGODB
                 || !StringUtils.hasText(config.getDatabaseName())) {
             return Map.of();

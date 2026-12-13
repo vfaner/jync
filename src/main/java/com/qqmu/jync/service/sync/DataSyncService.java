@@ -3903,11 +3903,8 @@ public class DataSyncService {
                         && ctx.resolveTargetFamily() == DatabaseType.DialectFamily.MYSQL
                         && insertFirstWrite
                         && commitEachBatch
-                        && !PgCopyBridge.hasBinaryType(jdbcTypes)
-                        // Vendor binary types (PostGIS geometry, SQL Server geometry/
-                        // geography) report OTHER/-157/-158, so hasBinaryType misses them;
-                        // their values are byte[] and the text file cannot carry them.
-                        && !hasVendorBinary(typeNames)
+                        // Binary values are rendered as hex and loaded through a per-column
+                        // user variable + UNHEX(...); they no longer disqualify the table.
                         && blobColumns.isEmpty()
                         // Same contract as COPY/BulkCopy: streamed values are materialized
                         // up to the cap, so an ordinary TEXT column no longer disqualifies
@@ -5007,8 +5004,10 @@ public class DataSyncService {
                         ".tsv");
                 // Resolve the bind type once per column instead of once per field per row.
                 Integer[] fieldTypes = new Integer[bindOrder.size()];
+                boolean[] binaryColumns = new boolean[bindOrder.size()];
                 for (int i = 0; i < bindOrder.size(); i++) {
                     fieldTypes[i] = typeByColumn.get(bindOrder.get(i));
+                    binaryColumns[i] = fieldTypes[i] != null && isBinaryBindType(fieldTypes[i]);
                 }
                 try (Writer out = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
                     // Render each row into one StringBuilder and write it once: the old
@@ -5027,7 +5026,7 @@ public class DataSyncService {
                         out.write(line.toString());
                     }
                 }
-                String sql = mySqlLoadDataSql(ctx, targetTable, bindOrder, file);
+                String sql = mySqlLoadDataSql(ctx, targetTable, bindOrder, file, binaryColumns);
                 try (Statement st = targetConn.createStatement()) {
                     JdbcUtil.applyQueryTimeout(st, properties.getCopyTimeoutSeconds());
                     int loadedRows = st.executeUpdate(sql);
@@ -5103,16 +5102,35 @@ public class DataSyncService {
     }
 
     private String mySqlLoadDataSql(SyncContext ctx, String targetTable, List<String> columns,
-                                    Path file) {
+                                    Path file, boolean[] binaryColumns) {
         SqlDialect dialect = ctx.getTargetDialect();
         String path = file.toAbsolutePath().toString()
                 .replace("\\", "\\\\").replace("'", "''");
-        String columnList = columns.stream().map(dialect::quoteIdentifier)
-                .collect(java.util.stream.Collectors.joining(", "));
+        StringBuilder columnList = new StringBuilder();
+        StringBuilder binarySets = new StringBuilder();
+        for (int i = 0; i < columns.size(); i++) {
+            if (i > 0) {
+                columnList.append(", ");
+            }
+            String column = dialect.quoteIdentifier(columns.get(i));
+            if (binaryColumns[i]) {
+                // The TSV is UTF-8 text; a binary cell is rendered as hex and decoded by
+                // the server. LOAD DATA's SET clause can apply UNHEX to a user variable.
+                String variable = "@jync_" + i;
+                columnList.append(variable);
+                if (binarySets.length() > 0) {
+                    binarySets.append(", ");
+                }
+                binarySets.append(column).append(" = UNHEX(").append(variable).append(')');
+            } else {
+                columnList.append(column);
+            }
+        }
         return "LOAD DATA LOCAL INFILE '" + path + "' INTO TABLE "
                 + dialect.qualify(ctx.getTargetSchema(), targetTable)
                 + " CHARACTER SET utf8mb4 FIELDS TERMINATED BY '\\t' ESCAPED BY '\\\\'"
-                + " LINES TERMINATED BY '\\n' (" + columnList + ")";
+                + " LINES TERMINATED BY '\\n' (" + columnList + ")"
+                + (binarySets.length() == 0 ? "" : " SET " + binarySets);
     }
 
     /** MySQL LOAD DATA text field: NULL is {@code \N}; text is backslash-escaped. */
@@ -5128,6 +5146,11 @@ public class DataSyncService {
             // would store "[B@1a2b" (or roll the segment back); a genuine binary value
             // cannot be represented in the text file at all, so fail the fast path and
             // let the caller fall back to binds rather than write wrong data.
+            if (targetType != null && isBinaryBindType(targetType)) {
+                // UNHEX in the LOAD DATA SET clause decodes this hex cell to the exact bytes.
+                out.append(java.util.HexFormat.of().formatHex(bytes));
+                return;
+            }
             if (targetType != null && isNumericBindType(targetType)) {
                 out.append(new java.math.BigInteger(1, bytes));
                 return;
@@ -5177,30 +5200,6 @@ public class DataSyncService {
     }
 
     /**
-     * Source type names whose values reach the row as {@code byte[]} but that
-     * {@link PgCopyBridge#hasBinaryType} does not recognise: PostGIS {@code geometry}/
-     * {@code geography} (JDBC OTHER) and SQL Server {@code image}. The LOAD DATA text
-     * file cannot carry their bytes, so the table stays on the batched bind path.
-     */
-    private static boolean hasVendorBinary(List<String> typeNames) {
-        for (String raw : typeNames) {
-            if (raw == null) {
-                continue;
-            }
-            String name = raw.trim().toUpperCase(java.util.Locale.ROOT);
-            int paren = name.indexOf('(');
-            if (paren > 0) {
-                name = name.substring(0, paren).trim();
-            }
-            if ("GEOMETRY".equals(name) || "GEOGRAPHY".equals(name)
-                    || "IMAGE".equals(name)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
      * The SQL Server parameter type for a text/binary LOB bind. The target column is
      * NVARCHAR(MAX)/VARBINARY(MAX) (SQL Server has no CLOB), and the bulk stream encodes
      * NVARCHAR/VARBINARY but not CLOB/BLOB.
@@ -5243,6 +5242,12 @@ public class DataSyncService {
         return true;
     }
 
+    /** Target bind types whose value is a raw byte array (hex-transported by LOAD DATA). */
+    private static boolean isBinaryBindType(int type) {
+        return type == Types.BINARY || type == Types.VARBINARY
+                || type == Types.LONGVARBINARY || type == Types.BLOB;
+    }
+
     private static boolean isNumericBindType(int type) {
         switch (type) {
             case Types.TINYINT:
@@ -5260,12 +5265,6 @@ public class DataSyncService {
         }
     }
 
-    /**
-     * Whether any column carries a zone-aware time value. The JDBC code is not enough:
-     * pgjdbc reports {@code timestamptz} as plain TIMESTAMP, Oracle uses -101/-102 and SQL
-     * Server -155. The text file cannot preserve those semantics consistently with the
-     * batched bind, so such tables stay on the batched path.
-     */
     private static boolean hasTemporalWithZone(List<Integer> jdbcTypes,
                                                List<String> typeNames) {
         for (int type : jdbcTypes) {

@@ -418,13 +418,13 @@ sync:
     # CDC 状态面板的 skippedMissingLob / missingLobByTable 中可见。
     logminer:
       missing-lob-policy: skip
-      # 把多个源事务折叠成一次目标提交（opt-in，待真 Oracle/达梦验证）。
-      group-commit: false
+      # 把多个源事务按主键折叠成一次目标提交（默认开启；已在 Oracle 23ai Free 真机验证）。
+      group-commit: true
       group-commit-transactions: 16
       group-commit-max-rows: 20000
-    # 崖山 YStream：跨源事务折叠提交（opt-in，待真库验证）。
+    # 崖山 YStream：跨源事务折叠提交（默认开启；已在 YashanDB 23.4.7.100 真机验证）。
     ystream:
-      group-commit: false
+      group-commit: true
       group-commit-transactions: 16
       group-commit-max-rows: 20000
       group-commit-flush-ms: 1000
@@ -529,9 +529,10 @@ sync:
   # INSERT + ON DUPLICATE KEY UPDATE；Oracle/达梦: 批量 INSERT + MERGE；
   # SQL Server: BulkCopy + MERGE）。
   # 默认开启；目标缺少 CREATE/DROP 权限或暂存 DDL 失败时自动回落批量 upsert。
-  # 表估算行数低于 bulk-merge-min-rows 时仍走批量 upsert。
+  # 表估算行数低于 bulk-merge-min-rows 时仍走批量 upsert。PG 基准（非空目标）：
+  # 1 千行 169→52ms（约 3.2×），1 万行 388→167ms（约 2.3×）。
   bulk-merge-baseline: true
-  bulk-merge-min-rows: 50000
+  bulk-merge-min-rows: 1000
   # COPY/BulkCopy/LOAD DATA 段最大行数（与段字节上限先到者为准）；回落 upsert 时按 apply 批次再切。
   bulk-segment-rows: 20000
   # 首次全量期间临时删除目标表（仅 PostgreSQL / KingbaseES）的非唯一二级索引，装载结束

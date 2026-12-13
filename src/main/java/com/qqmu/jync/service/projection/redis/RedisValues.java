@@ -115,7 +115,25 @@ final class RedisValues {
     }
 
     static int utf8Length(CharSequence text) {
-        return text.toString().getBytes(StandardCharsets.UTF_8).length;
+        int bytes = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < 0x80) {
+                bytes += 1;
+            } else if (c < 0x800) {
+                bytes += 2;
+            } else if (c < Character.MIN_SURROGATE || c > Character.MAX_SURROGATE) {
+                bytes += 3;
+            } else if (Character.isHighSurrogate(c) && i + 1 < text.length()
+                    && Character.isLowSurrogate(text.charAt(i + 1))) {
+                bytes += 4;
+                i++;
+            } else {
+                // Unpaired surrogate: the UTF-8 encoder replaces it with '?' (1 byte).
+                bytes += 1;
+            }
+        }
+        return bytes;
     }
 
     /**

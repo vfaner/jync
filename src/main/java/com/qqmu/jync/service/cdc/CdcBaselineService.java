@@ -190,7 +190,21 @@ public class CdcBaselineService {
                         + " every minute) and retry; also confirm RLOG_APPEND_LOGIC=2 so the"
                         + " redo carries full old images.");
             }
-            Long activeFloor = dialect.oldestActiveTransactionScn(conn);
+            Long activeFloor = null;
+            try {
+                activeFloor = dialect.oldestActiveTransactionScn(conn);
+            } catch (SQLException e) {
+                // The floor is a safety enhancement, not a prerequisite: a PDB account
+                // granted only the documented V$DATABASE/V$LOG/V$LOGMINER views cannot
+                // read V$TRANSACTION (ORA-00942 on 23ai). Failing the whole baseline
+                // would make CDC unusable for that deployment; proceed with the current
+                // SCN and tell the operator what is lost (a transaction open at snapshot
+                // time may need a re-baseline if it commits late).
+                log.warn("Could not read V$TRANSACTION for project {} ({}); the baseline"
+                        + " anchor is not lowered to an open transaction's start. Grant"
+                        + " SELECT ON V$TRANSACTION to the source account to enable that"
+                        + " protection", source.getName(), e.getMessage());
+            }
             if (activeFloor != null && activeFloor > 0 && activeFloor < scn) {
                 // The full-load snapshot does not contain an uncommitted transaction, but
                 // its redo may start before the current SCN. Anchor below its start so the

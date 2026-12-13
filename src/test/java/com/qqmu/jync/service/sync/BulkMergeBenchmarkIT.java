@@ -36,7 +36,8 @@ import com.qqmu.jync.service.monitor.CursorStrategy;
 @Testcontainers(disabledWithoutDocker = true)
 class BulkMergeBenchmarkIT {
 
-    private static final int ROWS = 200_000;
+    private static final int ROWS = Integer.parseInt(System.getenv()
+            .getOrDefault("JYNC_BULK_MERGE_BENCH_ROWS", "200000"));
 
     @Container
     private static final PostgreSQLContainer<?> POSTGRES =

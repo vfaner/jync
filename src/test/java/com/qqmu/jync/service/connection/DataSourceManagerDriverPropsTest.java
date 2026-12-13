@@ -31,6 +31,8 @@ class DataSourceManagerDriverPropsTest {
         assertThat(DataSourceManager.driverProperties(config(DatabaseType.MYSQL))).isEmpty();
         assertThat(DataSourceManager.driverProperties(config(DatabaseType.MONGODB)))
                 .containsEntry("database", "db1");
+        assertThat(DataSourceManager.driverProperties(config(DatabaseType.DB2)))
+                .containsEntry("maxStatements", "100");
     }
 
     @Test

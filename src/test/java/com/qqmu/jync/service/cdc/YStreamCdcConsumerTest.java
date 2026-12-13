@@ -137,9 +137,13 @@ class YStreamCdcConsumerTest {
 
         stats = new CdcRuntimeStats(clock::get);
         stateWriter = mock(SyncStateWriter.class);
+        // These unit tests pin per-transaction application and position advancement; the
+        // group-commit path has its own tests below and the real-Yashan IT.
+        SyncProperties perTransaction = new SyncProperties();
+        perTransaction.getCdc().getYstream().setGroupCommit(false);
         consumer = new YStreamCdcConsumer(project(), lock, ctx, positionStore, baselineService,
                 taskStore, stateWriter, dataSourceManager,
-                stats, new SyncProperties(), clientFactory, lifecycle,
+                stats, perTransaction, clientFactory, lifecycle,
                 conn -> new FakeOps(serviceAdded));
     }
 
@@ -719,6 +723,7 @@ class YStreamCdcConsumerTest {
     void aPositionlessCommitAfterAReconnectNeverAdoptsAPositionThePreviousStreamOnlySaw()
             throws Exception {
         SyncProperties props = new SyncProperties();
+        props.getCdc().getYstream().setGroupCommit(false);
         props.getCdc().setReconnectBackoffMs(1L);
         props.getCdc().setReconnectBackoffMaxMs(1L);
         YStreamCdcConsumer looping = new YStreamCdcConsumer(project(), lock, ctx,

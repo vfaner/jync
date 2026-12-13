@@ -153,6 +153,19 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
     private volatile boolean running = true;
 
     /**
+     * Per capture-instance row readers. A table touched every poll used to rebuild the
+     * metadata + findColumn readers on the first row of every window; they are a pure
+     * function of the binding identity and the CT column set, so reuse them until either
+     * changes.
+     */
+    private record CachedReaders(CdcTableBinding binding, Set<String> availableCols,
+                                 RowReader reader, RowReader keysOnly) {
+    }
+
+    private final Map<String, CachedReaders> rowReadersByInstance =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
      * Last source-catalog scan for tables created after auto-sync was enabled. A table
      * without a capture instance produces no change rows at all, so the catalog is asked
      * once a minute instead of waiting for a row that will never come.
@@ -977,53 +990,18 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                         // cycles still lands on a fresh binding).
                         binding = supplier.binding(ci);
                         availableCols = availableColumns(rs);
-                        if (hasUnboundCapturedColumn(binding, availableCols)) {
-                            // The capture instance now carries a column the cached binding
-                            // does not know (typically the table was re-enabled after a
-                            // source ADD COLUMN). Re-read metadata; otherwise the new
-                            // column is silently never applied and the drift check above
-                            // cannot see it.
-                            binding = supplier.refresh(ci);
+                        CachedReaders cached = rowReadersByInstance.get(ci.captureInstance);
+                        if (cached != null && cached.binding() == binding
+                                && cached.availableCols().equals(availableCols)) {
+                            reader = cached.reader();
+                            keysOnlyReader = cached.keysOnly();
+                        } else {
+                            CachedReaders prepared = prepareReaders(ci, binding,
+                                    availableCols, rs);
+                            binding = prepared.binding();
+                            reader = prepared.reader();
+                            keysOnlyReader = prepared.keysOnly();
                         }
-                        List<String> missingCols =
-                                missingBindingColumns(binding, availableCols);
-                        if (!missingCols.isEmpty()) {
-                            // A cached binding can outlive a source DROP COLUMN when the
-                            // DDL-history probe was throttled or unavailable. Re-read the
-                            // source metadata once; if the column is really gone, the
-                            // refreshed binding no longer demands it. Only a genuine
-                            // capture-instance subset still parks below.
-                            binding = supplier.refresh(ci);
-                            missingCols = missingBindingColumns(binding, availableCols);
-                        }
-                        if (!missingCols.isEmpty()) {
-                            // @captured_column_list captured only a subset of the table (or
-                            // the column was added after the instance was created). The
-                            // applier binds EVERY binding column and JdbcRowMapper turns a
-                            // missing map key into an explicit NULL, so folding these rows
-                            // would overwrite the target's values — silently when the
-                            // column is nullable. Skipping the window and advancing the
-                            // watermark turned that into permanent blindness for the table:
-                            // every later change was discarded with a green-looking stream.
-                            // The source's capture instance must be rebuilt; park instead.
-                            throw new IllegalStateException(CdcSchemaDrift.MARKER
-                                    + ": SQL Server capture instance " + ci.captureInstance
-                                    + " of " + ci.schema + "." + ci.table
-                                    + " does not capture column(s) "
-                                    + String.join(", ", missingCols)
-                                    + "; disable and re-enable CDC for the table with a"
-                                    + " capture instance that includes every column (for"
-                                    + " example @captured_column_list='*'), then restart the"
-                                    + " project and rebuild the baseline to refill the gap");
-                        }
-                        reader = RowReader.of(rs, binding, availableCols);
-                        // Reads only the primary key. Used for the delete and update-before
-                        // images, whose payload never reaches the target. An absent binding
-                        // makes both readers null: the row-level check below counts the whole
-                        // table as unsupported instead of dereferencing it here.
-                        keysOnlyReader = binding == null || binding.pkNames().isEmpty() ? reader
-                                : RowReader.of(rs, binding, availableCols,
-                                        new HashSet<>(binding.pkNames()));
                     }
                     // Column 1 is projected as CONVERT(varchar(32), __$start_lsn, 1) by
                     // changesSql/changesSqlInclusive. Do NOT select the raw binary column:
@@ -1597,6 +1575,53 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
      * <p>True SQLException (connection drop, type mismatch) propagates — the drain
      * aborts and the watermark does not advance, so the same rows re-read on retry.
      */
+    /**
+     * Resolves (and caches) the readers for one capture instance after checking that the
+     * capture instance still carries every column the cached binding expects.
+     */
+    private CachedReaders prepareReaders(CaptureInstance ci, CdcTableBinding binding,
+                                         Set<String> availableCols, ResultSet rs)
+            throws SQLException {
+        if (hasUnboundCapturedColumn(binding, availableCols)) {
+            // The capture instance now carries a column the cached binding does not know
+            // (typically the table was re-enabled after a source ADD COLUMN). Re-read
+            // metadata; otherwise the new column is silently never applied.
+            binding = supplier.refresh(ci);
+        }
+        List<String> missingCols = missingBindingColumns(binding, availableCols);
+        if (!missingCols.isEmpty()) {
+            // A cached binding can outlive a source DROP COLUMN when the DDL-history probe
+            // was throttled or unavailable. Re-read the source metadata once; if the column
+            // is really gone, the refreshed binding no longer demands it.
+            binding = supplier.refresh(ci);
+            missingCols = missingBindingColumns(binding, availableCols);
+        }
+        if (!missingCols.isEmpty()) {
+            // @captured_column_list captured only a subset of the table (or the column was
+            // added after the instance was created). Binding a missing map key as NULL
+            // would overwrite the target; the capture instance must be rebuilt.
+            throw new IllegalStateException(CdcSchemaDrift.MARKER
+                    + ": SQL Server capture instance " + ci.captureInstance
+                    + " of " + ci.schema + "." + ci.table
+                    + " does not capture column(s) "
+                    + String.join(", ", missingCols)
+                    + "; disable and re-enable CDC for the table with a"
+                    + " capture instance that includes every column (for"
+                    + " example @captured_column_list='*'), then restart the"
+                    + " project and rebuild the baseline to refill the gap");
+        }
+        RowReader reader = RowReader.of(rs, binding, availableCols);
+        // Reads only the primary key. Used for the delete and update-before images, whose
+        // payload never reaches the target. An absent binding makes both readers null: the
+        // row-level check counts the whole table as unsupported instead of dereferencing it.
+        RowReader keysOnlyReader = binding == null || binding.pkNames().isEmpty() ? reader
+                : RowReader.of(rs, binding, availableCols, new HashSet<>(binding.pkNames()));
+        CachedReaders prepared = new CachedReaders(binding, availableCols, reader,
+                keysOnlyReader);
+        rowReadersByInstance.put(ci.captureInstance, prepared);
+        return prepared;
+    }
+
     static final class RowReader {
 
         private final List<String> names;

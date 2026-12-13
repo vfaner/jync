@@ -118,6 +118,81 @@ class DataSyncServiceMySqlLoadDataIT {
     }
 
     @Test
+    void binaryColumnsTravelThroughHexAndUnhex() throws Exception {
+        try (Connection source = DriverManager.getConnection(
+                "jdbc:h2:mem:mysql_load_blobs;DB_CLOSE_DELAY=-1", "sa", "");
+             Connection target = DriverManager.getConnection(url(),
+                     MYSQL.getUsername(), MYSQL.getPassword())) {
+            try (Statement st = source.createStatement()) {
+                st.execute("CREATE TABLE BLOBS (ID BIGINT PRIMARY KEY, PAYLOAD VARBINARY(100))");
+                st.execute("INSERT INTO BLOBS VALUES (1, X'0001FF0A0D5C41')");
+                st.execute("INSERT INTO BLOBS VALUES (2, NULL)");
+                st.execute("INSERT INTO BLOBS VALUES (3, X'')");
+            }
+            try (Statement st = target.createStatement()) {
+                st.execute("DROP TABLE IF EXISTS BLOBS");
+                st.execute("CREATE TABLE BLOBS (ID BIGINT PRIMARY KEY,"
+                        + " PAYLOAD VARBINARY(100))");
+            }
+
+            DataSyncService.TableSyncResult result = runBlobs(source, target);
+            assertThat(result.isSuccess()).as(result.getError()).isTrue();
+
+            try (Statement st = target.createStatement();
+                 ResultSet rs = st.executeQuery(
+                         "SELECT ID, PAYLOAD FROM BLOBS ORDER BY ID")) {
+                rs.next();
+                assertThat(rs.getBytes(2))
+                        .containsExactly(0x00, 0x01, (byte) 0xFF, 0x0A, 0x0D, 0x5C, 0x41);
+                rs.next();
+                assertThat(rs.getBytes(2)).isNull();
+                rs.next();
+                assertThat(rs.getBytes(2)).isEmpty();
+            }
+        }
+    }
+
+    private DataSyncService.TableSyncResult runBlobs(Connection source, Connection target)
+            throws Exception {
+        SyncProperties properties = new SyncProperties();
+        properties.setChunkSize(0);
+        properties.setFullLoadBatchSize(2);
+        SyncConfig config = new SyncConfig();
+        config.setSyncData(true);
+        config.setObjectSelectionExplicit(true);
+        config.setTables(new LinkedHashSet<>(List.of("BLOBS")));
+        DatabaseConfig targetConfig = new DatabaseConfig();
+        targetConfig.setType(DatabaseType.MYSQL);
+        Project project = new Project();
+        project.setId(22L);
+        SyncContext ctx = SyncContext.builder()
+                .project(project)
+                .config(config)
+                .targetConfig(targetConfig)
+                .targetType(DatabaseType.MYSQL)
+                .sourceDialect(new GenericSqlDialect())
+                .targetDialect(new MySqlDialect())
+                .targetSchema("loaddata")
+                .batchSize(2)
+                .build();
+        DataSyncService service = new DataSyncService(properties,
+                mock(ChunkCheckpointRepository.class));
+        ColumnMeta id = new ColumnMeta();
+        id.setName("ID");
+        id.setJdbcType(Types.BIGINT);
+        ColumnMeta payload = new ColumnMeta();
+        payload.setName("PAYLOAD");
+        payload.setJdbcType(Types.VARBINARY);
+        TableMeta meta = new TableMeta();
+        meta.setName("BLOBS");
+        meta.setColumns(List.of(id, payload));
+        meta.setPrimaryKeys(List.of("ID"));
+        return service.syncTable(source, target, meta,
+                CursorStrategy.identity("ID", Types.BIGINT, "numeric primary key"),
+                new SyncProgress(), ctx);
+    }
+
+    @Test
     void aStreamedTextColumnIsMaterializedForLoadData() throws Exception {
         // A CLOB/TEXT column used to disqualify the whole table (the text file cannot take
         // a live LobValue). With the cap enabled the value is materialized, LOAD DATA is

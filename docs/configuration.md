@@ -134,7 +134,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.bulk-merge-baseline` | `true` | **非空目标**的全量装载（PostgreSQL / KingbaseES（PG 兼容模式）/ MySQL / Oracle / 达梦 / 崖山 / SQL Server 目标）：先写一张从目标克隆列、无键无索引的暂存表，再用一条集合语句合并进目标——PostgreSQL / KingbaseES 为 COPY + `ON CONFLICT (主键) DO UPDATE`，MySQL 为批量 INSERT + `ON DUPLICATE KEY UPDATE`，Oracle / 达梦 / 崖山 / SQL Server 为批量插入（SQL Server 走 BulkCopy）+ `MERGE`。默认开启（估算行数低于 `bulk-merge-min-rows` 的表仍走批量 upsert）；需要目标账号有 CREATE/DROP 权限，失败自动回落原有批量 upsert（5 分钟负缓存）。PostgreSQL / KingbaseES / Oracle / 达梦 / SQL Server 的非主键唯一约束冲突仍会报错；MySQL 的 `ON DUPLICATE KEY` 会命中任意唯一键（与其逐行 upsert 同语义）。项目详情 →「全量加载性能」可按任务覆盖（仅目标为 PG / Kingbase / MySQL / Oracle / 达梦 / 崖山 / SQL Server 时显示；留空跟随此处默认） |
 | `sync.jdbc-socket-timeout-ms` | `0` | 连接读超时（0 关闭）。按驱动族换算：MySQL/MariaDB 与 SQL Server 用毫秒，PostgreSQL 及 Kingbase/openGauss/GaussDB/HighGo/Vastbase 用秒（向上取整），Oracle 用 `oracle.jdbc.ReadTimeout`；URL 已显式设置时以 URL 为准 |
 | `sync.bulk-segment-rows` | `20000` | COPY / BulkCopy / LOAD DATA 段的最大行数（与 64 MB 字节上限先到者为准）；逐行 upsert 仍用 `full-load-batch-size`。段回落到 upsert 时按 apply 批次再切分，避免 SQL Server 2100 参数上限 |
-| `sync.bulk-merge-min-rows` | `50000` | 表估算行数低于该值时维持批量 upsert，不为小表建暂存表；`0` = 不做行数门槛 |
+| `sync.bulk-merge-min-rows` | `1000` | 表估算行数低于该值时维持批量 upsert，不为小表建暂存表；`0` = 不做行数门槛。PG 基准：1 千行 169→52ms（约 3.2×），1 万行 388→167ms（约 2.3×）；其它目标仍可按项目覆盖 |
 | `sync.full-load-drop-indexes` | `false` | 首次全量装载期间临时删除目标表（仅 **PostgreSQL / KingbaseES**）的**非唯一、非主键、非排他**二级索引，装载结束后按 `pg_get_indexdef` 返回的原文重建，省去大表基线逐行维护二级索引的开销。唯一索引（含 upsert 匹配的主键）与分区表始终不动，装载期间约束语义不变。需要目标账号是表的属主；删除或重建失败不会让装载失败，重建失败会在 ERROR 日志里给出可直接执行的 `CREATE INDEX` 原文，需要人工补建。只作用于首次全量，后续增量与 full-compare 轮次不触发 |
 | Oracle 预置连接 | `oracle.jdbc.implicitStatementCacheSize=200` | 隐式 PreparedStatement 缓存，省 CDC apply/轮询的重复软解析（纯客户端） |
 | SQL Server 预置 URL | 带 `sendStringParametersAsUnicode=false` | 字符串参数按 varchar 发送，varchar 游标/键列比较不走隐式 nvarchar 转换（避免索引扫描） |
@@ -194,10 +194,10 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.logminer.batch-size` | `10000` | LogMiner 单批行数 |
 | `sync.cdc.logminer.idle-poll-ms` | `1000` | LogMiner 真空闲休眠 |
 | `sync.cdc.logminer.missing-lob-policy` | `skip` | 行外 LOB 无法还原时：`skip` 计数继续，`fail` 停车 |
-| `sync.cdc.logminer.group-commit` | `false` | 将多个 LogMiner 源事务按主键跨事务折叠（后到覆盖先到）后合并为一次目标提交，位点推进到组内最后一个 COMMIT。默认关闭：需要和真 Oracle/达梦实例再验证后才能作为默认。失败整组从原 SCN 幂等重放 |
+| `sync.cdc.logminer.group-commit` | `true` | 将多个 LogMiner 源事务按主键跨事务折叠（后到覆盖先到）后合并为一次目标提交，位点推进到组内最后一个 COMMIT。默认开启（已在 Oracle 23ai Free 真机验证：6 个插入/更新/删除事务收敛到与逐事务提交相同的最终状态）。失败整组从原 SCN 幂等重放 |
 | `sync.cdc.logminer.group-commit-transactions` | `16` | 一组最多合并的源事务数 |
 | `sync.cdc.logminer.group-commit-max-rows` | `20000` | 一组最多净行数；`0` 关闭行数上限。开启组提交后，`sync.lob.spill-max-bytes` 按**组**而不是单个源事务计（组会跨事务共用 spill 会话），接近上限时 Jync 会提前提交该组 |
-| `sync.cdc.ystream.group-commit` | `false` | YStream 版的跨事务折叠提交；保存点仍只在单个源事务内生效。默认关闭，待真库验证 |
+| `sync.cdc.ystream.group-commit` | `true` | YStream 版的跨事务折叠提交；保存点仍只在单个源事务内生效。已在 YashanDB 23.4.7.100 真机验证（`YStreamGroupCommitIT`） |
 | `sync.cdc.ystream.group-commit-transactions` | `16` | 一组最多合并的源事务数 |
 | `sync.cdc.ystream.group-commit-max-rows` | `20000` | 一组最多净行数；`0` 关闭行数上限 |
 | `sync.cdc.ystream.group-commit-flush-ms` | `1000` | 部分组在流检查点上的最长等待；`0` 表示每个检查点都提交。源库静默时靠它把已提交事务落地 |

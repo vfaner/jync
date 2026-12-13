@@ -298,6 +298,10 @@ public abstract class OracleCdcHarnessIT {
                 "GRANT SELECT ON SYS.V_$LOGFILE TO SRC;",
                 "GRANT SELECT ON SYS.V_$ARCHIVED_LOG TO SRC;",
                 "GRANT SELECT ON SYS.V_$LOGMNR_CONTENTS TO SRC;",
+                // The baseline lowers its anchor to an open transaction's start; without
+                // this grant Oracle answers ORA-00942 and (before the fallback) failed the
+                // whole baseline on 23ai Free.
+                "GRANT SELECT ON SYS.V_$TRANSACTION TO SRC;",
                 "CREATE USER TGT IDENTIFIED BY \"" + TGT_PASSWORD + "\";",
                 "GRANT CREATE SESSION TO TGT;",
                 "GRANT CREATE TABLE TO TGT;",
