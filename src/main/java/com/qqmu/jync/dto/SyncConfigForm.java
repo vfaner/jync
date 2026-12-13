@@ -33,6 +33,8 @@ public class SyncConfigForm {
     private boolean syncDeletes;
     private boolean disableTargetConstraints;
     private boolean truncateBeforeInitialLoad;
+    /** Tri-state: null/absent = follow the deployment default. */
+    private Boolean bulkMergeBaseline;
     private boolean autoSyncNewTables;
     private boolean cdcAutoAddColumns;
     private boolean preserveTargetIdentifierCase;

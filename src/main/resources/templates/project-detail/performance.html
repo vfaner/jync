@@ -45,6 +45,30 @@
             <div class="help" id="fullLoadParallelismCap"
                  th:text="#{option.fullLoadParallelismCap(${fullLoadPoolSize}, ${fullLoadParallelismCap})}">cap</div>
         </div>
+        <!--/* 只在目标库支持暂存合并时渲染：暂存表和合并语法都落在目标端（PG / MySQL），
+             与源库类型无关。三态：留空=跟随部署默认。 */-->
+        <div class="field" th:if="${bulkMergeTarget}">
+            <div class="label-row">
+                <label for="bulkMergeBaseline" th:text="#{option.bulkMergeBaseline}">暂存表合并</label>
+                <span class="tip-icon" tabindex="0" role="img"
+                      th:attr="aria-label=#{option.bulkMergeBaselineTip}">
+                    <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                    <span class="tip-body" role="tooltip" id="bulkMergeBaselineTip"
+                          th:text="#{option.bulkMergeBaselineTip}">tip</span>
+                </span>
+            </div>
+            <select class="select" id="bulkMergeBaseline" name="bulkMergeBaseline">
+                <option value="" th:selected="${config.bulkMergeBaseline == null}"
+                        th:text="${bulkMergeDefault}
+                                ? #{option.bulkMergeBaselineInheritOn}
+                                : #{option.bulkMergeBaselineInheritOff}">跟随全局默认</option>
+                <option value="true" th:selected="${config.bulkMergeBaseline == true}"
+                        th:text="#{option.bulkMergeBaselineOn}">启用</option>
+                <option value="false" th:selected="${config.bulkMergeBaseline == false}"
+                        th:text="#{option.bulkMergeBaselineOff}">关闭</option>
+            </select>
+            <div class="help" th:text="#{option.bulkMergeBaselineHelp}">help</div>
+        </div>
     </div>
 </div>
 </body>

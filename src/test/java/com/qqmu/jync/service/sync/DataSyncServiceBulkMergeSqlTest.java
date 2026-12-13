@@ -6,6 +6,7 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
+import com.qqmu.jync.service.converter.MySqlDialect;
 import com.qqmu.jync.service.converter.PostgresqlDialect;
 
 /**
@@ -16,6 +17,7 @@ import com.qqmu.jync.service.converter.PostgresqlDialect;
 class DataSyncServiceBulkMergeSqlTest {
 
     private final PostgresqlDialect dialect = new PostgresqlDialect();
+    private final MySqlDialect mysql = new MySqlDialect();
 
     @Test
     void stagingTableClonesTheTargetColumnsWithoutData() {
@@ -54,5 +56,33 @@ class DataSyncServiceBulkMergeSqlTest {
 
         assertThat(sql).contains(
                 "ON CONFLICT (\"a\", \"b\") DO UPDATE SET \"v\" = EXCLUDED.\"v\"");
+    }
+
+    @Test
+    void mysqlStagingClonesColumnsWithoutRows() {
+        String sql = DataSyncService.stagingCreateSql(mysql, "jyncdb", "jync_stage_1_ab_1",
+                "orders", List.of("id", "order_no", "amount"));
+
+        assertThat(sql).isEqualTo("CREATE TABLE `jyncdb`.`jync_stage_1_ab_1` AS SELECT `id`,"
+                + " `order_no`, `amount` FROM `jyncdb`.`orders` WHERE 1=0");
+    }
+
+    @Test
+    void mysqlMergeUsesOnDuplicateKeyUpdate() {
+        String sql = DataSyncService.stagingMergeSql(mysql, "jyncdb", "orders",
+                "jync_stage_1_ab_1", List.of("id", "order_no", "amount"), List.of("id"));
+
+        assertThat(sql).isEqualTo("INSERT INTO `jyncdb`.`orders` (`id`, `order_no`, `amount`)"
+                + " SELECT `id`, `order_no`, `amount` FROM `jyncdb`.`jync_stage_1_ab_1`"
+                + " ON DUPLICATE KEY UPDATE `order_no` = VALUES(`order_no`),"
+                + " `amount` = VALUES(`amount`)");
+    }
+
+    @Test
+    void mysqlKeyOnlyTableUsesANoOpUpdate() {
+        String sql = DataSyncService.stagingMergeSql(mysql, null, "orders", "stage",
+                List.of("id"), List.of("id"));
+
+        assertThat(sql).contains("ON DUPLICATE KEY UPDATE `id` = `id`");
     }
 }

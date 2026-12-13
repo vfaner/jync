@@ -179,6 +179,13 @@ public class SyncConfig {
     private boolean truncateBeforeInitialLoad = false;
 
     /**
+     * Non-empty-target staging merge for the initial full load (PostgreSQL / MySQL target).
+     * Null inherits the deployment default {@code sync.bulk-merge-baseline}; a project-level
+     * value lets one task opt in (or out) without changing every other task.
+     */
+    private Boolean bulkMergeBaseline;
+
+    /**
      * Change-capture strategy (v1.5.0). Null in configs written by older versions —
      * always read through {@link #getCaptureStrategyOrDefault()}, never the raw getter.
      */

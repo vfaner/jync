@@ -953,6 +953,14 @@ public class ProjectController {
         // rendered there at all.
         model.addAttribute("isOracleTarget", target != null
                 && target.resolvedFamily() == DatabaseType.DialectFamily.ORACLE);
+        // The staging merge stages in the TARGET database (COPY/SQL syntax is the target's),
+        // so the switch is rendered by target type, not source type. Native PostgreSQL and
+        // the MySQL family are supported; Kingbase joins once its COPY/staging path is
+        // verified on a real instance.
+        model.addAttribute("bulkMergeTarget", target != null
+                && (target.effectiveType() == DatabaseType.POSTGRESQL
+                    || target.resolvedFamily() == DatabaseType.DialectFamily.MYSQL));
+        model.addAttribute("bulkMergeDefault", properties.isBulkMergeBaseline());
 
         CaptureStrategy current = config.getCaptureStrategyOrDefault();
         CdcProbeResult cdcProbe = null;
@@ -1742,6 +1750,7 @@ public class ProjectController {
                 config.setSyncDeletes(form.isSyncDeletes());
                 config.setDisableTargetConstraints(form.isDisableTargetConstraints());
                 config.setTruncateBeforeInitialLoad(form.isTruncateBeforeInitialLoad());
+                config.setBulkMergeBaseline(form.getBulkMergeBaseline());
                 // Enabling takes a fresh snapshot on the next cycle; without clearing it, a
                 // table created while the switch was off would be treated as "new" the
                 // moment it is turned back on.

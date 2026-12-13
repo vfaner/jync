@@ -306,13 +306,19 @@ public class DataSyncService {
         }
     }
 
-    /** The staging DDL: types/collation cloned from the target, no keys or indexes. */
+    /** The staging DDL: types cloned from the target, no keys or indexes. */
     static String stagingCreateSql(SqlDialect dialect, String schema, String stagingTable,
                                    String targetTable, List<String> columns) {
         String stage = dialect.qualify(schema, stagingTable);
         String target = dialect.qualify(schema, targetTable);
         String columnList = columns.stream().map(dialect::quoteIdentifier)
                 .collect(java.util.stream.Collectors.joining(", "));
+        if (dialect.family() == DatabaseType.DialectFamily.MYSQL) {
+            // MySQL has no UNLOGGED; CTAS with an always-false predicate copies the column
+            // types without rows, indexes or constraints.
+            return "CREATE TABLE " + stage + " AS SELECT " + columnList + " FROM " + target
+                    + " WHERE 1=0";
+        }
         return "CREATE UNLOGGED TABLE " + stage + " AS SELECT " + columnList + " FROM "
                 + target + " WITH NO DATA";
     }
@@ -347,6 +353,24 @@ public class DataSyncService {
         }
         String conflict = pkColumns.stream().map(dialect::quoteIdentifier)
                 .collect(java.util.stream.Collectors.joining(", "));
+        if (dialect.family() == DatabaseType.DialectFamily.MYSQL) {
+            // MySQL has no ON CONFLICT: its duplicate-key clause fires on ANY unique key,
+            // not just the primary key (docs note the difference from the PG form).
+            String updates = columns.stream()
+                    .filter(column -> !keys.contains(column.toUpperCase(java.util.Locale.ROOT)))
+                    .map(column -> dialect.quoteIdentifier(column) + " = VALUES("
+                            + dialect.quoteIdentifier(column) + ")")
+                    .collect(java.util.stream.Collectors.joining(", "));
+            String tail;
+            if (updates.isEmpty()) {
+                String firstKey = dialect.quoteIdentifier(pkColumns.get(0));
+                tail = " ON DUPLICATE KEY UPDATE " + firstKey + " = " + firstKey;
+            } else {
+                tail = " ON DUPLICATE KEY UPDATE " + updates;
+            }
+            return "INSERT INTO " + target + " (" + columnList + ") SELECT " + columnList
+                    + " FROM " + stage + tail;
+        }
         String updates = columns.stream()
                 .filter(column -> !keys.contains(column.toUpperCase(java.util.Locale.ROOT)))
                 .map(column -> dialect.quoteIdentifier(column) + " = EXCLUDED."
@@ -374,36 +398,71 @@ public class DataSyncService {
      */
     private void cleanupStagingTables(Connection targetConn, SyncContext ctx,
                                       String targetTable) {
-        if (!properties.isBulkMergeBaseline() || ctx.getTargetConfig() == null
-                || ctx.getTargetConfig().effectiveType() != DatabaseType.POSTGRESQL
+        if (!bulkMergeEnabled(ctx) || ctx.getTargetConfig() == null
                 || ctx.getTargetDialect() == null) {
             return;
         }
-        String pattern = stagingPrefix(ctx, targetTable) + "%";
-        String schema = ctx.getTargetSchema();
-        String where = schema == null || schema.isBlank()
-                ? "schemaname = current_schema()" : "schemaname = ?";
-        List<String> stale = new ArrayList<>();
-        try (PreparedStatement ps = targetConn.prepareStatement(
-                "SELECT tablename FROM pg_tables WHERE " + where + " AND tablename LIKE ?")) {
-            int index = 1;
-            if (schema != null && !schema.isBlank()) {
-                ps.setString(index++, schema);
-            }
-            ps.setString(index, pattern);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    stale.add(rs.getString(1));
-                }
-            }
-        } catch (SQLException e) {
-            log.debug("Could not list stale staging tables for {}: {}",
-                    targetTable, e.getMessage());
+        boolean mysql = ctx.resolveTargetFamily() == DatabaseType.DialectFamily.MYSQL;
+        if (!mysql && ctx.getTargetConfig().effectiveType() != DatabaseType.POSTGRESQL) {
             return;
+        }
+        String pattern = stagingPrefix(ctx, targetTable) + "%";
+        List<String> stale = new ArrayList<>();
+        if (mysql) {
+            String schema = ctx.getTargetSchema();
+            String where = schema == null || schema.isBlank()
+                    ? "table_schema = DATABASE()" : "table_schema = ?";
+            try (PreparedStatement ps = targetConn.prepareStatement(
+                    "SELECT table_name FROM information_schema.tables WHERE " + where
+                            + " AND table_name LIKE ?")) {
+                int index = 1;
+                if (schema != null && !schema.isBlank()) {
+                    ps.setString(index++, schema);
+                }
+                ps.setString(index, pattern);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        stale.add(rs.getString(1));
+                    }
+                }
+            } catch (SQLException e) {
+                log.debug("Could not list stale staging tables for {}: {}",
+                        targetTable, e.getMessage());
+                return;
+            }
+        } else {
+            String schema = ctx.getTargetSchema();
+            String where = schema == null || schema.isBlank()
+                    ? "schemaname = current_schema()" : "schemaname = ?";
+            try (PreparedStatement ps = targetConn.prepareStatement(
+                    "SELECT tablename FROM pg_tables WHERE " + where
+                            + " AND tablename LIKE ?")) {
+                int index = 1;
+                if (schema != null && !schema.isBlank()) {
+                    ps.setString(index++, schema);
+                }
+                ps.setString(index, pattern);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        stale.add(rs.getString(1));
+                    }
+                }
+            } catch (SQLException e) {
+                log.debug("Could not list stale staging tables for {}: {}",
+                        targetTable, e.getMessage());
+                return;
+            }
         }
         for (String name : stale) {
             dropStagingTableQuietly(targetConn, ctx, name);
         }
+    }
+
+    /** Project override when set, otherwise the deployment default. */
+    private boolean bulkMergeEnabled(SyncContext ctx) {
+        Boolean project = ctx.getConfig() == null
+                ? null : ctx.getConfig().getBulkMergeBaseline();
+        return project != null ? project : properties.isBulkMergeBaseline();
     }
 
     private static String stagingPrefix(SyncContext ctx, String targetTable) {
@@ -2866,31 +2925,6 @@ public class DataSyncService {
                 Set<String> blobColumns = blobColumnNames(targetConn, ctx, targetTable,
                         targetDialect, jdbcTypes);
 
-                // Non-empty target: COPY into an UNLOGGED staging table, then merge with one
-                // set-based ON CONFLICT. A failed staging attempt breaks the table latch and
-                // the caller retries the chunk through the established batched upsert.
-                String stagingTable = bulkMergeEligible && properties.isBulkMergeBaseline()
-                        && properties.isPgCopyBaseline()
-                        && !insertFirst && !pkColumns.isEmpty() && blobColumns.isEmpty()
-                        && ctx.getTargetConfig() != null
-                        && ctx.getTargetConfig().effectiveType() == DatabaseType.POSTGRESQL
-                        && (properties.getBulkMergeMinRows() <= 0
-                                || table.getApproximateRowCount() == null
-                                || table.getApproximateRowCount()
-                                        >= properties.getBulkMergeMinRows())
-                        && !copyLatch(ctx, targetTable).broken()
-                        && PgCopyBridge.available(targetConn,
-                                ctx.getTargetConfig().getType())
-                        ? createStagingTable(targetConn, ctx, targetTable, sqlColumns)
-                        : null;
-                String writeTable = stagingTable != null ? stagingTable : targetTable;
-                // The staging table is empty by construction, so the COPY/INSERT-first shape
-                // applies to it even though the real target already holds rows.
-                boolean insertFirstWrite = stagingTable != null || insertFirst;
-
-                // An INSERT has no match clause, so the key columns only decide that shape —
-                // the cursor and replay logic above keeps using the real key list.
-                List<String> statementKeys = insertFirstWrite ? List.of() : sqlPkColumns;
                 boolean emulateUpsert = pkColumns.isEmpty()
                         || (targetDialect instanceof GenericSqlDialect
                             && !((GenericSqlDialect) targetDialect).supportsNativeUpsert())
@@ -2904,6 +2938,37 @@ public class DataSyncService {
                         // loads keep the single statement.
                         || (guardReplayedRows && targetDialect.emulatesUpsertGuard());
                 boolean emulated = emulateUpsert && !sqlPkColumns.isEmpty();
+
+                // Non-empty target: stage the chunk, then merge it with one set-based
+                // statement. PG stages through COPY; MySQL stages through the ordinary
+                // batched INSERT (no COPY protocol). A failed staging attempt breaks the
+                // table latch and the caller retries the chunk through the batched upsert.
+                boolean pgTarget = ctx.getTargetConfig() != null
+                        && ctx.getTargetConfig().effectiveType() == DatabaseType.POSTGRESQL;
+                boolean mysqlTarget = ctx.getTargetConfig() != null
+                        && ctx.resolveTargetFamily() == DatabaseType.DialectFamily.MYSQL;
+                boolean stagingSupported = !emulated && (pgTarget
+                        ? properties.isPgCopyBaseline() && blobColumns.isEmpty()
+                                && PgCopyBridge.available(targetConn,
+                                        ctx.getTargetConfig().getType())
+                        : mysqlTarget);
+                String stagingTable = bulkMergeEligible && bulkMergeEnabled(ctx)
+                        && !insertFirst && !pkColumns.isEmpty() && stagingSupported
+                        && (properties.getBulkMergeMinRows() <= 0
+                                || table.getApproximateRowCount() == null
+                                || table.getApproximateRowCount()
+                                        >= properties.getBulkMergeMinRows())
+                        && !copyLatch(ctx, targetTable).broken()
+                        ? createStagingTable(targetConn, ctx, targetTable, sqlColumns)
+                        : null;
+                String writeTable = stagingTable != null ? stagingTable : targetTable;
+                // The staging table is empty by construction, so the INSERT-first shape
+                // applies to it even though the real target already holds rows.
+                boolean insertFirstWrite = stagingTable != null || insertFirst;
+
+                // An INSERT has no match clause, so the key columns only decide that shape —
+                // the cursor and replay logic above keeps using the real key list.
+                List<String> statementKeys = insertFirstWrite ? List.of() : sqlPkColumns;
                 // One dictionary read per table per pass — and none at all when the answer
                 // cannot be used: insert-first ignores the guard (empty statement keys), and
                 // an emulated full load never guards replayed rows. Oracle/MySQL dictionary
@@ -2915,6 +2980,11 @@ public class DataSyncService {
                                 sqlPkColumns);
                 String upsertSql = targetDialect.getUpsertSql(ctx.getTargetSchema(), targetTable,
                         sqlColumns, statementKeys, typeByColumn, canGuard, declarationByColumn);
+                // A MySQL staging pass writes a plain INSERT into the staging table (no keys
+                // there); the merge afterwards moves it into the real target.
+                String writeUpsertSql = stagingTable == null ? upsertSql
+                        : targetDialect.getUpsertSql(ctx.getTargetSchema(), stagingTable,
+                                sqlColumns, List.of());
                 List<String> bindOrder = targetDialect.upsertBindOrder(sqlColumns, statementKeys);
                 // A keyless table has no key to absorb a partial replay. Commit only at the
                 // end of the pass so a retried chunk rolls the whole thing back; per-batch
@@ -3010,26 +3080,39 @@ public class DataSyncService {
                         && ctx.getTargetConfig().effectiveType() == DatabaseType.ORACLE) {
                     upsertSql = ctx.getTargetDialect().directPathInsertSql(upsertSql);
                 }
-                total = pgCopy
-                        // 渲染顺序与 COPY 列清单同源（sqlColumns），不跟 bindOrder 走：
-                        // 今天 PG 的两者相同，但未来某个方言覆写 bindOrder 时 COPY 不能静默错位。
-                        ? writeWithPgCopy(targetConn, copySql, upsertSql, sqlColumns, bindOrder,
-                                typeByColumn, rs, readPlan, ctx, cleanser, pkTrack, sink,
-                                throughput, batchSize, spillSession, commitEachBatch,
-                                copyLatch(ctx, targetTable), stagingTable != null)
-                        : mssqlBulk
-                            ? writeWithSqlServerBulk(targetConn, sqlColumns, bindOrder,
-                                    typeByColumn, precisionScaleByColumn, rs, readPlan, ctx,
-                                    cleanser, pkTrack, sink,
+                try {
+                    total = pgCopy
+                            // 渲染顺序与 COPY 列清单同源（sqlColumns），不跟 bindOrder 走：
+                            // 今天 PG 的两者相同，但未来某个方言覆写 bindOrder 时 COPY 不能静默错位。
+                            ? writeWithPgCopy(targetConn, copySql, upsertSql, sqlColumns, bindOrder,
+                                    typeByColumn, rs, readPlan, ctx, cleanser, pkTrack, sink,
                                     throughput, batchSize, spillSession, commitEachBatch,
-                                    targetTable, copyLatch(ctx, targetTable))
-                            : emulated
-                            ? writeWithEmulatedUpsert(targetConn, targetTable, sqlColumns, sqlPkColumns,
-                                    typeByColumn, blobColumns, rs, readPlan, ctx, cleanser, pkTrack,
-                                    sink, throughput, batchSize, spillSession, guardEmulated)
-                            : writeWithNativeUpsert(targetConn, upsertSql, bindOrder, typeByColumn,
-                                    blobColumns, rs, readPlan, ctx, cleanser, pkTrack,
-                                    sink, throughput, batchSize, spillSession, commitEachBatch);
+                                    copyLatch(ctx, targetTable), stagingTable != null)
+                            : mssqlBulk
+                                ? writeWithSqlServerBulk(targetConn, sqlColumns, bindOrder,
+                                        typeByColumn, precisionScaleByColumn, rs, readPlan, ctx,
+                                        cleanser, pkTrack, sink,
+                                        throughput, batchSize, spillSession, commitEachBatch,
+                                        targetTable, copyLatch(ctx, targetTable))
+                                : emulated
+                                ? writeWithEmulatedUpsert(targetConn, targetTable, sqlColumns, sqlPkColumns,
+                                        typeByColumn, blobColumns, rs, readPlan, ctx, cleanser, pkTrack,
+                                        sink, throughput, batchSize, spillSession, guardEmulated)
+                                : writeWithNativeUpsert(targetConn, writeUpsertSql, bindOrder,
+                                        typeByColumn, blobColumns, rs, readPlan, ctx, cleanser,
+                                        pkTrack, sink, throughput, batchSize, spillSession,
+                                        commitEachBatch);
+                } catch (SQLException e) {
+                    if (stagingTable != null && !(e instanceof StagingFallbackException)) {
+                        // MySQL stages through the ordinary writer; any failure there means
+                        // the chunk retry should use the established batched path.
+                        copyLatch(ctx, targetTable).breakCopy(
+                                "staging load failed: " + e.getMessage());
+                        throw new StagingFallbackException(
+                                "staging load failed: " + e.getMessage(), e);
+                    }
+                    throw e;
+                }
                     // The writer's own notice (COPY/bulk failed or was disabled at runtime)
                     // wins; otherwise explain why the fast path never engaged.
                     if (total.notice == null) {

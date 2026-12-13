@@ -468,9 +468,9 @@ sync:
   mssql-bulk-stream-lob-max-bytes: 8388608
   # BulkCopy 段缓冲达到该字节数就提前提交；0 = 只按批次行数切段。
   mssql-bulk-segment-bytes: 67108864
-  # 非空目标的全量装载（仅 PostgreSQL 目标）：COPY 进 UNLOGGED 暂存表 +
-  # 一条 INSERT ... ON CONFLICT 合并。默认关闭；开启前请用真实目标库压测。
-  # 表估算行数低于 bulk-merge-min-rows 时仍走批量 upsert。
+  # 非空目标的全量装载（PostgreSQL / MySQL 目标）：先写暂存表，再用一条集合语句合并
+  # （PG: COPY + ON CONFLICT；MySQL: 批量 INSERT + ON DUPLICATE KEY UPDATE）。
+  # 默认关闭；开启前请用真实目标库压测。表估算行数低于 bulk-merge-min-rows 时仍走批量 upsert。
   bulk-merge-baseline: false
   bulk-merge-min-rows: 50000
   # Oracle 基线首趟 INSERT 附加 APPEND_VALUES 直接路径提示（绕过缓冲区缓存，大表快数倍）。
