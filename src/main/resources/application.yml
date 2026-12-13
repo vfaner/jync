@@ -270,6 +270,10 @@ sync:
   structure-interval-ms: 60000
   # 每周期最多审计多少张表的行数（源/目标各一次 COUNT(*)）；轮转覆盖，0 = 不限。
   row-count-audit-max-tables-per-cycle: 20
+  # 增量窗口重读超过该行数时本轮不回退位点，避免密集边界秒无限重读；0 = 不设上限。
+  safety-lag-max-rows: 1000000
+  # 可空光标列的 NULL 行数超过该值后不再每轮附带 OR IS NULL；0 = 不设上限。
+  null-cursor-max-rows: 100000
   # Rows per keyset chunk of an initial full load; each chunk commits and checkpoints on its
   # own, so a crash mid-table resumes at the last chunk instead of re-reading everything.
   # 0 disables chunking (classic single streamed read). Keyless tables use this as the OFFSET

@@ -279,6 +279,21 @@ public class SyncProperties {
      * which the idempotent upsert absorbs harmlessly.
      */
     private long safetyLagMs = 1000L;
+    /**
+     * A keyed table whose incremental window re-read more rows than this skips the safety-lag
+     * rewind for that cycle (the watermark is persisted as-is), breaking the endless re-read
+     * of a dense boundary second. 0 disables the cap. Late commits in that window then rely
+     * on the row-count audit.
+     */
+    private long safetyLagMaxRows = 1_000_000L;
+
+    /**
+     * Keyed tables stop adding {@code OR cursor IS NULL} once the cursor column holds more
+     * NULL rows than this (probed once per table): those rows were delivered when they were
+     * written; re-reading millions of them every poll is worse than leaving new NULL-cursor
+     * rows to a full reload. 0 removes the cap.
+     */
+    private long nullCursorMaxRows = 100_000L;
 
     /** Tables without a usable cursor column are full-compared only below this row count. */
     private long fullCompareMaxRows = 20000L;

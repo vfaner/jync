@@ -20,6 +20,8 @@ table=orders thread=full-load-orders rows=10000000 changed=10000000 elapsed=40.0
 | `sync.max-concurrent-tables` | `1` | 1；池足够再调大 | 多表并发装载，按外键波次执行并受连接池约束 |
 | `sync.small-table-fast-path-rows` | `50000` | 0 关闭 | 近似行数不超过该值的表跳过 keyset 分块，单趟流式读完；重试整表重放（幂等吸收） |
 | PG 族 URL 默认 `reWriteBatchedInserts=true` | — | 连接 extraParams 可覆盖 | PostgreSQL/openGauss/GaussDB/KingbaseES/RaseSQL/SeaboxSQL/HighGo 预设 URL 带批重写，executeBatch 折成多行 VALUES；MySQL 族同理自带 `rewriteBatchedStatements=true` |
+| `sync.safety-lag-max-rows` | `1000000` | 增量窗口重读行数超过该值时，本轮不回退位点（直接持久化 watermark），避免密集边界秒被无限重读；该窗口内晚提交的行改由行数审计兜底。`0` 关闭上限 |
+| `sync.null-cursor-max-rows` | `100000` | 可空光标列的 NULL 行数超过该值（每表探测一次）后，增量窗口不再附带 `OR cursor IS NULL`：这些行写入时已同步，继续每轮重读代价无上限；新增 NULL 光标行需全量重载。`0` 不设上限 |
 | `sync.row-count-audit-max-tables-per-cycle` | `20` | 一个轮询周期最多审计多少张表的行数（每表一次源/目标 `COUNT(*)`）；按表清单轮转，后续周期轮到其余表。`0` = 不限额 |
 | `sync.structure-interval-ms` | `60000` | 轮询周期重读完整结构元数据（索引、注释、视图、例程）的间隔；间隔内复用上一份快照（列/主键/行估算仍每轮刷新）。DDL 最迟在下一次结构读取时被发现；`0` 恢复每轮读取 |
 | `sync.chunk-size` | `100000` | 5 万–20 万 | 每块行数上限，也是崩溃后最多重读的行数 |

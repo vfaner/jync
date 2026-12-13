@@ -139,6 +139,14 @@ public class DataSyncService {
      * keyless table and its verdict does not change cycle to cycle, so re-scanning every poll
      * only to repeat the same WARN is pure source load.
      */
+    /** Reduced full-load batch for a table that hit MySQL's max_allowed_packet. */
+    private final Map<String, Integer> packetCappedBatch =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Tables whose NULL-cursor row count exceeded the cap (key: project|TABLE|column). */
+    private final Map<String, Boolean> nullCursorOverCap =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private final Set<String> nullCursorChecked =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
@@ -281,6 +289,14 @@ public class DataSyncService {
     }
 
     /** Unique suffix for the transient UNLOGGED staging tables of a bulk-merge load. */
+    /**
+     * Staging table reused across the chunks of one table load on one thread. Key
+     * {@code projectId|TABLE|threadId}; created on the first chunk, TRUNCATEd between
+     * chunks and dropped when the table's load ends. Parallel workers each get their own.
+     */
+    private final Map<String, String> reusableStagingTables =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private static final java.util.concurrent.atomic.AtomicLong STAGING_SEQ =
             new java.util.concurrent.atomic.AtomicLong();
 
@@ -527,6 +543,50 @@ public class DataSyncService {
     }
 
     /** Best-effort drop; a failed drop is retried by the next full load's cleanup. */
+    /** Project id for cache keys; hand-built test contexts may have no project. */
+    private static long cacheProjectId(SyncContext ctx) {
+        return ctx.getProject() == null ? -1L : ctx.projectId();
+    }
+
+    /** Stable reuse key: one staging table per table load per worker thread. */
+    private static String stagingReuseKey(SyncContext ctx, String targetTable) {
+        return cacheProjectId(ctx) + "|" + targetTable.toUpperCase(java.util.Locale.ROOT)
+                + "|" + Thread.currentThread().getId();
+    }
+
+    /**
+     * Empties a reused staging table between chunks. TRUNCATE is DDL on some targets, so a
+     * failure (dropped by an operator, an aborted transaction) returns false and the caller
+     * recreates it.
+     */
+    private boolean truncateStagingTable(Connection targetConn, SyncContext ctx, String name) {
+        try (Statement st = targetConn.createStatement()) {
+            JdbcUtil.applyQueryTimeout(st, properties.getQueryTimeoutSeconds());
+            st.execute("TRUNCATE TABLE "
+                    + ctx.getTargetDialect().qualify(ctx.getTargetSchema(), name));
+            return true;
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not reuse staging table {} ({}); recreating it", name,
+                    e.getMessage());
+            return false;
+        }
+    }
+
+    /** Drops every reusable staging table this table load left for any worker thread. */
+    private void dropReusableStaging(Connection targetConn, SyncContext ctx,
+                                     String targetTable) {
+        String prefix = cacheProjectId(ctx) + "|"
+                + targetTable.toUpperCase(java.util.Locale.ROOT) + "|";
+        for (Map.Entry<String, String> entry
+                : new ArrayList<>(reusableStagingTables.entrySet())) {
+            if (!entry.getKey().startsWith(prefix)) {
+                continue;
+            }
+            reusableStagingTables.remove(entry.getKey());
+            dropStagingTableQuietly(targetConn, ctx, entry.getValue());
+        }
+    }
+
     private void dropStagingTableQuietly(Connection targetConn, SyncContext ctx, String name) {
         boolean oracle = ctx.getTargetConfig() != null
                 && ctx.getTargetConfig().effectiveType() == DatabaseType.ORACLE;
@@ -726,6 +786,7 @@ public class DataSyncService {
         knownNonEmptyTargets.removeIf(key -> key.startsWith(prefix));
         windowFunctionNotices.remove(projectId);
         String pipePrefix = projectId + "|";
+        nullCursorOverCap.keySet().removeIf(key -> key.startsWith(pipePrefix));
         targetColumnSpellings.keySet().removeIf(key -> key.startsWith(pipePrefix));
         tableStats.keySet().removeIf(key -> key.startsWith(pipePrefix));
         guardVerdicts.keySet().removeIf(key -> key.startsWith(pipePrefix));
@@ -733,6 +794,8 @@ public class DataSyncService {
         blobColumnsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
         unicodeTextColumnsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
         copyLatches.keySet().removeIf(key -> key.startsWith(pipePrefix));
+        packetCappedBatch.keySet().removeIf(key -> key.startsWith(pipePrefix));
+        reusableStagingTables.keySet().removeIf(key -> key.startsWith(pipePrefix));
         sentinelCursorNotices.removeIf(key -> key.startsWith(pipePrefix));
     }
 
@@ -1066,6 +1129,9 @@ public class DataSyncService {
             }
             return doFullLoad(sourceConn, targetConn, table, targetTable, strategy, ctx, result);
         } finally {
+            // The load (all chunks and worker ranges) is over: drop the staging tables it
+            // reused. On failure the pass already dropped its own; this is the success path.
+            dropReusableStaging(targetConn, ctx, targetTable);
             if (!dropped.isEmpty()) {
                 recreateIndexes(targetConn, ctx, targetTable, dropped);
             }
@@ -1158,7 +1224,7 @@ public class DataSyncService {
         if (ctx.getConnectionProvider() == null) {
             try {
                 stats = copyRows(sourceConn, targetConn, selectSql, loadParams, table,
-                        targetTable, ctx, null, null, fullLoadBatchSize(ctx),
+                        targetTable, ctx, null, null, fullLoadBatchSize(ctx, targetTable),
                         fullLoadFetchSize(ctx), insertFirst, false, true);
             } catch (StagingFallbackException e) {
                 // A hand-built context has no chunk retry to fall back on; replay the table
@@ -1167,7 +1233,7 @@ public class DataSyncService {
                         + " through batched upsert", table.getName(), e.getMessage());
                 rollbackQuietly(targetConn);
                 stats = copyRows(sourceConn, targetConn, selectSql, loadParams, table,
-                        targetTable, ctx, null, null, fullLoadBatchSize(ctx),
+                        targetTable, ctx, null, null, fullLoadBatchSize(ctx, targetTable),
                         fullLoadFetchSize(ctx), insertFirst, false, false);
             }
         } else {
@@ -1674,8 +1740,11 @@ public class DataSyncService {
             // NULL cursor rows cannot belong to any window. Re-deliver them every cycle;
             // with a primary key the upsert makes the replay a no-op. A declared NOT NULL
             // cursor column skips the OR entirely — on MySQL/SQL Server the mixed
-            // range/IS NULL predicate can prevent a plain index range scan.
-            selectSql += " OR " + cursorCol + " IS NULL";
+            // range/IS NULL predicate can prevent a plain index range scan. Millions of
+            // NULLs would be re-read forever, so a one-time probe caps that case.
+            if (nullCursorWithinCap(sourceConn, table, strategy, ctx)) {
+                selectSql += " OR " + cursorCol + " IS NULL";
+            }
         } else {
             // A keyless replay would duplicate those rows, so they are left to the
             // one-time seed; surface the limitation instead of dropping it silently.
@@ -1719,7 +1788,18 @@ public class DataSyncService {
         // gets the lag; a numeric identity watermark does not parse and passes through.
         // The lag itself is keyed-table only: replaying margin rows into a keyless target
         // duplicates them, which is the bug this used to cause every cycle.
-        result.newCursorValue = applySafetyLagIfKeyed(table, watermark);
+        long lagCap = properties.getSafetyLagMaxRows();
+        if (lagCap > 0 && stats.read > lagCap) {
+            // A dense boundary second (or a large catch-up window) would otherwise be
+            // re-read every poll forever. Persist the watermark and let the audit cover
+            // late commits in this window.
+            log.warn("Incremental window of {} read {} row(s) (cap {}); not rewinding the"
+                    + " cursor for the safety margin this cycle", table.getName(), stats.read,
+                    lagCap);
+            result.newCursorValue = watermark;
+        } else {
+            result.newCursorValue = applySafetyLagIfKeyed(table, watermark);
+        }
         return result;
     }
 
@@ -2791,11 +2871,12 @@ public class DataSyncService {
                 // be idempotent even when the first attempt used INSERT-only on an empty
                 // table; only the first attempt keeps that shortcut.
                 WriteStats stats = copyRows(src, tgt, sql, params, table, targetTable, ctx,
-                        pkColumns, sink, fullLoadBatchSize(ctx), fullLoadFetchSize(ctx),
+                        pkColumns, sink, fullLoadBatchSize(ctx, targetTable), fullLoadFetchSize(ctx),
                         insertFirst && attempt == 0, false, true);
                 return new ChunkCopy(stats, sink);
             } catch (SQLException e) {
                 quarantineIfUnusable(borrowed ? null : src, e);
+                halveBatchOnPacketTooLarge(table, targetTable, ctx, e);
                 if (attempt + 1 >= maxAttempts || !isRetryableCopyFailure(e)) {
                     throw e;
                 }
@@ -2804,6 +2885,7 @@ public class DataSyncService {
                                 + " connections", table.getName(), attempt + 1, e.getMessage());
             } catch (RuntimeException e) {
                 quarantineIfUnusable(borrowed ? null : src, e);
+                halveBatchOnPacketTooLarge(table, targetTable, ctx, e);
                 if (attempt + 1 >= maxAttempts || !isRetryableCopyFailure(e)) {
                     throw e;
                 }
@@ -2917,6 +2999,46 @@ public class DataSyncService {
         }
     }
 
+    /**
+     * MySQL error 1153 ({@code max_allowed_packet}) arrives with SQLState 08S01, so the
+     * transport retry would replay the same oversized batch three times. Halve this table's
+     * full-load batch first; the retry then fits, and the reduction is cached for the table.
+     */
+    private void halveBatchOnPacketTooLarge(TableMeta table, String targetTable,
+                                            SyncContext ctx, Throwable failure) {
+        if (!isPacketTooLarge(failure)) {
+            return;
+        }
+        int current = fullLoadBatchSize(ctx, targetTable);
+        int reduced = Math.max(1, current / 2);
+        if (reduced < current) {
+            packetCappedBatch.put(packetKey(ctx, targetTable), reduced);
+            log.warn("Full-load batch for {} hit MySQL max_allowed_packet; reducing it from"
+                    + " {} to {} row(s) for the retry", table.getName(), current, reduced);
+        }
+    }
+
+    static boolean isPacketTooLarge(Throwable failure) {
+        for (Throwable t = failure; t != null; t = t.getCause()) {
+            if (t instanceof SQLException sql && sql.getErrorCode() == 1153) {
+                return true;
+            }
+            String message = t.getMessage();
+            if (message != null) {
+                String lower = message.toLowerCase(java.util.Locale.ROOT);
+                if (lower.contains("packet bigger than")
+                        || lower.contains("max_allowed_packet")
+                        || lower.contains("packet for query is too large")) {
+                    return true;
+                }
+            }
+            if (t.getCause() == t) {
+                break;
+            }
+        }
+        return false;
+    }
+
     static boolean isRetryableCopyFailure(Throwable failure) {
         if (failure instanceof StagingFallbackException) {
             // The chunk retry re-reads the page; the broken table latch makes it take the
@@ -3026,6 +3148,17 @@ public class DataSyncService {
     /** Rows per batch the full load should commit with; hand-built contexts fall back. */
     private int fullLoadBatchSize(SyncContext ctx) {
         return ctx.getFullLoadBatchSize() > 0 ? ctx.getFullLoadBatchSize() : ctx.getBatchSize();
+    }
+
+    /** Batch size for a table load, honoring a packet-too-large reduction for that table. */
+    private int fullLoadBatchSize(SyncContext ctx, String targetTable) {
+        int configured = fullLoadBatchSize(ctx);
+        Integer cap = packetCappedBatch.get(packetKey(ctx, targetTable));
+        return cap == null ? configured : Math.min(configured, Math.max(1, cap));
+    }
+
+    private static String packetKey(SyncContext ctx, String targetTable) {
+        return cacheProjectId(ctx) + "|" + targetTable.toUpperCase(java.util.Locale.ROOT);
     }
 
     /** Fetch size the full-load cursor should use; hand-built contexts fall back. */
@@ -3404,15 +3537,33 @@ public class DataSyncService {
                                 && PgCopyBridge.available(targetConn,
                                         ctx.getTargetConfig().getType())
                         : mysqlTarget || oracleTarget || dmTarget || sqlserverTarget);
-                String stagingTable = bulkMergeEligible && bulkMergeEnabled(ctx)
+                String stagingTable = null;
+                String stagingKey = null;
+                if (bulkMergeEligible && bulkMergeEnabled(ctx)
                         && !insertFirst && !pkColumns.isEmpty() && stagingSupported
                         && (properties.getBulkMergeMinRows() <= 0
                                 || table.getApproximateRowCount() == null
                                 || table.getApproximateRowCount()
                                         >= properties.getBulkMergeMinRows())
-                        && !copyLatch(ctx, targetTable).broken()
-                        ? createStagingTable(targetConn, ctx, targetTable, sqlColumns)
-                        : null;
+                        && !copyLatch(ctx, targetTable).broken()) {
+                    stagingKey = stagingReuseKey(ctx, targetTable);
+                    String reusable = reusableStagingTables.get(stagingKey);
+                    if (reusable != null && truncateStagingTable(targetConn, ctx, reusable)) {
+                        stagingTable = reusable;
+                    } else {
+                        if (reusable != null) {
+                            reusableStagingTables.remove(stagingKey);
+                            dropStagingTableQuietly(targetConn, ctx, reusable);
+                        }
+                        stagingTable = createStagingTable(targetConn, ctx, targetTable,
+                                sqlColumns);
+                        if (stagingTable != null) {
+                            reusableStagingTables.put(stagingKey, stagingTable);
+                        }
+                    }
+                }
+                final String stagingKeyForCleanup = stagingKey;
+                boolean keepStaging = false;
                 String writeTable = stagingTable != null ? stagingTable : targetTable;
                 // The staging table is empty by construction, so the INSERT-first shape
                 // applies to it even though the real target already holds rows.
@@ -3624,18 +3775,22 @@ public class DataSyncService {
                             throw new StagingFallbackException(
                                     "staging merge failed: " + e.getMessage(), e);
                         }
-                        dropStagingTableQuietly(targetConn, ctx, stagingTable);
-                        stagingTable = null;
+                        // Keep the table for the next chunk on this thread; the next
+                        // copyRows TRUNCATEs it. The table load's finally drops it.
+                        keepStaging = true;
                     }
                 } finally {
                     if (spillSession != null) {
                         spillSession.close();
                     }
-                    if (stagingTable != null) {
+                    if (stagingTable != null && !keepStaging) {
                         // A failed pass leaves the staging table behind only if the drop
                         // cannot run on an aborted transaction; the next full load's
                         // cleanup removes it.
                         dropStagingTableQuietly(targetConn, ctx, stagingTable);
+                        if (stagingKeyForCleanup != null) {
+                            reusableStagingTables.remove(stagingKeyForCleanup);
+                        }
                     }
                 }
                 // INSERT-first has no upsert key, so the driver's affected count cannot be
@@ -5463,11 +5618,163 @@ public class DataSyncService {
         return true;
     }
 
+    /**
+     * One-time probe (cached per project/table/column) of how many rows carry a NULL cursor.
+     * Over the cap the OR IS NULL branch is dropped with a warning; those rows were delivered
+     * when written, and re-reading them every poll is unbounded. Unknown metadata keeps the
+     * old behavior.
+     */
+    private boolean nullCursorWithinCap(Connection sourceConn, TableMeta table,
+                                        CursorStrategy strategy, SyncContext ctx) {
+        long cap = properties.getNullCursorMaxRows();
+        if (cap <= 0) {
+            return true;
+        }
+        String key = cacheProjectId(ctx) + "|"
+                + table.getName().toUpperCase(java.util.Locale.ROOT) + "|"
+                + strategy.getColumn().toUpperCase(java.util.Locale.ROOT);
+        Boolean over = nullCursorOverCap.get(key);
+        if (over != null) {
+            return !over;
+        }
+        SqlDialect dialect = ctx.getSourceDialect();
+        String sql = "SELECT COUNT(*) FROM "
+                + dialect.qualify(ctx.getSourceSchema(), table.getName())
+                + " WHERE " + dialect.quoteIdentifier(strategy.getColumn()) + " IS NULL";
+        try (PreparedStatement ps = sourceConn.prepareStatement(sql)) {
+            JdbcUtil.applyQueryTimeout(ps, properties.getMetadataQueryTimeoutSeconds());
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                long nulls = rs.getLong(1);
+                boolean exceeds = nulls > cap;
+                nullCursorOverCap.put(key, exceeds);
+                if (exceeds) {
+                    log.warn("{} has {} row(s) with a NULL cursor column {} (cap {}); the"
+                                    + " incremental window no longer re-reads them. New rows"
+                                    + " with a NULL cursor need a full reload to be delivered",
+                            table.getName(), nulls, strategy.getColumn(), cap);
+                }
+                return !exceeds;
+            }
+        } catch (SQLException e) {
+            log.debug("Could not count NULL cursor rows of {} ({}); keeping the old window",
+                    table.getName(), e.getMessage());
+            return true;
+        }
+    }
+
     /** Whether the chunk boundary and the incremental cursor are the same single key. */
     private static boolean isSinglePrimaryKeyCursor(TableMeta table, CursorStrategy strategy) {
         List<String> pk = table.getPrimaryKeys();
         return pk.size() == 1 && strategy.getColumn() != null
                 && pk.get(0).equalsIgnoreCase(strategy.getColumn());
+    }
+
+    /**
+     * Drops the checkpoints of any parallel range whose source rows below its resume boundary
+     * no longer match what was copied (a truncate/rebuild between attempts). Only the case
+     * the range count can express exactly is checked: a single-column primary key used as
+     * the cursor, so the range is numeric and the count is one index range. A failure to
+     * count leaves the checkpoints alone (best-effort, like the sequential check).
+     */
+    private List<ChunkCheckpoint> validateParallelResume(Connection sourceConn, TableMeta table,
+                                                         CursorStrategy strategy,
+                                                         List<KeyRange> ranges,
+                                                         List<ChunkCheckpoint> usable,
+                                                         SyncContext ctx) {
+        if (usable.isEmpty() || !isSinglePrimaryKeyCursor(table, strategy)) {
+            return usable;
+        }
+        java.util.Map<Integer, List<ChunkCheckpoint>> byRange = new java.util.HashMap<>();
+        for (ChunkCheckpoint checkpoint : usable) {
+            if (checkpoint.getRangeIndex() != null) {
+                byRange.computeIfAbsent(checkpoint.getRangeIndex(), k -> new ArrayList<>())
+                        .add(checkpoint);
+            }
+        }
+        String pk = table.getPrimaryKeys().get(0);
+        int jdbcType = table.getColumns().stream()
+                .filter(c -> c.getName() != null && c.getName().equalsIgnoreCase(pk))
+                .mapToInt(ColumnMeta::getJdbcType).findFirst().orElse(strategy.getJdbcType());
+        java.util.Set<Integer> invalid = new java.util.HashSet<>();
+        for (Map.Entry<Integer, List<ChunkCheckpoint>> entry : byRange.entrySet()) {
+            int rangeIndex = entry.getKey();
+            if (rangeIndex < 0 || rangeIndex >= ranges.size()) {
+                continue;
+            }
+            KeyRange range = ranges.get(rangeIndex);
+            if (range.lowerLong() == null || range.upperLong() == null) {
+                continue;               // sampled layout, not a numeric range
+            }
+            ChunkCheckpoint latest = null;
+            long expected = 0L;
+            for (ChunkCheckpoint checkpoint : entry.getValue()) {
+                if (checkpoint.getChunkIndex() == null || checkpoint.getLastPkJson() == null
+                        || !ChunkCheckpoint.STATUS_CHUNK.equals(checkpoint.getStatus())) {
+                    continue;
+                }
+                if (latest == null || checkpoint.getChunkIndex() > latest.getChunkIndex()) {
+                    latest = checkpoint;
+                }
+            }
+            if (latest == null) {
+                continue;               // range done or no resumable boundary
+            }
+            for (ChunkCheckpoint checkpoint : entry.getValue()) {
+                if (checkpoint.getChunkIndex() != null
+                        && checkpoint.getChunkIndex() <= latest.getChunkIndex()
+                        && ChunkCheckpoint.STATUS_CHUNK.equals(checkpoint.getStatus())) {
+                    expected += checkpoint.getRowsCopied() == null
+                            ? 0 : checkpoint.getRowsCopied();
+                }
+            }
+            List<Object> boundary = KeysetChunker.decodePk(latest.getLastPkJson(),
+                    pkJdbcTypes(table));
+            if (boundary.isEmpty()) {
+                continue;
+            }
+            try {
+                long actual = countSourceRange(sourceConn, table, pk, jdbcType,
+                        range.lowerLong(), boundary.get(0), ctx);
+                if (actual != expected) {
+                    invalid.add(rangeIndex);
+                    log.warn("Parallel full load of {} resumes range {} at key {} but the"
+                                    + " source holds {} row(s) in that range (checkpointed {});"
+                                    + " reloading the range from its start",
+                            table.getName(), rangeIndex, boundary.get(0), actual, expected);
+                }
+            } catch (SQLException e) {
+                log.warn("Could not validate the resume boundary of range {} for {} ({});"
+                        + " keeping the checkpoint", rangeIndex, table.getName(), e.getMessage());
+            }
+        }
+        if (invalid.isEmpty()) {
+            return usable;
+        }
+        return usable.stream()
+                .filter(c -> c.getRangeIndex() == null || !invalid.contains(c.getRangeIndex()))
+                .toList();
+    }
+
+    /** Counts one numeric primary-key range, exclusive lower and inclusive upper. */
+    private long countSourceRange(Connection sourceConn, TableMeta table, String pk,
+                                  int jdbcType, long lower, Object upper, SyncContext ctx)
+            throws SQLException {
+        SqlDialect dialect = ctx.getSourceDialect();
+        String column = dialect.quoteIdentifier(pk);
+        String sql = "SELECT COUNT(*) FROM "
+                + dialect.qualify(ctx.getSourceSchema(), table.getName())
+                + " WHERE " + column + " > " + dialect.comparisonPlaceholder(jdbcType, lower)
+                + " AND " + column + " <= " + dialect.comparisonPlaceholder(jdbcType, upper);
+        try (PreparedStatement ps = sourceConn.prepareStatement(sql)) {
+            JdbcUtil.applyQueryTimeout(ps, properties.getQueryTimeoutSeconds());
+            JdbcRowMapper.bindParameter(ps, 1, lower, dialect);
+            JdbcRowMapper.bindParameter(ps, 2, upper, dialect);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        }
     }
 
     /**
@@ -5686,6 +5993,7 @@ public class DataSyncService {
                 split = "sampled " + boundaries.size() + " key buckets";
             }
         }
+        usable = validateParallelResume(sourceConn, table, strategy, ranges, usable, ctx);
         if (!usable.isEmpty()) {
             log.info("Resuming the {}-range split recorded for {} by an earlier attempt;"
                     + " {} checkpoint(s) kept", ranges.size(), table.getName(), usable.size());
@@ -5700,6 +6008,7 @@ public class DataSyncService {
                 ranges.size() < parallelism
                         ? "; parallelism " + parallelism + " requested" : "");
 
+        final List<ChunkCheckpoint> resumeUsable = usable;
         ExecutorService pool = Executors.newFixedThreadPool(ranges.size(), r -> {
             Thread t = new Thread(r, "full-load-" + table.getName());
             t.setDaemon(true);
@@ -5718,7 +6027,7 @@ public class DataSyncService {
                     Thread.currentThread().setName(
                             "full-load-" + table.getName() + "-" + (rangeIndex + 1));
                     return copyRange(table, targetTable, strategy, watermark, upperBound, ctx,
-                            chunkSize, range, rangeIndex, resumePoint(usable, rangeIndex, table),
+                            chunkSize, range, rangeIndex, resumePoint(resumeUsable, rangeIndex, table),
                             insertFirst);
                 }));
             }
