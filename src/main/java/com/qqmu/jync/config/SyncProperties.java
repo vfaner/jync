@@ -156,6 +156,21 @@ public class SyncProperties {
      * resumed load, a re-run without truncate — keeps the idempotent upsert. Target types
      * outside the Oracle/MySQL/PostgreSQL families are untouched.
      */
+
+    /**
+     * How often a polling cycle re-reads the full structural metadata (tables, columns,
+     * indexes, comments, views, routines). Between reads the previous snapshot is reused;
+     * columns/PK are part of it, and row estimates are still refreshed every cycle. A DDL
+     * is therefore noticed at the next structural read rather than the next poll. 0 keeps
+     * the old every-cycle read.
+     */
+    private long structureIntervalMs = 60_000L;
+    /**
+     * Maximum row-count audits one cycle may run, rotated across the table list so every
+     * table is eventually audited. Each audit issues a source and a target COUNT(*); a
+     * hundred-table project auditing all of them inline stalls the poll. 0 = no cap.
+     */
+    private int rowCountAuditMaxTablesPerCycle = 20;
     private boolean initialLoadInsertFirst = true;
 
     /**
@@ -458,6 +473,15 @@ public class SyncProperties {
      * 范围。0 表示只按批次大小切段（旧行为）。
      */
     private long pgCopySegmentBytes = 64L * 1024 * 1024;
+
+    /**
+     * Rows a COPY/BulkCopy/LOAD DATA segment may buffer before it is flushed. Bulk writers
+     * commit at the byte limit (64 MB) or this row count, whichever comes first; the
+     * row-wise upsert keeps {@code full-load-batch-size} (2000). A bulk segment that falls
+     * back to the upsert is re-batched at the smaller apply size, so SQL Server's
+     * 2100-parameter limit is never exceeded.
+     */
+    private int bulkSegmentRows = 20_000;
     /**
      * SQL Server 基线走 SQLServerBulkCopy 快路径（与 PG COPY 同口径：首趟 INSERT 捷径、
      * 有主键）；段失败回落批量 upsert。关闭即全走批量。

@@ -798,7 +798,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
 
     /** The LOB spill store, or {@code null} when streaming is switched off. */
     private LobSpillStore spillStore() {
-        return lobSpillStore.get(properties);
+        return lobSpillStore.get(properties, LazyLobSpillStore.spillSafe(project, ctx));
     }
 
     /**

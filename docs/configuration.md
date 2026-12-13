@@ -20,6 +20,8 @@ table=orders thread=full-load-orders rows=10000000 changed=10000000 elapsed=40.0
 | `sync.max-concurrent-tables` | `1` | 1；池足够再调大 | 多表并发装载，按外键波次执行并受连接池约束 |
 | `sync.small-table-fast-path-rows` | `50000` | 0 关闭 | 近似行数不超过该值的表跳过 keyset 分块，单趟流式读完；重试整表重放（幂等吸收） |
 | PG 族 URL 默认 `reWriteBatchedInserts=true` | — | 连接 extraParams 可覆盖 | PostgreSQL/openGauss/GaussDB/KingbaseES/RaseSQL/SeaboxSQL/HighGo 预设 URL 带批重写，executeBatch 折成多行 VALUES；MySQL 族同理自带 `rewriteBatchedStatements=true` |
+| `sync.row-count-audit-max-tables-per-cycle` | `20` | 一个轮询周期最多审计多少张表的行数（每表一次源/目标 `COUNT(*)`）；按表清单轮转，后续周期轮到其余表。`0` = 不限额 |
+| `sync.structure-interval-ms` | `60000` | 轮询周期重读完整结构元数据（索引、注释、视图、例程）的间隔；间隔内复用上一份快照（列/主键/行估算仍每轮刷新）。DDL 最迟在下一次结构读取时被发现；`0` 恢复每轮读取 |
 | `sync.chunk-size` | `100000` | 5 万–20 万 | 每块行数上限，也是崩溃后最多重读的行数 |
 | `sync.small-tables-first` | `true` | 建议保留 | 有可靠行数估算时小表优先，仍遵守外键波次 |
 | `sync.adaptive-chunk-size` | `true` | 大字段表保留 | 按声明的列宽自动缩小宽表/LOB 表的块行数 |
@@ -126,6 +128,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.pg-copy-stream-lob-max-bytes` | `8388608` | COPY 单个流式值最多物化多少字节（TEXT 按字符计）；超过上限的值不会为 COPY 整块读进堆内存，而是落盘后回落到批量 upsert。0 = 流式字段一律不物化（等价于旧行为：含流式字段的表走批量） |
 | `sync.pg-copy-segment-bytes` | `67108864` | 一个 COPY 段渲染出的 CSV 达到该字节数就提前提交，而不只按批次行数切段；宽行/大字段表据此压低段内存。0 = 只按批次行数切段 |
 | `sync.bulk-merge-baseline` | `false` | **非空目标**的全量装载（PostgreSQL / KingbaseES（PG 兼容模式）/ MySQL / Oracle / 达梦 / SQL Server 目标）：先写一张从目标克隆列、无键无索引的暂存表，再用一条集合语句合并进目标——PostgreSQL / KingbaseES 为 COPY + `ON CONFLICT (主键) DO UPDATE`，MySQL 为批量 INSERT + `ON DUPLICATE KEY UPDATE`，Oracle / 达梦 / SQL Server 为批量插入（SQL Server 走 BulkCopy）+ `MERGE`。默认关闭；需要目标账号有 CREATE/DROP 权限，失败自动回落原有批量 upsert。PostgreSQL / KingbaseES / Oracle / 达梦 / SQL Server 的非主键唯一约束冲突仍会报错；MySQL 的 `ON DUPLICATE KEY` 会命中任意唯一键（与其逐行 upsert 同语义）。项目详情 →「全量加载性能」可按任务覆盖（仅目标为 PG / Kingbase / MySQL / Oracle / 达梦 / SQL Server 时显示；留空跟随此处默认） |
+| `sync.bulk-segment-rows` | `20000` | COPY / BulkCopy / LOAD DATA 段的最大行数（与 64 MB 字节上限先到者为准）；逐行 upsert 仍用 `full-load-batch-size`。段回落到 upsert 时按 apply 批次再切分，避免 SQL Server 2100 参数上限 |
 | `sync.bulk-merge-min-rows` | `50000` | 表估算行数低于该值时维持批量 upsert，不为小表建暂存表；`0` = 不做行数门槛 |
 | `sync.full-load-drop-indexes` | `false` | 首次全量装载期间临时删除目标表（仅 **PostgreSQL / KingbaseES**）的**非唯一、非主键、非排他**二级索引，装载结束后按 `pg_get_indexdef` 返回的原文重建，省去大表基线逐行维护二级索引的开销。唯一索引（含 upsert 匹配的主键）与分区表始终不动，装载期间约束语义不变。需要目标账号是表的属主；删除或重建失败不会让装载失败，重建失败会在 ERROR 日志里给出可直接执行的 `CREATE INDEX` 原文，需要人工补建。只作用于首次全量，后续增量与 full-compare 轮次不触发 |
 | Oracle 预置连接 | `oracle.jdbc.implicitStatementCacheSize=50` | 隐式 PreparedStatement 缓存，省 CDC apply/轮询的重复软解析（纯客户端） |

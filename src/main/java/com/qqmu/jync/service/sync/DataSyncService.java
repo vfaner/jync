@@ -3534,25 +3534,26 @@ public class DataSyncService {
                         && ctx.getTargetConfig().effectiveType() == DatabaseType.ORACLE) {
                     upsertSql = ctx.getTargetDialect().directPathInsertSql(upsertSql);
                 }
+                int bulkRows = Math.max(batchSize, properties.getBulkSegmentRows());
                 try {
                     total = pgCopy
                             // 渲染顺序与 COPY 列清单同源（sqlColumns），不跟 bindOrder 走：
                             // 今天 PG 的两者相同，但未来某个方言覆写 bindOrder 时 COPY 不能静默错位。
                             ? writeWithPgCopy(targetConn, copySql, upsertSql, sqlColumns, bindOrder,
                                     typeByColumn, rs, readPlan, ctx, cleanser, pkTrack, sink,
-                                    throughput, batchSize, spillSession, commitEachBatch,
+                                    throughput, bulkRows, spillSession, commitEachBatch,
                                     copyLatch(ctx, targetTable), stagingTable != null)
                             : mssqlBulk
                                 ? writeWithSqlServerBulk(targetConn, sqlColumns, bindOrder, sqlPkColumns,
                                         typeByColumn, precisionScaleByColumn, rs, readPlan, ctx,
                                         cleanser, pkTrack, sink,
-                                        throughput, batchSize, spillSession, commitEachBatch,
+                                        throughput, bulkRows, spillSession, commitEachBatch,
                                         writeTable, copyLatch(ctx, targetTable),
                                         stagingTable != null)
                                 : mysqlLoadData
                                 ? writeWithMySqlLoadData(targetConn, writeTable, sqlColumns,
                                         bindOrder, typeByColumn, rs, readPlan, ctx, cleanser,
-                                        pkTrack, sink, throughput, batchSize, spillSession,
+                                        pkTrack, sink, throughput, bulkRows, spillSession,
                                         commitEachBatch, copyLatch(ctx, targetTable))
                                 : emulated
                                 ? writeWithEmulatedUpsert(targetConn, targetTable, sqlColumns, sqlPkColumns,
@@ -4369,12 +4370,22 @@ public class DataSyncService {
                 targetTable, sqlColumns, pkColumns, typeByColumn, false, null);
         try (PreparedStatement upsert = targetConn.prepareStatement(upsertSql)) {
             JdbcUtil.applyQueryTimeout(upsert, properties.getQueryTimeoutSeconds());
+            // The bulk segment may hold many more rows than the row-wise apply batch;
+            // execute it in apply-sized chunks (SQL Server's 2100-parameter limit).
+            int applyBatch = Math.max(1, properties.getFullLoadBatchSize());
+            int inBatch = 0;
             for (Map<String, Object> bufferedRow : buffered) {
                 JdbcRowMapper.bind(upsert, bufferedRow, bindOrder, typeByColumn,
                         ctx.getTargetDialect());
                 upsert.addBatch();
+                if (++inBatch >= applyBatch) {
+                    executeBatch(upsert, targetConn, stats, ctx, throughput, commitEachBatch);
+                    inBatch = 0;
+                }
             }
-            executeBatch(upsert, targetConn, stats, ctx, throughput, commitEachBatch);
+            if (inBatch > 0) {
+                executeBatch(upsert, targetConn, stats, ctx, throughput, commitEachBatch);
+            }
         }
     }
 
@@ -4520,11 +4531,19 @@ public class DataSyncService {
                 targetTable, sqlColumns, List.of());
         try (PreparedStatement ps = targetConn.prepareStatement(insertSql)) {
             JdbcUtil.applyQueryTimeout(ps, properties.getQueryTimeoutSeconds());
+            int applyBatch = Math.max(1, properties.getFullLoadBatchSize());
+            int inBatch = 0;
             for (Map<String, Object> row : buffered) {
                 JdbcRowMapper.bind(ps, row, bindOrder, typeByColumn, ctx.getTargetDialect());
                 ps.addBatch();
+                if (++inBatch >= applyBatch) {
+                    executeBatch(ps, targetConn, stats, ctx, throughput, commitEachBatch);
+                    inBatch = 0;
+                }
             }
-            executeBatch(ps, targetConn, stats, ctx, throughput, commitEachBatch);
+            if (inBatch > 0) {
+                executeBatch(ps, targetConn, stats, ctx, throughput, commitEachBatch);
+            }
         }
     }
 
@@ -4926,12 +4945,20 @@ public class DataSyncService {
         }
         try (PreparedStatement upsert = targetConn.prepareStatement(upsertSql)) {
             JdbcUtil.applyQueryTimeout(upsert, properties.getQueryTimeoutSeconds());
+            int applyBatch = Math.max(1, properties.getFullLoadBatchSize());
+            int inBatch = 0;
             for (Map<String, Object> bufferedRow : buffered) {
                 JdbcRowMapper.bind(upsert, bufferedRow, bindOrder, typeByColumn,
                         ctx.getTargetDialect());
                 upsert.addBatch();
+                if (++inBatch >= applyBatch) {
+                    executeBatch(upsert, targetConn, stats, ctx, throughput, commitEachBatch);
+                    inBatch = 0;
+                }
             }
-            executeBatch(upsert, targetConn, stats, ctx, throughput, commitEachBatch);
+            if (inBatch > 0) {
+                executeBatch(upsert, targetConn, stats, ctx, throughput, commitEachBatch);
+            }
         }
         lines.clear();
         recycle(buffered, spare);
@@ -5256,6 +5283,27 @@ public class DataSyncService {
         if (lastPk != null) {
             log.info("Resuming chunked full load of {} from chunk {} (keyset boundary kept)",
                     table.getName(), chunkIndex);
+            if (isSinglePrimaryKeyCursor(table, strategy)) {
+                // The checkpoint says "everything at or below this key was copied". If the
+                // source now holds a different number of rows there, it was truncated,
+                // restored or reloaded between attempts and resuming would silently skip
+                // the difference (the cursor advances past it afterwards). Reload from the
+                // start; upserts absorb the overlap.
+                long expected = alreadyCopied;
+                long actual = countSourceAtOrBelowKey(sourceConn, table, strategy,
+                        lastPk.get(0), ctx);
+                if (actual != expected) {
+                    log.warn("Chunked full load of {} resumes at key {} but the source holds"
+                                    + " {} row(s) at or below it (checkpointed {}); reloading"
+                                    + " the table from the start",
+                            table.getName(), lastPk.get(0), actual, expected);
+                    checkpoints.deleteByProjectIdAndTableName(ctx.projectId(), table.getName());
+                    saved = List.of();
+                    lastPk = null;
+                    chunkIndex = 0;
+                    alreadyCopied = 0;
+                }
+            }
         }
 
         long totalRead = 0;
@@ -5322,6 +5370,40 @@ public class DataSyncService {
         result.newCursorValue = fullLoadCursorTail(table, strategy,
                 resumeWatermark(saved, watermark), totalRead);
         return true;
+    }
+
+    /** Whether the chunk boundary and the incremental cursor are the same single key. */
+    private static boolean isSinglePrimaryKeyCursor(TableMeta table, CursorStrategy strategy) {
+        List<String> pk = table.getPrimaryKeys();
+        return pk.size() == 1 && strategy.getColumn() != null
+                && pk.get(0).equalsIgnoreCase(strategy.getColumn());
+    }
+
+    /**
+     * One index-range count used to validate a resume boundary. Only called for a table
+     * whose cursor is its single primary key, so the boundary and the watermark agree and
+     * the count is a plain key range (no cursor-column predicate).
+     */
+    private static long countSourceAtOrBelowKey(Connection sourceConn, TableMeta table,
+                                                CursorStrategy strategy, Object key,
+                                                SyncContext ctx) throws SQLException {
+        SqlDialect dialect = ctx.getSourceDialect();
+        String pk = table.getPrimaryKeys().get(0);
+        int type = table.getColumns().stream()
+                .filter(c -> c.getName() != null && c.getName().equalsIgnoreCase(pk))
+                .mapToInt(ColumnMeta::getJdbcType)
+                .findFirst().orElse(strategy.getJdbcType());
+        String sql = "SELECT COUNT(*) FROM "
+                + dialect.qualify(ctx.getSourceSchema(), table.getName())
+                + " WHERE " + dialect.quoteIdentifier(pk) + " <= "
+                + dialect.comparisonPlaceholder(type, key);
+        try (PreparedStatement ps = sourceConn.prepareStatement(sql)) {
+            JdbcRowMapper.bindParameter(ps, 1, key, dialect);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        }
     }
 
     /**
@@ -5439,7 +5521,19 @@ public class DataSyncService {
         List<ChunkCheckpoint> usable;
         if (hasIntegralLeadingKey(table)) {
             String pk = table.getPrimaryKeys().get(0);
-            long[] bounds = readPkBounds(sourceConn, table, pk, strategy, upperBound, ctx);
+            long[] bounds;
+            try {
+                bounds = readPkBounds(sourceConn, table, pk, strategy, upperBound, ctx);
+            } catch (SQLException e) {
+                // A bound read can time out on an unindexed cursor column. Sequential
+                // chunking needs no pre-scan; falling back is strictly better than failing
+                // the table after the scan already cost its time.
+                log.warn("Could not read key bounds for {} ({}); falling back to sequential"
+                        + " chunking", table.getName(), e.getMessage());
+                return sequentialChunkedLoad(sourceConn, targetConn, table, targetTable,
+                        strategy, watermark, upperBound, ctx, chunkSize, result, saved,
+                        insertFirst);
+            }
             if (bounds == null) {
                 // Empty table (within the watermark bound): finalize like the sequential
                 // path, preserving any prefix an interrupted attempt already copied.

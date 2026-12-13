@@ -270,7 +270,7 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
                     new com.qqmu.jync.service.fanout.FanoutBindingResolver(ctx));
             CdcEventStreamHandler handler = new CdcEventStreamHandler(
                     ctx.getConfig(), ctx.getSourceSchema(), supplier, new CdcRowMapper(), stats,
-                    current::getGtidSet, sink, lobSpillStore.get(properties),
+                    current::getGtidSet, sink, lobSpillStore.get(properties, LazyLobSpillStore.spillSafe(project, ctx)),
                     properties.getLob().getCdcSpillThresholdBytes(),
                     CdcBudgetEscalation.budgetFor(projectId, properties),
                     (db, sql, file, position) -> stateWriter.recordSkippedDdl(

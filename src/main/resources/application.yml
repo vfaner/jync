@@ -265,6 +265,11 @@ sync:
   # the upsert needs the PK, and a unique index must catch duplicate source rows as they
   # arrive. Structure-only projects (no data load) still create every index up front.
   defer-secondary-indexes: true
+  # 完整结构元数据（索引/注释/视图/例程）的重读间隔；间隔内复用快照，行估算仍每轮刷新。
+  # DDL 最迟在下一次结构读取时发现；0 恢复每轮读取。
+  structure-interval-ms: 60000
+  # 每周期最多审计多少张表的行数（源/目标各一次 COUNT(*)）；轮转覆盖，0 = 不限。
+  row-count-audit-max-tables-per-cycle: 20
   # Rows per keyset chunk of an initial full load; each chunk commits and checkpoints on its
   # own, so a crash mid-table resumes at the last chunk instead of re-reading everything.
   # 0 disables chunking (classic single streamed read). Keyless tables use this as the OFFSET
@@ -493,6 +498,8 @@ sync:
   # 默认关闭；开启前请用真实目标库压测。表估算行数低于 bulk-merge-min-rows 时仍走批量 upsert。
   bulk-merge-baseline: false
   bulk-merge-min-rows: 50000
+  # COPY/BulkCopy/LOAD DATA 段最大行数（与段字节上限先到者为准）；回落 upsert 时按 apply 批次再切。
+  bulk-segment-rows: 20000
   # 首次全量期间临时删除目标表（仅 PostgreSQL / KingbaseES）的非唯一二级索引，装载结束
   # 后按原定义重建，减少大表基线的索引维护开销。唯一/主键/排他索引和分区表不动。
   # 默认关闭；重建失败的索引会在日志里给出可直接执行的 CREATE INDEX 原文。

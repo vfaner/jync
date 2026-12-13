@@ -77,6 +77,24 @@ public class SyncEngine {
     private final AutoSyncService autoSync;
 
     /**
+     * Last full structural metadata read per project, reused between
+     * {@code sync.structure-interval-ms} windows. Row data still runs every cycle; only the
+     * catalog-wide read (tables/columns/indexes/comments/views/routines) is throttled.
+     */
+    private record CachedSourceMeta(DatabaseMeta meta, String fingerprint, long at) {
+    }
+
+    private final java.util.Map<Long, CachedSourceMeta> sourceMetaCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Round-robin position for the row-count audit cap (project id -> next table index). */
+    private final java.util.Map<Long, Integer> rowAuditRotation =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    /** This cycle's audit allowance (project id -> table names); absent = unlimited. */
+    private final java.util.Map<Long, java.util.Set<String>> rowAuditThisCycle =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
      * When each table's row counts were last audited, keyed by {@code projectId:tableName}.
      *
      * <p>Held in memory on purpose. Losing it on restart costs one extra audit per table, which
@@ -429,19 +447,44 @@ public class SyncEngine {
         // orders tables parent-first from it, and that order only becomes visible when the
         // target loads with its constraints enforced. Columns, the primary key and the cursor
         // probes are always read — the data phase needs those.
-        DatabaseMeta meta;
-        if (ctx.getConfig().isSyncStructure()) {
-            meta = ctx.getSourceReader().readAll(sourceConn, ctx.getSourceSchema(),
-                    tables, views, procs,
-                    ctx.getConfig().isSyncViews(), ctx.getConfig().isSyncProcedures());
-        } else if (dataPhaseNeedsForeignKeys(ctx)) {
-            meta = ctx.getSourceReader().readAllForDataWithForeignKeys(sourceConn,
-                    ctx.getSourceSchema(), tables, views, procs,
-                    ctx.getConfig().isSyncViews(), ctx.getConfig().isSyncProcedures());
-        } else {
-            meta = ctx.getSourceReader().readAllForData(sourceConn, ctx.getSourceSchema(),
-                    tables, views, procs,
-                    ctx.getConfig().isSyncViews(), ctx.getConfig().isSyncProcedures());
+        boolean repairRun = ctx.getRepairTables() != null;
+        boolean foreignKeys = dataPhaseNeedsForeignKeys(ctx);
+        String fingerprint = ctx.getSourceReader().getClass().getName() + "|"
+                + ctx.getSourceSchema() + "|" + ctx.getConfig().isSyncStructure() + "|"
+                + ctx.getConfig().isSyncViews() + "|" + ctx.getConfig().isSyncProcedures()
+                + "|" + foreignKeys + "|" + tables + "|" + views + "|" + procs;
+        long structureInterval = properties.getStructureIntervalMs();
+        Long cacheKey = ctx.projectId();
+        long nowMs = System.currentTimeMillis();
+        DatabaseMeta meta = null;
+        if (!repairRun && reconcileAutoSync && structureInterval > 0 && cacheKey != null) {
+            CachedSourceMeta cached = sourceMetaCache.get(cacheKey);
+            if (cached != null && cached.fingerprint().equals(fingerprint)
+                    && nowMs - cached.at() < structureInterval) {
+                // The full structural read is the expensive part of a poll (hundreds of
+                // catalog round trips on a wide schema). Column/PK data is in the snapshot
+                // and row estimates are refreshed below, every cycle.
+                meta = cached.meta();
+            }
+        }
+        if (meta == null) {
+            if (ctx.getConfig().isSyncStructure()) {
+                meta = ctx.getSourceReader().readAll(sourceConn, ctx.getSourceSchema(),
+                        tables, views, procs,
+                        ctx.getConfig().isSyncViews(), ctx.getConfig().isSyncProcedures());
+            } else if (foreignKeys) {
+                meta = ctx.getSourceReader().readAllForDataWithForeignKeys(sourceConn,
+                        ctx.getSourceSchema(), tables, views, procs,
+                        ctx.getConfig().isSyncViews(), ctx.getConfig().isSyncProcedures());
+            } else {
+                meta = ctx.getSourceReader().readAllForData(sourceConn, ctx.getSourceSchema(),
+                        tables, views, procs,
+                        ctx.getConfig().isSyncViews(), ctx.getConfig().isSyncProcedures());
+            }
+            if (!repairRun && reconcileAutoSync && structureInterval > 0 && cacheKey != null) {
+                sourceMetaCache.put(cacheKey,
+                        new CachedSourceMeta(meta, fingerprint, nowMs));
+            }
         }
 
         // Row estimates are a catalog round trip per table per cycle, so collect them here
@@ -1185,6 +1228,22 @@ public class SyncEngine {
             }
 
             stateWriter.beginCycle();
+            List<TableMeta> orderedTables =
+                    orderedTablesForData(sourceMeta.getTables(), ctx);
+            int maxAudits = properties.getRowCountAuditMaxTablesPerCycle();
+            if (maxAudits > 0 && ctx.projectId() != null && !orderedTables.isEmpty()) {
+                int size = orderedTables.size();
+                int start = Math.floorMod(
+                        rowAuditRotation.getOrDefault(ctx.projectId(), 0), size);
+                java.util.Set<String> names = new java.util.HashSet<>();
+                for (int i = 0; i < Math.min(maxAudits, size); i++) {
+                    names.add(orderedTables.get((start + i) % size).getName());
+                }
+                rowAuditThisCycle.put(ctx.projectId(), names);
+                rowAuditRotation.put(ctx.projectId(), (start + names.size()) % size);
+            } else if (ctx.projectId() != null) {
+                rowAuditThisCycle.remove(ctx.projectId());
+            }
             int concurrentTables = effectiveTableConcurrency(ctx);
             if (concurrentTables > 1 && !hasUnresolvedForeignKeys(sourceMeta.getTables())
                     && syncTablesConcurrently(sourceMeta.getTables(), ctx, result, blockedTables,
@@ -1195,7 +1254,7 @@ public class SyncEngine {
             // cycle reads that dictionary only when the target loads with its constraints
             // enforced (see readSourceMetadata). Otherwise every table has zero foreign keys
             // and this sort degrades to the source listing order, which is harmless there.
-            for (TableMeta table : orderedTablesForData(sourceMeta.getTables(), ctx)) {
+            for (TableMeta table : orderedTables) {
                 // A previous table may have taken its connection with it, and the next table
                 // would then fail in milliseconds with "Connection is closed" rather than a
                 // reason of its own.
@@ -1772,6 +1831,12 @@ public class SyncEngine {
         // Queued for the cycle's single progress commit; a version clash there is retried
         // row by row inside SyncStateWriter.flushAdvances.
         stateWriter.queueAdvance(progress, tableResult, strategy);
+        if (tableResult.isInitialLoad() && !table.hasPrimaryKey()) {
+            // Persist the completion marker now instead of at the end of the data phase: a
+            // keyless table cannot be reloaded into a non-empty target, so a crash after the
+            // rows committed but before the phase-end flush leaves it permanently refused.
+            stateWriter.flushAdvances();
+        }
 
         result.setTablesProcessed(result.getTablesProcessed() + 1);
         long changed = tableResult.getRowsChanged();
@@ -1902,6 +1967,13 @@ public class SyncEngine {
                                            SyncProgress progress, SyncContext ctx) {
         long interval = properties.getRowCountAuditIntervalMs();
         if (interval <= 0) {
+            return AuditedProgress.unrepaired(progress);
+        }
+        java.util.Set<String> thisCycle = ctx.projectId() == null
+                ? null : rowAuditThisCycle.get(ctx.projectId());
+        if (thisCycle != null && !thisCycle.contains(table.getName())) {
+            // This cycle's audit allowance went to the rotated window of tables; every
+            // table comes around on a later cycle.
             return AuditedProgress.unrepaired(progress);
         }
         // COUNT(*) is a full index scan on InnoDB, and the poll cycle is measured in seconds.
