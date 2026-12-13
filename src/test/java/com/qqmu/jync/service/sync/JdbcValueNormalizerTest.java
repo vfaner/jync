@@ -77,6 +77,9 @@ class JdbcValueNormalizerTest {
                 .isSameAs(wkb);
         assertThat(JdbcValueNormalizer.read(rs, 1, Types.BINARY, "GEOMETRY",
                 DatabaseType.MYSQL)).isSameAs(wkb);
+        // PG-compatible forks are not verified to return text; they keep WKB bytes.
+        assertThat(JdbcValueNormalizer.read(rs, 1, Types.OTHER, "GEOMETRY",
+                DatabaseType.KINGBASE)).isSameAs(wkb);
     }
 
     @Test
@@ -89,6 +92,26 @@ class JdbcValueNormalizerTest {
                 DatabaseType.POSTGRESQL))
                 .isEqualTo(new byte[]{0x01, 0x01, 0x00, 0x00, 0x20, (byte) 0xE6,
                         0x10, 0x00, 0x00});
+    }
+
+    @Test
+    void oracleStandardTimezoneNamesAreNormalizedToo() throws SQLException {
+        // ojdbc reports -101/-102 with the SQL-standard TYPE_NAME spellings; without the
+        // aliases the driver-private oracle.sql objects reached non-Oracle targets.
+        OffsetDateTime value = OffsetDateTime.of(2026, 10, 12, 4, 29, 23, 0,
+                ZoneOffset.ofHours(8));
+        when(rs.getObject(1, OffsetDateTime.class)).thenReturn(value);
+        assertThat(JdbcValueNormalizer.read(rs, 1, -101, "TIMESTAMP WITH TIME ZONE",
+                DatabaseType.ORACLE)).isEqualTo(value);
+
+        java.sql.Timestamp local = java.sql.Timestamp.valueOf("2026-10-12 04:29:23");
+        when(rs.getTimestamp(1)).thenReturn(local);
+        assertThat(JdbcValueNormalizer.read(rs, 1, -102,
+                "TIMESTAMP WITH LOCAL TIME ZONE", DatabaseType.ORACLE)).isEqualTo(local);
+
+        // Oracle's dictionary spelling carries the fractional-seconds modifier.
+        assertThat(JdbcValueNormalizer.read(rs, 1, -101,
+                "TIMESTAMP(6) WITH TIME ZONE", DatabaseType.ORACLE)).isEqualTo(value);
     }
 
     @Test
@@ -116,6 +139,10 @@ class JdbcValueNormalizerTest {
                 DatabaseType.ORACLE)).isSameAs(JdbcValueNormalizer.UNHANDLED);
         assertThat(JdbcValueNormalizer.read(rs, 1, Types.VARCHAR, null,
                 DatabaseType.MYSQL)).isSameAs(JdbcValueNormalizer.UNHANDLED);
+        // A driver reporting the standard zone-aware code keeps the instant read path.
+        assertThat(JdbcValueNormalizer.read(rs, 1, Types.TIMESTAMP_WITH_TIMEZONE,
+                "TIMESTAMP WITH TIME ZONE", DatabaseType.ORACLE))
+                .isSameAs(JdbcValueNormalizer.UNHANDLED);
         verify(rs, never()).getString(anyInt());
     }
 }

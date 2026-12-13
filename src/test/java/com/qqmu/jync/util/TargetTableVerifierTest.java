@@ -255,6 +255,16 @@ class TargetTableVerifierTest {
                 DatabaseType.MYSQL, false)).isFalse();
         assertThat(TargetTableVerifier.isAutoIncrementColumn(conn, null, "T", "MISSING",
                 DatabaseType.MYSQL, false)).isFalse();
+        assertThat(TargetTableVerifier.hasAutoIncrementColumn(conn, null, "T",
+                DatabaseType.MYSQL, false)).isTrue();
+    }
+
+    @Test
+    void aTableWithoutIdentityReportsNoAutoIncrementColumn() throws SQLException {
+        createTarget("CREATE TABLE T (ID BIGINT, NAME VARCHAR(10))");
+
+        assertThat(TargetTableVerifier.hasAutoIncrementColumn(conn, null, "T",
+                DatabaseType.MYSQL, false)).isFalse();
     }
 
     @Test

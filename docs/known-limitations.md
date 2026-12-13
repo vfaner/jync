@@ -136,7 +136,7 @@ CDC 回放依赖主键定位目标行。没有主键的表无法安全地应用 
 - 缺口列恰好是**主键或唯一键**时无法裁剪，回放会连续失败，项目仍会停摆并提示人工处理；这是有意的——继续写只会写错行。
 - **目标库进程级故障不累计 strike**：Connection refused / Communications link failure 一类（目标库进程 down、端口未监听）按退避重试，任务显示异常并带最近错误，目标库恢复后**自动续跑**，不需要人工重新启用，也不会累计 APPLY_STRIKE_OUT；其余写入失败（死锁、盘满、值被拒）仍按连续 5 次停摆待人工。因此「多任务同时异常 + Connection refused」的第一嫌疑是目标库宿主自身 outage（OOM kill、重启、盘满、防火墙）：Jync 的写入负载只会造成慢或超时，不会造成「连接被拒」，排查请看该时间窗目标库 error log 与宿主 dmesg / df。
 - 删列、收紧类型造成的历史数据损失无法由补齐恢复；补齐只负责「DDL 执行后尚未回放的行值」。
-- **目标表预建的生成列/计算列**：写入列表会自动省略目标目录标记为 generated/computed 的列（`IS_GENERATEDCOLUMN=YES`），由目标按自己的表达式计算，避免 PostgreSQL「cannot insert a non-DEFAULT value」、MySQL 3105、SQL Server 271、Oracle ORA-54013 这类整表写入失败。主键列不会被省略（没有可绑定的值，保留明确报错）。若源端同名列的语义与目标表达式不同，Jync 不会比对两者，请自行保证一致。
+- **目标表预建的生成列/计算列**：写入列表会自动省略目标目录标记为 generated/computed 的列（`IS_GENERATEDCOLUMN=YES`），由目标按自己的表达式计算，避免 PostgreSQL「cannot insert a non-DEFAULT value」、MySQL 3105、SQL Server 271、Oracle ORA-54013 这类整表写入失败。主键列不会被省略（没有可绑定的值，保留明确报错）。若源端同名列的语义与目标表达式不同，Jync 不会比对两者，内容审计也不会把该列计入比对，请自行保证一致。
 - **MySQL binlog：DDL 漂移会被发现并停车，而不是写错列**。binlog 行镜像按位置编码，值属于哪一列只由事件期的列序决定。Jync 在每份位点里记下本事务解码所用的列序指纹（列名的 SHA-256，大小写不敏感）：重启时若当前结构已对不上（消费者停机期间跑过 DDL），或流里某份 TABLE_MAP 的列数 / 列名（源库开启 `binlog_row_metadata=FULL` 时）与当前结构不符，任务会停在错误上并提示**重建基线**，而不是把值写进相邻的列。只改类型、不改列名的 DDL 不会触发（位置没有变化）。
 - 上述检查有一个已知盲区：源库使用默认的 `binlog_row_metadata=MINIMAL`（不携带列名）时，**列数不变**的重命名 / 换序 DDL 无法被识别；此外，从未被任何已提交事务触及过的表也没有可比较的指纹。若会在停机窗口内做这类 DDL，请改完结构后直接重建基线，或让源库开启 `binlog_row_metadata=FULL`。
 

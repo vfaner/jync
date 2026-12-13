@@ -364,6 +364,12 @@ public final class JdbcRowMapper {
                     value = rs.getObject(idx);
                 }
                 break;
+            case Types.STRUCT:
+                // A PostgreSQL composite type arrives as a pgjdbc PGobject no target driver
+                // can bind. Its text form (the composite literal) is what the baseline
+                // writes; CDC already delivers the same text.
+                value = isPostgresFamily(sourceType) ? rs.getString(idx) : rs.getObject(idx);
+                break;
             case Types.BIT:
                 if (sourceType != null
                         && sourceType.getFamily()
@@ -674,6 +680,24 @@ public final class JdbcRowMapper {
             ps.setBytes(idx, null);
             return;
         }
+        // pgjdbc maps setNull(BLOB) and setNull(CLOB) to Oid.OID (not BYTEA/TEXT), and the
+        // server rejects an OID-typed NULL assigned to a text/bytea column with 42804.
+        // NCHAR/NVARCHAR/NCLOB are not in pgjdbc's setNull switch at all. Use the BYTEA /
+        // VARCHAR forms for the whole PostgreSQL family.
+        if (targetDialect != null
+                && targetDialect.family()
+                        == com.qqmu.jync.model.DatabaseType.DialectFamily.POSTGRES) {
+            if (targetType != null && targetType == Types.BLOB) {
+                ps.setBytes(idx, null);
+                return;
+            }
+            if (targetType != null && (targetType == Types.CLOB || targetType == Types.NCLOB
+                    || targetType == Types.NCHAR || targetType == Types.NVARCHAR
+                    || targetType == Types.LONGNVARCHAR)) {
+                ps.setNull(idx, Types.LONGVARCHAR);
+                return;
+            }
+        }
         // Some drivers (Oracle in particular) reject setObject(idx, null) without a type.
         ps.setNull(idx, targetType == null ? Types.NULL : targetType);
     }
@@ -696,10 +720,23 @@ public final class JdbcRowMapper {
             ps.setTimestamp(idx, Timestamp.from((Instant) value));
         } else if (value instanceof LocalDateTime) {
             bindWallClock(ps, idx, (LocalDateTime) value, usesUtcCalendar(targetDialect));
-        } else if (value instanceof java.time.OffsetDateTime) {
-            ps.setTimestamp(idx, Timestamp.from(((java.time.OffsetDateTime) value).toInstant()));
-        } else if (value instanceof java.time.ZonedDateTime) {
-            ps.setTimestamp(idx, Timestamp.from(((java.time.ZonedDateTime) value).toInstant()));
+        } else if (value instanceof java.time.OffsetDateTime offset) {
+            // A TIMESTAMP WITH TIME ZONE target (SQL Server DATETIMEOFFSET, PostgreSQL
+            // timestamptz, Oracle TSTZ) must receive the value with its offset. Converting
+            // to java.sql.Timestamp makes mssql-jdbc send DATETIME2, which SQL Server
+            // stores as +00:00 — the source offset is lost and the instant shifts by the
+            // JVM zone offset. Drivers that publish JDBC 4.2 accept the object directly.
+            if (targetType != null && targetType == Types.TIMESTAMP_WITH_TIMEZONE) {
+                ps.setObject(idx, offset);
+            } else {
+                ps.setTimestamp(idx, Timestamp.from(offset.toInstant()));
+            }
+        } else if (value instanceof java.time.ZonedDateTime zoned) {
+            if (targetType != null && targetType == Types.TIMESTAMP_WITH_TIMEZONE) {
+                ps.setObject(idx, zoned.toOffsetDateTime());
+            } else {
+                ps.setTimestamp(idx, Timestamp.from(zoned.toInstant()));
+            }
         } else if (value instanceof java.time.LocalDate) {
             ps.setDate(idx, java.sql.Date.valueOf((java.time.LocalDate) value));
         } else if (value instanceof java.time.LocalTime) {
@@ -770,6 +807,15 @@ public final class JdbcRowMapper {
             // ("2026-10-13 12:34:56" → "13-10月-26 12.34.56.000000 下午"). Only text that
             // merely looks like a timestamp is at risk, and it must survive verbatim.
             LocalDateTime parsed = wallClockFromText((String) value);
+            java.time.OffsetDateTime offsetValue = null;
+            if (parsed == null && targetType == Types.TIMESTAMP_WITH_TIMEZONE) {
+                // Oracle/DM redo prints TIMESTAMP WITH TIME ZONE as ISO text with an
+                // offset. Sent as a String, an Oracle target parses it through the target
+                // session's NLS_TIMESTAMP_TZ_FORMAT and rejects it (ORA-01843/01861);
+                // handing the driver an OffsetDateTime keeps both the value and the
+                // offset independent of session NLS.
+                offsetValue = offsetDateTimeFromText((String) value);
+            }
             if (parsed == null && targetType == Types.TIME) {
                 // A TIME column reaches the binder as the server's literal text on every
                 // source (see readValue), and Oracle has no TIME type: structure sync
@@ -781,7 +827,9 @@ public final class JdbcRowMapper {
                 // native temporal sources land identically.
                 parsed = wallClockFromTimeOfDay((String) value);
             }
-            if (parsed == null) {
+            if (offsetValue != null) {
+                ps.setObject(idx, offsetValue);
+            } else if (parsed == null) {
                 ps.setObject(idx, value);
             } else {
                 bindWallClock(ps, idx, parsed, usesUtcCalendar(targetDialect));
@@ -1017,6 +1065,29 @@ public final class JdbcRowMapper {
         try {
             return LocalDateTime.parse((TIME_OF_DAY_ANCHOR + t).replace(' ', 'T'));
         } catch (java.time.format.DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    /**
+     * An ISO timestamp with an offset, in either {@code 2026-01-01T00:00:00+08:00} or the
+     * space-separated Oracle/LogMiner form {@code 2026-01-01 00:00:00.123 +08:00}. Returns
+     * null for anything else so the caller keeps its existing fallback.
+     */
+    static java.time.OffsetDateTime offsetDateTimeFromText(String text) {
+        String t = text.trim();
+        int space = t.indexOf(' ');
+        if (space > 0 && space < 11) {
+            // "2026-10-12 04:29:23.261316000 +08:00": the first space is the date/time
+            // separator; the one before the offset is removed too.
+            t = t.substring(0, space) + "T" + t.substring(space + 1).replace(" ", "");
+        } else {
+            // Already ISO ("2026-10-12T..."), possibly with a space before the offset.
+            t = t.replace(" ", "");
+        }
+        try {
+            return java.time.OffsetDateTime.parse(t);
+        } catch (RuntimeException e) {
             return null;
         }
     }

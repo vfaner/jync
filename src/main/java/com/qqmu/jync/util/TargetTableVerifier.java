@@ -220,16 +220,40 @@ public final class TargetTableVerifier {
                 lookupName(oracleFamily, preserveCase, tableName), targetType, preserveCase);
         Set<String> generated = new java.util.LinkedHashSet<>();
         for (Map.Entry<String, TargetColumn> entry : columns.entrySet()) {
-            String flag = entry.getValue().generated();
-            if (flag != null) {
-                String value = flag.trim();
-                if ("YES".equalsIgnoreCase(value) || "TRUE".equalsIgnoreCase(value)
-                        || "1".equals(value)) {
-                    generated.add(entry.getKey());
-                }
+            if (isYesFlag(entry.getValue().generated())) {
+                generated.add(entry.getKey());
             }
         }
         return generated;
+    }
+
+    /**
+     * Whether the target table has an identity/auto-increment column. SQL Server CDC did not
+     * arm {@code SET IDENTITY_INSERT} (the full load does), so the first explicit id insert
+     * failed with error 544. Only an explicit positive flag counts.
+     */
+    public static boolean hasAutoIncrementColumn(Connection conn, String schema,
+                                                 String tableName, DatabaseType targetType,
+                                                 boolean preserveCase) throws SQLException {
+        boolean oracleFamily = isOracleFamily(targetType);
+        Map<String, TargetColumn> columns = readTargetColumns(conn,
+                lookupName(oracleFamily, false, normalizeSchema(schema)),
+                lookupName(oracleFamily, preserveCase, tableName), targetType, preserveCase);
+        for (TargetColumn column : columns.values()) {
+            if (isYesFlag(column.autoIncrement())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isYesFlag(String flag) {
+        if (flag == null) {
+            return false;
+        }
+        String value = flag.trim();
+        return "YES".equalsIgnoreCase(value) || "TRUE".equalsIgnoreCase(value)
+                || "1".equals(value);
     }
 
     /**
@@ -269,7 +293,7 @@ public final class TargetTableVerifier {
                     }
                 }
             }
-        } catch (SQLException e) {
+        } catch (SQLException | RuntimeException e) {
             return new LinkedHashSet<>();   // unknown: keep the column in the write list
         }
         return generated;

@@ -72,6 +72,46 @@ public final class VendorTypeMap {
         return effectiveType == Types.ROWID ? Types.VARCHAR : effectiveType;
     }
 
+    /**
+     * The JDBC type a column's TARGET binds with, before the target dialect's own mapping.
+     *
+     * <p>The raw source code is not always the target's bind type: MySQL YEAR arrives as
+     * DATE (the target is an integer), {@code BIGINT UNSIGNED} widens to an exact decimal,
+     * and MySQL/PG {@code BIT(n>1)} is an n-bit unsigned integer whose target column is
+     * SMALLINT/INT/BIGINT/DECIMAL. BIT(n>1) needs the declared width, which is why this
+     * cannot live in {@link #bindType}. Both the full load and CDC must use this: a CDC
+     * bind type of BIT for a bit(4) value made the binder send {@code boolean true} into an
+     * integer column.
+     */
+    public static int effectiveBindType(DatabaseType sourceType, int jdbcType,
+                                        String typeName, Integer precision) {
+        if (jdbcType == Types.DATE && typeName != null
+                && "YEAR".equalsIgnoreCase(typeName.trim())) {
+            return Types.SMALLINT;
+        }
+        if (sourceType != null
+                && sourceType.getFamily() == DatabaseType.DialectFamily.MYSQL
+                && jdbcType == Types.BIGINT && typeName != null) {
+            String name = typeName.trim().toUpperCase(Locale.ROOT);
+            if (name.startsWith("BIGINT") && name.contains("UNSIGNED")) {
+                return Types.DECIMAL;
+            }
+        }
+        if (jdbcType == Types.BIT && precision != null && precision > 1) {
+            if (precision <= 8) {
+                return Types.SMALLINT;
+            }
+            if (precision <= 16) {
+                return Types.INTEGER;
+            }
+            if (precision <= 63) {
+                return Types.BIGINT;
+            }
+            return Types.DECIMAL;
+        }
+        return jdbcType;
+    }
+
     /** Product-scoped vendor code; null when the code means nothing special. */
     private static Canonical byVendorCode(DatabaseType source, int jdbcType) {
         DatabaseType.DialectFamily family =

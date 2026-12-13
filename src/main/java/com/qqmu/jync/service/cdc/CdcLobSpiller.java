@@ -106,11 +106,20 @@ public final class CdcLobSpiller implements AutoCloseable {
         Set<String> keepInline = forceInline(binding);
         for (Map.Entry<String, Object> entry : row.entrySet()) {
             Object value = entry.getValue();
-            if (value instanceof LobValue || keepInline.contains(key(entry.getKey()))) {
+            // The set carries the binding's own spelling too, so the common exact hit costs
+            // no uppercase allocation; the folded key is only a fallback for rows whose
+            // names differ in case from the binding.
+            if (value instanceof LobValue || keepInline.contains(entry.getKey())
+                    || keepInline.contains(key(entry.getKey()))) {
                 continue;
             }
             if (value instanceof String) {
                 String text = (String) value;
+                // UTF-8 is at most 3 bytes per UTF-16 code unit, so this O(1) bound decides
+                // the common short string without scanning it.
+                if (text.length() * 3L <= thresholdBytes) {
+                    continue;
+                }
                 if (LobBinder.utf8ByteLength(text) > thresholdBytes) {
                     entry.setValue(spillText(text));
                 }
@@ -156,12 +165,12 @@ public final class CdcLobSpiller implements AutoCloseable {
         return forceInline.computeIfAbsent(binding, b -> {
             Set<String> names = new HashSet<>();
             for (String pk : b.pkNames()) {
-                names.add(key(pk));
+                addName(names, pk);
             }
             if (keepJsonInline && b.getMeta() != null) {
                 for (com.qqmu.jync.dto.meta.ColumnMeta column : b.getMeta().getColumns()) {
                     if (column != null && VendorTypeMap.isJsonTypeName(column.getTypeName())) {
-                        names.add(key(column.getName()));
+                        addName(names, column.getName());
                     }
                 }
             }
@@ -169,10 +178,18 @@ public final class CdcLobSpiller implements AutoCloseable {
                     ? ColumnCleanser.forTable(config, b.getTable())
                     : cleansers.apply(b.getTable());
             for (String column : cleanser.columns()) {
-                names.add(key(column));
+                addName(names, column);
             }
             return names;
         });
+    }
+
+    /** Store the name as written and folded, so an exact row-key hit needs no uppercase. */
+    private static void addName(Set<String> names, String column) {
+        if (column != null) {
+            names.add(column);
+            names.add(key(column));
+        }
     }
 
     private static String key(String column) {

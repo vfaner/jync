@@ -416,6 +416,18 @@ public class ContentAuditService {
                 ctx.targetPreservesIdentifierCase())) {
             excluded.add(column.toUpperCase(Locale.ROOT));
         }
+        // A generated/computed target column is never written: the target computes it, and
+        // the result need not equal the same-named source column. Comparing it would report
+        // drift on every audit cycle for a value Jync intentionally does not control.
+        try {
+            for (String column : TargetTableVerifier.generatedColumnsByUpperName(targetConn,
+                    ctx.getTargetSchema(), targetTable, ctx.effectiveTargetType(),
+                    ctx.targetPreservesIdentifierCase())) {
+                excluded.add(column.toUpperCase(Locale.ROOT));
+            }
+        } catch (SQLException | RuntimeException ignored) {
+            // Metadata unavailable: the comparison runs as before (possibly a false drift).
+        }
         for (ColumnMeta column : table.getColumns()) {
             if (isLargeType(column.getJdbcType()) || isUnboundedDeclaration(column)) {
                 excluded.add(column.getName().toUpperCase(Locale.ROOT));

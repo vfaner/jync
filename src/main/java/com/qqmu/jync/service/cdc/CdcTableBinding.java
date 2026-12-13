@@ -222,9 +222,15 @@ public final class CdcTableBinding {
                                              DatabaseType sourceType) {
         Map<String, Integer> types = new LinkedHashMap<>();
         for (ColumnMeta column : meta.getColumns()) {
-            types.put(column.getName(), targetDialect.bindJdbcType(column, sourceType,
-                    VendorTypeMap.bindType(sourceType, column.getJdbcType(),
-                            column.getTypeName())));
+            int canonical = VendorTypeMap.bindType(sourceType, column.getJdbcType(),
+                    column.getTypeName());
+            // Width/vendor refinements (BIT(n>1), YEAR, BIGINT UNSIGNED) must precede the
+            // target-dialect mapping, exactly as the full load does. Without this CDC
+            // bound BIT as a boolean and lost/wrong-typed the value.
+            int effective = VendorTypeMap.effectiveBindType(sourceType, canonical,
+                    column.getTypeName(), column.getSize());
+            types.put(column.getName(),
+                    targetDialect.bindJdbcType(column, sourceType, effective));
         }
         return types;
     }

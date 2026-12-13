@@ -731,12 +731,14 @@ public final class PgTestDecodingParser {
                     // fails against bytea/blob columns on every target.
                     return parseBytea(raw);
                 case "bit":
-                case "bit varying":
-                case "varbit":
                     // PostgreSQL prints bit strings as 0/1 text. The target column is
                     // the integer the structure sync built for BIT(n>1) (BIT(1) may be
                     // boolean), and binding the string directly lets the server parse
                     // "1010" as decimal 1010 — silent corruption. Parse the bits.
+                    //
+                    // varbit is deliberately NOT parsed: it maps to a varbit/text target
+                    // (pgjdbc reports it as OTHER), where the literal is the faithful
+                    // representation.
                     return parseBitString(raw);
                 case "geometry":
                 case "geography":

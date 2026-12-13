@@ -55,6 +55,41 @@ class JdbcRowMapperTemporalTextBindTest {
     }
 
     @Test
+    void offsetDateTimeKeepsItsOffsetForATimeZoneTarget() throws Exception {
+        // mssql-jdbc converts a Timestamp parameter to DATETIME2 and SQL Server stores it as
+        // +00:00; a JDBC 4.2 timezone target must receive the OffsetDateTime itself.
+        java.time.OffsetDateTime value =
+                java.time.OffsetDateTime.of(2026, 1, 1, 0, 0, 0, 0,
+                        java.time.ZoneOffset.ofHours(8));
+        bind(ps, value, Types.TIMESTAMP_WITH_TIMEZONE, new PostgresDialect());
+
+        verify(ps).setObject(1, value);
+        verify(ps, never()).setTimestamp(eq(1), any(Timestamp.class));
+    }
+
+    @Test
+    void offsetDateTimeOnAZoneLessTargetBindsTheInstant() throws Exception {
+        java.time.OffsetDateTime value =
+                java.time.OffsetDateTime.of(2026, 1, 1, 0, 0, 0, 0,
+                        java.time.ZoneOffset.ofHours(8));
+        bind(ps, value, Types.TIMESTAMP, new MySqlDialect());
+
+        verify(ps).setTimestamp(eq(1), any(Timestamp.class));
+    }
+
+    @Test
+    void oracleTimeZoneTextIsParsedInsteadOfSentThroughNls() throws Exception {
+        // Oracle/LogMiner redo prints the zone value as text; sent verbatim, an Oracle
+        // target parses it through the session's NLS_TIMESTAMP_TZ_FORMAT and rejects it.
+        bind(ps, "2026-10-12 04:29:23.261316000 +08:00",
+                Types.TIMESTAMP_WITH_TIMEZONE, new OracleDialect(23));
+
+        java.time.OffsetDateTime expected = java.time.OffsetDateTime.of(
+                2026, 10, 12, 4, 29, 23, 261_316_000, java.time.ZoneOffset.ofHours(8));
+        verify(ps).setObject(1, expected);
+    }
+
+    @Test
     void mysqlWallClockTextStaysVerbatimForAMysqlTarget() throws Exception {
         // MySQL 目标靠隐式转换按字面存下原墙上时间;换成 Timestamp 会被驱动按会话时区
         // 再折算一次(CdcVolumeAndTypesIT.datetimeRoundTrip 守的就是这个字面值)。

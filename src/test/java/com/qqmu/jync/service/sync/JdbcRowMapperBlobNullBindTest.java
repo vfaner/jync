@@ -53,11 +53,32 @@ class JdbcRowMapperBlobNullBindTest {
     }
 
     @Test
-    void stockPostgresKeepsItsTypedNull() throws Exception {
+    void stockPostgresBindsANullBlobAsBytesNotOid() throws Exception {
+        // pgjdbc maps setNull(BLOB) to Oid.OID, and an OID-typed NULL assigned to a
+        // text/bytea column is rejected with 42804.
         bindNullWith(new PostgresDialect(), Types.BLOB);
 
-        verify(ps).setNull(1, Types.BLOB);
-        verify(ps, never()).setBytes(anyInt(), (byte[]) any());
+        verify(ps).setBytes(1, (byte[]) null);
+        verify(ps, never()).setNull(anyInt(), anyInt());
+    }
+
+    @Test
+    void postgresTextLobsAndUnicodeTypesUseALongVarcharNull() throws Exception {
+        // None of CLOB/NCLOB/NCHAR/NVARCHAR is a text/bytea OID in pgjdbc's setNull
+        // switch; CLOB/NCLOB are OID and the Unicode ones are not listed at all.
+        bindNullWith(new PostgresDialect(), Types.CLOB);
+        verify(ps).setNull(1, Types.LONGVARCHAR);
+
+        bindNullWith(new PostgresDialect(), Types.NCLOB);
+        verify(ps, org.mockito.Mockito.times(2)).setNull(1, Types.LONGVARCHAR);
+    }
+
+    @Test
+    void oracleKeepsItsTypedClobNull() throws Exception {
+        // The fix is scoped to the PostgreSQL family; Oracle requires the typed NULL.
+        bindNullWith(new com.qqmu.jync.service.converter.OracleDialect(), Types.CLOB);
+
+        verify(ps).setNull(1, Types.CLOB);
     }
 
     @Test

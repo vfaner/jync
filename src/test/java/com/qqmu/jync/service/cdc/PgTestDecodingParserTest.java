@@ -508,6 +508,16 @@ class PgTestDecodingParserTest {
     }
 
     @Test
+    void varbitKeepsItsTextLiteral() {
+        // varbit maps to a varbit/TEXT target (pgjdbc reports it as OTHER); converting the
+        // literal to a number would bind numeric into a varbit column.
+        PgTestDecodingParser.SlotLine line = parser.parse(
+                "table public.t: INSERT: id[integer]:1 v[varbit]:1010");
+
+        assertThat(line.change.row.get("v")).isEqualTo("1010");
+    }
+
+    @Test
     void postgisGeometryTextIsDecodedToEwkbBytes() {
         // PostGIS 输出十六进制 EWKB（无 \x 前缀），目标列是 bytea/BLOB。
         PgTestDecodingParser.SlotLine line = parser.parse(

@@ -31,7 +31,8 @@ class DataSyncServiceBulkGateTest {
                 "a", Types.INTEGER, "b", Types.NVARCHAR, "c", Types.VARBINARY)))
                 .isTrue();
         for (int type : new int[]{Types.CLOB, Types.NCLOB, Types.BLOB, Types.OTHER,
-                Types.ARRAY, Types.SQLXML, Types.STRUCT}) {
+                Types.ARRAY, Types.SQLXML, Types.STRUCT, Types.BOOLEAN, Types.DISTINCT,
+                Types.REF}) {
             assertThat(DataSyncService.bulkCopyEncodable(Map.of("c", type)))
                     .as("bind type %s", type)
                     .isFalse();
@@ -86,5 +87,14 @@ class DataSyncServiceBulkGateTest {
     @Test
     void aMapWithNoColumnsIsEncodable() {
         assertThat(DataSyncService.bulkCopyEncodable(new LinkedHashMap<>())).isTrue();
+    }
+
+    @Test
+    void sqlServerTextAndBinaryLobsUseTheirBulkEncodableForms() {
+        // The values are already Strings/byte[]; naming CLOB/BLOB would disable BulkCopy.
+        assertThat(DataSyncService.sqlServerBulkBindType(Types.CLOB)).isEqualTo(Types.NVARCHAR);
+        assertThat(DataSyncService.sqlServerBulkBindType(Types.NCLOB)).isEqualTo(Types.NVARCHAR);
+        assertThat(DataSyncService.sqlServerBulkBindType(Types.BLOB)).isEqualTo(Types.VARBINARY);
+        assertThat(DataSyncService.sqlServerBulkBindType(Types.INTEGER)).isEqualTo(Types.INTEGER);
     }
 }

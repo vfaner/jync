@@ -116,6 +116,7 @@ final class CdcWritePlanCache {
                 dialect, ctx.effectiveSourceType()));
         upgradeUnicodeBinds(types, binding, targetConn);
         Set<String> blobColumns = blobColumns(binding, targetConn);
+        boolean identityInsert = needsIdentityInsert(binding, dialect, targetConn);
         boolean genericEmulation = dialect instanceof GenericSqlDialect generic
                 && !generic.supportsNativeUpsert();
         // openGauss/GaussDB cannot assign a key column in ON DUPLICATE KEY UPDATE, so a
@@ -125,7 +126,8 @@ final class CdcWritePlanCache {
                 && pkColumns.stream().allMatch(pk ->
                         CollectionUtil.containsIgnoreCase(kept, pk));
         if (!pkColumns.isEmpty() && (genericEmulation || keyOnlyEmulation)) {
-            return emulated(dialect, binding, kept, pkColumns, types, blobColumns);
+            return emulated(dialect, binding, kept, pkColumns, types, blobColumns,
+                    identityInsert);
         }
         Map<String, String> declarations = immutable(binding.declarationByColumn(
                 dialect, ctx.effectiveSourceType()));
@@ -133,7 +135,29 @@ final class CdcWritePlanCache {
                 kept, pkColumns, types, false, declarations);
         List<String> bindOrder = List.copyOf(dialect.upsertBindOrder(kept, pkColumns));
         return new UpsertPlan(binding.getTargetTable(), kept, pkColumns, types, blobColumns,
-                sql, bindOrder, false, null, List.of());
+                sql, bindOrder, false, null, List.of(), identityInsert);
+    }
+
+    /**
+     * Whether this table needs {@code SET IDENTITY_INSERT ON} around the upsert. Only a
+     * dialect that publishes the statement (SQL Server) and a target identity column can
+     * need it; everything else answers false without a catalog read.
+     */
+    private boolean needsIdentityInsert(CdcTableBinding binding, SqlDialect dialect,
+                                        Connection targetConn) {
+        if (ctx.getTargetConfig() == null
+                || dialect.getSetIdentityInsertSql(ctx.getTargetSchema(),
+                        binding.getTargetTable(), true) == null) {
+            return false;
+        }
+        try {
+            return TargetTableVerifier.hasAutoIncrementColumn(targetConn,
+                    ctx.getTargetSchema(), binding.getTargetTable(),
+                    ctx.getTargetConfig().effectiveType(),
+                    ctx.targetPreservesIdentifierCase());
+        } catch (SQLException | RuntimeException e) {
+            return false;   // unknown: keep the old behaviour (the write reports 544)
+        }
     }
 
     /**
@@ -293,7 +317,8 @@ final class CdcWritePlanCache {
      */
     private UpsertPlan emulated(SqlDialect generic, CdcTableBinding binding,
                                 List<String> columns, List<String> pkColumns,
-                                Map<String, Integer> types, Set<String> blobColumns) {
+                                Map<String, Integer> types, Set<String> blobColumns,
+                                boolean identityInsert) {
         String updateSql = generic.getUpdateByPkSql(ctx.getTargetSchema(),
                 binding.getTargetTable(), columns, pkColumns, false);
         String insertSql = generic.getUpsertSql(ctx.getTargetSchema(),
@@ -311,7 +336,7 @@ final class CdcWritePlanCache {
             updateBindOrder = List.copyOf(order);
         }
         return new UpsertPlan(binding.getTargetTable(), columns, pkColumns, types, blobColumns,
-                insertSql, List.of(), true, updateSql, updateBindOrder);
+                insertSql, List.of(), true, updateSql, updateBindOrder, identityInsert);
     }
 
     private DeletePlan buildDeletePlan(CdcTableBinding binding, Connection targetConn) {
@@ -346,11 +371,14 @@ final class CdcWritePlanCache {
         /** Update-by-key statement of the emulated path; null for key-only tables. */
         final String updateSql;
         final List<String> updateBindOrder;
+        /** The target has an identity column and the dialect supports IDENTITY_INSERT. */
+        final boolean identityInsert;
 
         private UpsertPlan(String targetTable, List<String> columns, List<String> pkColumns,
                            Map<String, Integer> types, Set<String> blobColumns,
                            String sql, List<String> bindOrder,
-                           boolean emulated, String updateSql, List<String> updateBindOrder) {
+                           boolean emulated, String updateSql, List<String> updateBindOrder,
+                           boolean identityInsert) {
             this.targetTable = targetTable;
             this.columns = columns;
             this.pkColumns = pkColumns;
@@ -361,6 +389,7 @@ final class CdcWritePlanCache {
             this.emulated = emulated;
             this.updateSql = updateSql;
             this.updateBindOrder = updateBindOrder;
+            this.identityInsert = identityInsert;
         }
     }
 

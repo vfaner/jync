@@ -213,8 +213,29 @@ public final class PgCopyBridge {
         Object manager = h.newManager.newInstance(pgConn);
         Object copyIn = h.copyIn.invoke(manager, sql);
         try {
+            // Batch lines into ~64 KiB chunks: the server parses the COPY stream as a
+            // whole, so one reflective writeToCopy per chunk instead of one per row
+            // removes the per-row reflection + array copy on the hot path.
+            byte[] chunk = new byte[64 * 1024];
+            int used = 0;
             for (byte[] line : lines) {
-                h.writeToCopy.invoke(copyIn, line, 0, line.length);
+                if (line.length >= chunk.length) {
+                    if (used > 0) {
+                        h.writeToCopy.invoke(copyIn, chunk, 0, used);
+                        used = 0;
+                    }
+                    h.writeToCopy.invoke(copyIn, line, 0, line.length);
+                    continue;
+                }
+                if (used + line.length > chunk.length) {
+                    h.writeToCopy.invoke(copyIn, chunk, 0, used);
+                    used = 0;
+                }
+                System.arraycopy(line, 0, chunk, used, line.length);
+                used += line.length;
+            }
+            if (used > 0) {
+                h.writeToCopy.invoke(copyIn, chunk, 0, used);
             }
             return (Long) h.endCopy.invoke(copyIn);
         } catch (Exception e) {

@@ -105,7 +105,13 @@ final class RowReadPlan {
      * width is a plain VARCHAR whose large values stream too.
      */
     boolean mayStreamLobValue() {
-        for (LobReadPolicy.Mode mode : modes) {
+        for (int i = 0; i < modes.length; i++) {
+            // A skipped generated column is never read, so its LOB mode cannot disqualify
+            // the bulk fast paths.
+            if (skip[i]) {
+                continue;
+            }
+            LobReadPolicy.Mode mode = modes[i];
             if (mode != null && mode != LobReadPolicy.Mode.INLINE) {
                 return true;
             }

@@ -21,9 +21,10 @@ class CdcGeneratedColumnErrorTest {
         assertThat(CdcEventApplier.isGeneratedColumnError(
                 new SQLException("The value specified for generated column", "HY000", 3105)))
                 .isTrue();                                    // MySQL
-        assertThat(CdcEventApplier.isGeneratedColumnError(
-                new SQLException("The column cannot be modified", "HY000", 271)))
-                .isTrue();                                    // SQL Server
+        assertThat(CdcEventApplier.isGeneratedColumnError(new SQLException(
+                "The column 'TOTAL' cannot be modified because it is either a computed"
+                        + " column or is the result of a UNION operator.", "HY000", 271)))
+                .isTrue();                                    // SQL Server (by wording)
         assertThat(CdcEventApplier.isGeneratedColumnError(
                 new SQLException("ORA-54013: INSERT operation disallowed on virtual columns",
                         "72000", 54013)))
@@ -40,6 +41,11 @@ class CdcGeneratedColumnErrorTest {
                 .isFalse();
         assertThat(CdcEventApplier.isGeneratedColumnError(
                 new SQLException("Unknown column 'X' in 'field list'", "42S22", 1054)))
+                .isFalse();
+        // Oracle ORA-00271 shares code 271 but is completely unrelated.
+        assertThat(CdcEventApplier.isGeneratedColumnError(
+                new SQLException("ORA-00271: there are no files needing media recovery",
+                        "72000", 271)))
                 .isFalse();
     }
 }

@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -322,13 +323,51 @@ public final class CdcEventApplier {
     /** The actual write, shared by the first attempt and the projected replay. */
     private void write(Connection targetConn, CdcWritePlanCache.UpsertPlan plan,
                        List<Map<String, Object>> rows) throws SQLException {
-        // Same dispatch as the polling engine: emulate only when there is a key to update
-        // by; a keyless binding (unreachable in CDC — the handler gates on isApplicable)
-        // degrades to the plain-INSERT branch rather than an update with an empty WHERE.
-        if (plan.emulated) {
-            applyEmulatedUpserts(targetConn, plan, rows);
-        } else {
-            applyNativeUpserts(targetConn, plan, rows);
+        // SQL Server identity columns: the full load arms IDENTITY_INSERT around its write;
+        // CDC did not, so the baseline created IDENTITY(1,1) and the first streamed insert
+        // of the explicit key failed with error 544. Arm it for this plan and always turn it
+        // off again — the setting is session-scoped, not transaction-scoped.
+        String identityOn = plan.identityInsert
+                ? ctx.getTargetDialect().getSetIdentityInsertSql(ctx.getTargetSchema(),
+                        plan.targetTable, true)
+                : null;
+        String identityOff = plan.identityInsert
+                ? ctx.getTargetDialect().getSetIdentityInsertSql(ctx.getTargetSchema(),
+                        plan.targetTable, false)
+                : null;
+        if (identityOn != null) {
+            executeIdentityStatement(targetConn, identityOn);
+        }
+        try {
+            // Same dispatch as the polling engine: emulate only when there is a key to
+            // update by; a keyless binding (unreachable in CDC — the handler gates on
+            // isApplicable) degrades to the plain-INSERT branch rather than an update with
+            // an empty WHERE.
+            if (plan.emulated) {
+                applyEmulatedUpserts(targetConn, plan, rows);
+            } else {
+                applyNativeUpserts(targetConn, plan, rows);
+            }
+        } finally {
+            if (identityOff != null) {
+                try {
+                    executeIdentityStatement(targetConn, identityOff);
+                } catch (SQLException e) {
+                    // The connection is usually broken here; the failure will surface on
+                    // the next statement. Leaving it ON only blocks a different table's ON
+                    // (error 8107) on the same session.
+                    log.warn("Could not turn IDENTITY_INSERT off for {}: {}",
+                            plan.targetTable, e.getMessage());
+                }
+            }
+        }
+    }
+
+    private void executeIdentityStatement(Connection targetConn, String sql)
+            throws SQLException {
+        try (Statement statement = targetConn.createStatement()) {
+            JdbcUtil.applyQueryTimeout(statement, queryTimeoutSeconds);
+            statement.execute(sql);
         }
     }
 
@@ -369,10 +408,11 @@ public final class CdcEventApplier {
                         ? null : current.getNextException()) {
             if ("428C9".equals(current.getSQLState())
                     || current.getErrorCode() == 3105
-                    || current.getErrorCode() == 271
                     || current.getErrorCode() == 54013) {
                 return true;
             }
+            // SQL Server 271 is matched by message, not by code alone: Oracle ORA-00271
+            // ("some files need media recovery") uses the same number.
             String message = current.getMessage();
             if (message != null) {
                 String lower = message.toLowerCase(Locale.ROOT);

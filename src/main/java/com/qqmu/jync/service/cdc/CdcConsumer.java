@@ -951,8 +951,24 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             throw e;
         }
         target.close();
-        commitSuccess(project.getId(), groupLayouts, groupMark);
-        resetGroup();
+        if (supplier.peekDdlSeen()) {
+            // A DDL ran inside this group. Earlier transactions' signatures predate it and
+            // must not be written back with replaceLayouts=true: the restart check would
+            // compare them with the new catalog and park as "layout changed". Clearing the
+            // accumulator (and thus the persisted set) makes the next transaction re-record
+            // its current signature.
+            groupLayouts.clear();
+        }
+        try {
+            commitSuccess(project.getId(), groupLayouts, groupMark);
+        } catch (RuntimeException e) {
+            // The target committed but the position/bookkeeping did not: the group state is
+            // stale either way. Force a reconnect/replay instead of accumulating on top.
+            groupPoisoned = true;
+            throw e;
+        } finally {
+            resetGroup();
+        }
     }
 
     private void resetGroup() {
@@ -1263,6 +1279,11 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         boolean consumeDdlSeen() {
             // getAndSet: the group-flush timer and the reader thread both consume it.
             return ddlSeen.getAndSet(false);
+        }
+
+        /** Non-consuming check, used to drop pre-DDL layout signatures before a flush. */
+        boolean peekDdlSeen() {
+            return ddlSeen.get();
         }
 
         @Override

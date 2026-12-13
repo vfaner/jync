@@ -109,9 +109,23 @@ public class MySQLMetadataReader extends GenericMetadataReader {
         return table;
     }
 
+    /** Tables with at least one column charset differing from the table default. */
+    private record MixedCharsetCache(java.util.Set<String> tables, long loadedAt) {
+    }
+
+    private final java.util.Map<String, MixedCharsetCache> mixedCharsetCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     /** Any character column whose charset differs from the table default. */
     private boolean hasMixedColumnCharsets(Connection conn, String schema,
                                                   String tableName, String tableCharset) {
+        java.util.Set<String> mixed = mixedCharsetTables(conn, schema);
+        if (mixed != null) {
+            return mixed.contains(tableName)
+                    || mixed.contains(tableName.toLowerCase(java.util.Locale.ROOT));
+        }
+        // The schema-wide read failed: fall back to the per-table check so a mixed-charset
+        // table still keeps utf8mb4 instead of inheriting a charset its columns reject.
         String catalog = catalogFor(conn, schema);
         try (PreparedStatement ps = conn.prepareStatement(
                 "SELECT COUNT(*) FROM information_schema.COLUMNS"
@@ -130,6 +144,56 @@ public class MySQLMetadataReader extends GenericMetadataReader {
                     + " charset", schema, tableName, e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * One schema-wide read for the mixed-charset answer (the per-table COUNT ran once per
+     * table on every metadata refresh). Returns null when the source cannot answer, in
+     * which case the caller falls back to the per-table probe.
+     */
+    private java.util.Set<String> mixedCharsetTables(Connection conn, String schema) {
+        String catalog = catalogFor(conn, schema);
+        String key = catalog == null ? "" : catalog;
+        MixedCharsetCache cached = mixedCharsetCache.get(key);
+        long now = System.currentTimeMillis();
+        if (cached != null && now - cached.loadedAt() < COMMENT_TTL_MS) {
+            return cached.tables();
+        }
+        java.util.Set<String> mixed = readMixedCharsetTables(conn, key);
+        if (mixed != null) {
+            mixedCharsetCache.put(key, new MixedCharsetCache(mixed, now));
+        }
+        return mixed;
+    }
+
+    /** One query per schema: columns whose charset differs from their table's default. */
+    static java.util.Set<String> readMixedCharsetTables(Connection conn, String catalog) {
+        java.util.Set<String> mixed = new java.util.HashSet<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT c.TABLE_NAME FROM information_schema.COLUMNS c"
+                        + " JOIN information_schema.TABLES t"
+                        + " ON c.TABLE_SCHEMA = t.TABLE_SCHEMA"
+                        + " AND c.TABLE_NAME = t.TABLE_NAME"
+                        + " WHERE c.TABLE_SCHEMA = ? AND c.CHARACTER_SET_NAME IS NOT NULL"
+                        + " AND c.CHARACTER_SET_NAME <>"
+                        + " SUBSTRING_INDEX(t.TABLE_COLLATION, '_', 1)"
+                        + " GROUP BY c.TABLE_NAME")) {
+            ps.setString(1, catalog);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String name = rs.getString(1);
+                    if (name != null) {
+                        mixed.add(name);
+                        mixed.add(name.toLowerCase(java.util.Locale.ROOT));
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            log.debug("Could not read mixed-charset tables from information_schema for {}:"
+                    + " {}", catalog, e.getMessage());
+            return null;
+        }
+        return mixed;
     }
 
     /** MySQL names a collation after its charset: utf8mb4_0900_ai_ci -> utf8mb4. */

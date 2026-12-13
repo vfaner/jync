@@ -389,8 +389,16 @@ public final class CdcRowMapper {
         switch (normalized) {
             case "utf8mb4": case "utf8": case "utf8mb3":
                 return StandardCharsets.UTF_8;
-            case "latin1": case "binary":
-                return StandardCharsets.ISO_8859_1; // byte-preserving for "binary"
+            case "latin1":
+                // MySQL's latin1 is cp1252, not ISO-8859-1: 0x80/0x93/0x94 are €/quotes.
+                // Connector/J maps it to Cp1252 on the baseline path; match it here.
+                return Charset.forName("windows-1252");
+            case "binary":
+                return StandardCharsets.ISO_8859_1; // byte-preserving
+            case "ucs2":
+                return StandardCharsets.UTF_16BE;
+            case "utf32":
+                return Charset.forName("UTF-32BE");
             case "ascii":
                 return StandardCharsets.US_ASCII;
             default:

@@ -523,6 +523,19 @@ class CdcRowMapperTest {
         assertThat(binding.isApplicable()).isFalse(); // B4:无 PK 表 CDC 不生效,UI 标注
     }
 
+    @Test
+    void mysqlCharsetAliasesMatchTheDrivers() {
+        // MySQL latin1 is cp1252 (Connector/J maps it to Cp1252 on the baseline path), and
+        // ucs2/utf32 are big-endian encodings Java does not name "ucs2"/"utf32".
+        ColumnMeta column = column("c", Types.VARCHAR, "VARCHAR", 10);
+        assertThat(CdcRowMapper.resolveCharset("latin1", column))
+                .isEqualTo(Charset.forName("windows-1252"));
+        assertThat(CdcRowMapper.resolveCharset("ucs2", column))
+                .isEqualTo(StandardCharsets.UTF_16BE);
+        assertThat(CdcRowMapper.resolveCharset("utf32", column))
+                .isEqualTo(Charset.forName("UTF-32BE"));
+    }
+
     private static com.qqmu.jync.dto.meta.TableMeta tableOf(ColumnMeta... columns) {
         com.qqmu.jync.dto.meta.TableMeta meta = new com.qqmu.jync.dto.meta.TableMeta();
         meta.setName("t");

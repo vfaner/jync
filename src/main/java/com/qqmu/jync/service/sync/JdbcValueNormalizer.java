@@ -2,6 +2,7 @@ package com.qqmu.jync.service.sync;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.time.OffsetDateTime;
 import java.util.Locale;
 
@@ -66,18 +67,30 @@ public final class JdbcValueNormalizer {
                 // the \x prefix — through getBytes as its ASCII bytes, so the baseline
                 // would store text in the bytea/BLOB column. Decode it to the same bytes
                 // CDC produces.
-                if (sourceType != null
-                        && sourceType.getFamily() == DatabaseType.DialectFamily.POSTGRES) {
+                // Only pgjdbc's own behaviour is verified here. A PG-compatible fork may
+                // return real WKB bytes from getBytes, and reading those as text would
+                // corrupt the value; forks keep the old byte path.
+                if (sourceType == DatabaseType.POSTGRESQL) {
                     return ewkbOrText(rs.getString(idx));
                 }
                 return rs.getBytes(idx);
             case "DATETIMEOFFSET":
             case "TIMESTAMPTZ":
                 return offsetDateTime(rs, idx);
+            case "TIMESTAMP WITH TIME ZONE":
+                // Oracle reports the SQL-standard spelling with its vendor code -101;
+                // missing this alias left the driver-private oracle.sql.TIMESTAMPTZ object
+                // in the row. A driver that reports the standard code (2014) keeps the
+                // existing instant read path in JdbcRowMapper.
+                return jdbcType == Types.TIMESTAMP_WITH_TIMEZONE
+                        ? UNHANDLED : offsetDateTime(rs, idx);
             case "TIMESTAMPLTZ":
                 // Session-timezone dependent; the timestamp the driver renders is the most
                 // faithful portable form.
                 return rs.getTimestamp(idx);
+            case "TIMESTAMP WITH LOCAL TIME ZONE":
+                return jdbcType == Types.TIMESTAMP_WITH_TIMEZONE
+                        ? UNHANDLED : rs.getTimestamp(idx);
             default:
                 return UNHANDLED;
         }
@@ -135,7 +148,9 @@ public final class JdbcValueNormalizer {
             case "GEOGRAPHY":
             case "DATETIMEOFFSET":
             case "TIMESTAMPTZ":
+            case "TIMESTAMP WITH TIME ZONE":
             case "TIMESTAMPLTZ":
+            case "TIMESTAMP WITH LOCAL TIME ZONE":
                 return true;
             default:
                 return false;
@@ -178,9 +193,25 @@ public final class JdbcValueNormalizer {
         }
     }
 
-    /** The canonical spelling callers may cache; null for an absent type name. */
+    /**
+     * The canonical spelling callers may cache; null for an absent type name. A
+     * parenthesized modifier is removed: Oracle reports {@code TIMESTAMP(6) WITH TIME
+     * ZONE}, and the vendor switches below name the unmodified type.
+     */
     public static String normalizedTypeName(String typeName) {
-        return typeName == null ? null : typeName.trim().toUpperCase(Locale.ROOT);
+        if (typeName == null) {
+            return null;
+        }
+        String name = typeName.trim().toUpperCase(Locale.ROOT);
+        int open = name.indexOf('(');
+        if (open > 0) {
+            int close = name.indexOf(')', open + 1);
+            if (close > 0) {
+                name = (name.substring(0, open) + " " + name.substring(close + 1))
+                        .replaceAll("\\s+", " ").trim();
+            }
+        }
+        return name;
     }
 
     private static String normalize(String typeName) {

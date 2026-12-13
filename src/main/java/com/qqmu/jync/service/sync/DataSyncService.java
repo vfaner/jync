@@ -3464,7 +3464,11 @@ public class DataSyncService {
                         generatedTargetColumns(targetConn, ctx, targetTable);
                 List<String> writtenColumns = columns;
                 Set<String> skippedReadColumns = Set.of();
-                if (!generatedTargets.isEmpty()) {
+                // Two source columns that differ only in case cannot be told apart by the
+                // upper-cased catalog set; filtering could silently drop the real one. Such
+                // a schema keeps the old behaviour (the generated column then fails the
+                // write visibly) instead of writing the wrong column list.
+                if (!generatedTargets.isEmpty() && !hasCaseOnlyDuplicates(columns)) {
                     List<String> kept = new ArrayList<>(columns.size());
                     List<String> dropped = new ArrayList<>();
                     for (String name : columns) {
@@ -3486,7 +3490,20 @@ public class DataSyncService {
                                     targetTable, dropped);
                         }
                         writtenColumns = kept;
-                        skippedReadColumns = Set.copyOf(dropped);
+                        // The write list omits every generated column, but a column the
+                        // cursor/PK tracker reads in-memory is still needed: skipping it
+                        // would leave 'new cursor value' null and the incremental scan
+                        // would re-read the same window forever. Read it, just do not
+                        // write it.
+                        Set<String> skip = new HashSet<>();
+                        for (String name : dropped) {
+                            boolean tracked = pkTrack != null && pkTrack.stream()
+                                    .anyMatch(pk -> pk.equalsIgnoreCase(name));
+                            if (!tracked) {
+                                skip.add(name);
+                            }
+                        }
+                        skippedReadColumns = skip;
                     }
                 }
                 Set<String> writtenUpper = new HashSet<>(writtenColumns.size());
@@ -3569,6 +3586,15 @@ public class DataSyncService {
                                 typeByColumn.put(column, Types.NVARCHAR);
                             }
                         }
+                    }
+                    // mssql-jdbc has no CLOB/BLOB encoder in writeTypeInfo, but by this
+                    // point every value is a String/byte[] (or a value the row writer
+                    // materializes). Naming the NVARCHAR/VARBINARY parameter keeps
+                    // SQLServerBulkCopy engaged for text/binary LOB tables instead of
+                    // failing every segment and falling back; the batched fallback binds
+                    // these types correctly too.
+                    for (Map.Entry<String, Integer> entry : typeByColumn.entrySet()) {
+                        entry.setValue(sqlServerBulkBindType(entry.getValue()));
                     }
                 }
 
@@ -3809,7 +3835,7 @@ public class DataSyncService {
                         // the whole table. A cap of 0 keeps the old "batch only" behavior.
                         && (properties.getMysqlLoadDataStreamLobMaxBytes() > 0
                                 || !readPlan.mayStreamLobValue())
-                        && !hasTemporalWithZone(jdbcTypes)
+                        && !hasTemporalWithZone(jdbcTypes, typeNames)
                         && !copyLatch(ctx, targetTable).broken();
                 // Oracle 直接路径：装饰首趟 INSERT 捷径语句为 APPEND_VALUES（提示是建议
                 // 性的，不适用时优化器自动忽略）。目标表带 INSERT 触发器的部署应关闭
@@ -4143,33 +4169,8 @@ public class DataSyncService {
      */
     private static int effectiveTargetType(DatabaseType sourceType, int sourceJdbcType,
                                            String sourceTypeName, int precision) {
-        if (sourceJdbcType == java.sql.Types.DATE
-                && sourceTypeName != null
-                && "YEAR".equalsIgnoreCase(sourceTypeName.trim())) {
-            return java.sql.Types.SMALLINT;
-        }
-        if (sourceType != null
-                && sourceType.getFamily() == DatabaseType.DialectFamily.MYSQL
-                && sourceJdbcType == java.sql.Types.BIGINT
-                && sourceTypeName != null) {
-            String name = sourceTypeName.trim().toUpperCase(java.util.Locale.ROOT);
-            if (name.startsWith("BIGINT") && name.contains("UNSIGNED")) {
-                return java.sql.Types.DECIMAL;
-            }
-        }
-        if (sourceJdbcType == java.sql.Types.BIT && precision > 1) {
-            if (precision <= 8) {
-                return java.sql.Types.SMALLINT;
-            }
-            if (precision <= 16) {
-                return java.sql.Types.INTEGER;
-            }
-            if (precision <= 63) {
-                return java.sql.Types.BIGINT;
-            }
-            return java.sql.Types.DECIMAL;
-        }
-        return sourceJdbcType;
+        return VendorTypeMap.effectiveBindType(sourceType, sourceJdbcType, sourceTypeName,
+                precision);
     }
 
     /**
@@ -4909,15 +4910,19 @@ public class DataSyncService {
             try {
                 file = Files.createTempFile(spillStore().directory(), "jync-mysql-load-",
                         ".tsv");
+                // Resolve the bind type once per column instead of once per field per row.
+                Integer[] fieldTypes = new Integer[bindOrder.size()];
+                for (int i = 0; i < bindOrder.size(); i++) {
+                    fieldTypes[i] = typeByColumn.get(bindOrder.get(i));
+                }
                 try (Writer out = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
                     for (Map<String, Object> bufferedRow : buffered) {
                         for (int i = 0; i < bindOrder.size(); i++) {
                             if (i > 0) {
                                 out.write('\t');
                             }
-                            String column = bindOrder.get(i);
-                            writeMySqlField(out, bufferedRow.get(column),
-                                    typeByColumn.get(column));
+                            writeMySqlField(out, bufferedRow.get(bindOrder.get(i)),
+                                    fieldTypes[i]);
                         }
                         out.write('\n');
                     }
@@ -5095,6 +5100,21 @@ public class DataSyncService {
         return false;
     }
 
+    /**
+     * The SQL Server parameter type for a text/binary LOB bind. The target column is
+     * NVARCHAR(MAX)/VARBINARY(MAX) (SQL Server has no CLOB), and the bulk stream encodes
+     * NVARCHAR/VARBINARY but not CLOB/BLOB.
+     */
+    static int sqlServerBulkBindType(int type) {
+        if (type == Types.CLOB || type == Types.NCLOB) {
+            return Types.NVARCHAR;
+        }
+        if (type == Types.BLOB) {
+            return Types.VARBINARY;
+        }
+        return type;
+    }
+
     /** Whether every bind type is one mssql-jdbc's bulk stream can encode. */
     static boolean bulkCopyEncodable(Map<String, Integer> typeByColumn) {
         for (int type : typeByColumn.values()) {
@@ -5109,6 +5129,12 @@ public class DataSyncService {
                 case Types.JAVA_OBJECT:
                 case Types.DATALINK:
                 case Types.ROWID:
+                // mssql-jdbc has no BOOLEAN/NULL/DISTINCT/REF encoder in writeTypeInfo
+                // either; such a bind type would fail every segment after materializing.
+                case Types.BOOLEAN:
+                case Types.NULL:
+                case Types.DISTINCT:
+                case Types.REF:
                     return false;
                 default:
                     break;
@@ -5134,10 +5160,32 @@ public class DataSyncService {
         }
     }
 
-    private static boolean hasTemporalWithZone(List<Integer> jdbcTypes) {
+    /**
+     * Whether any column carries a zone-aware time value. The JDBC code is not enough:
+     * pgjdbc reports {@code timestamptz} as plain TIMESTAMP, Oracle uses -101/-102 and SQL
+     * Server -155. The text file cannot preserve those semantics consistently with the
+     * batched bind, so such tables stay on the batched path.
+     */
+    private static boolean hasTemporalWithZone(List<Integer> jdbcTypes,
+                                               List<String> typeNames) {
         for (int type : jdbcTypes) {
-            if (type == Types.TIMESTAMP_WITH_TIMEZONE || type == Types.TIME_WITH_TIMEZONE) {
+            if (type == Types.TIMESTAMP_WITH_TIMEZONE || type == Types.TIME_WITH_TIMEZONE
+                    || type == -155 || type == -101 || type == -102) {
                 return true;
+            }
+        }
+        if (typeNames != null) {
+            for (String raw : typeNames) {
+                if (raw == null) {
+                    continue;
+                }
+                String name = raw.trim().toUpperCase(java.util.Locale.ROOT);
+                if (name.contains("TIMESTAMPTZ") || name.contains("TIMETZ")
+                        || name.contains("TIMESTAMP WITH TIME ZONE")
+                        || name.contains("TIMESTAMP WITH LOCAL TIME ZONE")
+                        || name.contains("DATETIMEOFFSET")) {
+                    return true;
+                }
             }
         }
         return false;
