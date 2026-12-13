@@ -5703,9 +5703,10 @@ public class DataSyncService {
                                                          List<KeyRange> ranges,
                                                          List<ChunkCheckpoint> usable,
                                                          SyncContext ctx) {
-        if (usable.isEmpty() || !isSinglePrimaryKeyCursor(table, strategy)) {
+        if (usable.isEmpty()) {
             return usable;
         }
+        boolean singleKeyCursor = isSinglePrimaryKeyCursor(table, strategy);
         java.util.Map<Integer, List<ChunkCheckpoint>> byRange = new java.util.HashMap<>();
         for (ChunkCheckpoint checkpoint : usable) {
             if (checkpoint.getRangeIndex() != null) {
@@ -5724,9 +5725,7 @@ public class DataSyncService {
                 continue;
             }
             KeyRange range = ranges.get(rangeIndex);
-            if (range.lowerLong() == null || range.upperLong() == null) {
-                continue;               // sampled layout, not a numeric range
-            }
+            boolean numericRange = range.lowerLong() != null && range.upperLong() != null;
             ChunkCheckpoint latest = null;
             long expected = 0L;
             for (ChunkCheckpoint checkpoint : entry.getValue()) {
@@ -5754,6 +5753,20 @@ public class DataSyncService {
             if (boundary.isEmpty()) {
                 continue;
             }
+            // The resume boundary row itself must still exist. This covers composite and
+            // sampled keys (no numeric range count possible): a truncated/rebuilt source
+            // table no longer has this key, and resuming from it would silently skip the
+            // changed prefix.
+            if (!boundaryStillExists(sourceConn, table, boundary, ctx)) {
+                invalid.add(rangeIndex);
+                log.warn("Parallel full load of {} resumes range {} at a key the source no"
+                                + " longer has; reloading the range from its start",
+                        table.getName(), rangeIndex);
+                continue;
+            }
+            if (!singleKeyCursor || !numericRange) {
+                continue;               // composite/sampled ranges: existence check above
+            }
             try {
                 long actual = countSourceRange(sourceConn, table, pk, jdbcType,
                         range.lowerLong(), boundary.get(0), ctx);
@@ -5775,6 +5788,42 @@ public class DataSyncService {
         return usable.stream()
                 .filter(c -> c.getRangeIndex() == null || !invalid.contains(c.getRangeIndex()))
                 .toList();
+    }
+
+    /**
+     * Point lookup on the checkpoint's boundary primary key. Best-effort: an unreadable
+     * source keeps the checkpoint (the count check/best-effort contract).
+     */
+    private boolean boundaryStillExists(Connection sourceConn, TableMeta table,
+                                        List<Object> boundary, SyncContext ctx) {
+        List<String> pk = table.getPrimaryKeys();
+        if (pk.size() != boundary.size()) {
+            return true;                // unexpected shape: do not invalidate on a guess
+        }
+        SqlDialect dialect = ctx.getSourceDialect();
+        StringBuilder where = new StringBuilder();
+        for (int i = 0; i < pk.size(); i++) {
+            if (i > 0) {
+                where.append(" AND ");
+            }
+            where.append(dialect.quoteIdentifier(pk.get(i))).append(" = ?");
+        }
+        String sql = "SELECT 1 FROM "
+                + dialect.qualify(ctx.getSourceSchema(), table.getName())
+                + " WHERE " + where;
+        try (PreparedStatement ps = sourceConn.prepareStatement(sql)) {
+            JdbcUtil.applyQueryTimeout(ps, properties.getQueryTimeoutSeconds());
+            for (int i = 0; i < boundary.size(); i++) {
+                JdbcRowMapper.bindParameter(ps, i + 1, boundary.get(i), dialect);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        } catch (SQLException e) {
+            log.warn("Could not check the resume boundary of {} ({}); keeping the checkpoint",
+                    table.getName(), e.getMessage());
+            return true;
+        }
     }
 
     /** Counts one numeric primary-key range, exclusive lower and inclusive upper. */
