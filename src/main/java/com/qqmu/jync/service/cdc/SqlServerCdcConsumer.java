@@ -830,6 +830,9 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         // doubled the memory the row budget was about to bound.
         java.util.Iterator<Map.Entry<String, Map<CdcTableBinding, SqlServerTxFold.Buffer>>>
                 transactions = fold.ordered().entrySet().iterator();
+        boolean groupCommit = properties.getCdc().getMssql().isGroupCommit();
+        Map<CdcTableBinding, SqlServerTxFold.Buffer> group = null;
+        String groupLsn = null;
         while (transactions.hasNext()) {
             Map.Entry<String, Map<CdcTableBinding, SqlServerTxFold.Buffer>> e =
                     transactions.next();
@@ -846,16 +849,39 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             if (boundedTo != null && e.getKey().compareToIgnoreCase(boundedTo) > 0) {
                 break;
             }
+            if (!groupCommit) {
+                try {
+                    flushTransaction(projectId, e.getKey(), e.getValue());
+                } catch (Exception ex) {
+                    // 租约被接管不是目标写失败：不计入熔断（与 LogMiner/YStream 口径一致）。
+                    if (!(ex instanceof LockLostException)) {
+                        applyFailedThisCycle = true;        // 写目标端失败才计入熔断
+                    }
+                    throw ex;
+                }
+                transactions.remove();
+                continue;
+            }
+            if (group == null) {
+                group = new java.util.LinkedHashMap<>();
+            }
+            for (Map.Entry<CdcTableBinding, SqlServerTxFold.Buffer> b : e.getValue().entrySet()) {
+                group.computeIfAbsent(b.getKey(), k -> new SqlServerTxFold.Buffer())
+                        .mergeFrom(b.getValue());
+            }
+            groupLsn = e.getKey();
+            transactions.remove();
+        }
+        if (groupCommit && groupLsn != null) {
             try {
-                flushTransaction(projectId, e.getKey(), e.getValue());
+                // One target commit for the whole window; the last LSN is the position.
+                flushTransaction(projectId, groupLsn, group);
             } catch (Exception ex) {
-                // 租约被接管不是目标写失败：不计入熔断（与 LogMiner/YStream 口径一致）。
                 if (!(ex instanceof LockLostException)) {
-                    applyFailedThisCycle = true;        // 写目标端失败才计入熔断
+                    applyFailedThisCycle = true;
                 }
                 throw ex;
             }
-            transactions.remove();
         }
         // #3: reaching here means the loop completed without aborting — every tracked
         // CI was scanned over (fromLsn, maxLsn] (normally, or from a #2 clamp point).

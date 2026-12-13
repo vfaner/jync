@@ -962,6 +962,14 @@ public class SyncProperties {
             private long maxRowsPerCycle = 100_000L;
             /** Idle poll interval between change-table reads. */
             private long idlePollMs = 1_000L;
+            /**
+             * Fold every source transaction of one drain window (up to the cycle row bound)
+             * into ONE target commit instead of one commit per source transaction. Opt-in:
+             * target readers see the window's final state, and a failure replays the whole
+             * window. Deletes/upserts are folded by primary key across transactions, so the
+             * final state matches per-transaction commits.
+             */
+            private boolean groupCommit = false;
         }
     }
 }

@@ -201,6 +201,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cluster.shared-sessions` | `false` | 会话写入元数据库（Spring Session JDBC），多实例无需粘性会话；首次开启自动建表 |
 | `sync.cluster.drain-token` | 空 | 回环撤离接口 `POST /api/cluster/drain` 的共享密钥；空值关闭该接口 |
 | `sync.cdc.pg.partial-lob-update` | `true` | UPDATE 因未变化的 TOAST 列缺值时：`true` 只更新流里有值的列（仅直连 JDBC 目标），大字段保留目标原值；`false` 整行跳过并按表计数（fan-out / Redis 目标始终整行跳过） |
+| `sync.cdc.mssql.group-commit` | `false` | 把一个 drain 窗口内的多个源事务合并成一次目标提交（opt-in）：按主键跨事务折叠（后到覆盖先到），窗口行数受 `max-rows-per-cycle` 限制；目标读者看到窗口最终状态，失败整窗从原水位重放。默认关闭 |
 | `sync.cdc.mssql.max-rows-per-cycle` | `100000` | SQL Server CDC 单周期折叠行数上限，在事务边界停下；`0` 不限 |
 | `sync.cdc.mssql.idle-poll-ms` | `1000` | SQL Server CDC 真空闲休眠 |
 | `sync.cdc.change-window-ms` | `10000` | CDC 变更日志按表聚合窗口；`0` 关闭 |

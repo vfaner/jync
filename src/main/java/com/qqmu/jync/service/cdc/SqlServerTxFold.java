@@ -56,8 +56,23 @@ final class SqlServerTxFold {
             return new ArrayList<>(deletes.values());
         }
 
-        boolean isEmpty() {
-            return upserts.isEmpty() && deletes.isEmpty();
+
+        /**
+         * Folds another transaction's net changes into this accumulator. Each Buffer holds
+         * at most one operation per key, so applying the newer buffer's deletes then upserts
+         * makes the later source transaction's operation win for every shared key. This is
+         * what makes an opt-in group commit (several source transactions, one target
+         * transaction) land on the same final state as per-transaction commits.
+         */
+        void mergeFrom(Buffer other) {
+            for (Map.Entry<List<Object>, Map<String, Object>> e : other.deletes.entrySet()) {
+                upserts.remove(e.getKey());
+                deletes.put(e.getKey(), e.getValue());
+            }
+            for (Map.Entry<List<Object>, Map<String, Object>> e : other.upserts.entrySet()) {
+                deletes.remove(e.getKey());
+                upserts.put(e.getKey(), e.getValue());
+            }
         }
     }
 

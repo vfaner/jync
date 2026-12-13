@@ -426,6 +426,9 @@ sync:
       # 用 START_REPLICATION 流式接收已解码 WAL（opt-in），代替轮询 peek；仅 pgoutput + 原生 PG。
       # 槽的 confirmed_flush 由目标提交后的 standby 反馈推进，空闲 30 秒结束本轮并重连。
       streaming: false
+    # SQL Server CDC：把一个 drain 窗口内的多个源事务合并为一次目标提交（opt-in）。
+    mssql:
+      group-commit: false
   # 大字段与流式(v1.7.8)。大文本/大二进制不再整块读入堆内存:不超过 inline-max-bytes
   # 的值内联,更大的值流式读写,CDC 事务缓冲中超出的值先落到 spill-dir 并按事务边界删除。
   # 关闭 streaming-enabled 即回到 1.7.7 的整块读取行为。

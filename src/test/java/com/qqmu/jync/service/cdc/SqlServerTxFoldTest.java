@@ -96,6 +96,28 @@ class SqlServerTxFoldTest {
         return fold.ordered().get(tx).get(b);
     }
 
+    /**
+     * Group commit merges several source transactions into one target transaction: the
+     * later transaction's operation must win for every shared key, exactly as sequential
+     * per-transaction commits would leave the target.
+     */
+    @Test
+    void mergeFromMakesTheLaterTransactionWinPerKey() {
+        SqlServerTxFold fold = new SqlServerTxFold();
+        CdcTableBinding b = ordersBinding();
+        fold.accept(TX_A, b, 2, row(1L, "a"));
+        fold.accept(TX_A, b, 2, row(2L, "a2"));
+        fold.accept(TX_B, b, 1, row(1L, null));      // delete key 1
+        fold.accept(TX_B, b, 2, row(3L, "a3"));      // insert key 3
+
+        SqlServerTxFold.Buffer merged = new SqlServerTxFold.Buffer();
+        merged.mergeFrom(buffer(fold, TX_A, b));
+        merged.mergeFrom(buffer(fold, TX_B, b));
+
+        assertThat(ids(merged.upserts())).containsExactly(2L, 3L);
+        assertThat(ids(merged.deletes())).containsExactly(1L);
+    }
+
     @Test
     void deleteThenInsertOfSamePkKeepsTheRow() {
         // 同事务 DELETE(id=1) → INSERT(id=1):净效果是行存在。旧实现先 upsert 后
