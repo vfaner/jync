@@ -72,6 +72,41 @@ final class CdcDdlStatements {
             "(?is)^USE\\s+" + IDENT + "\\s*;?\\s*");
 
     /**
+     * Storage-only ALTERs: they move/rebuild a segment or change its physical options but
+     * leave the logical column layout untouched, so the target needs no DDL and filing an
+     * "action required" task is pure noise (the reported example was Oracle's
+     * {@code ALTER TABLE ... SHRINK SPACE CHECK}). MySQL's engine/row-format rebuilds are
+     * included for the same reason.
+     */
+    private static final java.util.regex.Pattern STORAGE_ONLY_TABLE =
+            java.util.regex.Pattern.compile("(?is)^ALTER\\s+TABLE\\s+" + IDENT
+                    + "(?:\\s*\\.\\s*" + IDENT + ")?\\s+(?:"
+                    + "SHRINK\\s+SPACE|MOVE(?:\\s+PARTITION\\s+" + IDENT + ")?"
+                    + "|SET\\s+TABLESPACE|LOGGING|NOLOGGING|PARALLEL|NOPARALLEL"
+                    + "|COMPRESS|NOCOMPRESS"
+                    + "|ENABLE\\s+ROW\\s+MOVEMENT|DISABLE\\s+ROW\\s+MOVEMENT"
+                    + "|ENGINE\\s*=|ROW_FORMAT\\s*=|AUTO_INCREMENT\\s*=\\s*\\d+)"
+                    + ".*");
+
+    /** Index rebuilds/reorganisations do not change a table's columns either. */
+    private static final java.util.regex.Pattern STORAGE_ONLY_INDEX =
+            java.util.regex.Pattern.compile("(?is)^ALTER\\s+INDEX\\s+" + IDENT
+                    + "(?:\\s*\\.\\s*" + IDENT + ")?\\s+(?:"
+                    + "REBUILD|REORGANIZE|COALESCE|SHRINK\\s+SPACE|SET\\s+TABLESPACE)"
+                    + ".*");
+
+    /**
+     * A second ALTER clause after a comma can still change the shape
+     * ({@code ENGINE=InnoDB, ADD COLUMN note}). The storage-only pattern matches the first
+     * clause and then {@code .*} would swallow that tail, so a mixed ALTER must not count as
+     * maintenance. MySQL requires the comma between clauses; Oracle's storage options never
+     * introduce one.
+     */
+    private static final java.util.regex.Pattern STRUCTURAL_ALTER_CLAUSE =
+            java.util.regex.Pattern.compile(
+                    "(?is),\\s*(?:ADD|DROP|MODIFY|CHANGE|RENAME|ALTER|TRUNCATE)\\b");
+
+    /**
      * Drops the leading comments and {@code USE} prefixes a statement may carry.
      *
      * <p>The binlog QUERY text keeps the comments the client sent, and a multi-statement
@@ -150,6 +185,8 @@ final class CdcDdlStatements {
                 return false;
             }
         }
-        return true;
+        boolean storageOnlyTable = STORAGE_ONLY_TABLE.matcher(upper).matches()
+                && !STRUCTURAL_ALTER_CLAUSE.matcher(upper).find();
+        return !storageOnlyTable && !STORAGE_ONLY_INDEX.matcher(upper).matches();
     }
 }

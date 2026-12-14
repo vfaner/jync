@@ -27,6 +27,39 @@ class CdcDdlStatementsTest {
     }
 
     @Test
+    void storageMaintenanceIsNotAStructuralChange() {
+        // The reported case: Oracle SHRINK SPACE on a table synced to MySQL. The target's
+        // columns did not change, so a pending DDL task is pure noise.
+        assertThat(CdcDdlStatements.changesTableStructure(
+                "ALTER TABLE \"JYNC_APP\".\"COURSE\" SHRINK SPACE CHECK")).isFalse();
+        assertThat(CdcDdlStatements.changesTableStructure(
+                "alter table app.orders shrink space compact cascade")).isFalse();
+        assertThat(CdcDdlStatements.changesTableStructure(
+                "ALTER TABLE app.orders MOVE ONLINE")).isFalse();
+        assertThat(CdcDdlStatements.changesTableStructure(
+                "ALTER TABLE app.orders MOVE PARTITION p1")).isFalse();
+        assertThat(CdcDdlStatements.changesTableStructure(
+                "ALTER TABLE app.orders SET TABLESPACE users")).isFalse();
+        assertThat(CdcDdlStatements.changesTableStructure(
+                "ALTER TABLE app.orders ENGINE=InnoDB")).isFalse();
+        assertThat(CdcDdlStatements.changesTableStructure(
+                "ALTER INDEX app.idx_orders REBUILD ONLINE")).isFalse();
+        assertThat(CdcDdlStatements.changesTableStructure(
+                "ALTER INDEX app.idx_orders COALESCE")).isFalse();
+        // A real column change on the same table still files a task.
+        assertThat(CdcDdlStatements.changesTableStructure(
+                "ALTER TABLE app.orders ADD COLUMN note INT")).isTrue();
+        // A storage option followed by a structural clause is NOT pure maintenance: the
+        // first clause matched, but the comma tail changes the shape.
+        assertThat(CdcDdlStatements.changesTableStructure(
+                "ALTER TABLE app.orders ROW_FORMAT=DYNAMIC, ADD COLUMN note INT")).isTrue();
+        assertThat(CdcDdlStatements.changesTableStructure(
+                "ALTER TABLE app.orders ENGINE=InnoDB, DROP COLUMN legacy")).isTrue();
+        assertThat(CdcDdlStatements.changesTableStructure(
+                "ALTER TABLE app.orders AUTO_INCREMENT=5, ADD INDEX idx_note (note)")).isTrue();
+    }
+
+    @Test
     void tableDdlStillChangesStructure() {
         assertThat(CdcDdlStatements.changesTableStructure(
                 "ALTER TABLE orders ADD COLUMN note VARCHAR(64)")).isTrue();

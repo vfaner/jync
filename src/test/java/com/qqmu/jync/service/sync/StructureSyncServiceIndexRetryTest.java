@@ -61,6 +61,53 @@ class StructureSyncServiceIndexRetryTest {
         rawTarget.close();
     }
 
+    /**
+     * A standalone index event must not bypass the partial-index guard: creating it as a full
+     * unique index on a target that cannot express WHERE would reject rows the source allows.
+     */
+    @Test
+    void aPartialIndexIsSkippedOnATargetThatCannotExpressThePredicate() throws SQLException {
+        TableMeta table = new TableMeta();
+        table.setName("T");
+        com.qqmu.jync.dto.meta.ColumnMeta name = new com.qqmu.jync.dto.meta.ColumnMeta();
+        name.setName("NAME");
+        name.setJdbcType(java.sql.Types.VARCHAR);
+        table.setColumns(List.of(name));
+
+        IndexMeta index = new IndexMeta();
+        index.setName("IDX_PARTIAL");
+        index.setUnique(true);
+        index.setColumns(List.of("NAME"));
+        index.setPredicate("deleted = false");
+
+        ChangeEvent event = ChangeEvent.of(ObjectType.INDEX, ChangeType.CREATE, "T",
+                "new partial index", index);
+        event.setSourceTable(table);
+        event.setDetailName(index.getName());
+
+        StructureSyncService.ApplyOutcome outcome = structure.apply(rawTarget, event, ctx);
+
+        assertThat(outcome.applied).isFalse();
+        assertThat(outcome.settled).isTrue();
+        assertThat(indexExists("IDX_PARTIAL")).isFalse();
+    }
+
+    @Test
+    void anIndexCreatedByHandWhileQueuedIsRemovedWithoutAFakeRecovery() throws SQLException {
+        TableMeta table = tableWithIndex("IDX_NAME");
+        ChangeEvent create = ChangeEvent.of(ObjectType.TABLE, ChangeType.CREATE,
+                "T", "table create", table);
+        structure.apply(flakyTarget, create, ctx);
+
+        try (Statement st = rawTarget.createStatement()) {
+            st.execute("CREATE INDEX IDX_NAME ON T (NAME)");
+        }
+
+        assertThat(structure.retryPendingIndexes(flakyTarget, ctx)).isEmpty();
+        // 队列已清，下一轮不再重试
+        assertThat(structure.retryPendingIndexes(flakyTarget, ctx)).isEmpty();
+    }
+
     @Test
     void failedIndexIsQueuedThenRecoveredOnTheNextCycle() throws SQLException {
         TableMeta table = tableWithIndex("IDX_NAME");

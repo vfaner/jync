@@ -9,7 +9,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -54,9 +53,15 @@ public class AlertNotifier {
     public record Delivery(Instant at, boolean ok, String detail) {
     }
 
+    /** Beyond this many queued alerts the new alert is dropped visibly instead of growing the queue forever. */
+    static final int QUEUE_CAPACITY = 128;
+    /** Two transient retries before a delivery is given up; the last outcome stays visible. */
+    static final long[] RETRY_DELAYS_MS = {2_000L, 5_000L};
+
     private final boolean allowPrivateWebhook;
     private final HttpClient client;
     private final ExecutorService executor;
+    private final long[] retryDelaysMs;
     private final AtomicReference<Delivery> lastDelivery = new AtomicReference<>();
     private final AtomicReference<String> lastWarnKey = new AtomicReference<>();
     private final AtomicLong lastWarnAt = new AtomicLong();
@@ -70,13 +75,29 @@ public class AlertNotifier {
     public AlertNotifier(
             @org.springframework.beans.factory.annotation.Value(
                     "${alert.webhook.allow-private:false}") boolean allowPrivateWebhook) {
+        this(allowPrivateWebhook, RETRY_DELAYS_MS);
+    }
+
+    /** Test seam: zero delays make retry behavior observable without slowing the suite. */
+    AlertNotifier(boolean allowPrivateWebhook, long[] retryDelaysMs) {
         this.allowPrivateWebhook = allowPrivateWebhook;
         this.client = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
-        this.executor = Executors.newSingleThreadExecutor(runnable -> {
-            Thread thread = new Thread(runnable, "jync-alert-webhook");
-            thread.setDaemon(true);
-            return thread;
-        });
+        this.retryDelaysMs = retryDelaysMs.clone();
+        this.executor = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0L,
+                java.util.concurrent.TimeUnit.MILLISECONDS,
+                new java.util.concurrent.ArrayBlockingQueue<>(QUEUE_CAPACITY),
+                runnable -> {
+                    Thread thread = new Thread(runnable, "jync-alert-webhook");
+                    thread.setDaemon(true);
+                    return thread;
+                },
+                (runnable, pool) -> {
+                    // Never block the evaluator, and never grow without bound. The drop is
+                    // visible in the same "last delivery" line the settings page shows.
+                    lastDelivery.set(new Delivery(Instant.now(), false,
+                            "delivery queue full; alert dropped"));
+                    warnOnce("queue-full", "alert webhook queue is full; an alert was dropped");
+                });
     }
 
     /** The most recent delivery attempt, or {@code null} before the first one. */
@@ -91,7 +112,46 @@ public class AlertNotifier {
 
     /** The channel path with the optional DingTalk/Feishu signing secret. */
     public void send(String url, AlertWebhookFormat format, String secret, String text) {
-        executor.execute(() -> sendNow(url, format, secret, text));
+        executor.execute(() -> sendWithRetry(url, format, secret, text));
+    }
+
+    /**
+     * The asynchronous channel retries transient failures a couple of times. Event alerts
+     * (skipped DDL, drift, a repaired table) and completion notices are sent once; without
+     * this a single timeout silently lost them. A platform verdict (bad sign/keyword) and
+     * 4xx responses are not retried — they will fail the same way.
+     */
+    private void sendWithRetry(String url, AlertWebhookFormat format, String secret, String text) {
+        Delivery delivery = deliver(url, format, secret, text);
+        for (int attempt = 0; !delivery.ok() && attempt < retryDelaysMs.length
+                && retryable(delivery); attempt++) {
+            try {
+                Thread.sleep(retryDelaysMs[attempt]);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            delivery = deliver(url, format, secret, text);
+        }
+    }
+
+    static boolean retryable(Delivery delivery) {
+        String detail = delivery == null ? null : delivery.detail();
+        if (detail == null) {
+            return false;
+        }
+        if (detail.startsWith("HTTP ")) {
+            try {
+                int status = Integer.parseInt(detail.substring(5).trim());
+                return status == 408 || status == 429 || status >= 500;
+            } catch (NumberFormatException e) {
+                return false;
+            }
+        }
+        String lower = detail.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("timeout") || lower.contains("timed out")
+                || lower.contains("connect") || lower.contains("network")
+                || lower.contains("temporary");
     }
 
     /**

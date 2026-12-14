@@ -374,7 +374,14 @@ public final class CdcFailureClassifier {
             if (message != null) {
                 String low = message.toLowerCase(java.util.Locale.ROOT);
                 if (low.contains("connection refused")
-                        || low.contains("communications link failure")) {
+                        || low.contains("communications link failure")
+                        // The database or pool closed the handle under the consumer (idle
+                        // wait_timeout, pool recycling, proxy/network reset). The driver then
+                        // reports every later operation on its statements as already closed.
+                        // A reconnect gets a fresh connection and replays from the last
+                        // committed position, so this is an outage to retry — not a
+                        // deterministic apply failure to park.
+                        || com.qqmu.jync.util.DatabaseConnectionErrors.matches(message)) {
                     return true;
                 }
             }

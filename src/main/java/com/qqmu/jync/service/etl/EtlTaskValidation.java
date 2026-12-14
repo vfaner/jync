@@ -121,10 +121,34 @@ final class EtlTaskValidation {
             return false;
         }
         // 同一库里的两个 schema 是合法方向：源 SQL 读 A.orders、写到 B.orders 不会自我覆盖，
-        // 所以 schema 是身份的一部分。空值与显式值按不等处理（默认 schema 解析到哪一侧未知，
-        // 交给运行时的 CURRENT_SCHEMA 身份判定，而不是在配置层猜）。
-        return normalized(source.getSchemaName()).equals(
-                normalized(target.getSchemaName()));
+        // 所以 schema 是身份的一部分。Oracle / DB2 / HANA 未显式填 schema 时，当前 schema
+        // 就是登录用户；两边都为空时必须用用户名区分，否则不同用户下的同名表会被误判成
+        // 自我读取。其他家族（PG 的 public、SQL Server 的 dbo、MySQL 的库）保持原判定。
+        return schemaIdentity(source).equals(schemaIdentity(target));
+    }
+
+    /**
+     * The schema that actually receives/reads the statements. An explicit {@code schemaName}
+     * wins. Oracle-family products (Oracle, DM, YashanDB, Oscar), DB2 and SAP HANA default the
+     * session schema to the login user, so a blank schemaName on both connections is NOT the
+     * same schema when the users differ. PostgreSQL (public/$user) and SQL Server (dbo) stay
+     * conservative: two different users often share the same default schema there, and
+     * treating them as distinct could turn a real self-overwrite into an accepted task.
+     */
+    private static String schemaIdentity(DatabaseConfig config) {
+        String explicit = normalized(config.getSchemaName());
+        if (!explicit.isEmpty()) {
+            return explicit;
+        }
+        if (config.getType() != null) {
+            DatabaseType.DialectFamily family = config.getType().getFamily();
+            if (family == DatabaseType.DialectFamily.ORACLE
+                    || family == DatabaseType.DialectFamily.DB2
+                    || family == DatabaseType.DialectFamily.HANA) {
+                return normalized(config.getUsername());
+            }
+        }
+        return "";
     }
 
     /**

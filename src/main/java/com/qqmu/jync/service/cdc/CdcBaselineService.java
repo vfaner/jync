@@ -671,7 +671,7 @@ public class CdcBaselineService {
     }
 
     /** Whether the row still carries a capture position for any supported log engine. */
-    static boolean hasAnchor(CdcPosition position) {
+    public static boolean hasAnchor(CdcPosition position) {
         return position.getBinlogFile() != null || position.getBinlogPos() != null
                 || (position.getGtidSet() != null && !position.getGtidSet().isBlank())
                 || position.getScn() != null

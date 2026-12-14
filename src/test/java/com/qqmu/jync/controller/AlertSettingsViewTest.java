@@ -357,7 +357,7 @@ class AlertSettingsViewTest {
                         .param("enabled", "true")
                         .param("webhookUrl", "https://hooks.example.com/secret-token")
                         .param("categories", "SYNC_FAILURE")
-                        .param("cooldownMinutes", "1"))
+                        .param("cooldownMinutes", "-1"))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
 
@@ -365,7 +365,7 @@ class AlertSettingsViewTest {
         // does not force a retype; stored credentials (signing secret, SMTP password) are
         // still never rendered.
         assertThat(page).contains("https://hooks.example.com/secret-token");
-        assertThat(page).contains("重复提醒间隔必须在 5 到 1440 分钟之间");
+        assertThat(page).contains("重复提醒间隔必须为 0（只发首次和恢复）或在 5 到 1440 分钟之间");
     }
 
     @Test

@@ -149,6 +149,27 @@ public final class CdcRuntimeStats {
     private volatile Long retainedWalBytes;
     /** Whether {@link #retainedWalBytes} crossed the configured warning threshold. */
     private volatile boolean retainedWalHigh;
+    /**
+     * How far the slot's {@code confirmed_flush_lsn} lags behind the source's current WAL
+     * ({@code pg_current_wal_lsn() - confirmed_flush_lsn}). Null when not measured; -1 is
+     * never stored (the row is cleared instead).
+     */
+    private volatile Long slotLagBytes;
+    /** Whether {@link #slotLagBytes} crossed the configured warning threshold. */
+    private volatile boolean slotLagHigh;
+
+    /**
+     * Source-wide picture of Jync's PG logical slots ({@code jync_*}). Each project sees
+     * only its own slot; a source carrying a dozen projects decodes the same WAL a dozen
+     * times and the total pinned WAL is what fills its disk. Null when not measured
+     * (non-PG engine, openGauss without pg_lsn, or the statement failed).
+     */
+    private volatile Integer sourceSlotCount;
+    private volatile Integer sourceInactiveSlotCount;
+    private volatile Long sourceSlotsRetainedBytes;
+    private volatile boolean sourceSlotsHigh;
+    /** Names of the inactive {@code jync_*} slots on the source, so an operator can drop them. */
+    private volatile List<String> sourceInactiveSlotNames = List.of();
 
     /**
      * How late the newest processed event was, in ms; -1 before any connection, 0 from
@@ -680,6 +701,52 @@ public final class CdcRuntimeStats {
      *         {@link #recordMissingLob}). A panel nobody is watching does not save a
      *         source disk, so the crossing must also reach the log.
      */
+    public void recordSourceSlots(int count, int inactive, long totalBytes, boolean high) {
+        recordSourceSlots(count, inactive, totalBytes, high, List.of());
+    }
+
+    /** As above, also keeping the inactive slot names for the panel's drop hint. */
+    public void recordSourceSlots(int count, int inactive, long totalBytes, boolean high,
+                                  List<String> inactiveNames) {
+        this.sourceSlotCount = count;
+        this.sourceInactiveSlotCount = inactive;
+        this.sourceSlotsRetainedBytes = totalBytes;
+        this.sourceSlotsHigh = high;
+        this.sourceInactiveSlotNames = inactiveNames == null ? List.of()
+                : List.copyOf(inactiveNames);
+    }
+
+    /**
+     * Record the slot's decode lag ({@code confirmed_flush_lsn} behind current WAL).
+     *
+     * @return whether this sample crossed the threshold, for a once-per-crossing WARN log
+     */
+    public boolean recordSlotLag(long bytes, long warnBytes) {
+        boolean wasHigh = this.slotLagHigh;
+        this.slotLagBytes = bytes;
+        this.slotLagHigh = warnBytes > 0 && bytes > warnBytes;
+        return !wasHigh && this.slotLagHigh;
+    }
+
+    public Long getSlotLagBytes() {
+        return slotLagBytes;
+    }
+
+    /** Clear a stale lag gauge after the slot was invalidated or disappeared. */
+    public void clearSlotLag() {
+        slotLagBytes = null;
+        slotLagHigh = false;
+    }
+
+    public boolean isSlotLagHigh() {
+        return slotLagHigh;
+    }
+
+    public String getSlotLagLabel() {
+        Long bytes = slotLagBytes;
+        return bytes == null ? null : formatBytes(bytes);
+    }
+
     public boolean recordRetainedWal(long bytes, long warnBytes) {
         boolean wasHigh = this.retainedWalHigh;
         this.retainedWalBytes = bytes;
@@ -695,6 +762,7 @@ public final class CdcRuntimeStats {
     public void clearRetainedWal() {
         retainedWalBytes = null;
         retainedWalHigh = false;
+        clearSlotLag();
     }
 
     public boolean isRetainedWalHigh() {
@@ -828,6 +896,16 @@ public final class CdcRuntimeStats {
         snapshot.put("retainedWalBytes", retainedWalBytes);
         snapshot.put("retainedWalLabel", getRetainedWalLabel());
         snapshot.put("retainedWalHigh", retainedWalHigh);
+        snapshot.put("slotLagBytes", slotLagBytes);
+        snapshot.put("slotLagLabel", getSlotLagLabel());
+        snapshot.put("slotLagHigh", slotLagHigh);
+        snapshot.put("sourceSlotCount", sourceSlotCount);
+        snapshot.put("sourceInactiveSlotCount", sourceInactiveSlotCount);
+        snapshot.put("sourceSlotsRetainedBytes", sourceSlotsRetainedBytes);
+        snapshot.put("sourceSlotsRetainedLabel", sourceSlotsRetainedBytes == null ? null
+                : formatBytes(sourceSlotsRetainedBytes));
+        snapshot.put("sourceSlotsHigh", sourceSlotsHigh);
+        snapshot.put("sourceInactiveSlotNames", new ArrayList<>(sourceInactiveSlotNames));
         snapshot.put("lagSeconds", lagSeconds());
         snapshot.put("positionAgeSeconds", positionAgeSeconds());
         snapshot.put("lastEventAt", getLastEventAt());

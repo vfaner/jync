@@ -185,6 +185,53 @@ class AlertEvaluatorTest {
     }
 
     @Test
+    void aZeroCooldownNeverRepeatsAnActiveFault() {
+        config.setCooldownMinutes(0);
+        AlertState active = state(AlertCategory.SYNC_FAILURE, true, NOW.minusSeconds(3600));
+        when(collector.collect(any())).thenReturn(List.of(event(AlertCategory.SYNC_FAILURE)));
+        when(stateRepository.findAll()).thenReturn(List.of(active));
+
+        evaluator.evaluate();
+
+        verify(notifier, never()).send(anyString(), any(), anyString());
+        verify(stateRepository, never()).claimRepeat(any(), any(), any());
+    }
+
+    @Test
+    void aLongFaultBacksOffTheRepeatInterval() {
+        assertThat(AlertEvaluator.repeatIntervalMs(
+                30, NOW.minus(java.time.Duration.ofHours(4)), NOW))
+                .isEqualTo(java.time.Duration.ofMinutes(60).toMillis());
+        assertThat(AlertEvaluator.repeatIntervalMs(
+                30, NOW.minus(java.time.Duration.ofHours(8)), NOW))
+                .isEqualTo(java.time.Duration.ofMinutes(120).toMillis());
+        assertThat(AlertEvaluator.repeatIntervalMs(
+                30, NOW.minus(java.time.Duration.ofHours(16)), NOW))
+                .isEqualTo(java.time.Duration.ofMinutes(480).toMillis());
+        assertThat(AlertEvaluator.repeatIntervalMs(0, NOW, NOW)).isZero();
+    }
+
+    @Test
+    void switchingNotificationsOffDropsActiveConditionStates() {
+        config.setEnabled(false);
+        AlertState condition = state(AlertCategory.SYNC_FAILURE, true, NOW.minusSeconds(60));
+        AlertState event = state(AlertCategory.DATA_DRIFT, true, NOW.minusSeconds(60));
+        when(stateRepository.findAll()).thenReturn(List.of(condition, event));
+
+        evaluator.evaluate();
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Iterable<AlertState>> dropped =
+                ArgumentCaptor.forClass(Iterable.class);
+        verify(stateRepository).deleteAll(dropped.capture());
+        List<AlertState> rows = new ArrayList<>();
+        dropped.getValue().forEach(rows::add);
+        assertThat(rows).containsExactly(condition);
+        verify(notifier, never()).send(anyString(), any(), anyString());
+        verify(collector, never()).collect(any());
+    }
+
+    @Test
     void aRepeatClaimedByAnotherNodeIsNotSent() {
         AlertState active = state(AlertCategory.SYNC_FAILURE, true, NOW.minusSeconds(31 * 60));
         when(collector.collect(any())).thenReturn(List.of(event(AlertCategory.SYNC_FAILURE)));

@@ -130,6 +130,31 @@ public class CdcApiController {
     }
 
     /**
+     * Releases a stopped PG-family project's replication slot (and its baseline state).
+     * The next start rebuilds the baseline; the UI only offers this for disabled tasks.
+     */
+    @PostMapping("/{id}/cdc-release-slot")
+    public ResponseEntity<Map<String, Object>> releaseSlot(@PathVariable Long id) {
+        try {
+            projectService.requireEditable(id, AccessGuard.current());
+        } catch (IllegalArgumentException e) {
+            return badRequest(e);
+        }
+        try {
+            operations.releaseSlot(id);
+        } catch (IllegalArgumentException e) {
+            return badRequest(e);
+        } catch (CdcNotHolderException e) {
+            return conflict(e);
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("ok", true);
+        body.put("success", true);
+        body.put("message", "msg.cdc.slot.released");
+        return ResponseEntity.ok(body);
+    }
+
+    /**
      * Repairs the table scope of an external baseline adopted before the scope was stored.
      * This only writes metadata; the source position and baseline flag stay untouched.
      */

@@ -1,6 +1,7 @@
 package com.qqmu.jync.service.alert;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
@@ -471,12 +472,34 @@ class AlertConfigServiceTest {
     @Test
     void theCooldownIsLimitedToItsAllowedRange() {
         when(repository.findById(AlertConfigService.SINGLETON_ID)).thenReturn(Optional.empty());
-        AlertConfigForm tooShort = form(false);
-        tooShort.setCooldownMinutes(0);
+        AlertConfigForm negative = form(false);
+        negative.setCooldownMinutes(-1);
 
+        assertThatThrownBy(() -> service.save(negative))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.alert.cooldown");
+
+        AlertConfigForm tooLong = form(false);
+        tooLong.setCooldownMinutes(1441);
+        assertThatThrownBy(() -> service.save(tooLong))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.alert.cooldown");
+
+        // 0 or >= 5: a 1–4 minute repeat is neither "off" nor the supported floor.
+        AlertConfigForm tooShort = form(false);
+        tooShort.setCooldownMinutes(4);
         assertThatThrownBy(() -> service.save(tooShort))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("error.alert.cooldown");
+    }
+
+    @Test
+    void aZeroCooldownMeansFirstAlertAndRecoveryOnly() {
+        when(repository.findById(AlertConfigService.SINGLETON_ID)).thenReturn(Optional.empty());
+        AlertConfigForm form = form(false);
+        form.setCooldownMinutes(0);
+
+        assertThatCode(() -> service.save(form)).doesNotThrowAnyException();
     }
 
     @Test

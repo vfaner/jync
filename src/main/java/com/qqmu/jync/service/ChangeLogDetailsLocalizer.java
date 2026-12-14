@@ -1,5 +1,8 @@
 package com.qqmu.jync.service;
 
+import com.qqmu.jync.util.DatabaseConnectionErrors;
+import com.qqmu.jync.util.DbErrorHints;
+
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -177,6 +180,8 @@ public class ChangeLogDetailsLocalizer {
                     + "(?:, (\\d+) missing on target)?(?: \\(columns: (.+)\\))?$");
     private static final Pattern REDIS_BASELINE =
             Pattern.compile("^Redis baseline projected (\\d+) row\\(s\\) into the cache$");
+    private static final Pattern SKIPPED_INDEX =
+            Pattern.compile("Index (.+?) skipped: (.+)");
     private static final Pattern CREATE_FAILED =
             Pattern.compile("^Failed to create target table (\\S+): (.*)$", Pattern.DOTALL);
     private static final Pattern TRUNCATE_FAILED =
@@ -383,6 +388,19 @@ public class ChangeLogDetailsLocalizer {
             return null;
         }
         String causeText = parkedCause(cause, locale);
+        if ("APPLY_STRIKE_OUT".equals(label) && DbErrorHints.isSpaceExhaustionText(cause)) {
+            String hint = get(locale, "log.detail.cdc.spaceHint");
+            if (hint != null) {
+                causeText = causeText + " " + hint;
+            }
+        }
+        if ("APPLY_STRIKE_OUT".equals(label) && DatabaseConnectionErrors.matches(cause)) {
+            // The driver only says "statement closed"; name the likely cause and the remedy.
+            String hint = get(locale, "log.detail.cdc.connectionClosedHint");
+            if (hint != null) {
+                causeText = causeText + " " + hint;
+            }
+        }
         if ("APPLY_STRIKE_OUT".equals(label) && isUniqueConstraintText(cause)) {
             // 目标表的主键之外还有唯一约束时，ON CONFLICT (主键) 管不到它。
             // 这不是程序能安全自动处理的冲突（更新哪一行业务上并不确定），
@@ -408,6 +426,20 @@ public class ChangeLogDetailsLocalizer {
                 || lower.contains("sqlstate 23505")
                 || lower.contains("sqlstate 23000")
                 || cause.contains("唯一约束");
+    }
+
+    /** Stable reason text for a skipped index; unknown driver text is kept verbatim. */
+    private String skippedIndexReason(String reason, Locale locale) {
+        String lower = reason.toLowerCase(Locale.ROOT);
+        String key = lower.contains("not visible")
+                ? "log.detail.structure.indexSkip.hidden"
+                : lower.contains("expression")
+                        ? "log.detail.structure.indexSkip.expression"
+                        : lower.contains("partial")
+                                ? "log.detail.structure.indexSkip.partial"
+                                : "log.detail.structure.indexSkip.other";
+        String text = get(locale, key);
+        return text == null ? reason : text;
     }
 
     private String parkedCause(String cause, Locale locale) {
@@ -825,6 +857,11 @@ public class ChangeLogDetailsLocalizer {
         m = REDIS_BASELINE.matcher(details);
         if (m.matches()) {
             return get(locale, "log.detail.redis.baselineProjected", m.group(1));
+        }
+        m = SKIPPED_INDEX.matcher(details);
+        if (m.matches()) {
+            return get(locale, "log.detail.structure.indexSkipped", m.group(1),
+                    skippedIndexReason(m.group(2), locale));
         }
         m = CREATE_FAILED.matcher(details);
         if (m.matches()) {

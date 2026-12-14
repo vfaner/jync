@@ -36,12 +36,14 @@ import com.qqmu.jync.model.SyncTask;
 import com.qqmu.jync.model.TaskStatus;
 import com.qqmu.jync.repository.ChangeLogRepository;
 import com.qqmu.jync.repository.ProjectRepository;
+import com.qqmu.jync.service.ChangeLogDetailsLocalizer;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.ProjectService;
 import com.qqmu.jync.service.cdc.CdcConsumerManager;
 import com.qqmu.jync.service.cdc.CdcRuntimeStats;
 import com.qqmu.jync.service.cdc.CdcTargetRepairService;
 import com.qqmu.jync.service.connection.DatabaseHealthService;
+import com.qqmu.jync.util.DatabaseConnectionErrors;
 import com.qqmu.jync.util.DatabaseSpaceErrors;
 
 import lombok.extern.slf4j.Slf4j;
@@ -97,6 +99,14 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
     /** Optional so hand-built collector tests keep their constructor. */
     @Autowired(required = false)
     private com.qqmu.jync.service.SystemMetrics systemMetrics;
+
+    /**
+     * Turns a parked consumer's stored verdict ("APPLY_STRIKE_OUT: ...") into the same wording
+     * the change-log page shows. Optional: hand-built collectors keep their constructor and
+     * pass the stored text through unchanged.
+     */
+    @Autowired(required = false)
+    private ChangeLogDetailsLocalizer changeLogDetailsLocalizer;
 
     /** Optional so hand-built tests keep their constructor; production injects the thresholds. */
     @Autowired(required = false)
@@ -236,7 +246,7 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
                                 timeout ? AlertCategory.ETL_TIMEOUT : AlertCategory.ETL_FAILURE, 0L,
                                 task.getName(), "etl:" + task.getId(),
                                 timeout ? "alert.detail.etlTimeout" : "alert.detail.etlFailure",
-                                new Object[]{withSpaceHint(result, locale)}, now));
+                                new Object[]{withKnownHint(result, locale)}, now));
                     }
                 }
             } catch (RuntimeException e) {
@@ -269,7 +279,7 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
                                 : "alert.detail.etlFailure";
                         events.add(new AlertEvent(category, 0L, batch.getName(),
                                 "etl-batch:" + batch.getId(), detail,
-                                new Object[]{withSpaceHint(result, locale)}, now));
+                                new Object[]{withKnownHint(result, locale)}, now));
                     }
                 }
             } catch (RuntimeException e) {
@@ -309,7 +319,7 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
                     events.add(new AlertEvent(AlertCategory.MIGRATION_FAILURE, 0L,
                             task.getName(), "migration:" + task.getId(),
                             "alert.detail.migrationFailure",
-                            new Object[]{withSpaceHint(result, locale)}, now));
+                            new Object[]{withKnownHint(result, locale)}, now));
                 }
             }
         } catch (RuntimeException e) {
@@ -460,16 +470,34 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
     }
 
     /**
-     * Appends the plain-language space hint to a failure message. The raw driver text stays
-     * intact (operators still see ORA-01653 / 1114 / 1105), the hint only says what to do.
+     * Appends the plain-language hint for the two driver-message families an operator cannot
+     * act on from the wording alone. The raw driver text stays intact (operators still see
+     * ORA-01653 / 1114 / 1105 or "statement closed"); the hint only says what to do.
      */
-    private String withSpaceHint(String text, Locale locale) {
-        if (!DatabaseSpaceErrors.matches(text)) {
+    private String withKnownHint(String text, Locale locale) {
+        String key = DatabaseSpaceErrors.matches(text)
+                ? "alert.space.hint"
+                : DatabaseConnectionErrors.matches(text)
+                        ? "alert.connectionClosed.hint"
+                        : null;
+        if (key == null) {
             return text;
         }
-        String hint = messages == null ? null
-                : messages.getMessage("alert.space.hint", null, "", locale);
+        String hint = messages == null ? null : messages.getMessage(key, null, "", locale);
         return (text == null ? "" : text) + (hint == null ? "" : hint);
+    }
+
+    /**
+     * The parked row carries a stored verdict label ("APPLY_STRIKE_OUT: ..."). Render it with
+     * the change-log wording so an alert does not speak in internal constants, and append the
+     * same plain-language hint the change log shows. Localization is display-only; the stored
+     * message and its dedupe key stay untouched.
+     */
+    private String parkedDetail(String raw, Locale locale) {
+        String text = raw == null ? "" : raw;
+        return changeLogDetailsLocalizer == null
+                ? withKnownHint(text, locale)
+                : changeLogDetailsLocalizer.localize(text, locale);
     }
 
     private static final class FailureGroup {
@@ -562,8 +590,7 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
         if (parked) {
             events.add(new AlertEvent(AlertCategory.CDC_STOPPED, id, project.getName(), "",
                     "alert.detail.cdcParked",
-                    new Object[]{withSpaceHint(task.getLastSyncResult() == null
-                            ? "" : task.getLastSyncResult(), locale)}, now));
+                    new Object[]{parkedDetail(task.getLastSyncResult(), locale)}, now));
         }
 
         CdcRuntimeStats stats = cdcManager.statsFor(id);
@@ -595,7 +622,7 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
         if (streak >= DISCONNECT_STREAK) {
             events.add(new AlertEvent(AlertCategory.CDC_STOPPED, id, project.getName(), "",
                     "alert.detail.cdcDisconnected",
-                    new Object[]{withSpaceHint(stats.getLastError(), locale)}, now));
+                    new Object[]{withKnownHint(stats.getLastError(), locale)}, now));
         }
         if (stats.isRetainedWalHigh() && stats.getRetainedWalBytes() != null) {
             events.add(new AlertEvent(AlertCategory.PG_SLOT_BACKLOG, id, project.getName(), "",

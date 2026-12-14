@@ -243,6 +243,13 @@ mkdir -p /opt/jync && cd /opt/jync
 java -Xms512m -Xmx2g -Duser.timezone=Asia/Shanghai -jar jync.jar
 ```
 
+On Windows, set `-Xms512m -Xmx2g` explicitly as well (at least 1g). Without `-Xmx`, the JVM
+defaults the heap ceiling to one quarter of physical memory, and committed heap is not
+returned to the OS immediately after a task finishes, so Task Manager keeps showing a high
+resident size long after the work — easily mistaken for a leak. On small machines 1g–2g is
+enough; do not drop below 1g, and do not reduce full-load parallelism just to save memory
+(that directly lowers transfer throughput).
+
 Upgrading from an earlier release: back up `data/` and **replace the jar** — an embedded H2
 metadata store in the 2.1 format is migrated automatically on first start (backed up as
 `*.mv.db.backup-2.1` first, every table's row count verified; the original stays untouched

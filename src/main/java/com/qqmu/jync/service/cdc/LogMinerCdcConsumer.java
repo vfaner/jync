@@ -674,8 +674,16 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     // L5: matchesProjectTable gate above means only DDL on tracked tables
                     // reaches here — previously DDL on unrelated tables flooded the WARN
                     // log and invalidated caches.
-                    stats.addSkippedDdl(1);
                     String sql = row.sqlRedo == null ? "" : row.sqlRedo;
+                    if (!CdcDdlStatements.changesTableStructure(sql)) {
+                        // SHRINK/MOVE/ALTER INDEX REBUILD and friends are storage maintenance:
+                        // the target's columns did not change, so neither a pending task nor
+                        // a skipped-DDL alert is warranted.
+                        log.info("Ignoring storage-only DDL in LogMiner stream ({}): {}",
+                                row.segOwner, sql);
+                        continue;
+                    }
+                    stats.addSkippedDdl(1);
                     log.error("Skipping DDL in LogMiner stream ({}): {}", row.segOwner, sql);
                     try {
                         // The change log's object column names the table. The schema alone

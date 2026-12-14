@@ -190,6 +190,13 @@ above that it is skipped.
   and records a TODO instead of stopping.
 - An expired position or cursor (purged binlog, archive or WAL) forces a baseline rebuild.
 - A transaction is buffered up to 1,000,000 rows / 512MiB; beyond that the task parks.
+- High Java memory in Task Manager is not necessarily a leak: without `-Xmx` the JVM heap
+  ceiling defaults to a quarter of physical memory, and committed heap is not returned to
+  the OS immediately when a task ends. On Windows expand the "Windows Command Processor"
+  group to confirm the `java` process and its `-Xmx`; `-Xms512m -Xmx2g` is the recommended
+  baseline, and `jcmd <pid> GC.heap_info` shows used vs committed. Bulk COPY/BulkCopy/LOAD
+  DATA also commits the current segment early once heap use exceeds about 87.5% of the
+  ceiling; segmentation is unchanged on a healthy heap.
 - Changing the strategy, cursor column or table list re-initialises those tables.
 
 ## Tuning a full load
@@ -484,7 +491,7 @@ multi-instance startups are deduplicated by the execution lease).
 
 ## CDC positions, leases and multi
 
-- Target process-level outages (Connection refused / Communications link failure) do NOT accrue APPLY_STRIKE_OUT: the consumer retries with capped backoff, the task shows 异常 with the last error, and it resumes on its own once the target is back; deterministic write failures (deadlock, disk full, value rejected) still park after five consecutive strikes. Many tasks abnormal at once plus refused ⇒ check the target host first (OOM kill / restart / disk full / firewall).ple instances
+- Target process-level outages (Connection refused / Communications link failure) do NOT accrue APPLY_STRIKE_OUT: the consumer retries with capped backoff, the task shows 异常 with the last error, and it resumes on its own once the target is back. A handle the database or pool closed underneath Jync (No operations allowed after statement closed, wait_timeout, pool recycling) is treated the same way: reconnect and replay instead of parking on "statement closed". Deterministic write failures (deadlock, disk full, value rejected) still park after five consecutive strikes. Many tasks abnormal at once plus refused ⇒ check the target host first (OOM kill / restart / disk full / firewall).
 
 - The flow is: record the position → chunked full-load baseline → long-running replay thread.
 - Multiple instances use a database lease; after the lock holder dies, another node usually takes
@@ -498,6 +505,7 @@ multi-instance startups are deduplicated by the execution lease).
   parks with a schema-drift error naming the missing columns and asks for the capture instance to
   be recreated; it no longer skips every change on that table.
 - `Error retrieving record: Can not read response from server ... before connection was unexpectedly lost` comes from Connector/J streaming a query result, not from binlog decoding. The source connection was killed/restarted, a proxy/network timeout fired, or the target was slow enough to exceed MySQL `net_write_timeout`. Check the MySQL error log/`Aborted_clients`, raise `net_write_timeout`/proxy idle timeouts, or reduce batch size/parallelism. Replacing the jar only triggers it when the old process was still querying. Both chunked and single-stream full loads retry on a fresh connection after a disconnect: a keyed chunk keeps its committed part, a keyless single stream restarts the table. Add a primary key or use a sliceable plan for a huge keyless table.
+- Storage-only DDL (Oracle `SHRINK SPACE`/`MOVE`, `ALTER INDEX REBUILD/COALESCE`, MySQL `ENGINE=`/`ROW_FORMAT=`/`ANALYZE`/`OPTIMIZE`) does not change columns and is not filed as a todo or counted as skipped DDL; it is only debug-logged.
 - A skipped DDL is recorded as a todo (Change log → execute DDL on target); with "Auto-add nullable CDC columns" enabled, a single-target project automatically applies ALTER statements containing only ADD COLUMN where every new column is nullable and has no key/unique/identity/generated/reference clause. Even on success the task stays pending for "replay missing rows"; a gap replay requires the
 project to be stopped. A failure also returns to the todo. Fan-out stays manual. DROP TABLE / DROP VIEW
   is stored with `IF EXISTS`; Oracle/DM/YashanDB strip the clause and treat "object already gone"
@@ -1304,7 +1312,10 @@ repaired CDC target table. When a sync/CDC/ETL/migration error carries an out-of
 Email — inside one form (a single save writes everything): the master switch, message language and
 repeat interval sit in the General card above the tabs and apply to both channels, the category
 switches flow into multiple columns on wide screens, and each channel's "send a test" button lives
-in its own tab. Generic JSON, DingTalk, WeCom and Feishu are supported, with cooldown and
+in its own tab. A repeat interval of 0 means first alert + recovery only; 5–1440 repeats, and a fault
+that lasts gets progressively wider intervals (doubling every eight base intervals, up to 16x and
+never more than 24 hours). Switching notifications off clears active condition states: turning it
+back on announces a still-broken fault afresh, and sends no stale recovery for one that already cleared. Generic JSON, DingTalk, WeCom and Feishu are supported, with cooldown and
 recovery notices. The webhook URL and signing secret are stored encrypted and echoed back at the configured connection-details level (masked hides everything after "?", strict shows only the scheme); a submitted mask counts as unchanged. Webhooks pointing at localhost or private
 networks are rejected by default (alert.webhook.allow-private=false); enable it for internal chat
 services. A separate **email channel** can run alongside the webhook or on its own: the alerts page
@@ -1314,7 +1325,10 @@ password or authorization code, a from address and up to 20 recipients; an anony
 needs no credentials. The SMTP password is stored encrypted, never echoed; a blank field keeps the
 stored one and a checkbox clears it. "Send a test" uses the stored value whenever the field is blank
 or still shows the mask. Both channels deliver asynchronously
-and keep their own "last delivery" outcome — one being down never silences the other. The "Send a
+and keep their own "last delivery" outcome — one being down never silences the other. Webhook/email
+deliveries retry transient failures (timeouts, connection errors, 5xx) twice, about 2 and 5 seconds
+later; 4xx, authentication failures and platform rejections (signature/keyword) are not retried.
+Each channel queue is capped at 128; overflow is dropped and shown in "last delivery". The "Send a
 test email" button validates the current draft immediately (using the stored password when the field
 is blank). The email body matches the webhook text with a fixed "[Jync] Alert" subject, in the
 configured alert language.
@@ -1822,7 +1836,7 @@ When the source and target sit in two networks that cannot reach each other, two
 - **How many**: 20 by default (1 primary + extra JDBC targets + Kafka / RocketMQ targets); `sync.fanout.max-targets` (2–100) raises it, and an administrator can change it through the AI assistant. Later saves only; running projects are not stopped.
 - **Baseline**: the source is read once and rows are fanned out; keyless tables are skipped; each JDBC target creates its own tables and each MQ target receives `SNAPSHOT` events. The baseline waits up to 5 minutes for each target to acknowledge the snapshot; after the timeout capture starts anyway, only acknowledged targets get the "baseline done" progress mark, and the lagging target's spool retains the snapshot and later events until it catches up. A 2 GB spool or a corrupt record stops that target and requires a re-baseline on the next start.
 - **DDL**: not applied automatically by default (same as single-target; it opens a change-log task). A single-target project may enable "Auto-add nullable CDC columns"; fan-out still requires manual execution. When an administrator runs the statement from the change log, it is rewritten for each JDBC target (schema, quoting, table mapping) and executed there; Kafka / RocketMQ targets have no table structure and do not participate, and a failing JDBC target is named on the task and the task stays retryable. "Replay missing rows" also replays into every JDBC target. Cross-engine syntax differences must be adjusted by hand.
-- **Auto-sync new tables**: with the switch on, tables created while running join per engine — MySQL binlog at start/reconnect; PG, LogMiner, SQL Server and YStream scan every minute. Oracle tables get ALL COLUMN LOGGING automatically (needs ALTER privilege); Dameng is covered by its system parameter; SQL Server creates a capture instance reusing the role of an existing one; YStream adds the table to the running service after enabling supplemental logging. An extra target creates and reloads the table on its first change.
+- **Auto-sync new tables**: enabling the switch snapshots the source table list immediately; only tables created afterwards count as new (a table that existed before the switch stays unselected and must be ticked by hand), and only tables with a primary key are added. Kafka/Redis event targets are not supported. While running, MySQL binlog checks at start/reconnect; PG, LogMiner, SQL Server and YStream scan every minute. Oracle tables get ALL COLUMN LOGGING automatically (needs ALTER privilege); Dameng is covered by its system parameter; SQL Server creates a capture instance reusing the role of an existing one; YStream adds the table to the running service after enabling supplemental logging. An extra target creates and reloads the table on its first change.
 - **Target self-heal**: a missing **table** on an extra JDBC target is recreated from the source structure, reloaded and the buffered transaction replayed; Kafka has no table structure and needs no repair; a missing **column** is not repaired automatically — that worker stops, the backlog grows, and a replay happens after the column is aligned manually. Hitting the spool cap or an undecodable record is fatal for the run and requires a re-baseline next start.
 - **Event transport**: task detail → sync options → internal event queue. It is only for Jync capture → target workers and is not the Kafka business sink:
   - Local queue (default): `data/fanout/<project id>/<target id>.log`, 2 GB cap per target, no external dependency; a full spool or an undecodable record stops that target for the run, writes a `.failed` marker, and requires a re-baseline on the next start;

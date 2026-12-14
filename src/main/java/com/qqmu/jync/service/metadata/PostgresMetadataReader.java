@@ -6,10 +6,13 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import org.springframework.stereotype.Component;
 
+import com.qqmu.jync.dto.meta.IndexMeta;
 import com.qqmu.jync.dto.meta.ProcedureMeta;
 import com.qqmu.jync.dto.meta.ViewMeta;
 import com.qqmu.jync.model.DatabaseType;
@@ -38,9 +41,168 @@ public class PostgresMetadataReader extends GenericMetadataReader {
                 || type == DatabaseType.SEABOXSQL;
     }
 
+    /**
+     * A structure scan reads every table of a schema in one pass. Asking pg_index once per
+     * table added one catalog query per table (200+ on a large schema); cache the whole
+     * schema's partial/expression index facts briefly so a scan pays one query, while a DDL
+     * change is still seen by the next cycle.
+     */
+    private static final long INDEX_CATALOG_TTL_MS = 5_000L;
+    /** Bound the per-connection catalog cache; long-running multi-source deployments rotate URLs. */
+    private static final int INDEX_CATALOG_MAX_ENTRIES = 64;
+
+    private record IndexInfo(String predicate, boolean expression) {
+    }
+
+    private record IndexCatalog(java.util.Map<String, java.util.Map<String, IndexInfo>> byTable,
+                                long loadedAt) {
+    }
+
+    private final java.util.Map<String, IndexCatalog> indexCatalogCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** One WARN per expression index per JVM; a 2-second poll would otherwise flood the log. */
+    private final java.util.Set<String> warnedExpressionIndexes =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     @Override
     protected String schemaPattern(String schema) {
         return schema == null || schema.isBlank() ? "public" : schema;
+    }
+
+    /**
+     * JDBC {@code getIndexInfo} reports neither the partial-index predicate nor whether a key
+     * is an expression. Both decide whether a unique index can be recreated faithfully: a
+     * partial unique index copied as a full one rejects rows the source allows, and an
+     * expression index cannot be expressed as a column list at all. The PostgreSQL catalog
+     * exposes both, so merge them into the generic result by index name.
+     */
+    @Override
+    protected List<IndexMeta> readIndexes(Connection conn, String schema, String tableName,
+                                          Set<String> pkColumnsUpper) {
+        List<IndexMeta> indexes = super.readIndexes(conn, schema, tableName, pkColumnsUpper);
+        Map<String, IndexMeta> byName = new java.util.HashMap<>();
+        for (IndexMeta index : indexes) {
+            if (index.getName() != null) {
+                byName.putIfAbsent(index.getName().toLowerCase(Locale.ROOT), index);
+            }
+        }
+        String schemaName = schema == null || schema.isBlank() ? "public" : schema;
+        Map<String, IndexInfo> info = indexInfoFor(conn, schemaName)
+                .getOrDefault(tableName.toLowerCase(Locale.ROOT), Map.of());
+        for (Map.Entry<String, IndexInfo> entry : info.entrySet()) {
+            IndexMeta index = byName.get(entry.getKey());
+            if (index == null) {
+                if (entry.getValue().expression() && warnedExpressionIndexes.add(
+                        schemaName + "|" + tableName + "|" + entry.getKey())) {
+                    // Expression-only index: getIndexInfo returns no column name, so it never
+                    // became an IndexMeta. Say so once instead of dropping it silently (or
+                    // repeating the warning on every metadata poll).
+                    log.warn("Expression index '{}' on {}.{} cannot be recreated from column"
+                                    + " metadata and will not be created on the target",
+                            entry.getKey(), schemaName, tableName);
+                }
+                continue;
+            }
+            index.setPredicate(entry.getValue().predicate());
+            index.setExpression(entry.getValue().expression());
+        }
+        return indexes;
+    }
+
+    /** Schema-wide partial/expression index facts, cached for a few seconds per schema. */
+    private Map<String, Map<String, IndexInfo>> indexInfoFor(Connection conn, String schema) {
+        String key = indexCatalogKey(conn, schema);
+        IndexCatalog cached = indexCatalogCache.get(key);
+        long now = System.currentTimeMillis();
+        if (cached != null && now - cached.loadedAt() < INDEX_CATALOG_TTL_MS) {
+            return cached.byTable();
+        }
+        Map<String, Map<String, IndexInfo>> byTable = readIndexCatalog(conn, schema);
+        if (byTable == null) {
+            return Map.of();
+        }
+        // Cache an empty result too: a schema with no partial/filtered indexes would
+        // otherwise pay one catalog query per table for exactly the same answer.
+        if (indexCatalogCache.size() >= INDEX_CATALOG_MAX_ENTRIES) {
+            indexCatalogCache.entrySet().removeIf(
+                    entry -> now - entry.getValue().loadedAt() >= INDEX_CATALOG_TTL_MS);
+            if (indexCatalogCache.size() >= INDEX_CATALOG_MAX_ENTRIES) {
+                indexCatalogCache.clear();
+            }
+        }
+        indexCatalogCache.put(key, new IndexCatalog(byTable, now));
+        return byTable;
+    }
+
+    private static String indexCatalogKey(Connection conn, String schema) {
+        String url;
+        try {
+            url = conn.getMetaData().getURL();
+        } catch (SQLException e) {
+            url = "conn@" + System.identityHashCode(conn);
+        }
+        String catalog;
+        try {
+            catalog = conn.getCatalog();
+        } catch (SQLException e) {
+            catalog = "";
+        }
+        return url + "|" + catalog + "|" + schema;
+    }
+
+    private Map<String, Map<String, IndexInfo>> readIndexCatalog(Connection conn, String schema) {
+        try {
+            return readIndexCatalog(conn, schema, true);
+        } catch (SQLException e) {
+            // Older forks may not expose pg_index.indkey as an array. Retry without the
+            // expression flag: the predicate is what keeps a partial UNIQUE index from
+            // being recreated as a stricter full one, so losing only expression detection
+            // is far safer than losing both.
+            log.debug("Full index catalog query failed for {} ({}); retrying without the"
+                    + " expression flag", schema, e.getMessage());
+            try {
+                return readIndexCatalog(conn, schema, false);
+            } catch (SQLException fallbackFailure) {
+                log.warn("Could not read partial/expression index catalog for {}: {}",
+                        schema, fallbackFailure.getMessage());
+                return null;
+            }
+        }
+    }
+
+    private Map<String, Map<String, IndexInfo>> readIndexCatalog(Connection conn, String schema,
+                                                                 boolean withExpression)
+            throws SQLException {
+        String sql = "SELECT i.relname AS index_name, t.relname AS table_name, "
+                + "pg_get_expr(ix.indpred, ix.indrelid) AS predicate, "
+                + (withExpression
+                        ? "(0 = ANY (ix.indkey::smallint[])) AS has_expression"
+                        : "FALSE AS has_expression")
+                + " FROM pg_index ix "
+                + "JOIN pg_class i ON i.oid = ix.indexrelid "
+                + "JOIN pg_class t ON t.oid = ix.indrelid "
+                + "JOIN pg_namespace n ON n.oid = t.relnamespace "
+                + "WHERE n.nspname = ?";
+        Map<String, Map<String, IndexInfo>> byTable = new java.util.HashMap<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            MetadataTimeouts.apply(ps);
+            ps.setString(1, schema);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String indexName = rs.getString(1);
+                    String table = rs.getString(2);
+                    if (indexName == null || table == null) {
+                        continue;
+                    }
+                    byTable.computeIfAbsent(table.toLowerCase(Locale.ROOT),
+                                    ignored -> new java.util.HashMap<>())
+                            .put(indexName.toLowerCase(Locale.ROOT),
+                                    new IndexInfo(rs.getString(3), rs.getBoolean(4)));
+                }
+            }
+        }
+        return byTable;
     }
 
     /**

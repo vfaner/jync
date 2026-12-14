@@ -5,6 +5,10 @@ import java.sql.SQLException;
 import java.sql.Types;
 import java.time.OffsetDateTime;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicLong;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.qqmu.jync.model.DatabaseType;
 
@@ -21,6 +25,16 @@ public final class JdbcValueNormalizer {
 
     /** Sentinel: the column is not a vendor type; the caller keeps its normal read path. */
     public static final Object UNHANDLED = new Object();
+
+    /**
+     * MySQL cannot bind a streamed JSON parameter (it arrives as a binary string and the
+     * server rejects it), so JSON is always materialized. Warn when a single document is
+     * large enough to matter for the heap; rate-limited because one bad table repeats.
+     */
+    private static final int JSON_MATERIALIZE_WARN_CHARS = 16 * 1024 * 1024;
+    private static final long JSON_WARN_INTERVAL_MS = 60_000L;
+    private static final Logger LOG = LoggerFactory.getLogger(JdbcValueNormalizer.class);
+    private static final AtomicLong LAST_JSON_WARN = new AtomicLong();
 
     private JdbcValueNormalizer() {
     }
@@ -56,8 +70,21 @@ public final class JdbcValueNormalizer {
             case "ENUM":
             case "SET":
             case "JSON":
-            case "JSONB":
-                return rs.getString(idx);
+            case "JSONB": {
+                String json = rs.getString(idx);
+                if (json != null && json.length() > JSON_MATERIALIZE_WARN_CHARS) {
+                    long now = System.currentTimeMillis();
+                    long last = LAST_JSON_WARN.get();
+                    if (now - last > JSON_WARN_INTERVAL_MS
+                            && LAST_JSON_WARN.compareAndSet(last, now)) {
+                        LOG.warn("Materialized a JSON value of {} characters; JSON values are"
+                                + " read into JVM memory rather than streamed, so very large"
+                                + " documents increase heap use. Consider excluding the column"
+                                + " or raising the heap.", json.length());
+                    }
+                }
+                return json;
+            }
             case "MONEY":
             case "SMALLMONEY": {
                 // pgjdbc renders money with the locale's currency/grouping text

@@ -2624,6 +2624,28 @@ public class ProjectService {
         sourceObjectsCache.keySet().removeIf(key -> key.startsWith(prefix));
     }
 
+    /**
+     * The source table names at the moment auto-sync is switched on. Taking this snapshot
+     * now (rather than on the first scan) is what lets a table created immediately after the
+     * switch be recognised as new; the lazy snapshot raced with that table and swallowed it
+     * as pre-existing. Best-effort: an unreachable source leaves the old lazy behaviour.
+     */
+    public java.util.List<String> autoSyncSnapshotTables(Long projectId) {
+        try {
+            // The page may have populated the 30-second catalog cache before the operator
+            // flipped the switch. Snapshot what exists NOW: a stale list missing a table
+            // that already existed would later be treated as "new" and auto-selected.
+            projectRepository.findById(projectId)
+                    .map(Project::getSourceDbId)
+                    .ifPresent(this::evictSourceObjects);
+            return listSourceObjects(projectId).getTables();
+        } catch (RuntimeException e) {
+            log.debug("Cannot snapshot source tables for auto-sync of project {}: {}",
+                    projectId, e.toString());
+            return null;
+        }
+    }
+
     public SourceObjects listSourceObjects(Long projectId) {
         Project project = require(projectId);
         if (project.getSourceDbId() == null) {

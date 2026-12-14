@@ -68,9 +68,10 @@
                         <div class="field">
                             <label for="cooldownMinutes" th:text="#{alert.cooldown}">Repeat every (minutes)</label>
                             <input type="number" class="input" id="cooldownMinutes"
-                                   th:field="*{cooldownMinutes}" min="5" max="1440" step="1">
+                                   th:field="*{cooldownMinutes}" min="0" max="1440" step="1">
                             <div class="help" th:text="#{alert.cooldownHelp}">
-                                With 5 to 1440 minutes. A recovery message is always sent once.
+                                0 = first alert + recovery only; 5–1440 repeats and backs off
+                                progressively for long faults.
                             </div>
                         </div>
                     </div>
@@ -115,36 +116,50 @@
                         <p class="help" th:text="#{alert.completion.help}">
                             Off by default; only actions with a definite end are notified.
                         </p>
-                        <label class="switch" style="margin-top:10px">
-                            <input type="checkbox" name="completionEvents" value="BASELINE_DONE"
-                                   th:checked="${form.completionEvents != null and #lists.contains(form.completionEvents, 'BASELINE_DONE')}">
-                            <span class="track"></span>
-                            <span class="switch-text"><strong th:text="#{openapi.event.project.baseline.done}">Baseline done</strong></span>
-                        </label>
-                        <label class="switch" style="margin-top:10px">
-                            <input type="checkbox" name="completionEvents" value="ETL_RUN_FINISHED"
-                                   th:checked="${form.completionEvents != null and #lists.contains(form.completionEvents, 'ETL_RUN_FINISHED')}">
-                            <span class="track"></span>
-                            <span class="switch-text"><strong th:text="#{openapi.event.etl.run.finished}">ETL run finished</strong></span>
-                        </label>
-                        <label class="switch" style="margin-top:10px">
-                            <input type="checkbox" name="completionEvents" value="WORKFLOW_RUN_FINISHED"
-                                   th:checked="${form.completionEvents != null and #lists.contains(form.completionEvents, 'WORKFLOW_RUN_FINISHED')}">
-                            <span class="track"></span>
-                            <span class="switch-text"><strong th:text="#{openapi.event.workflow.run.finished}">Workflow run finished</strong></span>
-                        </label>
-                        <label class="switch" style="margin-top:10px">
-                            <input type="checkbox" name="completionEvents" value="PROJECT_RUN_FINISHED"
-                                   th:checked="${form.completionEvents != null and #lists.contains(form.completionEvents, 'PROJECT_RUN_FINISHED')}">
-                            <span class="track"></span>
-                            <span class="switch-text"><strong th:text="#{openapi.event.project.run.finished}">Project cycle finished</strong></span>
-                        </label>
-                        <label class="switch" style="margin-top:10px">
-                            <input type="checkbox" name="completionEvents" value="MIGRATION_RUN_FINISHED"
-                                   th:checked="${form.completionEvents != null and #lists.contains(form.completionEvents, 'MIGRATION_RUN_FINISHED')}">
-                            <span class="track"></span>
-                            <span class="switch-text"><strong th:text="#{openapi.event.migration.run.finished}">Migration run finished</strong></span>
-                        </label>
+                        <!--/* 与告警分类一致：五个独立开关在宽屏上排成多列，窄屏自动回单列；
+                               一条一行会把卡片拉得过高。 */-->
+                        <div class="cat-grid">
+                            <div class="field">
+                                <label class="switch">
+                                    <input type="checkbox" name="completionEvents" value="BASELINE_DONE"
+                                           th:checked="${form.completionEvents != null and #lists.contains(form.completionEvents, 'BASELINE_DONE')}">
+                                    <span class="track"></span>
+                                    <span class="switch-text"><strong th:text="#{openapi.event.project.baseline.done}">Baseline done</strong></span>
+                                </label>
+                            </div>
+                            <div class="field">
+                                <label class="switch">
+                                    <input type="checkbox" name="completionEvents" value="ETL_RUN_FINISHED"
+                                           th:checked="${form.completionEvents != null and #lists.contains(form.completionEvents, 'ETL_RUN_FINISHED')}">
+                                    <span class="track"></span>
+                                    <span class="switch-text"><strong th:text="#{openapi.event.etl.run.finished}">ETL run finished</strong></span>
+                                </label>
+                            </div>
+                            <div class="field">
+                                <label class="switch">
+                                    <input type="checkbox" name="completionEvents" value="WORKFLOW_RUN_FINISHED"
+                                           th:checked="${form.completionEvents != null and #lists.contains(form.completionEvents, 'WORKFLOW_RUN_FINISHED')}">
+                                    <span class="track"></span>
+                                    <span class="switch-text"><strong th:text="#{openapi.event.workflow.run.finished}">Workflow run finished</strong></span>
+                                </label>
+                            </div>
+                            <div class="field">
+                                <label class="switch">
+                                    <input type="checkbox" name="completionEvents" value="PROJECT_RUN_FINISHED"
+                                           th:checked="${form.completionEvents != null and #lists.contains(form.completionEvents, 'PROJECT_RUN_FINISHED')}">
+                                    <span class="track"></span>
+                                    <span class="switch-text"><strong th:text="#{openapi.event.project.run.finished}">Project cycle finished</strong></span>
+                                </label>
+                            </div>
+                            <div class="field">
+                                <label class="switch">
+                                    <input type="checkbox" name="completionEvents" value="MIGRATION_RUN_FINISHED"
+                                           th:checked="${form.completionEvents != null and #lists.contains(form.completionEvents, 'MIGRATION_RUN_FINISHED')}">
+                                    <span class="track"></span>
+                                    <span class="switch-text"><strong th:text="#{openapi.event.migration.run.finished}">Migration run finished</strong></span>
+                                </label>
+                            </div>
+                        </div>
                         <p class="help" th:text="#{alert.completion.link}">
                             Programmatic signed-JSON subscriptions live under Open API → Webhook pushes.
                         </p>

@@ -41,6 +41,7 @@ import com.qqmu.jync.model.SyncTask;
 import com.qqmu.jync.model.TaskStatus;
 import com.qqmu.jync.repository.ChangeLogRepository;
 import com.qqmu.jync.repository.ProjectRepository;
+import com.qqmu.jync.service.ChangeLogDetailsLocalizer;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.ProjectService;
 import com.qqmu.jync.service.cdc.CdcConsumerManager;
@@ -531,6 +532,34 @@ class DefaultAlertSignalCollectorTest {
         // A CDC project is expected to have no polling schedule; that is not "not running".
         assertThat(events).noneMatch(
                 e -> e.category() == com.qqmu.jync.model.AlertCategory.PROJECT_NOT_RUNNING);
+    }
+
+    /**
+     * The alert body used to repeat the internal verdict verbatim ("APPLY_STRIKE_OUT: ...").
+     * It now uses the same wording as the change-log page and appends the recovery hint, while
+     * the stored task text (and therefore the dedupe key) is untouched.
+     */
+    @Test
+    void aParkedCdcAlertTranslatesTheVerdictAndAddsTheRecoveryHint() {
+        when(projectRepository.findByEnabledTrue()).thenReturn(List.of(project(1L, "orders")));
+        when(cdcManager.strategyOf(any())).thenReturn(CaptureStrategy.BINLOG_CDC);
+        String stored = "APPLY_STRIKE_OUT: No operations allowed after statement closed.";
+        when(projectService.findTasks(any())).thenReturn(
+                Map.of(1L, task(1L, TaskStatus.ERROR, stored)));
+        org.springframework.context.support.ResourceBundleMessageSource source =
+                new org.springframework.context.support.ResourceBundleMessageSource();
+        source.setBasenames("i18n/messages");
+        source.setDefaultEncoding("UTF-8");
+        source.setFallbackToSystemLocale(false);
+        ReflectionTestUtils.setField(collector, "changeLogDetailsLocalizer",
+                new ChangeLogDetailsLocalizer(source));
+
+        AlertEvent event = only(collect(), AlertCategory.CDC_STOPPED);
+        String detail = String.valueOf(event.detailArgs()[0]);
+
+        assertThat(detail).startsWith("写入连续失败");
+        assertThat(detail).contains("连接已被目标库或连接池关闭");
+        assertThat(detail).contains("wait_timeout");
     }
 
     @Test

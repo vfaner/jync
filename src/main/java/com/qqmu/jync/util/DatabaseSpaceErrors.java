@@ -49,6 +49,7 @@ public final class DatabaseSpaceErrors {
         // SQL Server: filegroup / data-file allocation and transaction-log growth.
         if (lower.contains("could not allocate space for object")
                 || lower.contains("filegroup is full")
+                || (lower.contains("filegroup") && lower.contains("is full"))
                 || lower.contains("log file is full")
                 || (lower.contains("transaction log for database") && lower.contains("is full"))
                 || (lower.contains("database") && lower.contains("is full")
@@ -59,8 +60,8 @@ public final class DatabaseSpaceErrors {
         // PostgreSQL SQLSTATE 53100 and the OS wording every vendor eventually surfaces.
         if (containsAny(lower,
                 "sqlstate: 53100", "sqlstate 53100", "sqlstate [53100]",
-                "no space left on device", "could not extend file",
-                "disk quota exceeded")) {
+                "no space left on device", "out of space", "could not extend file",
+                "disk quota exceeded", "sql0964c", "errno 28", "errno: 28")) {
             return true;
         }
         if (lower.contains("could not write to file") && lower.contains("no space")) {

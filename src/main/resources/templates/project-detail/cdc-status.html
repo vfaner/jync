@@ -215,6 +215,35 @@
                               th:text="#{cdc.status.wal.retained.high}">high</span>
                     </dd>
                 </div>
+                <!--/* 同一源库上的全部 jync_* 槽：多个项目=多份重复 WAL 解码，inactive 槽
+                     会永久占 WAL。数据只在 PG 系消费者采样成功时出现。 */-->
+                <div class="kv" th:if="${stats.sourceSlotCount != null}">
+                    <dt th:text="#{cdc.status.sourceSlots}">Jync slots on source</dt>
+                    <dd>
+                        <span class="mono" th:text="#{cdc.status.sourceSlots.summary(${stats.sourceSlotCount}, ${stats.sourceInactiveSlotCount}, ${stats.sourceSlotsRetainedLabel})}">0</span>
+                        <span class="badge badge-warn" th:if="${stats.sourceSlotsHigh}"
+                              th:text="#{cdc.status.sourceSlots.high}">high</span>
+                        <div th:if="${stats.sourceInactiveSlotNames != null and !#lists.isEmpty(stats.sourceInactiveSlotNames)}"
+                             style="margin-top:4px">
+                            <span class="small muted" th:text="#{cdc.status.sourceSlots.inactive}">Inactive slots</span>
+                            <span class="chip mono" style="margin:0 4px 4px 0"
+                                  th:each="slotName : ${stats.sourceInactiveSlotNames}"
+                                  th:text="${slotName}">jync_1</span>
+                            <div class="small muted" th:text="#{cdc.status.sourceSlots.dropHint}">drop hint</div>
+                        </div>
+                    </dd>
+                </div>
+                <!--/* confirmed_flush 位点与源库当前 WAL 的差距：衡量消费是否真的跟上，
+                     和上面 restart_lsn 滞留量是不同维度。 */-->
+                <div class="kv" th:if="${stats.slotLagBytes != null}">
+                    <dt th:text="#{cdc.status.slotLag}"
+                        th:title="#{cdc.status.slotLag.help}">Slot decode lag</dt>
+                    <dd>
+                        <span class="chip mono" th:text="${stats.slotLagLabel}">0</span>
+                        <span class="badge badge-warn" th:if="${stats.slotLagHigh}"
+                              th:text="#{cdc.status.slotLag.high}">high</span>
+                    </dd>
+                </div>
             </th:block>
             <div class="kv wide" th:if="${lastErrorShort != null}">
                 <dt th:text="#{cdc.status.lastError}">Last error</dt>

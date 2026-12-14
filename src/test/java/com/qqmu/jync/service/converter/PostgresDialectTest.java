@@ -8,7 +8,10 @@ import org.junit.jupiter.api.Test;
 
 import java.sql.Types;
 
+import java.util.List;
+
 import com.qqmu.jync.dto.meta.ColumnMeta;
+import com.qqmu.jync.dto.meta.IndexMeta;
 import com.qqmu.jync.dto.meta.ViewMeta;
 import com.qqmu.jync.model.DatabaseType;
 
@@ -25,6 +28,44 @@ class PostgresDialectTest {
         assertThat(new PostgresDialect().requiresTransactionalSourceForStreaming()).isTrue();
         assertThat(new OpenGaussDialect().requiresTransactionalSourceForStreaming()).isTrue();
         assertThat(new GaussDbDialect().requiresTransactionalSourceForStreaming()).isTrue();
+    }
+
+    @Test
+    void aPartialUniqueIndexKeepsItsWhereClause() {
+        IndexMeta index = new IndexMeta();
+        index.setName("drug_apply_detail_uq_apply_detail$drug_id");
+        index.setUnique(true);
+        index.setColumns(List.of("apply_id", "drug_id", "lot"));
+        index.setPredicate("deleted = false");
+
+        String sql = new KingbaseDialect().getCreateIndexSql(index, "public", "drug_apply_detail");
+
+        assertThat(sql).contains("UNIQUE INDEX")
+                .contains("(\"apply_id\", \"drug_id\", \"lot\")")
+                .endsWith("WHERE deleted = false");
+    }
+
+    @Test
+    void aDialectWithoutPartialIndexSupportIsReported() {
+        assertThat(new PostgresDialect()
+                .supportsPartialIndexes(DatabaseType.POSTGRESQL)).isTrue();
+        assertThat(new KingbaseDialect()
+                .supportsPartialIndexes(DatabaseType.KINGBASE)).isTrue();
+        assertThat(new PostgresDialect()
+                .supportsPartialIndexes(DatabaseType.SQLSERVER)).isFalse();
+        assertThat(new MySqlDialect()
+                .supportsPartialIndexes(DatabaseType.POSTGRESQL)).isFalse();
+    }
+
+    @Test
+    void anExpressionIndexIsNotRebuiltFromItsColumns() {
+        IndexMeta index = new IndexMeta();
+        index.setName("uq_lower_email");
+        index.setUnique(true);
+        index.setColumns(List.of("email"));
+        index.setExpression(true);
+
+        assertThat(new KingbaseDialect().getCreateIndexSql(index, "public", "users")).isNull();
     }
 
     /**

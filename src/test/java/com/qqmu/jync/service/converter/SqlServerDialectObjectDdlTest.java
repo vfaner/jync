@@ -6,6 +6,7 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
+import com.qqmu.jync.dto.meta.IndexMeta;
 import com.qqmu.jync.dto.meta.ProcedureMeta;
 import com.qqmu.jync.dto.meta.ViewMeta;
 import com.qqmu.jync.model.DatabaseType;
@@ -21,6 +22,29 @@ import com.qqmu.jync.model.DatabaseType;
 class SqlServerDialectObjectDdlTest {
 
     private final SqlServerDialect dialect = new SqlServerDialect();
+
+    @Test
+    void aFilteredUniqueIndexKeepsItsWhereClauseOnASqlServerTarget() {
+        IndexMeta index = new IndexMeta();
+        index.setName("uq_active_email");
+        index.setUnique(true);
+        index.setColumns(List.of("email"));
+        index.setPredicate("([deleted]=(0))");
+
+        String sql = dialect.getCreateIndexSql(index, "dbo", "users");
+
+        assertThat(sql).contains("CREATE UNIQUE INDEX")
+                .contains("([email])")
+                .endsWith("WHERE ([deleted]=(0))");
+    }
+
+    @Test
+    void aFilteredIndexIsNotForcedOntoAnotherFamily() {
+        assertThat(dialect.supportsPartialIndexes(DatabaseType.SQLSERVER)).isTrue();
+        assertThat(dialect.supportsPartialIndexes(DatabaseType.POSTGRESQL)).isFalse();
+        assertThat(new PostgresDialect()
+                .supportsPartialIndexes(DatabaseType.SQLSERVER)).isFalse();
+    }
 
     @Test
     void aViewDefinitionThatStartsWithCreateIsDroppedThroughAnObjectIdGuard() {

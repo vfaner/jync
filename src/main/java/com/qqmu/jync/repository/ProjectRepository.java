@@ -85,6 +85,16 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
 
     List<Project> findByEnabledTrue();
 
+    /** Disabled projects' id + config only, for the PG slot maintenance sweep. */
+    interface IdAndConfig {
+        Long getId();
+
+        String getSyncConfig();
+    }
+
+    @Query("select p.id as id, p.syncConfig as syncConfig from Project p where p.enabled = false")
+    List<IdAndConfig> findDisabledIdAndConfig();
+
     /** The sampler only needs the ids; the entity carries the large sync_config text. */
     @Query("select p.id from Project p where p.enabled = true")
     List<Long> findIdsByEnabledTrue();

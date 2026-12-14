@@ -41,6 +41,8 @@ import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.Project;
+import com.qqmu.jync.model.SyncTask;
+import com.qqmu.jync.model.TaskStatus;
 import com.qqmu.jync.repository.ChangeLogRepository;
 import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.ProjectRepository;
@@ -416,6 +418,67 @@ class CdcOperationsServiceTest {
         assertThat(changeLog.getValue().getChangeType()).isEqualTo(ChangeType.INFO);
         assertThat(changeLog.getValue().getDetails()).contains("baseline rebuilt");
         verify(auditService).record(eq(AuditAction.PROJECT_CDC_REBASELINE), anyString());
+    }
+
+    /**
+     * 基线进行中重复点重建会把消费者再停一次、删掉新锚点，导致全量从头再来；只挡这个
+     * 窗口，运行中的流（基线已完成）和 ERROR 恢复仍然允许重建。
+     */
+    @Test
+    void aBaselineStillRunningIsRefusedBeforeAnyMutation() {
+        Project running = cdcProject("running");
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(running));
+        CdcPosition anchor = new CdcPosition();
+        anchor.setBinlogFile("binlog.000001");
+        anchor.setBinlogPos(4L);
+        when(positionStore.find(1L)).thenReturn(Optional.of(anchor));
+        SyncTask task = new SyncTask();
+        task.setStatus(TaskStatus.RUNNING);
+        when(taskStore.find(1L)).thenReturn(Optional.of(task));
+
+        assertThatThrownBy(() -> service.rebaseline(1L))
+                .isInstanceOf(CdcNotHolderException.class)
+                .hasMessage("error.cdc.rebaseline.inProgress");
+        verify(cdcManager, never()).ensureStopped(1L);
+        verify(positionStore, never()).delete(1L);
+    }
+
+    @Test
+    void releaseSlotDropsTheSlotAndResetsABaselineForADisabledProject() throws Exception {
+        Project project = stoppedCdcProject("pgslot");
+        project.setSyncConfig("{\"captureStrategy\":\"PG_LOGICAL_CDC\"}");
+        project.setSourceDbId(5L);
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(project));
+        DatabaseConfig source = new DatabaseConfig();
+        source.setId(5L);
+        source.setType(DatabaseType.POSTGRESQL);
+        when(databaseConfigRepository.findById(5L)).thenReturn(Optional.of(source));
+        ReflectionTestUtils.setField(service, "properties", new SyncProperties());
+        Connection conn = org.mockito.Mockito.mock(Connection.class);
+        java.sql.Statement statement = org.mockito.Mockito.mock(java.sql.Statement.class);
+        when(dataSourceManager.getConnection(source)).thenReturn(conn);
+        when(conn.createStatement()).thenReturn(statement);
+
+        service.releaseSlot(1L);
+
+        verify(cdcManager).ensureStopped(1L);
+        verify(stateWriter).resetProject(1L);
+        verify(positionStore).delete(1L);
+        verify(taskStore).markStoppedClearingResult(1L);
+        verify(statement).execute(org.mockito.ArgumentMatchers.contains(
+                "pg_drop_replication_slot('jync_1')"));
+    }
+
+    @Test
+    void releaseSlotRefusesAnEnabledTask() {
+        Project project = cdcProject("pgslot");
+        project.setSyncConfig("{\"captureStrategy\":\"PG_LOGICAL_CDC\"}");
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(project));
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.releaseSlot(1L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.cdc.slot.release.requiresStopped");
+        verify(cdcManager, never()).ensureStopped(1L);
     }
 
     @Test

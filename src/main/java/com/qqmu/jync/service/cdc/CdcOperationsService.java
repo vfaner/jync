@@ -792,6 +792,22 @@ public class CdcOperationsService {
     }
 
     /**
+     * True while a baseline full load is actively running: the anchor is recorded but the
+     * position is not baseline-done, and the task is still RUNNING. A failed baseline parks
+     * the task in ERROR and a stopped task is STOPPED, so both keep the rebuild available.
+     */
+    private boolean baselineInProgress(Long projectId) {
+        CdcPosition position = positionStore.find(projectId).orElse(null);
+        if (position == null || Boolean.TRUE.equals(position.isBaselineDone())
+                || !CdcBaselineService.hasAnchor(position)) {
+            return false;
+        }
+        return taskStore.find(projectId)
+                .map(task -> task.getStatus() == com.qqmu.jync.model.TaskStatus.RUNNING)
+                .orElse(false);
+    }
+
+    /**
      * One-click recovery for a CDC project (task book B7): stop the consumer, throw the
      * position away, and let the next start re-run the chunked full load from a fresh
      * offset. This is the ONLY way a project parked in ERROR by a fatal stream failure
@@ -883,6 +899,14 @@ public class CdcOperationsService {
         if (lockService.isLeaseHeldByAnotherLiveOwner(projectId)) {
             throw new CdcNotHolderException("cdc.rebaseline.not.holder");
         }
+        if (baselineInProgress(projectId)) {
+            // A baseline is already running (possibly on another node). Stopping the
+            // consumer again and deleting the anchor would restart the load from scratch,
+            // and a double-click used to do exactly that while the first load was still
+            // reading. Only this window is refused; a running *stream* (baseline done) can
+            // still be rebuilt, and an ERROR-parked task can still be recovered.
+            throw new CdcNotHolderException("error.cdc.rebaseline.inProgress");
+        }
         log.info("Rebuilding the CDC baseline of project {} ('{}') on request",
                 projectId, project.getName());
         cdcManager.ensureStopped(projectId);
@@ -968,6 +992,45 @@ public class CdcOperationsService {
                 AuditDetail.of("audit.detail.cdcRebaseline", String.valueOf(projectId),
                         "@rebaseline:" + (restarted ? "rebuilt" : "reset")));
         return restarted;
+    }
+
+    /**
+     * Operator-requested release of a stopped PG-family project's replication slot.
+     *
+     * <p>Stopping a task intentionally keeps its slot so the next start can resume without
+     * re-reading the table. A task left disabled for a long time therefore pins every WAL
+     * segment after the slot's restart point, and the source disk fills. This action drops
+     * the slot and clears the baseline so the next start rebuilds from a fresh snapshot.
+     * It refuses an enabled task: stop it first, otherwise supervision would immediately
+     * start a consumer against the reset position.
+     */
+    public void releaseSlot(Long projectId) {
+        Project project = projectRepository.findById(projectId)
+                .orElseThrow(() -> new IllegalArgumentException("error.project.not.found"));
+        if (CaptureStrategyParser.parse(project.getSyncConfig())
+                != CaptureStrategy.PG_LOGICAL_CDC) {
+            throw new IllegalArgumentException("error.cdc.slot.notPg");
+        }
+        if (Boolean.TRUE.equals(project.getEnabled())) {
+            throw new IllegalArgumentException("error.cdc.slot.release.requiresStopped");
+        }
+        if (lockService.isDraining() || cdcManager.isDraining()) {
+            throw new CdcNotHolderException("error.cdc.rebaseline.draining");
+        }
+        if (lockService.isLeaseHeldByAnotherLiveOwner(projectId)) {
+            throw new CdcNotHolderException("cdc.rebaseline.not.holder");
+        }
+        cdcManager.ensureStopped(projectId);
+        releasePgSlotForRebaseline(project);
+        positionStore.delete(projectId);
+        stateWriter.resetProject(projectId);
+        taskStore.markStoppedClearingResult(projectId);
+        changeLogRepository.save(ChangeLog.of(projectId, ObjectType.PROJECT,
+                project.getName(), ChangeType.INFO,
+                "PG replication slot released; next start rebuilds baseline"));
+        auditService.record(AuditAction.PROJECT_CDC_REBASELINE,
+                AuditDetail.of("audit.detail.cdcRebaseline", String.valueOf(projectId),
+                        "@rebaseline:slotReleased"));
     }
 
     /**

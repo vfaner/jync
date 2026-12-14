@@ -30,10 +30,20 @@ class AlertEmailNotifierTest {
         final List<String[]> delivered = new ArrayList<>();
         RuntimeException failWith;
         CountDownLatch latch;
+        int attempts;
+
+        RecordingNotifier() {
+            super();
+        }
+
+        RecordingNotifier(long[] retryDelaysMs) {
+            super(retryDelaysMs);
+        }
 
         @Override
         protected void deliver(SmtpSettings settings, String subject, String text)
                 throws MessagingException {
+            attempts++;
             try {
                 if (failWith != null) {
                     throw failWith;
@@ -45,6 +55,23 @@ class AlertEmailNotifierTest {
                 }
             }
         }
+    }
+
+    @Test
+    void aTransientMailFailureIsRetried() throws Exception {
+        RecordingNotifier notifier = new RecordingNotifier(new long[]{0L, 0L});
+        notifier.failWith = new IllegalStateException(
+                new MessagingException("MailConnectException: Could not connect to host"));
+
+        notifier.send(SETTINGS, "subject", "body");
+
+        for (int i = 0; i < 100 && notifier.attempts < 3; i++) {
+            Thread.sleep(10L);
+        }
+        assertThat(notifier.attempts).isEqualTo(3);
+        assertThat(notifier.lastDelivery().ok()).isFalse();
+        assertThat(notifier.delivered).isEmpty();
+        notifier.shutdown();
     }
 
     @Test

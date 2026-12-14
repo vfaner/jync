@@ -135,12 +135,31 @@
             </button>
             <button type="button" class="btn btn-primary btn-sm"
                     th:if="${cdcActive and !isRedisTarget}"
+                    th:disabled="${task != null and task.status != null
+                                  and task.status.name() == 'RUNNING'
+                                  and cdcBaselinePending and cdcBaselineAnchored}"
+                    th:title="${task != null and task.status != null
+                               and task.status.name() == 'RUNNING'
+                               and cdcBaselinePending and cdcBaselineAnchored}
+                              ? #{cdc.rebaseline.inProgressHint} : ''"
                     data-role="api-btn" data-reload="true" data-cdc-visibility="cdc"
                     th:attr="data-action=@{/api/projects/{id}/cdc-rebaseline(id=${project.id})},
                              data-confirm=${project.enabled} ? #{cdc.rebaseline.confirm} : #{cdc.rebaseline.confirm.pending},
                              data-busy-text=#{common.loading}">
                 <svg class="ico"><use href="#arrow-counterclockwise"/></svg>
                 <span th:text="#{cdc.rebaseline.button}">Rebuild baseline</span>
+            </button>
+            <!--/* 停用任务上的 PG/金仓复制槽会永久占住 WAL；提供显式释放入口。启用中的任务
+                   必须先停用，否则监督会立刻在已重置的位点上重启消费者。 */-->
+            <button type="button" class="btn btn-outline-danger btn-sm"
+                    th:if="${cdcActive and !isRedisTarget and selectedStrategy == 'PG_LOGICAL_CDC'
+                             and !project.enabled}"
+                    data-role="api-btn" data-reload="true" data-cdc-visibility="cdc"
+                    th:attr="data-action=@{/api/projects/{id}/cdc-release-slot(id=${project.id})},
+                             data-confirm=#{cdc.releaseSlot.confirm},
+                             data-busy-text=#{common.loading}">
+                <svg class="ico"><use href="#trash"/></svg>
+                <span th:text="#{cdc.releaseSlot.button}">Release replication slot</span>
             </button>
             <button type="button" class="btn btn-ghost btn-sm"
                     th:if="${cdcActive and !isRedisTarget and !isKafkaTarget and cdcBaselinePending
@@ -200,6 +219,13 @@
                全量加载是消费者线程的一部分,巡检又只保留启用项目的消费者,先起后停
                必然打断基线,页面还会同时出现「已停止」与「CDC 运行中」。把「启用后
                才全量」明说,别让用户猜。 */-->
+        <p class="small muted" id="cdc-rebaseline-progress-hint" style="margin:11px 0 0"
+           th:if="${access.canEdit(project.ownerUsername) and cdcActive and !isRedisTarget
+                    and task != null and task.status != null
+                    and task.status.name() == 'RUNNING'
+                    and cdcBaselinePending and cdcBaselineAnchored}"
+           data-cdc-visibility="cdc"
+           th:text="#{cdc.rebaseline.inProgressHint}">Baseline in progress hint</p>
         <p class="small muted" id="cdc-rebaseline-disabled-hint" style="margin:11px 0 0"
            th:if="${access.canEdit(project.ownerUsername) and cdcActive and !isRedisTarget and !isKafkaTarget and !project.enabled}"
            data-cdc-visibility="cdc"

@@ -58,6 +58,7 @@ import com.qqmu.jync.service.metadata.MetadataReader;
 import com.qqmu.jync.service.monitor.CursorStrategy;
 import com.qqmu.jync.util.CollectionUtil;
 import com.qqmu.jync.util.TargetTableVerifier;
+import com.qqmu.jync.util.DbErrorHints;
 import com.qqmu.jync.util.JdbcUtil;
 
 import lombok.Getter;
@@ -4895,7 +4896,8 @@ public class DataSyncService {
             row = newRow(spare);
             stats.read++;
             if (buffered.size() >= batchSize
-                    || (segmentBytes > 0 && bufferedBytes >= segmentBytes)) {
+                    || (segmentBytes > 0 && bufferedBytes >= segmentBytes)
+                    || heapPressure(buffered.size())) {
                 flushBulkSegment(targetConn, sqlColumns, bindOrder, pkColumns, typeByColumn,
                         precisionScaleByColumn, buffered, spare,
                         stats, ctx, throughput, commitEachBatch, targetTable, bulkDisabled,
@@ -4969,6 +4971,33 @@ public class DataSyncService {
             }
         }
         return bytes;
+    }
+
+    /**
+     * How many buffered rows are worth flushing early when the heap nears its ceiling.
+     * A handful of rows is not worth an extra commit; once a segment is real work, ending
+     * it lets the spare-pool refill drop the buffered values and avoids letting several
+     * concurrent workers push the JVM into a long GC or OOM.
+     */
+    private static final int HEAP_PRESSURE_MIN_ROWS = 256;
+
+    /**
+     * Whether the current bulk segment should be committed early because the JVM heap is
+     * close to its ceiling. Healthy heaps never reach this threshold, so the normal path
+     * (batch rows / configured segment bytes) and its throughput are unchanged; only a
+     * run that is already under memory pressure trades one extra commit for headroom.
+     */
+    private static boolean heapPressure(int bufferedRows) {
+        if (bufferedRows < HEAP_PRESSURE_MIN_ROWS) {
+            return false;
+        }
+        Runtime runtime = Runtime.getRuntime();
+        long max = runtime.maxMemory();
+        if (max <= 0) {
+            return false;
+        }
+        long used = runtime.totalMemory() - runtime.freeMemory();
+        return used > max - max / 8L;
     }
 
     private void flushBulkSegment(Connection targetConn, List<String> sqlColumns,
@@ -5117,7 +5146,8 @@ public class DataSyncService {
             row = newRow(spare);
             stats.read++;
             if (buffered.size() >= batchSize
-                    || (segmentBytes > 0 && bufferedBytes >= segmentBytes)) {
+                    || (segmentBytes > 0 && bufferedBytes >= segmentBytes)
+                    || heapPressure(buffered.size())) {
                 loadDataBroken = flushMySqlLoadData(targetConn, targetTable, sqlColumns,
                         bindOrder, typeByColumn, buffered, spare, stats, ctx, throughput,
                         commitEachBatch, copyLatch, loadDataBroken);
@@ -5722,7 +5752,8 @@ public class DataSyncService {
             row = newRow(spare);
             stats.read++;
             if (buffered.size() >= batchSize
-                    || (segmentBytes > 0 && renderedBytes + bufferedBytes >= segmentBytes)) {
+                    || (segmentBytes > 0 && renderedBytes + bufferedBytes >= segmentBytes)
+                    || heapPressure(buffered.size())) {
                 try {
                     renderedWriter.flush();
                 } catch (java.io.IOException e) {
@@ -5861,7 +5892,8 @@ public class DataSyncService {
         try {
             count = ps.executeUpdate();
         } catch (SQLException e) {
-            throw new SQLException("Row write failed: " + e.getMessage(),
+            throw new SQLException("Row write failed: " + e.getMessage()
+                    + DbErrorHints.spaceSuffix(e),
                     e.getSQLState(), e.getErrorCode(), e);
         }
         throughput.recordBatch();
@@ -7685,7 +7717,8 @@ public class DataSyncService {
             }
             throw new SQLException("Batch write failed"
                     + (failedIndex >= 0 ? " at row " + (failedIndex + 1) + " of the batch" : "")
-                    + ": " + e.getMessage(), e.getSQLState(), e.getErrorCode(), e);
+                    + ": " + e.getMessage() + DbErrorHints.spaceSuffix(e),
+                    e.getSQLState(), e.getErrorCode(), e);
         }
     }
 

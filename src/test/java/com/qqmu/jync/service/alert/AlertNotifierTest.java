@@ -92,6 +92,75 @@ class AlertNotifierTest {
     }
 
     @Test
+    void aTransientWebhookFailureIsRetriedWithoutBlockingTheCaller() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger calls =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(3);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/flaky", exchange -> {
+            int call = calls.incrementAndGet();
+            exchange.getRequestBody().readAllBytes();
+            exchange.sendResponseHeaders(call < 3 ? 500 : 204, -1);
+            exchange.close();
+            done.countDown();
+        });
+        server.start();
+        AlertNotifier notifier = new AlertNotifier(true, new long[]{0L, 0L});
+        try {
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/flaky";
+
+            notifier.send(url, AlertWebhookFormat.GENERIC, null, "retry me");
+
+            assertThat(done.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            for (int i = 0; i < 100; i++) {
+                AlertNotifier.Delivery delivery = notifier.lastDelivery();
+                if (delivery != null && delivery.ok()) {
+                    break;
+                }
+                Thread.sleep(10L);
+            }
+            assertThat(notifier.lastDelivery().ok()).isTrue();
+            assertThat(calls.get()).isEqualTo(3);
+        } finally {
+            notifier.shutdown();
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void aPlatformRejectedWebhookIsNotRetried() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger calls =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/reject", exchange -> {
+            calls.incrementAndGet();
+            exchange.getRequestBody().readAllBytes();
+            byte[] body = "{\"errcode\":310000,\"errmsg\":\"keyword not found\"}"
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+            done.countDown();
+        });
+        server.start();
+        AlertNotifier notifier = new AlertNotifier(true, new long[]{0L, 0L});
+        try {
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/reject";
+
+            notifier.send(url, AlertWebhookFormat.DING_TALK, null, "rejected");
+
+            assertThat(done.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            Thread.sleep(200L);
+            assertThat(notifier.lastDelivery().ok()).isFalse();
+            assertThat(calls.get()).isEqualTo(1);
+        } finally {
+            notifier.shutdown();
+            server.stop(0);
+        }
+    }
+
+    @Test
     void aSuccessfulPostPutsThePayloadOnTheWire() throws Exception {
         AtomicReference<String> received = new AtomicReference<>();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);

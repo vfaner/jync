@@ -521,6 +521,15 @@ public interface SqlDialect {
         return getCreateIndexSql(index, schema, table);
     }
 
+    /**
+     * Whether this target can recreate a source partial index ({@code ... WHERE predicate}).
+     * A dialect that cannot must skip the index instead of creating a stricter full unique
+     * index that rejects rows the source allows.
+     */
+    default boolean supportsPartialIndexes(DatabaseType sourceType) {
+        return false;
+    }
+
     String getDropIndexSql(IndexMeta index, String schema, String table);
 
     /** {@code CREATE OR REPLACE VIEW} where supported, otherwise a drop-and-create pair. */

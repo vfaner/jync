@@ -1,0 +1,205 @@
+package com.qqmu.jync.service.cdc;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import com.qqmu.jync.config.SyncProperties;
+import com.qqmu.jync.model.CaptureStrategy;
+import com.qqmu.jync.model.ConnectionRole;
+import com.qqmu.jync.model.DatabaseConfig;
+import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.model.Project;
+import com.qqmu.jync.repository.DatabaseConfigRepository;
+import com.qqmu.jync.repository.ProjectRepository;
+import com.qqmu.jync.service.CaptureStrategyParser;
+import com.qqmu.jync.service.connection.DataSourceManager;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * Hourly housekeeping for PostgreSQL logical replication slots.
+ *
+ * <p>Two jobs:
+ * <ol>
+ *   <li>When {@code sync.cdc.pg.release-disabled-slot-hours} is set (&gt; 0), a PG-logical
+ *       project that has stayed disabled for that many hours has its source slot released
+ *       (and its baseline reset, so the next start rebuilds it). Disabled by default:
+ *       stopping a task deliberately keeps the slot for a cheap resume.</li>
+ *   <li>Slots named {@code <prefix><projectId>} whose project no longer exists are dropped
+ *       when inactive. A slot outlives the process and the project, and each one pins WAL
+ *       forever; this retries the best-effort release that ran (possibly against an
+ *       unreachable source) when the project or strategy changed.</li>
+ * </ol>
+ *
+ * <p>Never throws out of the scheduled method: one unreachable source must not stop the
+ * sweep for the others.
+ */
+@Service
+@Slf4j
+@RequiredArgsConstructor
+public class PgSlotMaintenanceService {
+
+    private final ProjectRepository projectRepository;
+    private final DatabaseConfigRepository databaseConfigRepository;
+    private final DataSourceManager dataSourceManager;
+    private final CdcOperationsService operationsService;
+    private final SyncProperties properties;
+
+    /** First sweep time a disabled PG project was seen; value 0 means the slot was released. */
+    private final Map<Long, Long> disabledSince = new ConcurrentHashMap<>();
+    /** Projects whose slot was already released by this sweep; retried best-effort if source was down. */
+    private final Set<Long> released = ConcurrentHashMap.newKeySet();
+
+    @Scheduled(initialDelay = 5 * 60_000L, fixedDelay = 60 * 60_000L)
+    public void sweep() {
+        try {
+            releaseDisabledSlots();
+        } catch (RuntimeException e) {
+            log.warn("PG slot auto-release sweep failed: {}", e.getMessage());
+        }
+        try {
+            cleanupOrphanSlots();
+        } catch (RuntimeException e) {
+            log.warn("PG orphan slot cleanup sweep failed: {}", e.getMessage());
+        }
+    }
+
+    private void releaseDisabledSlots() {
+        int hours = properties.getCdc().getPg().getReleaseDisabledSlotHours();
+        if (hours <= 0) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        long thresholdMs = hours * 3_600_000L;
+        List<ProjectRepository.IdAndConfig> disabled = projectRepository.findDisabledIdAndConfig();
+        Set<Long> stillDisabledPg = new HashSet<>();
+        for (ProjectRepository.IdAndConfig row : disabled) {
+            if (row.getId() == null
+                    || CaptureStrategyParser.parse(row.getSyncConfig())
+                            != CaptureStrategy.PG_LOGICAL_CDC) {
+                continue;
+            }
+            stillDisabledPg.add(row.getId());
+            if (released.contains(row.getId())) {
+                retryDropIfSourceWasDown(row.getId());
+                continue;
+            }
+            long first = disabledSince.computeIfAbsent(row.getId(), k -> now);
+            if (now - first < thresholdMs) {
+                continue;
+            }
+            try {
+                operationsService.releaseSlot(row.getId());
+                released.add(row.getId());
+                log.info("Auto-released the PG replication slot of project {} after it stayed"
+                        + " disabled for {} hour(s); the next start rebuilds its baseline",
+                        row.getId(), hours);
+            } catch (RuntimeException e) {
+                // Enabled again between the query and the call, draining, another node owns
+                // the lease, etc. Log at debug: the next sweep retries.
+                log.debug("Auto-release of the PG slot of project {} skipped: {}",
+                        row.getId(), e.getMessage());
+            }
+        }
+        disabledSince.keySet().retainAll(stillDisabledPg);
+        released.retainAll(stillDisabledPg);
+    }
+
+    /**
+     * A released slot is retried on later sweeps in case the source was unreachable at release
+     * time (dropSlotQuietly is best-effort). Uses the same slot name as the consumer.
+     */
+    private void retryDropIfSourceWasDown(Long projectId) {
+        Project project = projectRepository.findById(projectId).orElse(null);
+        if (project == null || project.getSourceDbId() == null) {
+            return;
+        }
+        DatabaseConfig source = databaseConfigRepository.findById(project.getSourceDbId())
+                .orElse(null);
+        if (source == null || !isPgFamily(source)) {
+            return;
+        }
+        try (Connection conn = dataSourceManager.getConnection(source)) {
+            PgLogicalCdcConsumer.dropSlotQuietly(conn, projectId, properties);
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not retry dropping released PG slot of project {}: {}",
+                    projectId, e.getMessage());
+        }
+    }
+
+    /**
+     * Drop inactive {@code <slotPrefix><projectId>} slots whose project no longer exists.
+     * Active slots are skipped (a consumer may still be draining); non-matching names are
+     * left alone. Runs even when auto-release is disabled.
+     */
+    private void cleanupOrphanSlots() {
+        String prefix = properties.getCdc().getPg().getSlotPrefix();
+        if (prefix == null || prefix.isEmpty()) {
+            prefix = "jync_";
+        }
+        for (DatabaseConfig source : databaseConfigRepository.findAll()) {
+            if (source.getRole() != ConnectionRole.SOURCE || !isPgFamily(source)) {
+                continue;
+            }
+            try (Connection conn = dataSourceManager.getConnection(source);
+                 PreparedStatement ps = conn.prepareStatement(
+                         "SELECT slot_name, active FROM pg_replication_slots"
+                                 + " WHERE slot_name LIKE ?")) {
+                ps.setString(1, prefix.replace("'", "''") + "%");
+                Map<Long, Boolean> slots = new HashMap<>();
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        String name = rs.getString(1);
+                        if (name == null || !name.startsWith(prefix)) {
+                            continue;
+                        }
+                        String suffix = name.substring(prefix.length());
+                        if (!suffix.matches("[0-9]+")) {
+                            continue;
+                        }
+                        try {
+                            slots.put(Long.parseLong(suffix), rs.getBoolean(2));
+                        } catch (NumberFormatException ignored) {
+                            // Very long digit suffix: not a project id.
+                        }
+                    }
+                }
+                for (Map.Entry<Long, Boolean> entry : slots.entrySet()) {
+                    long projectId = entry.getKey();
+                    if (projectRepository.existsById(projectId)) {
+                        continue;
+                    }
+                    if (Boolean.TRUE.equals(entry.getValue())) {
+                        log.warn("PG replication slot '{}' belongs to a deleted project but is"
+                                + " still active (source '{}'); it will be dropped once the"
+                                + " consumer exits", prefix + projectId, source.getName());
+                        continue;
+                    }
+                    PgLogicalCdcConsumer.dropSlotQuietly(conn, projectId, properties);
+                    log.info("Dropped orphan PG replication slot '{}' (project deleted) on"
+                            + " source '{}'", prefix + projectId, source.getName());
+                }
+            } catch (SQLException | RuntimeException e) {
+                log.debug("Could not scan PG slots on source '{}' ({}): {}",
+                        source.getName(), source.getId(), e.getMessage());
+            }
+        }
+    }
+
+    private static boolean isPgFamily(DatabaseConfig config) {
+        DatabaseType effective = config.effectiveType();
+        return effective != null && effective.getFamily() == DatabaseType.DialectFamily.POSTGRES;
+    }
+}

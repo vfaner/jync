@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 import lombok.extern.slf4j.Slf4j;
 
 import com.qqmu.jync.dto.meta.ColumnMeta;
+import com.qqmu.jync.dto.meta.IndexMeta;
 import com.qqmu.jync.dto.meta.ProcedureMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.dto.meta.ViewMeta;
@@ -578,6 +579,30 @@ public class PostgresDialect extends AbstractSqlDialect {
      */
     public boolean supportsUpsertGuard() {
         return true;
+    }
+
+    @Override
+    public boolean supportsPartialIndexes(DatabaseType sourceType) {
+        // The predicate text is PostgreSQL syntax; only a PostgreSQL-family target can parse
+        // it. A cross-family target skips the index instead of rejecting the CREATE.
+        return sourceType != null
+                && sourceType.getFamily() == DatabaseType.DialectFamily.POSTGRES;
+    }
+
+    /**
+     * Keeps the source's {@code WHERE} clause. Without it a partial unique index becomes a
+     * full unique index on the target — the seed of "duplicate key" conflicts for rows the
+     * source deliberately allows (soft-deleted rows, conditional uniqueness).
+     */
+    @Override
+    public String getCreateIndexSql(IndexMeta index, String schema, String table) {
+        if (index.isExpression()) {
+            // The key is not a plain column list; columns alone cannot rebuild it.
+            return null;
+        }
+        String sql = super.getCreateIndexSql(index, schema, table);
+        String predicate = index.getPredicate();
+        return predicate == null || predicate.isBlank() ? sql : sql + " WHERE " + predicate;
     }
 
     @Override

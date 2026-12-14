@@ -1042,6 +1042,24 @@ public class SyncProperties {
              */
             private long walRetentionWarnBytes = 4L * 1024 * 1024 * 1024;
             /**
+             * How far a slot's {@code confirmed_flush_lsn} may fall behind the source's
+             * current WAL before the status panel flags it. Unlike
+             * {@link #walRetentionWarnBytes} (WAL held since {@code restart_lsn}), this is
+             * the actual decode lag: a slot that is merely idle can pin a little WAL while
+             * caught up, whereas a large lag means the consumer cannot keep up. {@code 0}
+             * disables the flag; the measured value is still displayed.
+             */
+            private long slotLagWarnBytes = 10L * 1024 * 1024 * 1024;
+            /**
+             * Hours a PG-logical task must stay disabled before its scheduled sweep drops
+             * the source replication slot (and resets the baseline, so the next start
+             * rebuilds it). {@code 0} disables the automatic sweep; the manual
+             * "release replication slot" button is always available. Stopping a task keeps
+             * the slot so a restart can resume cheaply, but a long-disabled slot pins WAL
+             * on the source forever.
+             */
+            private int releaseDisabledSlotHours = 0;
+            /**
              * Apply an UPDATE whose stream omitted unchanged TOASTed columns as an
              * update-only statement, leaving those columns at their current target values,
              * instead of skipping the whole change (and counting it as a missing LOB).

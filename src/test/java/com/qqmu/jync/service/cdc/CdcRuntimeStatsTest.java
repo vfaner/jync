@@ -164,6 +164,40 @@ class CdcRuntimeStatsTest {
     }
 
     @Test
+    void slotLagIsFormattedFlaggedAndClearedIndependently() {
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        assertThat(stats.getSlotLagBytes()).isNull();
+        assertThat(stats.snapshot().get("slotLagBytes")).isNull();
+
+        // Below threshold: displayed, not flagged, not a crossing.
+        assertThat(stats.recordSlotLag(1_500_000_000L, 4_000_000_000L)).isFalse();
+        assertThat(stats.getSlotLagLabel()).isEqualTo("1.4 GiB");
+        assertThat(stats.isSlotLagHigh()).isFalse();
+
+        // Crossing returns true once, then stays false while still high.
+        assertThat(stats.recordSlotLag(9_000_000_000L, 4_000_000_000L)).isTrue();
+        assertThat(stats.isSlotLagHigh()).isTrue();
+        assertThat(stats.recordSlotLag(10_000_000_000L, 4_000_000_000L)).isFalse();
+
+        stats.clearSlotLag();
+        assertThat(stats.getSlotLagBytes()).isNull();
+        assertThat(stats.snapshot().get("slotLagBytes")).isNull();
+        assertThat(stats.snapshot().get("slotLagHigh")).isEqualTo(false);
+    }
+
+    @Test
+    void sourceSlotSampleCarriesInactiveSlotNames() {
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        stats.recordSourceSlots(3, 2, 1_000L, true,
+                java.util.List.of("jync_2", "jync_5"));
+        assertThat(stats.snapshot().get("sourceInactiveSlotNames"))
+                .isEqualTo(java.util.List.of("jync_2", "jync_5"));
+        stats.recordSourceSlots(1, 0, 0L, false);
+        assertThat(stats.snapshot().get("sourceInactiveSlotNames"))
+                .isEqualTo(java.util.List.of());
+    }
+
+    @Test
     void retainedWalIsFormattedAndFlaggedOverTheThreshold() {
         CdcRuntimeStats stats = new CdcRuntimeStats();
         stats.recordRetainedWal(1_500_000_000L, 4_000_000_000L);

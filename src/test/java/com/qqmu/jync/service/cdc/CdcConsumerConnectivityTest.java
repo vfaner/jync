@@ -40,6 +40,20 @@ class CdcConsumerConnectivityTest {
     }
 
     @Test
+    void aHandleClosedByTheDatabaseOrPoolIsConnectivityNotAnApplyStrike() {
+        // MySQL Connector/J's wording when the pool/database closed the statement under the
+        // consumer. Reconnecting gets a fresh handle and replays; parking it as APPLY_STRIKE_OUT
+        // made a transient idle-timeout look like a broken target.
+        assertThat(CdcFailureClassifier.isTargetConnectivity(new SQLException(
+                "No operations allowed after statement closed."))).isTrue();
+        assertThat(CdcFailureClassifier.isTargetConnectivity(new SQLException(
+                "No operations allowed after connection closed."))).isTrue();
+        assertThat(CdcFailureClassifier.classify(new SQLException(
+                "No operations allowed after statement closed.")))
+                .isEqualTo(CdcFailureClassifier.Kind.TRANSIENT);
+    }
+
+    @Test
     void deterministicApplyFailuresStillStrikeOut() {
         assertThat(CdcFailureClassifier.isTargetConnectivity(
                 new SQLException("Deadlock found when trying to get lock"))).isFalse();

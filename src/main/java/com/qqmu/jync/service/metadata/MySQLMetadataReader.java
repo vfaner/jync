@@ -52,6 +52,8 @@ public class MySQLMetadataReader extends GenericMetadataReader {
      * that cannot answer keeps today's blank comment instead of failing the table read.
      */
     private static final long COMMENT_TTL_MS = 5 * 60 * 1000L;
+    /** Bound the per-connection schema caches; long-running multi-source deployments rotate URLs. */
+    private static final int CACHE_MAX_ENTRIES = 64;
 
     private record CommentCache(Map<String, String> comments, long loadedAt) {
     }
@@ -153,15 +155,17 @@ public class MySQLMetadataReader extends GenericMetadataReader {
      */
     private java.util.Set<String> mixedCharsetTables(Connection conn, String schema) {
         String catalog = catalogFor(conn, schema);
-        String key = catalog == null ? "" : catalog;
+        String schemaName = catalog == null ? "" : catalog;
+        String key = metadataCacheKey(conn, catalog);
         MixedCharsetCache cached = mixedCharsetCache.get(key);
         long now = System.currentTimeMillis();
         if (cached != null && now - cached.loadedAt() < COMMENT_TTL_MS) {
             return cached.tables();
         }
-        java.util.Set<String> mixed = readMixedCharsetTables(conn, key);
+        java.util.Set<String> mixed = readMixedCharsetTables(conn, schemaName);
         if (mixed != null) {
-            mixedCharsetCache.put(key, new MixedCharsetCache(mixed, now));
+            putBounded(mixedCharsetCache, key, new MixedCharsetCache(mixed, now), now,
+                    MixedCharsetCache::loadedAt);
         }
         return mixed;
     }
@@ -204,14 +208,15 @@ public class MySQLMetadataReader extends GenericMetadataReader {
 
     private Map<String, String> collationsFor(Connection conn, String schema) {
         String catalog = catalogFor(conn, schema);
-        String key = catalog == null ? "" : catalog;
+        String key = metadataCacheKey(conn, catalog);
         CollationCache cached = collationCache.get(key);
         long now = System.currentTimeMillis();
         if (cached != null && now - cached.loadedAt() < COMMENT_TTL_MS) {
             return cached.collations();
         }
         Map<String, String> collations = readTableCollations(conn, key);
-        collationCache.put(key, new CollationCache(collations, now));
+        putBounded(collationCache, key, new CollationCache(collations, now), now,
+                CollationCache::loadedAt);
         return collations;
     }
 
@@ -241,15 +246,44 @@ public class MySQLMetadataReader extends GenericMetadataReader {
 
     private Map<String, String> commentsFor(Connection conn, String schema) {
         String catalog = catalogFor(conn, schema);
-        String key = catalog == null ? "" : catalog;
+        String key = metadataCacheKey(conn, catalog);
         CommentCache cached = commentCache.get(key);
         long now = System.currentTimeMillis();
         if (cached != null && now - cached.loadedAt() < COMMENT_TTL_MS) {
             return cached.comments();
         }
         Map<String, String> comments = readTableComments(conn, key);
-        commentCache.put(key, new CommentCache(comments, now));
+        putBounded(commentCache, key, new CommentCache(comments, now), now,
+                CommentCache::loadedAt);
         return comments;
+    }
+
+    /**
+     * Cache key: the catalog name alone collides across two MySQL servers that both have a
+     * {@code school} database. Include the connection URL so a project pointed at another
+     * server does not reuse this server's comments or collations.
+     */
+    private static String metadataCacheKey(Connection conn, String catalog) {
+        String url;
+        try {
+            url = conn.getMetaData().getURL();
+        } catch (SQLException e) {
+            url = "conn@" + System.identityHashCode(conn);
+        }
+        return url + "|" + (catalog == null ? "" : catalog);
+    }
+
+    /** Keeps a schema-level cache from growing forever across rotated source connections. */
+    private static <V> void putBounded(java.util.Map<String, V> cache, String key, V value,
+                                       long now, java.util.function.ToLongFunction<V> loadedAt) {
+        if (cache.size() >= CACHE_MAX_ENTRIES) {
+            cache.entrySet().removeIf(
+                    entry -> now - loadedAt.applyAsLong(entry.getValue()) >= COMMENT_TTL_MS);
+            if (cache.size() >= CACHE_MAX_ENTRIES) {
+                cache.clear();
+            }
+        }
+        cache.put(key, value);
     }
 
     /** One schema-wide read of non-empty table comments; exact name first, then lower-case. */

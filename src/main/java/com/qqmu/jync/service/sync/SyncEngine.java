@@ -657,6 +657,10 @@ public class SyncEngine {
         // the block must hold no matter which spelling arrives first.
         Set<String> blockedTables = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         Map<String, Runnable> deferredTableSnapshots = new LinkedHashMap<>();
+        // A permanently skipped index still deserves one INFO row, but only once its table
+        // actually converges: recording it while another change for that table failed would
+        // re-log the same skip on every retry cycle.
+        Map<String, List<String>> settledIndexNotices = new LinkedHashMap<>();
 
         for (ChangeEvent event : events) {
             // A long DDL batch (many events for many new tables) can outlive the lease. Renew
@@ -679,16 +683,62 @@ public class SyncEngine {
             }
             if (!outcome.applied) {
                 log.debug("Skipped {}: {}", event, outcome.detail);
+                if (!outcome.settled) {
+                    if (affectsTableShape(event)) {
+                        blockedTables.add(event.getObjectName());
+                    }
+                    continue;
+                }
+                // A permanent target limitation (an index expression/partial definition the
+                // target cannot express) is not retryable; advance the snapshot so the same
+                // event does not return every cycle. Record an INFO row once the table has
+                // converged so the operator can see why the index is missing.
+                if (event.getObjectType() == ObjectType.INDEX) {
+                    settledIndexNotices
+                            .computeIfAbsent(event.getObjectName(), ignored -> new ArrayList<>())
+                            .add(outcome.detail);
+                }
                 if (affectsTableShape(event)) {
-                    blockedTables.add(event.getObjectName());
+                    // An INDEX/COLUMN snapshot describes the WHOLE table, so it must be
+                    // deferred with applied changes: saving it here would also mark a
+                    // different change on the same table that failed this cycle as done.
+                    deferredTableSnapshots.putIfAbsent(event.getObjectName(),
+                            () -> updateSnapshotFor(ctx.projectId(), event, sourceMeta));
+                } else {
+                    updateSnapshotFor(ctx.projectId(), event, sourceMeta);
                 }
                 continue;
             }
 
-            result.setStructureChanges(result.getStructureChanges() + 1);
-            stateWriter.recordLog(ctx.projectId(), structureSync.logType(event.getObjectType()),
-                    event.getObjectName(), event.getChangeType(), outcome.detail, true,
-                    System.currentTimeMillis() - eventStart);
+            // A CREATE that found the target table already present is not a new table: the
+            // log used to say 新建 while the detail said 表已存在, and every cycle that
+            // re-detected the table wrote another misleading row. Only a real addition
+            // (missing columns or indexes actually created) is worth recording, and it is an
+            // ALTER of the existing table, not a CREATE.
+            boolean existingTable = isIdempotentTableCreate(event, outcome);
+            boolean alteredExisting = existingTable && existingTableChanged(outcome.detail);
+            if (existingTable && !alteredExisting
+                    && structureSync.hasPendingIndexes(ctx.projectId(), event.getObjectName())) {
+                // The snapshot is deliberately withheld while an index retry is queued, so the
+                // detector keeps seeing this table as new. Name both halves of the loop here;
+                // the retry itself logs "Retry of index ... still failing" with the driver text.
+                log.warn("Target table {} already exists, but an index retry is still queued: "
+                        + "its snapshot stays withheld, so the table is re-checked every cycle "
+                        + "until that index is created", event.getObjectName());
+            }
+            if (!existingTable || alteredExisting) {
+                result.setStructureChanges(result.getStructureChanges() + 1);
+                stateWriter.recordLog(ctx.projectId(),
+                        structureSync.logType(event.getObjectType()), event.getObjectName(),
+                        alteredExisting ? ChangeType.ALTER : event.getChangeType(),
+                        outcome.detail, true, System.currentTimeMillis() - eventStart);
+            }
+            for (String notice : outcome.notices) {
+                // Skipped indexes attached to a table are reported separately from the table's
+                // own CREATE/ALTER row; otherwise the target silently lacks the index.
+                stateWriter.recordLog(ctx.projectId(), ObjectType.INDEX, event.getObjectName(),
+                        ChangeType.INFO, notice, true, 0);
+            }
             if (builtTargetTable(event, outcome)) {
                 resetProgressOfCreatedTable(ctx, event.getObjectName());
             }
@@ -716,7 +766,35 @@ public class SyncEngine {
                 save.run();
             }
         });
+        settledIndexNotices.forEach((tableName, notices) -> {
+            if (blockedTables.contains(tableName)) {
+                // The table will be re-detected next cycle; emit the notice once it settles
+                // so the log does not grow one identical INFO row per retry.
+                return;
+            }
+            for (String notice : notices) {
+                stateWriter.recordLog(ctx.projectId(), ObjectType.INDEX, tableName,
+                        ChangeType.INFO, notice, true, 0L);
+            }
+        });
         return blockedTables;
+    }
+
+    /** A CREATE TABLE that the target answered with "already present" (an idempotent no-op). */
+    private static boolean isIdempotentTableCreate(ChangeEvent event,
+                                                   StructureSyncService.ApplyOutcome outcome) {
+        return event.getObjectType() == ObjectType.TABLE
+                && event.getChangeType() == ChangeType.CREATE
+                && outcome.detail != null
+                && outcome.detail.startsWith("Table already present: ");
+    }
+
+    /** Whether an "already present" CREATE really added columns or indexes to the table. */
+    private static boolean existingTableChanged(String detail) {
+        if (detail == null) {
+            return false;
+        }
+        return detail.contains(", added column(s) ") || detail.contains(" index(es)");
     }
 
     /**

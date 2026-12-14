@@ -6,9 +6,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -2158,6 +2161,27 @@ class ProjectServiceTest {
 
         assertThat(stored.getCronExpression()).isEqualTo("0 0/5 * * * ?");
         verify(scheduler).reschedule(any());
+    }
+
+    @Test
+    void enablingAutoSyncSnapshotsTheSourceTablesImmediately() {
+        ProjectService spyService = spy(service);
+        ProjectService.SourceObjects objects = new ProjectService.SourceObjects();
+        objects.getTables().add("ORDERS");
+        objects.getTables().add("CUSTOMERS");
+        doReturn(objects).when(spyService).listSourceObjects(5L);
+
+        assertThat(spyService.autoSyncSnapshotTables(5L))
+                .containsExactly("ORDERS", "CUSTOMERS");
+    }
+
+    @Test
+    void anUnreachableSourceLeavesAutoSyncOnTheLazySnapshot() {
+        ProjectService spyService = spy(service);
+        doThrow(new IllegalStateException("source down"))
+                .when(spyService).listSourceObjects(5L);
+
+        assertThat(spyService.autoSyncSnapshotTables(5L)).isNull();
     }
 
     @Test

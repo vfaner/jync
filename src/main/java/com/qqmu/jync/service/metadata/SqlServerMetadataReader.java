@@ -8,9 +8,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import org.springframework.stereotype.Component;
 
+import com.qqmu.jync.dto.meta.IndexMeta;
 import com.qqmu.jync.dto.meta.ProcedureMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.dto.meta.ViewMeta;
@@ -35,6 +37,21 @@ public class SqlServerMetadataReader extends GenericMetadataReader {
     protected String schemaPattern(String schema) {
         return schema == null || schema.isBlank() ? "dbo" : schema;
     }
+
+    /** Same trade-off as the PostgreSQL reader: one schema-wide query, five-second cache. */
+    private static final long INDEX_CATALOG_TTL_MS = 5_000L;
+    /** Bound the per-connection catalog cache; long-running multi-source deployments rotate URLs. */
+    private static final int INDEX_CATALOG_MAX_ENTRIES = 64;
+
+    private record FilterInfo(String predicate, boolean unavailable) {
+    }
+
+    private record IndexCatalog(java.util.Map<String, java.util.Map<String, FilterInfo>> byTable,
+                                long loadedAt) {
+    }
+
+    private final java.util.Map<String, IndexCatalog> indexCatalogCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
      * {@inheritDoc}
@@ -75,6 +92,112 @@ public class SqlServerMetadataReader extends GenericMetadataReader {
             log.debug("SCHEMA_NAME() failed: {}", e.getMessage());
         }
         return "dbo";
+    }
+
+    /**
+     * JDBC {@code getIndexInfo} drops the filter, so a source filtered unique index would be
+     * recreated as a full unique index and reject rows the source allows. Merge
+     * {@code sys.indexes.filter_definition} into the generic result by index name.
+     */
+    @Override
+    protected List<IndexMeta> readIndexes(Connection conn, String schema, String tableName,
+                                          Set<String> pkColumnsUpper) {
+        List<IndexMeta> indexes = super.readIndexes(conn, schema, tableName, pkColumnsUpper);
+        if (indexes.isEmpty()) {
+            return indexes;
+        }
+        Map<String, IndexMeta> byName = new HashMap<>();
+        for (IndexMeta index : indexes) {
+            if (index.getName() != null) {
+                byName.putIfAbsent(index.getName().toLowerCase(Locale.ROOT), index);
+            }
+        }
+        String schemaName = schema == null || schema.isBlank() ? "dbo" : schema;
+        Map<String, FilterInfo> info = filterInfoFor(conn, schemaName)
+                .getOrDefault(tableName.toLowerCase(Locale.ROOT), Map.of());
+        for (Map.Entry<String, FilterInfo> entry : info.entrySet()) {
+            IndexMeta index = byName.get(entry.getKey());
+            if (index != null) {
+                if (entry.getValue().unavailable()) {
+                    // has_filter=1 but the predicate is hidden by metadata permissions:
+                    // rebuilding it as a plain index would be stricter than the source.
+                    index.setDefinitionUnavailable(true);
+                } else {
+                    index.setPredicate(entry.getValue().predicate());
+                }
+            }
+        }
+        return indexes;
+    }
+
+    /** Schema-wide filtered-index facts, cached for a few seconds per schema. */
+    private Map<String, Map<String, FilterInfo>> filterInfoFor(Connection conn, String schema) {
+        String key = indexCatalogKey(conn, schema);
+        IndexCatalog cached = indexCatalogCache.get(key);
+        long now = System.currentTimeMillis();
+        if (cached != null && now - cached.loadedAt() < INDEX_CATALOG_TTL_MS) {
+            return cached.byTable();
+        }
+        Map<String, Map<String, FilterInfo>> byTable = readIndexCatalog(conn, schema);
+        if (byTable == null) {
+            return Map.of();
+        }
+        if (indexCatalogCache.size() >= INDEX_CATALOG_MAX_ENTRIES) {
+            indexCatalogCache.entrySet().removeIf(
+                    entry -> now - entry.getValue().loadedAt() >= INDEX_CATALOG_TTL_MS);
+            if (indexCatalogCache.size() >= INDEX_CATALOG_MAX_ENTRIES) {
+                indexCatalogCache.clear();
+            }
+        }
+        indexCatalogCache.put(key, new IndexCatalog(byTable, now));
+        return byTable;
+    }
+
+    private static String indexCatalogKey(Connection conn, String schema) {
+        String url;
+        try {
+            url = conn.getMetaData().getURL();
+        } catch (SQLException e) {
+            url = "conn@" + System.identityHashCode(conn);
+        }
+        String catalog;
+        try {
+            catalog = conn.getCatalog();
+        } catch (SQLException e) {
+            catalog = "";
+        }
+        return url + "|" + catalog + "|" + schema;
+    }
+
+    private Map<String, Map<String, FilterInfo>> readIndexCatalog(Connection conn, String schema) {
+        String sql = "SELECT i.name AS index_name, t.name AS table_name, i.filter_definition "
+                + "FROM sys.indexes i "
+                + "JOIN sys.tables t ON i.object_id = t.object_id "
+                + "JOIN sys.schemas s ON t.schema_id = s.schema_id "
+                + "WHERE s.name = ? AND i.has_filter = 1";
+        Map<String, Map<String, FilterInfo>> byTable = new HashMap<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, schema);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String indexName = rs.getString(1);
+                    String table = rs.getString(2);
+                    if (indexName == null || table == null) {
+                        continue;
+                    }
+                    String filter = rs.getString(3);
+                    boolean unavailable = filter == null || filter.isBlank();
+                    byTable.computeIfAbsent(table.toLowerCase(Locale.ROOT),
+                                    ignored -> new HashMap<>())
+                            .put(indexName.toLowerCase(Locale.ROOT),
+                                    new FilterInfo(filter, unavailable));
+                }
+            }
+        } catch (SQLException e) {
+            log.debug("Could not read filtered-index catalog for {}: {}", schema, e.getMessage());
+            return null;
+        }
+        return byTable;
     }
 
     @Override

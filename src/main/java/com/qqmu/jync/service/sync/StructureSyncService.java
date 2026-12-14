@@ -113,6 +113,16 @@ public class StructureSyncService {
                 snapshot = new ArrayList<>(entry.getValue());
             }
             for (PendingIndex failed : snapshot) {
+                String skipReason = indexSkipReason(failed.index(), ctx.getTargetDialect(),
+                        ctx.effectiveSourceType());
+                if (skipReason != null) {
+                    log.warn("Dropping queued index {} on {}: {}", failed.index().getName(),
+                            sourceTable, skipReason);
+                    synchronized (entry.getValue()) {
+                        entry.getValue().remove(failed);
+                    }
+                    continue;
+                }
                 String indexSql = ctx.getTargetDialect().getCreateIndexSql(failed.index(),
                         ctx.getTargetSchema(), ctx.getConfig().targetTableName(sourceTable),
                         failed.sourceTable(), ctx.effectiveSourceType());
@@ -124,12 +134,16 @@ public class StructureSyncService {
                     continue;
                 }
                 try {
-                    executor.executeIdempotentCreate(indexSql);
+                    // The index may have been created by hand (or by another cycle) while it
+                    // sat in the queue. "Already exists" is not a recovery to report; only a
+                    // real CREATE belongs in the change log.
+                    if (executor.executeIdempotentCreate(indexSql)) {
+                        recovered.add("Created previously-failed index "
+                                + failed.index().getName() + " on " + sourceTable);
+                    }
                     synchronized (entry.getValue()) {
                         entry.getValue().remove(failed);
                     }
-                    recovered.add("Created previously-failed index " + failed.index().getName()
-                            + " on " + sourceTable);
                 } catch (SQLException e) {
                     log.warn("Retry of index {} on {} still failing: {}",
                             failed.index().getName(), sourceTable, e.getMessage());
@@ -170,6 +184,13 @@ public class StructureSyncService {
         int created = 0;
         for (IndexMeta index : sourceTable.secondaryIndexes()) {
             if (index.getColumns().isEmpty() || index.isUnique()) {
+                continue;
+            }
+            String skipReason = indexSkipReason(index, ctx.getTargetDialect(),
+                    ctx.effectiveSourceType());
+            if (skipReason != null) {
+                log.warn("Skipping deferred index {} on {}: {}", index.getName(), targetTable,
+                        skipReason);
                 continue;
             }
             String indexSql = ctx.getTargetDialect().getCreateIndexSql(index,
@@ -223,6 +244,28 @@ public class StructureSyncService {
         return queued != null && !queued.isEmpty();
     }
 
+    /**
+     * Why an index cannot be recreated faithfully, or null when it can.
+     *
+     * <p>A partial unique index copied as a full one is <em>stricter</em> than the source and
+     * rejects rows the source allows; an expression index has no column list to rebuild.
+     * Skipping with a warning is safer than silently narrowing the source's data domain.
+     */
+    private static String indexSkipReason(IndexMeta index, SqlDialect dialect,
+                                          com.qqmu.jync.model.DatabaseType sourceType) {
+        if (index.isDefinitionUnavailable()) {
+            return "its filtered-index definition is not visible to the sync account";
+        }
+        if (index.isExpression()) {
+            return "it is an expression index and cannot be recreated from column metadata";
+        }
+        if (index.getPredicate() != null && !index.getPredicate().isBlank()
+                && (dialect == null || !dialect.supportsPartialIndexes(sourceType))) {
+            return "it is a partial index and the target dialect cannot express its WHERE clause";
+        }
+        return null;
+    }
+
     /** Drops the retry queue for a project (project deleted or reset). */
     public void evictProject(long projectId) {
         String prefix = projectId + "|";
@@ -247,23 +290,44 @@ public class StructureSyncService {
         public final boolean applied;
         public final String detail;
         public final String error;
+        /** Operator-facing notes (e.g. an index skipped because the target cannot express it). */
+        public final java.util.List<String> notices;
+        /**
+         * True when the target can never apply this event as defined (for example an index
+         * whose expression/partial definition it cannot express). The snapshot may then be
+         * saved: retrying the same event every cycle cannot change the outcome.
+         */
+        public final boolean settled;
 
-        private ApplyOutcome(boolean applied, String detail, String error) {
+        private ApplyOutcome(boolean applied, String detail, String error, boolean settled,
+                             java.util.List<String> notices) {
             this.applied = applied;
             this.detail = detail;
             this.error = error;
+            this.settled = settled;
+            this.notices = notices == null ? java.util.List.of()
+                    : java.util.List.copyOf(notices);
         }
 
         static ApplyOutcome ok(String detail) {
-            return new ApplyOutcome(true, detail, null);
+            return new ApplyOutcome(true, detail, null, true, java.util.List.of());
+        }
+
+        static ApplyOutcome ok(String detail, java.util.List<String> notices) {
+            return new ApplyOutcome(true, detail, null, true, notices);
         }
 
         static ApplyOutcome skipped(String reason) {
-            return new ApplyOutcome(false, reason, null);
+            return new ApplyOutcome(false, reason, null, false, java.util.List.of());
+        }
+
+        /** A permanent target limitation: skip, but let the snapshot advance. */
+        static ApplyOutcome skippedPermanently(String reason) {
+            return new ApplyOutcome(false, reason, null, true, java.util.List.of());
         }
 
         static ApplyOutcome failed(String error) {
-            return new ApplyOutcome(false, null, error);
+            return new ApplyOutcome(false, null, error, false, java.util.List.of());
         }
     }
 
@@ -412,6 +476,7 @@ public class StructureSyncService {
 
         int indexCount = 0;
         int deferred = 0;
+        java.util.List<String> skippedIndexes = new java.util.ArrayList<>();
         if (ctx.getConfig().isSyncIndexes()) {
             // A brand-new table is empty and is about to take its initial full load in this
             // same cycle. Non-unique indexes are pure write cost while the rows arrive, so
@@ -427,15 +492,31 @@ public class StructureSyncService {
                     deferred++;
                     continue;
                 }
+                String skipReason = indexSkipReason(index, dialect,
+                        ctx.effectiveSourceType());
+                if (skipReason != null) {
+                    log.warn("Skipping index {} on {}: {}", index.getName(), targetTable, skipReason);
+                    skippedIndexes.add("Index " + index.getName() + " skipped: " + skipReason);
+                    continue;
+                }
                 String indexSql = dialect.getCreateIndexSql(index, ctx.getTargetSchema(),
                         targetTable, table, ctx.effectiveSourceType());
                 if (indexSql == null) {
-                    // The dialect already explained why; data sync takes priority over it.
+                    // The dialect already explained why; data sync takes priority over it,
+                    // but the missing index should still be visible to the operator.
+                    log.warn("Skipping index {} on {}: the target cannot create it as defined",
+                            index.getName(), targetTable);
+                    skippedIndexes.add("Index " + index.getName()
+                            + " skipped: the target cannot create it as defined");
                     continue;
                 }
                 try {
-                    executor.executeIdempotentCreate(indexSql);
-                    indexCount++;
+                    // Only a real creation belongs in the detail: on an existing table the
+                    // idempotent call returns false for every index that was already there,
+                    // and counting those made a no-op look like "added N indexes".
+                    if (executor.executeIdempotentCreate(indexSql)) {
+                        indexCount++;
+                    }
                 } catch (SQLException e) {
                     // A failed index is a performance problem, not a correctness one, so data
                     // sync proceeds — but queue it for retry instead of giving up permanently.
@@ -462,7 +543,7 @@ public class StructureSyncService {
                 + (indexCount > 0 ? " with " + indexCount + " index(es)" : "")
                 + (deferred > 0 ? ", " + deferred
                         + " secondary index(es) deferred until the initial load completes" : "");
-        return ApplyOutcome.ok(detail);
+        return ApplyOutcome.ok(detail, skippedIndexes);
     }
 
     /**
@@ -658,13 +739,24 @@ public class StructureSyncService {
             return ApplyOutcome.ok("Dropped index " + index.getName());
         }
 
+        String skipReason = indexSkipReason(index, dialect, ctx.effectiveSourceType());
+        if (skipReason != null) {
+            // Index events reach here directly (table scans use the loop above). Without this
+            // guard a cross-family target would create a full unique index from a partial one.
+            log.warn("Skipping index {} on {}: {}", index.getName(), targetTable, skipReason);
+            return ApplyOutcome.skippedPermanently(
+                    "Index " + index.getName() + " skipped: " + skipReason);
+        }
         String indexSql = dialect.getCreateIndexSql(index, ctx.getTargetSchema(), targetTable,
                 event.getSourceTable(), ctx.effectiveSourceType());
         if (indexSql == null) {
             // Checked before the DROP of an ALTER so an unusable definition is not first
             // dropped and then found impossible to recreate.
-            return ApplyOutcome.skipped("Index " + index.getName()
-                    + " cannot be created on the target; data sync takes priority");
+            // The dialect refusing the index is a permanent target limitation, not a
+            // transient failure: retrying it every cycle would never converge.
+            return ApplyOutcome.skippedPermanently("Index " + index.getName()
+                    + " skipped: the target cannot create it as defined;"
+                    + " data sync takes priority");
         }
         if (event.getChangeType() == ChangeType.ALTER) {
             // An index definition cannot be changed in place; drop then recreate.

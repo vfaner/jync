@@ -5,7 +5,6 @@ import java.time.Instant;
 import java.util.Date;
 import java.util.Properties;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -51,16 +50,40 @@ public class AlertEmailNotifier {
     public record Delivery(Instant at, boolean ok, String detail) {
     }
 
+    /** Beyond this many queued alerts the new alert is dropped visibly instead of growing the queue forever. */
+    static final int QUEUE_CAPACITY = 128;
+    /** Two transient retries before a delivery is given up; the last outcome stays visible. */
+    static final long[] RETRY_DELAYS_MS = {2_000L, 5_000L};
+
     private final ExecutorService executor;
+    private final long[] retryDelaysMs;
     private final AtomicReference<Delivery> lastDelivery = new AtomicReference<>();
     private final AtomicLong lastWarnAt = new AtomicLong();
 
     public AlertEmailNotifier() {
-        this.executor = Executors.newSingleThreadExecutor(runnable -> {
-            Thread thread = new Thread(runnable, "jync-alert-email");
-            thread.setDaemon(true);
-            return thread;
-        });
+        this(RETRY_DELAYS_MS);
+    }
+
+    /** Test seam: zero delays make retry behavior observable without slowing the suite. */
+    AlertEmailNotifier(long[] retryDelaysMs) {
+        this.retryDelaysMs = retryDelaysMs.clone();
+        this.executor = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0L,
+                java.util.concurrent.TimeUnit.MILLISECONDS,
+                new java.util.concurrent.ArrayBlockingQueue<>(QUEUE_CAPACITY),
+                runnable -> {
+                    Thread thread = new Thread(runnable, "jync-alert-email");
+                    thread.setDaemon(true);
+                    return thread;
+                },
+                (runnable, pool) -> {
+                    lastDelivery.set(new Delivery(Instant.now(), false,
+                            "delivery queue full; alert dropped"));
+                    long now = System.currentTimeMillis();
+                    if (now - lastWarnAt.get() >= WARN_INTERVAL.toMillis()) {
+                        lastWarnAt.set(now);
+                        log.warn("Alert email delivery queue is full; an alert was dropped");
+                    }
+                });
     }
 
     /** The most recent delivery attempt, or {@code null} before the first one. */
@@ -70,7 +93,51 @@ public class AlertEmailNotifier {
 
     /** Queues the alert; returns immediately. */
     public void send(SmtpSettings settings, String subject, String text) {
-        executor.execute(() -> sendNow(settings, subject, text));
+        executor.execute(() -> sendWithRetry(settings, subject, text));
+    }
+
+    /**
+     * Asynchronous alerts retry transient transport failures; one-shot completion and event
+     * notices otherwise vanished after a single timeout. Authentication and invalid-recipient
+     * failures are not retried — the same attempt would fail again.
+     */
+    private void sendWithRetry(SmtpSettings settings, String subject, String text) {
+        Delivery delivery = sendQuiet(settings, subject, text);
+        for (int attempt = 0; !delivery.ok() && attempt < retryDelaysMs.length
+                && retryable(delivery); attempt++) {
+            try {
+                Thread.sleep(retryDelaysMs[attempt]);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            delivery = sendQuiet(settings, subject, text);
+        }
+    }
+
+    /** One asynchronous attempt: delivery + the settings-page outcome + throttled warning. */
+    private Delivery sendQuiet(SmtpSettings settings, String subject, String text) {
+        Delivery delivery = deliverQuiet(settings, subject, text);
+        lastDelivery.set(delivery);
+        if (!delivery.ok()) {
+            warnOnce(settings, delivery.detail());
+        }
+        return delivery;
+    }
+
+    static boolean retryable(Delivery delivery) {
+        String detail = delivery == null ? null : delivery.detail();
+        if (detail == null) {
+            return false;
+        }
+        String lower = detail.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("auth") || lower.contains("535") || lower.contains("invalid addresses")) {
+            return false;
+        }
+        return lower.contains("timeout") || lower.contains("timed out")
+                || lower.contains("connect") || lower.contains("network")
+                || lower.contains("reset") || lower.contains("temporarily")
+                || lower.contains("421") || lower.contains("451");
     }
 
     /**

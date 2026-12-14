@@ -9,6 +9,7 @@ import java.util.stream.Collectors;
 import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.dto.meta.ColumnMeta;
+import com.qqmu.jync.dto.meta.IndexMeta;
 import com.qqmu.jync.dto.meta.ProcedureMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.dto.meta.ViewMeta;
@@ -27,6 +28,24 @@ public class SqlServerDialect extends AbstractSqlDialect {
     @Override
     public boolean streamsValidAcrossColumns() {
         return false;
+    }
+
+    @Override
+    public boolean supportsPartialIndexes(DatabaseType sourceType) {
+        // SQL Server filtered indexes use its own predicate syntax; only the same family can
+        // consume the source filter_definition verbatim.
+        return sourceType != null
+                && sourceType.getFamily() == DatabaseType.DialectFamily.SQLSERVER;
+    }
+
+    @Override
+    public String getCreateIndexSql(IndexMeta index, String schema, String table) {
+        if (index.isExpression()) {
+            return null;
+        }
+        String sql = super.getCreateIndexSql(index, schema, table);
+        String predicate = index.getPredicate();
+        return predicate == null || predicate.isBlank() ? sql : sql + " WHERE " + predicate;
     }
 
     @Override

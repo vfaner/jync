@@ -194,6 +194,42 @@ class ChangeLogDetailsLocalizerTest {
                 .contains("无需重新全量");
     }
 
+    @Test
+    void aSkippedIndexExplainsWhyTheTargetDoesNotHaveIt() {
+        assertThat(localizer.localize(
+                "Index idx_drug_partial skipped: it is a partial index and the target dialect"
+                        + " cannot express its WHERE clause", ZH))
+                .contains("索引 idx_drug_partial 已跳过")
+                .contains("部分索引");
+        assertThat(localizer.localize(
+                "Index uq_lower_email skipped: it is an expression index and cannot be"
+                        + " recreated from column metadata", ZH))
+                .contains("表达式索引");
+    }
+
+    @Test
+    void anOutOfSpaceParkedCauseSaysItIsNotJvmMemory() {
+        assertThat(localizer.localize("APPLY_STRIKE_OUT: ERROR: Out of space", ZH))
+                .contains("写入连续失败")
+                .contains("空间不足")
+                .contains("不是内存溢出");
+    }
+
+    @Test
+    void aParkedClosedConnectionSaysHowToRecover() {
+        assertThat(localizer.localize(
+                "APPLY_STRIKE_OUT: No operations allowed after statement closed.", ZH))
+                .contains("写入连续失败")
+                .contains("连接已被目标库或连接池关闭")
+                .contains("wait_timeout")
+                .contains("自动重连");
+        assertThat(localizer.localize(
+                "APPLY_STRIKE_OUT: No operations allowed after statement closed.", Locale.ENGLISH))
+                .contains("APPLY_STRIKE_OUT")
+                .contains("connection was closed")
+                .contains("wait_timeout");
+    }
+
     /** The targeted-repair feature parks with its own reason; the status and reason are ours. */
     @Test
     void aParkedTargetedRepairExplainsItsReason() {

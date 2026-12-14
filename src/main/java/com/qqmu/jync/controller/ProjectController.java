@@ -1174,6 +1174,10 @@ public class ProjectController {
         model.addAttribute("cdcPositionAgeSeconds", positionAgeSeconds(cdcPosition));
         model.addAttribute("cdcBaselinePending", cdcActive
                 && (cdcPosition == null || !Boolean.TRUE.equals(cdcPosition.isBaselineDone())));
+        // Mirrors CdcOperationsService.baselineInProgress: a position row without an anchor
+        // is not a running baseline, so the rebuild button must stay enabled for it.
+        model.addAttribute("cdcBaselineAnchored", cdcPosition != null
+                && com.qqmu.jync.service.cdc.CdcBaselineService.hasAnchor(cdcPosition));
         model.addAttribute("externalScopeBackfillEligible",
                 externalScopeBackfillEligible(project, cdcPosition));
 
@@ -1855,12 +1859,17 @@ public class ProjectController {
                 config.setDisableTargetConstraints(form.isDisableTargetConstraints());
                 config.setTruncateBeforeInitialLoad(form.isTruncateBeforeInitialLoad());
                 config.setBulkMergeBaseline(form.getBulkMergeBaseline());
-                // Enabling takes a fresh snapshot on the next cycle; without clearing it, a
-                // table created while the switch was off would be treated as "new" the
-                // moment it is turned back on.
+                // Enabling snapshots the source tables NOW. The old lazy snapshot ran on the
+                // first scan, so a table created between saving the switch and that scan was
+                // recorded as pre-existing and silently never auto-added. A source that
+                // cannot be reached leaves the list null and falls back to the lazy path.
                 boolean autoSync = form.isAutoSyncNewTables();
                 if (autoSync && !config.isAutoSyncNewTables()) {
-                    config.setAutoSyncKnownTables(null);
+                    config.setAutoSyncKnownTables(
+                            project.getSourceKindOrDefault()
+                                    == com.qqmu.jync.model.SyncSourceKind.JDBC
+                                    ? projectService.autoSyncSnapshotTables(id)
+                                    : null);
                 }
                 config.setAutoSyncNewTables(autoSync);
                 config.setCdcAutoAddColumns(form.isCdcAutoAddColumns());

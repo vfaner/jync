@@ -883,6 +883,7 @@ table.tbl th.num { text-align: right; }
   text-align: left;
 }
 .text-danger { color: var(--danger); }
+.text-warn { color: var(--warn); }
 /* 窄屏下并排会挤成两条不可读的细缝，改成上下 */
 @media (max-width: 900px) {
   .diff-grid { grid-template-columns: 1fr; }

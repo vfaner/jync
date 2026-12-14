@@ -140,6 +140,10 @@
                         <input type="number" class="input" id="poolSize" th:field="*{poolSize}"
                                min="2" max="100" step="1" th:placeholder="${poolSizeDefault}">
                         <div class="help" th:text="#{db.poolSizeHelp(${poolSizeDefault})}">help</div>
+                        <!--/* 5–20 是多数部署的合理区间；超过 20 不阻止保存，但提醒连接上限与
+                                目标库 max_connections 的余量。 */-->
+                        <div class="help text-warn" id="poolSizeWarn" hidden
+                             th:text="#{db.poolSizeHigh}">warning</div>
                     </div>
 
                     <!--/* P0-2: Oracle CDB 挖掘账号——仅「源端 + Oracle」显示;目标库永远
@@ -321,6 +325,21 @@
 </div>
 </th:block>
 
-<th:block th:fragment="scripts" th:remove="tag"></th:block>
+<th:block th:fragment="scripts" th:remove="tag">
+<script>
+(function () {
+  var input = document.getElementById('poolSize');
+  var warn = document.getElementById('poolSizeWarn');
+  if (!input || !warn) { return; }
+  function sync() {
+    var value = parseInt(input.value, 10);
+    warn.hidden = !(value > 20);
+  }
+  input.addEventListener('input', sync);
+  input.addEventListener('change', sync);
+  sync();
+})();
+</script>
+</th:block>
 </body>
 </html>

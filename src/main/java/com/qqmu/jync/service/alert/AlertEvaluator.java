@@ -3,6 +3,7 @@ package com.qqmu.jync.service.alert;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -90,6 +91,10 @@ public class AlertEvaluator {
         try {
             config = configService.load();
             if (!config.isEnabled()) {
+                // Notifications are off: stop tracking condition faults instead of keeping
+                // rows that would later produce a recovery for a message nobody received.
+                // Re-enabling starts a fresh announcement if the fault is still present.
+                clearActiveConditions();
                 return;
             }
         } catch (RuntimeException e) {
@@ -253,12 +258,18 @@ public class AlertEvaluator {
             state.setLastNotifiedAt(now);
             state.setLastEventAt(event.occurredAt());
         } else {
-            long cooldownMs = Duration.ofMinutes(config.cooldownMinutesOrDefault()).toMillis();
-            Instant last = state.getLastNotifiedAt();
-            if (last != null && now.toEpochMilli() - last.toEpochMilli() < cooldownMs) {
+            int baseMinutes = config.cooldownMinutesOrDefault();
+            if (baseMinutes <= 0) {
+                // 0 = only the first announcement and the recovery; no repeat while active.
                 return;
             }
-            if (stateRepository.claimRepeat(state.getId(), now, now.minusMillis(cooldownMs)) == 0) {
+            long intervalMs = repeatIntervalMs(baseMinutes, state.getFirstSeenAt(), now);
+            Instant last = state.getLastNotifiedAt();
+            if (last != null && now.toEpochMilli() - last.toEpochMilli() < intervalMs) {
+                return;
+            }
+            if (stateRepository.claimRepeat(state.getId(), now,
+                    now.minusMillis(intervalMs)) == 0) {
                 return;
             }
             state.setLastNotifiedAt(now);
@@ -346,6 +357,47 @@ public class AlertEvaluator {
 
     private static String display(String object) {
         return object == null || object.isEmpty() ? "-" : object;
+    }
+
+    /**
+     * Repeat interval for a still-active condition. It starts at the configured interval and
+     * doubles for every eight intervals the fault has lasted, capped at 16x and at 24 hours:
+     * a five-minute blip still retries soon, while a fault that has been open for a day does
+     * not repeat every half hour forever.
+     */
+    static long repeatIntervalMs(int baseMinutes, Instant firstSeenAt, Instant now) {
+        if (baseMinutes <= 0) {
+            return 0L;
+        }
+        long base = baseMinutes * 60_000L;
+        long age = firstSeenAt == null ? 0L
+                : Math.max(0L, Duration.between(firstSeenAt, now).toMillis());
+        long steps = age / (base * 8L);
+        int doublings = (int) Math.min(4L, steps);
+        return Math.min(base << doublings, Duration.ofHours(24).toMillis());
+    }
+
+    /**
+     * When notifications are switched off there is nobody to recover: drop active condition
+     * states (event states keep their last-event marker) so re-enabling either announces the
+     * current fault afresh or stays quiet if it has already cleared.
+     */
+    private void clearActiveConditions() {
+        try {
+            List<AlertState> drop = new ArrayList<>();
+            for (AlertState state : stateRepository.findAll()) {
+                if (state.isActive() && state.getCategory() != null
+                        && !state.getCategory().isEvent()) {
+                    drop.add(state);
+                }
+            }
+            if (!drop.isEmpty()) {
+                stateRepository.deleteAll(drop);
+            }
+            stateRepository.deleteInactive();
+        } catch (RuntimeException e) {
+            log.debug("Cleared alert states could not be pruned: {}", e.toString());
+        }
     }
 
     private static String key(AlertState state) {

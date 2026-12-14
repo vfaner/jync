@@ -220,6 +220,52 @@ class PgLogicalCdcSlotGuardTest {
         assertThat(PgLogicalCdcConsumer.readRetainedWalBytes(conn, "jync_1")).isNull();
     }
 
+    @Test
+    void slotLagReadsTheConfirmedFlushDistance() throws Exception {
+        Connection conn = mock(Connection.class);
+        Statement st = mock(Statement.class);
+        ResultSet rs = mock(ResultSet.class);
+        when(conn.createStatement()).thenReturn(st);
+        when(st.executeQuery(contains("confirmed_flush_lsn"))).thenReturn(rs);
+        when(rs.next()).thenReturn(true);
+        when(rs.getLong(1)).thenReturn(2_345_678L);
+
+        assertThat(PgLogicalCdcConsumer.readSlotLagBytes(conn, "jync_1"))
+                .isEqualTo(2_345_678L);
+    }
+
+    @Test
+    void slotLagReportsMissingConfirmedFlushDistinctlyFromUnknown() throws Exception {
+        Connection conn = mock(Connection.class);
+        Statement st = mock(Statement.class);
+        ResultSet rs = mock(ResultSet.class);
+        when(conn.createStatement()).thenReturn(st);
+        when(st.executeQuery(contains("confirmed_flush_lsn"))).thenReturn(rs);
+        when(rs.next()).thenReturn(true);
+        when(rs.getLong(1)).thenReturn(0L);
+        when(rs.wasNull()).thenReturn(true);
+
+        assertThat(PgLogicalCdcConsumer.readSlotLagBytes(conn, "jync_1")).isEqualTo(-1L);
+    }
+
+    @Test
+    void slotLagIsUnknownWhenTheSlotRowIsGoneOrTheServerLacksTheFunction() throws Exception {
+        Connection conn = mock(Connection.class);
+        Statement st = mock(Statement.class);
+        ResultSet rs = mock(ResultSet.class);
+        when(conn.createStatement()).thenReturn(st);
+        when(st.executeQuery(contains("confirmed_flush_lsn"))).thenReturn(rs);
+        when(rs.next()).thenReturn(false);
+        assertThat(PgLogicalCdcConsumer.readSlotLagBytes(conn, "jync_1")).isNull();
+
+        Connection conn2 = mock(Connection.class);
+        Statement st2 = mock(Statement.class);
+        when(conn2.createStatement()).thenReturn(st2);
+        when(st2.executeQuery(contains("confirmed_flush_lsn")))
+                .thenThrow(new SQLException("function pg_wal_lsn_diff does not exist", "42883"));
+        assertThat(PgLogicalCdcConsumer.readSlotLagBytes(conn2, "jync_1")).isNull();
+    }
+
     /** The sentinel must classify as PURGED so the consumer parks instead of retrying. */
     @Test
     void thePurgeSentinelClassifiesAsPurged() {

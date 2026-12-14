@@ -220,6 +220,67 @@ class SyncEngineSnapshotGuardTest {
     }
 
     @Test
+    void anIdempotentCreateThatFoundTheTableAlreadyThereWritesNoCreateRow() throws Exception {
+        ChangeEvent create = ChangeEvent.of(ObjectType.TABLE, ChangeType.CREATE, "ORDERS",
+                "New table", orders);
+        when(changeDetector.detect(eq(PROJECT_ID), any(), any(), any()))
+                .thenReturn(List.of(create));
+        when(structureSync.apply(any(), any(), any()))
+                .thenReturn(StructureSyncService.ApplyOutcome.ok("Table already present: ORDERS"));
+
+        SyncResult result = engine.runCycle(ctx(true, false));
+
+        // 表本来就在、也没有补列补索引：不写“新建”行，也不计入结构变更。
+        verify(stateWriter, never()).recordLog(eq(PROJECT_ID), eq(ObjectType.TABLE),
+                eq("ORDERS"), eq(ChangeType.CREATE), anyString(), anyBoolean(), anyLong());
+        assertThat(result.getStructureChanges()).isZero();
+        // 快照仍要保存，否则下一轮还会把它当成新表再试一次。
+        verify(stateWriter).saveSnapshot(eq(PROJECT_ID), eq(ObjectType.TABLE), eq("ORDERS"),
+                any());
+    }
+
+    /**
+     * The only path that re-detects an existing table every cycle: an index creation failed
+     * and its retry queue keeps the snapshot withheld. The no-op CREATE row is suppressed,
+     * but the snapshot must still be withheld so the missing index stays retryable.
+     */
+    @Test
+    void aPendingIndexRetryKeepsTheExistingTableSnapshotWithheld() throws Exception {
+        ChangeEvent create = ChangeEvent.of(ObjectType.TABLE, ChangeType.CREATE, "ORDERS",
+                "New table", orders);
+        when(changeDetector.detect(eq(PROJECT_ID), any(), any(), any()))
+                .thenReturn(List.of(create));
+        when(structureSync.apply(any(), any(), any()))
+                .thenReturn(StructureSyncService.ApplyOutcome.ok("Table already present: ORDERS"));
+        when(structureSync.hasPendingIndexes(PROJECT_ID, "ORDERS")).thenReturn(true);
+
+        SyncResult result = engine.runCycle(ctx(true, false));
+
+        verify(stateWriter, never()).recordLog(eq(PROJECT_ID), eq(ObjectType.TABLE),
+                eq("ORDERS"), eq(ChangeType.CREATE), anyString(), anyBoolean(), anyLong());
+        verify(stateWriter, never()).saveSnapshot(eq(PROJECT_ID), eq(ObjectType.TABLE),
+                eq("ORDERS"), any());
+        assertThat(result.getStructureChanges()).isZero();
+    }
+
+    @Test
+    void anExistingTableThatGainedColumnsOrIndexesIsLoggedAsAnAlter() throws Exception {
+        ChangeEvent create = ChangeEvent.of(ObjectType.TABLE, ChangeType.CREATE, "ORDERS",
+                "New table", orders);
+        when(changeDetector.detect(eq(PROJECT_ID), any(), any(), any()))
+                .thenReturn(List.of(create));
+        when(structureSync.apply(any(), any(), any())).thenReturn(
+                StructureSyncService.ApplyOutcome.ok(
+                        "Table already present: ORDERS, added column(s) NAME with 1 index(es)"));
+
+        SyncResult result = engine.runCycle(ctx(true, false));
+
+        verify(stateWriter).recordLog(eq(PROJECT_ID), eq(ObjectType.TABLE), eq("ORDERS"),
+                eq(ChangeType.ALTER), anyString(), eq(true), anyLong());
+        assertThat(result.getStructureChanges()).isEqualTo(1);
+    }
+
+    @Test
     void oneFailedEventBlocksTheWholeTableEvenIfAnotherSucceeded() throws Exception {
         ChangeEvent indexEvent = ChangeEvent.of(ObjectType.INDEX, ChangeType.CREATE, "ORDERS",
                 "New index", new IndexMeta());
@@ -282,6 +343,70 @@ class SyncEngineSnapshotGuardTest {
         engine.runCycle(ctx(true, true), () -> true);
 
         verify(stateWriter, never()).saveSnapshot(anyLong(), any(), anyString(), any());
+    }
+
+    @Test
+    void aSkippedIndexAttachedToATableBecomesAnInfoRow() throws Exception {
+        ChangeEvent create = ChangeEvent.of(ObjectType.TABLE, ChangeType.CREATE, "ORDERS",
+                "New table", orders);
+        when(changeDetector.detect(eq(PROJECT_ID), any(), any(), any()))
+                .thenReturn(List.of(create));
+        when(structureSync.apply(any(), any(), any())).thenReturn(
+                StructureSyncService.ApplyOutcome.ok("Created table ORDERS",
+                        List.of("Index IDX_PARTIAL skipped: partial index")));
+
+        engine.runCycle(ctx(true, false));
+
+        verify(stateWriter).recordLog(eq(PROJECT_ID), eq(ObjectType.INDEX), eq("ORDERS"),
+                eq(ChangeType.INFO), contains("IDX_PARTIAL skipped"), eq(true), eq(0L));
+    }
+
+    @Test
+    void aPermanentlyUnsupportedIndexStillLetsTheTableSnapshotAdvance() throws Exception {
+        ChangeEvent indexEvent = ChangeEvent.of(ObjectType.INDEX, ChangeType.CREATE, "ORDERS",
+                "partial index", orders.secondaryIndexes().isEmpty()
+                        ? new IndexMeta() : orders.secondaryIndexes().get(0));
+        when(changeDetector.detect(eq(PROJECT_ID), any(), any(), any()))
+                .thenReturn(List.of(indexEvent));
+        when(structureSync.apply(any(), any(), any())).thenReturn(
+                StructureSyncService.ApplyOutcome.skippedPermanently("cannot express WHERE"));
+
+        engine.runCycle(ctx(true, false));
+
+        // 永久性跳过（目标方言表达不了部分索引）不能每轮重试：快照必须前进，
+        // 同时留下一条 INFO 行说明目标为什么没有这个索引。
+        verify(stateWriter).saveSnapshot(eq(PROJECT_ID), eq(ObjectType.TABLE), eq("ORDERS"),
+                any());
+        verify(stateWriter).recordLog(eq(PROJECT_ID), eq(ObjectType.INDEX), eq("ORDERS"),
+                eq(ChangeType.INFO), contains("cannot express WHERE"), eq(true), anyLong());
+    }
+
+    /**
+     * A settled skip (a partial/expression index the target can never recreate) used to save
+     * the owning table's snapshot immediately. That snapshot also declares every OTHER change
+     * of the table done, so a retryable index/column failure in the same cycle became
+     * undetectable. The settled index must share the deferred/withheld path.
+     */
+    @Test
+    void aSettledIndexDoesNotAdvanceASnapshotBlockedByAnotherChange() throws Exception {
+        ChangeEvent settled = ChangeEvent.of(ObjectType.INDEX, ChangeType.CREATE, "ORDERS",
+                "partial index", new IndexMeta());
+        ChangeEvent failed = ChangeEvent.of(ObjectType.INDEX, ChangeType.CREATE, "ORDERS",
+                "normal index", new IndexMeta());
+        when(changeDetector.detect(eq(PROJECT_ID), any(), any(), any()))
+                .thenReturn(List.of(settled, failed));
+        when(structureSync.apply(any(), any(), any()))
+                .thenReturn(StructureSyncService.ApplyOutcome
+                        .skippedPermanently("cannot express WHERE"))
+                .thenReturn(StructureSyncService.ApplyOutcome.failed("lock timeout"));
+
+        engine.runCycle(ctx(true, false));
+
+        verify(stateWriter, never()).saveSnapshot(anyLong(), any(), anyString(), any());
+        // The settled notice is withheld with the snapshot; otherwise every retry cycle
+        // would append the same INFO row.
+        verify(stateWriter, never()).recordLog(eq(PROJECT_ID), eq(ObjectType.INDEX),
+                eq("ORDERS"), eq(ChangeType.INFO), anyString(), anyBoolean(), anyLong());
     }
 
     @Test

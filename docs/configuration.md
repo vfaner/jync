@@ -108,7 +108,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 
 `application.yml` 中最常用的 `sync.*` 键（完整清单见[用户操作手册](https://jync.qqmu.com/docs/jync-user-guide.pdf)）：
 
-> **2C4G 低配部署建议**：可以流畅运行普通同步/CDC 与页面浏览，但不要直接套用面向大机器的默认并行度。建议 `sync.full-load-parallelism=2`、`sync.max-concurrent-tables=1~2`、`sync.max-pool-size=5`（按连接覆盖时源/目标各 4~6 条）、`sync.full-load-batch-size=2000`；JVM 建议显式设置 `-XX:MaxRAMPercentage=60`（约 2.4GB 堆上限），给页缓存与系统留余量。大表全量时 COPY/BulkCopy 段缓冲、LOB 落盘会占内存和磁盘，先确认数据盘剩余空间；同时运行多个项目的日志 CDC 会叠加各消费线程与连接池，2 核机器建议错开调度或减少同时启用的项目。页面侧对上千张表的项目详情仍会生成较大的 HTML，低配机器上打开会明显慢于普通页。
+> **2C4G 低配部署建议**：可以流畅运行普通同步/CDC 与页面浏览，但不要直接套用面向大机器的默认并行度。建议 `sync.full-load-parallelism=2`、`sync.max-concurrent-tables=1~2`、`sync.max-pool-size=5`（按连接覆盖时源/目标各 4~6 条）、`sync.full-load-batch-size=2000`；JVM 建议显式设置 `-XX:MaxRAMPercentage=60`（约 2.4GB 堆上限），给页缓存与系统留余量。大表全量时 COPY/BulkCopy 段缓冲、LOB 落盘会占内存和磁盘，先确认数据盘剩余空间；同时运行多个项目的日志 CDC 会叠加各消费线程与连接池，2 核机器建议错开调度或减少同时启用的项目。页面侧对上千张表的项目详情仍会生成较大的 HTML，低配机器上打开会明显慢于普通页。全量 COPY/BulkCopy/LOAD DATA 在 JVM 堆使用超过上限约 87.5% 时会提前提交当前段释放缓冲；堆充足时仍按批次行数和段字节上限切段，不改变正常吞吐。
 
 | 键 | 默认 | 说明 |
 |---|---|---|
@@ -213,6 +213,8 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.pg.idle-poll-ms` | `500` | PostgreSQL 逻辑解码真空闲休眠 |
 | `sync.cdc.pg.idle-flush-ms` | `30000` | 空闲时把槽推进到 peek 前捕获的 flush LSN，释放低写入源库的 WAL；`0` 关闭；仅 PostgreSQL |
 | `sync.cdc.pg.wal-retention-warn-bytes` | `4294967296` | 复制槽滞留 WAL 的面板告警阈值（4 GiB） |
+| `sync.cdc.pg.slot-lag-warn-bytes` | `10737418240` | 复制槽解码延迟（`pg_current_wal_lsn() - confirmed_flush_lsn`）的面板告警阈值（10 GiB）；`0` 关闭告警但仍显示数值 |
+| `sync.cdc.pg.release-disabled-slot-hours` | `0` | 停用的 PG 逻辑 CDC 任务持续多少小时后自动释放源库复制槽并重置基线（下次启动重建）；`0` 关闭自动释放，仍可在任务详情页手动「释放复制槽」 |
 | `sync.cluster.enabled` | `false` | 写入本节点的集群登记行并启用心跳（「系统管理 → 集群管理」）；默认关闭，可在页面开启且各节点共享；显式设置时固定页面开关。租约仲裁始终开启，与此项无关 |
 | `sync.cluster.heartbeat-ms` | `10000` | 节点心跳间隔；超过三个间隔未更新在「集群」页显示为离线 |
 | `sync.cluster.shared-sessions` | `false` | 会话写入元数据库（Spring Session JDBC），多实例无需粘性会话；首次开启自动建表 |

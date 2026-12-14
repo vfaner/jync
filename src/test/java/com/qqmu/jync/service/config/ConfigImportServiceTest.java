@@ -801,7 +801,7 @@ class ConfigImportServiceTest {
         seedAdmin();
         AlertConfig config = new AlertConfig();
         config.setId(1L);
-        config.setCooldownMinutes(0);
+        config.setCooldownMinutes(-1);
         alertConfig.save(config);
 
         byte[] pkg = export(false).bytes();

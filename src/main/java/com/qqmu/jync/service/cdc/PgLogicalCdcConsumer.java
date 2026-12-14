@@ -1864,6 +1864,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             return;
         }
         long warnBytes = properties.getCdc().getPg().getWalRetentionWarnBytes();
+        sampleSourceSlots(conn, warnBytes);
         boolean crossed = stats.recordRetainedWal(bytes, warnBytes);
         if (crossed) {
             // The panel only helps someone looking at it. A slot that stops advancing —
@@ -1877,6 +1878,85 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     + " project state; if the consumer cannot resume, rebuild the CDC baseline.",
                     slotName, project.getId(), stats.getRetainedWalLabel(),
                     CdcRuntimeStats.formatBytes(warnBytes));
+        }
+        sampleSlotLag(conn, slotName);
+    }
+
+    /**
+     * Sample how far the slot's {@code confirmed_flush_lsn} lags the source's current WAL.
+     * A small value means the consumer is keeping up even when the source writes a lot;
+     * a value over the configured threshold means the consumer (target apply, parsing or
+     * a parked task) is falling behind and the slot is pinning WAL as it goes.
+     */
+    private void sampleSlotLag(Connection conn, String slotName) {
+        Long lag = readSlotLagBytes(conn, slotName);
+        if (lag == null) {
+            return;
+        }
+        if (lag < 0) {
+            stats.clearSlotLag();
+            return;
+        }
+        long warnBytes = properties.getCdc().getPg().getSlotLagWarnBytes();
+        if (stats.recordSlotLag(lag, warnBytes)) {
+            log.warn("PG slot '{}' of project {} is {} of WAL behind the source"
+                    + " (confirmed_flush_lsn), over the {} alert threshold: the consumer is"
+                    + " not keeping up and the source keeps WAL until it catches up. Check the"
+                    + " target, batch timings and whether the task is parked.",
+                    slotName, project.getId(), stats.getSlotLagLabel(),
+                    CdcRuntimeStats.formatBytes(warnBytes));
+        }
+    }
+
+    /** Whether the last source-wide slot sample was over the consolidation threshold. */
+    private volatile boolean lastSourceSlotsHigh;
+
+    /**
+     * Source-wide view of the project's PG-family slots: each project only looks at its own
+     * slot, but several projects on one source decode the same WAL independently and an
+     * inactive slot pins WAL forever. Sampled on the same 30-second cadence as the slot's
+     * own retained-WAL gauge; a failed query leaves the previous sample alone.
+     */
+    private void sampleSourceSlots(Connection conn, long warnBytes) {
+        String sql = "SELECT count(*),"
+                + " COALESCE(SUM(CASE WHEN active THEN 0 ELSE 1 END), 0),"
+                + " COALESCE(SUM(CASE WHEN restart_lsn IS NULL THEN 0"
+                + " ELSE pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) END), 0),"
+                + " COALESCE(string_agg(CASE WHEN active THEN NULL ELSE slot_name END, ','), '')"
+                + " FROM pg_replication_slots WHERE slot_name LIKE 'jync_%'";
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            if (!rs.next()) {
+                return;
+            }
+            int count = rs.getInt(1);
+            int inactive = rs.getInt(2);
+            long total = Math.max(0L, rs.getLong(3));
+            String namesText = rs.getString(4);
+            java.util.List<String> inactiveNames = new java.util.ArrayList<>();
+            if (namesText != null && !namesText.isBlank()) {
+                for (String name : namesText.split(",")) {
+                    if (!name.isBlank()) {
+                        inactiveNames.add(name.trim());
+                    }
+                }
+            }
+            boolean high = count > 4 || inactive > 0
+                    || (warnBytes > 0 && total > warnBytes * 2);
+            stats.recordSourceSlots(count, inactive, total, high, inactiveNames);
+            if (high && !lastSourceSlotsHigh) {
+                log.warn("Source has {} Jync PG replication slot(s), {} inactive{}, holding {}"
+                                + " of WAL in total: every slot decodes the same WAL and an"
+                                + " inactive slot never lets it go. Consolidate tasks and release"
+                                + " the slots of stopped projects (source: project {}).",
+                        count, inactive,
+                        inactiveNames.isEmpty() ? "" : " (" + String.join(", ", inactiveNames) + ")",
+                        CdcRuntimeStats.formatBytes(total), project.getId());
+            }
+            lastSourceSlotsHigh = high;
+        } catch (SQLException e) {
+            log.debug("Could not sample source-wide replication slots for project {}: {}",
+                    project.getId(), e.getMessage());
         }
     }
 
@@ -1892,6 +1972,29 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * statement itself fails (42883 undefined_function) there; so does a missing slot row.
      * A diagnostic gauge must never fail the replication cycle.
      */
+    /**
+     * How far the slot's {@code confirmed_flush_lsn} lags behind the source's current WAL,
+     * or null when unknown. -1 means the slot row exists but {@code confirmed_flush_lsn} is
+     * NULL (never advanced or invalidated), distinct from "unknown" (null).
+     */
+    static Long readSlotLagBytes(Connection conn, String slotName) {
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), confirmed_flush_lsn)"
+                             + " FROM pg_replication_slots WHERE slot_name = '"
+                             + slotName.replace("'", "''") + "'")) {
+            if (!rs.next()) {
+                return null;
+            }
+            long bytes = rs.getLong(1);
+            return rs.wasNull() ? -1L : bytes;
+        } catch (SQLException e) {
+            log.debug("Could not read the decode lag of slot '{}' ({}); the panel will"
+                    + " leave the row out", slotName, e.getMessage());
+            return null;
+        }
+    }
+
     static Long readRetainedWalBytes(Connection conn, String slotName) {
         try (Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery(

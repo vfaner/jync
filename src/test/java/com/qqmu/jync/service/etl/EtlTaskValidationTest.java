@@ -79,6 +79,66 @@ class EtlTaskValidationTest {
                 .doesNotThrowAnyException();
     }
 
+    /**
+     * 现场：同一台 Oracle、同一个 service，两个用户（schema）各有 ORDERS；schemaName 都留空。
+     * 默认 schema 就是用户名，不能因为两边 schemaName 都是空就当成自我读取。
+     */
+    @Test
+    void twoOracleUsersOnTheSameServiceAreDifferentSchemas() {
+        DatabaseConfig source = oracleConfig("app_owner");
+        DatabaseConfig target = oracleConfig("app_clean");
+        EtlTask task = task("SELECT * FROM orders", "orders");
+
+        assertThatCode(() -> EtlTaskValidation.rejectSelfRead(task, source, target))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void twoDb2UsersOnTheSameDatabaseAreDifferentSchemas() {
+        DatabaseConfig source = db2Config("APP_OWNER");
+        DatabaseConfig target = db2Config("APP_CLEAN");
+        EtlTask task = task("SELECT * FROM orders", "orders");
+
+        assertThatCode(() -> EtlTaskValidation.rejectSelfRead(task, source, target))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void twoHanaUsersOnTheSameDatabaseAreDifferentSchemas() {
+        DatabaseConfig source = hanaConfig("APP_OWNER");
+        DatabaseConfig target = hanaConfig("APP_CLEAN");
+        EtlTask task = task("SELECT * FROM orders", "orders");
+
+        assertThatCode(() -> EtlTaskValidation.rejectSelfRead(task, source, target))
+                .doesNotThrowAnyException();
+    }
+
+    /**
+     * PostgreSQL 的默认 schema 通常是 public，不同用户可能仍是同一个 schema；这里必须
+     * 保持保守，避免把真实的自我覆盖放行。
+     */
+    @Test
+    void twoPostgresUsersWithoutSchemaStillCountAsTheSamePublicSchema() {
+        DatabaseConfig source = postgresConfig("app_owner");
+        DatabaseConfig target = postgresConfig("app_clean");
+        EtlTask task = task("SELECT * FROM orders", "orders");
+
+        assertThatThrownBy(() -> EtlTaskValidation.rejectSelfRead(task, source, target))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.same.table");
+    }
+
+    @Test
+    void theSameOracleUserIsStillASelfRead() {
+        DatabaseConfig source = oracleConfig("app_owner");
+        DatabaseConfig target = oracleConfig("app_owner");
+        EtlTask task = task("SELECT * FROM orders", "orders");
+
+        assertThatThrownBy(() -> EtlTaskValidation.rejectSelfRead(task, source, target))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.same.table");
+    }
+
     /** 配置导入装出来的任务不走保存校验：运行路径必须自己拒绝同一个连接行。 */
     @Test
     void theRunPathRejectsTheSameConnectionRowEvenWithoutTableOverlap() {
@@ -110,6 +170,46 @@ class EtlTaskValidationTest {
         task.setSourceSql(sql);
         task.setTargetTable(targetTable);
         return task;
+    }
+
+    private static DatabaseConfig oracleConfig(String username) {
+        DatabaseConfig config = new DatabaseConfig();
+        config.setType(DatabaseType.ORACLE);
+        config.setHost("localhost");
+        config.setPort(1521);
+        config.setDatabaseName("ORCL");
+        config.setUsername(username);
+        return config;
+    }
+
+    private static DatabaseConfig db2Config(String username) {
+        DatabaseConfig config = new DatabaseConfig();
+        config.setType(DatabaseType.DB2);
+        config.setHost("localhost");
+        config.setPort(50000);
+        config.setDatabaseName("SAMPLE");
+        config.setUsername(username);
+        return config;
+    }
+
+    private static DatabaseConfig hanaConfig(String username) {
+        DatabaseConfig config = new DatabaseConfig();
+        config.setType(DatabaseType.HANA);
+        config.setHost("localhost");
+        config.setPort(30015);
+        config.setDatabaseName("HDB");
+        config.setUsername(username);
+        return config;
+    }
+
+    private static DatabaseConfig postgresConfig(String username) {
+        DatabaseConfig config = new DatabaseConfig();
+        config.setType(DatabaseType.POSTGRESQL);
+        config.setHost("localhost");
+        config.setPort(5432);
+        config.setDatabaseName("shop");
+        config.setUsername(username);
+        return config;
     }
 
     private static DatabaseConfig config(String host) {

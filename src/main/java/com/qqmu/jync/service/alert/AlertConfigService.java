@@ -44,7 +44,10 @@ public class AlertConfigService {
     public static final long SINGLETON_ID = 1L;
 
     public static final int DEFAULT_COOLDOWN_MINUTES = 30;
-    public static final int MIN_COOLDOWN_MINUTES = 5;
+    /** 0 means "announce once and on recovery" — no repeat while the fault persists. */
+    public static final int MIN_COOLDOWN_MINUTES = 0;
+    /** The shortest repeat interval; 1–4 minutes is neither "off" nor past the old floor. */
+    public static final int MIN_REPEAT_MINUTES = 5;
     public static final int MAX_COOLDOWN_MINUTES = 1440;
 
     /** Long enough for a real webhook URL; short enough not to store an unbounded blob. */
@@ -229,7 +232,7 @@ public class AlertConfigService {
         }
         int cooldown = form.getCooldownMinutes() == null
                 ? DEFAULT_COOLDOWN_MINUTES : form.getCooldownMinutes();
-        if (cooldown < MIN_COOLDOWN_MINUTES || cooldown > MAX_COOLDOWN_MINUTES) {
+        if (!validCooldown(cooldown)) {
             throw new IllegalArgumentException("error.alert.cooldown");
         }
         String language = normalizeLanguage(form.getLanguage());
@@ -429,6 +432,12 @@ public class AlertConfigService {
         return config == null ? null : decryptOrNull(config.getSmtpPassword());
     }
 
+    /** 0 (first alert + recovery only) or a repeat interval of at least five minutes. */
+    private static boolean validCooldown(int cooldown) {
+        return cooldown == 0
+                || (cooldown >= MIN_REPEAT_MINUTES && cooldown <= MAX_COOLDOWN_MINUTES);
+    }
+
     private static String requireShortField(String value, String errorKey) {
         String trimmed = trimToNull(value);
         if (trimmed != null && trimmed.length() > MAX_EMAIL_FIELD_LENGTH) {
@@ -510,7 +519,7 @@ public class AlertConfigService {
 
         int cooldown = config.getCooldownMinutes() == null
                 ? DEFAULT_COOLDOWN_MINUTES : config.getCooldownMinutes();
-        if (cooldown < MIN_COOLDOWN_MINUTES || cooldown > MAX_COOLDOWN_MINUTES) {
+        if (!validCooldown(cooldown)) {
             throw new IllegalArgumentException("error.alert.cooldown");
         }
         config.setCooldownMinutes(cooldown);

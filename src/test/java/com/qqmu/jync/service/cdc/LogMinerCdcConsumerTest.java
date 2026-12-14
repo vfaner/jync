@@ -349,6 +349,46 @@ class LogMinerCdcConsumerTest {
                 eq("SCN"), org.mockito.ArgumentMatchers.anyLong());
     }
 
+    @Test
+    void aStorageOnlyDdlDoesNotOpenAPendingTaskOrRaiseTheSkippedCounter() throws Exception {
+        Project project = project(11L);
+        SyncLockService.LockHandle lock = boundedLock(20);
+        SyncContext ctx = SyncContext.builder().project(project)
+                .config(new SyncConfig())
+                .sourceConfig(new DatabaseConfig()).sourceSchema("SRC").build();
+        CdcPositionStore positionStore = mock(CdcPositionStore.class);
+        when(positionStore.find(11L)).thenReturn(Optional.of(scnPosition(11L, 100L)));
+        SyncStateWriter stateWriter = mock(SyncStateWriter.class);
+        DataSourceManager dataSourceManager = mock(DataSourceManager.class);
+        Connection sourceConn = mock(Connection.class);
+        Statement probeStmt = mock(Statement.class);
+        ResultSet emptyRs = mock(ResultSet.class);
+        when(emptyRs.next()).thenReturn(false);
+        when(probeStmt.executeQuery(anyString())).thenReturn(emptyRs);
+        when(sourceConn.createStatement()).thenReturn(probeStmt);
+        when(dataSourceManager.getConnection(any())).thenReturn(sourceConn);
+        Timestamp now = new Timestamp(System.currentTimeMillis());
+        FakeSession session = new FakeSession(List.of(
+                new LogMinerSession.Row("rs1", 101L, "DDL", "SRC", "ORDERS",
+                        "ALTER TABLE \"SRC\".\"ORDERS\" SHRINK SPACE CHECK", now, 0)));
+        SyncProperties properties = new SyncProperties();
+        properties.getCdc().setReconnectBackoffMs(1L);
+        properties.getCdc().setReconnectBackoffMaxMs(1L);
+        properties.getCdc().getLogminer().setIdlePollMs(1);
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+
+        LogMinerCdcConsumer consumer = new LogMinerCdcConsumer(project, lock, ctx,
+                positionStore, mock(CdcBaselineService.class), mock(SyncTaskStore.class),
+                stateWriter, dataSourceManager, stats, properties,
+                (c, s, b) -> session);
+        Thread t = new Thread(consumer);
+        t.start();
+        t.join(5_000);
+
+        verify(stateWriter, never()).recordSkippedDdl(anyLong(), any(), any(), any(), any());
+        assertThat(stats.getSkippedDdl()).isZero();
+    }
+
     /** Lock that allows {@code grants} renews, then reports the least lost. */
     private static SyncLockService.LockHandle boundedLock(int grants) {
         java.util.concurrent.atomic.AtomicInteger remaining =
