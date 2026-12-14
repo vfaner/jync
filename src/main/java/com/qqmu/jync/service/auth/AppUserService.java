@@ -152,8 +152,8 @@ public class AppUserService implements UserDetailsService {
      * @throws IllegalArgumentException with a message-bundle key, so the page can render it in
      *     the user's language rather than showing an English sentence from the server
      */
-    @Transactional
     /** Re-checks the signed-in account's password (TOTP enrolment and disable). */
+    @Transactional(readOnly = true)
     public boolean matchesPassword(String username, String raw) {
         return username != null && raw != null && !raw.isEmpty()
                 && repository.findByUsername(username)
@@ -161,6 +161,7 @@ public class AppUserService implements UserDetailsService {
                         .orElse(false);
     }
 
+    @Transactional
     public void changeOwnPassword(String username, String currentPassword, String newPassword,
                                   String confirmPassword) {
         AppUser user = repository.findByUsername(username)

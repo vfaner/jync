@@ -682,6 +682,22 @@ class LogMinerSessionTest {
     }
 
     @Test
+    void anIdlePollWithAPersistedFloorSkipsTheTransactionCatalogScan() throws SQLException {
+        Connection conn = mock(Connection.class);
+        MiningDialect dialect = mock(MiningDialect.class);
+        when(dialect.highWaterScn(conn)).thenReturn(1_000L);
+
+        LogMinerSession session = LogMinerSession.open(conn, conn, 1_000L, 100, dialect,
+                900L, null);
+
+        assertThat(session.isIdle()).isTrue();
+        assertThat(session.safeResumeScn()).isEqualTo(1_000L);
+        verify(dialect, never()).oldestActiveTransactionScn(conn);
+        verify(dialect, never()).prepareSession(conn);
+        verify(dialect, never()).startMining(any(), any(), anyLong(), anyLong());
+    }
+
+    @Test
     void anIdlePollStillCarriesTheOpenTransactionFileFloor() throws SQLException {
         // No commit happened since the anchor, but a transaction opened at 900 can still
         // commit later; its DML predates startScn and needs the floor persisted now.

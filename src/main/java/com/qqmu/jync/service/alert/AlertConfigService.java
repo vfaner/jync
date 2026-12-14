@@ -531,8 +531,16 @@ public class AlertConfigService {
         if (url != null) {
             validateUrl(url);
         }
-        if (config.isEnabled() && url == null) {
+        if (config.isEnabled() && url == null && !config.emailEnabledOrFalse()) {
             throw new IllegalArgumentException("error.alert.url.required");
+        }
+        String signSecret = decryptOrNull(config.getWebhookSignSecret());
+        if (signSecret != null && signSecret.length() > 256) {
+            throw new IllegalArgumentException("error.alert.sign.secretTooLong");
+        }
+        if (config.getWebhookMessageTemplate() != null
+                && config.getWebhookMessageTemplate().length() > 1000) {
+            throw new IllegalArgumentException("error.alert.templateTooLong");
         }
 
         // Email channel: same lenience as the webhook — normalize what a hand-edited package

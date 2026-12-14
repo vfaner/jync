@@ -197,11 +197,14 @@ public class SupportApiController {
     public ResponseEntity<Map<String, Object>> reattach(@PathVariable String id,
             @RequestParam(name = "since", defaultValue = "0") long since) {
         String username = AccessGuard.current().username();
-        // The page is back: the answer is still wanted.
+        var snapshot = runs.snapshot(id, username, since);
+        if (snapshot.isEmpty()) {
+            // Unknown or someone else's run: never touch its detach-cancel timer.
+            return ResponseEntity.notFound().build();
+        }
+        // The owner is back: the answer is still wanted.
         clearPendingCancel(id);
-        return runs.snapshot(id, username, since)
-                .map(snapshot -> ResponseEntity.ok(snapshotBody(snapshot)))
-                .orElseGet(() -> ResponseEntity.notFound().build());
+        return ResponseEntity.ok(snapshotBody(snapshot.get()));
     }
 
     private static Map<String, Object> snapshotBody(SupportRunStore.Snapshot snapshot) {

@@ -438,14 +438,17 @@ public class ConfigExportService {
                 config.getFormat(), config.getCategories(), config.getCooldownMinutes(),
                 config.getLanguage(), config.getEmailEnabled(), config.getSmtpHost(),
                 config.getSmtpPort(), config.getSmtpSecurity(), config.getSmtpUsername(),
-                config.getSmtpPassword(), config.getEmailFrom(), config.getEmailRecipients());
+                config.getSmtpPassword(), config.getEmailFrom(), config.getEmailRecipients(),
+                config.getWebhookSignSecret(), config.getWebhookMessageTemplate(),
+                config.getCompletionEvents());
     }
 
     /** An installation that never opened the alerting page still exports a usable default. */
     private static ConfigPackageDtos.AlertConfigDto defaultAlertConfig() {
         return new ConfigPackageDtos.AlertConfigDto(false, null,
                 com.qqmu.jync.model.AlertWebhookFormat.GENERIC, null, 30,
-                AlertConfig.LANGUAGE_ZH_CN, null, null, null, null, null, null, null, null);
+                AlertConfig.LANGUAGE_ZH_CN, null, null, null, null, null, null, null, null,
+                null, null, null);
     }
 
     private static ConfigPackageDtos.OaAuthConfigDto toDto(OaAuthConfig config) {

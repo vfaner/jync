@@ -133,7 +133,7 @@ public class SqlRedoParser {
                     + columns.size() + " vs " + values.size());
         }
         Map<String, Integer> types = binding.typeByColumn();
-        Map<String, Object> row = new LinkedHashMap<>();
+        Map<String, Object> row = binding.rowSchema().newRow();
         for (int i = 0; i < columns.size(); i++) {
             String col = columns.get(i);
             Integer sqlType = types.get(col);
@@ -175,7 +175,7 @@ public class SqlRedoParser {
         // string. The target JDBC driver can usually coerce a String for unchanged
         // columns; throwing would poison the whole UPDATE even when SET is clean.
         Map<String, String> whereCols = parseWhereColumns(wherePart);
-        Map<String, Object> row = new LinkedHashMap<>();
+        Map<String, Object> row = binding.rowSchema().newRow();
         for (Map.Entry<String, String> e : whereCols.entrySet()) {
             String col = e.getKey();
             if ("ROWID".equals(col)) {
@@ -202,7 +202,7 @@ public class SqlRedoParser {
         }
         // Capture the WHERE image's PK values BEFORE the SET overrides them: a statement
         // that moves the primary key must tell the consumer which key to delete.
-        Map<String, Object> previousKey = new LinkedHashMap<>();
+        Map<String, Object> previousKey = binding.keyRowSchema().newRow();
         for (String pk : binding.pkNames()) {
             if (row.containsKey(pk)) {
                 previousKey.put(pk, row.get(pk));
@@ -313,7 +313,7 @@ public class SqlRedoParser {
         Map<String, String> whereCols = parseWhereColumns(wherePart);
 
         Map<String, Integer> types = binding.typeByColumn();
-        Map<String, Object> row = new LinkedHashMap<>();
+        Map<String, Object> row = binding.keyRowSchema().newRow();
         for (String pk : binding.pkNames()) {
             String value = whereCols.get(pk);
             if (value == null) {

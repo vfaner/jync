@@ -56,6 +56,19 @@ class SessionLimitServiceTest {
         assertThat(first).isNotNull();
     }
 
+    @Test
+    void unlimitedCapStillRegistersSessionsForPasswordResetEviction() {
+        SecurityPolicyService policyService = mock(SecurityPolicyService.class);
+        when(policyService.policy()).thenReturn(policy(0));
+        SessionLimitService service = new SessionLimitService(policyService);
+        HttpSession alive = session();
+        service.onLogin(alive, "admin");
+
+        service.forgetUser("admin", null);
+
+        verify(alive).invalidate();
+    }
+
     /** 被顶掉的旧会话要留下审计痕迹（等保叙事：会话事件可追溯）。 */
     @Test
     void preemptingAnOlderSessionIsAudited() {

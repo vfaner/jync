@@ -543,7 +543,8 @@ public class ConfigImportService {
             aiProviders.save(provider);
         }
 
-        saveAlertConfig(content.alertConfig(), secrets.alertWebhook, secrets.alertSmtpPassword);
+        saveAlertConfig(content.alertConfig(), secrets.alertWebhook,
+                secrets.alertWebhookSignSecret, secrets.alertSmtpPassword);
         saveOaAuthConfig(content.oaAuthConfig(), secrets.oaSecret);
 
         int[] userCounts = mergeUsers(content.users());
@@ -869,6 +870,8 @@ public class ConfigImportService {
         }
         secrets.alertWebhook = translator.toTargetKey(content.alertConfig().webhookUrl(),
                 sourcePassword, sourceSalt);
+        secrets.alertWebhookSignSecret = translator.toTargetKey(
+                content.alertConfig().webhookSignSecret(), sourcePassword, sourceSalt);
         // Same credential rule as the webhook: the SMTP password travels as ciphertext under
         // the package's key and is re-encrypted under this instance's before it can be used.
         secrets.alertSmtpPassword = translator.toTargetKey(
@@ -879,7 +882,7 @@ public class ConfigImportService {
     }
 
     private void saveAlertConfig(ConfigPackageDtos.AlertConfigDto dto, String webhook,
-                                 String smtpPassword) {
+                                 String webhookSignSecret, String smtpPassword) {
         AlertConfig config = alertConfig.findById(SINGLETON_ID).orElseGet(() -> {
             // The singleton's id is assigned by hand; there is no sequence to generate it.
             AlertConfig fresh = new AlertConfig();
@@ -888,6 +891,9 @@ public class ConfigImportService {
         });
         config.setEnabled(dto.enabled());
         config.setWebhookUrl(webhook);
+        config.setWebhookSignSecret(webhookSignSecret);
+        config.setWebhookMessageTemplate(dto.webhookMessageTemplate());
+        config.setCompletionEvents(dto.completionEvents());
         config.setFormat(dto.format());
         config.setCategories(dto.categories());
         config.setCooldownMinutes(dto.cooldownMinutes());
@@ -1176,6 +1182,7 @@ public class ConfigImportService {
         private final Map<Long, String> migrationApiKey = new HashMap<>();
         private final Map<Long, String> aiApiKey = new HashMap<>();
         private String alertWebhook;
+        private String alertWebhookSignSecret;
         private String alertSmtpPassword;
         private String oaSecret;
     }

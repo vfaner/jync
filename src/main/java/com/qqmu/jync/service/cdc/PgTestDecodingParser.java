@@ -2,8 +2,10 @@ package com.qqmu.jync.service.cdc;
 
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -67,6 +69,10 @@ public final class PgTestDecodingParser {
     private static final Pattern TYPE_MODIFIER = Pattern.compile("\\([^)]*\\)");
     private static final Pattern TYPE_WHITESPACE = Pattern.compile("\\s+");
     private static final Map<String, String> TYPE_NAMES = new ConcurrentHashMap<>();
+    /** Shared compact row schemas keyed by ordered column names; bounded like TYPE_NAMES. */
+    private static final int SCHEMA_CACHE_MAX = 128;
+    private static final Map<List<String>, CompactRow.RowSchema> ROW_SCHEMAS =
+            new ConcurrentHashMap<>();
 
     /** "new-tuple:" starts the new image of an UPDATE that logged the old tuple. */
     private static final String NEW_TUPLE_MARKER = "new-tuple:";
@@ -489,9 +495,23 @@ public final class PgTestDecodingParser {
      * in one image — the whole payload for INSERT/DELETE, and the already-split
      * {@code old-key:} / {@code new-tuple:} segments for an UPDATE.
      */
+    private static CompactRow.RowSchema schemaFor(List<String> names) {
+        CompactRow.RowSchema schema = ROW_SCHEMAS.get(names);
+        if (schema == null) {
+            List<String> key = List.copyOf(names);
+            schema = new CompactRow.RowSchema(key);
+            if (ROW_SCHEMAS.size() >= SCHEMA_CACHE_MAX) {
+                ROW_SCHEMAS.clear();
+            }
+            ROW_SCHEMAS.put(key, schema);
+        }
+        return schema;
+    }
+
     static Map<String, Object> parseColumns(String payload) {
         String body = payload;
-        Map<String, Object> row = new LinkedHashMap<>();
+        List<String> names = new ArrayList<>();
+        List<Object> values = new ArrayList<>();
         int i = 0;
         int n = body.length();
         while (i < n) {
@@ -611,7 +631,12 @@ public final class PgTestDecodingParser {
             if (value instanceof String s) {
                 value = coerceByType(s, type);
             }
-            row.put(name, value);
+            names.add(name);
+            values.add(value);
+        }
+        Map<String, Object> row = schemaFor(names).newRow();
+        for (int j = 0; j < names.size(); j++) {
+            row.put(names.get(j), values.get(j));
         }
         return row;
     }

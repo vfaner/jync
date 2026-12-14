@@ -381,6 +381,10 @@ public class EtlWorkflowService {
                 tasks.findById(node.getTaskId()).ifPresent(task -> {
                     if (task.getCronExpression() != null && !task.getCronExpression().isBlank()) {
                         task.setCronExpression(null);
+                        // Enabled without a cron is an invalid task row (the editor refuses
+                        // to save it); the workflow now owns the schedule, so mark the task
+                        // stopped as well.
+                        task.setEnabled(false);
                         tasks.save(task);
                         events.publishEvent(new EtlTaskChangedEvent(task.getId(), false));
                     }

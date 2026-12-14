@@ -28,6 +28,13 @@ class DiagnosticRedactorTest {
     }
 
     @Test
+    void redactsSm4VersionedEncryptedPayloads() {
+        String out = redactor.redact("passwordEnc=enc:sm4:DEADBEEF+/123=");
+        assertThat(out).doesNotContain("DEADBEEF+/123=", "sm4:DEADBEEF");
+        assertThat(out).contains("enc:<redacted>");
+    }
+
+    @Test
     void redactsBearerTokens() {
         String out = redactor.redact("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig");
         assertThat(out).doesNotContain("eyJhbGci", "payload.sig");

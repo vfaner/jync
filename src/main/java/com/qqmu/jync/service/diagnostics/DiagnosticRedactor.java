@@ -48,7 +48,7 @@ public class DiagnosticRedactor {
                     + "|authorization)=)[^&\\s]+");
 
     private static final Pattern ENCRYPTED = Pattern.compile(
-            "(?i)\\benc:[A-Za-z0-9+/=_-]+");
+            "(?i)\\benc:(?:sm4:)?[A-Za-z0-9+/=_-]+");
 
     /**
      * The whole assignment disappears, keyword included. Keeping the keyword would leak it

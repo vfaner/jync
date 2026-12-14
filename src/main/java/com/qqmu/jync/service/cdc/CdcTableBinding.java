@@ -67,6 +67,9 @@ public final class CdcTableBinding {
     private volatile boolean[] pkColumnFlags;
     /** Case-insensitive column lookup, cached: the MQ codec canonicalizes every cell. */
     private volatile Map<String, ColumnMeta> columnByUpperName;
+    /** Shared deterministic row layout for compact buffered rows. */
+    private volatile CompactRow.RowSchema rowSchema;
+    private volatile CompactRow.RowSchema keyRowSchema;
 
     private CdcTableBinding(String database, String table, TableMeta meta, String targetTable,
                             Map<String, String> charsetByUpperColumn,
@@ -117,6 +120,26 @@ public final class CdcTableBinding {
 
     public List<String> pkNames() {
         return meta.getPrimaryKeys();
+    }
+
+    /** Column-order schema shared by every row of this binding. */
+    CompactRow.RowSchema rowSchema() {
+        CompactRow.RowSchema schema = rowSchema;
+        if (schema == null) {
+            schema = new CompactRow.RowSchema(columnNames());
+            rowSchema = schema;
+        }
+        return schema;
+    }
+
+    /** Key-column-only schema for buffered DELETE / pre-image key rows. */
+    CompactRow.RowSchema keyRowSchema() {
+        CompactRow.RowSchema schema = keyRowSchema;
+        if (schema == null) {
+            schema = new CompactRow.RowSchema(pkNames());
+            keyRowSchema = schema;
+        }
+        return schema;
     }
 
     /**

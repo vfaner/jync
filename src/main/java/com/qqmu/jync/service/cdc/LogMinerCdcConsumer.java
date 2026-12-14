@@ -1077,17 +1077,37 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
      */
     private static final int MAX_SQL_TABLE_FILTER = 900;
 
+    private volatile LogMinerSession.ContentsFilter cachedContentsFilter;
+    private volatile String cachedFilterOwner;
+    private volatile int cachedFilterContainer = -1;
+    private volatile java.util.Set<String> cachedFilterTables;
+
     private LogMinerSession.ContentsFilter contentsFilter() {
         String owner = ctx.getSourceSchema();
-        List<String> tables = List.of();
+        java.util.Set<String> selected = null;
         if (ctx.getConfig() != null && ctx.getConfig().isObjectSelectionExplicit()) {
-            java.util.Collection<String> selected = ctx.getConfig().getTables();
-            if (selected != null && !selected.isEmpty()
-                    && selected.size() <= MAX_SQL_TABLE_FILTER) {
-                tables = List.copyOf(selected);
-            }
+            selected = ctx.getConfig().getTables();
         }
-        return new LogMinerSession.ContentsFilter(owner, tables, ownConId);
+        LogMinerSession.ContentsFilter cached = cachedContentsFilter;
+        if (cached != null
+                && java.util.Objects.equals(cachedFilterOwner, owner)
+                && cachedFilterContainer == ownConId
+                && (cachedFilterTables == null
+                        ? selected == null : cachedFilterTables.equals(selected))) {
+            return cached;
+        }
+        List<String> tables = List.of();
+        if (selected != null && !selected.isEmpty()
+                && selected.size() <= MAX_SQL_TABLE_FILTER) {
+            tables = List.copyOf(selected);
+        }
+        LogMinerSession.ContentsFilter filter =
+                new LogMinerSession.ContentsFilter(owner, tables, ownConId);
+        cachedFilterOwner = owner;
+        cachedFilterContainer = ownConId;
+        cachedFilterTables = selected == null ? null : java.util.Set.copyOf(selected);
+        cachedContentsFilter = filter;
+        return filter;
     }
 
     private boolean matchesProjectTable(String owner, String table) {

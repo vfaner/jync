@@ -4,6 +4,9 @@ import java.util.List;
 import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.ApiToken;
@@ -20,4 +23,12 @@ public interface ApiTokenRepository extends JpaRepository<ApiToken, Long> {
     long countByRevokedFalse();
 
     long countByNameIgnoreCase(String name);
+
+    @Transactional
+    @Modifying
+    @Query("update ApiToken t set t.ownerUsername = :newName"
+            + " where t.ownerUsername = :oldName")
+    int renameOwner(@Param("oldName") String oldName, @Param("newName") String newName);
+
+    long countByOwnerUsername(String ownerUsername);
 }

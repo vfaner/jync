@@ -253,10 +253,15 @@ public class AiProviderService {
     private AiConnectionTestService.TestResult recordProbe(AiProvider provider) {
         AiConnectionTestService.TestResult result =
                 testService.test(provider, decryptKey(provider));
-        provider.setLastTestAt(Instant.now());
+        Instant at = Instant.now();
+        String message = abbreviate(result.getMessage());
+        // Keep the caller's instance consistent for a returned entity, but persist only
+        // the probe columns so a concurrent edit/disable made during the HTTP probe is not
+        // overwritten by a stale whole-row save.
+        provider.setLastTestAt(at);
         provider.setLastTestOk(result.isSuccess());
-        provider.setLastTestMessage(abbreviate(result.getMessage()));
-        repository.save(provider);
+        provider.setLastTestMessage(message);
+        repository.recordProbeResult(provider.getId(), at, result.isSuccess(), message);
         return result;
     }
 

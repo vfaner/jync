@@ -783,8 +783,9 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                 // an upsert alone would leave the old row behind forever.
                 if (before != null && hasKey(before, binding)
                         && CdcPrimaryKey.changed(before, image, binding)) {
-                    budget.add(before);
-                    tx.delete(binding, before);
+                    Map<String, Object> keyRow = keyRow(binding, before);
+                    budget.add(keyRow);
+                    tx.delete(binding, keyRow);
                 }
                 buffer(binding, image, operation);
                 return;
@@ -794,8 +795,9 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                     skipWithoutKey(binding, operation);
                     return;
                 }
-                budget.add(before);
-                tx.delete(binding, before);
+                Map<String, Object> keyRow = keyRow(binding, before);
+                budget.add(keyRow);
+                tx.delete(binding, keyRow);
                 return;
             default:
         }
@@ -825,14 +827,27 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         return image;
     }
 
+    private static Map<String, Object> keyRow(CdcTableBinding binding,
+                                              Map<String, Object> image) {
+        Map<String, Object> keyRow = binding.keyRowSchema().newRow();
+        for (String pk : binding.pkNames()) {
+            if (image.containsKey(pk)) {
+                keyRow.put(pk, image.get(pk));
+            }
+        }
+        return keyRow;
+    }
+
     private void buffer(CdcTableBinding binding, Map<String, Object> row,
                         Operation operation) {
         if (row == null || !hasKey(row, binding)) {
             skipWithoutKey(binding, operation);
             return;
         }
-        budget.add(row);
-        tx.upsert(binding, spiller().spill(binding, row));
+        Map<String, Object> stored = row instanceof CompactRow
+                ? row : binding.rowSchema().newRow(row);
+        budget.add(stored);
+        tx.upsert(binding, spiller().spill(binding, stored));
     }
 
     /** Whether the image carries every primary-key column — without it the row has no identity. */

@@ -1654,6 +1654,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         private final List<String> names;
         private final int[] indexes;
         private final ColumnMeta[] metas;
+        private final CompactRow.RowSchema schema;
         /** Normalized type name when the vendor normalizer applies; null otherwise. */
         private final String[] vendorNames;
 
@@ -1661,6 +1662,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             this.names = names;
             this.indexes = indexes;
             this.metas = metas;
+            this.schema = new CompactRow.RowSchema(names);
             this.vendorNames = new String[metas.length];
             for (int i = 0; i < metas.length; i++) {
                 String typeName = metas[i] == null ? null : metas[i].getTypeName();
@@ -1720,7 +1722,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         }
 
         Map<String, Object> read(ResultSet rs) throws SQLException {
-            Map<String, Object> row = new LinkedHashMap<>();
+            Map<String, Object> row = schema.newRow();
             for (int i = 0; i < names.size(); i++) {
                 String col = names.get(i);
                 int index = indexes[i];

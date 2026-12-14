@@ -87,14 +87,17 @@ public class AlertCompletionNotifier {
             if (!acquired[0]) {
                 return;
             }
+            // Trim before the disabled-channel early return: completion notices are off by
+            // default, and trimming only when a notice was actually sent let one entry per
+            // finished run accumulate forever.
+            if (lastSent.size() > 512) {
+                lastSent.entrySet().removeIf(e -> now - e.getValue() >= WINDOW_MS);
+            }
             AlertConfig config = configService.load();
             if (!config.isEnabled() || !config.completionEventsOrEmpty().contains(kind)) {
                 // Keep the reservation: repeated events are suppressed for one window even
                 // when the operator has this notice switched off.
                 return;
-            }
-            if (lastSent.size() > 512) {
-                lastSent.entrySet().removeIf(e -> now - e.getValue() >= WINDOW_MS);
             }
             Locale locale = config.alertLocale();
             // A short, human label ("基线完成", "ETL 完成") instead of the Open API's

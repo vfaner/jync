@@ -126,17 +126,38 @@ final class CdcTransactionBudget {
      * replaced by a small replay handle, so only in-memory payloads need estimating.
      */
     static long estimateBytes(Map<String, Object> row) {
+        if (row instanceof CompactRow compact) {
+            // Compact row: object + shared schema ref + values array header, much smaller
+            // than a hash map's per-entry nodes.
+            long size = 40L;
+            for (Object value : compact.values) {
+                if (value != CompactRow.ABSENT) {
+                    size += valueBytes(value);
+                }
+            }
+            Map<String, Object> overflow = compact.overflowEntries();
+            if (overflow != null) {
+                for (Object value : overflow.values()) {
+                    size += valueBytes(value);
+                }
+            }
+            return size;
+        }
         long size = 16L; // map entry overhead
         for (Object value : row.values()) {
-            if (value instanceof CharSequence text) {
-                size += 2L * text.length();
-            } else if (value instanceof byte[] binary) {
-                size += binary.length;
-            } else {
-                size += 32L;
-            }
+            size += valueBytes(value);
         }
         return size;
+    }
+
+    private static long valueBytes(Object value) {
+        if (value instanceof CharSequence text) {
+            return 2L * text.length();
+        }
+        if (value instanceof byte[] binary) {
+            return binary.length;
+        }
+        return 32L;
     }
 
     /** Fatal, non-transient: retrying replays the same transaction and cannot succeed. */

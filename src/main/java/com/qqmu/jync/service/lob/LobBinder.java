@@ -217,31 +217,40 @@ public final class LobBinder {
                     if (tracker != null) {
                         tracker.track(clob);
                     }
-                } else if (isUnicodeTextTarget(targetType)) {
-                    // SQL Server encodes setCharacterStream as the database codepage; an
-                    // NVARCHAR/NCHAR target would transliterate Chinese/emoji to '?'. Use
-                    // the Unicode stream so the non-Unicode and streamed paths agree.
-                    if (lob.length() > 0) {
-                        ps.setNCharacterStream(index, reader, lob.length());
-                    } else {
-                        ps.setNCharacterStream(index, reader);
-                    }
-                } else if (lob.length() > 0) {
-                    // The int overload on purpose: pgjdbc and the openGauss fork both throw
-                    // "not implemented" from setCharacterStream(int, Reader, long) — only the
-                    // int one reads the reader. A length above int range goes to the long
-                    // overload because no other driver can take it either way.
-                    // The reader stays open: the driver reads it at execute() time, and the
-                    // value's owner releases it (LobValue.release) after the batch runs.
-                    if (lob.length() <= Integer.MAX_VALUE) {
-                        ps.setCharacterStream(index, reader, (int) lob.length());
-                    } else {
-                        ps.setCharacterStream(index, reader, lob.length());
-                    }
                 } else {
-                    // Length 0 means "unknown" to the driver, which is exactly the case
-                    // for a one-shot value read from a result set. Stay open until execute().
-                    ps.setCharacterStream(index, reader);
+                    try {
+                        if (isUnicodeTextTarget(targetType)) {
+                            // SQL Server encodes setCharacterStream as the database codepage;
+                            // an NVARCHAR/NCHAR target would transliterate Chinese/emoji to
+                            // '?'. Use the Unicode stream so both paths agree.
+                            if (lob.length() > 0) {
+                                ps.setNCharacterStream(index, reader, lob.length());
+                            } else {
+                                ps.setNCharacterStream(index, reader);
+                            }
+                        } else if (lob.length() > 0) {
+                            // The int overload on purpose: pgjdbc and the openGauss fork both
+                            // throw "not implemented" from setCharacterStream(int, Reader,
+                            // long) — only the int one reads the reader. A length above int
+                            // range goes to the long overload.
+                            // The reader stays open on success: the driver reads it at
+                            // execute() time, and LobValue.release owns it after the batch.
+                            if (lob.length() <= Integer.MAX_VALUE) {
+                                ps.setCharacterStream(index, reader, (int) lob.length());
+                            } else {
+                                ps.setCharacterStream(index, reader, lob.length());
+                            }
+                        } else {
+                            // Length 0 means "unknown" to the driver (one-shot value read
+                            // from a result set). Stay open until execute().
+                            ps.setCharacterStream(index, reader);
+                        }
+                    } catch (SQLException | RuntimeException bindFailure) {
+                        // The driver did not take ownership of the stream; do not leak its
+                        // spill-file descriptor or live source stream.
+                        closeQuietly(reader);
+                        throw bindFailure;
+                    }
                 }
                 return true;
             }
@@ -266,12 +275,19 @@ public final class LobBinder {
                 if (tracker != null) {
                     tracker.track(blob);
                 }
-            } else if (lob.length() > 0) {
-                // The driver reads the stream at execute() time; closing it here would make
-                // every non-Oracle target fail with "Stream closed". LobValue.release owns it.
-                ps.setBinaryStream(index, stream, lob.length());
             } else {
-                ps.setBinaryStream(index, stream);
+                try {
+                    if (lob.length() > 0) {
+                        // The driver reads the stream at execute() time; closing it here
+                        // would make every non-Oracle target fail with "Stream closed".
+                        ps.setBinaryStream(index, stream, lob.length());
+                    } else {
+                        ps.setBinaryStream(index, stream);
+                    }
+                } catch (SQLException | RuntimeException bindFailure) {
+                    closeQuietly(stream);
+                    throw bindFailure;
+                }
             }
             return true;
         } catch (java.io.IOException e) {

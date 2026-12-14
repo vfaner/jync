@@ -60,10 +60,9 @@ public final class CdcRowMapper {
                     "binlog row has " + binlogRow.length + " cells but metadata has "
                             + plans.size() + " columns (stale binding after DDL?)");
         }
-        // Sized for the row image: the default 16-bucket map rehashed once on wider tables,
-        // and a transaction can hold thousands of these before it is flushed.
-        Map<String, Object> row = new LinkedHashMap<>(
-                Math.max(16, (int) (plans.size() / 0.75f) + 1));
+        // Shared-schema array row: a buffered transaction holds thousands of these, and
+        // the dense array avoids a per-column map entry.
+        Map<String, Object> row = binding.rowSchema().newRow();
         for (int i = 0; i < binlogRow.length; i++) {
             ColumnPlan plan = plans.get(i);
             row.put(plan.name(), mapValue(binlogRow[i], plan, stats));
@@ -85,11 +84,7 @@ public final class CdcRowMapper {
                             + plans.size() + " columns (stale binding after DDL?)");
         }
         boolean[] pkFlags = binding.pkColumnFlags();
-        // PK-only rows usually carry one to three cells but a composite key can carry more;
-        // a LinkedHashMap's ordering is never observed downstream (the fold and the binders
-        // look columns up by name), so the lighter map with room to spare avoids rehashing
-        // on the per-row delete/before-image path.
-        Map<String, Object> row = new java.util.HashMap<>(8);
+        Map<String, Object> row = binding.keyRowSchema().newRow();
         for (int i = 0; i < binlogRow.length; i++) {
             if (pkFlags[i]) {
                 ColumnPlan plan = plans.get(i);

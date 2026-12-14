@@ -1,11 +1,13 @@
 package com.qqmu.jync.repository;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.model.AiProvider;
@@ -30,4 +32,16 @@ public interface AiProviderRepository extends JpaRepository<AiProvider, Long> {
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("update AiProvider p set p.enabled = false where p.enabled = true")
     int disableAll();
+
+    /**
+     * Writes only the probe outcome, never the rest of the row: the HTTP probe runs outside
+     * any transaction for up to the provider timeout, and a whole-entity save afterwards
+     * would overwrite an edit or disable performed while the probe was in flight.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update AiProvider p set p.lastTestAt = :at, p.lastTestOk = :ok,"
+            + " p.lastTestMessage = :message where p.id = :id")
+    int recordProbeResult(@Param("id") Long id, @Param("at") Instant at,
+                          @Param("ok") boolean ok, @Param("message") String message);
 }

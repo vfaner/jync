@@ -46,6 +46,9 @@ public class ExternalSessionSignIn {
             new HttpSessionSecurityContextRepository();
 
     private final AdminAuditService auditService;
+    /** Optional so hand-built tests keep the one-arg constructor. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SessionLimitService sessionLimit;
     private final RequestCache requestCache = new HttpSessionRequestCache();
     private final SessionAuthenticationStrategy csrfStrategy =
             new CsrfAuthenticationStrategy(CSRF_TOKENS);
@@ -75,6 +78,9 @@ public class ExternalSessionSignIn {
         // and must not keep driving the authenticated one. Form login already does this through
         // the session-authentication strategy; this manual path has to ask for it.
         csrfStrategy.onAuthentication(authentication, request, response);
+        if (sessionLimit != null) {
+            sessionLimit.onLogin(request.getSession(false), username);
+        }
 
         auditService.record(AuditAction.LOGIN,
                 AuditDetail.of("audit.detail.loginVia", AuditOrigin.of(request),

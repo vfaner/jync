@@ -57,7 +57,7 @@ public class MfaGateFilter extends OncePerRequestFilter {
         boolean verified = session != null
                 && Boolean.TRUE.equals(session.getAttribute(SESSION_FLAG));
         String path = request.getRequestURI().substring(request.getContextPath().length());
-        if (verified || allowed(path)) {
+        if (verified || allowed(path, principal.isTotpEnrolled())) {
             filterChain.doFilter(request, response);
             return;
         }
@@ -72,14 +72,17 @@ public class MfaGateFilter extends OncePerRequestFilter {
         response.sendRedirect(request.getContextPath() + target);
     }
 
-    private static boolean allowed(String path) {
+    private static boolean allowed(String path, boolean totpEnrolled) {
         if (ALLOWED_PATHS.contains(path)) {
-            return true;
+            // An already-enrolled session must verify a code before it may open the
+            // enrolment page or POST start/confirm/disable: allowing those sub-paths let a
+            // password-only session replace its own secret and satisfy MFA by itself.
+            return !(totpEnrolled && path.equals(ENROL_PATH));
         }
         // Sub-paths of the enrol page only; a bare startsWith would also wave through
         // look-alikes such as /account/totpAnything.
         if (path.startsWith(ENROL_PATH + "/")) {
-            return true;
+            return !totpEnrolled;
         }
         return ALLOWED_PREFIXES.stream().anyMatch(path::startsWith);
     }

@@ -84,6 +84,11 @@ public final class CdcFanoutSink implements CdcEventStreamHandler.TransactionSin
             }
             copy.put(entry.getKey(), materialize(entry.getKey(), lob));
         }
+        if (copy == null && row instanceof CompactRow) {
+            // The fan-out transports use Java serialization with a strict class allow-list;
+            // CompactRow is an internal buffer representation, not a wire type.
+            copy = new LinkedHashMap<>(row);
+        }
         return copy == null ? row : copy;
     }
 

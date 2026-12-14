@@ -69,7 +69,15 @@ public final class PgOutputParser {
     private record Column(String name, int typeOid, boolean key) {
     }
 
-    private record Relation(String schema, String name, List<Column> columns) {
+    private record Relation(String schema, String name, List<Column> columns,
+                            CompactRow.RowSchema rowSchema, CompactRow.RowSchema keySchema) {
+        Relation(String schema, String name, List<Column> columns) {
+            this(schema, name, columns,
+                    new CompactRow.RowSchema(columns.stream().map(Column::name).toList()),
+                    new CompactRow.RowSchema(columns.stream().filter(Column::key)
+                            .map(Column::name).toList()));
+        }
+
         String qualified() {
             return schema == null || schema.isBlank() ? name : schema + "." + name;
         }
@@ -264,8 +272,10 @@ public final class PgOutputParser {
         // null (observed for DELETE with REPLICA IDENTITY DEFAULT); older/other builds
         // send only the key columns. Accept either shape and reject anything else.
         List<Column> columns;
+        CompactRow.RowSchema schema;
         if (count == relation.columns.size()) {
             columns = relation.columns;
+            schema = relation.rowSchema;
         } else {
             List<Column> keys = relation.columns.stream().filter(Column::key).toList();
             if (count != keys.size()) {
@@ -276,8 +286,9 @@ public final class PgOutputParser {
                                         + relation.columns.size()));
             }
             columns = keys;
+            schema = relation.keySchema;
         }
-        Map<String, Object> values = new LinkedHashMap<>(count * 2);
+        Map<String, Object> values = schema.newRow();
         Set<String> unchanged = new LinkedHashSet<>();
         for (int i = 0; i < count; i++) {
             Column column = columns.get(i);

@@ -115,6 +115,17 @@ class MfaPasswordPriorityTest {
     }
 
     @Test
+    void anEnrolledSessionCannotUseEnrolmentPathsToBypassOtp() throws Exception {
+        authenticate(principal(false, false, true, false));
+
+        MockHttpServletRequest sub = new MockHttpServletRequest("POST", "/account/totp/start");
+        MockHttpServletResponse subResponse = new MockHttpServletResponse();
+        new MfaGateFilter().doFilter(sub, subResponse, new MockFilterChain());
+
+        assertThat(subResponse.getRedirectedUrl()).endsWith("/login/otp");
+    }
+
+    @Test
     void thePasswordPageIsReachableUnderBothGates() throws Exception {
         authenticate(principal(true, false, true, false));
 

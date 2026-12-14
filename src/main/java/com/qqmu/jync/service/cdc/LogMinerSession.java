@@ -232,7 +232,13 @@ public class LogMinerSession implements AutoCloseable {
             if (sqlRedo == null) {
                 continue;
             }
-            String accumulated = accumulate(rsId, sqlRedo);
+            String accumulated;
+            if (pending.isEmpty() && endsComplete(sqlRedo)) {
+                // Most rows are one complete statement: skip the pending-map lookup/hash.
+                accumulated = sqlRedo;
+            } else {
+                accumulated = accumulate(rsId, sqlRedo);
+            }
             if (accumulated == null) {
                 continue;                                   // fragment only, wait for more
             }
@@ -341,16 +347,28 @@ public class LogMinerSession implements AutoCloseable {
                     + " log", startScn, pending.size(), pending.keySet());
             pending.clear();
         }
-        dialect.endMining(source);
+        // Close the open cursor handles BEFORE END_LOGMNR: Oracle's LogMiner view cannot be
+        // ended cleanly while a cursor on it is still open, and the finally guarantees the
+        // mining context is released even if a close throws.
         try {
-            rows.close();
-        } catch (SQLException e) {
-            log.debug("Closing V$LOGMNR_CONTENTS cursor quiet-failed: {}", e.getMessage());
-        }
-        try {
-            cursor.close();
-        } catch (SQLException e) {
-            log.debug("Closing mining prepared statement quiet-failed: {}", e.getMessage());
+            try {
+                if (rows != null) {
+                    rows.close();
+                }
+            } catch (SQLException | RuntimeException e) {
+                log.debug("Closing V$LOGMNR_CONTENTS cursor quiet-failed: {}", e.getMessage());
+            }
+            try {
+                cursor.close();
+            } catch (SQLException | RuntimeException e) {
+                log.debug("Closing mining prepared statement quiet-failed: {}", e.getMessage());
+            }
+        } finally {
+            try {
+                dialect.endMining(source);
+            } catch (RuntimeException e) {
+                log.debug("END_LOGMNR quiet-failed: {}", e.getMessage());
+            }
         }
     }
 
@@ -521,6 +539,14 @@ public class LogMinerSession implements AutoCloseable {
         // reach the normal polling state.
         if (dialect.waitsForArchives() && highWaterScn <= 0L) {
             return idle(source, startScn, dialect);
+        }
+        if (highWaterScn <= startScn && resumeFloorScn != null && resumeFloorScn > 0) {
+            // No commit happened since the anchor, and a persisted open-transaction floor
+            // already covers any transaction that started earlier. Any transaction starting
+            // now has START_SCN >= the anchor and is covered without a floor, so skip the
+            // V$TRANSACTION catalog scan on this idle poll.
+            return new LogMinerSession(source, startScn, startScn, startScn, null, null,
+                    dialect, null, true);
         }
         Long activeFloor = null;
         boolean activeKnown = true;

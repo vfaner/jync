@@ -63,18 +63,19 @@ final class CdcTransactionBuffer {
         Map<List<Object>, Map<String, Object>> buffered =
                 upserts.computeIfAbsent(binding, k -> new LinkedHashMap<>());
         Map<String, Object> existing = buffered.remove(key);
-        Map<String, Object> merged = new LinkedHashMap<>();
-        if (existing != null) {
-            merged.putAll(existing);
+        if (existing == null) {
+            // First image for this key: keep the producer's compact row as-is instead of
+            // copying it into a LinkedHashMap for the lifetime of the transaction.
+            buffered.put(key, row);
+            partialKeys(binding).add(key);
+            return;
         }
+        Map<String, Object> merged = binding.rowSchema().newRow(existing);
         merged.putAll(row);
         buffered.put(key, merged);
         // A key with no earlier entry has nothing to fill the omitted columns, so it stays
         // marked (update-only). An entry that was already full stays unmarked; a partial one
         // stays marked through the merge.
-        if (existing == null) {
-            partialKeys(binding).add(key);
-        }
     }
 
     void delete(CdcTableBinding binding, Map<String, Object> row) {

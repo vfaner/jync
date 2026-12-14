@@ -250,7 +250,12 @@ public final class ConfigPackageDtos {
                                  String smtpUsername,
                                  String smtpPassword,
                                  String emailFrom,
-                                 String emailRecipients) {
+                                 String emailRecipients,
+                                 // Fields added after the original alert DTO; nullable so
+                                 // packages written before them still parse.
+                                 String webhookSignSecret,
+                                 String webhookMessageTemplate,
+                                 String completionEvents) {
     }
 
     public record OaAuthConfigDto(boolean enabled,

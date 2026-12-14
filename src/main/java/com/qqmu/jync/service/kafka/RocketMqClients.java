@@ -93,6 +93,11 @@ public class RocketMqClients {
         try {
             consumer.subscribe(topic, tags == null || tags.isBlank() ? "*" : tags);
         } catch (Exception e) {
+            try {
+                consumer.shutdown();
+            } catch (RuntimeException ignored) {
+                // Best-effort cleanup of a consumer that never started.
+            }
             throw new IllegalStateException(clean(e, target), e);
         }
         return consumer;
@@ -115,6 +120,13 @@ public class RocketMqClients {
             producer.start();
             return producer;
         } catch (Exception e) {
+            try {
+                // start() may already have allocated the MQClientInstance / Netty threads
+                // before failing; without shutdown they leak for the life of the process.
+                producer.shutdown();
+            } catch (RuntimeException ignored) {
+                // Best-effort cleanup; the original failure is what the caller reports.
+            }
             throw new IllegalStateException(clean(e, target), e);
         }
     }

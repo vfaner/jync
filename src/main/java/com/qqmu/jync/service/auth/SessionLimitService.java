@@ -40,13 +40,13 @@ public class SessionLimitService implements HttpSessionListener {
             return;
         }
         int max = policy.policy().maxSessionsPerUser();
-        if (max <= 0) {
-            return;
-        }
         Deque<HttpSession> deque = sessions.computeIfAbsent(username, k -> new ArrayDeque<>());
         synchronized (deque) {
             deque.removeIf(s -> s.equals(session) || !isAlive(s));
-            while (deque.size() >= max) {
+            // Always register the session even when the cap is unlimited: forgetUser is
+            // the password-reset / role-change eviction path and must still see live
+            // sessions when maxSessionsPerUser is 0.
+            while (max > 0 && deque.size() >= max) {
                 HttpSession oldest = deque.pollFirst();
                 if (oldest != null && !oldest.equals(session)) {
                     try {

@@ -2,9 +2,12 @@ package com.qqmu.jync.service.cdc;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.ByteArrayOutputStream;
+import java.io.ObjectOutputStream;
 import java.io.Reader;
 import java.io.StringReader;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
@@ -66,6 +69,23 @@ class CdcFanoutSinkTest {
         assertThat(wire).containsEntry("id", 1L).containsEntry("payload", "a large value");
         // The original map is left untouched: the spiller still owns cleanup of its handle.
         assertThat(row.get("payload")).isInstanceOf(TextLob.class);
+    }
+
+    @Test
+    void aCompactRowIsCopiedToASerializableMapBeforePublishing() throws Exception {
+        CompactRow row = new CompactRow.RowSchema(List.of("id", "name")).newRow();
+        row.put("id", 1L);
+        row.put("name", "x");
+
+        Map<String, Object> wire = CdcFanoutSink.wireRow(row);
+
+        assertThat(wire).isNotSameAs(row)
+                .isInstanceOf(LinkedHashMap.class)
+                .containsEntry("id", 1L)
+                .containsEntry("name", "x");
+        try (ObjectOutputStream out = new ObjectOutputStream(new ByteArrayOutputStream())) {
+            out.writeObject(wire);
+        }
     }
 
     @Test

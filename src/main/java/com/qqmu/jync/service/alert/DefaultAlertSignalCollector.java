@@ -573,7 +573,12 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
                         new Object[]{cycle.minutesSinceProgress(),
                                 cycle.stuckThresholdMinutes()}, now));
             }
-            if (!projectService.isScheduled(id)) {
+            // Kafka/RocketMQ-source projects are long-lived consumers owned by their source
+            // manager, never Quartz jobs; treating isScheduled=false as "not running" raised
+            // a permanent false alarm on every healthy MQ-source project.
+            if (project.getSourceKindOrDefault()
+                    == com.qqmu.jync.model.SyncSourceKind.JDBC
+                    && !projectService.isScheduled(id)) {
                 events.add(new AlertEvent(AlertCategory.PROJECT_NOT_RUNNING, id,
                         project.getName(), "", "alert.detail.projectNotRunning",
                         new Object[0], now));

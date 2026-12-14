@@ -4892,7 +4892,9 @@ public class DataSyncService {
                 }
             }
             buffered.add(row);
-            bufferedBytes += rowBytes(row, sqlColumns);
+            if (segmentBytes > 0) {
+                bufferedBytes += rowBytes(row);
+            }
             row = newRow(spare);
             stats.read++;
             if (buffered.size() >= batchSize
@@ -4960,10 +4962,11 @@ public class DataSyncService {
     }
 
     /** Approximate heap bytes a buffered row carries for a byte-budget segment flush. */
-    private static long rowBytes(Map<String, Object> row, List<String> columns) {
+    private static long rowBytes(Map<String, Object> row) {
         long bytes = 0L;
-        for (String column : columns) {
-            Object value = row.get(column);
+        // The row map holds exactly the columns read for this load; iterating values avoids
+        // a hash lookup by column name for every cell.
+        for (Object value : row.values()) {
             if (value instanceof String text) {
                 bytes += text.length();
             } else if (value instanceof byte[] binary) {
@@ -5142,7 +5145,9 @@ public class DataSyncService {
                 }
             }
             buffered.add(row);
-            bufferedBytes += rowBytes(row, sqlColumns);
+            if (segmentBytes > 0) {
+                bufferedBytes += rowBytes(row);
+            }
             row = newRow(spare);
             stats.read++;
             if (buffered.size() >= batchSize
@@ -5715,7 +5720,9 @@ public class DataSyncService {
             // their CSV also accumulates in `rendered`; count both toward the segment
             // budget so a wide table cannot hold 64MB of CSV plus several times that in
             // row maps before flushing. Ordinary rows still hit the batch-size cap first.
-            bufferedBytes += rowBytes(row, copyColumns);
+            if (segmentBytes > 0) {
+                bufferedBytes += rowBytes(row);
+            }
             if (!latch.broken()) {
                 if (materialized) {
                     PgCopyRenderer.renderRow(row, copyColumns, copyTypes, line);

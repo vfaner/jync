@@ -518,6 +518,17 @@ class DefaultAlertSignalCollectorTest {
     }
 
     @Test
+    void aKafkaSourceProjectIsNotReportedAsNotScheduled() {
+        Project mq = project(2L, "orders-mq");
+        mq.setSourceKind(com.qqmu.jync.model.SyncSourceKind.KAFKA);
+        when(projectRepository.findByEnabledTrue()).thenReturn(List.of(mq));
+        when(cdcManager.strategyOf(any())).thenReturn(CaptureStrategy.POLLING);
+
+        assertThat(collect()).noneMatch(e -> e.category()
+                == com.qqmu.jync.model.AlertCategory.PROJECT_NOT_RUNNING);
+    }
+
+    @Test
     void aParkedCdcProjectIsReportedInsteadOfAMissingSchedule() {
         when(projectRepository.findByEnabledTrue()).thenReturn(List.of(project(1L, "orders")));
         when(cdcManager.strategyOf(any())).thenReturn(CaptureStrategy.LOGMINER_CDC);

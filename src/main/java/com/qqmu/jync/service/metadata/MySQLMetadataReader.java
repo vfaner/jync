@@ -214,7 +214,8 @@ public class MySQLMetadataReader extends GenericMetadataReader {
         if (cached != null && now - cached.loadedAt() < COMMENT_TTL_MS) {
             return cached.collations();
         }
-        Map<String, String> collations = readTableCollations(conn, key);
+        Map<String, String> collations = readTableCollations(
+                conn, catalog == null ? "" : catalog);
         putBounded(collationCache, key, new CollationCache(collations, now), now,
                 CollationCache::loadedAt);
         return collations;
@@ -252,7 +253,8 @@ public class MySQLMetadataReader extends GenericMetadataReader {
         if (cached != null && now - cached.loadedAt() < COMMENT_TTL_MS) {
             return cached.comments();
         }
-        Map<String, String> comments = readTableComments(conn, key);
+        Map<String, String> comments = readTableComments(
+                conn, catalog == null ? "" : catalog);
         putBounded(commentCache, key, new CommentCache(comments, now), now,
                 CommentCache::loadedAt);
         return comments;

@@ -107,7 +107,7 @@ public class SecurityPolicyService {
 
     private boolean boolValue(String key, boolean fallback) {
         return settings.findValue(key).map(String::trim).filter(v -> !v.isEmpty())
-                .map(v -> "true".equalsIgnoreCase(v) || "1".equals(v))
+                .flatMap(SystemSettingService::parseBoolean)
                 .orElse(fallback);
     }
 

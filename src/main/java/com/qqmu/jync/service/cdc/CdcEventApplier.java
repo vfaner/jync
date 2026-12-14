@@ -564,6 +564,7 @@ public final class CdcEventApplier {
         cleanse(binding, rows);
         CdcWritePlanCache.DeletePlan plan = plans.deletePlan(binding, targetConn);
         long started = System.nanoTime();
+        int batchLimit = currentBatchSize();
         try (PreparedStatement ps = targetConn.prepareStatement(plan.sql)) {
             JdbcUtil.applyQueryTimeout(ps, queryTimeoutSeconds);
             int inBatch = 0;
@@ -571,7 +572,7 @@ public final class CdcEventApplier {
                 JdbcRowMapper.bind(ps, row, plan.pkColumns, plan.types, ctx.getTargetDialect(),
                         null, plan.blobColumns);
                 ps.addBatch();
-                if (++inBatch >= currentBatchSize()) {
+                if (++inBatch >= batchLimit) {
                     ps.executeBatch();
                     inBatch = 0;
                 }
@@ -626,6 +627,7 @@ public final class CdcEventApplier {
                 && ctx.getTargetDialect().bindsBinaryLobAsBytes();
         // Bytes of materialized binary LOBs currently sitting in the JDBC batch.
         long pendingLobBytes = 0L;
+        int batchLimit = currentBatchSize();
         try (PreparedStatement ps = targetConn.prepareStatement(plan.sql)) {
             JdbcUtil.applyQueryTimeout(ps, queryTimeoutSeconds);
             int inBatch = 0;
@@ -644,7 +646,7 @@ public final class CdcEventApplier {
                         ctx.getTargetDialect(), lobTracker, plan.blobColumns);
                 ps.addBatch();
                 pendingLobBytes += rowLobBytes;
-                if (++inBatch >= currentBatchSize()) {
+                if (++inBatch >= batchLimit) {
                     ps.executeBatch();
                     lobTracker.releaseAll();
                     inBatch = 0;
@@ -667,6 +669,24 @@ public final class CdcEventApplier {
      */
     static long materializedBinaryBytes(Map<String, Object> row) {
         long total = 0L;
+        if (row instanceof CompactRow compact) {
+            for (Object value : compact.values) {
+                if (value instanceof LobValue lob && lob.kind() == LobValue.Kind.BINARY
+                        && lob.length() > 0L) {
+                    total += lob.length();
+                }
+            }
+            Map<String, Object> overflow = compact.overflowEntries();
+            if (overflow != null) {
+                for (Object value : overflow.values()) {
+                    if (value instanceof LobValue lob && lob.kind() == LobValue.Kind.BINARY
+                            && lob.length() > 0L) {
+                        total += lob.length();
+                    }
+                }
+            }
+            return total;
+        }
         for (Object value : row.values()) {
             if (value instanceof LobValue lob && lob.kind() == LobValue.Kind.BINARY
                     && lob.length() > 0L) {

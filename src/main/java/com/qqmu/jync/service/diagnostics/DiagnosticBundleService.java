@@ -379,9 +379,8 @@ public class DiagnosticBundleService {
 
     private List<Map<String, Object>> recentChanges() {
         List<Map<String, Object>> out = new ArrayList<>();
-        for (ChangeLog change : changeLogs.findAllByOrderByOccurredAtDesc(
-                PageRequest.of(0, RECENT_ROWS, Sort.by(Sort.Direction.DESC, "occurredAt")))
-                .getContent()) {
+        for (ChangeLog change : changeLogs.pageContentAll(
+                PageRequest.of(0, RECENT_ROWS))) {
             Map<String, Object> map = new LinkedHashMap<>();
             map.put("id", change.getId());
             map.put("projectId", change.getProjectId());
@@ -400,9 +399,8 @@ public class DiagnosticBundleService {
 
     private List<Map<String, Object>> recentAudits() {
         List<Map<String, Object>> out = new ArrayList<>();
-        for (AuditEvent event : audits.findAll(
-                PageRequest.of(0, RECENT_ROWS, Sort.by(Sort.Direction.DESC, "occurredAt")))
-                .getContent()) {
+        for (AuditEvent event : audits.pageContentAll(
+                PageRequest.of(0, RECENT_ROWS))) {
             Map<String, Object> map = new LinkedHashMap<>();
             map.put("id", event.getId());
             map.put("occurredAt", event.getOccurredAt());

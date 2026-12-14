@@ -60,6 +60,13 @@ public class UserAdminService {
     /** API 令牌在旧口令下签发：重置口令时随会话一并吊销（可选注入，缺省=不吊销）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ApiTokenService apiTokens;
+    /** Ownership migration also covers workflows, API tokens and webhooks (optional for tests). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.EtlWorkflowRepository etlWorkflows;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.ApiTokenRepository apiTokenRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.ApiWebhookRepository apiWebhookRepository;
 
     public UserAdminService(AppUserRepository users, ProjectRepository projects,
                             DatabaseConfigRepository databases, RedisTargetRepository redisTargets,
@@ -110,7 +117,10 @@ public class UserAdminService {
                 + etlTasks.countByOwnerUsername(username)
                 + etlBatches.countByOwnerUsername(username)
                 + migrationTasks.countByOwnerUsername(username)
-                + migrationConnections.countByOwnerUsername(username);
+                + migrationConnections.countByOwnerUsername(username)
+                + (etlWorkflows == null ? 0 : etlWorkflows.countByOwnerUsername(username))
+                + (apiTokenRepository == null ? 0 : apiTokenRepository.countByOwnerUsername(username))
+                + (apiWebhookRepository == null ? 0 : apiWebhookRepository.countByOwnerUsername(username));
     }
 
     /**
@@ -153,7 +163,10 @@ public class UserAdminService {
                 + etlTasks.renameOwner(oldName, newName)
                 + etlBatches.renameOwner(oldName, newName)
                 + migrationTasks.renameOwner(oldName, newName)
-                + migrationConnections.renameOwner(oldName, newName);
+                + migrationConnections.renameOwner(oldName, newName)
+                + (etlWorkflows == null ? 0 : etlWorkflows.renameOwner(oldName, newName))
+                + (apiTokenRepository == null ? 0 : apiTokenRepository.renameOwner(oldName, newName))
+                + (apiWebhookRepository == null ? 0 : apiWebhookRepository.renameOwner(oldName, newName));
     }
 
     /**
@@ -243,6 +256,9 @@ public class UserAdminService {
         users.saveAndFlush(user);
         audit.record(AuditAction.USER_ROLE, AuditDetail.of("audit.detail.userRole",
                 user.getUsername(), "@role:" + old.name(), "@role:" + role.name()), actor);
+        // The principal's authorities are captured at sign-in; revoke live sessions so a
+        // demoted administrator cannot keep using an admin page from the old session.
+        sessions.forgetUser(user.getUsername(), null);
         return new RoleOutcome(user.getUsername(), old, role);
     }
 

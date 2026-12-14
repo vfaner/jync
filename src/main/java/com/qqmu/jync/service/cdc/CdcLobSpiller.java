@@ -102,30 +102,56 @@ public final class CdcLobSpiller implements AutoCloseable {
             return row;
         }
         Set<String> keepInline = forceInline(binding);
-        for (Map.Entry<String, Object> entry : row.entrySet()) {
-            Object value = entry.getValue();
-            // Case-insensitive set: one contains() call, no per-cell uppercase allocation.
-            if (value instanceof LobValue || keepInline.contains(entry.getKey())) {
-                continue;
-            }
-            if (value instanceof String) {
-                String text = (String) value;
-                // UTF-8 is at most 3 bytes per UTF-16 code unit, so this O(1) bound decides
-                // the common short string without scanning it.
-                if (text.length() * 3L <= thresholdBytes) {
+        if (row instanceof CompactRow compact) {
+            String[] names = compact.schema.names;
+            for (int i = 0; i < compact.values.length; i++) {
+                Object value = compact.values[i];
+                if (value == CompactRow.ABSENT) {
                     continue;
                 }
-                if (LobBinder.utf8ByteLength(text) > thresholdBytes) {
-                    entry.setValue(spillText(text));
+                Object spilled = spilledValue(names[i], value, keepInline);
+                if (spilled != value) {
+                    compact.values[i] = spilled;
                 }
-            } else if (value instanceof byte[]) {
-                byte[] bytes = (byte[]) value;
-                if (bytes.length > thresholdBytes) {
-                    entry.setValue(spillBinary(bytes));
+            }
+            Map<String, Object> overflow = compact.overflowEntries();
+            if (overflow != null) {
+                for (Map.Entry<String, Object> entry : overflow.entrySet()) {
+                    Object spilled = spilledValue(entry.getKey(), entry.getValue(), keepInline);
+                    if (spilled != entry.getValue()) {
+                        entry.setValue(spilled);
+                    }
                 }
+            }
+            return row;
+        }
+        for (Map.Entry<String, Object> entry : row.entrySet()) {
+            Object spilled = spilledValue(entry.getKey(), entry.getValue(), keepInline);
+            if (spilled != entry.getValue()) {
+                entry.setValue(spilled);
             }
         }
         return row;
+    }
+
+    /** Returns the value to keep; a distinct instance means the caller must store it. */
+    private Object spilledValue(String key, Object value, Set<String> keepInline) {
+        // Case-insensitive set: one contains() call, no per-cell uppercase allocation.
+        if (value instanceof LobValue || keepInline.contains(key)) {
+            return value;
+        }
+        if (value instanceof String text) {
+            // UTF-8 is at most 3 bytes per UTF-16 code unit, so this O(1) bound decides the
+            // common short string without scanning it.
+            if (text.length() * 3L <= thresholdBytes) {
+                return value;
+            }
+            return LobBinder.utf8ByteLength(text) > thresholdBytes ? spillText(text) : value;
+        }
+        if (value instanceof byte[] bytes) {
+            return bytes.length > thresholdBytes ? spillBinary(bytes) : value;
+        }
+        return value;
     }
 
     private LobValue spillText(String text) {

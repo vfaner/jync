@@ -39,6 +39,10 @@ public interface AuditEventRepository extends Repository<AuditEvent, Long> {
 
     Page<AuditEvent> findAll(Pageable pageable);
 
+    /** Content-only newest window; avoids the full-table COUNT a Page return would run. */
+    @Query("select a from AuditEvent a order by a.occurredAt desc")
+    java.util.List<AuditEvent> pageContentAll(Pageable pageable);
+
     long count();
 
     /**
