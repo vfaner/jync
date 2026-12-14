@@ -74,19 +74,42 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
          */
         private final Map<List<Object>, Map<String, Object>> upserts = new LinkedHashMap<>();
         private final Map<List<Object>, Map<String, Object>> deletes = new LinkedHashMap<>();
+        /** Materialized views for the apply/fold phase; invalidated whenever the maps grow. */
+        private List<Map<String, Object>> upsertView;
+        private List<Map<String, Object>> deleteView;
 
         TableChange(CdcTableBinding binding) {
             this.binding = binding;
         }
 
-        /** Net upserts, ready to apply; each call returns a fresh list. */
+        /** Net upserts, ready to apply; cached because a folded transaction is read several times. */
         public List<Map<String, Object>> upserts() {
-            return new ArrayList<>(upserts.values());
+            if (upsertView == null) {
+                upsertView = new ArrayList<>(upserts.values());
+            }
+            return upsertView;
         }
 
-        /** Net deletes, ready to apply; each call returns a fresh list. */
+        /** Net deletes, ready to apply; cached because a folded transaction is read several times. */
         public List<Map<String, Object>> deletes() {
-            return new ArrayList<>(deletes.values());
+            if (deleteView == null) {
+                deleteView = new ArrayList<>(deletes.values());
+            }
+            return deleteView;
+        }
+
+        int upsertCount() {
+            return upserts.size();
+        }
+
+        int deleteCount() {
+            return deletes.size();
+        }
+
+        /** Drops cached materialized views after a row was folded into either map. */
+        void invalidateViews() {
+            upsertView = null;
+            deleteView = null;
         }
 
         boolean isEmpty() {
@@ -1119,6 +1142,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         change.deletes.remove(key);
         change.upserts.remove(key);
         change.upserts.put(key, row);
+        change.invalidateViews();
         budget.add(row);
     }
 
@@ -1127,6 +1151,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         change.upserts.remove(key);
         change.deletes.remove(key);
         change.deletes.put(key, row);
+        change.invalidateViews();
         budget.add(row);
     }
 

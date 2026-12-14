@@ -99,6 +99,12 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
     private volatile Connection currentSource;
     /** P0-2: second connection to CDB$ROOT when mining via a common user; null otherwise. */
     private volatile Connection currentMining;
+    /**
+     * Unpooled CDB$ROOT connection kept across poll cycles. Opening it per cycle paid a
+     * fresh login every poll even when nothing changed; a broken handle is dropped on the
+     * failed cycle and reopened by the normal retry path.
+     */
+    private volatile Connection cachedRootMining;
     private volatile LogMinerSession currentSession;
     /**
      * Oldest still-mineable SCN, sampled on a PURGED cycle while the source connection is
@@ -343,8 +349,20 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     stats.setConnected(false);
                 } finally {
                     closeQuietly(currentSession);
-                    closeQuietly(currentMining);
+                    Connection mining = currentMining;
                     currentMining = null;
+                    if (mining != null) {
+                        if (mining == cachedRootMining && lastFailure.get() == null) {
+                            // Healthy cycle: keep the unpooled CDB$ROOT connection so the
+                            // next poll does not pay a fresh login. END_LOGMNR already ran
+                            // in session.close(), so the connection is clean for reuse.
+                        } else {
+                            if (mining == cachedRootMining) {
+                                cachedRootMining = null;
+                            }
+                            closeQuietly(mining);
+                        }
+                    }
                     closeQuietly(currentSource);
                     currentSession = null;
                     currentSource = null;
@@ -477,8 +495,14 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
             }
         } finally {
             closeQuietly(currentSession);
-            closeQuietly(currentMining);
+            Connection mining = currentMining;
             currentMining = null;
+            Connection root = cachedRootMining;
+            cachedRootMining = null;
+            if (mining != null && mining != root) {
+                closeQuietly(mining);
+            }
+            closeQuietly(root);
             closeQuietly(currentSource);
             windowLogger.close();
             lock.close();
@@ -565,8 +589,22 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
             }
         }
         if (miningPlan == MiningPlan.ROOT) {
+            Connection cached = cachedRootMining;
+            if (cached != null) {
+                try {
+                    if (!cached.isClosed()) {
+                        currentMining = cached;
+                        return cached;
+                    }
+                } catch (SQLException ignored) {
+                    // Treat an unreadable handle as gone and reopen below.
+                }
+                cachedRootMining = null;
+                closeQuietly(cached);
+            }
             Connection mining = dataSourceManager.openOracleRootConnection(
                     ctx.getSourceConfig(), miningCdbName);
+            cachedRootMining = mining;
             currentMining = mining;
             return mining;
         }
@@ -896,9 +934,13 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
             // the session high-water, but remains capped at an open transaction's start SCN
             // so a later COMMIT can still be mined from the files holding its DML.
             // Lease first, like flushTransaction: a node that lost ownership mid-drain must
-            // not move the position the takeover node resumes from.
-            ctx.requireLease();
-            positionStore.advanceScn(projectId, session.safeResumeScn());
+            // not move the position the takeover node resumes from. A no-change idle session
+            // (no mining started, safe resume == anchor) has nothing new to persist: skip
+            // the extra lease renew and position write on idle polls.
+            if (!(session.isIdle() && session.safeResumeScn() == session.startScn())) {
+                ctx.requireLease();
+                positionStore.advanceScn(projectId, session.safeResumeScn());
+            }
         }
         return applied;
     }

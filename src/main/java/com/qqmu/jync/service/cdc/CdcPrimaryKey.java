@@ -27,8 +27,14 @@ final class CdcPrimaryKey {
 
     /** The row's PK tuple, canonicalized so binary primary keys compare by content. */
     static List<Object> of(Map<String, Object> row, CdcTableBinding binding) {
-        List<Object> key = new ArrayList<>(binding.pkNames().size());
-        for (String pk : binding.pkNames()) {
+        List<String> pkNames = binding.pkNames();
+        if (pkNames.size() == 1) {
+            // Most tables have a single-column PK; a singleton list keeps the folding key
+            // without allocating an ArrayList and its backing array for every buffered row.
+            return java.util.Collections.singletonList(comparable(row.get(pkNames.get(0))));
+        }
+        List<Object> key = new ArrayList<>(pkNames.size());
+        for (String pk : pkNames) {
             key.add(comparable(row.get(pk)));
         }
         return key;

@@ -2,9 +2,12 @@ package com.qqmu.jync.service.cdc;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -70,5 +73,21 @@ class MiningDialectsTest {
                     .contains("CURRENT_SCN")
                     .contains("V$RLOGFILE");
         }
+    }
+
+    @Test
+    void theFactoryCachesTheCapabilityProbePerJdbcUrl() throws SQLException {
+        Fixture fx = new Fixture();
+        DatabaseMetaData meta = mock(DatabaseMetaData.class);
+        when(fx.conn.getMetaData()).thenReturn(meta);
+        when(meta.getURL()).thenReturn("jdbc:oracle:thin:@db.example:1521/ORCL");
+        fx.supports(OracleLogMinerDialect.Q_VERIFY);
+        LogMinerSessionFactoryBean factory = new LogMinerSessionFactoryBean();
+
+        assertThat(factory.dialectFor(fx.conn)).isSameAs(OracleLogMinerDialect.INSTANCE);
+        assertThat(factory.dialectFor(fx.conn)).isSameAs(OracleLogMinerDialect.INSTANCE);
+
+        // The probe query runs once, not on every CDC poll cycle.
+        verify(fx.st, times(1)).executeQuery(OracleLogMinerDialect.Q_VERIFY);
     }
 }

@@ -5711,6 +5711,11 @@ public class DataSyncService {
             boolean materialized = !streamedColumns
                     || materializeCopyLobs(row, copyColumns, lobMaxBytes,
                             spillStore().directory());
+            // The rows stay referenced in `buffered` for the COPY-failure fallback while
+            // their CSV also accumulates in `rendered`; count both toward the segment
+            // budget so a wide table cannot hold 64MB of CSV plus several times that in
+            // row maps before flushing. Ordinary rows still hit the batch-size cap first.
+            bufferedBytes += rowBytes(row, copyColumns);
             if (!latch.broken()) {
                 if (materialized) {
                     PgCopyRenderer.renderRow(row, copyColumns, copyTypes, line);
@@ -5736,7 +5741,6 @@ public class DataSyncService {
                     latch.breakCopy("a streamed LOB value exceeds"
                             + " sync.pg-copy-stream-lob-max-bytes or is not replayable");
                     renderedBytes = 0L;
-                    bufferedBytes += rowBytes(row, copyColumns);
                     // In staging mode the fallback statement targets the (empty) staging
                     // table, so the spilled value simply binds there and the chunk still
                     // ends with the set-based merge. No reason to abandon staging.
@@ -5745,8 +5749,6 @@ public class DataSyncService {
                     log.warn("PG COPY disabled for project {}: {}", ctx.projectId(),
                             latch.breakReason());
                 }
-            } else {
-                bufferedBytes += rowBytes(row, copyColumns);
             }
             buffered.add(row);
             row = newRow(spare);

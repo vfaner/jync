@@ -1084,7 +1084,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
     private static long rowCount(List<CdcEventStreamHandler.TableChange> changes) {
         long rows = 0;
         for (CdcEventStreamHandler.TableChange tc : changes) {
-            rows += tc.upserts().size() + tc.deletes().size();
+            rows += tc.upsertCount() + tc.deleteCount();
         }
         return rows;
     }
