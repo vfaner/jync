@@ -1045,7 +1045,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                 tables = List.copyOf(selected);
             }
         }
-        return new LogMinerSession.ContentsFilter(owner, tables);
+        return new LogMinerSession.ContentsFilter(owner, tables, ownConId);
     }
 
     private boolean matchesProjectTable(String owner, String table) {

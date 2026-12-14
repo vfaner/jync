@@ -712,6 +712,15 @@ class LogMinerSessionTest {
                 .contains("ORDER BY CSCN, RS_ID");
         assertThat(sql.indexOf("UPPER(SEG_OWNER)"))
                 .isLessThan(sql.indexOf("ORDER BY CSCN"));
+
+        LogMinerSession.ContentsFilter cdb =
+                new LogMinerSession.ContentsFilter("app", List.of("orders"), 3);
+        String cdbSql = LogMinerSession.contentsQuery(23, false, cdb);
+        assertThat(cdbSql)
+                .contains("AND (SRC_CON_ID = ? OR SRC_CON_ID = 0 OR SRC_CON_ID IS NULL)");
+        // 11g has no SRC_CON_ID column at all.
+        assertThat(LogMinerSession.contentsQuery(11, false, cdb))
+                .doesNotContain("SRC_CON_ID = ?");
     }
 
     @Test
@@ -735,6 +744,31 @@ class LogMinerSessionTest {
         verify(cursor).setString(2, "APP");
         verify(cursor).setString(3, "ORDERS");
         verify(cursor).setString(4, "CUSTOMERS");
+        session.close();
+    }
+
+    @Test
+    void theContainerFilterBindsAfterOwnerAndTables() throws SQLException {
+        Connection conn = mock(Connection.class);
+        MiningDialect dialect = mock(MiningDialect.class);
+        PreparedStatement cursor = mock(PreparedStatement.class);
+        ResultSet rows = mock(ResultSet.class);
+        LogMinerSession.ContentsFilter filter =
+                new LogMinerSession.ContentsFilter("app", List.of("orders"), 3);
+        when(dialect.highWaterScn(conn)).thenReturn(2_000L);
+        when(dialect.logfilesCovering(conn, 1_000L)).thenReturn(List.of("/arch/1.log"));
+        when(dialect.contentsQuery(conn, filter))
+                .thenReturn("SELECT x WHERE AND (SRC_CON_ID = ?");
+        when(conn.prepareStatement("SELECT x WHERE AND (SRC_CON_ID = ?")).thenReturn(cursor);
+        when(cursor.executeQuery()).thenReturn(rows);
+
+        LogMinerSession session = LogMinerSession.open(conn, conn, 1_000L, 100, dialect,
+                null, filter);
+
+        verify(cursor).setLong(1, 1_000L);
+        verify(cursor).setString(2, "APP");
+        verify(cursor).setString(3, "ORDERS");
+        verify(cursor).setInt(4, 3);
         session.close();
     }
 

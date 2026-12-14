@@ -254,6 +254,11 @@ public class LogMinerSession implements AutoCloseable {
     private String accumulate(String rsId, String fragment) {
         StringBuilder buf = pending.get(rsId);
         if (buf == null) {
+            // Fast path: most statements fit one V$LOGMNR_CONTENTS row and end with ';'.
+            // Skip the throwaway StringBuilder + toString copy for the common case.
+            if (endsComplete(fragment)) {
+                return fragment;
+            }
             buf = new StringBuilder();
             pending.put(rsId, buf);
         }
@@ -390,8 +395,15 @@ public class LogMinerSession implements AutoCloseable {
     public static final class ContentsFilter {
         final String ownerUpper;
         final List<String> tablesUpper;
+        /** Source PDB CON_ID on a CDB (0 = non-CDB / unknown, no container predicate). */
+        final int containerId;
 
         public ContentsFilter(String owner, java.util.Collection<String> tables) {
+            this(owner, tables, 0);
+        }
+
+        public ContentsFilter(String owner, java.util.Collection<String> tables,
+                              int containerId) {
             this.ownerUpper = owner == null || owner.isBlank()
                     ? null : owner.toUpperCase(Locale.ROOT);
             if (tables == null || tables.isEmpty()) {
@@ -403,10 +415,11 @@ public class LogMinerSession implements AutoCloseable {
                         .distinct()
                         .toList();
             }
+            this.containerId = Math.max(containerId, 0);
         }
 
         boolean isEmpty() {
-            return ownerUpper == null && tablesUpper.isEmpty();
+            return ownerUpper == null && tablesUpper.isEmpty() && containerId <= 0;
         }
     }
 
@@ -443,6 +456,11 @@ public class LogMinerSession implements AutoCloseable {
                     sql.append(i == 0 ? "?" : ",?");
                 }
                 sql.append(')');
+            }
+            if (databaseMajorVersion >= 12 && filter.containerId > 0) {
+                // Mirror the Java-side CDB gate: keep rows from this container plus
+                // NULL/0 (non-CDB/legacy shapes), drop other PDBs' same-owner tables.
+                sql.append(" AND (SRC_CON_ID = ? OR SRC_CON_ID = 0 OR SRC_CON_ID IS NULL)");
             }
         }
         sql.append(Q_CONTENTS_FILTER);
@@ -593,6 +611,9 @@ public class LogMinerSession implements AutoCloseable {
                 }
                 for (String table : filter.tablesUpper) {
                     cursor.setString(index++, table);
+                }
+                if (filter.containerId > 0 && query.contains("AND (SRC_CON_ID = ?")) {
+                    cursor.setInt(index++, filter.containerId);
                 }
             }
             if (batchSize > 0) {
