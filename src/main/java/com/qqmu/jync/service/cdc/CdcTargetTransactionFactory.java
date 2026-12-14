@@ -57,10 +57,29 @@ public class CdcTargetTransactionFactory {
     private boolean scopedConnection;
     private volatile java.sql.Connection scopedTarget;
     private volatile boolean scopedBroken;
+    /**
+     * Oracle/PostgreSQL-sized multi-table transactions write JDBC targets table-parallel on
+     * one source slot (see {@link ParallelJdbcApplySession}). Disabled by default so tests
+     * and hand-built factories keep the single-connection path until explicitly enabled.
+     */
+    private boolean parallelApply;
+    private int parallelApplyWorkers = 1;
+    private volatile ParallelJdbcApplySession parallelSession;
+    private volatile SyncContext parallelSessionContext;
 
     /** Opt-in: hold one target JDBC connection for the consumer run, committing per tx. */
     public void setScopedConnection(boolean enabled) {
         this.scopedConnection = enabled;
+    }
+
+    /**
+     * Opt-in: apply a transaction's independent tables concurrently on worker connections.
+     * The source slot/position stay single; worker count above the connection pool simply
+     * queues or falls back to the sequential path.
+     */
+    public void setParallelApply(boolean enabled, int workers) {
+        this.parallelApply = enabled && workers > 1;
+        this.parallelApplyWorkers = Math.max(1, workers);
     }
 
     private java.sql.Connection scopedConnection(SyncContext ctx) throws SQLException {
@@ -74,11 +93,17 @@ public class CdcTargetTransactionFactory {
         return scopedTarget;
     }
 
-    /** Releases the run-scoped connection; called by the consumer manager on stop. */
+    /** Releases the run-scoped connections and apply workers; called on stop. */
     public void closeScoped() {
         java.sql.Connection current = scopedTarget;
         scopedTarget = null;
         closeQuietly(current);
+        ParallelJdbcApplySession session = parallelSession;
+        parallelSession = null;
+        parallelSessionContext = null;
+        if (session != null) {
+            session.close();
+        }
     }
 
     private static void closeQuietly(java.sql.Connection connection) {
@@ -228,6 +253,9 @@ public class CdcTargetTransactionFactory {
             return new KafkaCdcTargetTransaction(ctx, target,
                     kafkaClients.producer(target), stats, cleansersByTable);
         }
+        if (parallelApply && parallelApplyWorkers > 1) {
+            return parallelSession(ctx).openTransaction();
+        }
         if (scopedConnection) {
             return new JdbcCdcTargetTransaction(ctx, scopedConnection(ctx), stats,
                     queryTimeoutSeconds, writePlans(ctx), batchSize,
@@ -235,6 +263,21 @@ public class CdcTargetTransactionFactory {
         }
         return new JdbcCdcTargetTransaction(ctx, stats, queryTimeoutSeconds, writePlans(ctx),
                 batchSize);
+    }
+
+    private ParallelJdbcApplySession parallelSession(SyncContext ctx) {
+        ParallelJdbcApplySession session = parallelSession;
+        if (session != null && parallelSessionContext == ctx) {
+            return session;
+        }
+        synchronized (this) {
+            if (parallelSession == null || parallelSessionContext != ctx) {
+                parallelSession = new ParallelJdbcApplySession(ctx, stats, queryTimeoutSeconds,
+                        writePlans(ctx), batchSize, parallelApplyWorkers, scopedConnection);
+                parallelSessionContext = ctx;
+            }
+            return parallelSession;
+        }
     }
 
     /**

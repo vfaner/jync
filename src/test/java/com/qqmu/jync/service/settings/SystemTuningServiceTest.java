@@ -58,7 +58,7 @@ class SystemTuningServiceTest {
 
     @Test
     void baseValuesComeFromApplicationYmlAndAreNotOverriddenByDefault() {
-        assertThat(tuning.items()).hasSize(13)   // + sync.max-pool-size（AI 调并发时要连池一起调）
+        assertThat(tuning.items()).hasSize(15)   // + pool / CDC parallel apply（AI 调并发时要连池一起调）
                 .anySatisfy(item -> {
                     assertThat(item.key()).isEqualTo("sync.batch-size");
                     assertThat(item.value()).isEqualTo("500");
@@ -122,6 +122,26 @@ class SystemTuningServiceTest {
         assertThat(properties.getBatchSize()).isEqualTo(500);
         assertThat(rows).doesNotContainKey("sync.batch-size");
         verify(settings).removeValue("sync.batch-size");
+    }
+
+    @Test
+    void cdcParallelApplyParametersAreValidatedAppliedAndReset() {
+        tuning.apply(Map.of("sync.cdc.jdbc-parallel-apply", "false",
+                "sync.cdc.jdbc-parallel-apply-workers", "4"), List.of(), admin());
+        assertThat(properties.getCdc().isJdbcParallelApply()).isFalse();
+        assertThat(properties.getCdc().getJdbcParallelApplyWorkers()).isEqualTo(4);
+
+        assertThatThrownBy(() -> tuning.preview(
+                Map.of("sync.cdc.jdbc-parallel-apply-workers", "9"), List.of()))
+                .hasMessage("error.system.param.range");
+        assertThatThrownBy(() -> tuning.preview(
+                Map.of("sync.cdc.jdbc-parallel-apply-workers", "0"), List.of()))
+                .hasMessage("error.system.param.range");
+
+        tuning.apply(Map.of(), List.of("sync.cdc.jdbc-parallel-apply",
+                "sync.cdc.jdbc-parallel-apply-workers"), admin());
+        assertThat(properties.getCdc().isJdbcParallelApply()).isTrue();
+        assertThat(properties.getCdc().getJdbcParallelApplyWorkers()).isEqualTo(2);
     }
 
     @Test

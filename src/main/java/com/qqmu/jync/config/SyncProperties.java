@@ -804,6 +804,18 @@ public class SyncProperties {
          */
         private boolean jdbcScopedConnection = true;
         /**
+         * Apply one CDC transaction's independent tables concurrently on a small worker pool
+         * of JDBC target connections. The source replication slot and position stay single
+         * (single slot, single commit barrier), so this improves target-side throughput
+         * without multiplying WAL decoding. Small/single-table transactions stay on one
+         * connection, and a failed parallel attempt retries sequentially. Workers above the
+         * target pool capacity fall back to sequential execution. Default is conservative
+         * (two workers); raise {@link #jdbcParallelApplyWorkers} only with pool headroom.
+         */
+        private boolean jdbcParallelApply = true;
+        /** Worker connections for {@link #jdbcParallelApply}; clamped to 1..8. */
+        private int jdbcParallelApplyWorkers = 2;
+        /**
          * Ceiling for the idle-poll ladder on session-per-cycle engines (PG polling, SQL
          * Server CDC, YStream): an empty healthy cycle doubles the wait up to this value,
          * and any drained cycle returns to immediate polling. 0 disables the ladder (each

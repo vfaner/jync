@@ -398,6 +398,11 @@ sync:
     mysql-group-commit-flush-ms: 200
     # 直连 JDBC 目标的 CDC 消费者运行期复用一个目标连接（每源事务仍单独提交）；默认关闭。
     jdbc-scoped-connection: true
+    # JDBC 目标：单个事务/合并批次内按表并行回放，仍只用一个复制槽和一个源位点。
+    # 同一张表固定同一 worker 保序；小事务/单表事务走单连接，并行失败自动顺序回退；
+    # worker 数受目标连接池容量约束，默认 2 较保守，连接池有余量可调到 4（上限 8）。
+    jdbc-parallel-apply: true
+    jdbc-parallel-apply-workers: 2
     # 空闲轮询退避上限（毫秒）：连续空闲时按 2× 递增到该值，有变更立即恢复；0 关闭。
     # 适用于 PostgreSQL 轮询、SQL Server CDC 与 YStream（LogMiner 自带同样阶梯）。
     idle-backoff-max-ms: 0

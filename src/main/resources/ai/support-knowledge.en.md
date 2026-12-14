@@ -295,6 +295,15 @@ multi-instance startups are deduplicated by the execution lease).
   a non-transient failure. `sync.cdc.auto-escalate-too-large` (default true) disables the
   raise; restarting the project returns to the configured limits. The CDC status card and the
   `cdc_status` tool show the effective limits and the raise count.
+- JDBC per-table parallel apply: `sync.cdc.jdbc-parallel-apply` (default true) and
+  `sync.cdc.jdbc-parallel-apply-workers` (default 2, range 1-8). A transaction/group touching
+  multiple tables with at least 64 rows is written across worker connections, still with one
+  source replication slot and one position (no extra slots, no duplicate WAL decoding). A table
+  always maps to the same worker and keeps its order; small/single-table transactions use one
+  connection. A failed parallel attempt (pool shortage, foreign keys/triggers, locks) retries
+  sequentially on one connection and column cleansing rules run once. Applies to CDC consumers
+  started or restarted after the change. Size workers against target pool headroom (pool >= 1
+  + workers + spare); the status card shows parallel batches and sequential fallbacks.
 
 ## Connection pool and parallelism
 - SQL Server baseline BulkCopy fast path (sync.mssql-bulk-baseline, on by default) and PG COPY for ETL APPEND writes (non-resumable, no streaming LOBs, native PG target): same gates and fallback semantics as the PG baseline COPY; resumable/UPSERT/OVERWRITE stay on batches.
@@ -1605,14 +1614,17 @@ Conversion review lists a task's views, procedures and functions with a mechanic
   prepared for tasks the caller may edit (administrators may edit anything). Each card lists the
   old and new values; nothing is written until Confirm, the change takes effect on the next start,
   and the audit row carries the field names and new values.
-- Administrators can read and override twelve system performance parameters
+- Administrators can read and override fifteen system performance parameters
   (system_params / update_system_params): batch, fetch, chunk sizing, retry count, per-table
-  full-load parallelism and max concurrent tables, all with the sync. prefix, as strings;
-  set overrides, reset restores the application.yml base. The change
-  applies to subsequent sync rounds and converges across nodes in about 30 seconds; administrator
-  only. Reset restores each node's own application.yml value, so keep those bases consistent
-  across a cluster. Pool sizes, timeouts, threads, retention, comparison/delete semantics, CDC transaction
-  limits and TLS/authentication/keys remain closed.
+  full-load parallelism, max concurrent tables, max pool size, fan-out target cap, and CDC
+  target parallel apply / workers (`sync.cdc.jdbc-parallel-apply`,
+  `sync.cdc.jdbc-parallel-apply-workers`), all with the sync. prefix, as strings; set
+  overrides, reset restores the application.yml base. The change applies to subsequent sync
+  rounds (CDC parallel apply applies to consumers started or restarted afterwards) and
+  converges across nodes in about 30 seconds; administrator only. Reset restores each node's
+  own application.yml value, so keep those bases consistent across a cluster. Timeouts,
+  threads, retention, comparison/delete semantics, CDC transaction limits and
+  TLS/authentication/keys remain closed.
 - Actions have a boundary: deletes, configuration changes beyond the fields above, connection
   identity fields, system settings, external authentication, alerts, AI settings, users and audit
   are outside the assistant's reach, and it cannot run SQL. Table selection, capture strategy,

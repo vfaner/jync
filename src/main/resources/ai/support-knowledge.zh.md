@@ -223,6 +223,7 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 - 真空闲休眠：LogMiner 与 SQL Server 默认 1000ms，PostgreSQL 500ms，最低 50ms；MySQL binlog 由服务端推送。
 - sync.cdc.change-window-ms：默认 10000，CDC 变更日志按表聚合窗口，0 关闭。
 - 单个源事务缓冲上限：100 万行 / 512MiB。超限先自动抬升（上限翻倍，最多两次，不超过 min(配置×4, 堆的 25%)，且要求空闲堆覆盖新增缓冲）并从同一位点重放——事务未提交、位点未推进，重放安全；抬升到硬顶或堆不足才按非瞬态失败停车。`sync.cdc.auto-escalate-too-large`（默认 true）可关闭；重启项目回到配置值。CDC 状态卡显示当前生效上限与抬升次数，AI 的 `cdc_status` 工具同样返回 transactionBuffer（配置值/生效值/抬升次数/开关状态）。
+- JDBC 目标按表并行回放：`sync.cdc.jdbc-parallel-apply`（默认 true）与 `sync.cdc.jdbc-parallel-apply-workers`（默认 2，范围 1–8）。单个源事务/合并批次涉及多张表且总行数 ≥64 时分给多个目标连接并行写，仍只保留一个源复制槽和一个位点（不会多槽、不会重复解码 WAL）；同一张表固定同一 worker 保序，小事务/单表事务走单连接；并行失败（连接池不足、外键/触发器约束、锁冲突）自动回退为单连接顺序重放，列清洗规则只执行一次。只对之后启动/重启的 CDC 任务生效；worker 数要与目标连接池余量匹配（池 ≥ 1 + worker 数 + 余量），状态卡显示并行批次与顺序回退次数，反复回退要检查连接池、外键/触发器和锁。
 
 ## 连接池与并行度
 - SQL Server 基线 BulkCopy 快路径（`sync.mssql-bulk-baseline`，默认开）与 ETL APPEND 的 PG COPY（不可续跑、无流式 LOB、原生 PG 目标）：门槛与回落语义同 PG 基线 COPY；续跑/UPSERT/OVERWRITE 保持批量。
@@ -1082,13 +1083,15 @@ config/sync-settings.json；系统日志滚动保留 30 天
   批处理与 keepalive 开关；set 设置、remove 删除，合计最多 20 项），不能改主机、端口、库名、账号、密码、自定义 URL、驱动 jar 或
   连接类型。连接可能被多个任务共用，调用者必须能编辑该连接且所有使用它的任务都已停止；
   若连接还被其他账号的任务使用，只有管理员可以通过助手修改。卡片列出旧值→新值和受影响任务。
-- 管理员可查看 / 调整 12 项系统性能参数（system_params / update_system_params）：批量、
-  fetch、chunk、chunk-target-bytes、自适应 chunk、重试次数、单表全量并行度与多表并发数
-  （均带 sync. 前缀，值为字符串；set 设置、reset 恢复 application.yml 基准）。`sync.batch-size` 在本节点保存后对运行中
-  CDC 消费者的下一批立即生效，其他节点约 30 秒收敛，轮询任务下一轮生效；其余参数对后续
-  同步轮次生效。只管理员可用。恢复默认回到各节点自己的 application.yml，多节点部署应保持
-  基准一致。连接池、超时、线程、保留期、比对 / 删除语义、CDC 事务上限、TLS / 认证 / 密钥等
-  仍不开放。
+- 管理员可查看 / 调整 15 项系统性能参数（system_params / update_system_params）：批量、
+  fetch、chunk、chunk-target-bytes、自适应 chunk、重试次数、单表全量并行度、多表并发数、
+  连接池上限、一源多目标上限，以及 CDC 目标并行开关/worker 数（`sync.cdc.jdbc-parallel-apply`、
+  `sync.cdc.jdbc-parallel-apply-workers`，均带 sync. 前缀，值为字符串；set 设置、reset 恢复
+  application.yml 基准）。`sync.batch-size` 在本节点保存后对运行中 CDC 消费者的下一批立即
+  生效，其他节点约 30 秒收敛，轮询任务下一轮生效；CDC 并行参数对之后启动/重启的 CDC 任务
+  生效；其余参数对后续同步轮次生效。只管理员可用。恢复默认回到各节点自己的 application.yml，
+  多节点部署应保持基准一致。超时、线程、保留期、比对 / 删除语义、CDC 事务上限、TLS / 认证 /
+  密钥等仍不开放。
 - 操作范围有边界：删除、上述字段以外的改配置、连接身份字段、系统设置、外部认证、告警、
   AI 配置、用户与审计都不在助手的操作范围内；不能执行 SQL。表选择、捕获策略、同步删除 /
   清空、列清洗 / 掩码、DDL 覆盖与 application.yml 系统参数（连接池、chunk、超时、

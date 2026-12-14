@@ -61,11 +61,15 @@ public class UpdateSystemParamsTool implements SupportTool {
                 + "sync.max-pool-size (1-100, per-database connection pool; raise it together "
                 + "with the two above: pool >= 1 + tables x parallelism + spare), "
                 + "sync.fanout.max-targets (2-100, total targets per one-source-many-targets "
-                + "project, primary included). "
+                + "project, primary included), sync.cdc.jdbc-parallel-apply (true/false, JDBC "
+                + "target per-table parallel CDC replay on one source slot), "
+                + "sync.cdc.jdbc-parallel-apply-workers (1-8, worker connections; keep target "
+                + "pool >= 1 + workers + spare). "
                 + "sync.batch-size takes effect for the next batch of a running CDC consumer on "
                 + "this node and the next polling round; other nodes converge within about 30 "
-                + "seconds. Other keys apply to subsequent sync rounds. Security, TLS, "
-                + "credentials, retention, comparison limits, pool sizes and thread counts are "
+                + "seconds. Other keys apply to subsequent sync rounds; CDC parallel apply "
+                + "takes effect for CDC consumers started or restarted after the change. "
+                + "Security, TLS, credentials, retention and comparison/delete semantics are "
                 + "not editable. Nothing is written until Confirm.";
     }
 

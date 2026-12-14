@@ -168,6 +168,20 @@
                     <dd th:text="#{cdc.status.batch.value(${stats.lastBatchLabel},
                               ${stats.averageBatchLabel}, ${stats.maxBatchLabel})}">0ms</dd>
                 </div>
+                <!--/* JDBC 目标按表并行回放：只显示实际启用的布局与计数；回退>0 时提示检查连接池/约束。 */-->
+                <div class="kv" th:if="${stats.parallelApplyWorkers != null and stats.parallelApplyWorkers > 1}">
+                    <dt th:text="#{cdc.status.parallel}">Target parallel apply</dt>
+                    <dd>
+                        <span class="mono" th:text="#{cdc.status.parallel.value(${stats.parallelApplyWorkers},
+                                  ${stats.parallelApplyBatches}, ${stats.parallelApplyFallbacks})}">2 workers</span>
+                        <span class="badge badge-warn"
+                              th:if="${stats.parallelApplyFallbacks != null and stats.parallelApplyFallbacks > 0}"
+                              th:text="#{cdc.status.parallel.fallback}">fallback</span>
+                        <div class="small muted"
+                             th:if="${stats.parallelApplyFallbacks != null and stats.parallelApplyFallbacks > 0}"
+                             th:text="#{cdc.status.parallel.hint}">hint</div>
+                    </dd>
+                </div>
                 <div class="kv">
                     <dt th:text="#{cdc.status.rows}">Rows applied</dt>
                     <dd th:text="${stats.rowsApplied}">0</dd>

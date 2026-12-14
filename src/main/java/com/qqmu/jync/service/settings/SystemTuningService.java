@@ -69,7 +69,14 @@ public class SystemTuningService {
          * one-to-many topology (1 → 25) can raise it without a code change; each target
          * costs one worker, one target pool seat and one queue/consumer group.
          */
-        FANOUT_MAX_TARGETS("sync.fanout.max-targets", Kind.INT, 2, 100);
+        FANOUT_MAX_TARGETS("sync.fanout.max-targets", Kind.INT, 2, 100),
+        /**
+         * CDC JDBC target: apply one transaction's independent tables concurrently on worker
+         * connections (one source slot, one position). Takes effect for CDC consumers started
+         * or restarted after the change.
+         */
+        CDC_PARALLEL_APPLY("sync.cdc.jdbc-parallel-apply", Kind.BOOLEAN, 0, 1),
+        CDC_PARALLEL_APPLY_WORKERS("sync.cdc.jdbc-parallel-apply-workers", Kind.INT, 1, 8);
 
         private final String property;
         private final Kind kind;
@@ -132,6 +139,10 @@ public class SystemTuningService {
                 case MAX_POOL_SIZE -> String.valueOf(properties.getMaxPoolSize());
                 case FANOUT_MAX_TARGETS ->
                         String.valueOf(properties.getFanout().getMaxTargets());
+                case CDC_PARALLEL_APPLY ->
+                        String.valueOf(properties.getCdc().isJdbcParallelApply());
+                case CDC_PARALLEL_APPLY_WORKERS ->
+                        String.valueOf(properties.getCdc().getJdbcParallelApplyWorkers());
             };
         }
 
@@ -158,6 +169,10 @@ public class SystemTuningService {
 
                 case FANOUT_MAX_TARGETS -> properties.getFanout()
                         .setMaxTargets(Integer.parseInt(value));
+                case CDC_PARALLEL_APPLY -> properties.getCdc()
+                        .setJdbcParallelApply(Boolean.parseBoolean(value));
+                case CDC_PARALLEL_APPLY_WORKERS -> properties.getCdc()
+                        .setJdbcParallelApplyWorkers(Integer.parseInt(value));
             }
         }
 

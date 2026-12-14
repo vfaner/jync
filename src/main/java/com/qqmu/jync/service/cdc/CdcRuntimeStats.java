@@ -171,6 +171,10 @@ public final class CdcRuntimeStats {
      * (non-PG engine, openGauss without pg_lsn, or the statement failed).
      */
     private volatile Integer sourceSlotCount;
+    /** Configured target worker connections when JDBC per-table parallel apply is active. */
+    private volatile Integer parallelApplyWorkers;
+    private final AtomicLong parallelApplyBatches = new AtomicLong();
+    private final AtomicLong parallelApplyFallbacks = new AtomicLong();
     private volatile Integer sourceInactiveSlotCount;
     private volatile Long sourceSlotsRetainedBytes;
     private volatile boolean sourceSlotsHigh;
@@ -711,6 +715,35 @@ public final class CdcRuntimeStats {
         recordSourceSlots(count, inactive, totalBytes, high, List.of());
     }
 
+    /** Publishes the parallel apply layout once a JDBC consumer opens its first transaction. */
+    public void recordParallelApplyWorkers(int workers) {
+        if (workers > 1) {
+            this.parallelApplyWorkers = workers;
+        }
+    }
+
+    /** One target transaction committed through the parallel apply path. */
+    public void recordParallelApplyBatch() {
+        parallelApplyBatches.incrementAndGet();
+    }
+
+    /** One parallel attempt rolled back and retried sequentially (pool/constraint/lock). */
+    public void recordParallelApplyFallback() {
+        parallelApplyFallbacks.incrementAndGet();
+    }
+
+    public Integer getParallelApplyWorkers() {
+        return parallelApplyWorkers;
+    }
+
+    public long getParallelApplyBatches() {
+        return parallelApplyBatches.get();
+    }
+
+    public long getParallelApplyFallbacks() {
+        return parallelApplyFallbacks.get();
+    }
+
     /** As above, also keeping the inactive slot names for the panel's drop hint. */
     public void recordSourceSlots(int count, int inactive, long totalBytes, boolean high,
                                   List<String> inactiveNames) {
@@ -930,6 +963,9 @@ public final class CdcRuntimeStats {
         snapshot.put("lastEventAt", getLastEventAt());
         snapshot.put("eventsPerSecond", eventsPerSecond());
         snapshot.put("batchCount", batchCount());
+        snapshot.put("parallelApplyWorkers", parallelApplyWorkers);
+        snapshot.put("parallelApplyBatches", parallelApplyBatches.get());
+        snapshot.put("parallelApplyFallbacks", parallelApplyFallbacks.get());
         // One read per value: a consumer compares the number with its label, and the
         // writer thread may record a batch between two reads of the same field.
         long lastBatch = lastBatchMillis();

@@ -130,10 +130,24 @@ public final class CdcEventApplier {
 
     public void applyUpserts(Connection targetConn, CdcTableBinding binding,
                              List<Map<String, Object>> rows) throws SQLException {
+        applyUpserts(targetConn, binding, rows, false);
+    }
+
+    /**
+     * @param rowsCleansed the caller already ran the table's column rules on these rows;
+     *                     used by the parallel apply path when a rolled-back attempt is
+     *                     retried with the same row maps (a non-idempotent rule such as
+     *                     HASH_SHA256 must run exactly once).
+     */
+    void applyUpserts(Connection targetConn, CdcTableBinding binding,
+                              List<Map<String, Object>> rows, boolean rowsCleansed)
+            throws SQLException {
         if (rows.isEmpty()) {
             return;
         }
-        cleanse(binding, rows);
+        if (!rowsCleansed) {
+            cleanse(binding, rows);
+        }
         List<String> columns = projectColumns(targetConn, binding);
         CdcWritePlanCache.UpsertPlan plan = plans.upsertPlan(binding, columns, targetConn);
         long started = System.nanoTime();
@@ -556,12 +570,20 @@ public final class CdcEventApplier {
 
     public void applyDeletes(Connection targetConn, CdcTableBinding binding,
                              List<Map<String, Object>> rows) throws SQLException {
+        applyDeletes(targetConn, binding, rows, false);
+    }
+
+    void applyDeletes(Connection targetConn, CdcTableBinding binding,
+                              List<Map<String, Object>> rows, boolean rowsCleansed)
+            throws SQLException {
         if (rows.isEmpty()) {
             return;
         }
         // A cleansed primary key must be transformed the same way the upsert was, or the
         // delete would look for a row the target does not hold.
-        cleanse(binding, rows);
+        if (!rowsCleansed) {
+            cleanse(binding, rows);
+        }
         CdcWritePlanCache.DeletePlan plan = plans.deletePlan(binding, targetConn);
         long started = System.nanoTime();
         int batchLimit = currentBatchSize();
@@ -616,6 +638,11 @@ public final class CdcEventApplier {
         for (Map<String, Object> row : rows) {
             cleanser.apply(row);
         }
+    }
+
+    /** Runs the table's column rules once for a caller that retries rows on another try. */
+    void cleanseRows(CdcTableBinding binding, List<Map<String, Object>> rows) {
+        cleanse(binding, rows);
     }
 
     /** The normal path: one idempotent statement per row, executed in JDBC batches. */
