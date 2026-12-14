@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html xmlns:th="http://www.thymeleaf.org">
 <body>
-<!-- PostgreSQL 高级设置：仅源为原生 PostgreSQL 且采集策略为 PG 逻辑 CDC 时渲染。
-     默认值已针对大多数场景调优，平时保持「跟随全局」即可；只有明确知道取舍时才展开。
+<!-- 逻辑解码高级设置：源为原生 PostgreSQL 时显示 pgoutput/流式等 PG 特有项；
+     源为人大金仓时只显示金仓的 test_decoding / syslogical_output，不渲染 pgoutput 与流式。
      字段仍在 DOM 中，折叠状态下保存会原样提交当前值。 -->
 <details class="card pg-advanced" th:fragment="card" th:if="${pgPluginSelectable}">
     <style>
@@ -13,7 +13,7 @@
     </style>
     <summary class="card-head">
         <h2><svg class="ico"><use href="#database"/></svg>
-            <span th:text="#{project.pgOptions}">PostgreSQL 高级设置</span>
+            <span th:text="${isKingbaseSource} ? #{project.kingbaseOptions} : #{project.pgOptions}">PostgreSQL 高级设置</span>
             <span class="pg-advanced-hint" th:text="#{project.pgOptionsHint}">默认已调优，通常无需修改</span>
         </h2>
     </summary>
@@ -22,22 +22,30 @@
             <div class="label-row">
                 <label for="pgPlugin" th:text="#{option.pgPlugin}">解码插件</label>
                 <span class="tip-icon" tabindex="0" role="img"
-                      th:attr="aria-label=#{option.pgPluginTip}, data-tip=#{option.pgPluginTip}">
+                      th:with="pluginTip=${isKingbaseSource} ? #{option.pgPluginTipKingbase} : #{option.pgPluginTip}"
+                      th:attr="aria-label=${pluginTip}, data-tip=${pluginTip}">
                     <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
                 </span>
             </div>
             <select class="select" id="pgPlugin" name="pgPlugin">
                 <option value="" th:selected="${config.pgPlugin == null}"
-                        th:text="#{option.pgPluginInherit(${pgPluginDefault})}">跟随全局</option>
+                        th:text="${isKingbaseSource}
+                                ? #{option.pgPluginInheritKingbase}
+                                : #{option.pgPluginInherit(${pgPluginDefault})}">跟随全局</option>
                 <option value="test_decoding"
                         th:selected="${config.pgPlugin == 'test_decoding'}"
                         th:text="#{option.pgPluginTestDecoding}">test_decoding</option>
-                <option value="pgoutput" th:selected="${config.pgPlugin == 'pgoutput'}"
+                <option value="pgoutput" th:if="${!isKingbaseSource}"
+                        th:selected="${config.pgPlugin == 'pgoutput'}"
                         th:text="#{option.pgPluginPgOutput}">pgoutput</option>
+                <option value="syslogical_output" th:if="${isKingbaseSource}"
+                        th:selected="${config.pgPlugin == 'syslogical_output'}"
+                        th:text="#{option.pgPluginSyslogicalOutput}">syslogical_output</option>
             </select>
-            <div class="help" th:text="#{option.pgPluginHelp}">help</div>
+            <div class="help"
+                 th:text="${isKingbaseSource} ? #{option.pgPluginHelpKingbase} : #{option.pgPluginHelp}">help</div>
         </div>
-        <div class="field">
+        <div class="field" th:if="${!isKingbaseSource}">
             <div class="label-row">
                 <label for="pgStreaming" th:text="#{option.pgStreaming}">传输方式</label>
                 <span class="tip-icon" tabindex="0" role="img"

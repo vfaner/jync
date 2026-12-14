@@ -320,4 +320,45 @@ class CdcRuntimeStatsTest {
         // Another transaction is independent.
         assertThat(stats.claimFanoutTableMetric("tx-2", "orders", true)).isTrue();
     }
+    @Test
+    void perTableApplyStatsAreExposedSortedByTime() {
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        stats.recordTableApply("orders", 100_000_000L, 1000);
+        stats.recordTableApply("orders", 200_000_000L, 1000);
+        stats.recordTableApply("items", 500_000_000L, 200);
+        stats.recordTableApply("audit", 50_000_000L, 10);
+
+        @SuppressWarnings("unchecked")
+        java.util.List<java.util.Map<String, Object>> top =
+                (java.util.List<java.util.Map<String, Object>>)
+                        stats.snapshot().get("topTableApply");
+        assertThat(top).hasSize(3);
+        assertThat(top.get(0)).containsEntry("table", "items")
+                .containsEntry("rows", 200L)
+                .containsEntry("batches", 1L)
+                .containsEntry("totalLabel", "500ms");
+        assertThat(top.get(1)).containsEntry("table", "orders")
+                .containsEntry("rows", 2000L)
+                .containsEntry("batches", 2L)
+                .containsEntry("totalLabel", "300ms")
+                .containsEntry("avgLabel", "150ms")
+                .containsEntry("maxLabel", "200ms");
+        assertThat(top.get(2)).containsEntry("table", "audit");
+    }
+
+    @Test
+    void parallelFallbackReasonIsFlattenedAndBounded() {
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        stats.recordParallelApplyFallback("connection   unavailable\nrequest timed out");
+        assertThat(stats.snapshot())
+                .containsEntry("parallelApplyFallbacks", 1L)
+                .containsEntry("parallelApplyLastFallbackReason",
+                        "connection unavailable request timed out");
+
+        String longReason = "x".repeat(400);
+        stats.recordParallelApplyFallback(longReason);
+        String stored = stats.getParallelApplyLastFallbackReason();
+        assertThat(stored).hasSize(241).endsWith("…");
+    }
+
 }

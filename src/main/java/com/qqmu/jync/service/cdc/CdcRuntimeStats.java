@@ -175,6 +175,19 @@ public final class CdcRuntimeStats {
     private volatile Integer parallelApplyWorkers;
     private final AtomicLong parallelApplyBatches = new AtomicLong();
     private final AtomicLong parallelApplyFallbacks = new AtomicLong();
+    private volatile String parallelApplyLastFallbackReason;
+    /** Per-table target write time/rows for the status panel's slowest-tables list. */
+    private final ConcurrentMap<String, TableApplyStat> tableApplyStats =
+            new ConcurrentHashMap<>();
+    private static final int TOP_TABLE_APPLY_LIMIT = 5;
+    private static final int MAX_FALLBACK_REASON_CHARS = 240;
+
+    private static final class TableApplyStat {
+        private final AtomicLong rows = new AtomicLong();
+        private final AtomicLong batches = new AtomicLong();
+        private final AtomicLong nanos = new AtomicLong();
+        private final AtomicLong maxNanos = new AtomicLong();
+    }
     private volatile Integer sourceInactiveSlotCount;
     private volatile Long sourceSlotsRetainedBytes;
     private volatile boolean sourceSlotsHigh;
@@ -729,7 +742,69 @@ public final class CdcRuntimeStats {
 
     /** One parallel attempt rolled back and retried sequentially (pool/constraint/lock). */
     public void recordParallelApplyFallback() {
+        recordParallelApplyFallback(null);
+    }
+
+    /** As above, keeping the latest reason (flattened and bounded) for the status card. */
+    public void recordParallelApplyFallback(String reason) {
         parallelApplyFallbacks.incrementAndGet();
+        if (reason == null) {
+            return;
+        }
+        String flattened = reason.replaceAll("\\s+", " ").trim();
+        if (flattened.isEmpty()) {
+            return;
+        }
+        if (flattened.length() > MAX_FALLBACK_REASON_CHARS) {
+            flattened = flattened.substring(0, MAX_FALLBACK_REASON_CHARS) + "…";
+        }
+        parallelApplyLastFallbackReason = flattened;
+    }
+
+    public String getParallelApplyLastFallbackReason() {
+        return parallelApplyLastFallbackReason;
+    }
+
+    /**
+     * Records one target table write pass; rows/nanos accumulate for this consumer run.
+     * The table key is the source table name, matching the change-log table labels.
+     */
+    public void recordTableApply(String table, long nanos, int rows) {
+        if (table == null || table.isBlank() || nanos < 0L) {
+            return;
+        }
+        TableApplyStat stat = tableApplyStats.computeIfAbsent(table, k -> new TableApplyStat());
+        long bounded = Math.max(0L, nanos);
+        stat.rows.addAndGet(Math.max(0, rows));
+        stat.nanos.addAndGet(bounded);
+        stat.maxNanos.accumulateAndGet(bounded, Math::max);
+        stat.batches.incrementAndGet();
+    }
+
+    /** Top tables by accumulated target write time, ready for the status template. */
+    private List<Map<String, Object>> topTableApply() {
+        List<Map.Entry<String, TableApplyStat>> entries = new ArrayList<>(tableApplyStats.entrySet());
+        entries.sort((a, b) -> {
+            int cmp = Long.compare(b.getValue().nanos.get(), a.getValue().nanos.get());
+            return cmp != 0 ? cmp : a.getKey().compareToIgnoreCase(b.getKey());
+        });
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (int i = 0; i < entries.size() && i < TOP_TABLE_APPLY_LIMIT; i++) {
+            Map.Entry<String, TableApplyStat> entry = entries.get(i);
+            TableApplyStat stat = entry.getValue();
+            long batches = stat.batches.get();
+            long totalNanos = stat.nanos.get();
+            long avgMillis = batches > 0 ? totalNanos / batches / 1_000_000L : 0L;
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("table", entry.getKey());
+            row.put("rows", stat.rows.get());
+            row.put("batches", batches);
+            row.put("totalLabel", DurationFormat.formatAdaptive(totalNanos / 1_000_000L));
+            row.put("avgLabel", DurationFormat.formatAdaptive(avgMillis));
+            row.put("maxLabel", DurationFormat.formatAdaptive(stat.maxNanos.get() / 1_000_000L));
+            out.add(row);
+        }
+        return out;
     }
 
     public Integer getParallelApplyWorkers() {
@@ -966,6 +1041,8 @@ public final class CdcRuntimeStats {
         snapshot.put("parallelApplyWorkers", parallelApplyWorkers);
         snapshot.put("parallelApplyBatches", parallelApplyBatches.get());
         snapshot.put("parallelApplyFallbacks", parallelApplyFallbacks.get());
+        snapshot.put("parallelApplyLastFallbackReason", parallelApplyLastFallbackReason);
+        snapshot.put("topTableApply", topTableApply());
         // One read per value: a consumer compares the number with its label, and the
         // writer thread may record a batch between two reads of the same field.
         long lastBatch = lastBatchMillis();

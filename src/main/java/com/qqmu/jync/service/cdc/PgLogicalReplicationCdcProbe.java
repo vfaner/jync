@@ -1,6 +1,7 @@
 package com.qqmu.jync.service.cdc;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -180,10 +181,124 @@ public class PgLogicalReplicationCdcProbe {
         }
     }
 
-    // —— ⑤ test_decoding plugin available ——
+    // —— ⑤ output plugin available (KingbaseES syslogical_output, else test_decoding) ——
 
     private CdcProbeResult.Check checkPluginAvailable(Connection conn,
                                                       PgLogicalDialect dialect) {
+        if (PgLogicalDialect.isKingbase(conn)) {
+            CdcProbeResult.Check sys = probeKingbaseSyslogical(conn, dialect);
+            if (sys.isPassed()) {
+                return sys;
+            }
+            CdcProbeResult.Check text = probeTextDecoding(conn, dialect);
+            if (text.isPassed()) {
+                return CdcProbeResult.Check.of(CdcProbeResult.PG_PLUGIN_AVAILABLE, true,
+                        "test_decoding reachable (syslogical_output unavailable: "
+                                + sys.getDetail() + ")");
+            }
+            return CdcProbeResult.Check.of(CdcProbeResult.PG_PLUGIN_AVAILABLE, false,
+                    "KingbaseES: syslogical_output failed (" + sys.getDetail()
+                            + "); test_decoding fallback failed (" + text.getDetail() + ")");
+        }
+        return probeTextDecoding(conn, dialect);
+    }
+
+    /** KingbaseES's own binary plugin + publication, verified exactly as the consumer runs it. */
+    private CdcProbeResult.Check probeKingbaseSyslogical(Connection conn,
+                                                         PgLogicalDialect dialect) {
+        String suffix = Long.toHexString(System.nanoTime());
+        String slotName = "jync_probe_slot_" + suffix;
+        String pubName = "jync_probe_pub_" + suffix;
+        if (!PgLogicalCdcConsumer.isSafeSlotName(slotName)) {
+            throw new IllegalStateException("probe slot name outside PG whitelist: " + slotName);
+        }
+        boolean slotCreated = false;
+        boolean pubCreated = false;
+        try (Statement st = conn.createStatement()) {
+            st.execute("CREATE PUBLICATION " + pubName);
+            pubCreated = true;
+            st.execute("SELECT pg_create_logical_replication_slot('" + slotName
+                    + "', 'syslogical_output')");
+            slotCreated = true;
+            try (PreparedStatement peek = conn.prepareStatement(
+                    PgLogicalCdcConsumer.BINARY_PEEK_SQL)) {
+                peek.setString(1, slotName);
+                peek.setInt(2, 1);
+                peek.setString(3, pubName);
+                try (ResultSet rs = peek.executeQuery()) {
+                    while (rs.next()) {
+                        rs.getBytes(2);
+                    }
+                }
+            } catch (SQLException | RuntimeException e) {
+                throw surfaceFailure("the binary peek statement Jync reads Kingbase changes with", e);
+            }
+            String position;
+            try (ResultSet rs = st.executeQuery(dialect.currentLsnSql())) {
+                position = rs.next() ? rs.getString(1) : null;
+            } catch (SQLException | RuntimeException e) {
+                throw surfaceFailure("the WAL-position query", e);
+            }
+            if (position == null || position.isBlank()) {
+                throw surfaceFailure("the WAL-position query", null);
+            }
+            try (PreparedStatement advance = conn.prepareStatement(dialect.advanceSlotSql())) {
+                advance.setString(1, slotName);
+                advance.setString(2, position);
+                try (ResultSet rs = advance.executeQuery()) {
+                    if (!rs.next()) {
+                        throw surfaceFailure("the advance statement", null);
+                    }
+                }
+            } catch (SQLException | RuntimeException e) {
+                throw surfaceFailure("the advance statement", e);
+            }
+            st.execute("SELECT pg_drop_replication_slot('" + slotName + "')");
+            slotCreated = false;
+            st.execute("DROP PUBLICATION IF EXISTS " + pubName);
+            pubCreated = false;
+            return CdcProbeResult.Check.of(CdcProbeResult.PG_PLUGIN_AVAILABLE, true,
+                    "syslogical_output reachable (probe slot created, binary peek read,"
+                            + " advanced to " + position + " and dropped)");
+        } catch (SQLException e) {
+            cleanupProbeObjectsQuietly(conn, slotCreated ? slotName : null,
+                    pubCreated ? pubName : null);
+            String detail = msg(e);
+            if (!detail.startsWith(SURFACE_FAILURE)) {
+                detail += " — KingbaseES syslogical_output was not usable on this server;"
+                        + " Jync will fall back to test_decoding";
+            }
+            return CdcProbeResult.Check.of(CdcProbeResult.PG_PLUGIN_AVAILABLE, false, detail);
+        }
+    }
+
+    private static void cleanupProbeObjectsQuietly(Connection conn, String slotName,
+                                                   String pubName) {
+        try (Statement st = conn.createStatement()) {
+            if (slotName != null) {
+                try {
+                    st.execute("SELECT pg_drop_replication_slot('" + slotName + "')");
+                } catch (SQLException dropFailure) {
+                    log.warn("probe slot {} LEAKED (drop failed: {}) — it pins WAL and one"
+                            + " max_replication_slots quota until removed manually with:"
+                            + " SELECT pg_drop_replication_slot('{}')",
+                            slotName, dropFailure.getMessage(), slotName);
+                }
+            }
+            if (pubName != null) {
+                try {
+                    st.execute("DROP PUBLICATION IF EXISTS " + pubName);
+                } catch (SQLException ignored) {
+                    // Best effort; an empty probe publication has no table dependencies.
+                }
+            }
+        } catch (SQLException ignored) {
+            // Best effort cleanup on a server that already refused the probe.
+        }
+    }
+
+    private CdcProbeResult.Check probeTextDecoding(Connection conn,
+                                                   PgLogicalDialect dialect) {
         // Probe by creating a throwaway slot with the test_decoding plugin and dropping it
         // immediately. A missing plugin surfaces as an SQL error; we convert it into a
         // failed check with remediation text instead of throwing.

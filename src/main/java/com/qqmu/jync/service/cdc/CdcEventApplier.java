@@ -192,7 +192,11 @@ public final class CdcEventApplier {
             // projection above makes the replay succeed.
             throw new SQLException("cdc schema mismatch: " + e.getMessage(), e);
         } finally {
-            stats.recordApplyBatch(System.nanoTime() - started, rows.size());
+            long elapsed = System.nanoTime() - started;
+            stats.recordApplyBatch(elapsed, rows.size());
+            if (countTableMetrics) {
+                stats.recordTableApply(binding.getTable(), elapsed, rows.size());
+            }
         }
         if (countTableMetrics) {
             // Per-table accumulation also feeds the global rows-applied total.
@@ -307,7 +311,11 @@ public final class CdcEventApplier {
                     binding.getTargetTable(), e.getMessage());
             throw new SQLException("cdc schema mismatch: " + e.getMessage(), e);
         } finally {
-            stats.recordApplyBatch(System.nanoTime() - started, rows.size());
+            long elapsed = System.nanoTime() - started;
+            stats.recordApplyBatch(elapsed, rows.size());
+            if (countTableMetrics) {
+                stats.recordTableApply(binding.getTable(), elapsed, rows.size());
+            }
         }
         if (countTableMetrics) {
             stats.addTableUpserts(binding.getTable(), rows.size() - missed);
@@ -610,7 +618,11 @@ public final class CdcEventApplier {
             }
             throw e;
         } finally {
-            stats.recordApplyBatch(System.nanoTime() - started, rows.size());
+            long elapsed = System.nanoTime() - started;
+            stats.recordApplyBatch(elapsed, rows.size());
+            if (countTableMetrics) {
+                stats.recordTableApply(binding.getTable(), elapsed, rows.size());
+            }
         }
         if (countTableMetrics) {
             stats.addTableDeletes(binding.getTable(), rows.size());

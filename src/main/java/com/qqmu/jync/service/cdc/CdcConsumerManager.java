@@ -487,7 +487,8 @@ public class CdcConsumerManager {
         factory.setScopedConnection(properties.getCdc().isJdbcScopedConnection());
         int workers = Math.max(1, Math.min(8,
                 properties.getCdc().getJdbcParallelApplyWorkers()));
-        factory.setParallelApply(properties.getCdc().isJdbcParallelApply(), workers);
+        factory.setParallelApply(properties.getCdc().isJdbcParallelApply(), workers,
+                Math.max(0L, properties.getCdc().getJdbcParallelApplyCooldownMs()));
         return factory;
     }
 

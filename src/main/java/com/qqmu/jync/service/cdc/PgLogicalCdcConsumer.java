@@ -10,6 +10,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -64,6 +65,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
 
     /** Apply strike-out; kept separate from the parse limit so tuning one does not move both. */
     static final int MAX_APPLY_FAILURES = 5;
+
+    static final String PLUGIN_TEST_DECODING = "test_decoding";
+    static final String PLUGIN_PGOUTPUT = "pgoutput";
+    static final String PLUGIN_SYSLOGICAL_OUTPUT = "syslogical_output";
 
     /**
      * How many times one drain cycle re-peeks a transaction truncated by the row budget. Each
@@ -124,16 +129,23 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      */
     private final PgOutputParser pgOutputParser = new PgOutputParser();
     private volatile boolean pgEncodingResolved;
-    private final boolean pgOutput;
     /**
-     * Whether this project reads through START_REPLICATION instead of polling. Resolved once
-     * from the project override (or the global default) and forced off when the effective
-     * plugin is not pgoutput: a deployment-wide default must not park every test_decoding
-     * project (the save path already rejects that contradiction for explicit overrides).
+     * Whether the effective plugin emits the binary protocol (pgoutput on native PostgreSQL
+     * or syslogical_output on KingbaseES). Both use the same publication + binary peek path
+     * and {@link PgOutputParser}; only the plugin name and the streaming capability differ.
      */
-    private final boolean streaming;
-    /** The resolved plugin name (test_decoding / pgoutput); the slot is created with it. */
-    private final String decodingPlugin;
+    private volatile boolean binaryOutput;
+    /**
+     * Whether this project reads through START_REPLICATION instead of polling. Only native
+     * PostgreSQL's pgoutput supports it; KingbaseES syslogical_output stays polling.
+     */
+    private volatile boolean streaming;
+    private final boolean wantedStreaming;
+    /** The resolved plugin name (test_decoding / pgoutput / syslogical_output). */
+    private volatile String decodingPlugin;
+    /** KingbaseES inherits "auto": existing slot plugin wins, otherwise probe syslogical_output. */
+    private final boolean kingbaseSource;
+    private volatile boolean pluginResolved;
     private final String publicationName;
     /** Table-selection signature the publication currently reflects; null = not ensured. */
     private volatile String publishedSignature;
@@ -142,11 +154,13 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * pgoutput produces binary output, so it must be read through PostgreSQL's
      * binary-changes function; the textual {@code pg_logical_slot_peek_changes} rejects it.
      */
-    static final String PG_OUTPUT_PEEK_SQL =
+    static final String BINARY_PEEK_SQL =
             // The casts are not optional: the driver binds max_changes as bigint, and
             // PostgreSQL has no implicit bigint→integer cast for function resolution, so
             // the cast-less form fails against a real server ("function ... does not
             // exist"). test_decoding's SQL already carried ?::integer for the same reason.
+            // KingbaseES syslogical_output speaks the same binary protocol v1 through
+            // pg_logical_slot_peek_binary_changes, so both plugins share this statement.
             "SELECT lsn::text, data FROM pg_logical_slot_peek_binary_changes("
                     + "?::name, NULL::pg_lsn, ?::integer,"
                     + " 'proto_version', '1', 'publication_names', ?)";
@@ -287,26 +301,50 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         this.dataSourceManager = dataSourceManager;
         this.stats = stats;
         this.properties = properties;
-        String configuredPlugin = ctx == null || ctx.getConfig() == null
-                ? null : ctx.getConfig().getPgPlugin();
-        if (configuredPlugin == null || configuredPlugin.isBlank()) {
-            configuredPlugin = properties.getCdc().getPg().getPlugin();
+        DatabaseType sourceType = ctx == null || ctx.getSourceConfig() == null
+                ? null : ctx.getSourceConfig().getType();
+        this.kingbaseSource = sourceType == DatabaseType.KINGBASE;
+        String projectPlugin = normalizePlugin(ctx == null || ctx.getConfig() == null
+                ? null : ctx.getConfig().getPgPlugin());
+        String globalPlugin = normalizePlugin(properties.getCdc().getPg().getPlugin());
+        boolean auto = false;
+        String initialPlugin;
+        if (kingbaseSource) {
+            if (projectPlugin == null) {
+                // Inherit: prefer KingbaseES's own binary plugin, but the first live
+                // connection decides (existing slot plugin wins for upgrades, and a server
+                // without syslogical_output falls back to test_decoding).
+                auto = true;
+                initialPlugin = PLUGIN_SYSLOGICAL_OUTPUT;
+            } else if (PLUGIN_TEST_DECODING.equals(projectPlugin)
+                    || PLUGIN_SYSLOGICAL_OUTPUT.equals(projectPlugin)) {
+                initialPlugin = projectPlugin;
+            } else {
+                log.info("Source type {} does not provide the {} plugin; project {} uses"
+                                + " test_decoding", sourceType, projectPlugin, project.getId());
+                initialPlugin = PLUGIN_TEST_DECODING;
+            }
+        } else {
+            String plugin = projectPlugin != null ? projectPlugin : globalPlugin;
+            boolean pgOutputCapable = sourceType == null
+                    || sourceType == DatabaseType.POSTGRESQL
+                    || sourceType == DatabaseType.CUSTOM;
+            if (PLUGIN_PGOUTPUT.equals(plugin) && !pgOutputCapable) {
+                log.info("Source type {} does not provide the pgoutput plugin; project {} uses"
+                        + " test_decoding", sourceType, project.getId());
+                plugin = PLUGIN_TEST_DECODING;
+            }
+            if (PLUGIN_SYSLOGICAL_OUTPUT.equals(plugin)) {
+                log.info("Source type {} uses PostgreSQL's output plugins; project {} uses"
+                        + " test_decoding", sourceType, project.getId());
+                plugin = PLUGIN_TEST_DECODING;
+            }
+            initialPlugin = PLUGIN_PGOUTPUT.equals(plugin)
+                    ? PLUGIN_PGOUTPUT : PLUGIN_TEST_DECODING;
         }
-        // Other PG-family presets (KingbaseES measured: no pgoutput file) cannot run the
-        // plugin. Do not merely hide the UI option — a deployment-level pgoutput default
-        // must not park every such project. Fall back to test_decoding instead.
-        boolean pgOutputCapable = ctx == null || ctx.getSourceConfig() == null
-                || ctx.getSourceConfig().getType() == DatabaseType.POSTGRESQL
-                || ctx.getSourceConfig().getType() == DatabaseType.CUSTOM;
-        if ("pgoutput".equalsIgnoreCase(configuredPlugin) && !pgOutputCapable) {
-            log.info("Source type {} does not provide the pgoutput plugin; project {} uses"
-                            + " test_decoding", ctx.getSourceConfig().getType(),
-                    project.getId());
-            configuredPlugin = "test_decoding";
-        }
-        this.decodingPlugin = "pgoutput".equalsIgnoreCase(configuredPlugin)
-                ? "pgoutput" : "test_decoding";
-        this.pgOutput = "pgoutput".equals(this.decodingPlugin);
+        this.pluginResolved = !auto;
+        this.decodingPlugin = initialPlugin;
+        this.binaryOutput = isBinaryPlugin(initialPlugin);
         this.publicationName = properties.getCdc().getPg().getPublicationPrefix()
                 + project.getId();
         this.targetTransactions = targetTransactions;
@@ -326,12 +364,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 && !anyFanout;
         Boolean projectStreaming = ctx == null || ctx.getConfig() == null
                 ? null : ctx.getConfig().getPgStreaming();
-        boolean wantedStreaming = projectStreaming != null
+        this.wantedStreaming = projectStreaming != null
                 ? projectStreaming : properties.getCdc().getPg().isStreaming();
-        this.streaming = wantedStreaming && this.pgOutput;
-        if (wantedStreaming && !this.pgOutput) {
-            log.info("Project {} requested the streaming transport but uses {}; keeping"
-                    + " the polling transport", project.getId(), decodingPlugin);
+        if (auto) {
+            this.streaming = false;
+        } else {
+            applyResolvedPlugin(initialPlugin);
         }
     }
 
@@ -373,24 +411,9 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                              dataSourceManager.getConnection(ctx.getSourceConfig())) {
                     dialect = detectDialect(slotConn);
                     dialectDetected = true;
-                    if (pgOutput) {
-                        if (dialect != PgLogicalDialect.POSTGRES) {
-                            throw new SQLException("pgoutput CDC is only supported on a"
-                                    + " native PostgreSQL source; this connection is"
-                                    + " openGauss or another PostgreSQL-compatible product");
-                        }
-                        if (ctx.getSourceConfig() != null) {
-                            DatabaseType sourceType = ctx.getSourceConfig().getType();
-                            if (sourceType != DatabaseType.POSTGRESQL
-                                    && sourceType != DatabaseType.CUSTOM) {
-                                // KingbaseES V9 was measured: it does not ship the
-                                // pgoutput plugin ("could not access file pgoutput").
-                                throw new SQLException("pgoutput is only available on native"
-                                        + " PostgreSQL; source type " + sourceType
-                                        + " does not provide the plugin — use"
-                                        + " test_decoding");
-                            }
-                        }
+                    resolvePluginIfNeeded(slotConn, slotName);
+                    if (binaryOutput) {
+                        validateBinaryPlugin();
                         ensurePublication(slotConn, publicationName, ctx);
                     }
                     // A null position is a truly fresh baseline (first run, or rebaseline
@@ -473,6 +496,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         dialect = detectDialect(conn);
                         dialectDetected = true;
                     }
+                    resolvePluginIfNeeded(conn, slotName);
+                    validateBinaryPlugin();
                     ensureSlot(conn, slotName, committedLsn, false, decodingPlugin);
                     if (!slotAligned) {
                         slotAligned = true;
@@ -488,7 +513,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     stats.setConnected(true);
                     stats.setLastError(null);
                     connectedAtNs.set(System.nanoTime());
-                    if (pgOutput) {
+                    if (binaryOutput) {
                         ensurePgEncoding(conn);
                     }
                     if (streaming) {
@@ -671,6 +696,173 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      */
     static PgLogicalDialect dialectOf(Connection conn) {
         return PgLogicalDialect.detectLive(conn);
+    }
+
+    static boolean isBinaryPlugin(String plugin) {
+        return PLUGIN_PGOUTPUT.equals(plugin) || PLUGIN_SYSLOGICAL_OUTPUT.equals(plugin);
+    }
+
+    private static String normalizePlugin(String plugin) {
+        if (plugin == null || plugin.isBlank()) {
+            return null;
+        }
+        return plugin.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private void applyResolvedPlugin(String plugin) {
+        String resolved = isBinaryPlugin(plugin) ? plugin : PLUGIN_TEST_DECODING;
+        this.decodingPlugin = resolved;
+        this.binaryOutput = isBinaryPlugin(resolved);
+        // START_REPLICATION is only implemented for native PostgreSQL's pgoutput.
+        this.streaming = wantedStreaming && PLUGIN_PGOUTPUT.equals(resolved);
+        if (wantedStreaming && !PLUGIN_PGOUTPUT.equals(resolved)) {
+            log.info("Project {} requested the streaming transport but uses {}; keeping"
+                    + " the polling transport", project.getId(), resolved);
+        }
+    }
+
+    /**
+     * Resolves KingbaseES's inherited plugin once per consumer run. An existing slot's
+     * plugin always wins so upgrading an existing test_decoding project does not park it on
+     * a plugin mismatch; a fresh Kingbase baseline probes syslogical_output and falls back
+     * to test_decoding when the kernel does not ship it.
+     */
+    void resolvePluginIfNeeded(Connection conn, String slotName) {
+        if (pluginResolved) {
+            return;
+        }
+        String plugin;
+        try {
+            String existing = existingSlotPlugin(conn, slotName);
+            if (PLUGIN_TEST_DECODING.equalsIgnoreCase(existing)
+                    || PLUGIN_SYSLOGICAL_OUTPUT.equalsIgnoreCase(existing)) {
+                plugin = existing.toLowerCase(Locale.ROOT);
+                log.info("Kingbase project {} keeps existing slot '{}' plugin '{}'",
+                        project.getId(), slotName, plugin);
+            } else if (dialect != PgLogicalDialect.POSTGRES) {
+                // syslogical_output's binary peek uses the pg_lsn surface; a kernel
+                // without it must stay on the text path.
+                plugin = PLUGIN_TEST_DECODING;
+            } else if (probeSyslogicalOutput(conn)) {
+                plugin = PLUGIN_SYSLOGICAL_OUTPUT;
+                log.info("Kingbase project {} selects decoding plugin '{}'", project.getId(),
+                        plugin);
+            } else {
+                plugin = PLUGIN_TEST_DECODING;
+                log.info("Kingbase project {} has no syslogical_output plugin; using {}",
+                        project.getId(), plugin);
+            }
+        } catch (SQLException | RuntimeException e) {
+            plugin = PLUGIN_TEST_DECODING;
+            log.warn("Could not resolve the Kingbase decoding plugin for project {} ({});"
+                    + " falling back to test_decoding", project.getId(), e.getMessage());
+        }
+        applyResolvedPlugin(plugin);
+        pluginResolved = true;
+    }
+
+    String decodingPlugin() {
+        return decodingPlugin;
+    }
+
+    boolean binaryOutput() {
+        return binaryOutput;
+    }
+
+    private void validateBinaryPlugin() throws SQLException {
+        if (!binaryOutput) {
+            return;
+        }
+        if (PLUGIN_PGOUTPUT.equals(decodingPlugin)) {
+            if (dialect != PgLogicalDialect.POSTGRES) {
+                throw new SQLException("pgoutput CDC is only supported on a native"
+                        + " PostgreSQL source; this connection is openGauss or another"
+                        + " PostgreSQL-compatible product");
+            }
+            if (ctx.getSourceConfig() != null) {
+                DatabaseType sourceType = ctx.getSourceConfig().getType();
+                if (sourceType != DatabaseType.POSTGRESQL
+                        && sourceType != DatabaseType.CUSTOM) {
+                    throw new SQLException("pgoutput is only available on native PostgreSQL;"
+                            + " source type " + sourceType + " does not provide the plugin"
+                            + " — use test_decoding or syslogical_output");
+                }
+            }
+            return;
+        }
+        if (!kingbaseSource) {
+            throw new SQLException("syslogical_output is only available on KingbaseES sources");
+        }
+        if (dialect != PgLogicalDialect.POSTGRES) {
+            throw new SQLException("syslogical_output requires the pg_lsn functions; this"
+                    + " KingbaseES version does not provide them — use test_decoding");
+        }
+    }
+
+    private static String existingSlotPlugin(Connection conn, String slotName)
+            throws SQLException {
+        String quotedSlot = slotName.replace("'", "''");
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT plugin FROM pg_replication_slots WHERE slot_name = '"
+                             + quotedSlot + "'")) {
+            return rs.next() ? rs.getString(1) : null;
+        }
+    }
+
+    private static boolean probeSyslogicalOutput(Connection conn) {
+        String slotName = "jync_probe_sys_" + Long.toHexString(System.nanoTime());
+        if (!isSafeSlotName(slotName)) {
+            slotName = "jync_probe_sys_" + System.currentTimeMillis();
+        }
+        try (Statement st = conn.createStatement()) {
+            st.execute("SELECT pg_create_logical_replication_slot('" + slotName
+                    + "', '" + PLUGIN_SYSLOGICAL_OUTPUT + "')");
+            try {
+                st.execute("SELECT pg_drop_replication_slot('" + slotName + "')");
+            } catch (SQLException dropFailure) {
+                log.warn("Kingbase probe slot {} LEAKED (drop failed: {}) — drop it manually"
+                        + " with: SELECT pg_drop_replication_slot('{}')",
+                        slotName, dropFailure.getMessage(), slotName);
+            }
+            return true;
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Kingbase syslogical_output probe failed: {}", e.getMessage());
+            // Only a genuinely missing/unsupported plugin means "fall back to
+            // test_decoding". Other failures (all replication slots in use, permission
+            // denied, transient connection trouble) must keep syslogical_output so the real
+            // slot creation below reports the actionable error instead of blaming a plugin
+            // that may be the only one this KingbaseES kernel ships.
+            return !isMissingPluginError(e);
+        }
+    }
+
+    private static boolean isMissingPluginError(Throwable failure) {
+        Throwable current = failure;
+        int depth = 0;
+        while (current != null && depth++ < 8) {
+            String message = current.getMessage();
+            if (message != null) {
+                String lower = message.toLowerCase(Locale.ROOT);
+                if (lower.contains("could not access file")
+                        || lower.contains("no such file")
+                        || (lower.contains("plugin")
+                            && (lower.contains("does not exist")
+                                || lower.contains("not found")
+                                || lower.contains("not supported")))
+                        || lower.contains("unknown output plugin")) {
+                    return true;
+                }
+            }
+            if (current instanceof SQLException sql
+                    && sql.getNextException() != null
+                    && sql.getNextException() != current) {
+                current = sql.getNextException();
+            } else {
+                current = current.getCause();
+            }
+        }
+        return false;
     }
 
     /** Instance-side wrapper: remembers whether this server can stream large transactions. */
@@ -963,12 +1155,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 // re-peeked from the same confirmed_flush.
                 String groupCommitLsn = null;
                 boolean insideTransaction = false;
-                String peekSql = pgOutput ? PG_OUTPUT_PEEK_SQL
+                String peekSql = binaryOutput ? BINARY_PEEK_SQL
                         : dialect.peekChangesSql(streamingSupported);
                 try (PreparedStatement ps = conn.prepareStatement(peekSql)) {
                     ps.setString(1, slotName);
                     ps.setLong(2, batchSize);
-                    if (pgOutput) {
+                    if (binaryOutput) {
                         ps.setString(3, publicationName);
                     }
                     ps.setFetchSize(batchSize);
@@ -978,7 +1170,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                             String lsn = rs.getString(1);
                             String data;
                             PgTestDecodingParser.SlotLine line;
-                            if (pgOutput) {
+                            if (binaryOutput) {
                                 line = pgOutputParser.parse(rs.getBytes(2));
                                 data = "(pgoutput message)";
                             } else {
@@ -2384,7 +2576,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * silently omit the new one from the stream.
      */
     private void refreshPublicationIfNeeded(Connection conn) throws SQLException {
-        if (!pgOutput) {
+        if (!binaryOutput) {
             return;
         }
         String signature = publicationSignature(ctx);
@@ -2411,7 +2603,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 : new ArrayList<>(ctx.getConfig().getTables());
         if (tables.isEmpty() && ctx.getConfig() != null
                 && ctx.getConfig().isObjectSelectionExplicit()) {
-            throw new SQLException("pgoutput needs at least one selected table");
+            throw new SQLException("binary logical decoding needs at least one selected table");
         }
         String quotedPub = quotePgIdentifier(publication);
         boolean exists = false;
@@ -2451,7 +2643,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             st.execute((exists ? "ALTER PUBLICATION " + quotedPub + " SET "
                     : "CREATE PUBLICATION " + quotedPub + " FOR ") + target);
         } catch (SQLException e) {
-            throw new SQLException("pgoutput needs a publication; configuring " + quotedPub
+            throw new SQLException("binary logical decoding needs a publication; configuring " + quotedPub
                     + " failed (the replication user needs CREATE on the database and"
                     + " ownership of the published tables): " + e.getMessage(), e);
         }

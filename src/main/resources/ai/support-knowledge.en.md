@@ -303,7 +303,7 @@ multi-instance startups are deduplicated by the execution lease).
   connection. A failed parallel attempt (pool shortage, foreign keys/triggers, locks) retries
   sequentially on one connection and column cleansing rules run once. Applies to CDC consumers
   started or restarted after the change. Size workers against target pool headroom (pool >= 1
-  + workers + spare); the status card shows parallel batches and sequential fallbacks.
+  + workers + spare); the status card shows parallel batches, sequential fallbacks, the last fallback reason and the top 5 slowest target tables. After two consecutive sequential fallbacks, parallel apply pauses for `sync.cdc.jdbc-parallel-apply-cooldown-ms` (default 60000, 0 disables) and runs sequentially until the cooldown expires, then retries.
 
 ## Connection pool and parallelism
 - SQL Server baseline BulkCopy fast path (sync.mssql-bulk-baseline, on by default) and PG COPY for ETL APPEND writes (non-resumable, no streaming LOBs, native PG target): same gates and fallback semantics as the PG baseline COPY; resumable/UPSERT/OVERWRITE stay on batches.
@@ -471,6 +471,7 @@ multi-instance startups are deduplicated by the execution lease).
 - The position is the LSN; a replication slot retaining more than 4GiB of WAL raises a panel alert.
 - PostgreSQL can invalidate a slot (`wal_status=lost`, `restart_lsn` NULL) when the consumer is down too long, `max_slot_wal_keep_size` or disk pressure discards its WAL, or a standby promotion/restore loses it. `can no longer get changes from replication slot ... has been invalidated` means the WAL is unrecoverable and the slot cannot resume: drop it and rebuild the baseline. New builds drop the invalid slot during the rebuild; older builds need `pg_drop_replication_slot('<name>')` first.
 - By default every `sync.cdc.pg.idle-flush-ms` (30 s, 0 disables) an empty peek advances the slot to the flush LSN captured just before it, so a low-write source does not retain WAL forever; an invalidated slot still needs a fresh baseline.
+- KingbaseES ships its own binary output plugin `syslogical_output` (protocol v1 equivalent to pgoutput, supporting publications and `pg_logical_slot_peek_binary_changes`). A KingbaseES source shows the capture strategy as "KingbaseES logical CDC" while reusing the PG logical decoding engine underneath; its decoding plugin can be test_decoding or syslogical_output. With the inherited default, first slot creation probes syslogical_output and falls back to test_decoding when unavailable/older; an existing slot keeps its plugin (switching requires a baseline rebuild). KingbaseES currently polls and does not use START_REPLICATION streaming; the CDC probe verifies Kingbase's own plugin as well.
 - A large column (TOASTed, typically text/bytea/json over 2 KB) that an UPDATE did not change is
   emitted by test_decoding as an `unchanged-toast-datum` placeholder — the logical stream has no real
   value. With the default `sync.cdc.pg.partial-lob-update=true`, a direct JDBC target gets a partial

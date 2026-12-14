@@ -93,11 +93,12 @@
                 <input type="radio" name="captureStrategy" value="PG_LOGICAL_CDC"
                        th:checked="${sel == 'PG_LOGICAL_CDC'}">
                 <span class="strategy-name">
-                    <span th:text="#{project.strategy.pg.name}">PG Logical CDC</span>
+                    <span th:text="${isKingbaseSource} ? #{project.strategy.pg.kingbase.name} : #{project.strategy.pg.name}">PG Logical CDC</span>
                     <em class="badge-recommend" th:if="${cdcProbePassed and sel == 'PG_LOGICAL_CDC'}"
                         th:text="#{project.strategy.cdc.recommended}">recommended</em>
                 </span>
-                <span class="strategy-desc" th:text="#{project.strategy.pg.desc}">desc</span>
+                <span class="strategy-desc"
+                      th:text="${isKingbaseSource} ? #{project.strategy.pg.kingbase.desc} : #{project.strategy.pg.desc}">desc</span>
                 <span class="strategy-missing" th:if="${cdcProbe != null and !cdcProbePassed and sel == 'PG_LOGICAL_CDC'}">
                     <span th:text="#{project.strategy.cdc.missing}">missing</span>
                     <ul>

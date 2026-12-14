@@ -223,7 +223,7 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 - 真空闲休眠：LogMiner 与 SQL Server 默认 1000ms，PostgreSQL 500ms，最低 50ms；MySQL binlog 由服务端推送。
 - sync.cdc.change-window-ms：默认 10000，CDC 变更日志按表聚合窗口，0 关闭。
 - 单个源事务缓冲上限：100 万行 / 512MiB。超限先自动抬升（上限翻倍，最多两次，不超过 min(配置×4, 堆的 25%)，且要求空闲堆覆盖新增缓冲）并从同一位点重放——事务未提交、位点未推进，重放安全；抬升到硬顶或堆不足才按非瞬态失败停车。`sync.cdc.auto-escalate-too-large`（默认 true）可关闭；重启项目回到配置值。CDC 状态卡显示当前生效上限与抬升次数，AI 的 `cdc_status` 工具同样返回 transactionBuffer（配置值/生效值/抬升次数/开关状态）。
-- JDBC 目标按表并行回放：`sync.cdc.jdbc-parallel-apply`（默认 true）与 `sync.cdc.jdbc-parallel-apply-workers`（默认 2，范围 1–8）。单个源事务/合并批次涉及多张表且总行数 ≥64 时分给多个目标连接并行写，仍只保留一个源复制槽和一个位点（不会多槽、不会重复解码 WAL）；同一张表固定同一 worker 保序，小事务/单表事务走单连接；并行失败（连接池不足、外键/触发器约束、锁冲突）自动回退为单连接顺序重放，列清洗规则只执行一次。只对之后启动/重启的 CDC 任务生效；worker 数要与目标连接池余量匹配（池 ≥ 1 + worker 数 + 余量），状态卡显示并行批次与顺序回退次数，反复回退要检查连接池、外键/触发器和锁。
+- JDBC 目标按表并行回放：`sync.cdc.jdbc-parallel-apply`（默认 true）与 `sync.cdc.jdbc-parallel-apply-workers`（默认 2，范围 1–8）。单个源事务/合并批次涉及多张表且总行数 ≥64 时分给多个目标连接并行写，仍只保留一个源复制槽和一个位点（不会多槽、不会重复解码 WAL）；同一张表固定同一 worker 保序，小事务/单表事务走单连接；并行失败（连接池不足、外键/触发器约束、锁冲突）自动回退为单连接顺序重放，列清洗规则只执行一次。只对之后启动/重启的 CDC 任务生效；worker 数要与目标连接池余量匹配（池 ≥ 1 + worker 数 + 余量），状态卡显示并行批次、顺序回退次数、最近回退原因，以及目标表写入耗时 Top 5（用于定位热点表）；连续 2 次并行回退后会按 `sync.cdc.jdbc-parallel-apply-cooldown-ms`（默认 60000，0 关闭）暂停并行改为顺序执行，冷却到期后重新尝试。反复回退要检查连接池、外键/触发器和锁。
 
 ## 连接池与并行度
 - SQL Server 基线 BulkCopy 快路径（`sync.mssql-bulk-baseline`，默认开）与 ETL APPEND 的 PG COPY（不可续跑、无流式 LOB、原生 PG 目标）：门槛与回落语义同 PG 基线 COPY；续跑/UPSERT/OVERWRITE 保持批量。
@@ -351,6 +351,7 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 - 位点是 LSN；复制槽滞留 WAL 超过 4GiB 会在面板告警。
 - 复制槽可能被 PostgreSQL 失效（`wal_status=lost`、`restart_lsn` 为空）：常见于消费者长时间停摆、`max_slot_wal_keep_size` 或磁盘压力、备库提升/恢复。报错 `can no longer get changes from replication slot ... has been invalidated` 表示槽里需要的 WAL 已不可恢复，不能续传；删除旧槽并「重建基线」。新版会在重建时自动删除失效槽，旧版需先手工 `pg_drop_replication_slot('槽名')`。
 - 默认每 `sync.cdc.pg.idle-flush-ms`（30 秒，0 关闭）在空 peek 时把槽推进到捕获的 flush LSN，避免低写入源库的槽无限保留 WAL；槽失效后需重建基线。
+- 人大金仓 KingbaseES 自带二进制输出插件 `syslogical_output`（协议等价 pgoutput v1，支持 publication 与 `pg_logical_slot_peek_binary_changes`）。源库为金仓时捕获策略卡显示为「人大金仓逻辑 CDC」，但底层仍复用 PG 逻辑解码引擎；解码插件可选 test_decoding 或 syslogical_output，跟随默认时首次建槽优先探测 syslogical_output，不支持/旧版本回退 test_decoding，已有复制槽保持原插件不会自动切换（切换需重建基线）。金仓目前为轮询读取，不使用 START_REPLICATION 流式；CDC 自检也会按金仓自己的插件验证。
 - 大字段（TOAST，通常 >2KB 的 text/bytea/json）在 UPDATE 未变化时，test_decoding 只输出 `unchanged-toast-datum` 占位，逻辑流里没有真实值。Jync 默认（`sync.cdc.pg.partial-lob-update=true`）对直连 JDBC 目标执行「部分列更新」：只写流里有值的列，未变化的大字段保留目标原值；目标没有这一行（UPDATE 影响 0 行）时无法补值，按表计入面板「跳过缺失 LOB 变更」和「含无法还原 LOB 变更的表（跳过数）」，也计入「跳过不支持事件」总数（两个数字不要相加）。INSERT 复用已有 TOAST 值、主键发生变更、fan-out / Redis 目标仍整行跳过并计数；关闭该开关可回到整行跳过。计数从本次 CDC 消费启动开始累计；缺口用单表重载或全量补齐，经常出现可把大字段拆到附表，或该表改用轮询 / 定时全量。
 
 ## SQL Server CDC 前提

@@ -191,6 +191,32 @@ enum PgLogicalDialect {
     private static final String CAPABILITY_SQL =
             "SELECT count(*) FROM pg_catalog.pg_type WHERE typname = 'pg_lsn'";
 
+    /**
+     * Whether this connection is KingbaseES. Its official driver reports the product name
+     * "KingbaseES"; the version banner is the fallback for drivers that pretend to be
+     * vanilla PostgreSQL. openGauss is deliberately not treated as Kingbase.
+     */
+    static boolean isKingbase(Connection conn) {
+        try {
+            DatabaseMetaData md = conn.getMetaData();
+            String product = md == null ? null : md.getDatabaseProductName();
+            if (product != null && product.toLowerCase(Locale.ROOT).contains("kingbase")) {
+                return true;
+            }
+            if (product != null && !product.isBlank() && !mentionsPostgres(product)) {
+                return false;
+            }
+        } catch (SQLException | RuntimeException ignored) {
+            // fall through to the version banner
+        }
+        String banner = versionText(conn);
+        return banner != null && banner.toLowerCase(Locale.ROOT).contains("kingbase");
+    }
+
+    private static boolean mentionsPostgres(String text) {
+        return text != null && text.toLowerCase(Locale.ROOT).contains("postgres");
+    }
+
     /** {@code SELECT version()} as text, or null when the server will not answer. */
     static String versionText(Connection conn) {
         try (Statement st = conn.createStatement();

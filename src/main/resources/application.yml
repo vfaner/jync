@@ -403,6 +403,9 @@ sync:
     # worker 数受目标连接池容量约束，默认 2 较保守，连接池有余量可调到 4（上限 8）。
     jdbc-parallel-apply: true
     jdbc-parallel-apply-workers: 2
+    # 连续 2 次并行回退后暂停并行回放的时间（毫秒），冷却期内直接顺序执行，到期后再尝试；
+    # 0 表示不冷却。只影响性能策略，不影响正确性。
+    jdbc-parallel-apply-cooldown-ms: 60000
     # 空闲轮询退避上限（毫秒）：连续空闲时按 2× 递增到该值，有变更立即恢复；0 关闭。
     # 适用于 PostgreSQL 轮询、SQL Server CDC 与 YStream（LogMiner 自带同样阶梯）。
     idle-backoff-max-ms: 0
@@ -445,7 +448,10 @@ sync:
       # openGauss 没有 pg_current_wal_flush_lsn()。
       idle-flush-ms: 30000
       # 输出插件：test_decoding（默认）或 pgoutput（二进制消息，需 publication；仅原生 PG）。
-      # pgoutput 走 pg_logical_slot_peek_binary_changes；publication 由 Jync 自动创建/更新
+      # 金仓库在项目高级设置里可选 syslogical_output（金仓自带的二进制插件，协议等价
+      # pgoutput v1）或 test_decoding；跟随全局/自动时优先 syslogical_output，旧版本回退
+      # test_decoding，已有复制槽保持原插件。本全局值对原生 PG 生效。
+      # 二进制插件走 pg_logical_slot_peek_binary_changes；publication 由 Jync 自动创建/更新
       # （名称=前缀+项目ID），复制账号需 CREATE 权限和表所有权。
       # 槽在创建时固定插件，切换后必须重建基线。
       plugin: test_decoding

@@ -64,6 +64,7 @@ public class CdcTargetTransactionFactory {
      */
     private boolean parallelApply;
     private int parallelApplyWorkers = 1;
+    private long parallelApplyCooldownMs = 60_000L;
     private volatile ParallelJdbcApplySession parallelSession;
     private volatile SyncContext parallelSessionContext;
 
@@ -78,8 +79,13 @@ public class CdcTargetTransactionFactory {
      * queues or falls back to the sequential path.
      */
     public void setParallelApply(boolean enabled, int workers) {
+        setParallelApply(enabled, workers, 60_000L);
+    }
+
+    public void setParallelApply(boolean enabled, int workers, long cooldownMs) {
         this.parallelApply = enabled && workers > 1;
         this.parallelApplyWorkers = Math.max(1, workers);
+        this.parallelApplyCooldownMs = Math.max(0L, cooldownMs);
     }
 
     private java.sql.Connection scopedConnection(SyncContext ctx) throws SQLException {
@@ -273,7 +279,8 @@ public class CdcTargetTransactionFactory {
         synchronized (this) {
             if (parallelSession == null || parallelSessionContext != ctx) {
                 parallelSession = new ParallelJdbcApplySession(ctx, stats, queryTimeoutSeconds,
-                        writePlans(ctx), batchSize, parallelApplyWorkers, scopedConnection);
+                        writePlans(ctx), batchSize, parallelApplyWorkers, scopedConnection,
+                        parallelApplyCooldownMs);
                 parallelSessionContext = ctx;
             }
             return parallelSession;

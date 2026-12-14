@@ -196,6 +196,80 @@ class ProjectControllerStrategyTest {
         verify(projectService, never()).saveConfig(anyLong(), any(), any());
     }
 
+
+    @Test
+    void kingbaseDetailShowsKingbaseCdcAndOnlyKingbasePlugins() throws Exception {
+        stubStrategyDetail(DatabaseType.KINGBASE, CaptureStrategy.PG_LOGICAL_CDC);
+
+        String page = mvc.perform(get("/projects/1").header("Accept-Language", "zh-CN"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("人大金仓逻辑 CDC")
+                .contains("value=\"PG_LOGICAL_CDC\"")
+                .contains("value=\"syslogical_output\"")
+                .doesNotContain("value=\"pgoutput\"")
+                .doesNotContain("id=\"pgStreaming\"")
+                .doesNotContain("PostgreSQL 逻辑解码 CDC");
+    }
+
+    @Test
+    void postgresDetailShowsPgOutputAndStreamingButNotSyslogicalOutput() throws Exception {
+        stubStrategyDetail(DatabaseType.POSTGRESQL, CaptureStrategy.PG_LOGICAL_CDC);
+
+        String page = mvc.perform(get("/projects/1").header("Accept-Language", "zh-CN"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("PostgreSQL 逻辑解码 CDC")
+                .contains("value=\"pgoutput\"")
+                .contains("id=\"pgStreaming\"")
+                .doesNotContain("value=\"syslogical_output\"")
+                .doesNotContain("人大金仓逻辑 CDC");
+    }
+
+    @Test
+    void saveConfigRejectsPgOutputOnKingbaseAndAcceptsSyslogicalOutput() throws Exception {
+        stubDetail(DatabaseType.KINGBASE);
+
+        MvcResult rejected = mvc.perform(configPost("PG_LOGICAL_CDC")
+                        .param("pgPlugin", "pgoutput"))
+                .andExpect(status().is3xxRedirection())
+                .andReturn();
+        assertThat(rejected.getFlashMap().get("error"))
+                .isEqualTo("error.project.cdc.pgPlugin.invalid");
+        verify(projectService, never()).saveConfig(anyLong(), any(), any());
+
+        mvc.perform(configPost("PG_LOGICAL_CDC")
+                        .param("pgPlugin", "syslogical_output"))
+                .andExpect(status().is3xxRedirection());
+        ArgumentCaptor<SyncConfig> captor = ArgumentCaptor.forClass(SyncConfig.class);
+        verify(projectService).saveConfig(eq(1L), captor.capture(),
+                eq("PG_LOGICAL_CDC"), any());
+        assertThat(captor.getValue().getPgPlugin()).isEqualTo("syslogical_output");
+    }
+
+    @Test
+    void saveConfigRejectsSyslogicalOutputAndStreamingForWrongSources() throws Exception {
+        stubDetail(DatabaseType.POSTGRESQL);
+        MvcResult pgRejected = mvc.perform(configPost("PG_LOGICAL_CDC")
+                        .param("pgPlugin", "syslogical_output"))
+                .andExpect(status().is3xxRedirection())
+                .andReturn();
+        assertThat(pgRejected.getFlashMap().get("error"))
+                .isEqualTo("error.project.cdc.pgPlugin.invalid");
+        verify(projectService, never()).saveConfig(anyLong(), any(), any());
+
+        stubDetail(DatabaseType.KINGBASE);
+        MvcResult streamingRejected = mvc.perform(configPost("PG_LOGICAL_CDC")
+                        .param("pgPlugin", "syslogical_output")
+                        .param("pgStreaming", "true"))
+                .andExpect(status().is3xxRedirection())
+                .andReturn();
+        assertThat(streamingRejected.getFlashMap().get("error"))
+                .isEqualTo("error.project.cdc.pgStreaming.requiresPgOutput");
+    }
+
     /** Stubs detail with a stored capture strategy (drives selectedStrategy first paint). */
     private Project stubStrategyDetail(DatabaseType sourceType, CaptureStrategy strategy) {
         Project project = stubDetail(sourceType);

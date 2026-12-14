@@ -15,8 +15,9 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Parser for the binary messages produced by PostgreSQL's {@code pgoutput} logical decoding
- * plugin when read through {@code pg_logical_slot_peek_changes(...)}.
+ * Parser for the binary messages produced by PostgreSQL's {@code pgoutput} and KingbaseES's
+ * protocol-compatible {@code syslogical_output} logical decoding plugins when read through
+ * {@code pg_logical_slot_peek_binary_changes(...)}.
  *
  * <p>The SQL function returns one protocol message per row (the {@code data} column is a
  * {@code bytea}). This class turns those messages into the same

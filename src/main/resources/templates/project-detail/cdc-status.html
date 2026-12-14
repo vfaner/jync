@@ -180,6 +180,22 @@
                         <div class="small muted"
                              th:if="${stats.parallelApplyFallbacks != null and stats.parallelApplyFallbacks > 0}"
                              th:text="#{cdc.status.parallel.hint}">hint</div>
+                        <div class="small muted mono"
+                             th:if="${stats.parallelApplyLastFallbackReason != null}"
+                             th:attr="title=${stats.parallelApplyLastFallbackReason}"
+                             th:text="#{cdc.status.parallel.lastFallback(${stats.parallelApplyLastFallbackReason})}">reason</div>
+                    </dd>
+                </div>
+                <!--/* 目标写入耗时 Top 5：定位热点表，区分目标索引/触发器慢还是源库解码慢。 */-->
+                <div class="kv wide"
+                     th:if="${stats.topTableApply != null and !#lists.isEmpty(stats.topTableApply)}">
+                    <dt th:text="#{cdc.status.topTables}">Slowest target tables</dt>
+                    <dd>
+                        <div class="small mono" style="margin-bottom:2px"
+                             th:each="t : ${stats.topTableApply}">
+                            <span th:text="${t.table}">table</span>
+                            <span th:text="#{cdc.status.topTables.entry(${t.rows}, ${t.totalLabel}, ${t.avgLabel}, ${t.maxLabel})}">rows/time</span>
+                        </div>
                     </dd>
                 </div>
                 <div class="kv">

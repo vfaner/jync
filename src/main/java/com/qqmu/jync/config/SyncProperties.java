@@ -816,6 +816,13 @@ public class SyncProperties {
         /** Worker connections for {@link #jdbcParallelApply}; clamped to 1..8. */
         private int jdbcParallelApplyWorkers = 2;
         /**
+         * Pause per-table parallel CDC apply for this many milliseconds after two
+         * consecutive sequential fallbacks; 0 disables the cooldown. Correctness is
+         * unaffected (sequential is the baseline path); this avoids retrying a failing
+         * parallel layout before every transaction.
+         */
+        private long jdbcParallelApplyCooldownMs = 60_000L;
+        /**
          * Ceiling for the idle-poll ladder on session-per-cycle engines (PG polling, SQL
          * Server CDC, YStream): an empty healthy cycle doubles the wait up to this value,
          * and any drained cycle returns to immediate polling. 0 disables the ladder (each
@@ -1025,12 +1032,15 @@ public class SyncProperties {
             /** Prefix for the per-project replication slot name; final name is {@code jync_<projectId>}. */
             private String slotPrefix = "jync_";
             /**
-             * Logical decoding output plugin: {@code test_decoding} (default) or
-             * {@code pgoutput}. pgoutput is read through the same peek/advance SQL function,
-             * but produces compact binary messages instead of text; it needs a publication
-             * (Jync creates/updates one named by {@link #publicationPrefix}) and a native
-             * PostgreSQL source. Existing slots keep their creation plugin — switching this
-             * value requires a baseline rebuild.
+             * Native PostgreSQL logical decoding output plugin: {@code test_decoding}
+             * (default) or {@code pgoutput}. pgoutput is read through the same peek/advance
+             * SQL function, but produces compact binary messages instead of text; it needs
+             * a publication (Jync creates/updates one named by {@link #publicationPrefix}).
+             * KingbaseES projects use their own source-appropriate choice instead:
+             * {@code syslogical_output} (Kingbase's binary plugin, same protocol v1) or
+             * {@code test_decoding}, auto-selected when the project leaves its plugin
+             * inherited. Existing slots keep their creation plugin — switching requires a
+             * baseline rebuild.
              */
             private String plugin = "test_decoding";
             /** Prefix for the per-project pgoutput publication name. */

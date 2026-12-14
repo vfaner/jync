@@ -471,4 +471,57 @@ class ParallelJdbcApplySessionTest {
         }
     }
 
+    @Test
+    void repeatedFallbacksPauseParallelAttemptsUntilCooldownExpires() throws Exception {
+        String url = url();
+        String[] names = namesOnDifferentWorkers();
+        execute(url,
+                "CREATE TABLE " + names[0] + " (id BIGINT PRIMARY KEY, name VARCHAR(64))",
+                "CREATE TABLE " + names[1] + " (id BIGINT PRIMARY KEY, name VARCHAR(64))");
+        AtomicInteger calls = new AtomicInteger();
+        DatabaseConfig target = new DatabaseConfig();
+        target.setType(DatabaseType.H2);
+        SyncContext ctx = SyncContext.builder()
+                .config(new SyncConfig())
+                .targetDialect(new GenericSqlDialect())
+                .targetConfig(target)
+                .targetType(DatabaseType.H2)
+                .batchSize(500)
+                .connectionProvider(c -> {
+                    int call = calls.incrementAndGet();
+                    if (call == 2 || call == 5) {
+                        throw new SQLException("Connection is not available, request timed out");
+                    }
+                    try {
+                        return DriverManager.getConnection(url, "sa", "");
+                    } catch (SQLException e) {
+                        throw new RuntimeException(e);
+                    }
+                })
+                .build();
+        CdcTableBinding a = binding(names[0], names[0]);
+        CdcTableBinding b = binding(names[1], names[1]);
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        CdcTargetTransactionFactory factory = new CdcTargetTransactionFactory(stats, 30);
+        factory.setParallelApply(true, 2, 60_000L);
+        try {
+            for (int round = 0; round < 3; round++) {
+                try (CdcTargetTransaction tx = factory.open(project(), ctx)) {
+                    tx.applyUpserts(a, rows(40, 0));
+                    tx.applyUpserts(b, rows(40, 100));
+                    tx.commit();
+                }
+            }
+        } finally {
+            factory.closeScoped();
+        }
+        // Two transactions fall back (opening probe+fallback connections each = 3 opens),
+        // the third enters cooldown and uses one connection directly (no failed attempt).
+        assertThat(calls.get()).isEqualTo(7);
+        assertThat(stats.getParallelApplyFallbacks()).isEqualTo(2L);
+        assertThat(stats.getParallelApplyBatches()).isZero();
+        assertThat(count(url, names[0])).isEqualTo(40);
+        assertThat(count(url, names[1])).isEqualTo(40);
+    }
+
 }

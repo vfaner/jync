@@ -1058,11 +1058,14 @@ public class ProjectController {
         boolean isPostgresSource = supportedStrategies.contains(CaptureStrategy.PG_LOGICAL_CDC);
         boolean isSqlServerSource = supportedStrategies.contains(CaptureStrategy.SQLSERVER_CDC);
         boolean isYashanSource = supportedStrategies.contains(CaptureStrategy.YSTREAM_CDC);
+        boolean isKingbaseSource = source != null
+                && source.getType() == DatabaseType.KINGBASE;
         model.addAttribute("isMysqlSource", isMysqlSource);
         model.addAttribute("isOracleSource", isOracleSource);
         model.addAttribute("isPostgresSource", isPostgresSource);
         model.addAttribute("isSqlServerSource", isSqlServerSource);
         model.addAttribute("isYashanSource", isYashanSource);
+        model.addAttribute("isKingbaseSource", isKingbaseSource);
         // DM's LogMiner only mines ARCHIVED files: a source update surfaces after the next
         // archive switch, which users routinely mistake for a lost change.
         model.addAttribute("isDmSource", source != null
@@ -1103,13 +1106,17 @@ public class ProjectController {
         model.addAttribute("bulkMergeDefault", bulkMergeDefault);
 
         CaptureStrategy current = config.getCaptureStrategyOrDefault();
-        // pgoutput is a property of the SOURCE's logical decoding (unlike the target-side
-        // staging merge): only native PostgreSQL in PG logical CDC mode can offer it.
-        // KingbaseES V9 was measured to lack the plugin entirely.
+        // Decoding plugin choices belong to the SOURCE side: native PostgreSQL offers
+        // test_decoding/pgoutput, KingbaseES offers test_decoding/syslogical_output. Each
+        // option is rendered only for its own source family (pg-options.html).
         model.addAttribute("pgPluginSelectable", source != null
-                && source.getType() == DatabaseType.POSTGRESQL
+                && (source.getType() == DatabaseType.POSTGRESQL || isKingbaseSource)
                 && current == CaptureStrategy.PG_LOGICAL_CDC);
-        model.addAttribute("pgPluginDefault", properties.getCdc().getPg().getPlugin());
+        String globalPlugin = properties.getCdc().getPg().getPlugin();
+        if (!isKingbaseSource && "syslogical_output".equalsIgnoreCase(globalPlugin)) {
+            globalPlugin = "test_decoding";
+        }
+        model.addAttribute("pgPluginDefault", globalPlugin);
         model.addAttribute("pgStreamingDefault", properties.getCdc().getPg().isStreaming());
         model.addAttribute("pgGroupCommitDefault", properties.getCdc().getPg().isGroupCommit());
         CdcProbeResult cdcProbe = null;
@@ -1925,21 +1932,29 @@ public class ProjectController {
             if (cdcIdlePollMs != null && cdcIdlePollMs < CdcReconnectBackoff.MIN_IDLE_POLL_MS) {
                 return ConfigSaveOutcome.error("error.project.cdc.idle.poll.too.small");
             }
+            DatabaseConfig pluginSource = project.getSourceDbId() == null ? null
+                    : databaseConfigService.findById(project.getSourceDbId()).orElse(null);
+            boolean kingbasePluginSource = pluginSource != null
+                    && pluginSource.getType() == DatabaseType.KINGBASE;
             String pgPlugin = form.getPgPlugin();
-            if (pgPlugin != null && !pgPlugin.isBlank()
-                    && !"test_decoding".equalsIgnoreCase(pgPlugin.trim())
-                    && !"pgoutput".equalsIgnoreCase(pgPlugin.trim())) {
-                return ConfigSaveOutcome.error("error.project.cdc.pgPlugin.invalid");
+            if (pgPlugin != null && !pgPlugin.isBlank()) {
+                String normalized = pgPlugin.trim().toLowerCase(java.util.Locale.ROOT);
+                boolean allowed = "test_decoding".equals(normalized)
+                        || (kingbasePluginSource && "syslogical_output".equals(normalized))
+                        || (!kingbasePluginSource && "pgoutput".equals(normalized));
+                if (!allowed) {
+                    return ConfigSaveOutcome.error("error.project.cdc.pgPlugin.invalid");
+                }
             }
             config.setPgPlugin(pgPlugin == null || pgPlugin.isBlank()
                     ? null : pgPlugin.trim().toLowerCase(java.util.Locale.ROOT));
             // Streaming pushes the plugin's output over START_REPLICATION, so it only makes
-            // sense with pgoutput. Reject an explicit contradiction at save time instead of
-            // parking the project at the first cycle.
+            // sense with native PostgreSQL's pgoutput. Reject an explicit contradiction at
+            // save time instead of parking the project at the first cycle.
             if (Boolean.TRUE.equals(form.getPgStreaming())) {
                 String effectivePlugin = pgPlugin == null || pgPlugin.isBlank()
                         ? properties.getCdc().getPg().getPlugin() : pgPlugin.trim();
-                if (!"pgoutput".equalsIgnoreCase(effectivePlugin)) {
+                if (kingbasePluginSource || !"pgoutput".equalsIgnoreCase(effectivePlugin)) {
                     return ConfigSaveOutcome.error(
                             "error.project.cdc.pgStreaming.requiresPgOutput");
                 }

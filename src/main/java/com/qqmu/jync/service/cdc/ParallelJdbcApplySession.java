@@ -57,6 +57,7 @@ final class ParallelJdbcApplySession implements AutoCloseable {
     private final Connection[] scopedConnections;
     private final boolean[] scopedBroken;
     private final AtomicBoolean fallbackWarned = new AtomicBoolean();
+    private final ParallelFallbackCooldown cooldown;
     /** target schema/table -> whether it participates in a cross-table foreign key. */
     private final ConcurrentHashMap<String, Boolean> crossTableForeignKeys =
             new ConcurrentHashMap<>();
@@ -65,9 +66,18 @@ final class ParallelJdbcApplySession implements AutoCloseable {
 
     ParallelJdbcApplySession(SyncContext ctx, CdcRuntimeStats stats, int queryTimeoutSeconds,
                              CdcWritePlanCache plans, IntSupplier batchSize, int workerCount,
-                             boolean scoped) {
+                             boolean scoped, long cooldownMs) {
+        this(ctx, stats, queryTimeoutSeconds, plans, batchSize, workerCount, scoped,
+                cooldownMs, System::nanoTime);
+    }
+
+    ParallelJdbcApplySession(SyncContext ctx, CdcRuntimeStats stats, int queryTimeoutSeconds,
+                             CdcWritePlanCache plans, IntSupplier batchSize, int workerCount,
+                             boolean scoped, long cooldownMs,
+                             java.util.function.LongSupplier nanoClock) {
         this.ctx = ctx;
         this.stats = stats;
+        this.cooldown = new ParallelFallbackCooldown(cooldownMs, nanoClock);
         this.workerCount = Math.max(1, workerCount);
         this.scoped = scoped;
         this.appliers = new CdcEventApplier[this.workerCount];
@@ -82,13 +92,20 @@ final class ParallelJdbcApplySession implements AutoCloseable {
 
     /** Counts one sequential retry and logs the first one loudly, later ones at DEBUG. */
     void noteFallback(String reason) {
-        stats.recordParallelApplyFallback();
-        if (fallbackWarned.compareAndSet(false, true)) {
+        stats.recordParallelApplyFallback(reason);
+        if (cooldown.recordFallback()) {
+            log.warn("CDC parallel apply paused for {} ms after repeated fallbacks (last: {})",
+                    cooldown.cooldownMillis(), reason);
+        } else if (fallbackWarned.compareAndSet(false, true)) {
             log.warn("CDC parallel apply fell back to sequential execution ({}); further"
                     + " fallbacks for this consumer log at DEBUG", reason);
         } else {
             log.debug("CDC parallel apply fell back to sequential execution ({})", reason);
         }
+    }
+
+    void noteParallelSuccess() {
+        cooldown.recordSuccess();
     }
 
     CdcTargetTransaction openTransaction() {
@@ -505,6 +522,7 @@ final class ParallelJdbcApplySession implements AutoCloseable {
             Throwable failure = runParallel(groups);
             if (failure == null) {
                 parallelApplied = true;
+                session().noteParallelSuccess();
                 pending.clear();
                 return;
             }
@@ -542,7 +560,7 @@ final class ParallelJdbcApplySession implements AutoCloseable {
                 }
             }
             if (!multipleWorkers || session().workerCount <= 1
-                    || rows < MIN_PARALLEL_ROWS) {
+                    || rows < MIN_PARALLEL_ROWS || !session().cooldown.allowParallel()) {
                 singleConnectionMode = true;
                 return;
             }

@@ -214,9 +214,12 @@ public class SyncConfig {
     private Long cdcIdlePollMs;
 
     /**
-     * PostgreSQL logical decoding output plugin for this project: {@code test_decoding},
-     * {@code pgoutput}, or null to use {@code sync.cdc.pg.plugin}. The slot's plugin is
-     * fixed at creation, so changing this value requires a baseline rebuild.
+     * PG-family logical decoding output plugin for this project: {@code test_decoding},
+     * {@code pgoutput} (native PostgreSQL), {@code syslogical_output} (KingbaseES), or null
+     * to use the source-appropriate default: the global {@code sync.cdc.pg.plugin} on
+     * native PostgreSQL, and automatic syslogical_output/test_decoding selection on
+     * KingbaseES (an existing slot keeps its plugin). The slot's plugin is fixed at
+     * creation, so changing this value requires a baseline rebuild.
      */
     private String pgPlugin;
 
