@@ -102,6 +102,10 @@ final class ParallelJdbcApplySession implements AutoCloseable {
         return Math.floorMod(h, workerCount);
     }
 
+    int workerFor(CdcTableBinding binding) {
+        return workerFor(tableOf(binding));
+    }
+
     /**
      * Whether the table takes part in a cross-table foreign key. Parallel worker
      * transactions can block each other on such constraints until the commit barrier (or
@@ -211,21 +215,36 @@ final class ParallelJdbcApplySession implements AutoCloseable {
             return true;
         }
         String sql = "SELECT 1 FROM ALL_CONSTRAINTS C WHERE C.CONSTRAINT_TYPE = 'R'"
-                + " AND C.OWNER = ? AND (C.TABLE_NAME = ? OR C.R_CONSTRAINT_NAME IN"
+                + " AND C.OWNER IN (?, ?)"
+                + " AND (C.TABLE_NAME IN (?, ?) OR C.R_CONSTRAINT_NAME IN"
                 + " (SELECT P.CONSTRAINT_NAME FROM ALL_CONSTRAINTS P"
-                + " WHERE P.OWNER = C.R_OWNER AND P.TABLE_NAME = ?"
+                + " WHERE P.OWNER = C.R_OWNER AND P.TABLE_NAME IN (?, ?)"
                 + " AND P.CONSTRAINT_TYPE IN ('P', 'U'))) AND ROWNUM = 1";
         try (PreparedStatement ps = connection.prepareStatement(sql)) {
-            ps.setString(1, owner.toUpperCase(Locale.ROOT));
-            String normalizedTable = table.toUpperCase(Locale.ROOT);
-            ps.setString(2, normalizedTable);
-            ps.setString(3, normalizedTable);
+            String upperOwner = owner.toUpperCase(Locale.ROOT);
+            String exactOwner = stripQuotes(owner);
+            ps.setString(1, upperOwner);
+            ps.setString(2, exactOwner);
+            String upperTable = table.toUpperCase(Locale.ROOT);
+            String exactTable = stripQuotes(table);
+            ps.setString(3, upperTable);
+            ps.setString(4, exactTable);
+            ps.setString(5, upperTable);
+            ps.setString(6, exactTable);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next();
             }
         } catch (SQLException | RuntimeException e) {
             return true;
         }
+    }
+
+    private static String stripQuotes(String identifier) {
+        if (identifier != null && identifier.length() >= 2
+                && identifier.startsWith("\"") && identifier.endsWith("\"")) {
+            return identifier.substring(1, identifier.length() - 1).replace("\"\"", "\"");
+        }
+        return identifier;
     }
 
     private Connection acquireScoped(int index) throws SQLException {
@@ -391,7 +410,7 @@ final class ParallelJdbcApplySession implements AutoCloseable {
             Op op = new Op(kind, binding, rows);
             try {
                 if (requiresImmediateExecution(rows)) {
-                    executePending(true);
+                    executePending();
                     executeSync(op);
                     replaySafe = false;
                 } else {
@@ -410,13 +429,13 @@ final class ParallelJdbcApplySession implements AutoCloseable {
                 return 0;
             }
             try {
-                executePending(true);
+                executePending();
                 if (!singleConnectionMode && !parallelMode) {
                     singleConnectionMode = true;
-                    pinnedWorker = session().workerFor(tableOf(binding));
+                    pinnedWorker = session().workerFor(binding);
                 }
                 int index = singleConnectionMode ? pinnedWorker
-                        : session().workerFor(tableOf(binding));
+                        : session().workerFor(binding);
                 Connection connection = ensureConnection(index);
                 touched[index] = true;
                 replaySafe = false;
@@ -435,16 +454,16 @@ final class ParallelJdbcApplySession implements AutoCloseable {
         private void executeSync(Op op) throws SQLException {
             if (!singleConnectionMode && !parallelMode) {
                 singleConnectionMode = true;
-                pinnedWorker = session().workerFor(tableOf(op.binding()));
+                pinnedWorker = session().workerFor(op.binding());
             }
             int index = singleConnectionMode ? pinnedWorker
-                    : session().workerFor(tableOf(op.binding()));
+                    : session().workerFor(op.binding());
             Connection connection = ensureConnection(index);
             touched[index] = true;
             executeOp(index, connection, op);
         }
 
-        private void executePending(boolean allowFallback) throws SQLException {
+        private void executePending() throws SQLException {
             if (pending.isEmpty()) {
                 return;
             }
@@ -467,7 +486,7 @@ final class ParallelJdbcApplySession implements AutoCloseable {
                 pending.clear();
                 return;
             }
-            boolean canFallback = allowFallback && replaySafe;
+            boolean canFallback = replaySafe;
             for (int index : groups.keySet()) {
                 try {
                     ensureConnection(index);
@@ -511,14 +530,14 @@ final class ParallelJdbcApplySession implements AutoCloseable {
         }
 
         private void chooseMode() throws SQLException {
-            int first = session().workerFor(tableOf(pending.get(0).binding()));
+            int first = session().workerFor(pending.get(0).binding());
             pinnedWorker = first;
             boolean multipleWorkers = false;
             long rows = 0;
             for (Op op : pending) {
                 rows += op.rows().size();
                 if (!multipleWorkers
-                        && session().workerFor(tableOf(op.binding())) != first) {
+                        && session().workerFor(op.binding()) != first) {
                     multipleWorkers = true;
                 }
             }
@@ -549,7 +568,7 @@ final class ParallelJdbcApplySession implements AutoCloseable {
         private Map<Integer, List<Op>> partitionByWorker() {
             Map<Integer, List<Op>> groups = new LinkedHashMap<>();
             for (Op op : pending) {
-                int index = session().workerFor(tableOf(op.binding()));
+                int index = session().workerFor(op.binding());
                 groups.computeIfAbsent(index, k -> new ArrayList<>()).add(op);
             }
             return groups;
@@ -668,7 +687,7 @@ final class ParallelJdbcApplySession implements AutoCloseable {
                 return;
             }
             try {
-                executePending(true);
+                executePending();
                 List<Integer> active = new ArrayList<>();
                 for (int i = 0; i < connections.length; i++) {
                     if (connections[i] != null && touched[i]
