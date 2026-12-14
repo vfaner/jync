@@ -92,14 +92,31 @@ public class PostgresDialect extends AbstractSqlDialect {
             // Same-family shape preservation for types the generic portable mapping would
             // rewrite: bit(4) became SMALLINT, money became DOUBLE PRECISION, and
             // timestamp(3)/timestamptz(2)/time(4) lost their fractional-second precision.
-            if ("bit".equals(type) || "varbit".equals(type)) {
+            if ("text".equals(type)) {
+                // pgjdbc reports text as an unbounded VARCHAR (size Integer.MAX_VALUE), so
+                // the generic path created the target as VARCHAR. The two are storage-
+                // equivalent, but a same-family structure compare then reports a type change.
+                return "TEXT";
+            }
+            if ("numeric".equals(type)
+                    && (column.getSize() == null || column.getSize() <= 0)) {
+                // Unconstrained NUMERIC has no declared precision/scale. The portable
+                // fallback DECIMAL(38,10) caps both, rejecting or rounding values the source
+                // column accepts.
+                return "NUMERIC";
+            }
+            if ("varbit".equals(type)) {
                 int n = column.getSize() == null ? 0 : column.getSize();
                 boolean unbounded = n <= 0 || n > 10_485_760;
-                if (unbounded) {
-                    return "VARBIT";
-                }
-                return ("bit".equals(type) ? "BIT(" : "VARBIT(") + n + ")";
+                return unbounded ? "VARBIT" : "VARBIT(" + n + ")";
             }
+            // Fixed bit(n) is deliberately NOT preserved. Jync reads it as its integer value
+            // (the bind image every target shares), and PostgreSQL has no assignment cast
+            // from integer or boolean to bit: "column b is of type bit but expression is of
+            // type integer" (verified on 16). A preserved bit column therefore rejected
+            // every row. MySQL keeps bit(n) because MySQL accepts the numeric assignment;
+            // PostgreSQL lands it as BOOLEAN for bit(1) and an integer type for wider bits,
+            // exactly like the project-wide BIT(n>1)-is-an-integer rule.
             if ("money".equals(type)) {
                 return "MONEY";
             }

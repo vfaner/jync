@@ -27,6 +27,18 @@ class DataSourceManagerDriverPropsTest {
     }
 
     @Test
+    void oracleStatementCacheSizeIsConfigurableAndClamped() {
+        assertThat(DataSourceManager.driverProperties(config(DatabaseType.ORACLE), 1000))
+                .containsEntry("oracle.jdbc.implicitStatementCacheSize", "1000");
+        assertThat(DataSourceManager.driverProperties(config(DatabaseType.ORACLE), 0))
+                .containsEntry("oracle.jdbc.implicitStatementCacheSize", "0");
+        assertThat(DataSourceManager.driverProperties(config(DatabaseType.ORACLE), -5))
+                .containsEntry("oracle.jdbc.implicitStatementCacheSize", "0");
+        assertThat(DataSourceManager.driverProperties(config(DatabaseType.ORACLE), 99999))
+                .containsEntry("oracle.jdbc.implicitStatementCacheSize", "10000");
+    }
+
+    @Test
     void otherFamiliesKeepTheirExistingBehaviour() {
         assertThat(DataSourceManager.driverProperties(config(DatabaseType.MYSQL))).isEmpty();
         assertThat(DataSourceManager.driverProperties(config(DatabaseType.MONGODB)))

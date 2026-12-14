@@ -760,10 +760,13 @@ class SqlDialectTest {
     }
 
     @Test
-    void sameFamilyPostgresKeepsBitMoneyAndTemporalPrecision() {
+    void sameFamilyPostgresKeepsVarbitMoneyAndTemporalPrecision() {
         var pg = new PostgresqlDialect();
+        // Fixed bit(n) is the one deliberate exception: PostgreSQL rejects the integer bind
+        // image with "column b is of type bit but expression is of type integer", so it
+        // lands as the integer/boolean the value already is (verified on PG 16).
         ColumnMeta bit = column("bits", "bit", Types.BIT, 4);
-        assertThat(pg.mapType(bit, DatabaseType.POSTGRESQL)).isEqualTo("BIT(4)");
+        assertThat(pg.mapType(bit, DatabaseType.POSTGRESQL)).isEqualTo("SMALLINT");
         ColumnMeta varbit = column("vbits", "varbit", Types.BIT, 8);
         assertThat(pg.mapType(varbit, DatabaseType.POSTGRESQL)).isEqualTo("VARBIT(8)");
         ColumnMeta unboundedVarbit = column("vbits2", "varbit", Types.BIT, 2147483647);

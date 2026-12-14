@@ -130,6 +130,7 @@ class DatabaseConfigSaveBindingTest {
                         .param("host", "db.local")
                         .param("port", "3306"))
                 .andExpect(status().is3xxRedirection())
+                .andExpect(flash().attribute("warning", containsString("prod")))
                 .andExpect(flash().attribute("warning", containsString("10")));
     }
 

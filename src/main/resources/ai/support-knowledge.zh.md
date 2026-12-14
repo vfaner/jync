@@ -168,6 +168,8 @@ sync.delete-compare-max-rows 可分页比较（默认 0 关闭，代价是每轮
 - sync.chunk-size：默认 100000，建议 5 万–20 万。每块行数，也是崩溃后最多重读的行数；0 关闭分块。
 - PG 族目标（PostgreSQL / openGauss / GaussDB / KingbaseES / RaseSQL / SeaboxSQL / HighGo）预设 URL 自本版起默认带 reWriteBatchedInserts=true，批写入折成多行 VALUES 一次往返，是全量写入的主要提速项；MySQL 族一直自带 rewriteBatchedStatements=true；自定义 URL 需自行添加。
 - sync.max-concurrent-tables：默认 1（表间串行）。几十张表的库设 2–4 可显著缩短墙钟时间，按外键波次并发、受连接池约束；sync.small-table-fast-path-rows：默认 50000，近似行数不超过阈值且有主键的表跳过采样与逐块 checkpoint、单趟流式读完（重试整表重放）。这两个与 full-load-parallelism 都可在系统配置的性能参数里由 AI 确认卡热调，不必重启。
+- MySQL 族空目标全量默认走 `LOAD DATA`（服务端需 `local_infile=ON`，失败自动回落批量）。段大小用 `sync.mysql-load-data-segment-bytes`（默认 64MB，0 表示只按行数），不再跟 CDC 的内存参数联动。
+- Oracle 连接会自动注入 `defaultRowPrefetch=500` 和语句缓存（`sync.oracle-statement-cache-size`，默认 200）；表很多时可调大，内存随条数增加。
 实测 1000 万行表全量约 40 秒（约 25 万行/秒）；表宽、索引、网络、目标库写入能力与并发负载都会明显影响结果。
 先调并行度，再看批量；延迟创建二级索引通常仍有收益，但幅度以自己环境的吞吐日志为准。
 
@@ -302,16 +304,21 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 ## Oracle CDC 配置
 
 1. 源连接用途选「源」，类型选 Oracle。
-2. 在连接表单填写挖掘账号（minerUsername）与密码；该账号需要 LogMiner 权限。
-3. 源库必须为 ARCHIVELOG，开启库级 SUPPLEMENTAL LOG DATA，选中的每张表都要有
-   SUPPLEMENTAL LOG DATA (ALL) COLUMNS。
-4. 保存后到任务详情页把同步策略切换为日志 CDC，选择表并启动。
-5. Oracle 11g+（12c 起的挖掘角色检查按版本自适应）。
-6. 多租户 CDB 环境必须在 CDB$ROOT 里执行 DBMS_LOGMNR，并确保挖掘账号有权访问目标 PDB 的
-   归档日志；归档保留建议 ≥ 24 小时。
-6. 行外 LOB 在 LogMiner 里只有占位符：按 sync.cdc.logminer.missing-lob-policy 处理——
-   skip（默认）跳过这类变更并限流告警，目标保留旧值，需要对该表补一次全量追平；
-   fail 在首条此类变更处停车且不推进位点。状态面板可见 skippedMissingLob 与 missingLobByTable。
+2. 填写挖掘账号（minerUsername）和密码。该账号要有 LogMiner 权限，授权语句见「Oracle 挖掘权限」。
+3. 源库开启 ARCHIVELOG 和库级 SUPPLEMENTAL LOG DATA；选中的表要开 (ALL) COLUMNS。
+4. 保存后到任务详情切到日志 CDC，选表并启动。
+5. Oracle 11g 及以上；12c 起按版本检查挖掘权限。
+6. CDB 环境在 CDB$ROOT 执行 DBMS_LOGMNR，并保证挖掘账号能读目标 PDB 的归档；归档建议保留 24 小时以上。
+7. 行外 LOB 只有占位符：默认 skip（跳过并告警，需要补一次全量）；fail 会在第一条停车。状态面板能看到 skip 计数。
+
+## Oracle 挖掘权限
+
+- 非 CDB：给挖掘账号这些权限：
+  `GRANT LOGMINING TO <user>; GRANT SELECT ANY TRANSACTION TO <user>;`
+  `GRANT EXECUTE ON SYS.DBMS_LOGMNR TO <user>;`
+  再授予 `V$DATABASE`、`V$LOG`、`V$LOGFILE`、`V$ARCHIVED_LOG`、`V$LOGMNR_CONTENTS`、`V$TRANSACTION` 的 `SELECT`。
+- CDB：挖掘账号要用 COMMON 用户（`C##` 开头），上面的授权都加 `CONTAINER=ALL`。Jync 用它在 CDB$ROOT 挖掘，PDB 里的数据账号不需要这些权限。
+- Oracle 12c 起，`GRANT LOGMINING` 给的是系统权限。就绪检查认它，也认 LOGMINING 角色或 DBA。
 
 ## MySQL CDC 前提
 
@@ -608,20 +615,24 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 
 ## 同族类型保真（自动建表）
 
-- 同族（含同产品）自动建表优先保留源声明：MySQL 族用 information_schema 的 COLUMN_TYPE（ENUM/SET 标签、BIT 宽度、unsigned、空间类型、精确秒精度）；SQL Server 族保留 MONEY/DATETIME 系/带长度字符二进制；PG 族（真 PG/openGauss/Kingbase 等）保留 uuid/interval/inet/cidr/macaddr/xml/json/jsonb 与常见数组；Oracle 族保留 NUMBER 精度、NVARCHAR2、TIMESTAMP(含时区/精度)、XMLTYPE、BINARY_FLOAT/DOUBLE；Oracle → 达梦的 DATE 按 TIMESTAMP 建，保留时分秒。
-- 达梦与崖山目标（任意源族：MySQL / PG / SQL Server 等）使用各自原生类型名：`TINYINT`/`SMALLINT`/`INT`/`BIGINT`、`VARCHAR(n CHAR)`、`DECIMAL(p,s)`、`CLOB`/`BLOB`，不再建 `NUMBER`/`VARCHAR2`；超过 1000 字符的变长文本转 CLOB；达梦整数主键自增列用 `AUTO_INCREMENT`，崖山的自增仍走序列+触发器模拟（IDENTITY 语法未做真库验证）；浮点与二进制映射保持不变。OpenGauss/GaussDB/Kingbase/瀚高/Vastbase 等 PG 协议产品使用 PostgreSQL 类型名（本就是它们的原生写法）。
-- Oracle→崖山的同源保真（真库 23.4.7.100 探测）：保留 `NUMBER(p,s)`、`DATE`（崖山 DATE 保留时分秒）、`FLOAT`、`TIMESTAMP` 三种形态、`BINARY_FLOAT`/`BINARY_DOUBLE`；`NCHAR`/`NVARCHAR2` 能建表但绑定失败（YAS-00218）、`XMLTYPE` 拒绝字符串绑定且无法查询（YAS-04401），这三类改走可移植落地（按字符计长的 CHAR/VARCHAR 等）。
-- 故意走可移植落地的：用户自定义枚举/扩展类型（目标库没有该 TYPE）、PG 特殊元素数组、Oracle INTERVAL/ROWID/LONG、SQL Server XML/SQL_VARIANT/ROWVERSION、跨族的一切特殊类型。跨族或目标真没有时才转换。
-- **判定口径与生效范围**：是否保留按「源与目标是否同方言族」判定（不按产品：MySQL→MariaDB、PG→KingbaseES 与同产品走同一条保留路径）；保留只作用于新建表/新增列的 DDL，**已存在的目标列永远不会被改类型**，结构同步只补缺失表/缺失列；未命中保留的按 JDBC 类别通用映射收敛。
-- **用户问「目标类型为什么和源不一样」时，逐条对照以下有意为之的转换回答**：
-  - MySQL 源 `TIMESTAMP` → 目标 `DATETIME(p)`：同步读取端交的是会话墙钟字符串，落 TIMESTAMP 会被目标服务器按自身会话时区重新解释、瞬间偏移；DATETIME 原样保存墙钟值。
-  - Oracle 源 `DATE` → 达梦目标 `TIMESTAMP`：达梦 DATE 只存日期、截掉时分秒；崖山 DATE 含时分秒，故崖山保留 DATE。
-  - 白名单外类型走可移植落地：Oracle INTERVAL/ROWID/LONG、SQL Server XML/SQL_VARIANT/ROWVERSION、PG 特殊元素数组、用户自定义枚举等——目标没有等价类型或绑定语义不符，以文本等落地。
-  - 宽度/精度收敛：Oracle 族超 1000 字符的变长文本转 CLOB（VARCHAR2 上限 4000 字节）；CHAR 超 500 改 VARCHAR 语义；decimal 精度按目标上限夹紧（如 DB2 31）；MySQL 族时间精度夹到 6。
-  - 声明改写但语义保留：Oracle 族 `VARCHAR2(100)` → `VARCHAR2(100 CHAR)`，按字符计长防中文按字节溢出。
-  - 默认值与自增另轨：源端 `nextval(...)` 默认值被丢弃（目标没有该序列）；自增按目标语法重建（IDENTITY / AUTO_INCREMENT / 序列+触发器），不属于类型平移。
-  - 产品能力门控：PG 族 uuid/json/jsonb 等仅目标产品声明支持时保留（真 PG/openGauss/KingbaseES 等），Vastbase/神通 Oscar 等共享方言走可移植落地；达梦不保留 BINARY_FLOAT（落 FLOAT），崖山不保留 NCHAR/NVARCHAR2/XMLTYPE（真库实测绑定失败）。
-- **用户坚持要源声明原样**：现有办法是提前手工建好目标表/列（Jync 不改已存在的列），或作为需求反馈；不要建议改同步配置——类型映射没有逐列覆盖开关。
+- 同族建表尽量照搬源声明：
+  - MySQL：用 COLUMN_TYPE，保留 ENUM/SET、BIT 宽度、unsigned、空间类型、时间精度。
+  - SQL Server：保留 MONEY、DATETIME 系、带长度的字符/二进制类型。
+  - PostgreSQL：保留 uuid、interval、网络类型、xml/json、常见数组、text、无精度 numeric、money、varbit、时间精度；timetz 的时区偏移也原样写回。
+  - Oracle：保留 NUMBER 精度、NCHAR/NVARCHAR2、TIMESTAMP 精度、XMLTYPE、浮点类型。
+  - DB2：保留 TIMESTAMP/TIME 的小数秒精度和 DECFLOAT。
+  - Oracle→达梦：DATE 按 TIMESTAMP 建，保住时分秒。
+- 达梦/崖山目标用原生类型名（TINYINT/INT/BIGINT、VARCHAR、DECIMAL、CLOB/BLOB）。同族时原生 VARCHAR(n) 保留长度和 CHAR/BYTE 语义；跨族或超 1000 字符才转 CLOB。达梦整数主键用 AUTO_INCREMENT，崖山仍用序列+触发器。
+- 崖山→崖山保留 NUMBER/DATE/FLOAT/TIMESTAMP/浮点；NCHAR、NVARCHAR2、XMLTYPE 因真库绑定失败，改走 CHAR/VARCHAR 文本。
+- 目标没有等价类型时走可移植落地：自定义枚举/扩展类型、PG 特殊数组、Oracle INTERVAL/ROWID/LONG、SQL Server XML/SQL_VARIANT/ROWVERSION 等。
+- 是否保留只看“源和目标是否同方言族”；只影响新建表/新增列，已有目标列不会自动改。
+- 用户问“为什么类型和源不一样”时，对照这些有意转换：
+  - MySQL TIMESTAMP → DATETIME(p)：避免目标会话时区重新解释，保住看到的墙钟时间。
+  - PG 固定 bit(n) → BOOLEAN/整数：PG 不接受整数或布尔直接写 bit，保留原类型会写入失败；数值不变，varbit 仍保留。
+  - Oracle DATE → 达梦 TIMESTAMP：达梦 DATE 只有日期，会丢时分秒。
+  - 宽度/精度按目标上限收敛（如 DB2 31 位、MySQL 时间 6 位）；Oracle VARCHAR2 会补 CHAR 语义，防中文按字节溢出。
+  - 自增和默认值是另一条轨道（IDENTITY/AUTO_INCREMENT/序列+触发器），不算类型转换。
+- 用户坚持要原声明：只能提前手工建表/建列，类型映射没有逐列开关。
 
 ## 开放集成（Open API / Webhook）
 
@@ -837,6 +848,7 @@ PG slot 积压、DDL 被跳过（CDC 遇到无法自动执行的 DDL）、CDC �
 失败、超时、长时间未成功、部分成功，和 ETL 工作流运行失败 / 定时工作流超过 24 小时无运行记录
 （与工作流列表同一条批量查询评估；取消的运行不算失败）。CDC 消费滞后在
 事件延迟或仍有活动但位点停滞连续三次评估后触发；空闲源不会因位点年龄误报。
+同步/CDC/ETL/迁移失败的错误里如果带空间不足信息（Oracle `ORA-01653/01654/00257/19809`、MySQL `1114/1021`、SQL Server `1105/9002`、PostgreSQL `53100`、中文“表空间不足”等），告警正文会直接说明“数据库空间不足”并提示清理源/目标库表空间或磁盘；没有独立的表空间巡检。
 页面按「告警分类 / Webhook 通知 / 邮件通知」三个页签分组（同一个表单，保存一次写入全部
 字段）：总开关、消息语言与重复提醒间隔在页签之上的通用卡里，对两个通道同时生效；分类开关
 在宽屏排成多列、窄屏回落单列；各通道的「发送测试」按钮在对应页签内。
@@ -1031,6 +1043,7 @@ config/sync-settings.json；系统日志滚动保留 30 天
   最后对照本知识库的前提与已知限制。数据对不上时，优先核对同步删除开关、全量比对上限与
   目标表是否由外部作业生成。
 - 可查连接的数据库指标（1h / 24h）、连接列表、项目列表与 Kafka 目标列表，并核对单表两侧行数。
+- 可解释单列类型映射（explain_type_mapping）：给定源/目标数据库类型、列 TYPE_NAME、JDBC 类型、长度/精度与可选源声明（如 MySQL COLUMN_TYPE），返回是否同族、目标建表类型、绑定 JDBC 类型以及源声明是否被原样保留；用于回答「同库/同类型会不会改字段类型、长度是否一样」，只读且不连接数据库。
 - 可检索本知识库回答产品用法，并按描述生成新任务草稿，由用户确认后预填表单。
 - 可查变更日志、审计日志、系统日志、指标与 ETL 运行历史（任务/批次）的实际保留期
   （log_retention），回答「日志保留多久」「旧记录为什么没了」；删除日志或运行历史本身仍是
@@ -1153,11 +1166,12 @@ config/sync-settings.json；系统日志滚动保留 30 天
 
 同族默认保留源列的原生类型，不再统一转成通用类型；跨族仍按可移植映射（例如目标没有对应类型时把 JSON 写成 TEXT / CLOB）。
 
-- MySQL → MySQL：直接采用源端 `information_schema.COLUMNS.COLUMN_TYPE` 的完整声明，保留 `UNSIGNED` / `ZEROFILL`、`ENUM` / `SET` 取值、`BIT(n)`、`GEOMETRY`、`DATETIME` / `TIME` / `TIMESTAMP` 精度、`TEXT` / `BLOB` 变体与 `JSON`。BIT 以数值写入，GEOMETRY 以字节写入。
-- PostgreSQL 族：`JSON` / `JSONB` 在 PostgreSQL、openGauss、GaussDB、Kingbase、HighGo、Vastbase、OSCAR 上都保留。`uuid`、`interval`、`inet` / `cidr` / `macaddr` / `macaddr8`、`xml` 与常见一维数组在已验证 `stringtype=unspecified` 的 PostgreSQL、openGauss、GaussDB、Kingbase、HighGo 上原样保留；Vastbase、OSCAR 除 JSON 外仍走可移植类型。数组只保留常见标量元素（int2/int4/int8、float4/float8、numeric、bool、text、varchar、bpchar、date、time、timetz、timestamp、timestamptz、bytea）；多维数组、自定义枚举或扩展类型不保证。`macaddr8` 仅在 PostgreSQL、Kingbase、HighGo 上保留。
-- Oracle → Oracle：保留 `NUMBER(p,s)` / `NUMERIC` / `DECIMAL`、`DATE`、`NCHAR` / `NVARCHAR2`、`FLOAT`、`TIMESTAMP(p)` 及 `WITH [LOCAL] TIME ZONE`、`XMLTYPE`（XMLTYPE 按文本读取后写入）。
-- Oracle → 达梦：保留 `NUMBER(p,s)`、`NCHAR` / `NVARCHAR2`、`FLOAT`、`TIMESTAMP(p)` 与 `XMLTYPE`；源 `DATE` 转成 `TIMESTAMP`，因为达梦 `DATE` 只有日期部分，直接保留会丢掉时分秒。达梦内部的 `DATE` 同步到达梦仍保留。
-- SQL Server → SQL Server：保留 `UNIQUEIDENTIFIER`、`MONEY` / `SMALLMONEY`、`DATETIME` / `SMALLDATETIME`、`DATETIME2(p)` / `DATETIMEOFFSET(p)` / `TIME(p)`、`VARCHAR` / `NVARCHAR` / `VARBINARY` 的 `(n)` 与 `MAX`、`CHAR` / `NCHAR` / `BINARY` 定长类型、`TEXT` / `NTEXT` / `IMAGE`。
+- MySQL → MySQL：直接用源端 `COLUMN_TYPE`，保留 `UNSIGNED`、`ENUM/SET`、`BIT(n)`、`GEOMETRY`、时间精度、`TEXT/BLOB` 变体和 `JSON`；`TIMESTAMP` 落成同精度的 `DATETIME(p)`。BIT 按数值写，GEOMETRY 按字节写。
+- PostgreSQL 族：`JSON/JSONB` 在所有 PG 系产品保留；`uuid`、`interval`、网络类型、`xml` 和常见数组在原生 PG、openGauss、GaussDB、Kingbase、HighGo 保留。同族还保留 `text`、无精度 `numeric`、`money`、`varbit`、`timetz`（带偏移）和时间精度；固定 `bit(n)` 按 `BOOLEAN`/整数落地。Vastbase、OSCAR 除 JSON 外走可移植类型；数组只保证常见标量元素。
+- Oracle → Oracle：保留 `NUMBER/NUMERIC/DECIMAL`、`DATE`、`NCHAR/NVARCHAR2`、`FLOAT`、`TIMESTAMP` 及带时区形态、`XMLTYPE`。
+- Oracle → 达梦：保留 `NUMBER/NCHAR/NVARCHAR2/FLOAT/TIMESTAMP/XMLTYPE`；源 `DATE` 转 `TIMESTAMP` 以保住时分秒。达梦、崖山同族的原生 `VARCHAR(n)` 保留长度和 CHAR/BYTE 语义，跨族才用 `VARCHAR(n CHAR)/CLOB`。
+- DB2 → DB2：保留 `TIMESTAMP/TIME` 的小数秒精度和 `DECFLOAT(16/34)`；`XML`、`GRAPHIC/VARGRAPHIC/DBCLOB` 仍走可移植落地。
+- SQL Server → SQL Server：保留 `UNIQUEIDENTIFIER`、`MONEY/SMALLMONEY`、`DATETIME` 系、带精度的 `DATETIME2/DATETIMEOFFSET/TIME`、带长度的 `VARCHAR/NVARCHAR/VARBINARY`、定长 `CHAR/NCHAR/BINARY`、`TEXT/NTEXT/IMAGE`。
 - 这些规则只影响新建的目标表；已有目标列不会自动 ALTER。升级后目标仍是旧类型时，重建目标表并重新基线，或等对应列发生结构变更，不要只手工改一半。
 
 ## 目标端列名大小写与类型精度

@@ -134,6 +134,15 @@ public class SyncProperties {
     private long jdbcSocketTimeoutMs = 0L;
 
     /**
+     * Oracle JDBC's implicit PreparedStatement cache entries per physical connection. Polling
+     * and CDC re-prepare the same window/upsert statements every cycle; a cache avoids the
+     * soft parse and the prepare round trip. 200 covers ordinary projects; raise it for a
+     * source with hundreds of tables (memory grows with the number of cached statements), and
+     * set 0 to disable the cache.
+     */
+    private int oracleStatementCacheSize = 200;
+
+    /**
      * Rows per JDBC batch for the initial/full load only; the incremental and CDC replay
      * paths keep {@link #batchSize}. A full load has no live traffic to protect the source
      * from and benefits directly from fewer, larger commits, while a two-second incremental

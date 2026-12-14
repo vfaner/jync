@@ -33,6 +33,19 @@ import lombok.extern.slf4j.Slf4j;
 public class LogMinerCdcProbe {
 
     /**
+     * Optional: unit-built probes have no Spring context. Present in the application, where
+     * the CDB branch opens the same CDB$ROOT mining session the consumer uses.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.connection.DataSourceManager dataSourceManager;
+
+    /** Test seam: the CDB branch otherwise needs a Spring context to open the root session. */
+    void setDataSourceManagerForTests(
+            com.qqmu.jync.service.connection.DataSourceManager dataSourceManager) {
+        this.dataSourceManager = dataSourceManager;
+    }
+
+    /**
      * @param conn        live source connection (already opened by the caller)
      * @param ownerTables each element is {@code [owner, table]} UPPERCASE — the tables the
      *                    project intends to capture; may be empty (e.g. connection test
@@ -86,7 +99,7 @@ public class LogMinerCdcProbe {
             checks.add(checkSupplementalTables(conn, ownerTables));
             checks.add(checkLongColumns(conn, ownerTables));
         }
-        checks.add(checkMiningPrivileges(conn, major));
+        checks.add(miningPrivileges(conn, major, config));
         CdcProbeResult.Check cdb = checkCdbMiningMode(conn, config);
         if (cdb != null) {
             checks.add(cdb);
@@ -449,6 +462,45 @@ public class LogMinerCdcProbe {
 
     // —— ⑥ mining privileges ——
 
+    /**
+     * On a CDB the data connection is a PDB-local account; DBMS_LOGMNR runs in CDB$ROOT as
+     * the configured mining account. Checking the data account's roles there reported a
+     * missing LOGMINING for a perfectly configured miner, so the probe opens the same
+     * CDB$ROOT session the consumer will use and asks that account instead.
+     */
+    private CdcProbeResult.Check miningPrivileges(Connection conn, int major,
+                                                  com.qqmu.jync.model.DatabaseConfig config) {
+        boolean minerConfigured = config != null
+                && config.getMinerUsername() != null && !config.getMinerUsername().isBlank()
+                && config.getMinerPassword() != null && !config.getMinerPassword().isBlank();
+        if (Boolean.TRUE.equals(OracleCdbSupport.isCdb(conn))
+                && OracleCdbSupport.currentConId(conn) != 1
+                && minerConfigured && dataSourceManager != null) {
+            String cdbName = OracleCdbSupport.cdbName(conn);
+            if (cdbName == null) {
+                return CdcProbeResult.Check.of(CdcProbeResult.MINING_PRIVILEGES, false,
+                        "CDB mining is configured, but V$DATABASE.NAME is unreadable — grant"
+                                + " SELECT ON V_$DATABASE to the source account so the"
+                                + " CDB$ROOT service can be derived");
+            }
+            try (Connection mining =
+                         dataSourceManager.openOracleRootConnection(config, cdbName)) {
+                CdcProbeResult.Check check = checkMiningPrivileges(mining, major);
+                return CdcProbeResult.Check.of(check.getName(), check.isPassed(),
+                        "mining account '" + config.getMinerUsername() + "': "
+                                + check.getDetail());
+            } catch (SQLException | RuntimeException e) {
+                String reason = e.getMessage() == null
+                        ? e.getClass().getSimpleName() : e.getMessage();
+                return CdcProbeResult.Check.of(CdcProbeResult.MINING_PRIVILEGES, false,
+                        "could not open the CDB$ROOT mining session as '"
+                                + config.getMinerUsername() + "' (" + reason + "); check the"
+                                + " mining username/password");
+            }
+        }
+        return checkMiningPrivileges(conn, major);
+    }
+
     private CdcProbeResult.Check checkMiningPrivileges(Connection conn, int major) {
         boolean is11g = major > 0 && major < 12;
         String roleSql;
@@ -468,6 +520,15 @@ public class LogMinerCdcProbe {
         }
         try {
             boolean hasRole = count(conn, roleSql) > 0;
+            // Oracle exposes LOGMINING as a system privilege as well as (on some releases)
+            // a predefined role; `GRANT LOGMINING TO user` lands in SESSION_PRIVS, so a
+            // role-only check reported a correctly granted miner as missing it.
+            boolean hasLogminingPrivilege = false;
+            if (!hasRole && !is11g) {
+                hasLogminingPrivilege = count(conn,
+                        "SELECT COUNT(*) FROM SESSION_PRIVS"
+                                + " WHERE PRIVILEGE = 'LOGMINING'") > 0;
+            }
             // 11g 上 EXECUTE_CATALOG_ROLE 不是唯一路径:直接的 EXECUTE ANY PROCEDURE
             // 同样覆盖 DBMS_LOGMNR(以及 DBMS_LOGMNR_D)的 EXECUTE。不认它会把一个
             // 完全可用的最小授权账号判成缺角色。12c+ 的 LOGMINING 还带来别的权限,
@@ -486,15 +547,18 @@ public class LogMinerCdcProbe {
             boolean hasSelectAnyTxn = count(conn,
                     "SELECT COUNT(*) FROM SESSION_PRIVS"
                             + " WHERE PRIVILEGE = 'SELECT ANY TRANSACTION'") > 0;
-            if (hasRole && hasSelectAnyTxn) {
-                String how = hasExecuteAnyProcedure
-                        ? "EXECUTE ANY PROCEDURE (covers DBMS_LOGMNR)" : expected;
+            if ((hasRole || hasLogminingPrivilege) && hasSelectAnyTxn) {
+                String how = hasLogminingPrivilege && !hasRole
+                        ? "LOGMINING privilege"
+                        : (hasExecuteAnyProcedure
+                                ? "EXECUTE ANY PROCEDURE (covers DBMS_LOGMNR)" : expected);
                 return CdcProbeResult.Check.of(CdcProbeResult.MINING_PRIVILEGES, true,
                         "has " + how + " and SELECT ANY TRANSACTION");
             }
             List<String> missing = new ArrayList<>();
-            if (!hasRole) {
-                missing.add("missing " + expected + " — GRANT " + roleGrant + " TO <user>"
+            if (!hasRole && !hasLogminingPrivilege) {
+                missing.add("missing " + (is11g ? expected : "LOGMINING privilege or role")
+                        + " (or DBA) — GRANT " + roleGrant + " TO <user>"
                         + (is11g ? " (or GRANT EXECUTE ANY PROCEDURE TO <user>)" : ""));
             }
             if (!hasSelectAnyTxn) {
@@ -505,7 +569,8 @@ public class LogMinerCdcProbe {
             return CdcProbeResult.Check.of(CdcProbeResult.MINING_PRIVILEGES, false,
                     String.join("; ", missing)
                             + "; plus EXECUTE ON SYS.DBMS_LOGMNR and SELECT on"
-                            + " V$DATABASE / V$LOG / V$LOGFILE / V$ARCHIVED_LOG / V$LOGMNR_CONTENTS");
+                            + " V$DATABASE / V$LOG / V$LOGFILE / V$ARCHIVED_LOG /"
+                            + " V$LOGMNR_CONTENTS / V$TRANSACTION");
         } catch (SQLException e) {
             return CdcProbeResult.Check.of(CdcProbeResult.MINING_PRIVILEGES, false, msg(e));
         }

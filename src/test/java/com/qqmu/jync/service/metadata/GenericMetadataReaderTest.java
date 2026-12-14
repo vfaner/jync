@@ -47,6 +47,55 @@ class GenericMetadataReaderTest {
     private final CompleteListingReader completeReader = new CompleteListingReader();
 
     @Test
+    void longMetadataColumnsAreReadBeforeTheOthers() throws Exception {
+        // Oracle 23.x/26ai + ojdbc 23.26 closes the LONG COLUMN_DEF stream with ORA-17027
+        // when another column of the prefetched row was read first. Reading the LONG pair
+        // first is the fix; this mock fails the old order exactly like the driver did.
+        Connection conn = mock(Connection.class);
+        DatabaseMetaData md = mock(DatabaseMetaData.class);
+        when(conn.getMetaData()).thenReturn(md);
+        when(conn.getCatalog()).thenReturn(null);
+        ResultSet none = emptyResultSet();
+        when(md.getTables(any(), any(), anyString(), any(String[].class))).thenReturn(none);
+        when(md.getPrimaryKeys(any(), any(), anyString())).thenReturn(none);
+        when(md.getIndexInfo(any(), any(), anyString(), anyBoolean(), anyBoolean())).thenReturn(none);
+        when(md.getImportedKeys(any(), any(), anyString())).thenReturn(none);
+
+        java.util.concurrent.atomic.AtomicBoolean otherColumnRead =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        ResultSet columns = mock(ResultSet.class);
+        when(columns.next()).thenReturn(true, false);
+        when(columns.getString("COLUMN_DEF")).thenAnswer(invocation -> {
+            if (otherColumnRead.get()) {
+                throw new java.sql.SQLException("ORA-17027: stream has been closed");
+            }
+            return "'x'";
+        });
+        when(columns.getString("REMARKS")).thenReturn("note");
+        when(columns.getString("TABLE_NAME")).thenAnswer(invocation -> {
+            otherColumnRead.set(true);
+            return "t";
+        });
+        when(columns.getString("TABLE_SCHEM")).thenReturn("S");
+        when(columns.getString("COLUMN_NAME")).thenReturn("id");
+        when(columns.getString("TYPE_NAME")).thenReturn("NUMBER");
+        when(columns.getInt("DATA_TYPE")).thenReturn(java.sql.Types.NUMERIC);
+        when(columns.getInt("COLUMN_SIZE")).thenReturn(10);
+        when(columns.getInt("CHAR_OCTET_LENGTH")).thenReturn(10);
+        when(columns.getInt("DECIMAL_DIGITS")).thenReturn(0);
+        when(columns.getInt("NULLABLE")).thenReturn(DatabaseMetaData.columnNullable);
+        when(columns.getInt("ORDINAL_POSITION")).thenReturn(1);
+        when(md.getColumns(any(), any(), anyString(), anyString())).thenReturn(columns);
+
+        TableMeta table = reader.readTable(conn, "S", "t");
+
+        assertThat(table.getColumns()).singleElement().satisfies(column -> {
+            assertThat(column.getDefaultValue()).isEqualTo("'x'");
+            assertThat(column.getRemarks()).isEqualTo("note");
+        });
+    }
+
+    @Test
     void columnsFromWildcardNameCollisionsAreFilteredOut() throws Exception {
         Connection conn = mock(Connection.class);
         DatabaseMetaData md = mock(DatabaseMetaData.class);

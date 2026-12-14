@@ -229,6 +229,28 @@ public class SyncEngine {
 
             DatabaseMeta sourceMeta = readSourceMetadata(sourceConn, ctx);
 
+            // A CDC baseline is all-or-nothing: marking it done after a selected table's
+            // metadata could not be read would leave that table empty forever (the stream
+            // skips everything before the new anchor). Fail here so the position stays
+            // not-done and the operator can retry after fixing the source error.
+            if (ctx.isCdcBaselineRun()) {
+                List<String> unreadable = unreadableSelectedTables(sourceMeta, ctx.getConfig());
+                if (!unreadable.isEmpty()) {
+                    String msg = "CDC baseline cannot complete: source metadata for selected"
+                            + " table(s) " + String.join(", ", unreadable)
+                            + " could not be read. Fix the source connection/permissions and"
+                            + " retry; the baseline stays not-done.";
+                    log.error("Project '{}': {}", ctx.projectName(), msg);
+                    result.addError(msg);
+                    stateWriter.recordLog(ctx.projectId(), ObjectType.PROJECT,
+                            ctx.projectName(), ChangeType.ERROR, msg, false, 0);
+                    // The cached snapshot carries the same unreadable table; drop it so a
+                    // retry after the source recovers actually re-reads the catalog.
+                    sourceMetaCache.remove(ctx.projectId());
+                    return result;
+                }
+            }
+
             // 定向修复:只处理点名的表。空集合表示"没有需要修复的表",不能落进
             // "null = 全部"的语义里,所以直接返回。读到的元数据也可能超出名单
             // (读库实现按清单过滤,但手工构造的上下文不保证),这里再按名单收一次。
@@ -534,6 +556,29 @@ public class SyncEngine {
             }
         }
         return meta;
+    }
+
+    /**
+     * Selected tables whose metadata reader could not load them this pass. An explicit
+     * selection is matched case-insensitively (catalog names are upper-cased); an empty
+     * selection means "all tables", so any unreadable table is relevant.
+     */
+    static List<String> unreadableSelectedTables(DatabaseMeta meta, SyncConfig config) {
+        if (meta == null || meta.getUnreadableTables() == null
+                || meta.getUnreadableTables().isEmpty()) {
+            return List.of();
+        }
+        if (config == null || config.getTables() == null || config.getTables().isEmpty()) {
+            return List.copyOf(meta.getUnreadableTables());
+        }
+        List<String> out = new ArrayList<>();
+        for (String name : config.getTables()) {
+            if (name != null && meta.getUnreadableTables()
+                    .contains(name.trim().toUpperCase(Locale.ROOT))) {
+                out.add(name);
+            }
+        }
+        return List.copyOf(out);
     }
 
     private Map<String, MetadataReader.TableStat> schemaStatsFor(Connection sourceConn,

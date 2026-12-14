@@ -768,7 +768,8 @@ public class DataSourceManager {
      * the {@code sync.mysql-load-data-baseline} fast path is enabled.
      */
     Map<String, String> connectionProperties(DatabaseConfig config) {
-        Map<String, String> merged = new java.util.LinkedHashMap<>(driverProperties(config));
+        Map<String, String> merged = new java.util.LinkedHashMap<>(
+                driverProperties(config, properties.getOracleStatementCacheSize()));
         if (properties.isMysqlLoadDataBaseline()) {
             String key = localInfilePropertyName(config);
             if (key != null) {
@@ -821,14 +822,25 @@ public class DataSourceManager {
      * the connection string; every other preset needs nothing beyond URL, user and password.
      */
     static Map<String, String> driverProperties(DatabaseConfig config) {
+        return driverProperties(config, 200);
+    }
+
+    /**
+     * @param oracleStatementCacheSize entries in Oracle's implicit PreparedStatement cache
+     *        (per physical connection); 0 disables it. Clamped to a sane upper bound so a
+     *        mistyped configuration cannot ask the driver for an unbounded cache.
+     */
+    static Map<String, String> driverProperties(DatabaseConfig config,
+                                                int oracleStatementCacheSize) {
         rejectNativeMongo(config);
         if (config != null && config.getType() == DatabaseType.ORACLE) {
             // CDC apply 与轮询每轮重备同构语句；Oracle 驱动默认不缓存 PreparedStatement，
-            // 隐式缓存省下每次的软解析。纯客户端行为，50 条上限的内存可忽略。
+            // 隐式缓存省下每次的软解析。纯客户端行为，但内存随条数增长，故可配置。
             // defaultRowPrefetch=500：目录/字典、删除比对与审计这类短查询此前每次只取
             // 10 行，宽表/多列键要多跑几十个往返；显式 setFetchSize 的流式读不受影响。
+            int cacheSize = Math.max(0, Math.min(10_000, oracleStatementCacheSize));
             return Map.of(
-                    "oracle.jdbc.implicitStatementCacheSize", "200",
+                    "oracle.jdbc.implicitStatementCacheSize", String.valueOf(cacheSize),
                     // OracleConnection.CONNECTION_PROPERTY_DEFAULT_ROW_PREFETCH — the
                     // unprefixed name is what the driver looks up in the connection props.
                     "defaultRowPrefetch", "500");

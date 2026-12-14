@@ -21,6 +21,8 @@ import org.junit.jupiter.api.Test;
 import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.dto.SyncResult;
+import com.qqmu.jync.dto.meta.DatabaseMeta;
+import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.CaptureStrategy;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.Project;
@@ -28,6 +30,7 @@ import com.qqmu.jync.model.SyncProgress;
 import com.qqmu.jync.service.connection.DataSourceManager;
 import com.qqmu.jync.service.converter.GenericSqlDialect;
 import com.qqmu.jync.service.metadata.GenericMetadataReader;
+import com.qqmu.jync.service.metadata.MetadataReader;
 import com.qqmu.jync.service.monitor.ChangeDetector;
 import com.qqmu.jync.service.monitor.CursorStrategyResolver;
 
@@ -109,6 +112,11 @@ class SyncEngineCdcGuardTest {
     }
 
     private SyncContext ctx(CaptureStrategy strategy, boolean baselineRun) {
+        return ctx(strategy, baselineRun, new GenericMetadataReader());
+    }
+
+    private SyncContext ctx(CaptureStrategy strategy, boolean baselineRun,
+                            MetadataReader sourceReader) {
         SyncConfig config = new SyncConfig();
         config.setCaptureStrategy(strategy);
         // H2 folds unquoted identifiers to upper case, so the metadata reader reports "T"
@@ -126,7 +134,7 @@ class SyncEngineCdcGuardTest {
                 .config(config)
                 .sourceConfig(sourceCfg)
                 .targetConfig(targetCfg)
-                .sourceReader(new GenericMetadataReader())
+                .sourceReader(sourceReader)
                 .targetReader(new GenericMetadataReader())
                 .sourceDialect(new GenericSqlDialect())
                 .targetDialect(new GenericSqlDialect())
@@ -163,6 +171,54 @@ class SyncEngineCdcGuardTest {
         // then: 守卫放行,源表那 1 行真的落到目标
         assertThat(result.isSuccess()).isTrue();
         assertThat(targetCount()).isEqualTo(1);
+    }
+
+    @Test
+    void cdcBaselineFailsRatherThanCompletingWhenASelectedTableCannotBeRead()
+            throws SQLException {
+        // A baseline that silently skips a table marks itself done and the stream then
+        // resumes past rows that were never loaded. The cycle must fail so the position
+        // stays not-done and the next start retries.
+        DatabaseMeta meta = new DatabaseMeta();
+        TableMeta table = new TableMeta();
+        table.setName("T");
+        meta.getTables().add(table);
+        meta.addUnreadableTable("T");
+        MetadataReader reader = new GenericMetadataReader() {
+            @Override
+            public DatabaseMeta readAll(Connection conn, String schema, List<String> tables,
+                                        List<String> views, List<String> procedures,
+                                        boolean includeViews, boolean includeProcedures) {
+                return meta;
+            }
+
+            @Override
+            public DatabaseMeta readAllForData(Connection conn, String schema,
+                                               List<String> tables, List<String> views,
+                                               List<String> procedures, boolean includeViews,
+                                               boolean includeProcedures) {
+                return meta;
+            }
+
+            @Override
+            public DatabaseMeta readAllForDataWithForeignKeys(
+                    Connection conn, String schema, List<String> tables, List<String> views,
+                    List<String> procedures, boolean includeViews, boolean includeProcedures) {
+                return meta;
+            }
+
+            @Override
+            public boolean reportsTableStats() {
+                return false;
+            }
+        };
+
+        SyncResult result = engine.runCycle(
+                ctx(CaptureStrategy.BINLOG_CDC, true, reader));
+
+        assertThat(result.isSuccess()).isFalse();
+        assertThat(result.getErrors()).anySatisfy(error ->
+                assertThat(error).contains("could not be read"));
     }
 
     @Test

@@ -201,6 +201,8 @@ Useful sync.* settings (restart to apply):
 - full-load-parallelism: 2 (1–4). Workers per table; 1→2 gains most.
 - chunk-size: 100000 (50k–200k). Rows per chunk and the most a crash re-reads; 0 disables it.
 - max-concurrent-tables: 1 (tables sequential). Libraries with dozens of tables benefit from 2-4; tables load in foreign-key waves and stay bounded by the connection pool. small-table-fast-path-rows: 50000; keyed tables at or below the approximate row count skip sampling and per-chunk checkpoints for one streamed pass (a retry replays the whole table). Both, like full-load-parallelism, are hot-tunable through the AI confirmation card in the system performance parameters.
+- MySQL-family empty targets use `LOAD DATA` by default (the server needs `local_infile=ON`; failures fall back to batched INSERT). The segment budget is `sync.mysql-load-data-segment-bytes` (default 64MB; 0 means row count only) and no longer tracks the CDC memory setting.
+- Oracle connections automatically set `defaultRowPrefetch=500` and a statement cache (`sync.oracle-statement-cache-size`, default 200). Raise the cache when a project has many tables; memory grows with the entry count.
 A 10M-row table took about 40 seconds in our test (~250k rows/s). Row width, indexes, network,
 target write capacity and concurrent load all affect the result.
 Raise parallelism first, then batch; deferring secondary indexes usually still helps, but
@@ -384,15 +386,21 @@ multi-instance startups are deduplicated by the execution lease).
 ## Oracle CDC setup
 
 1. Create a SOURCE connection of type Oracle.
-2. Enter the mining user (minerUsername) and password; LogMiner privileges are required.
-3. The source needs ARCHIVELOG and database-level SUPPLEMENTAL LOG DATA; each selected table needs
-   (ALL) COLUMNS.
+2. Enter the mining user and password. It needs LogMiner privileges; see "Oracle mining privileges" for the grants.
+3. The source needs ARCHIVELOG and database-level SUPPLEMENTAL LOG DATA; each selected table needs (ALL) COLUMNS.
 4. Switch to log CDC on the task detail page, select tables and start.
-5. Oracle 11g+ (the mining-role check adapts to the server version).
-6. In a CDB, DBMS_LOGMNR must run in CDB$ROOT and the mining user must read the target PDB's
-   archives; keep at least 24 hours.
-7. Out-of-line LOBs appear as placeholders: missing-lob-policy=skip warns and keeps the old target
-   value (run a full sync to catch up); fail parks at the first one.
+5. Oracle 11g and later; the mining-role check adapts to the server version.
+6. In a CDB, DBMS_LOGMNR runs in CDB$ROOT and the mining user must read the target PDB's archives; keep archives for at least 24 hours.
+7. Out-of-line LOBs appear as placeholders: skip (default) warns and keeps the old target value (run a full sync to catch up); fail parks at the first one. The status card shows the skip counts.
+
+## Oracle mining privileges
+
+- Non-CDB: grant the mining user:
+  `GRANT LOGMINING TO <user>; GRANT SELECT ANY TRANSACTION TO <user>;`
+  `GRANT EXECUTE ON SYS.DBMS_LOGMNR TO <user>;`
+  plus `SELECT` on `V$DATABASE`, `V$LOG`, `V$LOGFILE`, `V$ARCHIVED_LOG`, `V$LOGMNR_CONTENTS`, `V$TRANSACTION`.
+- CDB: the mining user must be a common user (`C##` prefix), and every grant needs `CONTAINER=ALL`. Jync mines from CDB$ROOT with it; the PDB data account needs none of these.
+- On Oracle 12c+, `GRANT LOGMINING` grants a system privilege. The readiness check accepts it, the LOGMINING role, or DBA.
 
 ## MySQL CDC prerequisites
 
@@ -972,59 +980,24 @@ consume the JDBC pool.
 
 ## Same-family type fidelity (auto-created targets)
 
-- Inside one product family the source declaration wins: MySQL family uses information_schema
-  COLUMN_TYPE (ENUM/SET labels, BIT widths, unsigned, spatial, exact fractional precision);
-  SQL Server family keeps MONEY, the DATETIME family and lengthed char/binary types; the PG
-  family (real PG, openGauss, Kingbase, ...) keeps uuid/interval/inet/cidr/macaddr/xml/json/
-  jsonb and common arrays; the Oracle family keeps NUMBER precision, NVARCHAR2, TIMESTAMP
-  (with zone and precision), XMLTYPE and BINARY_FLOAT/DOUBLE; Oracle -> DM DATE becomes
-  TIMESTAMP so the time of day is preserved.
-- Any source family writing to DM or YashanDB gets that product's own type names —
-  TINYINT/SMALLINT/INT/BIGINT, VARCHAR(n CHAR), DECIMAL(p,s), CLOB/BLOB — instead of
-  NUMBER/VARCHAR2; text past 1000 characters becomes CLOB, DM integer primary keys use
-  AUTO_INCREMENT while Yashan keeps the sequence+trigger emulation (its IDENTITY grammar was
-  not probed), and the float and binary mappings are unchanged. PostgreSQL-protocol products
-  (openGauss, GaussDB, Kingbase, HighGo, Vastbase) use PostgreSQL type names, which are
-  already native for them.
-- Oracle→Yashan keeps the declarations verified against a real YashanDB 23.4.7.100:
-  NUMBER(p,s), DATE (Yashan's DATE keeps the time of day), FLOAT, the three TIMESTAMP forms
-  and BINARY_FLOAT/BINARY_DOUBLE. NCHAR and NVARCHAR2 build but reject bound values
-  (YAS-00218), and XMLTYPE rejects string binds and cannot be selected (YAS-04401), so those
-  three fall back to the portable CHAR/VARCHAR landing.
-- Deliberately portable: user-defined enums/extension types (the target database lacks the
-  TYPE), PG arrays of special elements, Oracle INTERVAL/ROWID/LONG, SQL Server XML/SQL_VARIANT/
-  ROWVERSION, and everything cross-family. Conversion happens only when the target truly lacks
-  the type.
-- Scope and gate: preservation is decided by "same dialect family" (not same product:
-  MySQL→MariaDB and PG→KingbaseES use the same path as same-product); it applies only to DDL
-  for newly created tables/columns — existing target columns are never re-typed, structure
-  sync only adds missing tables/columns; anything not preserved falls back to the generic
-  JDBC-category mapping.
-- When a user asks "why is the target type different from the source", answer from this
-  intentional-conversion list:
-  - MySQL source TIMESTAMP → target DATETIME(p): the reader hands over a session wall-clock
-    string; landing it in TIMESTAMP lets the target server reinterpret that wall clock in its
-    own session zone and shift the instant. DATETIME keeps the wall-clock value.
-  - Oracle source DATE → DM target TIMESTAMP: DM's DATE stores only the calendar day and would
-    truncate the time; YashanDB's DATE keeps the time of day, so Yashan preserves DATE.
-  - Types outside the preservation whitelist land portably: Oracle INTERVAL/ROWID/LONG, SQL
-    Server XML/SQL_VARIANT/ROWVERSION, PG arrays of special elements, user-defined enums — the
-    target has no equivalent or the bind semantics differ.
-  - Width/precision convergence: Oracle-family text past 1000 characters becomes CLOB
-    (VARCHAR2 caps at 4000 bytes); CHAR past 500 becomes VARCHAR semantics; decimal precision
-    is clamped to the target ceiling (DB2 31); MySQL-family temporal precision caps at 6.
-  - Declaration rewritten, semantics kept: Oracle-family VARCHAR2(100) becomes
-    VARCHAR2(100 CHAR) so CJK text is measured in characters, not bytes.
-  - Defaults and identity are a separate track: source nextval(...) defaults are dropped (the
-    target has no such sequence); auto-increment is rebuilt with the target's syntax
-    (IDENTITY / AUTO_INCREMENT / sequence+trigger) — not part of type translation.
-  - Product capability gates: PG-family uuid/json/jsonb are preserved only when the target
-    product declares support (real PG, openGauss, KingbaseES, …); shared-family dialects
-    (Vastbase, Oscar) use the portable landing; DM does not preserve BINARY_FLOAT (lands
-    FLOAT), YashanDB does not preserve NCHAR/NVARCHAR2/XMLTYPE (real-instance binds failed).
-- If the user insists on the source declaration verbatim: the supported route is creating the
-  target table/column by hand beforehand (Jync never alters existing columns), or filing it as
-  a request; do not suggest a sync setting — type mapping has no per-column override.
+- Same-family new tables copy the source declaration where the target supports it:
+  - MySQL: `COLUMN_TYPE` keeps ENUM/SET, BIT width, unsigned, spatial types and time precision.
+  - SQL Server: MONEY, the DATETIME family, and lengthed char/binary types.
+  - PostgreSQL: uuid, interval, network types, xml/json, common arrays, text, unconstrained numeric, money, varbit and time precision; a timetz offset is written back as-is.
+  - Oracle: NUMBER precision, NCHAR/NVARCHAR2, TIMESTAMP precision, XMLTYPE and float types.
+  - DB2: fractional-second precision for TIMESTAMP/TIME and DECFLOAT.
+  - Oracle -> DM: DATE becomes TIMESTAMP so the time of day survives.
+- DM/Yashan targets use their own names (TINYINT/INT/BIGINT, VARCHAR, DECIMAL, CLOB/BLOB). Same-family keeps a native VARCHAR(n)'s length and CHAR/BYTE semantics; only cross-family or past 1000 characters becomes CLOB. DM integer primary keys use AUTO_INCREMENT; Yashan keeps sequence+trigger.
+- Yashan -> Yashan keeps NUMBER/DATE/FLOAT/TIMESTAMP/floats. NCHAR, NVARCHAR2 and XMLTYPE fall back to CHAR/VARCHAR text because real-instance binds failed.
+- Types with no target equivalent land portably: user-defined enums/extension types, special PG arrays, Oracle INTERVAL/ROWID/LONG, SQL Server XML/SQL_VARIANT/ROWVERSION.
+- Preservation is decided by "same dialect family"; it applies to new tables/columns only, never alters existing target columns.
+- When a user asks "why is the target type different", use these intentional conversions:
+  - MySQL TIMESTAMP -> DATETIME(p): avoids reinterpreting the wall clock in the target session zone.
+  - PG fixed bit(n) -> BOOLEAN/integer: PG cannot assign integer/boolean to bit, so keeping bit(n) failed every write; the numeric value is unchanged. varbit is still preserved.
+  - Oracle DATE -> DM TIMESTAMP: DM DATE has no time of day.
+  - Width/precision is clamped to the target ceiling (DB2 31 digits, MySQL time 6); Oracle VARCHAR2 gains CHAR semantics so CJK text counts by characters.
+  - Auto-increment and defaults are a separate track, not type translation.
+- If the user insists on the source declaration: pre-create the target table/column by hand; there is no per-column mapping switch.
 
 ## Open integration (Open API / webhooks)
 
@@ -1326,7 +1299,8 @@ After editing Compose environment variables, run `docker compose up -d` to recre
 
 The menu is now "Notification settings" (Settings → Notification settings). Alerts cover sync failures, stalled polling, idle projects, stopped CDC, drift, connection health,
 PG slot backlog, skipped DDL (a CDC statement that could not be applied automatically) and a
-repaired CDC target table. The page groups its settings into three tabs — Alert categories, Webhook,
+repaired CDC target table. When a sync/CDC/ETL/migration error carries an out-of-space signal
+(Oracle `ORA-01653/01654/00257/19809`, MySQL `1114/1021`, SQL Server `1105/9002`, PostgreSQL `53100`, localised "tablespace full" wording), the alert body says so and points at freeing tablespace or disk on the source/target. There is no separate tablespace polling. The page groups its settings into three tabs — Alert categories, Webhook,
 Email — inside one form (a single save writes everything): the master switch, message language and
 repeat interval sit in the General card above the tabs and apply to both channels, the category
 switches flow into multiple columns on wide screens, and each channel's "send a test" button lives
@@ -1571,6 +1545,11 @@ Conversion review lists a task's views, procedures and functions with a mechanic
 
 - It reads connection database metrics (1h / 24h), lists connections and projects, and compares the
   exact row count of one table on both sides.
+- It explains one column's type mapping (explain_type_mapping): given the source/target database
+  types, TYPE_NAME, JDBC type, size/precision and an optional source declaration (such as MySQL
+  COLUMN_TYPE), it returns whether the families match, the target DDL type, the bind JDBC type and
+  whether the source declaration was preserved verbatim. Use it for "does a same-type sync change
+  the field type or length?" questions; read-only and it never connects to a database.
 - It searches this knowledge base for how-to answers and drafts a new task from a description, which
   the user must review before it pre-fills the form.
 - It reads the effective retention windows for change-log, audit, system-log, metrics and ETL
@@ -1778,11 +1757,12 @@ Users can paste a complete error into the AI assistant; there is no need to trim
 
 Within one family the target keeps the source column's native type instead of falling back to a portable type; across families the portable mapping still applies (for example JSON becomes TEXT/CLOB when the target has no equivalent).
 
-- MySQL → MySQL: the full `information_schema.COLUMNS.COLUMN_TYPE` declaration is used, keeping `UNSIGNED`/`ZEROFILL`, `ENUM`/`SET` members, `BIT(n)`, `GEOMETRY`, `DATETIME`/`TIME`/`TIMESTAMP` precision, `TEXT`/`BLOB` variants and `JSON`. BIT is written numerically and GEOMETRY as bytes.
-- PostgreSQL family: `JSON`/`JSONB` is preserved on PostgreSQL, openGauss, GaussDB, Kingbase, HighGo, Vastbase and OSCAR. `uuid`, `interval`, `inet`/`cidr`/`macaddr`/`macaddr8`, `xml` and common one-dimensional arrays are preserved on PostgreSQL, openGauss, GaussDB, Kingbase and HighGo, whose `stringtype=unspecified` behaviour has been verified; Vastbase and OSCAR keep only JSON natively and use the portable mapping for the rest. Arrays are preserved only for common scalar elements (int2/int4/int8, float4/float8, numeric, bool, text, varchar, bpchar, date, time, timetz, timestamp, timestamptz, bytea); multidimensional arrays, user-defined enums and extension types are not guaranteed. `macaddr8` is preserved only on PostgreSQL, Kingbase and HighGo.
-- Oracle → Oracle: `NUMBER(p,s)`/`NUMERIC`/`DECIMAL`, `DATE`, `NCHAR`/`NVARCHAR2`, `FLOAT`, `TIMESTAMP(p)` with or without `WITH [LOCAL] TIME ZONE`, and `XMLTYPE` (read and written as text).
-- Oracle → Dameng: `NUMBER(p,s)`, `NCHAR`/`NVARCHAR2`, `FLOAT`, `TIMESTAMP(p)` and `XMLTYPE` are kept; a source `DATE` becomes `TIMESTAMP` because Dameng `DATE` has no time of day. Dameng-to-Dameng keeps `DATE`.
-- SQL Server → SQL Server: `UNIQUEIDENTIFIER`, `MONEY`/`SMALLMONEY`, `DATETIME`/`SMALLDATETIME`, `DATETIME2(p)`/`DATETIMEOFFSET(p)`/`TIME(p)`, `VARCHAR`/`NVARCHAR`/`VARBINARY` with `(n)` or `MAX`, fixed `CHAR`/`NCHAR`/`BINARY`, and `TEXT`/`NTEXT`/`IMAGE`.
+- MySQL → MySQL: uses `COLUMN_TYPE`, keeping `UNSIGNED`, `ENUM/SET`, `BIT(n)`, `GEOMETRY`, time precision, `TEXT/BLOB` variants and `JSON`; `TIMESTAMP` lands as same-precision `DATETIME(p)`. BIT is written as a number and GEOMETRY as bytes.
+- PostgreSQL family: `JSON/JSONB` is kept on every PG-family product; `uuid`, `interval`, network types, `xml` and common arrays are kept on native PG, openGauss, GaussDB, Kingbase and HighGo. Same-family also keeps `text`, unconstrained `numeric`, `money`, `varbit`, `timetz` (with offset) and time precision; fixed `bit(n)` lands as `BOOLEAN`/integer. Vastbase and OSCAR keep only JSON natively; arrays cover common scalar elements.
+- Oracle → Oracle: `NUMBER/NUMERIC/DECIMAL`, `DATE`, `NCHAR/NVARCHAR2`, `FLOAT`, `TIMESTAMP` (with zone forms) and `XMLTYPE`.
+- Oracle → Dameng: `NUMBER/NCHAR/NVARCHAR2/FLOAT/TIMESTAMP/XMLTYPE`; source `DATE` becomes `TIMESTAMP` to keep the time of day. Same-family Dameng/Yashan native `VARCHAR(n)` keeps length and CHAR/BYTE semantics; only cross-family uses `VARCHAR(n CHAR)/CLOB`.
+- DB2 → DB2: `TIMESTAMP/TIME` fractional seconds and `DECFLOAT(16/34)`; `XML`, `GRAPHIC/VARGRAPHIC/DBCLOB` still use the portable landing.
+- SQL Server → SQL Server: `UNIQUEIDENTIFIER`, `MONEY/SMALLMONEY`, the `DATETIME` family, precision-bearing `DATETIME2/DATETIMEOFFSET/TIME`, lengthed `VARCHAR/NVARCHAR/VARBINARY`, fixed `CHAR/NCHAR/BINARY`, `TEXT/NTEXT/IMAGE`.
 - These rules apply to newly created targets only; existing columns are not altered automatically. After an upgrade, rebuild the target table and re-baseline if it still has the old type, rather than altering only part of it by hand.
 
 ## Target identifier case and type precision

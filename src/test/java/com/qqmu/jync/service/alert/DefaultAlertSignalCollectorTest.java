@@ -455,6 +455,31 @@ class DefaultAlertSignalCollectorTest {
     }
 
     @Test
+    void aFullTablespaceGetsItsOwnSyncFailureWording() {
+        when(projectRepository.findByEnabledTrue()).thenReturn(List.of(project(1L, "orders")));
+        when(projectRepository.findAllById(any())).thenReturn(List.of(project(1L, "orders")));
+        ChangeLog first = failure(1L, ObjectType.DATA, "ORDERS", ChangeType.ERROR,
+                T0.minusSeconds(60));
+        first.setErrorDetail("ORA-01653: unable to extend table APP.ORDERS by 8192 in"
+                + " tablespace ORDERS");
+        ChangeLog second = failure(1L, ObjectType.DATA, "ORDERS", ChangeType.ERROR,
+                T0.minusSeconds(30));
+        second.setErrorDetail("ORA-01653: unable to extend table APP.ORDERS by 8192 in"
+                + " tablespace ORDERS");
+        ChangeLog third = failure(1L, ObjectType.DATA, "ORDERS", ChangeType.ERROR,
+                T0.minusSeconds(10));
+        third.setErrorDetail("ORA-01653: unable to extend table APP.ORDERS by 8192 in"
+                + " tablespace ORDERS");
+        when(changeLogRepository.findBySuccessFalseAndOccurredAtAfter(any()))
+                .thenReturn(List.of(first, second, third));
+
+        AlertEvent event = only(collect(), com.qqmu.jync.model.AlertCategory.SYNC_FAILURE);
+
+        assertThat(event.detailKey()).isEqualTo("alert.detail.syncFailureSpace");
+        assertThat(event.detailArgs()[2]).asString().contains("ORA-01653");
+    }
+
+    @Test
     void cycleLevelErrorsAreNotTableFailures() {
         when(changeLogRepository.findBySuccessFalseAndOccurredAtAfter(any())).thenReturn(List.of(
                 failure(1L, ObjectType.PROJECT, "orders", ChangeType.ERROR, T0.minusSeconds(60)),

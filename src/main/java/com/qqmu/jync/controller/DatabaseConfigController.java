@@ -297,11 +297,18 @@ public class DatabaseConfigController {
                 ProjectService.PoolAdvice advice =
                         projectService.poolAdviceForConnection(saved);
                 if (advice != null) {
+                    java.util.Locale locale =
+                            org.springframework.context.i18n.LocaleContextHolder.getLocale();
+                    String roleKey = advice.shared() ? "db.role.both"
+                            : saved.getRole() == ConnectionRole.TARGET
+                                    ? "db.role.target" : "db.role.source";
                     flash.addFlashAttribute("warning", messages.getMessage(
                             advice.shared() ? "warn.pool.shared" : "warn.pool.separate",
-                            new Object[]{advice.currentPool(), advice.parallelism(),
+                            new Object[]{saved.getName() == null ? "-" : saved.getName(),
+                                    messages.getMessage(roleKey, null, locale),
+                                    advice.currentPool(), advice.parallelism(),
                                     advice.recommendedPool()},
-                            org.springframework.context.i18n.LocaleContextHolder.getLocale()));
+                            locale));
                 }
             }
             // Land on the tab the new/edited row lives in; the list defaults to SOURCE.

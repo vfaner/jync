@@ -317,6 +317,9 @@ sync:
   # 同一连接配置被两个任务共用时, 池被一个并行满载的加载占满, 另一个任务等这么久再退让:
   # 本轮不记失败也不记结果, 到下一个调度周期重试。0 = 池一满就退让。
   pool-wait-ms: 10000
+  # Oracle 驱动的隐式 PreparedStatement 缓存条数（每条物理连接）。表很多（几百张以上）时
+  # 可调大，减少每轮重新 prepare；内存随条数增长。0 = 关闭缓存。
+  oracle-statement-cache-size: 200
   # Subtracted from the timestamp high-watermark so in-flight source transactions
   # that commit slightly out of clock order are not skipped. See SyncProperties.
   safety-lag-ms: 1000

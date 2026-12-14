@@ -326,6 +326,13 @@ public class GenericMetadataReader implements MetadataReader {
         // Columns.
         try (ResultSet rs = md.getColumns(catalog, schemaPattern(schema), tableName, "%")) {
             while (rs.next()) {
+                // Read the LONG-typed metadata columns first. Oracle's 23.x driver closes a
+                // LONG column's stream with ORA-17027 ("stream has been closed") when another
+                // column of the same prefetched row was read before it; COLUMN_DEF is LONG on
+                // Oracle, REMARKS is LONG on some releases. The order is harmless for every
+                // other driver. Verified on Oracle 26ai with ojdbc 23.26.4.
+                String columnDefault = rs.getString("COLUMN_DEF");
+                String remarks = rs.getString("REMARKS");
                 if (!isRequestedObject(rs.getString("TABLE_NAME"), tableName,
                         rs.getString("TABLE_SCHEM"), schema)) {
                     continue;
@@ -353,8 +360,8 @@ public class GenericMetadataReader implements MetadataReader {
                 int digits = rs.getInt("DECIMAL_DIGITS");
                 col.setDecimalDigits(rs.wasNull() ? null : digits);
                 col.setNullable(rs.getInt("NULLABLE") != DatabaseMetaData.columnNoNulls);
-                col.setDefaultValue(rs.getString("COLUMN_DEF"));
-                col.setRemarks(rs.getString("REMARKS"));
+                col.setDefaultValue(columnDefault);
+                col.setRemarks(remarks);
                 col.setOrdinalPosition(rs.getInt("ORDINAL_POSITION"));
                 col.setAutoIncrement(readAutoIncrement(rs));
                 col.setPrimaryKey(pkUpper.contains(col.getName().toUpperCase()));

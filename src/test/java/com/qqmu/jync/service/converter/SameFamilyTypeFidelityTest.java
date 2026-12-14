@@ -39,6 +39,18 @@ class SameFamilyTypeFidelityTest {
     }
 
     @Test
+    void postgresKeepsTextAndUnconstrainedNumeric() {
+        PostgresqlDialect dialect = new PostgresqlDialect();
+
+        // pgjdbc reports text as an unbounded VARCHAR; the generic path created varchar.
+        assertThat(dialect.mapType(column("text", Types.VARCHAR), DatabaseType.POSTGRESQL))
+                .isEqualTo("TEXT");
+        // An unconstrained numeric must not be narrowed to DECIMAL(38,10).
+        assertThat(dialect.mapType(column("numeric", Types.NUMERIC), DatabaseType.POSTGRESQL))
+                .isEqualTo("NUMERIC");
+    }
+
+    @Test
     void aUserDefinedEnumStillLandsAsTextEvenInsidePostgres() {
         // The enum type lives in the SOURCE database only; structure sync does not create
         // types, so the portable text landing stays.

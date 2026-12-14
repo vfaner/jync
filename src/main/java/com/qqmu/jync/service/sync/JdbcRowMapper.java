@@ -796,8 +796,16 @@ public final class JdbcRowMapper {
             // its offset (stringtype=unspecified); elsewhere the plain TIME column cannot
             // hold a zone, so only the offset is dropped. Converting to java.sql.Time first
             // made a PG target attach its own session offset instead.
+            //
+            // The source's PG timetz reports JDBC TIME, so the bind type is TIME even when
+            // the same-family target column IS timetz. A PG target therefore keeps the
+            // offset for both shapes — its plain TIME column ignores the offset anyway,
+            // while dropping it stored the value under the session offset and lost the
+            // original zone.
+            boolean pgTarget = targetDialect != null
+                    && targetDialect.family() == com.qqmu.jync.model.DatabaseType.DialectFamily.POSTGRES;
             String timeText = timeChars.toString();
-            ps.setObject(idx, targetType == Types.TIME_WITH_TIMEZONE
+            ps.setObject(idx, targetType == Types.TIME_WITH_TIMEZONE || pgTarget
                     ? timeText
                     : TRAILING_UTC_OFFSET.matcher(timeText.trim()).replaceFirst("").trim());
         } else if (typedTemporal && value instanceof CharSequence

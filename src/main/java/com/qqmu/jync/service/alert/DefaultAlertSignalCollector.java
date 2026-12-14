@@ -42,6 +42,7 @@ import com.qqmu.jync.service.cdc.CdcConsumerManager;
 import com.qqmu.jync.service.cdc.CdcRuntimeStats;
 import com.qqmu.jync.service.cdc.CdcTargetRepairService;
 import com.qqmu.jync.service.connection.DatabaseHealthService;
+import com.qqmu.jync.util.DatabaseSpaceErrors;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -162,17 +163,17 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
     public List<AlertEvent> collect(Locale locale) {
         Instant now = clock.instant();
         List<AlertEvent> events = new ArrayList<>();
-        collectSyncFailures(now, events);
-        collectProjectConditions(now, events);
+        collectSyncFailures(now, events, locale);
+        collectProjectConditions(now, events, locale);
         // Drift detection and targeted repairs read the same five-minute INFO window; one query
         // serves both, and a failure costs both categories rather than one.
         List<ChangeLog> infoRows = infoWindow(now);
         collectDrift(events, infoRows);
         collectTargetRepairs(events, infoRows);
         collectConnectionHealth(now, events, locale);
-        collectEtlConditions(now, events);
+        collectEtlConditions(now, events, locale);
         collectWorkflowConditions(now, events);
-        collectMigrationConditions(now, events);
+        collectMigrationConditions(now, events, locale);
         collectDiskPressure(now, events);
         collectPrereqDrift(now, events, locale);
         return events;
@@ -210,7 +211,7 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
     }
 
     /** ETL has no project row, so these events use projectId 0 and an etl/etl-batch object. */
-    private void collectEtlConditions(Instant now, List<AlertEvent> events) {
+    private void collectEtlConditions(Instant now, List<AlertEvent> events, Locale locale) {
         Duration staleWindow = Duration.ofHours(24);
         if (etlTaskRepository != null) {
             try {
@@ -235,7 +236,7 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
                                 timeout ? AlertCategory.ETL_TIMEOUT : AlertCategory.ETL_FAILURE, 0L,
                                 task.getName(), "etl:" + task.getId(),
                                 timeout ? "alert.detail.etlTimeout" : "alert.detail.etlFailure",
-                                new Object[]{result}, now));
+                                new Object[]{withSpaceHint(result, locale)}, now));
                     }
                 }
             } catch (RuntimeException e) {
@@ -268,7 +269,7 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
                                 : "alert.detail.etlFailure";
                         events.add(new AlertEvent(category, 0L, batch.getName(),
                                 "etl-batch:" + batch.getId(), detail,
-                                new Object[]{result}, now));
+                                new Object[]{withSpaceHint(result, locale)}, now));
                     }
                 }
             } catch (RuntimeException e) {
@@ -283,7 +284,7 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
      * latest run failed is a live fault. A CANCELLED run is the operator's own stop, not a
      * fault; INTERRUPTED (a crash) is.
      */
-    private void collectMigrationConditions(Instant now, List<AlertEvent> events) {
+    private void collectMigrationConditions(Instant now, List<AlertEvent> events, Locale locale) {
         if (migrationTaskRepository == null) {
             return;
         }
@@ -307,7 +308,8 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
                     }
                     events.add(new AlertEvent(AlertCategory.MIGRATION_FAILURE, 0L,
                             task.getName(), "migration:" + task.getId(),
-                            "alert.detail.migrationFailure", new Object[]{result}, now));
+                            "alert.detail.migrationFailure",
+                            new Object[]{withSpaceHint(result, locale)}, now));
                 }
             }
         } catch (RuntimeException e) {
@@ -398,7 +400,7 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
 
     // ── 同步失败 ────────────────────────────────────────────────────────────────
 
-    private void collectSyncFailures(Instant now, List<AlertEvent> events) {
+    private void collectSyncFailures(Instant now, List<AlertEvent> events, Locale locale) {
         List<ChangeLog> rows;
         try {
             rows = changeLogRepository
@@ -419,26 +421,64 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
             }
             String key = row.getProjectId() + "|"
                     + row.getObjectName().toUpperCase(Locale.ROOT);
-            groups.computeIfAbsent(key,
-                            ignored -> new FailureGroup(row.getProjectId(), row.getObjectName()))
-                    .count++;
+            FailureGroup group = groups.computeIfAbsent(key,
+                    ignored -> new FailureGroup(row.getProjectId(), row.getObjectName()));
+            group.count++;
+            String error = StringUtils.hasText(row.getErrorDetail())
+                    ? row.getErrorDetail() : row.getDetails();
+            if (StringUtils.hasText(error) && (group.lastAt == null
+                    || (row.getOccurredAt() != null
+                            && row.getOccurredAt().isAfter(group.lastAt)))) {
+                group.errorText = error;
+                group.lastAt = row.getOccurredAt();
+            }
         }
         Map<Long, String> names = projectNames(groupsProjectIds(groups));
         for (FailureGroup group : groups.values()) {
             if (group.count < SYNC_FAILURE_THRESHOLD) {
                 continue;
             }
+            boolean space = DatabaseSpaceErrors.matches(group.errorText);
             events.add(new AlertEvent(AlertCategory.SYNC_FAILURE, group.projectId,
                     names.get(group.projectId), group.objectName,
-                    "alert.detail.syncFailure",
-                    new Object[]{group.count, SYNC_FAILURE_WINDOW.toMinutes()}, now));
+                    space ? "alert.detail.syncFailureSpace" : "alert.detail.syncFailure",
+                    space
+                            ? new Object[]{group.count, SYNC_FAILURE_WINDOW.toMinutes(),
+                                    spaceSnippet(group.errorText)}
+                            : new Object[]{group.count, SYNC_FAILURE_WINDOW.toMinutes()},
+                    now));
         }
+    }
+
+    /** One line of the driver's own text for the space alert; long SQL is cut. */
+    private static String spaceSnippet(String error) {
+        if (error == null) {
+            return "";
+        }
+        String oneLine = error.replaceAll("\\s+", " ").trim();
+        return oneLine.length() > 300 ? oneLine.substring(0, 300) + "…" : oneLine;
+    }
+
+    /**
+     * Appends the plain-language space hint to a failure message. The raw driver text stays
+     * intact (operators still see ORA-01653 / 1114 / 1105), the hint only says what to do.
+     */
+    private String withSpaceHint(String text, Locale locale) {
+        if (!DatabaseSpaceErrors.matches(text)) {
+            return text;
+        }
+        String hint = messages == null ? null
+                : messages.getMessage("alert.space.hint", null, "", locale);
+        return (text == null ? "" : text) + (hint == null ? "" : hint);
     }
 
     private static final class FailureGroup {
         private final long projectId;
         private final String objectName;
         private int count;
+        /** Newest error text of the group, used only to recognise a space failure. */
+        private String errorText;
+        private Instant lastAt;
 
         private FailureGroup(long projectId, String objectName) {
             this.projectId = projectId;
@@ -456,7 +496,7 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
 
     // ── 项目状态 / CDC 停摆 / PG slot ──────────────────────────────────────────
 
-    private void collectProjectConditions(Instant now, List<AlertEvent> events) {
+    private void collectProjectConditions(Instant now, List<AlertEvent> events, Locale locale) {
         List<Project> projects;
         try {
             projects = projectRepository.findByEnabledTrue();
@@ -481,7 +521,7 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
 
         for (Project project : projects) {
             try {
-                collectOneProject(project, tasks.get(project.getId()), now, events);
+                collectOneProject(project, tasks.get(project.getId()), now, events, locale);
             } catch (RuntimeException e) {
                 // A single unreadable project must not cost every other project's alerts.
                 log.debug("Cannot evaluate project {} for alerting: {}",
@@ -491,7 +531,7 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
     }
 
     private void collectOneProject(Project project, SyncTask task, Instant now,
-                                   List<AlertEvent> events) {
+                                   List<AlertEvent> events, Locale locale) {
         Long id = project.getId();
         CaptureStrategy strategy = cdcManager.strategyOf(project);
         if (strategy == null) {
@@ -522,8 +562,8 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
         if (parked) {
             events.add(new AlertEvent(AlertCategory.CDC_STOPPED, id, project.getName(), "",
                     "alert.detail.cdcParked",
-                    new Object[]{task.getLastSyncResult() == null
-                            ? "" : task.getLastSyncResult()}, now));
+                    new Object[]{withSpaceHint(task.getLastSyncResult() == null
+                            ? "" : task.getLastSyncResult(), locale)}, now));
         }
 
         CdcRuntimeStats stats = cdcManager.statsFor(id);
@@ -554,7 +594,8 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
                 : reset(disconnectStreak, id);
         if (streak >= DISCONNECT_STREAK) {
             events.add(new AlertEvent(AlertCategory.CDC_STOPPED, id, project.getName(), "",
-                    "alert.detail.cdcDisconnected", new Object[]{stats.getLastError()}, now));
+                    "alert.detail.cdcDisconnected",
+                    new Object[]{withSpaceHint(stats.getLastError(), locale)}, now));
         }
         if (stats.isRetainedWalHigh() && stats.getRetainedWalBytes() != null) {
             events.add(new AlertEvent(AlertCategory.PG_SLOT_BACKLOG, id, project.getName(), "",

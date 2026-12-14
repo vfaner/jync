@@ -18,6 +18,9 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import com.qqmu.jync.model.DatabaseConfig;
+import com.qqmu.jync.service.connection.DataSourceManager;
+
 /**
  * v1.6.0 LogMiner readiness probe. The 7 checks (6 hard + 1 pass-with-warning) run
  * against a mocked JDBC connection; each test flips exactly one lever on the happy-path
@@ -328,6 +331,7 @@ class LogMinerCdcProbeTest {
     @Test
     void miningPrivilegesMissing() throws SQLException {
         singleLong(stmt, "SELECT COUNT(*) FROM SESSION_ROLES WHERE ROLE IN ('LOGMINING','DBA')", 0L);
+        singleLong(stmt, "SELECT COUNT(*) FROM SESSION_PRIVS WHERE PRIVILEGE = 'LOGMINING'", 0L);
 
         CdcProbeResult r = probe.probe(conn, Collections.emptyList());
         CdcProbeResult.Check c = byName(r, CdcProbeResult.MINING_PRIVILEGES);
@@ -341,12 +345,56 @@ class LogMinerCdcProbeTest {
         // 写成 \\$ (Java 字符串字面量里并不需要转义),页面会渲染出 V_\$DATABASE,
         // 照抄的 GRANT/SELECT 直接报 ORA-00942。
         singleLong(stmt, "SELECT COUNT(*) FROM SESSION_ROLES WHERE ROLE IN ('LOGMINING','DBA')", 0L);
+        singleLong(stmt, "SELECT COUNT(*) FROM SESSION_PRIVS WHERE PRIVILEGE = 'LOGMINING'", 0L);
 
         CdcProbeResult r = probe.probe(conn, Collections.emptyList());
         CdcProbeResult.Check c = byName(r, CdcProbeResult.MINING_PRIVILEGES);
         assertThat(c.getDetail()).doesNotContain("\\");
         assertThat(c.getDetail()).contains("V$DATABASE");
         assertThat(c.getDetail()).contains("V$LOGMNR_CONTENTS");
+    }
+
+    @Test
+    void twelveCAcceptsTheLogminingSystemPrivilegeWithoutTheRole() throws SQLException {
+        // Oracle exposes LOGMINING as a system privilege; `GRANT LOGMINING TO user` lands
+        // in SESSION_PRIVS, so a role-only check rejected a correctly granted account.
+        singleLong(stmt, "SELECT COUNT(*) FROM SESSION_ROLES WHERE ROLE IN ('LOGMINING','DBA')", 0L);
+        singleLong(stmt, "SELECT COUNT(*) FROM SESSION_PRIVS WHERE PRIVILEGE = 'LOGMINING'", 1L);
+
+        CdcProbeResult r = probe.probe(conn, Collections.emptyList());
+        CdcProbeResult.Check c = byName(r, CdcProbeResult.MINING_PRIVILEGES);
+        assertThat(c.isPassed()).isTrue();
+        assertThat(c.getDetail()).contains("LOGMINING privilege");
+    }
+
+    @Test
+    void cdbMiningPrivilegesAreCheckedOnTheConfiguredMinerAccount() throws SQLException {
+        // The data connection is a PDB-local account; DBMS_LOGMNR runs in CDB$ROOT as the
+        // mining account. A probe that asked the data account reported a valid miner missing.
+        singleString(stmt, "SELECT CDB FROM V$DATABASE", "YES");
+        singleString(stmt, "SELECT SYS_CONTEXT('USERENV', 'CON_ID') FROM DUAL", "2");
+        singleString(stmt, "SELECT NAME FROM V$DATABASE", "FREE");
+        DatabaseConfig config = new DatabaseConfig();
+        config.setMinerUsername("C##JYNC_MINER");
+        config.setMinerPassword("enc:stored");
+
+        Connection mining = mock(Connection.class);
+        Statement miningStmt = mock(Statement.class);
+        when(mining.createStatement()).thenReturn(miningStmt);
+        singleLong(miningStmt, "SELECT COUNT(*) FROM SESSION_ROLES WHERE ROLE IN ('LOGMINING','DBA')", 0L);
+        singleLong(miningStmt, "SELECT COUNT(*) FROM SESSION_PRIVS WHERE PRIVILEGE = 'LOGMINING'", 1L);
+        singleLong(miningStmt, "SELECT COUNT(*) FROM SESSION_PRIVS"
+                + " WHERE PRIVILEGE = 'SELECT ANY TRANSACTION'", 1L);
+        DataSourceManager dataSourceManager = mock(DataSourceManager.class);
+        when(dataSourceManager.openOracleRootConnection(config, "FREE")).thenReturn(mining);
+        probe.setDataSourceManagerForTests(dataSourceManager);
+
+        CdcProbeResult r = probe.probe(conn, Collections.emptyList(), config);
+        CdcProbeResult.Check c = byName(r, CdcProbeResult.MINING_PRIVILEGES);
+        assertThat(c.isPassed()).isTrue();
+        assertThat(c.getDetail())
+                .contains("mining account 'C##JYNC_MINER'")
+                .contains("LOGMINING privilege");
     }
 
     @Test

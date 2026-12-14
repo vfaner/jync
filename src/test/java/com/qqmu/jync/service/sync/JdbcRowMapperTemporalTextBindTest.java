@@ -219,6 +219,16 @@ class JdbcRowMapperTemporalTextBindTest {
         verify(ps, never()).setObject(eq(1), eq("10:00:00+05:30"));
     }
 
+    @Test
+    void sameFamilyPgTimetzKeepsItsOffsetEvenThoughTheBindTypeIsPlainTime() throws Exception {
+        // A PG timetz reports JDBC TIME, so the bind type is TIME while the preserved target
+        // column is still timetz. Dropping the offset stored it under the session offset.
+        String value = "10:00:00+05:30";
+        bind(ps, value, Types.TIME, new PostgresDialect());
+
+        verify(ps).setObject(1, value);
+    }
+
     private static void bind(PreparedStatement ps, Object value, int targetJdbcType,
                              SqlDialect targetDialect) throws Exception {
         Map<String, Object> row = new LinkedHashMap<>();
