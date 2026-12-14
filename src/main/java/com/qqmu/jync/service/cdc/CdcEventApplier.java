@@ -647,6 +647,9 @@ public final class CdcEventApplier {
      */
     private void cleanse(CdcTableBinding binding, List<Map<String, Object>> rows) {
         ColumnCleanser cleanser = plans.cleanser(binding.getTable());
+        if (cleanser.isNoOp()) {
+            return;
+        }
         for (Map<String, Object> row : rows) {
             cleanser.apply(row);
         }
