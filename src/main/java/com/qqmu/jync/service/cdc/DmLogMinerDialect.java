@@ -229,6 +229,11 @@ public final class DmLogMinerDialect implements MiningDialect {
     }
 
     @Override
+    public String contentsQuery(Connection source, LogMinerSession.ContentsFilter filter) {
+        return LogMinerSession.contentsQuery(0, true, filter);
+    }
+
+    @Override
     public boolean waitsForArchives() {
         return true;
     }

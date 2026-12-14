@@ -2,6 +2,8 @@ package com.qqmu.jync.service.cdc;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.mock;
@@ -660,6 +662,80 @@ class LogMinerSessionTest {
         assertThat(new LogMinerSession(null, 1_000L, 1_002L, null, null,
                 OracleLogMinerDialect.INSTANCE, null, false).safeResumeScn())
                 .isEqualTo(1_000L);
+    }
+
+    @Test
+    void aPollWithNoNewScnSkipsLogMinerStartupEntirely() throws SQLException {
+        Connection conn = mock(Connection.class);
+        MiningDialect dialect = mock(MiningDialect.class);
+        when(dialect.highWaterScn(conn)).thenReturn(1_000L);
+
+        LogMinerSession session = LogMinerSession.open(conn, conn, 1_000L, 100, dialect,
+                null, null);
+
+        assertThat(session.isIdle()).isTrue();
+        assertThat(session.safeResumeScn()).isEqualTo(1_000L);
+        verify(dialect, never()).prepareSession(conn);
+        verify(dialect, never()).logfilesCovering(conn, 1_000L);
+        verify(dialect, never()).startMining(any(), any(), anyLong(), anyLong());
+        verify(dialect, never()).endMining(conn);
+    }
+
+    @Test
+    void anIdlePollStillCarriesTheOpenTransactionFileFloor() throws SQLException {
+        // No commit happened since the anchor, but a transaction opened at 900 can still
+        // commit later; its DML predates startScn and needs the floor persisted now.
+        Connection conn = mock(Connection.class);
+        MiningDialect dialect = mock(MiningDialect.class);
+        when(dialect.highWaterScn(conn)).thenReturn(1_000L);
+        when(dialect.oldestActiveTransactionScn(conn)).thenReturn(900L);
+
+        LogMinerSession session = LogMinerSession.open(conn, conn, 1_000L, 100, dialect,
+                null, null);
+
+        assertThat(session.isIdle()).isTrue();
+        assertThat(session.activeTransactionFloorScn()).isEqualTo(900L);
+        assertThat(session.safeResumeScn()).isEqualTo(1_000L);
+        verify(dialect, never()).startMining(any(), any(), anyLong(), anyLong());
+    }
+
+    @Test
+    void theProjectOwnerAndTableFilterIsPushedIntoTheContentsQuery() {
+        LogMinerSession.ContentsFilter filter = new LogMinerSession.ContentsFilter(
+                "app", List.of("orders", "Customers", "ORDERS"));
+
+        String sql = LogMinerSession.contentsQuery(23, false, filter);
+
+        assertThat(sql)
+                .contains("AND UPPER(SEG_OWNER) = ?")
+                .contains("AND UPPER(TABLE_NAME) IN (?,?)")
+                .contains("ORDER BY CSCN, RS_ID");
+        assertThat(sql.indexOf("UPPER(SEG_OWNER)"))
+                .isLessThan(sql.indexOf("ORDER BY CSCN"));
+    }
+
+    @Test
+    void theFilterValuesAreBoundInSqlOrder() throws SQLException {
+        Connection conn = mock(Connection.class);
+        MiningDialect dialect = mock(MiningDialect.class);
+        PreparedStatement cursor = mock(PreparedStatement.class);
+        ResultSet rows = mock(ResultSet.class);
+        LogMinerSession.ContentsFilter filter = new LogMinerSession.ContentsFilter(
+                "app", List.of("orders", "customers"));
+        when(dialect.highWaterScn(conn)).thenReturn(2_000L);
+        when(dialect.logfilesCovering(conn, 1_000L)).thenReturn(List.of("/arch/1.log"));
+        when(dialect.contentsQuery(conn, filter)).thenReturn("SELECT filtered");
+        when(conn.prepareStatement("SELECT filtered")).thenReturn(cursor);
+        when(cursor.executeQuery()).thenReturn(rows);
+
+        LogMinerSession session = LogMinerSession.open(conn, conn, 1_000L, 100, dialect,
+                null, filter);
+
+        verify(cursor).setLong(1, 1_000L);
+        verify(cursor).setString(2, "APP");
+        verify(cursor).setString(3, "ORDERS");
+        verify(cursor).setString(4, "CUSTOMERS");
+        session.close();
     }
 
 }

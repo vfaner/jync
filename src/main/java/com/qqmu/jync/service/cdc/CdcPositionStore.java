@@ -49,6 +49,13 @@ public class CdcPositionStore {
      * ({@link #flush}), so an ordinary restart loses nothing.
      */
     static final long ADVANCE_PERSIST_INTERVAL_MS = 1_000L;
+    /**
+     * Minimum interval between repeated "refusing to rewind" warnings for one project.
+     * Replaying old WAL (for example when a rebuilt baseline kept the previous slot) would
+     * otherwise print one WARN per source transaction — thousands per second — and bury
+     * every other diagnostic in the log.
+     */
+    static final long REWIND_WARN_INTERVAL_MS = 60_000L;
 
     private final CdcPositionRepository repository;
     private final long advancePersistIntervalMs;
@@ -646,11 +653,15 @@ public class CdcPositionStore {
             } else {
                 int cmp = compareLsn(pending.lsn, stored);
                 if (cmp < 0) {
-                    log.warn("CDC position for project {} not advanced to LSN {}: behind the"
-                            + " stored LSN {} — refusing to rewind (replay bug or competing"
-                            + " writer?)", projectId, pending.lsn, stored);
+                    warnLsnRewind(projectId, pending, pending.lsn, stored);
                     rewound = true;
                 } else if (!(cmp == 0 && stored.equals(pending.lsn))) {
+                    if (pending.lsnRewindWarned) {
+                        log.info("CDC 位点已追平并恢复推进（项目 {}）：位点从 {} 推进到 {}",
+                                projectId, stored, pending.lsn);
+                        pending.lsnRewindWarned = false;
+                        pending.lsnRewindSuppressed = 0;
+                    }
                     position.setLsn(pending.lsn);
                     changed = true;
                 }
@@ -881,10 +892,21 @@ public class CdcPositionStore {
             if (stored != null && lsn != null) {
                 int cmp = compareLsn(lsn, stored);
                 if (cmp < 0) {
-                    log.warn("CDC position for project {} not advanced to LSN {}: behind the"
-                            + " stored LSN {} — refusing to rewind (replay bug or competing"
-                            + " writer?)", projectId, lsn, stored);
+                    warnLsnRewind(projectId, pending, lsn, stored);
                     return;
+                }
+                if (pending.lsnRewindWarned) {
+                    if (cmp == 0 && stored.equals(lsn)) {
+                        log.info("CDC 位点已追平（项目 {}）：当前位点 {} 与已记录位点一致，"
+                                + "恢复正常推进", projectId, lsn);
+                        pending.lsnRewindWarned = false;
+                        pending.lsnRewindSuppressed = 0;
+                        return; // already at this exact LSN — nothing to record
+                    }
+                    log.info("CDC 位点已追平并恢复推进（项目 {}）：位点从 {} 推进到 {}",
+                            projectId, stored, lsn);
+                    pending.lsnRewindWarned = false;
+                    pending.lsnRewindSuppressed = 0;
                 }
                 if (cmp == 0 && stored.equals(lsn)) {
                     return; // already at this exact LSN — nothing to record
@@ -897,6 +919,82 @@ public class CdcPositionStore {
     }
 
     // —— P1-3 monotonicity helpers (package-private for tests) ——
+
+    /**
+     * Throttled, operator-facing explanation of the monotonic guard. The incoming commit is
+     * behind the position already recorded for this project. The usual cause in the field
+     * is a baseline rebuild that kept the old source slot (so the old WAL before the new
+     * anchor is replayed); repeating the warning per transaction floods the log without
+     * adding information, so keep the first line and at most one summary per minute.
+     */
+    private void warnLsnRewind(long projectId, Pending pending, String incoming,
+                               String stored) {
+        long now = clock.getAsLong();
+        if (pending.lsnRewindWarned
+                && now - pending.lsnRewindAt < REWIND_WARN_INTERVAL_MS) {
+            pending.lsnRewindSuppressed++;
+            return;
+        }
+        long suppressed = pending.lsnRewindWarned ? pending.lsnRewindSuppressed : 0;
+        pending.lsnRewindWarned = true;
+        pending.lsnRewindAt = now;
+        pending.lsnRewindSuppressed = 0;
+        String distance = lsnDistanceLabel(incoming, stored);
+        log.warn("CDC 位点未推进（项目 {}）：当前提交位点 {} 落后于已记录位点 {}{}，"
+                        + "已拒绝把目标位点往回写（防止重放或并发写入覆盖）。"
+                        + "常见原因：重建基线时旧复制槽没有释放，消费者正在重放旧 WAL；"
+                        + "或另一实例/旧进程仍在写这个任务。数据会幂等重放，但追平前位点不会推进。"
+                        + "处理：停止任务 → 在源库释放该项目的复制槽 → 重建基线，或等待重放追平。{}",
+                projectId, incoming, stored,
+                distance == null ? "" : "（相差约 " + distance + "）",
+                suppressed > 0
+                        ? "（此前同类告警已合并抑制 " + suppressed + " 条）"
+                        : "（同类告警 " + (REWIND_WARN_INTERVAL_MS / 1000) + " 秒内合并输出）");
+    }
+
+    /**
+     * Human-readable distance between two LSNs for the rewind warning, or null for an
+     * unknown format. Understands PG {@code high/low} and SQL Server {@code 0x...} forms.
+     */
+    static String lsnDistanceLabel(String incoming, String stored) {
+        if (incoming == null || stored == null) {
+            return null;
+        }
+        try {
+            String x = incoming.trim();
+            String y = stored.trim();
+            BigInteger a;
+            BigInteger b;
+            if (x.contains("/") && y.contains("/")) {
+                BigInteger[] px = parsePgLsn(x);
+                BigInteger[] py = parsePgLsn(y);
+                if (px == null || py == null) {
+                    return null;
+                }
+                a = px[0].shiftLeft(32).add(px[1]);
+                b = py[0].shiftLeft(32).add(py[1]);
+            } else if (isHexLiteral(x) && isHexLiteral(y)) {
+                a = new BigInteger(x.substring(2), 16);
+                b = new BigInteger(y.substring(2), 16);
+            } else {
+                return null;
+            }
+            BigInteger diff = b.subtract(a).abs();
+            double bytes = diff.doubleValue();
+            if (bytes >= (1L << 30)) {
+                return String.format(java.util.Locale.ROOT, "%.1f GiB", bytes / (1L << 30));
+            }
+            if (bytes >= (1L << 20)) {
+                return String.format(java.util.Locale.ROOT, "%.1f MiB", bytes / (1L << 20));
+            }
+            if (bytes >= 1024) {
+                return String.format(java.util.Locale.ROOT, "%.1f KiB", bytes / 1024);
+            }
+            return diff.toString() + " B";
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
 
     /**
      * Compares two position strings. Understands PG's {@code high/low} pg_lsn text form
@@ -1019,6 +1117,9 @@ public class CdcPositionStore {
         private long nextSeedAttemptAt;
         private boolean discarded;
         private long persistedAt;
+        private boolean lsnRewindWarned;
+        private long lsnRewindAt;
+        private long lsnRewindSuppressed;
 
         private Pending(long now) {
             this.persistedAt = now;

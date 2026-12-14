@@ -55,6 +55,15 @@ public interface MiningDialect {
     String contentsQuery(Connection source) throws SQLException;
 
     /**
+     * The cursor query narrowed to the project's owner/table selection. Dialects that keep
+     * the base query are still correct; the consumer's Java-side table gate remains.
+     */
+    default String contentsQuery(Connection source, LogMinerSession.ContentsFilter filter)
+            throws SQLException {
+        return contentsQuery(source);
+    }
+
+    /**
      * Start SCN of the oldest still-open transaction, or null when there is none. A
      * transaction that started before the resume SCN but has not committed is absent from
      * COMMITTED_DATA_ONLY; the session widens its FILE discovery floor to the transaction

@@ -35,4 +35,13 @@ public class LogMinerSessionFactoryBean implements LogMinerSessionFactory {
         return LogMinerSession.open(source, activeTransactionSource, startScn, batchSize,
                 MiningDialects.detect(source), resumeFloorScn);
     }
+
+    @Override
+    public LogMinerSession open(Connection source, Connection activeTransactionSource,
+                                long startScn, int batchSize, Long resumeFloorScn,
+                                LogMinerSession.ContentsFilter filter)
+            throws SQLException {
+        return LogMinerSession.open(source, activeTransactionSource, startScn, batchSize,
+                MiningDialects.detect(source), resumeFloorScn, filter);
+    }
 }

@@ -277,6 +277,16 @@ public class ProjectService {
         return projectRepository.findAll();
     }
 
+    /** Projects sharing a source connection (same source database); used by CDC advisories. */
+    public List<Project> findBySourceDbId(Long sourceDbId) {
+        return projectRepository.findBySourceDbId(sourceDbId);
+    }
+
+    /** Enabled projects; used by target endpoint contention advisories. */
+    public List<Project> findEnabled() {
+        return projectRepository.findByEnabledTrue();
+    }
+
     /** Id/name/owner only: page dropdowns must not haul every project's config LOB. */
     public List<ProjectRepository.IdNameOwner> findAllIdNameOwner() {
         return projectRepository.findAllIdNameOwner();

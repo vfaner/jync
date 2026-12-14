@@ -52,6 +52,26 @@ class PgTestDecodingParserTest {
     }
 
     @Test
+    void sequenceAndNonRowTableLinesAreUnsupportedEventsNotDecodeFailures() {
+        // Some PG-family versions emit sequence activity as a "table public.*_seq:" line
+        // with no row op. It must not count as a parse failure (a burst of sequence
+        // increments would otherwise park a healthy project).
+        PgTestDecodingParser.SlotLine seq =
+                parser.parse("table public.trans_process_id_seq:");
+        assertThat(seq.change.isSkipped()).isTrue();
+        assertThat(seq.change.skip).isEqualTo(PgTestDecodingParser.Skip.UNSUPPORTED_EVENT);
+        assertThat(seq.change.unsupportedReason).contains("序列");
+
+        PgTestDecodingParser.SlotLine noColon =
+                parser.parse("table public.trans_process_id_seq");
+        assertThat(noColon.change.skip).isEqualTo(PgTestDecodingParser.Skip.UNSUPPORTED_EVENT);
+
+        PgTestDecodingParser.SlotLine truncate =
+                parser.parse("table public.orders: TRUNCATE: ...");
+        assertThat(truncate.change.skip).isEqualTo(PgTestDecodingParser.Skip.UNSUPPORTED_EVENT);
+    }
+
+    @Test
     void insertRowParsesColumnAndValuePairs() {
         PgTestDecodingParser.SlotLine line = parser.parse(
                 "table public.orders: INSERT: id[integer]:1 status[text]:'new' total[numeric]:9.99");

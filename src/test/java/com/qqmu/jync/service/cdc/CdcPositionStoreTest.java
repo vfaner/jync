@@ -94,6 +94,14 @@ class CdcPositionStoreTest {
         assertThat(CdcPositionStore.compareLsn("garbage", "nonsense")).isZero();
     }
 
+    @Test
+    void lsnDistanceLabelReportsTheReplayGap() {
+        assertThat(CdcPositionStore.lsnDistanceLabel(
+                "1B2C/6CCE0E10", "1B3E/DF8BCDE8")).contains("GiB");
+        assertThat(CdcPositionStore.lsnDistanceLabel("0/100", "0/300")).isEqualTo("512 B");
+        assertThat(CdcPositionStore.lsnDistanceLabel("garbage", "0/300")).isNull();
+    }
+
     // —— advanceLsn:回退拒绝,前进保存 ——
 
     @Test

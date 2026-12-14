@@ -272,6 +272,18 @@ multi-instance startups are deduplicated by the execution lease).
   batch; other nodes converge within about 30 seconds, and polling uses it on the next round.
 - sync.fetch-size: default 1000, result-set batch for incremental reads.
 - sync.cdc.logminer.batch-size: default 10000, rows per LogMiner batch.
+- Slow Oracle/Dameng LogMiner: the V$LOGMNR_CONTENTS query now pushes the project schema
+  and explicit table selection (up to 900 tables) down as `SEG_OWNER`/`TABLE_NAME`
+  filters instead of fetching every change in the database/CDB and discarding it in Java;
+  a poll whose CURRENT_SCN has not advanced past the anchor skips starting a LogMiner
+  session entirely (only the light checks run). If still slow, check unrelated tables/PDBs
+  on a shared source (select tables explicitly or connect directly to that PDB service),
+  very long uncommitted transactions (they pull the file-discovery floor far back), and
+  the number of archive logs. LogMiner decodes redo single-threaded on the source; if
+  source CPU is the limit, Jync cannot bypass it — consider polling (needs a cursor column,
+  does not capture DELETE) or splitting projects. Oracle has no free native logical
+  replication alternative: GoldenGate/XStream are licensed and Debezium/Flink CDC still
+  use LogMiner/XStream underneath.
 - Idle sleep: LogMiner and SQL Server default 1000ms, PostgreSQL 500ms, minimum 50ms; MySQL binlog
   is pushed by the server.
 - sync.cdc.change-window-ms: default 10000, groups CDC change-log rows per table; 0 disables it.

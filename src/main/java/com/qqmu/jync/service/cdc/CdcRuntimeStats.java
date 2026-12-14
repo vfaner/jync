@@ -157,6 +157,12 @@ public final class CdcRuntimeStats {
     private volatile Long slotLagBytes;
     /** Whether {@link #slotLagBytes} crossed the configured warning threshold. */
     private volatile boolean slotLagHigh;
+    /**
+     * Operator-facing Chinese diagnosis collected when the slot lags or retains WAL:
+     * source long transaction, target slow SQL/lock/pool state, and where to look next.
+     * Null when healthy or not measured.
+     */
+    private volatile String lagDiagnosis;
 
     /**
      * Source-wide picture of Jync's PG logical slots ({@code jync_*}). Each project sees
@@ -747,6 +753,18 @@ public final class CdcRuntimeStats {
         return bytes == null ? null : formatBytes(bytes);
     }
 
+    public void recordLagDiagnosis(String diagnosis) {
+        this.lagDiagnosis = diagnosis;
+    }
+
+    public void clearLagDiagnosis() {
+        this.lagDiagnosis = null;
+    }
+
+    public String getLagDiagnosis() {
+        return lagDiagnosis;
+    }
+
     public boolean recordRetainedWal(long bytes, long warnBytes) {
         boolean wasHigh = this.retainedWalHigh;
         this.retainedWalBytes = bytes;
@@ -899,6 +917,7 @@ public final class CdcRuntimeStats {
         snapshot.put("slotLagBytes", slotLagBytes);
         snapshot.put("slotLagLabel", getSlotLagLabel());
         snapshot.put("slotLagHigh", slotLagHigh);
+        snapshot.put("lagDiagnosis", lagDiagnosis);
         snapshot.put("sourceSlotCount", sourceSlotCount);
         snapshot.put("sourceInactiveSlotCount", sourceInactiveSlotCount);
         snapshot.put("sourceSlotsRetainedBytes", sourceSlotsRetainedBytes);

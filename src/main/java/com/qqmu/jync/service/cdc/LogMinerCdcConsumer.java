@@ -268,7 +268,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     int batchSize = (int) Math.min(Integer.MAX_VALUE,
                             properties.getCdc().getLogminer().getBatchSize());
                     LogMinerSession session = sessionFactory.open(miningConn, conn, lastScn,
-                            batchSize, resumeFloorScn);
+                            batchSize, resumeFloorScn, contentsFilter());
                     currentSession = session;
                     advanceCeilingScn = session.safeResumeScn();
                     Long activeFloor = session.activeTransactionFloorScn();
@@ -1026,6 +1026,26 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
     /** The LOB spill store, or {@code null} when streaming is switched off. */
     private LobSpillStore spillStore() {
         return lobSpillStore.get(properties, LazyLobSpillStore.spillSafe(project, ctx));
+    }
+
+    /**
+     * The owner/table predicate pushed into V$LOGMNR_CONTENTS. An explicit table selection is
+     * included up to Oracle's IN-list budget; larger selections keep the owner predicate and
+     * rely on {@link #matchesProjectTable} for the table part instead of failing the query.
+     */
+    private static final int MAX_SQL_TABLE_FILTER = 900;
+
+    private LogMinerSession.ContentsFilter contentsFilter() {
+        String owner = ctx.getSourceSchema();
+        List<String> tables = List.of();
+        if (ctx.getConfig() != null && ctx.getConfig().isObjectSelectionExplicit()) {
+            java.util.Collection<String> selected = ctx.getConfig().getTables();
+            if (selected != null && !selected.isEmpty()
+                    && selected.size() <= MAX_SQL_TABLE_FILTER) {
+                tables = List.copyOf(selected);
+            }
+        }
+        return new LogMinerSession.ContentsFilter(owner, tables);
     }
 
     private boolean matchesProjectTable(String owner, String table) {

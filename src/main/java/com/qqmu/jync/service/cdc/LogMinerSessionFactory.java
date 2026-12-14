@@ -36,4 +36,15 @@ public interface LogMinerSessionFactory {
             throws SQLException {
         return open(source, activeTransactionSource, startScn, batchSize);
     }
+
+    /**
+     * Production form with the owner/table filter pushed into V$LOGMNR_CONTENTS. Test
+     * factories may keep the shorter overload; the Java-side table gate still applies.
+     */
+    default LogMinerSession open(Connection source, Connection activeTransactionSource,
+                                 long startScn, int batchSize, Long resumeFloorScn,
+                                 LogMinerSession.ContentsFilter filter)
+            throws SQLException {
+        return open(source, activeTransactionSource, startScn, batchSize, resumeFloorScn);
+    }
 }

@@ -223,6 +223,8 @@
                         <span class="mono" th:text="#{cdc.status.sourceSlots.summary(${stats.sourceSlotCount}, ${stats.sourceInactiveSlotCount}, ${stats.sourceSlotsRetainedLabel})}">0</span>
                         <span class="badge badge-warn" th:if="${stats.sourceSlotsHigh}"
                               th:text="#{cdc.status.sourceSlots.high}">high</span>
+                        <div class="small muted" th:if="${stats.sourceSlotsHigh}"
+                             th:text="#{cdc.status.sourceSlots.highHint}">hint</div>
                         <div th:if="${stats.sourceInactiveSlotNames != null and !#lists.isEmpty(stats.sourceInactiveSlotNames)}"
                              style="margin-top:4px">
                             <span class="small muted" th:text="#{cdc.status.sourceSlots.inactive}">Inactive slots</span>
@@ -242,6 +244,16 @@
                         <span class="chip mono" th:text="${stats.slotLagLabel}">0</span>
                         <span class="badge badge-warn" th:if="${stats.slotLagHigh}"
                               th:text="#{cdc.status.slotLag.high}">high</span>
+                        <div class="small muted" th:if="${stats.slotLagHigh}"
+                             th:text="#{cdc.status.slotLag.hint}">hint</div>
+                    </dd>
+                </div>
+                <!--/* 卡点诊断：槽落后/滞留时自动查两端会话得到的中文结论，帮用户直接定位。 */-->
+                <div class="kv wide" th:if="${stats.lagDiagnosis != null}">
+                    <dt th:text="#{cdc.status.diagnosis}">Likely bottleneck</dt>
+                    <dd>
+                        <div class="small" style="white-space:pre-line"
+                             th:text="${stats.lagDiagnosis}">diagnosis</div>
                     </dd>
                 </div>
             </th:block>

@@ -219,6 +219,7 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 - sync.batch-size：默认 500，增量轮询与 CDC 回放的 JDBC 批次行数。
 - sync.fetch-size：默认 1000，增量读取的结果集批量。
 - sync.cdc.logminer.batch-size：默认 10000，LogMiner 单批行数。
+- Oracle/达梦 LogMiner 慢：查询已按项目 schema（及显式选表，最多 900 张）下推 `SEG_OWNER`/`TABLE_NAME` 过滤，不再把整库/整个 CDB 的无关变更拉到 JVM 再丢弃；`CURRENT_SCN` 未超过位点时不启动 LogMiner 会话（只做轻量查询）。仍慢先查：共享库无关表/PDB（显式选表或直连该 PDB 服务）、超长未提交事务把文件发现下界拉回很早、归档文件过多。LogMiner 单线程解析 redo，源库 CPU 高时任务侧无法绕过；可改轮询（需游标列，不捕获 DELETE）或拆任务。Oracle 无免许可原生逻辑复制替代：GoldenGate/XStream 需 License，Debezium/Flink CDC 底层仍是 LogMiner/XStream。
 - 真空闲休眠：LogMiner 与 SQL Server 默认 1000ms，PostgreSQL 500ms，最低 50ms；MySQL binlog 由服务端推送。
 - sync.cdc.change-window-ms：默认 10000，CDC 变更日志按表聚合窗口，0 关闭。
 - 单个源事务缓冲上限：100 万行 / 512MiB。超限先自动抬升（上限翻倍，最多两次，不超过 min(配置×4, 堆的 25%)，且要求空闲堆覆盖新增缓冲）并从同一位点重放——事务未提交、位点未推进，重放安全；抬升到硬顶或堆不足才按非瞬态失败停车。`sync.cdc.auto-escalate-too-large`（默认 true）可关闭；重启项目回到配置值。CDC 状态卡显示当前生效上限与抬升次数，AI 的 `cdc_status` 工具同样返回 transactionBuffer（配置值/生效值/抬升次数/开关状态）。

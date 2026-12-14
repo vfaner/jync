@@ -238,12 +238,18 @@ public final class PgTestDecodingParser {
         // in the middle of the name and the whole row was dropped as an unknown op.
         int colonIdx = indexOfOutsideDoubleQuotes(trimmed, ':');
         if (colonIdx < 0) {
-            return SlotLine.row(ParsedChange.decodeFailure("missing colon after table ref: " + trimmed));
+            // Sequence/system-object output from some PG-family servers/versions starts with
+            // "table " but carries no row operation. It is not a decodable row, and treating
+            // it as a decode failure turned sequence activity into parse-failure noise (and
+            // could park the project on a burst of it): classify as an unsupported non-row.
+            return SlotLine.row(ParsedChange.unsupportedEvent(
+                    "非表数据行（缺少表名分隔符，可能是序列/系统对象输出）: " + trimmed));
         }
         String qualified = trimmed.substring(6, colonIdx).trim();
         int opIdx = trimmed.indexOf(':', colonIdx + 1);
         if (opIdx < 0) {
-            return SlotLine.row(ParsedChange.decodeFailure("missing colon after op: " + trimmed));
+            return SlotLine.row(ParsedChange.unsupportedEvent(
+                    "非表数据行（缺少操作类型，可能是序列/系统对象输出）: " + trimmed));
         }
         String opToken = trimmed.substring(colonIdx + 1, opIdx).trim().toUpperCase(Locale.ROOT);
         String payload = trimmed.substring(opIdx + 1).trim();
@@ -252,7 +258,8 @@ public final class PgTestDecodingParser {
             case "INSERT": op = Op.INSERT; break;
             case "UPDATE": op = Op.UPDATE; break;
             case "DELETE": op = Op.DELETE; break;
-            default: return SlotLine.row(ParsedChange.unsupportedEvent("unknown op: " + opToken));
+            default: return SlotLine.row(ParsedChange.unsupportedEvent(
+                    "不支持的操作类型 " + opToken + "（可能是 TRUNCATE 或序列/系统对象）: " + trimmed));
         }
         // For UPDATE, the old image is a separate value part, not noise: when the key moved
         // the caller must delete the OLD key (the new image alone cannot locate it). For

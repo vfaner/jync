@@ -21,6 +21,7 @@ import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.CdcPosition;
 import com.qqmu.jync.model.ChangeType;
+import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.Project;
@@ -107,6 +108,14 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      */
     private final CdcTargetRepairService targetRepair;
     private final PgTestDecodingParser parser = new PgTestDecodingParser();
+    /**
+     * Throttle for "unsupported PG row" warnings: keyed by the reason/table prefix, stores
+     * {lastLoggedAtMillis, suppressedSinceLastLog}. A stream full of sequence/system-object
+     * lines must not bury the real diagnostics (or the log disk) under one WARN per line.
+     */
+    private final java.util.Map<String, long[]> unsupportedWarnState =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long UNSUPPORTED_WARN_INTERVAL_MS = 60_000L;
 
     /**
      * pgoutput reads binary protocol messages through the same peek/advance function. The
@@ -182,6 +191,14 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * overlap by design, but a sampler that overruns its stop join must not corrupt a read.
      */
     private volatile long lastWalSampleNs;
+    /** Throttle for the automatic source-long-tx / target-slow-SQL diagnosis. */
+    private volatile long lastLagDiagNs;
+    private static final long LAG_DIAG_INTERVAL_NS = 5 * 60_000_000_000L;
+    /** No-progress watchdog state (updated only by the drain-loop sampler). */
+    private long lastProgressRows = -1L;
+    private long lastProgressAtNs;
+    private boolean noProgressWarned;
+    private static final long NO_PROGRESS_WARN_NS = 5 * 60_000_000_000L;
     /** Gate for the idle slot flush; one capture+advance per configured interval at most. */
     private volatile long lastIdleFlushNs;
 
@@ -421,6 +438,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             // reported 0.0 right after every poll and an ever-growing rate once a cycle took
             // longer than a second (see CdcRuntimeStats.eventsPerSecond's one-second floor).
             stats.markStarted();
+            // One-shot startup alignment: if the source slot survived a baseline rebuild at
+            // an older position than the recorded target/baseline anchor, replaying the old
+            // WAL would waste I/O and flood the monotonic-position guard. Advancing the slot
+            // to the recorded anchor skips exactly the changes the baseline snapshot or a
+            // committed target transaction already covers.
+            boolean slotAligned = false;
             while (running && !Thread.currentThread().isInterrupted()) {
                 if (!lock.renew()) {
                     log.warn("PG consumer for project {} stopping: lease lost (another"
@@ -451,7 +474,17 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         dialectDetected = true;
                     }
                     ensureSlot(conn, slotName, committedLsn, false, decodingPlugin);
-                    sampleRetainedWal(conn, slotName, dialect);
+                    if (!slotAligned) {
+                        slotAligned = true;
+                        try {
+                            alignSlotToRecordedPosition(conn, slotName, committedLsn);
+                        } catch (SQLException | RuntimeException e) {
+                            log.warn("PG 复制槽自动对齐到已记录位点失败（项目 {}，槽 {}）：{}；"
+                                    + "将继续从槽当前位点重放，若长期落后请手动释放复制槽后重建基线",
+                                    projectId, slotName, e.getMessage());
+                        }
+                    }
+                    sampleRetainedWal(conn, slotName, dialect, true);
                     stats.setConnected(true);
                     stats.setLastError(null);
                     connectedAtNs.set(System.nanoTime());
@@ -648,6 +681,40 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         return detected;
     }
 
+    /** Throttled Chinese diagnostic for a row the decoder understands but Jync does not apply. */
+    private void warnUnsupportedRow(String reason, String sample) {
+        String key = truncate(reason == null ? "" : reason, 120);
+        long now = System.currentTimeMillis();
+        long[] state = unsupportedWarnState.computeIfAbsent(key, k -> new long[]{0L, 0L});
+        long suppressed = 0;
+        boolean logNow;
+        synchronized (state) {
+            if (state[0] == 0L || now - state[0] >= UNSUPPORTED_WARN_INTERVAL_MS) {
+                suppressed = state[1];
+                state[0] = now;
+                state[1] = 0L;
+                logNow = true;
+            } else {
+                state[1]++;
+                logNow = false;
+            }
+        }
+        if (!logNow) {
+            return;
+        }
+        if (unsupportedWarnState.size() > 512) {
+            unsupportedWarnState.clear();
+        }
+        log.warn("跳过不支持的 PG 逻辑解码行（项目 {}）：{}。样本：{}。"
+                        + "该行不是目标表的 INSERT/UPDATE/DELETE 数据变更（例如序列/系统对象输出或 TRUNCATE），"
+                        + "不会写入目标库，也不计入解析失败。{}",
+                project.getId(), truncate(reason, 160), truncate(sample, 120),
+                suppressed > 0
+                        ? "此前 " + (UNSUPPORTED_WARN_INTERVAL_MS / 1000) + " 秒内同类日志已合并 "
+                                + suppressed + " 条。"
+                        : "同类日志每 " + (UNSUPPORTED_WARN_INTERVAL_MS / 1000) + " 秒最多输出一次。");
+    }
+
     /**
      * Handles one decoded change row. Shared by the polling and streaming transports, so the
      * skip rules, binding refresh, partial TOAST update and key-move delete cannot diverge
@@ -697,11 +764,11 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             }
             stats.addSkippedUnsupported(1);
             if (skipKind == PgTestDecodingParser.Skip.UNSUPPORTED_EVENT) {
-                // A real change of a kind we do not mirror (TRUNCATE,
-                // …): surface and count it, but the stream is being
-                // decoded — not a strike-out case.
-                log.warn("Skipping PG slot row: {} (sample: {})",
-                        reason, truncate(sample, 120));
+                // A real change of a kind we do not mirror (TRUNCATE, …) or a non-row line
+                // from the server (sequence/system-object output): surface and count it,
+                // but the stream is being decoded — not a strike-out case. Throttle the
+                // WARN per reason/table so a busy sequence cannot flood the log.
+                warnUnsupportedRow(reason, sample);
                 return;
             }
             parseFailures.incrementAndGet();
@@ -1242,6 +1309,57 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * <p>Runs on the same connection that is streaming the peek: it uses its own
      * PreparedStatement/ResultSet, which PG JDBC supports alongside the open cursor.
      */
+    /**
+     * If the source slot's {@code confirmed_flush_lsn} is behind the position Jync has
+     * already recorded for this project (the baseline anchor or last committed target
+     * position), advance the slot to it. This normally happens after a baseline rebuild
+     * kept an old slot: without alignment the consumer replays every old WAL segment,
+     * which is already covered by the fresh snapshot/target commit, and the monotonic
+     * position guard rejects each one. Unknown/unsupported slot views (openGauss):
+     * silently leave the slot alone.
+     */
+    private void alignSlotToRecordedPosition(Connection conn, String slotName,
+                                             String recordedLsn) throws SQLException {
+        if (recordedLsn == null || recordedLsn.isBlank() || dialect == null
+                || !dialect.canMeasureRetainedWal()) {
+            return;
+        }
+        String slotLsn = readConfirmedFlushLsn(conn, slotName);
+        if (slotLsn == null || slotLsn.isBlank() || slotLsn.equals(recordedLsn)) {
+            return;
+        }
+        int cmp = CdcPositionStore.compareLsn(slotLsn, recordedLsn);
+        if (cmp >= 0) {
+            // cmp == 0 with different text is an unparseable/foreign format: leave alone.
+            return;
+        }
+        String distance = CdcPositionStore.lsnDistanceLabel(slotLsn, recordedLsn);
+        advanceSlot(conn, slotName, recordedLsn);
+        log.warn("PG 复制槽位点落后于已记录位点（项目 {}，槽 {}）：源库槽 confirmed_flush 位点 {}"
+                        + "落后于目标已记录位点 {}{}，已自动把槽推进到记录位点，跳过已由基线/目标覆盖的"
+                        + "旧 WAL（常见原因：重建基线时保留了旧复制槽）。",
+                project.getId(), slotName, slotLsn, recordedLsn,
+                distance == null ? "" : "（相差约 " + distance + "）");
+    }
+
+    /** Read the slot's {@code confirmed_flush_lsn}, or null when absent/unsupported. */
+    static String readConfirmedFlushLsn(Connection conn, String slotName) {
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT confirmed_flush_lsn::text FROM pg_replication_slots"
+                             + " WHERE slot_name = '"
+                             + slotName.replace("'", "''") + "'")) {
+            if (!rs.next()) {
+                return null;
+            }
+            return rs.getString(1);
+        } catch (SQLException e) {
+            log.debug("Could not read confirmed_flush_lsn of slot '{}' ({}); leaving the"
+                    + " slot as is", slotName, e.getMessage());
+            return null;
+        }
+    }
+
     private void advanceSlot(Connection conn, String slotName, String commitLsn)
             throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(dialect.advanceSlotSql())) {
@@ -1821,7 +1939,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         Connection conn = null;
         try {
             conn = dataSourceManager.getConnection(ctx.getSourceConfig());
-            sampleRetainedWal(conn, slotName, serverDialect);
+            sampleRetainedWal(conn, slotName, serverDialect, false);
         } catch (Throwable e) {
             log.debug("Baseline-time WAL sample for slot '{}' of project {} failed: {}",
                     slotName, project.getId(), e.getMessage());
@@ -1839,6 +1957,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      */
     private void sampleRetainedWal(Connection conn, String slotName,
                                    PgLogicalDialect serverDialect) {
+        sampleRetainedWal(conn, slotName, serverDialect, false);
+    }
+
+    private void sampleRetainedWal(Connection conn, String slotName,
+                                   PgLogicalDialect serverDialect,
+                                   boolean allowDiagnostics) {
         if (!serverDialect.canMeasureRetainedWal()) {
             // openGauss has no pg_lsn type, so the gauge's statement can never succeed
             // there. Asking anyway would spend one round trip plus one log line every
@@ -1861,25 +1985,33 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             // Its previous "10 GB retained" sample is stale; drop it instead of warning
             // about WAL a dead slot no longer pins.
             stats.clearRetainedWal();
+            if (allowDiagnostics) {
+                stats.clearLagDiagnosis();
+            }
             return;
         }
         long warnBytes = properties.getCdc().getPg().getWalRetentionWarnBytes();
         sampleSourceSlots(conn, warnBytes);
         boolean crossed = stats.recordRetainedWal(bytes, warnBytes);
+        boolean retainedHigh = warnBytes > 0 && bytes > warnBytes;
         if (crossed) {
             // The panel only helps someone looking at it. A slot that stops advancing —
             // target down, consumer parked, flush slower than the write rate — fills the
             // source disk, which takes the whole database down rather than just this
             // project, so the crossing has to reach the log too. Once per crossing, not
             // per sample: 2880 identical lines a day is noise, not a signal.
-            log.warn("PG slot '{}' of project {} is holding back {} of WAL, over the {} alert"
-                    + " threshold: nothing is consuming it, so the source keeps every WAL"
-                    + " segment after the slot's restart point. Check the target and the"
-                    + " project state; if the consumer cannot resume, rebuild the CDC baseline.",
-                    slotName, project.getId(), stats.getRetainedWalLabel(),
+            log.warn("PG 复制槽滞留 WAL 告警（项目 {}，槽 {}）：槽在重启点之后滞留了 {} WAL，"
+                            + "超过告警阈值 {}。通常说明槽没有在推进：可能任务已停车、目标写入失败或很慢，"
+                            + "或消费者正在重放旧位置的大量变更（例如重建基线前旧槽未释放）。"
+                            + "这些 WAL 会持续占用源库磁盘，严重时写满源库盘；请检查任务状态和目标错误，"
+                            + "无法恢复时释放复制槽并重建基线。",
+                    project.getId(), slotName, stats.getRetainedWalLabel(),
                     CdcRuntimeStats.formatBytes(warnBytes));
         }
-        sampleSlotLag(conn, slotName);
+        boolean lagHigh = sampleSlotLag(conn, slotName);
+        if (allowDiagnostics) {
+            maybeRunLagDiagnostics(conn, slotName, lagHigh, retainedHigh);
+        }
     }
 
     /**
@@ -1888,28 +2020,196 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * a value over the configured threshold means the consumer (target apply, parsing or
      * a parked task) is falling behind and the slot is pinning WAL as it goes.
      */
-    private void sampleSlotLag(Connection conn, String slotName) {
+    private boolean sampleSlotLag(Connection conn, String slotName) {
         Long lag = readSlotLagBytes(conn, slotName);
         if (lag == null) {
-            return;
+            return stats.isSlotLagHigh();
         }
         if (lag < 0) {
             stats.clearSlotLag();
-            return;
+            return false;
         }
         long warnBytes = properties.getCdc().getPg().getSlotLagWarnBytes();
         if (stats.recordSlotLag(lag, warnBytes)) {
-            log.warn("PG slot '{}' of project {} is {} of WAL behind the source"
-                    + " (confirmed_flush_lsn), over the {} alert threshold: the consumer is"
-                    + " not keeping up and the source keeps WAL until it catches up. Check the"
-                    + " target, batch timings and whether the task is parked.",
-                    slotName, project.getId(), stats.getSlotLagLabel(),
+            log.warn("PG 复制槽解码延迟告警（项目 {}，槽 {}）：confirmed_flush 位点比源库当前 WAL"
+                            + "落后约 {}，超过告警阈值 {}。说明消费跟不上，常见卡点："
+                            + "① 重建基线前旧复制槽未释放，正在重放旧 WAL；"
+                            + "② 源库存在未提交的长事务，阻塞逻辑解码推进；"
+                            + "③ 目标库写入慢、等锁或连接池不足；"
+                            + "④ 源库同一实例多个任务/槽重复解码占满 CPU/IO。"
+                            + "请核对任务详情页 CDC 状态面板（解码延迟、已应用行、目标批量耗时）"
+                            + "以及源库 pg_stat_activity 长事务、目标慢 SQL/锁等待。",
+                    project.getId(), slotName, stats.getSlotLagLabel(),
                     CdcRuntimeStats.formatBytes(warnBytes));
+        }
+        return stats.isSlotLagHigh();
+    }
+
+    /**
+     * When the slot lags or retains WAL, inspect source long transactions and target
+     * slow/lock-waiting sessions (PostgreSQL-family endpoints), record the result on the
+     * status panel and write one Chinese WARN — at most once per 5 minutes. Also runs the
+     * no-progress watchdog: rowsApplied unchanged for 5 minutes while the slot is behind.
+     */
+    private void maybeRunLagDiagnostics(Connection sourceConn, String slotName,
+                                        boolean lagHigh, boolean retainedHigh) {
+        long now = System.nanoTime();
+        long rows = stats.getRowsApplied();
+        if (rows != lastProgressRows) {
+            lastProgressRows = rows;
+            lastProgressAtNs = now;
+            noProgressWarned = false;
+        } else if (lastProgressAtNs == 0L) {
+            lastProgressAtNs = now;
+        }
+        if (!lagHigh && !retainedHigh) {
+            stats.clearLagDiagnosis();
+            noProgressWarned = false;
+            return;
+        }
+        if (now - lastLagDiagNs >= LAG_DIAG_INTERVAL_NS) {
+            lastLagDiagNs = now;
+            try {
+                String sourceFinding = inspectSourceLongTransaction(sourceConn);
+                String targetFinding = inspectTargetSlowQuery();
+                String diagnosis = "源库：" + sourceFinding + "\n"
+                        + "目标库：" + targetFinding + "\n"
+                        + "排查入口：任务详情页 CDC 状态面板（解码延迟、滞留 WAL、已应用行、目标批量耗时）；"
+                        + "若与重建基线有关，停止任务 → 释放复制槽 → 重建基线。";
+                stats.recordLagDiagnosis(diagnosis);
+                log.warn("PG CDC 卡点诊断（项目 {}，槽 {}，{}）：\n{}",
+                        project.getId(), slotName,
+                        lagHigh ? "解码延迟超阈值" : "槽滞留 WAL 超阈值", diagnosis);
+            } catch (RuntimeException e) {
+                log.debug("PG lag diagnostics failed for project {}: {}",
+                        project.getId(), e.getMessage());
+            }
+        }
+        long stalledNs = now - lastProgressAtNs;
+        if (stalledNs >= NO_PROGRESS_WARN_NS && !noProgressWarned) {
+            noProgressWarned = true;
+            long minutes = stalledNs / 60_000_000_000L;
+            String lastError = stats.getLastError();
+            log.warn("PG CDC 无进展告警（项目 {}，槽 {}）：已 {} 分钟没有新的已应用行（累计 {} 行），"
+                            + "同时复制槽{}。最近错误：{}。{}",
+                    project.getId(), slotName, minutes, rows,
+                    lagHigh ? "解码延迟持续超过告警阈值" : "滞留 WAL 超过告警阈值",
+                    lastError == null || lastError.isBlank() ? "无" : lastError,
+                    stats.getLagDiagnosis() == null
+                            ? "请检查任务是否停车、源库长事务和目标写入情况。"
+                            : "卡点诊断：" + stats.getLagDiagnosis().replace('\n', ' '));
         }
     }
 
-    /** Whether the last source-wide slot sample was over the consolidation threshold. */
-    private volatile boolean lastSourceSlotsHigh;
+    /** Oldest uncommitted transaction in the current source database (>=30s), in Chinese. */
+    private String inspectSourceLongTransaction(Connection conn) {
+        String finding = readSourceLongTransaction(conn);
+        return finding != null ? finding : "未发现持续 30 秒以上的未提交事务";
+    }
+
+    static String readSourceLongTransaction(Connection conn) {
+        String sql = "SELECT pid, state,"
+                + " COALESCE(EXTRACT(EPOCH FROM (now() - xact_start))::bigint, 0),"
+                + " COALESCE(left(query, 160), '')"
+                + " FROM pg_stat_activity"
+                + " WHERE pid <> pg_backend_pid()"
+                + " AND datname = current_database()"
+                + " AND xact_start IS NOT NULL"
+                + " AND state IN ('active', 'idle in transaction',"
+                + " 'idle in transaction (aborted)')"
+                + " AND EXTRACT(EPOCH FROM (now() - xact_start)) >= 30"
+                + " ORDER BY xact_start ASC LIMIT 1";
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            if (!rs.next()) {
+                return null;
+            }
+            return "发现长事务 pid=" + rs.getLong(1) + " 状态=" + rs.getString(2)
+                    + " 已持续 " + rs.getLong(3) + " 秒，SQL: " + rs.getString(4)
+                    + "（逻辑解码需等它提交后才能越过）";
+        } catch (SQLException e) {
+            return "查询源库 pg_stat_activity 失败：" + e.getMessage();
+        }
+    }
+
+    /** Slow or lock-waiting session on a PostgreSQL-family target, in Chinese. */
+    private String inspectTargetSlowQuery() {
+        DatabaseConfig target = ctx == null ? null : ctx.getTargetConfig();
+        if (target == null) {
+            return "目标不是数据库连接，跳过会话检查";
+        }
+        DatabaseType.DialectFamily family;
+        try {
+            family = ctx.resolveTargetFamily();
+        } catch (RuntimeException e) {
+            family = null;
+        }
+        if (family != DatabaseType.DialectFamily.POSTGRES) {
+            return "目标类型 " + target.effectiveType()
+                    + " 暂不支持自动检查慢 SQL/锁等待，请结合面板「目标批量耗时」判断";
+        }
+        if (dataSourceManager.isPoolSaturated(target)) {
+            return "目标连接池已满（所有连接都被占用），任务/查询在等待可用连接";
+        }
+        try (Connection conn = dataSourceManager.getConnection(target)) {
+            String finding = readTargetSlowQuery(conn);
+            return finding != null ? finding : "未发现运行超过 5 秒的 SQL 或等锁会话";
+        } catch (SQLException | RuntimeException e) {
+            return "查询目标库 pg_stat_activity 失败：" + e.getMessage();
+        }
+    }
+
+    static String readTargetSlowQuery(Connection conn) {
+        String sql = "SELECT pid, state, COALESCE(wait_event_type, ''), COALESCE(wait_event, ''),"
+                + " COALESCE(EXTRACT(EPOCH FROM (now() - query_start))::bigint, 0),"
+                + " COALESCE(left(query, 160), '')"
+                + " FROM pg_stat_activity"
+                + " WHERE pid <> pg_backend_pid()"
+                + " AND datname = current_database()"
+                + " AND state <> 'idle'"
+                + " AND query_start IS NOT NULL"
+                + " AND EXTRACT(EPOCH FROM (now() - query_start)) >= 5"
+                + " ORDER BY query_start ASC LIMIT 1";
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            if (!rs.next()) {
+                return null;
+            }
+            String waitType = rs.getString(3);
+            String waitEvent = rs.getString(4);
+            String waiting = waitType == null || waitType.isBlank() ? ""
+                    : " 等待=" + waitType + (waitEvent == null || waitEvent.isBlank()
+                            ? "" : ":" + waitEvent);
+            return "发现慢 SQL/等锁 pid=" + rs.getLong(1) + " 状态=" + rs.getString(2)
+                    + waiting + " 已运行 " + rs.getLong(5) + " 秒，SQL: " + rs.getString(6);
+        } catch (SQLException e) {
+            return "查询目标库 pg_stat_activity 失败：" + e.getMessage();
+        }
+    }
+
+    /**
+     * Shared source-wide slot sample across consumers on the same source instance: the
+     * pg_replication_slots view is instance-wide, so a dozen projects on one server paid
+     * the same query a dozen times every 30 seconds. The cache TTL is shorter than the
+     * 30-second sampling cadence, so each consumer still gets a fresh value on its own
+     * next sample while bursts collapse into one query.
+     */
+    private record SourceSlotSample(int count, int inactive, long totalBytes,
+                                    java.util.List<String> inactiveNames, long atNs) {
+    }
+
+    private static final long SOURCE_SLOT_CACHE_TTL_NS = 20_000_000_000L;
+    private static final int SOURCE_SLOT_CACHE_MAX = 128;
+    private static final Map<String, SourceSlotSample> SOURCE_SLOT_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Set<String> SOURCE_SLOT_HIGH_LOGGED =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Test hook: clears the shared slot-sample cache and warning state. */
+    static void clearSourceSlotCache() {
+        SOURCE_SLOT_CACHE.clear();
+        SOURCE_SLOT_HIGH_LOGGED.clear();
+    }
 
     /**
      * Source-wide view of the project's PG-family slots: each project only looks at its own
@@ -1918,16 +2218,76 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * own retained-WAL gauge; a failed query leaves the previous sample alone.
      */
     private void sampleSourceSlots(Connection conn, long warnBytes) {
+        String prefix = properties.getCdc().getPg().getSlotPrefix();
+        if (prefix == null || prefix.isEmpty()) {
+            prefix = "jync_";
+        }
+        String cacheKey = sourceSlotCacheKey(prefix);
+        long nowNs = System.nanoTime();
+        SourceSlotSample sample = SOURCE_SLOT_CACHE.get(cacheKey);
+        if (sample == null || nowNs - sample.atNs() < 0
+                || nowNs - sample.atNs() >= SOURCE_SLOT_CACHE_TTL_NS) {
+            sample = querySourceSlots(conn, prefix);
+            if (sample == null) {
+                return;
+            }
+            if (SOURCE_SLOT_CACHE.size() >= SOURCE_SLOT_CACHE_MAX) {
+                SOURCE_SLOT_CACHE.entrySet().removeIf(
+                        e -> nowNs - e.getValue().atNs() >= SOURCE_SLOT_CACHE_TTL_NS);
+                if (SOURCE_SLOT_CACHE.size() >= SOURCE_SLOT_CACHE_MAX) {
+                    SOURCE_SLOT_CACHE.clear();
+                }
+            }
+            SOURCE_SLOT_CACHE.put(cacheKey, sample);
+        }
+        int count = sample.count();
+        int inactive = sample.inactive();
+        long total = sample.totalBytes();
+        java.util.List<String> inactiveNames = sample.inactiveNames();
+        boolean high = count > 4 || inactive > 0
+                || (warnBytes > 0 && total > warnBytes * 2);
+        stats.recordSourceSlots(count, inactive, total, high, inactiveNames);
+        boolean firstHigh;
+        if (high) {
+            firstHigh = SOURCE_SLOT_HIGH_LOGGED.add(cacheKey);
+        } else {
+            SOURCE_SLOT_HIGH_LOGGED.remove(cacheKey);
+            firstHigh = false;
+        }
+        if (high && firstHigh) {
+            log.warn("源库 PG 复制槽汇总告警（项目 {}）：同一源实例上共有 {} 个 Jync 槽，"
+                            + "其中 {} 个未激活{}，累计滞留 {} WAL。每个槽都会独立解码 WAL，"
+                            + "未激活槽永远不会释放 WAL。建议把同源库的表合并到更少的任务，"
+                            + "并释放停用任务的槽；如果是多个源库同步到同一个目标库，"
+                            + "请重点检查目标库写入瓶颈（连接池、锁等待、慢 SQL）。",
+                    project.getId(), count, inactive,
+                    inactiveNames.isEmpty() ? "" : "（" + String.join(", ", inactiveNames) + "）",
+                    CdcRuntimeStats.formatBytes(total));
+        }
+    }
+
+    private String sourceSlotCacheKey(String prefix) {
+        DatabaseConfig source = ctx == null ? null : ctx.getSourceConfig();
+        String instance = source == null
+                ? "project:" + project.getId()
+                : com.qqmu.jync.util.DatabaseEndpointKey.instanceOf(source);
+        return instance + "|" + prefix;
+    }
+
+    private SourceSlotSample querySourceSlots(Connection conn, String prefix) {
+        String escapedPrefix = prefix.replace("'", "''");
+        // left(...) = prefix avoids treating '_' in the configured prefix as a LIKE wildcard.
         String sql = "SELECT count(*),"
                 + " COALESCE(SUM(CASE WHEN active THEN 0 ELSE 1 END), 0),"
                 + " COALESCE(SUM(CASE WHEN restart_lsn IS NULL THEN 0"
                 + " ELSE pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) END), 0),"
                 + " COALESCE(string_agg(CASE WHEN active THEN NULL ELSE slot_name END, ','), '')"
-                + " FROM pg_replication_slots WHERE slot_name LIKE 'jync_%'";
+                + " FROM pg_replication_slots WHERE left(slot_name, " + prefix.length()
+                + ") = '" + escapedPrefix + "'";
         try (Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery(sql)) {
             if (!rs.next()) {
-                return;
+                return null;
             }
             int count = rs.getInt(1);
             int inactive = rs.getInt(2);
@@ -1941,22 +2301,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     }
                 }
             }
-            boolean high = count > 4 || inactive > 0
-                    || (warnBytes > 0 && total > warnBytes * 2);
-            stats.recordSourceSlots(count, inactive, total, high, inactiveNames);
-            if (high && !lastSourceSlotsHigh) {
-                log.warn("Source has {} Jync PG replication slot(s), {} inactive{}, holding {}"
-                                + " of WAL in total: every slot decodes the same WAL and an"
-                                + " inactive slot never lets it go. Consolidate tasks and release"
-                                + " the slots of stopped projects (source: project {}).",
-                        count, inactive,
-                        inactiveNames.isEmpty() ? "" : " (" + String.join(", ", inactiveNames) + ")",
-                        CdcRuntimeStats.formatBytes(total), project.getId());
-            }
-            lastSourceSlotsHigh = high;
+            return new SourceSlotSample(count, inactive, total,
+                    java.util.List.copyOf(inactiveNames), System.nanoTime());
         } catch (SQLException e) {
             log.debug("Could not sample source-wide replication slots for project {}: {}",
                     project.getId(), e.getMessage());
+            return null;
         }
     }
 

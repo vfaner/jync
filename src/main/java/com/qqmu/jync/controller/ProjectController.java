@@ -800,6 +800,109 @@ public class ProjectController {
         return "redirect:/projects/" + id;
     }
 
+    /**
+     * Advisory hints for the detail page (never blocking):
+     * <ul>
+     *   <li>PG logical CDC tasks sharing one source database each create a replication slot
+     *       and decode the same database WAL independently — name the peer tasks so the
+     *       operator can consolidate them.</li>
+     *   <li>When more enabled CDC tasks share the target connection than its pool seats,
+     *       they queue for target connections and consume slower; suggest a pool size.</li>
+     * </ul>
+     */
+    private void addCdcAdvisories(Model model, Project project, CaptureStrategy current,
+                                  DatabaseConfig target) {
+        if (current == CaptureStrategy.PG_LOGICAL_CDC && project.getSourceDbId() != null) {
+            java.util.List<String> peers = new java.util.ArrayList<>();
+            java.util.List<Project> sameSource =
+                    projectService.findBySourceDbId(project.getSourceDbId());
+            if (sameSource != null) {
+                for (Project peer : sameSource) {
+                    if (peer == null || peer.getId() == null
+                            || peer.getId().equals(project.getId())) {
+                        continue;
+                    }
+                    if (CaptureStrategyParser.parse(peer.getSyncConfig())
+                            == CaptureStrategy.PG_LOGICAL_CDC) {
+                        peers.add(peer.getName() == null ? String.valueOf(peer.getId())
+                                : peer.getName());
+                    }
+                }
+            }
+            if (!peers.isEmpty()) {
+                model.addAttribute("pgSameSourcePeerCount", peers.size());
+                model.addAttribute("pgSameSourcePeerSummary", String.join(", ", peers));
+            }
+        }
+        if (current.isLogCdc() && target != null && project.getTargetDbId() != null) {
+            String endpointKey = com.qqmu.jync.util.DatabaseEndpointKey.of(target);
+            int sameConfigTasks = 0;
+            java.util.LinkedHashSet<String> otherConfigPeerNames =
+                    new java.util.LinkedHashSet<>();
+            java.util.LinkedHashSet<Long> neededConfigIds = new java.util.LinkedHashSet<>();
+            java.util.List<Project> enabled = projectService.findEnabled();
+            if (enabled != null) {
+                for (Project peer : enabled) {
+                    if (peer == null || !Boolean.TRUE.equals(peer.getEnabled())) {
+                        continue;
+                    }
+                    if (!CaptureStrategyParser.parse(peer.getSyncConfig()).isLogCdc()) {
+                        continue;
+                    }
+                    Long peerTargetId = peer.getTargetDbId();
+                    if (peerTargetId == null) {
+                        continue;
+                    }
+                    if (peerTargetId.equals(project.getTargetDbId())) {
+                        sameConfigTasks++;
+                    } else {
+                        neededConfigIds.add(peerTargetId);
+                    }
+                }
+            }
+            if (!neededConfigIds.isEmpty() && endpointKey != null) {
+                java.util.Map<Long, DatabaseConfig> configs = new java.util.HashMap<>();
+                java.util.List<DatabaseConfig> loaded =
+                        databaseConfigService.findAllById(neededConfigIds);
+                if (loaded != null) {
+                    for (DatabaseConfig cfg : loaded) {
+                        if (cfg != null && cfg.getId() != null) {
+                            configs.put(cfg.getId(), cfg);
+                        }
+                    }
+                }
+                for (Project peer : enabled) {
+                    if (peer == null || !Boolean.TRUE.equals(peer.getEnabled())
+                            || peer.getTargetDbId() == null
+                            || peer.getTargetDbId().equals(project.getTargetDbId())
+                            || !CaptureStrategyParser.parse(peer.getSyncConfig()).isLogCdc()) {
+                        continue;
+                    }
+                    DatabaseConfig peerTarget = configs.get(peer.getTargetDbId());
+                    if (peerTarget != null
+                            && endpointKey.equals(
+                                    com.qqmu.jync.util.DatabaseEndpointKey.of(peerTarget))) {
+                        otherConfigPeerNames.add(peer.getName() == null
+                                ? String.valueOf(peer.getId()) : peer.getName());
+                    }
+                }
+            }
+            int poolSize = FullLoadCapacity.poolSize(properties, target);
+            if (sameConfigTasks > poolSize) {
+                model.addAttribute("targetPoolCdcTaskCount", sameConfigTasks);
+                model.addAttribute("targetPoolSize", poolSize);
+                model.addAttribute("targetPoolName",
+                        target.getName() == null ? "" : target.getName());
+                model.addAttribute("targetPoolRecommended", Math.min(100, sameConfigTasks + 2));
+            }
+            if (!otherConfigPeerNames.isEmpty()) {
+                model.addAttribute("targetEndpointPeerCount", otherConfigPeerNames.size());
+                model.addAttribute("targetEndpointPeerSummary",
+                        String.join(", ", otherConfigPeerNames));
+            }
+        }
+    }
+
     @GetMapping("/{id}")
     public String detail(@PathVariable Long id, Model model, RedirectAttributes flash) {
         var maybeProject = projectService.findById(id);
@@ -1174,6 +1277,7 @@ public class ProjectController {
         model.addAttribute("cdcPositionAgeSeconds", positionAgeSeconds(cdcPosition));
         model.addAttribute("cdcBaselinePending", cdcActive
                 && (cdcPosition == null || !Boolean.TRUE.equals(cdcPosition.isBaselineDone())));
+        addCdcAdvisories(model, project, current, target);
         // Mirrors CdcOperationsService.baselineInProgress: a position row without an anchor
         // is not a running baseline, so the rebuild button must stay enabled for it.
         model.addAttribute("cdcBaselineAnchored", cdcPosition != null

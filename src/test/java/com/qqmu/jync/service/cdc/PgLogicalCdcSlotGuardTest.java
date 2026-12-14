@@ -266,6 +266,74 @@ class PgLogicalCdcSlotGuardTest {
         assertThat(PgLogicalCdcConsumer.readSlotLagBytes(conn2, "jync_1")).isNull();
     }
 
+    @Test
+    void confirmedFlushIsReadForSlotAlignmentAndMissingColumnDegrades() throws Exception {
+        Connection conn = mock(Connection.class);
+        Statement st = mock(Statement.class);
+        ResultSet rs = mock(ResultSet.class);
+        when(conn.createStatement()).thenReturn(st);
+        when(st.executeQuery(contains("confirmed_flush_lsn"))).thenReturn(rs);
+        when(rs.next()).thenReturn(true);
+        when(rs.getString(1)).thenReturn("1B3E/DF8BCDE8");
+        assertThat(PgLogicalCdcConsumer.readConfirmedFlushLsn(conn, "jync_7"))
+                .isEqualTo("1B3E/DF8BCDE8");
+
+        Connection old = mock(Connection.class);
+        Statement oldSt = mock(Statement.class);
+        when(old.createStatement()).thenReturn(oldSt);
+        when(oldSt.executeQuery(contains("confirmed_flush_lsn")))
+                .thenThrow(new SQLException("column confirmed_flush_lsn does not exist", "42703"));
+        assertThat(PgLogicalCdcConsumer.readConfirmedFlushLsn(old, "jync_7")).isNull();
+    }
+
+    @Test
+    void sourceLongTransactionDiagnosticFormatsTheOldestSession() throws Exception {
+        Connection conn = mock(Connection.class);
+        Statement st = mock(Statement.class);
+        ResultSet rs = mock(ResultSet.class);
+        when(conn.createStatement()).thenReturn(st);
+        when(st.executeQuery(contains("pg_stat_activity"))).thenReturn(rs);
+        when(rs.next()).thenReturn(true);
+        when(rs.getLong(1)).thenReturn(4242L);
+        when(rs.getString(2)).thenReturn("idle in transaction");
+        when(rs.getLong(3)).thenReturn(320L);
+        when(rs.getString(4)).thenReturn("UPDATE orders SET status='x'");
+
+        String finding = PgLogicalCdcConsumer.readSourceLongTransaction(conn);
+
+        assertThat(finding).contains("pid=4242").contains("idle in transaction")
+                .contains("320 秒").contains("UPDATE orders");
+    }
+
+    @Test
+    void targetSlowQueryDiagnosticFormatsWaitAndDurationAndDegrades() throws Exception {
+        Connection conn = mock(Connection.class);
+        Statement st = mock(Statement.class);
+        ResultSet rs = mock(ResultSet.class);
+        when(conn.createStatement()).thenReturn(st);
+        when(st.executeQuery(contains("pg_stat_activity"))).thenReturn(rs);
+        when(rs.next()).thenReturn(true);
+        when(rs.getLong(1)).thenReturn(77L);
+        when(rs.getString(2)).thenReturn("active");
+        when(rs.getString(3)).thenReturn("Lock");
+        when(rs.getString(4)).thenReturn("transactionid");
+        when(rs.getLong(5)).thenReturn(42L);
+        when(rs.getString(6)).thenReturn("INSERT INTO dw.orders ...");
+
+        String finding = PgLogicalCdcConsumer.readTargetSlowQuery(conn);
+
+        assertThat(finding).contains("pid=77").contains("Lock:transactionid")
+                .contains("42 秒").contains("INSERT INTO dw.orders");
+
+        Connection broken = mock(Connection.class);
+        Statement brokenSt = mock(Statement.class);
+        when(broken.createStatement()).thenReturn(brokenSt);
+        when(brokenSt.executeQuery(contains("pg_stat_activity")))
+                .thenThrow(new java.sql.SQLException("permission denied"));
+        assertThat(PgLogicalCdcConsumer.readTargetSlowQuery(broken))
+                .contains("失败").contains("permission denied");
+    }
+
     /** The sentinel must classify as PURGED so the consumer parks instead of retrying. */
     @Test
     void thePurgeSentinelClassifiesAsPurged() {

@@ -186,6 +186,17 @@ class CdcRuntimeStatsTest {
     }
 
     @Test
+    void lagDiagnosisIsExposedInTheSnapshotAndCanBeCleared() {
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        assertThat(stats.snapshot().get("lagDiagnosis")).isNull();
+        stats.recordLagDiagnosis("源库：未发现长事务\n目标库：发现慢 SQL");
+        assertThat(stats.snapshot().get("lagDiagnosis"))
+                .isEqualTo("源库：未发现长事务\n目标库：发现慢 SQL");
+        stats.clearLagDiagnosis();
+        assertThat(stats.snapshot().get("lagDiagnosis")).isNull();
+    }
+
+    @Test
     void sourceSlotSampleCarriesInactiveSlotNames() {
         CdcRuntimeStats stats = new CdcRuntimeStats();
         stats.recordSourceSlots(3, 2, 1_000L, true,

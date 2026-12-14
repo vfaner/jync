@@ -225,6 +225,13 @@ public final class OracleLogMinerDialect implements MiningDialect {
     }
 
     @Override
+    public String contentsQuery(Connection source, LogMinerSession.ContentsFilter filter)
+            throws SQLException {
+        return LogMinerSession.contentsQuery(
+                source.getMetaData().getDatabaseMajorVersion(), false, filter);
+    }
+
+    @Override
     public boolean waitsForArchives() {
         return false;
     }

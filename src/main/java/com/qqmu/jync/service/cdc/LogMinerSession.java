@@ -8,6 +8,7 @@ import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import lombok.extern.slf4j.Slf4j;
@@ -376,20 +377,76 @@ public class LogMinerSession implements AutoCloseable {
 
     // —— package-private factory used by the default Spring-built session below ——
 
+    /**
+     * Push the project's owner/table selection into the V$LOGMNR_CONTENTS query.
+     *
+     * <p>LogMiner decodes the redo whether or not the rows are fetched, but without a
+     * predicate every change in the database (or every PDB on a CDB) crosses the JDBC wire,
+     * allocates a {@link Row}, and is then discarded by {@code matchesProjectTable} in Java.
+     * Filtering by owner (always, when configured) and by the selected tables (when the
+     * project saved an explicit selection) cuts the result set and heap churn on busy shared
+     * sources. Names are compared case-insensitively, matching {@code includesTable}.
+     */
+    public static final class ContentsFilter {
+        final String ownerUpper;
+        final List<String> tablesUpper;
+
+        public ContentsFilter(String owner, java.util.Collection<String> tables) {
+            this.ownerUpper = owner == null || owner.isBlank()
+                    ? null : owner.toUpperCase(Locale.ROOT);
+            if (tables == null || tables.isEmpty()) {
+                this.tablesUpper = List.of();
+            } else {
+                this.tablesUpper = tables.stream()
+                        .filter(table -> table != null && !table.isBlank())
+                        .map(table -> table.toUpperCase(Locale.ROOT))
+                        .distinct()
+                        .toList();
+            }
+        }
+
+        boolean isEmpty() {
+            return ownerUpper == null && tablesUpper.isEmpty();
+        }
+    }
+
     /** The cursor query, split solely by whether the server has V$LOGMNR_CONTENTS.SRC_CON_ID. */
     static String contentsQuery(int databaseMajorVersion) {
-        return contentsQuery(databaseMajorVersion, false);
+        return contentsQuery(databaseMajorVersion, false, null);
+    }
+
+    /** The unfiltered cursor query with the dialect's start-SCN comparison. */
+    static String contentsQuery(int databaseMajorVersion, boolean inclusiveStartScn) {
+        return contentsQuery(databaseMajorVersion, inclusiveStartScn, null);
     }
 
     /**
      * The cursor query with the dialect's start-SCN comparison: {@code >} for Oracle (resume
      * from the last delivered CSCN), {@code >=} for DM (resume from a file boundary, so the
-     * first commit of the next file may sit exactly on it).
+     * first commit of the next file may sit exactly on it). A non-null filter adds the
+     * owner/table predicates before the operation/order suffix; callers bind them in the
+     * same order they are emitted here.
      */
-    static String contentsQuery(int databaseMajorVersion, boolean inclusiveStartScn) {
+    static String contentsQuery(int databaseMajorVersion, boolean inclusiveStartScn,
+                                ContentsFilter filter) {
         String container = databaseMajorVersion >= 12 ? "SRC_CON_ID" : "0 AS SRC_CON_ID";
-        return Q_CONTENTS_HEAD + container + Q_CONTENTS_FROM
-                + (inclusiveStartScn ? " >= ?" : " > ?") + Q_CONTENTS_FILTER;
+        StringBuilder sql = new StringBuilder();
+        sql.append(Q_CONTENTS_HEAD).append(container).append(Q_CONTENTS_FROM)
+                .append(inclusiveStartScn ? " >= ?" : " > ?");
+        if (filter != null) {
+            if (filter.ownerUpper != null) {
+                sql.append(" AND UPPER(SEG_OWNER) = ?");
+            }
+            if (!filter.tablesUpper.isEmpty()) {
+                sql.append(" AND UPPER(TABLE_NAME) IN (");
+                for (int i = 0; i < filter.tablesUpper.size(); i++) {
+                    sql.append(i == 0 ? "?" : ",?");
+                }
+                sql.append(')');
+            }
+        }
+        sql.append(Q_CONTENTS_FILTER);
+        return sql.toString();
     }
 
     /**
@@ -428,7 +485,18 @@ public class LogMinerSession implements AutoCloseable {
     static LogMinerSession open(Connection source, Connection activeTransactionSource,
                                 long startScn, int batchSize, MiningDialect dialect,
                                 Long resumeFloorScn) throws SQLException {
-        dialect.prepareSession(source);
+        return open(source, activeTransactionSource, startScn, batchSize, dialect,
+                resumeFloorScn, null);
+    }
+
+    static LogMinerSession open(Connection source, Connection activeTransactionSource,
+                                long startScn, int batchSize, MiningDialect dialect,
+                                Long resumeFloorScn, ContentsFilter filter) throws SQLException {
+        // Check the ceiling for free before paying for session setup, log discovery, or a
+        // LogMiner session. If the source has not committed anything past the anchor there
+        // is nothing the cursor could return (it filters CSCN > startScn and ends at
+        // highWaterScn), so an idle poll must not run ALTER SESSION + ADD_LOGFILE +
+        // START_LOGMNR + END_LOGMNR every second.
         long highWaterScn = dialect.highWaterScn(source);
         // DM before its first archive switch has nothing to mine. Return the idle session
         // before asking for V$TRX, so an idle source does not require that grant just to
@@ -457,6 +525,16 @@ public class LogMinerSession implements AutoCloseable {
             log.warn("LogMiner cannot read V$TRANSACTION ({}); holding the resume SCN {}"
                     + " instead of advancing to {}", e.getMessage(), startScn, highWaterScn);
         }
+        if (highWaterScn <= startScn) {
+            // No commit exists past the anchor, so the cursor could return nothing. Skip
+            // session setup / log discovery / ADD_LOGFILE / START_LOGMNR for this poll, but
+            // carry the open-transaction floor: a transaction that commits after this poll
+            // may have DML before startScn and must still be mined from its start. The
+            // cursor stays null, so isIdle() is true and the caller keeps a persisted floor.
+            return new LogMinerSession(source, startScn, startScn, startScn, null, null,
+                    dialect, activeFloor, activeKnown);
+        }
+        dialect.prepareSession(source);
         long miningStartScn = startScn;
         if (resumeFloorScn != null && resumeFloorScn > 0 && resumeFloorScn < miningStartScn) {
             miningStartScn = resumeFloorScn;
@@ -503,8 +581,20 @@ public class LogMinerSession implements AutoCloseable {
         // END_LOGMNR included on the exception path.
         PreparedStatement cursor = null;
         try {
-            cursor = source.prepareStatement(dialect.contentsQuery(source));
+            String query = filter == null || filter.isEmpty()
+                    ? dialect.contentsQuery(source)
+                    : dialect.contentsQuery(source, filter);
+            cursor = source.prepareStatement(query);
             cursor.setLong(1, startScn);
+            if (filter != null) {
+                int index = 2;
+                if (filter.ownerUpper != null) {
+                    cursor.setString(index++, filter.ownerUpper);
+                }
+                for (String table : filter.tablesUpper) {
+                    cursor.setString(index++, table);
+                }
+            }
             if (batchSize > 0) {
                 cursor.setFetchSize(batchSize);
             }

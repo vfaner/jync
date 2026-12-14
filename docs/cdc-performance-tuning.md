@@ -87,7 +87,15 @@ SHOW BINARY LOGS;
 - binlog 压缩、网络带宽、代理空闲超时；
 - 不要在同一源库上运行多个 Jync 消费者；确认当前消费者在哪个节点持锁。
 
-### 5. 仍追不上时
+### 5. Oracle / 达梦 LogMiner 特别检查
+
+- **源端过滤已下推**：`V$LOGMNR_CONTENTS` 查询按项目 schema（`SEG_OWNER`）和显式勾选的表（最多 900 张，`TABLE_NAME`）过滤，不再先把整库/整个 CDB 的所有变更取回 JVM 再丢弃。共享繁忙库上建议显式选表；CDB 场景如果只同步一个 PDB，优先使用该 PDB 的服务连接而不是 CDB$ROOT。
+- **空闲轮询不再启动挖掘会话**：`CURRENT_SCN` 没有超过已应用位点时只做 `CURRENT_SCN`/`V$TRANSACTION` 轻量查询，不再每秒执行 `ALTER SESSION`、`ADD_LOGFILE`、`START_LOGMNR`、`END_LOGMNR`。
+- **长未提交事务**：文件发现下界会回退到最早未提交事务的 `START_SCN`；事务持续不提交时，每个周期都会从更早的归档开始扫描，源端开销随之上升。先确认是否存在长事务（`V$TRANSACTION`），必要时拆事务或改轮询。
+- **本质限制**：LogMiner 在源端解析 redo，单线程消费，`SQL_REDO` 还要在 JVM 解析；源库 CPU/IO 饱和时无法靠调 Jync 参数消除。
+- **替代方案**：延迟可接受时改用轮询（需要游标列，不捕获 DELETE）或全表比对；Oracle 没有免许可的原生逻辑复制替代——GoldenGate / XStream 需要 License，Debezium / Flink CDC 的 Oracle 连接器底层仍使用 LogMiner/XStream，并不能绕开源端解析开销。
+
+### 6. 仍追不上时
 
 Jync 当前是**每个 CDC 项目单消费者线程**，默认一个源事务对应一次目标提交。目标提交延迟高、源端事务很碎时，单线程可能达到上限。可以考虑：
 
