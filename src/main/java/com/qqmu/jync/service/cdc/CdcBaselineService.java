@@ -405,25 +405,7 @@ public class CdcBaselineService {
         return logMinerAnchorScn;
     }
 
-    /**
-     * Adds source tables that appeared after the auto-sync switch was enabled and gives each
-     * one its own full load, without resetting the CDC position or touching other tables.
-     *
-     * <p>The caller invokes this while no binlog client is attached (before connecting or
-     * after a disconnect). The stored position is therefore the anchor: changes made during
-     * the load are replayed from it afterwards, and the new tables' full load covers their
-     * rows up to the load; both are idempotent upserts. A failed load rolls the additions
-     * back so the next reconnect retries instead of streaming a table with missing history.
-     *
-     * @return true when at least one table was added and loaded
-     */
-    /**
-     * Idle-table companion of {@link CdcTargetColumnAutoAdd}: engines whose stream carries no
-     * DDL (PG logical decoding, SQL Server CDC, YStream) otherwise learn about a new source
-     * column only from the next row event of that table. The consumers' periodic scan calls
-     * this; every ten minutes it re-reads the source metadata of the synced tables and adds
-     * missing nullable columns, so an idle table's target catches up without any write.
-     */
+    /** Per-project last idle column re-check timestamp. */
     private final Map<String, Long> columnRecheckAt = new ConcurrentHashMap<>();
 
     /** Default ten minutes; tests shorten it through this system property. */
@@ -431,6 +413,13 @@ public class CdcBaselineService {
         return Long.getLong("jync.cdc.column-recheck-ms", 10 * 60_000L);
     }
 
+    /**
+     * Idle-table companion of {@link CdcTargetColumnAutoAdd}: engines whose stream carries no
+     * DDL (PG logical decoding, SQL Server CDC, YStream) otherwise learn about a new source
+     * column only from the next row event of that table. The consumers' periodic scan calls
+     * this; every ten minutes it re-reads the source metadata of the synced tables and adds
+     * missing nullable columns, so an idle table's target catches up without any write.
+     */
     public void recheckMissingColumns(SyncContext ctx) {
         if (ctx == null || ctx.getConfig() == null || ctx.getProject() == null
                 || !ctx.getConfig().isCdcAutoAddColumns()
@@ -482,6 +471,18 @@ public class CdcBaselineService {
         }
     }
 
+    /**
+     * Adds source tables that appeared after the auto-sync switch was enabled and gives each
+     * one its own full load, without resetting the CDC position or touching other tables.
+     *
+     * <p>The caller invokes this while no binlog client is attached (before connecting or
+     * after a disconnect). The stored position is therefore the anchor: changes made during
+     * the load are replayed from it afterwards, and the new tables' full load covers their
+     * rows up to the load; both are idempotent upserts. A failed load rolls the additions
+     * back so the next reconnect retries instead of streaming a table with missing history.
+     *
+     * @return true when at least one table was added and loaded
+     */
     public boolean reconcileAutoSync(SyncContext ctx) throws Exception {
         return reconcileAutoSync(ctx, null);
     }

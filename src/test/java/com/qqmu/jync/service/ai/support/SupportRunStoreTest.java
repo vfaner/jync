@@ -33,6 +33,24 @@ class SupportRunStoreTest {
     }
 
     @Test
+    void snapshotTextCanBeFetchedIncrementallyFromAnOffset() {
+        String id = store.create("alice");
+        store.append(id, "delta", Map.of("text", "你好世界"));
+
+        SupportRunStore.Snapshot full = store.snapshot(id, "alice", 0, 0).orElseThrow();
+        assertThat(full.text()).isEqualTo("你好世界");
+        assertThat(full.textLength()).isEqualTo(4);
+
+        SupportRunStore.Snapshot suffix = store.snapshot(id, "alice", 0, 2).orElseThrow();
+        assertThat(suffix.text()).isEqualTo("世界");
+        assertThat(suffix.textLength()).isEqualTo(4);
+
+        SupportRunStore.Snapshot end = store.snapshot(id, "alice", 0, 4).orElseThrow();
+        assertThat(end.text()).isEmpty();
+        assertThat(end.textLength()).isEqualTo(4);
+    }
+
+    @Test
     void snapshotSinceACursorReturnsOnlyNewerEvents() {
         String id = store.create("alice");
         store.append(id, "tool", Map.of("id", "a"));

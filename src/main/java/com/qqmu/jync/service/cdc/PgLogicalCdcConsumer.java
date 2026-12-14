@@ -1301,15 +1301,6 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     }
 
     /**
-     * F-11: confirm one applied transaction on the source slot. Called ONLY after the
-     * target commit and the local position advance succeeded — pg_replication_slot_advance
-     * takes effect immediately and is not rolled back with the enclosing transaction
-     * (docker 实证), so calling it earlier would silently drop events.
-     *
-     * <p>Runs on the same connection that is streaming the peek: it uses its own
-     * PreparedStatement/ResultSet, which PG JDBC supports alongside the open cursor.
-     */
-    /**
      * If the source slot's {@code confirmed_flush_lsn} is behind the position Jync has
      * already recorded for this project (the baseline anchor or last committed target
      * position), advance the slot to it. This normally happens after a baseline rebuild
@@ -1360,6 +1351,15 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         }
     }
 
+    /**
+     * F-11: confirm one applied transaction on the source slot. Called ONLY after the
+     * target commit and the local position advance succeeded — pg_replication_slot_advance
+     * takes effect immediately and is not rolled back with the enclosing transaction
+     * (docker 实证), so calling it earlier would silently drop events.
+     *
+     * <p>Runs on the same connection that is streaming the peek: it uses its own
+     * PreparedStatement/ResultSet, which PG JDBC supports alongside the open cursor.
+     */
     private void advanceSlot(Connection conn, String slotName, String commitLsn)
             throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(dialect.advanceSlotSql())) {
@@ -1425,13 +1425,6 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         return project != null ? project : properties.getCdc().getPg().isGroupCommit();
     }
 
-    /**
-     * One streaming cycle: PostgreSQL pushes decoded WAL through START_REPLICATION instead of
-     * the poll loop asking the slot for it. The cycle is bounded (idle timeout, message
-     * budget, wall clock) so the outer lease/backoff/repair loop keeps its structure. The
-     * slot is acknowledged with standby feedback only after the target commit; a buffer cut
-     * inside a source transaction is discarded and replays from confirmed_flush.
-     */
     /**
      * Resolves the SOURCE database encoding once. pgoutput carries data fields in the
      * database encoding (logical decoding does not convert them); decoding those bytes as
@@ -1509,6 +1502,13 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         }
     }
 
+    /**
+     * One streaming cycle: PostgreSQL pushes decoded WAL through START_REPLICATION instead of
+     * the poll loop asking the slot for it. The cycle is bounded (idle timeout, message
+     * budget, wall clock) so the outer lease/backoff/repair loop keeps its structure. The
+     * slot is acknowledged with standby feedback only after the target commit; a buffer cut
+     * inside a source transaction is discarded and replays from confirmed_flush.
+     */
     int drainStreaming(String slotName) throws Exception {
         long projectId = project.getId();
         boolean groupCommit = groupCommitEnabled();
@@ -1732,16 +1732,6 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     }
 
     /**
-     * P2-9: the SELECT-then-CREATE below is a TOCTOU race — two nodes of the same
-     * project starting together both see "no slot", one CREATE wins, the other eats
-     * 42710 duplicate_object. That exception used to abort the drain and burn a whole
-     * backoff cycle before the retry noticed the slot now exists. 42710 means the
-     * slot exists, which is exactly the state we wanted: swallow at DEBUG and move on.
-     * Any other SQLState (42501 permission, 55000 config, …) is a real error and
-     * must propagate — swallowing it would spin the consumer on a slot that can
-     * never appear.
-     */
-    /**
      * @param committedLsn the position already committed to the target, or null/blank
      *                     before the first commit; see the purge guard below
      */
@@ -1756,6 +1746,16 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         ensureSlot(conn, slotName, committedLsn, freshBaseline, "test_decoding");
     }
 
+    /**
+     * P2-9: the SELECT-then-CREATE below is a TOCTOU race — two nodes of the same
+     * project starting together both see "no slot", one CREATE wins, the other eats
+     * 42710 duplicate_object. That exception used to abort the drain and burn a whole
+     * backoff cycle before the retry noticed the slot now exists. 42710 means the
+     * slot exists, which is exactly the state we wanted: swallow at DEBUG and move on.
+     * Any other SQLState (42501 permission, 55000 config, …) is a real error and
+     * must propagate — swallowing it would spin the consumer on a slot that can
+     * never appear.
+     */
     /**
      * @param committedLsn the recorded source position, or null/blank when none is known
      * @param freshBaseline true only when no baseline row exists at all (first run, or a
@@ -2205,12 +2205,6 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     private static final java.util.Set<String> SOURCE_SLOT_HIGH_LOGGED =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
-    /** Test hook: clears the shared slot-sample cache and warning state. */
-    static void clearSourceSlotCache() {
-        SOURCE_SLOT_CACHE.clear();
-        SOURCE_SLOT_HIGH_LOGGED.clear();
-    }
-
     /**
      * Source-wide view of the project's PG-family slots: each project only looks at its own
      * slot, but several projects on one source decode the same WAL independently and an
@@ -2310,18 +2304,6 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         }
     }
 
-    /**
-     * How much WAL the slot is holding back, or null when the server cannot tell us.
-     *
-     * <p>One {@code pg_wal_lsn_diff} query, no writes: the value matters because a slot
-     * that stops advancing (target down, consumer parked, very slow flush) pins every WAL
-     * segment after {@code restart_lsn} and can fill the source disk — which then takes
-     * the whole database down, not just this project.
-     *
-     * <p>Null means "unknown", never zero. openGauss has no {@code pg_lsn} type, so the
-     * statement itself fails (42883 undefined_function) there; so does a missing slot row.
-     * A diagnostic gauge must never fail the replication cycle.
-     */
     /**
      * How far the slot's {@code confirmed_flush_lsn} lags behind the source's current WAL,
      * or null when unknown. -1 means the slot row exists but {@code confirmed_flush_lsn} is

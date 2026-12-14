@@ -651,11 +651,6 @@ public final class CdcConsumer implements ManagedCdcConsumer {
     }
 
     /**
-     * Detects source tables created after auto-sync was enabled and gives them a per-table
-     * baseline via a targeted repair cycle. Runs only between connections; a failure must not
-     * stop the existing tables' stream, so it is logged and retried on a later reconnect.
-     */
-    /**
      * Whether auto-sync could ever add this table (it requires a primary key). A catalog
      * error answers false: not disconnecting is safe, the next CREATE or reconnect retries.
      */

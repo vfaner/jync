@@ -31,4 +31,10 @@ public interface ApiTokenRepository extends JpaRepository<ApiToken, Long> {
     int renameOwner(@Param("oldName") String oldName, @Param("newName") String newName);
 
     long countByOwnerUsername(String ownerUsername);
+
+    /** ownerUsername -> count, one grouped query for the user list. */
+    @org.springframework.data.jpa.repository.Query("select e.ownerUsername as ownerUsername,"
+            + " count(e) as total from ApiToken e"
+            + " where e.ownerUsername is not null group by e.ownerUsername")
+    java.util.List<ProjectRepository.OwnerCount> countGroupedByOwner();
 }

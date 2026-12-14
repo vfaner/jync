@@ -41,7 +41,13 @@ public class SupportRunStore {
      * page stops polling.
      */
     public record Snapshot(String id, boolean done, boolean truncated, String text,
-                           List<RunEvent> events, long nextSeq) {
+                           List<RunEvent> events, long nextSeq, int textLength) {
+        /** Compatibility form for callers/tests that only have the returned text piece. */
+        public Snapshot(String id, boolean done, boolean truncated, String text,
+                        List<RunEvent> events, long nextSeq) {
+            this(id, done, truncated, text, events, nextSeq,
+                    text == null ? 0 : text.length());
+        }
     }
 
     private final Map<String, Run> runs = new ConcurrentHashMap<>();
@@ -84,6 +90,16 @@ public class SupportRunStore {
      * another account's run exists.
      */
     public Optional<Snapshot> snapshot(String runId, String username, long sinceSeq) {
+        return snapshot(runId, username, sinceSeq, 0);
+    }
+
+    /**
+     * Like {@link #snapshot(String, String, long)} but returns only the text after
+     * {@code textOffset} characters. A reattaching page polls while an answer grows; sending
+     * the whole 128KB prefix every 1.2s made long answers O(n²) on the wire.
+     */
+    public Optional<Snapshot> snapshot(String runId, String username, long sinceSeq,
+                                       int textOffset) {
         if (runId == null || username == null) {
             return Optional.empty();
         }
@@ -92,7 +108,7 @@ public class SupportRunStore {
         if (run == null || run.isExpired(now) || !username.equals(run.owner())) {
             return Optional.empty();
         }
-        return Optional.of(run.snapshot(runId, Math.max(0L, sinceSeq)));
+        return Optional.of(run.snapshot(runId, Math.max(0L, sinceSeq), textOffset));
     }
 
     private void evictOldest() {
@@ -189,14 +205,17 @@ public class SupportRunStore {
             expiresAt = System.currentTimeMillis() + TTL_MILLIS;
         }
 
-        synchronized Snapshot snapshot(String id, long sinceSeq) {
+        synchronized Snapshot snapshot(String id, long sinceSeq, int textOffset) {
             List<RunEvent> newer = new ArrayList<>();
             for (RunEvent event : events) {
                 if (event.seq() > sinceSeq) {
                     newer.add(event);
                 }
             }
-            return new Snapshot(id, done, truncated, text.toString(), List.copyOf(newer), seq);
+            int total = text.length();
+            int from = Math.max(0, Math.min(Math.max(0, textOffset), total));
+            String piece = from == 0 ? text.toString() : text.substring(from);
+            return new Snapshot(id, done, truncated, piece, List.copyOf(newer), seq, total);
         }
     }
 }

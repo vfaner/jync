@@ -155,19 +155,6 @@ public class SyncProperties {
     private volatile int fullLoadFetchSize = 2000;
 
     /**
-     * Whether an initial full load into an <em>empty</em> target writes plain {@code INSERT}
-     * instead of the dialect's upsert ({@code MERGE} on Oracle, {@code ON DUPLICATE KEY
-     * UPDATE} on MySQL, {@code ON CONFLICT} on PostgreSQL).
-     *
-     * <p>Nothing can match on an empty table, so the upsert's match test buys nothing there
-     * while costing per-row work that a plain INSERT skips (container benchmark on Oracle,
-     * 500k rows at batch 2000: ~84k rows/s MERGE vs ~211k rows/s INSERT). The target is
-     * probed once per table load, before the first chunk; a table that already has rows — a
-     * resumed load, a re-run without truncate — keeps the idempotent upsert. Target types
-     * outside the Oracle/MySQL/PostgreSQL families are untouched.
-     */
-
-    /**
      * How often a polling cycle re-reads the full structural metadata (tables, columns,
      * indexes, comments, views, routines). Between reads the previous snapshot is reused;
      * columns/PK are part of it, and row estimates are still refreshed every cycle. A DDL
@@ -181,6 +168,18 @@ public class SyncProperties {
      * hundred-table project auditing all of them inline stalls the poll. 0 = no cap.
      */
     private int rowCountAuditMaxTablesPerCycle = 20;
+    /**
+     * Whether an initial full load into an <em>empty</em> target writes plain {@code INSERT}
+     * instead of the dialect's upsert ({@code MERGE} on Oracle, {@code ON DUPLICATE KEY
+     * UPDATE} on MySQL, {@code ON CONFLICT} on PostgreSQL).
+     *
+     * <p>Nothing can match on an empty table, so the upsert's match test buys nothing there
+     * while costing per-row work that a plain INSERT skips (container benchmark on Oracle,
+     * 500k rows at batch 2000: ~84k rows/s MERGE vs ~211k rows/s INSERT). The target is
+     * probed once per table load, before the first chunk; a table that already has rows — a
+     * resumed load, a re-run without truncate — keeps the idempotent upsert. Target types
+     * outside the Oracle/MySQL/PostgreSQL families are untouched.
+     */
     private boolean initialLoadInsertFirst = true;
 
     /**

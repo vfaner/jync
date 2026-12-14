@@ -94,11 +94,6 @@ public class CdcPositionStore {
     }
 
     /**
-     * Writes the position buffered by the throttle, if any. Consumers call this when a
-     * cycle ends and when the run stops, so a graceful exit never leaves the newest
-     * committed position only in memory.
-     */
-    /**
      * Optional transaction manager: with it, the commit happens INSIDE the try below, so a
      * commit-time optimistic-lock failure is caught like any other flush failure instead of
      * escaping through the proxy after the method returns. Unit-built stores fall back to
@@ -107,6 +102,11 @@ public class CdcPositionStore {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private org.springframework.transaction.PlatformTransactionManager transactionManager;
 
+    /**
+     * Writes the position buffered by the throttle, if any. Consumers call this when a
+     * cycle ends and when the run stops, so a graceful exit never leaves the newest
+     * committed position only in memory.
+     */
     public void flush(Long projectId) {
         Pending pending = pendingByProject.get(projectId);
         if (pending == null) {

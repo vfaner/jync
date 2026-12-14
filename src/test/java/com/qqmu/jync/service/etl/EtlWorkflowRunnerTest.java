@@ -109,6 +109,7 @@ class EtlWorkflowRunnerTest {
                     }
                     return rows;
                 });
+        org.mockito.Mockito.lenient().when(workflows.findById(anyLong())).thenReturn(Optional.of(workflow()));
         // A direct executor for both pools makes a run complete inside start().
         runner = new EtlWorkflowRunner(workflows, nodes, edges, runs, nodeRuns, etlRuns,
                 tasks, taskService, guard, Runnable::run, Runnable::run);
@@ -165,6 +166,34 @@ class EtlWorkflowRunnerTest {
         assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
         assertThat(nodeRunStore).allSatisfy(nodeRun ->
                 assertThat(nodeRun.getStatus()).isEqualTo(EtlWorkflowNodeStatus.SUCCESS));
+    }
+
+    @Test
+    void aTaskOwnedBySomeoneElseIsRefusedBeforeExecution() {
+        graph(List.of(node(1L, 10L)), List.of());
+        EtlWorkflow owned = workflow();
+        owned.setOwnerUsername("alice");
+        when(workflows.findById(1L)).thenReturn(Optional.of(owned));
+        com.qqmu.jync.model.AppUser alice = new com.qqmu.jync.model.AppUser();
+        alice.setUsername("alice");
+        alice.setRole(com.qqmu.jync.model.UserRole.OPS);
+        com.qqmu.jync.repository.AppUserRepository users =
+                mock(com.qqmu.jync.repository.AppUserRepository.class);
+        when(users.findByUsername("alice")).thenReturn(Optional.of(alice));
+        org.springframework.test.util.ReflectionTestUtils.setField(runner, "users", users);
+        com.qqmu.jync.model.EtlTask task = new com.qqmu.jync.model.EtlTask();
+        task.setId(10L);
+        task.setOwnerUsername("bob");
+        when(tasks.findById(10L)).thenReturn(Optional.of(task));
+
+        EtlWorkflowRun run = runner.start(owned, "MANUAL");
+
+        verify(taskService, org.mockito.Mockito.never()).execute(anyLong(), any());
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.FAILED);
+        assertThat(nodeRunStore).anySatisfy(nodeRun -> {
+            assertThat(nodeRun.getStatus()).isEqualTo(EtlWorkflowNodeStatus.FAILED);
+            assertThat(nodeRun.getErrorMessage()).isEqualTo("error.etl.workflow.taskForbidden");
+        });
     }
 
     @Test

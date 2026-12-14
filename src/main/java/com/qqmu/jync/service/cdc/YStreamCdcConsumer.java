@@ -774,7 +774,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                 buffer(binding, after, operation);
                 return;
             case UPDATE: {
-                Map<String, Object> image = postImage(before, after);
+                Map<String, Object> image = postImage(binding, before, after);
                 if (!hasKey(image, binding)) {
                     skipWithoutKey(binding, operation);
                     return;
@@ -814,7 +814,8 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
      * every ordinary update of a live table was skipped with a "no primary-key image"
      * warning and the target kept the old values.
      */
-    private static Map<String, Object> postImage(Map<String, Object> before,
+    private static Map<String, Object> postImage(CdcTableBinding binding,
+                                                 Map<String, Object> before,
                                                  Map<String, Object> after) {
         if (before == null || before.isEmpty()) {
             return after == null ? Map.of() : after;
@@ -822,7 +823,10 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         if (after == null || after.isEmpty()) {
             return before;
         }
-        Map<String, Object> image = new LinkedHashMap<>(before);
+        // Build the compact row directly instead of copying the pre-image into a
+        // LinkedHashMap that buffer() would immediately convert again.
+        Map<String, Object> image = binding.rowSchema().newRow();
+        image.putAll(before);
         image.putAll(after);
         return image;
     }

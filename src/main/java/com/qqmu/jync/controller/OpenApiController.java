@@ -132,24 +132,15 @@ public class OpenApiController {
                                @RequestParam(required = false) String q) {
         require("read");
         int capped = Math.min(Math.max(size, 1), 200);
-        String query = q == null ? "" : q.trim().toLowerCase(java.util.Locale.ROOT);
-        // Scalars only: the entity list pulled every project's sync_config LOB for a 200-row
-        // page even though the response carries eight small fields.
-        List<com.qqmu.jync.repository.ProjectRepository.ProjectView> all =
-                projects.findAllProjectViews();
-        List<com.qqmu.jync.repository.ProjectRepository.ProjectView> filtered =
-                new ArrayList<>(all.size());
-        for (var view : all) {
-            if (query.isEmpty() || (view.getName() != null
-                    && view.getName().toLowerCase(java.util.Locale.ROOT).contains(query))) {
-                filtered.add(view);
-            }
-        }
-        long total = filtered.size();
-        int from = Math.min(page * capped, filtered.size());
-        int to = Math.min(from + capped, filtered.size());
+        int pageIndex = Math.max(page, 0);
+        String query = q == null || q.trim().isEmpty()
+                ? null : q.trim().toLowerCase(java.util.Locale.ROOT);
+        // Filter and paginate in SQL: loading every project view (and its sync_config LOB on
+        // the old entity path) for one 200-row page is unbounded on a large installation.
+        long total = projects.countProjectViews(query);
         List<com.qqmu.jync.repository.ProjectRepository.ProjectView> rows =
-                filtered.subList(from, to);
+                projects.searchProjectViews(query,
+                        org.springframework.data.domain.PageRequest.of(pageIndex, capped));
         Map<Long, SyncTask> tasks = projects.findTasks(
                 rows.stream().map(com.qqmu.jync.repository.ProjectRepository.ProjectView::getId)
                         .toList());
@@ -171,7 +162,7 @@ public class OpenApiController {
             item.put("lastResult", task == null ? null : task.getLastSyncResult());
             items.add(item);
         }
-        return json(Map.of("page", page, "size", capped, "total", total, "items", items));
+        return json(Map.of("page", pageIndex, "size", capped, "total", total, "items", items));
     }
 
     /** Same rule as {@link com.qqmu.jync.service.ProjectService#isRunning}, using the task row
@@ -236,8 +227,9 @@ public class OpenApiController {
                                @RequestParam(required = false) String q) {
         require("read");
         int capped = Math.min(Math.max(size, 1), 200);
+        int pageIndex = Math.max(page, 0);
         var rows = etlTaskRepository.searchStandalone(q, "ALL", List.of(),
-                PageRequest.of(page, capped));
+                PageRequest.of(pageIndex, capped));
         List<Map<String, Object>> items = new ArrayList<>();
         for (var row : rows) {
             Map<String, Object> item = new LinkedHashMap<>();
@@ -253,7 +245,7 @@ public class OpenApiController {
             items.add(item);
         }
         long total = etlTaskRepository.countStandalone(q, "ALL", List.of());
-        return json(Map.of("page", page, "size", capped, "total", total, "items", items));
+        return json(Map.of("page", pageIndex, "size", capped, "total", total, "items", items));
     }
 
     @GetMapping("/etl/tasks/{id}")

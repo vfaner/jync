@@ -946,11 +946,6 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
     }
 
     /**
-     * Commit the buffered transaction on the target, renew the lease, then advance the SCN
-     * watermark — data-first at-least-once: a crash between commit and advanceScn replays
-     * the same CSCN against idempotent upserts.
-     */
-    /**
      * Adds source tables created after auto-sync was enabled. On Oracle the new table first
      * gets ALL COLUMN LOGGING (a table without it would mine only changed columns); DM's
      * system parameter covers every table. Runs between mining sessions; a failure leaves the

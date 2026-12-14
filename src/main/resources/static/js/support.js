@@ -679,7 +679,10 @@
     input.disabled = true;
     var runUrl = root.getAttribute('data-run-url') || '/api/support/runs';
     var since = 0;
+    var textOffset = 0;
     var finished = false;
+    var inFlight = false;
+    var pollTimer = null;
     var warnedTruncated = false;
 
     // 「新会话」会清掉 runId：此时这条回答不再属于当前对话，别再写回 turns。
@@ -689,6 +692,11 @@
     function finish() {
       if (finished) return;
       finished = true;
+      if (pollTimer) {
+        window.clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+      document.removeEventListener('visibilitychange', onVisibility);
       if (!stillCurrent()) {
         // 这条回答已不归当前对话：不渲染也不记入 turns，但输入框要解锁，
         // 服务端若仍在跑会以 409 明确拒绝下一条。
@@ -699,8 +707,26 @@
       discardRun();
       endTurn();
     }
+    function onVisibility() {
+      if (document.hidden || finished || inFlight) return;
+      if (pollTimer) {
+        window.clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+      poll();
+    }
+    document.addEventListener('visibilitychange', onVisibility);
     function applySnapshot(snapshot) {
-      view.setText(snapshot.text || '');
+      var piece = snapshot.text || '';
+      // First snapshot replays the whole buffered answer; later polls send only the suffix
+      // after textOffset so a long answer is not re-transferred on every 1.2s tick.
+      if (textOffset === 0) {
+        view.setText(piece);
+      } else if (piece) {
+        view.apply('delta', { text: piece });
+      }
+      textOffset = typeof snapshot.textLength === 'number'
+        ? snapshot.textLength : textOffset + piece.length;
       (snapshot.events || []).forEach(function (event) {
         view.apply(event.type, event.data);
       });
@@ -712,7 +738,16 @@
       return !!snapshot.done;
     }
     function poll() {
-      fetch(runUrl + '/' + encodeURIComponent(runId) + '?since=' + since, {
+      if (finished || inFlight) return;
+      if (document.hidden) {
+        // Keep a low-rate heartbeat in a background tab; visibilitychange resumes immediately.
+        pollTimer = window.setTimeout(poll, RUN_POLL_MS * 4);
+        return;
+      }
+      inFlight = true;
+      pollTimer = null;
+      fetch(runUrl + '/' + encodeURIComponent(runId) + '?since=' + since
+          + (textOffset > 0 ? '&sinceChars=' + textOffset : ''), {
         headers: { 'Accept': 'application/json' }, credentials: 'same-origin'
       }).then(function (response) {
         if (response.status === 404) return null;
@@ -726,10 +761,12 @@
           return;
         }
         if (applySnapshot(snapshot)) finish();
-        else window.setTimeout(poll, RUN_POLL_MS);
+        else pollTimer = window.setTimeout(poll, RUN_POLL_MS);
       }).catch(function () {
         showError('error.network');
         finish();
+      }).finally(function () {
+        inFlight = false;
       });
     }
     poll();

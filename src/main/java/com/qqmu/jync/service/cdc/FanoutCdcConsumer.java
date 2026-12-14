@@ -179,11 +179,6 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
         log.info("Fan-out baseline for project {} finished", projectId);
     }
 
-    /**
-     * Adds source tables that appeared after the auto-sync switch was enabled. A fan-out
-     * re-baseline is the safe first version: the new table has no history on any target, and
-     * every target must receive it before the shared stream resumes.
-     */
     /** Keyless tables are never added; disconnecting for them would loop on the CREATE. */
     private boolean autoSyncEligible(String db, String table) {
         try (java.sql.Connection conn = openSource()) {
@@ -197,6 +192,11 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
         }
     }
 
+    /**
+     * Adds source tables that appeared after the auto-sync switch was enabled. A fan-out
+     * re-baseline is the safe first version: the new table has no history on any target, and
+     * every target must receive it before the shared stream resumes.
+     */
     private void reconcileAutoSync(long projectId) {
         if (!ctx.getConfig().isAutoSyncNewTables()) {
             return;

@@ -206,7 +206,7 @@ public class MySQLMetadataReader extends GenericMetadataReader {
         return underscore > 0 ? collation.substring(0, underscore) : collation;
     }
 
-    private Map<String, String> collationsFor(Connection conn, String schema) {
+    Map<String, String> collationsFor(Connection conn, String schema) {
         String catalog = catalogFor(conn, schema);
         String key = metadataCacheKey(conn, catalog);
         CollationCache cached = collationCache.get(key);

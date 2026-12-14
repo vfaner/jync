@@ -354,7 +354,6 @@ public final class CdcFailureClassifier {
         return text.toString();
     }
 
-    /** Root-cause message, capped for storage in sync_task.last_sync_result and UI display. */
     /**
      * Connectivity loss to an endpoint (process down, refused, link failure): the failure
      * mode a target outage produces. Callers use it to keep outages out of strike-out
@@ -389,6 +388,7 @@ public final class CdcFailureClassifier {
         return false;
     }
 
+    /** Root-cause message, capped for storage in sync_task.last_sync_result and UI display. */
     public static String describe(Throwable t) {
         Throwable root = t;
         while (root.getCause() != null && root.getCause() != root) {

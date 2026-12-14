@@ -195,9 +195,12 @@ public class SupportApiController {
 
     @GetMapping("/runs/{id}")
     public ResponseEntity<Map<String, Object>> reattach(@PathVariable String id,
-            @RequestParam(name = "since", defaultValue = "0") long since) {
+            @RequestParam(name = "since", defaultValue = "0") long since,
+            @RequestParam(name = "sinceChars", defaultValue = "0") int sinceChars) {
         String username = AccessGuard.current().username();
-        var snapshot = runs.snapshot(id, username, since);
+        var snapshot = sinceChars > 0
+                ? runs.snapshot(id, username, since, sinceChars)
+                : runs.snapshot(id, username, since);
         if (snapshot.isEmpty()) {
             // Unknown or someone else's run: never touch its detach-cancel timer.
             return ResponseEntity.notFound().build();
@@ -221,6 +224,7 @@ public class SupportApiController {
         body.put("done", snapshot.done());
         body.put("truncated", snapshot.truncated());
         body.put("text", snapshot.text());
+        body.put("textLength", snapshot.textLength());
         body.put("events", events);
         body.put("nextSeq", snapshot.nextSeq());
         return body;

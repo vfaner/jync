@@ -167,6 +167,7 @@ class JsMessageMapCoverageTest {
             "cdc.rebaseline.not.holder",
             "error.cdc.rebaseline.restartFailed",
             "error.etl.running",
+            "error.etl.notRunning",
             "error.migration.running",
             "error.migration.not.running");
 

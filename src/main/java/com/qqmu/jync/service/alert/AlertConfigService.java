@@ -124,6 +124,14 @@ public class AlertConfigService {
         return template == null || template.isBlank() ? null : template;
     }
 
+    /** What the page shows in place of a saved signing secret; never the real value. */
+    public static final String SECRET_MASK = "••••••••";
+
+    /** True when the value is one of the masked echoes this page renders, not a real URL. */
+    public static boolean isMaskedDisplay(String value) {
+        return value != null && (value.contains("••••") || value.endsWith("…"));
+    }
+
     /**
      * The saved webhook URL as the settings page echoes it back, following the global
      * connection-details level (系统配置 → 安全加固 → 连接信息展示):
@@ -133,14 +141,6 @@ public class AlertConfigService {
      * for deployments that do not want the token on screen. The signing secret and the SMTP
      * password remain never-echoed credentials.
      */
-    /** What the page shows in place of a saved signing secret; never the real value. */
-    public static final String SECRET_MASK = "••••••••";
-
-    /** True when the value is one of the masked echoes this page renders, not a real URL. */
-    public static boolean isMaskedDisplay(String value) {
-        return value != null && (value.contains("••••") || value.endsWith("…"));
-    }
-
     public static String maskUrlForDisplay(String url,
             com.qqmu.jync.service.settings.ConnectionDetailsPolicy.Level level) {
         if (url == null) {
@@ -506,8 +506,9 @@ public class AlertConfigService {
      *
      * <p>Import writes the singleton straight through the repository, so without this call a
      * package exported from a hand-edited database could install states the page refuses —
-     * alerting enabled with no webhook, a cooldown the evaluator would read as zero, an unknown
-     * category name. The secret is already re-keyed to this instance by the time it gets here.
+     * alerting enabled with neither webhook nor email, a cooldown the evaluator would read as
+     * zero, an unknown category name. The secret is already re-keyed to this instance by the
+     * time it gets here.
      *
      * @throws IllegalArgumentException carrying an i18n key when the row is unusable
      */
@@ -526,6 +527,20 @@ public class AlertConfigService {
 
         // Categories are left as exported: unlike the page, the evaluator reads null/blank as
         // "every category" and skips names a newer version wrote, so neither is a broken row.
+        if (config.getCompletionEvents() != null) {
+            // Same normalisation as save(): keep known kinds only and write a compact CSV so
+            // a malformed/oversized package cannot fail at the column-length constraint.
+            List<String> cleaned = new ArrayList<>();
+            for (String token : config.getCompletionEvents().split(",")) {
+                AlertCompletionKind kind = AlertCompletionKind.parse(
+                        token == null ? null : token.trim());
+                if (kind != null) {
+                    cleaned.add(kind.name());
+                }
+            }
+            config.setCompletionEvents(cleaned.isEmpty()
+                    ? null : String.join(",", cleaned));
+        }
 
         String url = decryptOrNull(config.getWebhookUrl());
         if (url != null) {

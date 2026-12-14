@@ -105,6 +105,9 @@ public class EtlWorkflowRunner {
      */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private EtlWorkflowNodeActions nodeActions;
+    /** Optional so hand-built runner tests keep their constructor; used for TASK owner re-check. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.AppUserRepository users;
 
     /** How often an orphaned RUNNING run is re-checked after its owner disappeared. */
     private static final long RECOVERY_INTERVAL_SECONDS = 60L;
@@ -950,6 +953,10 @@ public class EtlWorkflowRunner {
                             // A retry may find the other run finished.
                             error = TASK_BUSY;
                         } else {
+                            EtlWorkflow taskWorkflow = workflows.findById(workflowId).orElse(null);
+                            com.qqmu.jync.model.EtlTask task = tasks.findById(nodeRun.getTaskId())
+                                    .orElse(null);
+                            requireOwnerMayUseTask(taskWorkflow, task);
                             EtlRunResult result = taskService.execute(nodeRun.getTaskId(),
                                     EtlRunTrigger.WORKFLOW);
                             success = result.success();
@@ -1005,6 +1012,36 @@ public class EtlWorkflowRunner {
                     attempt, attempts,
                     retryDelayMs > 0 ? " in " + retryDelayMs + " ms" : "",
                     truncate(error));
+        }
+    }
+
+    /**
+     * Re-applies the save-time rule for TASK nodes as the workflow's current owner: an
+     * admin-owned workflow (null owner, legacy data) may run any task; otherwise the
+     * owner's current role and the task's current owner decide. A deleted owner or missing
+     * task fails closed, mirroring the SCRIPT node's run-time ownership check.
+     */
+    private void requireOwnerMayUseTask(EtlWorkflow workflow,
+                                        com.qqmu.jync.model.EtlTask task) {
+        if (workflow == null) {
+            throw new IllegalStateException("error.etl.workflow.not.found");
+        }
+        String owner = workflow.getOwnerUsername();
+        if (owner == null) {
+            return;
+        }
+        if (task == null) {
+            throw new IllegalStateException("error.etl.workflow.taskForbidden");
+        }
+        com.qqmu.jync.model.UserRole role = users == null ? null
+                : users.findByUsername(owner)
+                        .map(com.qqmu.jync.model.AppUser::getRole).orElse(null);
+        if (role == null) {
+            throw new IllegalStateException("error.etl.workflow.taskForbidden");
+        }
+        if (!com.qqmu.jync.service.auth.AccessGuard.of(owner, role)
+                .canEdit(task.getOwnerUsername())) {
+            throw new IllegalStateException("error.etl.workflow.taskForbidden");
         }
     }
 

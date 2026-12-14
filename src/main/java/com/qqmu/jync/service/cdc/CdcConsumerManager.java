@@ -478,12 +478,6 @@ public class CdcConsumerManager {
         return stopGenerations.getOrDefault(projectId, 0L) != expected;
     }
 
-    /**
-     * One engine instance for the project's capture strategy.
-     *
-     * <p>Constructors only wire fields — no I/O — so this runs outside the monitor, right
-     * before the registration half of {@link #ensureStarted}.
-     */
     /** One factory per consumer run; the single place that knows a cache target is not JDBC. */
     private CdcTargetTransactionFactory newTargetTransactionFactory(CdcRuntimeStats stats) {
         CdcTargetTransactionFactory factory = new CdcTargetTransactionFactory(
@@ -494,6 +488,12 @@ public class CdcConsumerManager {
         return factory;
     }
 
+    /**
+     * One engine instance for the project's capture strategy.
+     *
+     * <p>Constructors only wire fields — no I/O — so this runs outside the monitor, right
+     * before the registration half of {@link #ensureStarted}.
+     */
     private ManagedCdcConsumer consumerFor(Project project, SyncLockService.LockHandle lock,
                                            SyncContext ctx, CaptureStrategy strategy,
                                            CdcRuntimeStats stats,
@@ -551,30 +551,16 @@ public class CdcConsumerManager {
                 dataSourceManager, stats, properties, targetTransactions, targetRepair);
     }
 
-    /**
-     * Stops this node's consumer for the project and WAITS for it (Review Focus #5):
-     * when this method returns, the old stream can no longer write to the target —
-     * essential before a strategy switch starts a polling job for the same project.
-     * The buffered (uncommitted-position) transaction replays after the next start,
-     * so stopping mid-stream loses nothing.
-     *
-     * <p>Honesty clause (final review FIX 2): when the join budget expires, the thread is
-     * interrupted and then re-joined for a short grace window. If it STILL lives, that is
-     * logged at ERROR before returning — the caller (disable / rebaseline / strategy
-     * switch) must be able to see that "stopped" is not yet trustworthy. The chunked
-     * load's chunk-boundary interrupt check and the consumer's quiet stop-requested exit
-     * make death within the grace window the expected case; the signature is unchanged.
-     */
-    /**
-     * Stops every consumer this node runs and refuses new ones for the rest of the process.
-     * A draining node must stop being a CDC executor: the projects' leases are released as
-     * each consumer exits, so another node can take them over instead of waiting for the TTL.
-     */
     /** True after {@link #stopAll()}: this process will not start another CDC consumer. */
     public boolean isDraining() {
         return drained;
     }
 
+    /**
+     * Stops every consumer this node runs and refuses new ones for the rest of the process.
+     * A draining node must stop being a CDC executor: the projects' leases are released as
+     * each consumer exits, so another node can take them over instead of waiting for the TTL.
+     */
     public void stopAll() {
         // Set the flag and snapshot under the same monitor ensureStarted uses for its
         // re-check and registry.put. Otherwise a start could pass the check, then this
@@ -594,6 +580,20 @@ public class CdcConsumerManager {
         }
     }
 
+    /**
+     * Stops this node's consumer for the project and WAITS for it (Review Focus #5):
+     * when this method returns, the old stream can no longer write to the target —
+     * essential before a strategy switch starts a polling job for the same project.
+     * The buffered (uncommitted-position) transaction replays after the next start,
+     * so stopping mid-stream loses nothing.
+     *
+     * <p>Honesty clause (final review FIX 2): when the join budget expires, the thread is
+     * interrupted and then re-joined for a short grace window. If it STILL lives, that is
+     * logged at ERROR before returning — the caller (disable / rebaseline / strategy
+     * switch) must be able to see that "stopped" is not yet trustworthy. The chunked
+     * load's chunk-boundary interrupt check and the consumer's quiet stop-requested exit
+     * make death within the grace window the expected case; the signature is unchanged.
+     */
     public void ensureStopped(Long projectId) {
         ensureStopped(projectId,
                 System.currentTimeMillis() + Math.max(0L, properties.getShutdownWaitMs())

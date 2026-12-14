@@ -3564,6 +3564,16 @@ public class ProjectService {
         }
     }
 
+    /** Open API project list: database-side name filter and pagination. */
+    public java.util.List<com.qqmu.jync.repository.ProjectRepository.ProjectView>
+            searchProjectViews(String query, org.springframework.data.domain.Pageable pageable) {
+        return projectRepository.searchProjectViews(query, pageable);
+    }
+
+    public long countProjectViews(String query) {
+        return projectRepository.countProjectViews(query);
+    }
+
     public boolean isScheduled(Long projectId) {
         return scheduler.isScheduled(projectId);
     }

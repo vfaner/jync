@@ -89,7 +89,7 @@ class DefaultAlertSignalCollectorTest {
         lenient().when(databaseConfigService.findAll()).thenReturn(new ArrayList<>());
         lenient().when(healthService.check(anyList(), anyBoolean(), any(Duration.class))).thenReturn(new ArrayList<>());
         lenient().when(etlTaskRepository.findAllForAlerting()).thenReturn(new ArrayList<>());
-        lenient().when(etlBatchRepository.findAll()).thenReturn(new ArrayList<>());
+        lenient().when(etlBatchRepository.findByEnabledTrue()).thenReturn(new ArrayList<>());
         lenient().when(etlWorkflowRepository.findAllByOrderByNameAsc())
                 .thenReturn(new ArrayList<>());
         ReflectionTestUtils.setField(collector, "etlTaskRepository", etlTaskRepository);
@@ -97,7 +97,7 @@ class DefaultAlertSignalCollectorTest {
         ReflectionTestUtils.setField(collector, "etlWorkflowRepository", etlWorkflowRepository);
         ReflectionTestUtils.setField(collector, "etlWorkflowRunRepository",
                 etlWorkflowRunRepository);
-        lenient().when(migrationTaskRepository.findAll()).thenReturn(new ArrayList<>());
+        lenient().when(migrationTaskRepository.findByEnabledTrue()).thenReturn(new ArrayList<>());
         ReflectionTestUtils.setField(collector, "migrationTaskRepository",
                 migrationTaskRepository);
         lenient().when(systemMetrics.snapshot())
@@ -268,7 +268,7 @@ class DefaultAlertSignalCollectorTest {
         com.qqmu.jync.model.MigrationTask task = migrationTask(9L, "mig-orders", true,
                 "0 0 2 * * *", T0.minus(Duration.ofMinutes(10)), false,
                 "FAILED indices=1/3 message=duplicate key");
-        when(migrationTaskRepository.findAll()).thenReturn(List.of(task));
+        when(migrationTaskRepository.findByEnabledTrue()).thenReturn(List.of(task));
 
         assertThat(collect()).anySatisfy(event -> {
             assertThat(event.category()).isEqualTo(AlertCategory.MIGRATION_FAILURE);
@@ -282,7 +282,7 @@ class DefaultAlertSignalCollectorTest {
         com.qqmu.jync.model.MigrationTask task = migrationTask(9L, "mig-orders", true,
                 "0 0 2 * * *", T0.minus(Duration.ofMinutes(10)), false,
                 "CANCELLED indices=1/3");
-        when(migrationTaskRepository.findAll()).thenReturn(List.of(task));
+        when(migrationTaskRepository.findByEnabledTrue()).thenReturn(List.of(task));
 
         assertThat(collect()).extracting(AlertEvent::category)
                 .doesNotContain(AlertCategory.MIGRATION_FAILURE);
@@ -292,7 +292,7 @@ class DefaultAlertSignalCollectorTest {
     void aScheduledMigrationThatHasNotSucceededIsReportedAsNotRunning() {
         com.qqmu.jync.model.MigrationTask task = migrationTask(9L, "mig-orders", true,
                 "0 0 2 * * *", T0.minus(Duration.ofHours(30)), true, "SUCCESS indices=3/3");
-        when(migrationTaskRepository.findAll()).thenReturn(List.of(task));
+        when(migrationTaskRepository.findByEnabledTrue()).thenReturn(List.of(task));
 
         assertThat(collect()).anySatisfy(event -> {
             assertThat(event.category()).isEqualTo(AlertCategory.MIGRATION_NOT_RUNNING);

@@ -54,13 +54,12 @@ public final class JdbcRowMapper {
     }
 
     /**
-     * Materializes the current row.
+     * Materializes the current row. LOBs are read eagerly into byte arrays and strings,
+     * because a {@code Blob} handle becomes invalid once the result set advances, and rows
+     * are buffered into batches before being written.
      *
-     * <p>LOBs are read eagerly into byte arrays and strings, because a {@code Blob} handle
-     * becomes invalid once the result set advances, and rows are buffered into batches
-     * before being written.
+     * <p>Without the per-column type name: same read, for callers that have none.
      */
-    /** Without the per-column type name: same read, for callers that have none. */
     public static Map<String, Object> readRow(ResultSet rs, List<String> columns,
                                               List<Integer> types) throws SQLException {
         return readRow(rs, columns, types, null);
@@ -1014,13 +1013,6 @@ public final class JdbcRowMapper {
     }
 
     /**
-     * Whether wall-clock values bound to a product of this type need the fixed-offset
-     * calendar. Mirrors {@link com.qqmu.jync.service.converter.SqlDialect
-     * #bindsZoneLessTemporalThroughUtcCalendar()} for call sites that only have the
-     * {@link com.qqmu.jync.model.DatabaseType} at hand — the ETL resume key is bound
-     * against the source connection before a dialect is resolved.
-     */
-    /**
      * The ETL resume-key counterpart of
      * {@link com.qqmu.jync.service.converter.SqlDialect#bindsWallClockAsTimestampObject()}:
      * ClickHouse JDBC moves {@code LocalDateTime} by the JVM zone, so the continuation bound
@@ -1031,6 +1023,13 @@ public final class JdbcRowMapper {
         return type == com.qqmu.jync.model.DatabaseType.CLICKHOUSE;
     }
 
+    /**
+     * Whether wall-clock values bound to a product of this type need the fixed-offset
+     * calendar. Mirrors {@link com.qqmu.jync.service.converter.SqlDialect
+     * #bindsZoneLessTemporalThroughUtcCalendar()} for call sites that only have the
+     * {@link com.qqmu.jync.model.DatabaseType} at hand — the ETL resume key is bound
+     * against the source connection before a dialect is resolved.
+     */
     public static boolean bindsZoneLessThroughUtcCalendar(
             com.qqmu.jync.model.DatabaseType type) {
         if (type == null) {

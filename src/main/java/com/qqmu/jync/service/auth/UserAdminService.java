@@ -1,7 +1,9 @@
 package com.qqmu.jync.service.auth;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.springframework.data.domain.Sort;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -27,11 +29,11 @@ import com.qqmu.jync.service.audit.AuditDetail;
  * The administrator's account operations.
  *
  * <p>A username is not just a sign-in name: it is the ownership key ({@code owner_username} on
- * projects, database connections, Redis targets, ETL tasks/batches and migration tasks/
- * connections). Renaming therefore has to migrate the owned rows in the same transaction — an
- * account renamed alone would no longer match its own resources, and an operator would lose
- * write access to everything they created. The audit trail keeps the old name on the rows it
- * already holds; that is what it recorded at the time.
+ * projects, database connections, Redis targets, ETL tasks/batches/workflows, migration tasks/
+ * connections, API tokens and webhooks). Renaming therefore has to migrate the owned rows in
+ * the same transaction — an account renamed alone would no longer match its own resources,
+ * and an operator would lose write access to everything they created. The audit trail keeps
+ * the old name on the rows it already holds; that is what it recorded at the time.
  */
 @Service
 public class UserAdminService {
@@ -101,14 +103,47 @@ public class UserAdminService {
 
     /** Local accounts in creation order, each with its owned-resource count. */
     public List<UserSummary> listSummaries() {
+        Map<String, Long> counts = ownedCountsByUsername();
         List<UserSummary> out = new ArrayList<>();
         for (AppUser user : listUsers()) {
-            out.add(new UserSummary(user, ownedResourceCount(user.getUsername())));
+            out.add(new UserSummary(user, counts.getOrDefault(user.getUsername(), 0L)));
         }
         return out;
     }
 
-    /** How many resources the account owns across the seven owning tables. */
+    /** One grouped query per owning table instead of 11 COUNT queries per user. */
+    private Map<String, Long> ownedCountsByUsername() {
+        Map<String, Long> counts = new HashMap<>();
+        addCounts(counts, projects.countGroupedByOwner());
+        addCounts(counts, databases.countGroupedByOwner());
+        addCounts(counts, redisTargets.countGroupedByOwner());
+        addCounts(counts, kafkaTargets.countGroupedByOwner());
+        addCounts(counts, etlTasks.countGroupedByOwner());
+        addCounts(counts, etlBatches.countGroupedByOwner());
+        addCounts(counts, migrationTasks.countGroupedByOwner());
+        addCounts(counts, migrationConnections.countGroupedByOwner());
+        if (etlWorkflows != null) {
+            addCounts(counts, etlWorkflows.countGroupedByOwner());
+        }
+        if (apiTokenRepository != null) {
+            addCounts(counts, apiTokenRepository.countGroupedByOwner());
+        }
+        if (apiWebhookRepository != null) {
+            addCounts(counts, apiWebhookRepository.countGroupedByOwner());
+        }
+        return counts;
+    }
+
+    private static void addCounts(Map<String, Long> counts,
+                                  List<com.qqmu.jync.repository.ProjectRepository.OwnerCount> rows) {
+        for (com.qqmu.jync.repository.ProjectRepository.OwnerCount row : rows) {
+            if (row.getOwnerUsername() != null) {
+                counts.merge(row.getOwnerUsername(), row.getTotal(), Long::sum);
+            }
+        }
+    }
+
+    /** How many resources the account owns across all owning tables. */
     public long ownedResourceCount(String username) {
         return projects.countByOwnerUsername(username)
                 + databases.countByOwnerUsername(username)

@@ -255,7 +255,7 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
         }
         if (etlBatchRepository != null) {
             try {
-                for (EtlBatch batch : etlBatchRepository.findAll()) {
+                for (EtlBatch batch : etlBatchRepository.findByEnabledTrue()) {
                     if (!Boolean.TRUE.equals(batch.getEnabled()) || !cron(batch.getCronExpression())) {
                         continue;
                     }
@@ -300,7 +300,7 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
         }
         try {
             Duration staleWindow = Duration.ofHours(24);
-            for (com.qqmu.jync.model.MigrationTask task : migrationTaskRepository.findAll()) {
+            for (com.qqmu.jync.model.MigrationTask task : migrationTaskRepository.findByEnabledTrue()) {
                 if (!Boolean.TRUE.equals(task.getEnabled())) {
                     continue;
                 }

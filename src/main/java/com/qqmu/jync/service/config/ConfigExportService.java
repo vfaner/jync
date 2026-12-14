@@ -193,7 +193,7 @@ public class ConfigExportService {
     }
 
     public ConfigPackage build(char[] passphrase, boolean includeState) {
-        Snapshot snapshot = readOnly.execute(status -> read());
+        Snapshot snapshot = readOnly.execute(status -> read(includeState));
 
         Map<String, byte[]> entries = new TreeMap<>();
         entries.put("config/database-configs.json", json(snapshot.databaseConfigs()));
@@ -276,7 +276,7 @@ public class ConfigExportService {
         }
     }
 
-    private Snapshot read() {
+    private Snapshot read(boolean includeState) {
         return new Snapshot(
                 databaseConfigs.findAll().stream().map(ConfigExportService::toDto).toList(),
                 redisTargets.findAll().stream().map(ConfigExportService::toDto).toList(),
@@ -304,11 +304,18 @@ public class ConfigExportService {
                                         // 实例应在页面上重新填写。
                                         && !row.getKey().equals("ai.bridge.app-secret"))
                         .map(ConfigExportService::toDto).toList(),
-                syncProgress.findAll().stream().map(ConfigExportService::toDto).toList(),
-                cdcPositions.findAll().stream().map(ConfigExportService::toDto).toList(),
-                metadataSnapshots.findAll().stream().map(ConfigExportService::toDto).toList(),
-                etlCheckpoints.findAll().stream().map(ConfigExportService::toDto).toList(),
-                alertStates.findAll().stream().map(ConfigExportService::toDto).toList());
+                // The five state tables can hold millions of rows; query them only when
+                // the package actually includes state (the default export is config only).
+                includeState ? syncProgress.findAll().stream()
+                        .map(ConfigExportService::toDto).toList() : List.of(),
+                includeState ? cdcPositions.findAll().stream()
+                        .map(ConfigExportService::toDto).toList() : List.of(),
+                includeState ? metadataSnapshots.findAll().stream()
+                        .map(ConfigExportService::toDto).toList() : List.of(),
+                includeState ? etlCheckpoints.findAll().stream()
+                        .map(ConfigExportService::toDto).toList() : List.of(),
+                includeState ? alertStates.findAll().stream()
+                        .map(ConfigExportService::toDto).toList() : List.of());
     }
 
     /** Workflows travel with their tasks: node task ids are remapped on import. */

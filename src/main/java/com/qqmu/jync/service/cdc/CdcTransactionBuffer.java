@@ -73,9 +73,8 @@ final class CdcTransactionBuffer {
         Map<String, Object> merged = binding.rowSchema().newRow(existing);
         merged.putAll(row);
         buffered.put(key, merged);
-        // A key with no earlier entry has nothing to fill the omitted columns, so it stays
-        // marked (update-only). An entry that was already full stays unmarked; a partial one
-        // stays marked through the merge.
+        // The key already had an entry: an entry that was already full stays unmarked; a
+        // partial one stays marked through the merge.
     }
 
     void delete(CdcTableBinding binding, Map<String, Object> row) {
@@ -107,21 +106,6 @@ final class CdcTransactionBuffer {
         }
     }
 
-    /**
-     * Moves this transaction's buffered DELETES from a table's stale binding to its refreshed
-     * one — PostgreSQL's mid-transaction metadata refresh.
-     *
-     * <p>Bindings are keyed by object identity, and a refresh builds a new one; without this
-     * a transaction that deletes a key before the refresh and re-inserts it after would hold
-     * the same primary key in two buckets. The fold then never sees them as one key, and
-     * because upserts are applied before deletes the stale delete runs last: the row the
-     * source still has disappears from the target, silently.
-     *
-     * <p>Only deletes move. They bind primary keys alone, so the refreshed column list
-     * changes nothing about how they are applied, while the upserts already buffered were
-     * built against the old column set and are left as they were. A destination entry for the
-     * same key always post-dates the refresh, so it wins and the moved copy is dropped.
-     */
     /**
      * Moves everything buffered under a stale binding to its refreshed one.
      *

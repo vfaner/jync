@@ -33,10 +33,10 @@ import lombok.extern.slf4j.Slf4j;
  * statements (docs/dm-logminer-spike.md §2.3.2), which is fine here: the key is only used
  * while a fragment is outstanding.
  *
- * <p>The session does NOT filter by source container: on a CDB the consumer owns that
- * predicate (SRC_CON_ID = the PDB's CON_ID); on a non-CDB every row is in scope. Oracle
- * 11g and every DM build have no SRC_CON_ID column, so the cursor selects a constant 0
- * there instead.
+ * <p>On a CDB the consumer supplies the source container id and the cursor pushes the
+ * matching {@code SRC_CON_ID} predicate down (the consumer keeps its Java gate as a
+ * fallback); on a non-CDB every row is in scope. Oracle 11g and every DM build have no
+ * SRC_CON_ID column, so the cursor selects a constant 0 there instead.
  */
 @Slf4j
 public class LogMinerSession implements AutoCloseable {
@@ -73,9 +73,10 @@ public class LogMinerSession implements AutoCloseable {
             " AND OPERATION IN ('INSERT','UPDATE','DELETE','DDL') ORDER BY CSCN, RS_ID";
 
     /**
-     * 12c+: SRC_CON_ID exists and carries the row's origin container on a CDB. Oracle 11g
-     * has no such column (verified on 11.2.0.2 — selecting it raises ORA-00904), so the
-     * minimum supported source is 12c.
+     * 12c+ form: SRC_CON_ID exists and carries the row's origin container on a CDB. Oracle
+     * 11g has no such column (verified on 11.2.0.2 — selecting it raises ORA-00904), so
+     * {@link #contentsQuery(int, boolean)} substitutes {@code 0 AS SRC_CON_ID} there and
+     * only this constant is the 12c+ shape.
      */
     static final String Q_CONTENTS = Q_CONTENTS_HEAD + "SRC_CON_ID" + Q_CONTENTS_FROM
             + " > ?" + Q_CONTENTS_FILTER;
@@ -324,7 +325,10 @@ public class LogMinerSession implements AutoCloseable {
         return !inSingle && !inDouble;
     }
 
-    /** END_LOGMNR quietly; the cursor and result set are closed with the source pooled conn. */
+    /**
+     * Closes the result set and cursor first, then issues END_LOGMNR quietly. All cleanup is
+     * best-effort and idempotent; the caller still owns returning/closing the connection.
+     */
     @Override
     public void close() {
         if (closed) {

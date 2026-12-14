@@ -490,24 +490,30 @@ public final class PgTestDecodingParser {
         }
     }
 
+    /** Shared schema for one ordered column-name signature; bounded cache. */
+    private static CompactRow.RowSchema schemaFor(List<String> names) {
+        CompactRow.RowSchema schema = ROW_SCHEMAS.get(names);
+        if (schema != null) {
+            return schema;
+        }
+        List<String> key = List.copyOf(names);
+        if (ROW_SCHEMAS.size() >= SCHEMA_CACHE_MAX) {
+            // Evict one arbitrary entry instead of clearing the whole map: a full clear
+            // makes every other table rebuild its schema on the next row.
+            java.util.Iterator<List<String>> it = ROW_SCHEMAS.keySet().iterator();
+            if (it.hasNext()) {
+                it.next();
+                it.remove();
+            }
+        }
+        return ROW_SCHEMAS.computeIfAbsent(key, CompactRow.RowSchema::new);
+    }
+
     /**
      * Parse "col[type]:val col2[type]:'quoted val with '' inside' ...". The caller hands
      * in one image — the whole payload for INSERT/DELETE, and the already-split
      * {@code old-key:} / {@code new-tuple:} segments for an UPDATE.
      */
-    private static CompactRow.RowSchema schemaFor(List<String> names) {
-        CompactRow.RowSchema schema = ROW_SCHEMAS.get(names);
-        if (schema == null) {
-            List<String> key = List.copyOf(names);
-            schema = new CompactRow.RowSchema(key);
-            if (ROW_SCHEMAS.size() >= SCHEMA_CACHE_MAX) {
-                ROW_SCHEMAS.clear();
-            }
-            ROW_SCHEMAS.put(key, schema);
-        }
-        return schema;
-    }
-
     static Map<String, Object> parseColumns(String payload) {
         String body = payload;
         List<String> names = new ArrayList<>();

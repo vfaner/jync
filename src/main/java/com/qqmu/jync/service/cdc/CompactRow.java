@@ -25,7 +25,7 @@ import java.util.Set;
  * <p>Keys outside the schema (rare: a parser producing a column the binding does not
  * know) fall back to a lazily created overflow map; iteration views cover both.
  */
-final class CompactRow extends AbstractMap<String, Object> implements Map<String, Object> {
+final class CompactRow extends AbstractMap<String, Object> {
 
     /** Slot marker for a column not present in this row (distinct from a null value). */
     static final Object ABSENT = new Object();
@@ -45,10 +45,6 @@ final class CompactRow extends AbstractMap<String, Object> implements Map<String
                 }
             }
             this.index = built;
-        }
-
-        int size() {
-            return names.length;
         }
 
         CompactRow newRow() {
@@ -168,19 +164,6 @@ final class CompactRow extends AbstractMap<String, Object> implements Map<String
     /** Overflow entries (columns outside the shared schema), or null. */
     Map<String, Object> overflowEntries() {
         return overflow;
-    }
-
-    /** Fast iteration hook for hot paths that only need values. */
-    void forEachValue(java.util.function.Consumer<Object> action) {
-        for (int i = 0; i < values.length; i++) {
-            Object value = values[i];
-            if (value != ABSENT) {
-                action.accept(value);
-            }
-        }
-        if (overflow != null) {
-            overflow.values().forEach(action);
-        }
     }
 
     @Override

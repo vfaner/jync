@@ -157,7 +157,7 @@ public class CryptoUtil {
             } catch (Exception e) {
                 log.error("Failed to decrypt an SM4 value; the crypto key may have changed "
                         + "since it was saved. Re-enter the password for this connection.");
-                throw new IllegalStateException("password.decrypt.failed", e);
+                throw new IllegalStateException("error.password.decryptFailed", e);
             }
         }
         TextEncryptor current = encryptor;
@@ -166,7 +166,7 @@ public class CryptoUtil {
         } catch (Exception e) {
             log.error("Failed to decrypt stored password; the crypto key may have changed "
                     + "since it was saved. Re-enter the password for this connection.");
-            throw new IllegalStateException("password.decrypt.failed", e);
+            throw new IllegalStateException("error.password.decryptFailed", e);
         }
     }
 
@@ -190,7 +190,7 @@ public class CryptoUtil {
         } catch (Exception e) {
             log.error("Failed to migrate a stored password; the crypto key does not match "
                     + "the ciphertext. Re-enter the password for this connection.");
-            throw new IllegalStateException("password.decrypt.failed", e);
+            throw new IllegalStateException("error.password.decryptFailed", e);
         }
         return PREFIX + target.encrypt(plain);
     }

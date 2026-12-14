@@ -100,6 +100,6 @@ public class MetadataStoreFailureAdvice {
         if (context != null && !context.isEmpty() && path.startsWith(context)) {
             path = path.substring(context.length());
         }
-        return path.startsWith("/api/");
+        return path.startsWith("/api/") || path.startsWith("/open-api/");
     }
 }

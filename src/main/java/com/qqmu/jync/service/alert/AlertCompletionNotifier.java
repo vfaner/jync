@@ -48,7 +48,7 @@ public class AlertCompletionNotifier {
     private com.qqmu.jync.repository.EtlWorkflowRepository etlWorkflowRepository;
     @Autowired(required = false)
     private com.qqmu.jync.repository.MigrationTaskRepository migrationTaskRepository;
-    /** entityType:entityId:kind -> last sent at (epoch ms); bounded by the entity count. */
+    /** entityType:entityId:kind:runId -> last sent at (epoch ms); old entries trimmed by age. */
     private final java.util.concurrent.ConcurrentHashMap<String, Long> lastSent =
             new java.util.concurrent.ConcurrentHashMap<>();
 

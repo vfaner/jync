@@ -28,6 +28,13 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
     @Query("select p.id as id, p.name as name from Project p")
     List<IdAndName> findAllIdAndName();
 
+    /** ownerUsername -> resource count, for the user list's grouped ownership totals. */
+    interface OwnerCount {
+        String getOwnerUsername();
+
+        long getTotal();
+    }
+
     /**
      * The list/overview scalars without the {@code sync_config} LOB. The dashboard polls
      * every 10 s; loading every project's multi-KB config just to read name/id/description/
@@ -54,6 +61,22 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
             + " p.sourceKind as sourceKind, p.targetKind as targetKind"
             + " from Project p order by p.id")
     List<ProjectView> findAllProjectViews();
+
+    /** Open API project list: filter and page in SQL instead of loading every project. */
+    @Query("select p.id as id, p.name as name, p.description as description,"
+            + " p.enabled as enabled, p.updatedAt as updatedAt,"
+            + " p.sourceKind as sourceKind, p.targetKind as targetKind"
+            + " from Project p"
+            + " where (:q is null or lower(p.name) like"
+            + " lower(concat('%', cast(:q as string), '%')))"
+            + " order by p.id")
+    List<ProjectView> searchProjectViews(@Param("q") String q,
+                                         org.springframework.data.domain.Pageable pageable);
+
+    @Query("select count(p) from Project p"
+            + " where (:q is null or lower(p.name) like"
+            + " lower(concat('%', cast(:q as string), '%')))")
+    long countProjectViews(@Param("q") String q);
 
     /** Two scalars the metrics poll needs; avoids loading the sync_config LOB every 3 s. */
     interface Access {
@@ -134,4 +157,10 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
 
     /** Resources this account owns; the user page shows it and the delete guard needs it. */
     long countByOwnerUsername(String ownerUsername);
+
+    /** ownerUsername -> count, one grouped query for the user list. */
+    @org.springframework.data.jpa.repository.Query("select e.ownerUsername as ownerUsername,"
+            + " count(e) as total from Project e"
+            + " where e.ownerUsername is not null group by e.ownerUsername")
+    java.util.List<ProjectRepository.OwnerCount> countGroupedByOwner();
 }

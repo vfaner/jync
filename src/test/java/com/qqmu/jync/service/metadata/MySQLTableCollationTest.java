@@ -3,9 +3,11 @@ package com.qqmu.jync.service.metadata;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -34,6 +36,27 @@ class MySQLTableCollationTest {
         assertThat(collations).containsEntry("STUDENT", "utf8mb4_general_ci")
                 .containsEntry("student", "utf8mb4_general_ci")
                 .containsEntry("orders", "gbk_chinese_ci");
+    }
+
+    @Test
+    void theCacheKeyIsNotSentAsTheInformationSchemaName() throws Exception {
+        Connection conn = mock(Connection.class);
+        DatabaseMetaData meta = mock(DatabaseMetaData.class);
+        PreparedStatement ps = mock(PreparedStatement.class);
+        ResultSet rs = mock(ResultSet.class);
+        when(conn.getCatalog()).thenReturn("school");
+        when(conn.getMetaData()).thenReturn(meta);
+        when(meta.getURL()).thenReturn("jdbc:mysql://db.example:3306/school");
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true, false);
+        when(rs.getString(1)).thenReturn("ORDERS");
+        when(rs.getString(2)).thenReturn("utf8mb4_general_ci");
+
+        Map<String, String> collations = new MySQLMetadataReader().collationsFor(conn, "school");
+
+        assertThat(collations).containsEntry("ORDERS", "utf8mb4_general_ci");
+        verify(ps).setString(1, "school");
     }
 
     @Test

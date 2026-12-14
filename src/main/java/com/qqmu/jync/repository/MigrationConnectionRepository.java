@@ -34,4 +34,10 @@ public interface MigrationConnectionRepository extends JpaRepository<MigrationCo
 
     /** Resources this account owns; the user page shows it and the delete guard needs it. */
     long countByOwnerUsername(String ownerUsername);
+
+    /** ownerUsername -> count, one grouped query for the user list. */
+    @org.springframework.data.jpa.repository.Query("select e.ownerUsername as ownerUsername,"
+            + " count(e) as total from MigrationConnection e"
+            + " where e.ownerUsername is not null group by e.ownerUsername")
+    java.util.List<ProjectRepository.OwnerCount> countGroupedByOwner();
 }

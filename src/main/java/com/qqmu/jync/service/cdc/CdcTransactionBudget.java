@@ -128,8 +128,9 @@ final class CdcTransactionBudget {
     static long estimateBytes(Map<String, Object> row) {
         if (row instanceof CompactRow compact) {
             // Compact row: object + shared schema ref + values array header, much smaller
-            // than a hash map's per-entry nodes.
-            long size = 40L;
+            // than a hash map's per-entry nodes. The array has one slot per schema column
+            // even when most are ABSENT (sparse UPDATE images), so count every slot.
+            long size = 40L + 8L * compact.values.length;
             for (Object value : compact.values) {
                 if (value != CompactRow.ABSENT) {
                     size += valueBytes(value);
