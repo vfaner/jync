@@ -128,8 +128,11 @@
                          th:if="${cdcBaselinePending and cdcPosition != null}"
                          th:text="#{cdc.status.position.baselineAnchor}">基线起点位点，全量完成后开始推进</div>
                     <div class="small muted"
-                         th:if="${cdcPositionAgeSeconds != null and !cdcBaselinePending}"
+                         th:if="${cdcPositionAgeSeconds != null and !cdcBaselinePending and project.enabled}"
                          th:text="#{cdc.status.position.age(${cdcPositionAgeSeconds})}">age</div>
+                    <div class="small muted"
+                         th:if="${!project.enabled}"
+                         th:text="#{cdc.status.position.stopped}">Task stopped; position unchanged</div>
                 </dd>
             </div>
             <div class="kv wide" th:if="${cdcSlotName != null}">

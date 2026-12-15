@@ -72,6 +72,9 @@ public class OpenApiManageController {
                               @RequestParam(required = false) String description,
                               RedirectAttributes flash) {
         try {
+            if (expiresDays != null && expiresDays > 36500) {
+                throw new IllegalArgumentException("error.openapi.token.expiresTooLong");
+            }
             Instant expires = expiresDays == null || expiresDays <= 0
                     ? null : Instant.now().plus(expiresDays, ChronoUnit.DAYS);
             ApiTokenService.Issued issued = tokens.create(name, scopes, expires,
@@ -108,8 +111,27 @@ public class OpenApiManageController {
 
     @GetMapping("/webhooks")
     public String webhookPage(Model model) {
-        model.addAttribute("webhooks", webhooks.findAllByOrderByIdDesc());
+        List<ApiWebhook> hooks = webhooks.findAllByOrderByIdDesc();
+        model.addAttribute("webhooks", hooks);
         model.addAttribute("eventTypes", OpenApiCatalog.WEBHOOK_EVENTS);
+        java.util.Map<Long, String> errors = new java.util.LinkedHashMap<>();
+        java.util.Locale locale = LocaleContextHolder.getLocale();
+        for (ApiWebhook hook : hooks) {
+            String error = hook.getLastError();
+            if (error == null) {
+                continue;
+            }
+            if (error.startsWith("error.openapi.webhook.failed:")) {
+                String detail = error.substring("error.openapi.webhook.failed:".length());
+                String label = messages.getMessage("error.openapi.webhook.failed", null,
+                        "error.openapi.webhook.failed", locale);
+                errors.put(hook.getId(), label + ": " + detail);
+            } else {
+                String localized = messages.getMessage(error, null, error, locale);
+                errors.put(hook.getId(), localized);
+            }
+        }
+        model.addAttribute("webhookErrors", errors);
         return "open-api-webhooks";
     }
 
@@ -128,11 +150,19 @@ public class OpenApiManageController {
         }
         // SSRF guard, same policy as alert webhooks: an admin-created endpoint must not be
         // able to point the server at loopback / link-local / private ranges.
+        java.net.URI uri;
         try {
-            String host = java.net.URI.create(cleanUrl).getHost();
-            if (host == null) {
-                throw new IllegalArgumentException("no host");
-            }
+            uri = java.net.URI.create(cleanUrl);
+        } catch (IllegalArgumentException invalid) {
+            flash.addFlashAttribute("error", "error.openapi.webhook.url");
+            return "redirect:/system/open-api/webhooks";
+        }
+        String host = uri.getHost();
+        if (host == null) {
+            flash.addFlashAttribute("error", "error.openapi.webhook.url");
+            return "redirect:/system/open-api/webhooks";
+        }
+        try {
             com.qqmu.jync.service.alert.WebhookAddressPolicy.check(
                     java.net.InetAddress.getAllByName(host), allowPrivateWebhook);
         } catch (IllegalArgumentException refused) {
@@ -142,8 +172,32 @@ public class OpenApiManageController {
             flash.addFlashAttribute("error", "error.openapi.webhook.invalid");
             return "redirect:/system/open-api/webhooks";
         }
-        List<String> cleanEvents = events == null || events.isEmpty()
-                ? List.of("*") : events;
+        List<String> cleanEvents = new java.util.ArrayList<>();
+        if (events == null || events.isEmpty()) {
+            cleanEvents.add("*");
+        } else {
+            for (String event : events) {
+                String value = event == null ? "" : event.trim();
+                if (value.isEmpty()) {
+                    continue;
+                }
+                if ("*".equals(value)) {
+                    cleanEvents.clear();
+                    cleanEvents.add("*");
+                    break;
+                }
+                if (!OpenApiCatalog.WEBHOOK_EVENTS.contains(value)) {
+                    flash.addFlashAttribute("error", "error.openapi.webhook.eventsInvalid");
+                    return "redirect:/system/open-api/webhooks";
+                }
+                if (!cleanEvents.contains(value)) {
+                    cleanEvents.add(value);
+                }
+            }
+            if (cleanEvents.isEmpty()) {
+                cleanEvents.add("*");
+            }
+        }
         if (String.join(",", cleanEvents).length() > 256) {
             flash.addFlashAttribute("error", "error.openapi.webhook.eventsTooLong");
             return "redirect:/system/open-api/webhooks";
@@ -169,33 +223,42 @@ public class OpenApiManageController {
     }
 
     @PostMapping("/webhooks/{id}/toggle")
-    public String toggleWebhook(@PathVariable Long id) {
-        webhooks.findById(id).ifPresent(webhook -> {
-            AccessGuard.current().requireEditable(webhook.getOwnerUsername());
-            webhook.setEnabled(!Boolean.TRUE.equals(webhook.getEnabled()));
-            webhooks.save(webhook);
-        });
+    public String toggleWebhook(@PathVariable Long id, RedirectAttributes flash) {
+        ApiWebhook webhook = webhooks.findById(id).orElse(null);
+        if (webhook == null) {
+            flash.addFlashAttribute("error", "error.openapi.webhook.missing");
+            return "redirect:/system/open-api/webhooks";
+        }
+        AccessGuard.current().requireEditable(webhook.getOwnerUsername());
+        webhook.setEnabled(!Boolean.TRUE.equals(webhook.getEnabled()));
+        webhooks.save(webhook);
         return "redirect:/system/open-api/webhooks";
     }
 
     @PostMapping("/webhooks/{id}/test")
     public String testWebhook(@PathVariable Long id, RedirectAttributes flash) {
-        webhooks.findById(id).ifPresent(webhook -> {
-            AccessGuard.current().requireEditable(webhook.getOwnerUsername());
-            boolean queued = dispatcher.sendTestAsync(webhook);
-            flash.addFlashAttribute(queued ? "message" : "error",
-                    queued ? "msg.openapi.webhook.tested"
-                            : "error.openapi.webhook.queueFull");
-        });
+        ApiWebhook webhook = webhooks.findById(id).orElse(null);
+        if (webhook == null) {
+            flash.addFlashAttribute("error", "error.openapi.webhook.missing");
+            return "redirect:/system/open-api/webhooks";
+        }
+        AccessGuard.current().requireEditable(webhook.getOwnerUsername());
+        boolean queued = dispatcher.sendTestAsync(webhook);
+        flash.addFlashAttribute(queued ? "message" : "error",
+                queued ? "msg.openapi.webhook.tested"
+                        : "error.openapi.webhook.queueFull");
         return "redirect:/system/open-api/webhooks";
     }
 
     @PostMapping("/webhooks/{id}/delete")
-    public String deleteWebhook(@PathVariable Long id) {
-        webhooks.findById(id).ifPresent(webhook -> {
-            AccessGuard.current().requireEditable(webhook.getOwnerUsername());
-            webhooks.delete(webhook);
-        });
+    public String deleteWebhook(@PathVariable Long id, RedirectAttributes flash) {
+        ApiWebhook webhook = webhooks.findById(id).orElse(null);
+        if (webhook == null) {
+            flash.addFlashAttribute("error", "error.openapi.webhook.missing");
+            return "redirect:/system/open-api/webhooks";
+        }
+        AccessGuard.current().requireEditable(webhook.getOwnerUsername());
+        webhooks.delete(webhook);
         return "redirect:/system/open-api/webhooks";
     }
 
@@ -346,6 +409,7 @@ public class OpenApiManageController {
     }
 
     private static String escape(String value) {
-        return value.replace("\\", "\\\\").replace("\"", "\\\"");
+        return value.replace("\\", "\\\\").replace("\"", "\\\"")
+                .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t");
     }
 }

@@ -75,7 +75,11 @@
                         </tr></thead>
                         <tbody>
                         <tr th:each="hook : ${webhooks}">
-                            <td class="mono small" style="word-break:break-all" th:text="${hook.url}">url</td>
+                            <td class="mono small" style="word-break:break-all">
+                                <span class="badge" th:classappend="${hook.enabled} ? 'badge-ok' : 'badge-mute'"
+                                      th:text="${hook.enabled} ? #{etl.status.enabled} : #{etl.status.disabled}">Enabled</span>
+                                <span th:text="${hook.url}">url</span>
+                            </td>
                             <td class="small" th:title="${hook.events}">
                                 <span th:each="event, iter : ${#strings.arraySplit(hook.events, ',')}"
                                       th:text="${iter.first ? '' : ', '} + #{${'openapi.event.' + event}}">event</span>
@@ -88,7 +92,9 @@
                                 <span class="muted small"
                                       th:text="${hook.lastSentAt == null ? '—' : #temporals.format(hook.lastSentAt, 'MM-dd HH:mm:ss')}">—</span>
                                 <div class="mono small" style="color:var(--danger)"
-                                     th:if="${hook.lastError != null}" th:text="${hook.lastError}">err</div>
+                                     th:if="${hook.lastError != null}"
+                                     th:text="${webhookErrors != null and webhookErrors.containsKey(hook.id)
+                                              ? webhookErrors.get(hook.id) : hook.lastError}">err</div>
                             </td>
                             <td class="num">
                                 <div class="btn-row" style="justify-content:flex-end">

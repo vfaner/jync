@@ -197,8 +197,18 @@ public class OpenApiWebhookDispatcher {
         }
         payload.put("data", data);
         String body = objectMapper.writeValueAsString(payload);
-        String secret = webhook.getSecretEnc() == null ? null
-                : crypto.decrypt(webhook.getSecretEnc());
+        String secret;
+        try {
+            secret = webhook.getSecretEnc() == null ? null
+                    : crypto.decrypt(webhook.getSecretEnc());
+        } catch (RuntimeException e) {
+            // A webhook created under a key this instance no longer holds cannot be
+            // signed; record it instead of letting the lane worker die silently.
+            log.warn("Open API webhook {} secret cannot be decrypted; delivery skipped: {}",
+                    webhook.getId(), e.getMessage());
+            record(webhook, 0, "error.openapi.webhook.secretUnreadable");
+            return;
+        }
         int attempt = 0;
         while (true) {
             int status = post(webhook.getUrl(), body, secret, event.type(), delivery);

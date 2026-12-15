@@ -92,7 +92,7 @@ public class RedisTargetService {
             // A running consumer holds a connection built from the settings it started with;
             // changing host/credentials under it makes the page and the stream disagree until
             // the project is restarted. Database connections answer an edit the same way.
-            List<Project> running = projects.findByTargetRedisId(id).stream()
+            List<Project> running = projectsUsing(id).stream()
                     .filter(p -> Boolean.TRUE.equals(p.getEnabled()))
                     .toList();
             if (!running.isEmpty()) {
@@ -130,6 +130,31 @@ public class RedisTargetService {
         return saved;
     }
 
+    /** Projects that use this Redis target as their primary target or fan-out event transport. */
+    private List<Project> projectsUsing(Long targetId) {
+        java.util.Map<Long, Project> found = new java.util.LinkedHashMap<>();
+        for (Project project : projects.findByTargetRedisId(targetId)) {
+            if (project.getId() != null) {
+                found.put(project.getId(), project);
+            }
+        }
+        // A fan-out project can use a Redis target purely as its event transport, stored in
+        // syncConfig.fanoutRedisTargetId rather than in target_redis_id. Deleting/editing that
+        // target while the project uses it would silently break the fan-out stream.
+        java.util.regex.Pattern fanoutRef = java.util.regex.Pattern.compile(
+                "\"fanoutRedisTargetId\"\\s*:\\s*" + targetId + "\\b");
+        for (Project project : projects.findAll()) {
+            if (project.getId() != null && found.containsKey(project.getId())) {
+                continue;
+            }
+            String config = project.getSyncConfig();
+            if (config != null && fanoutRef.matcher(config).find()) {
+                found.put(project.getId(), project);
+            }
+        }
+        return new java.util.ArrayList<>(found.values());
+    }
+
     private static String joinNames(List<Project> projects) {
         return projects.stream().map(Project::getName)
                 .reduce((a, b) -> a + ", " + b).orElse("");
@@ -140,7 +165,7 @@ public class RedisTargetService {
         RedisTarget victim = targets.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("error.redis.target.not.found"));
         actor.requireEditable(victim.getOwnerUsername());
-        if (projects.existsByTargetRedisId(id)) {
+        if (projects.existsByTargetRedisId(id) || !projectsUsing(id).isEmpty()) {
             throw new IllegalStateException("error.redis.target.inUse");
         }
         targets.deleteById(id);

@@ -44,7 +44,8 @@
                     </div>
                     <div class="field">
                         <label for="token-days" th:text="#{openapi.tokens.expiresDays}">Days</label>
-                        <input class="input" id="token-days" name="expiresDays" type="number" min="1">
+                        <input class="input" id="token-days" name="expiresDays" type="number"
+                               min="1" max="36500">
                     </div>
                     <div class="field">
                         <label for="token-desc" th:text="#{openapi.tokens.description}">Description</label>
@@ -84,6 +85,10 @@
                                 <span th:text="${token.name}">name</span>
                                 <span class="badge badge-danger" th:if="${token.revoked}"
                                       th:text="#{openapi.tokens.revoked}">Revoked</span>
+                                <span class="badge badge-mute"
+                                      th:if="${!token.revoked and token.expiresAt != null
+                                               and token.expiresAt.isBefore(T(java.time.Instant).now())}"
+                                      th:text="#{openapi.tokens.expired}">Expired</span>
                             </td>
                             <td class="mono small" th:text="${token.prefix} + '…'">jync_…</td>
                             <td>

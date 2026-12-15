@@ -67,7 +67,8 @@
             <span class="badge badge-warn" th:if="${fullLoadStale}"
                   th:text="#{fullload.stale}">stale</span>
         </div>
-        <p class="small muted progress-panel-foot" th:unless="${tableStatusInProgress > 0}"
+        <p class="small muted progress-panel-foot"
+           th:unless="${tableStatusInProgress > 0 or tableStatusQueued > 0}"
            th:text="#{fullload.noActive}">No full load is currently running.</p>
     </section>
 
