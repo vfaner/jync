@@ -206,13 +206,17 @@ public class DingTalkRobotBridge {
                     message.conversationId(), message.senderStaffId());
             return Outcome.no("not-allowed");
         }
+        if (gate.alreadyHandled(message.messageId())) {
+            log.debug("DingTalk retry ignored: msgId={}", message.messageId());
+            return Outcome.no("duplicate");
+        }
         if (!gate.withinRate(message.conversationId(),
                 bridgeSettings.rateLimitPerMinute())) {
             log.info("DingTalk question throttled: conversationId={}", message.conversationId());
             sendFeedback(message, "ai.bridge.rateLimited");
             return Outcome.no("rate-limited");
         }
-        if (gate.duplicate(message.messageId())) {
+        if (!gate.claim(message.messageId())) {
             log.debug("DingTalk retry ignored: msgId={}", message.messageId());
             return Outcome.no("duplicate");
         }

@@ -117,7 +117,7 @@ public class DiagnoseEtlTaskTool implements ReadOnlyTool {
                 || task.getCronExpression().isBlank() ? "MANUAL" : "SCHEDULED");
         out.put("cronValid", cronValid(task.getCronExpression()));
         out.put("batchId", task.getBatchId());
-        out.put("writeMode", task.getWriteMode() == null ? null : task.getWriteMode().name());
+        out.put("writeMode", task.getWriteModeOrDefault().name());
         out.put("targetKind", task.getTargetKindOrDefault().name());
         out.put("targetTable", task.getTargetTable());
         out.put("source", connection(task.getSourceDbId()));

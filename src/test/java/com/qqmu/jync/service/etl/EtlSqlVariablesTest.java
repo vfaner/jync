@@ -161,6 +161,16 @@ class EtlSqlVariablesTest {
     }
 
     @Test
+    void legacyTaskWithoutWriteModeResolvesAsOverwrite() {
+        EtlTask task = task("SELECT * FROM t");
+        task.setWriteMode(null);
+
+        EtlTask resolved = EtlSqlVariables.resolve(task, true, CLOCK, target());
+
+        assertThat(resolved.getWriteMode()).isEqualTo(EtlWriteMode.OVERWRITE);
+    }
+
+    @Test
     void everySqlLocationIsSubstituted() {
         EtlTask task = task("SELECT * FROM t WHERE dt = '${date}'");
         task.setPreSql("DELETE FROM ${targetTable} WHERE dt = '${yesterday}'");

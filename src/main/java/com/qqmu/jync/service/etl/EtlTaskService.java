@@ -753,7 +753,7 @@ public class EtlTaskService {
                 // The definitions decide what the query asks for just as much as the SQL does.
                 || !Objects.equals(trimToNull(before.getVariables()), trimToNull(after.getVariables()))
                 || !Objects.equals(trim(before.getTargetTable()), trim(after.getTargetTable()))
-                || before.getWriteMode() != after.getWriteMode()
+                || before.getWriteModeOrDefault() != after.getWriteModeOrDefault()
                 || !Objects.equals(trim(before.getRangeCondition()), trim(after.getRangeCondition()))
                 || !Objects.equals(trim(before.getResumeKeyColumn()), trim(after.getResumeKeyColumn()))
                 || !Objects.equals(trim(before.getUpsertKeyColumns()),

@@ -237,7 +237,7 @@ public class OpenApiController {
             item.put("name", row.name());
             item.put("targetKind", row.getTargetKindOrDefault().name());
             item.put("targetTable", row.targetTable());
-            item.put("writeMode", row.writeMode() == null ? null : row.writeMode().name());
+            item.put("writeMode", row.getWriteModeOrDefault().name());
             item.put("cronExpression", row.cronExpression());
             item.put("enabled", Boolean.TRUE.equals(row.enabled()));
             item.put("lastRun", row.lastRunTime() == null ? null : row.lastRunTime().toString());
@@ -258,7 +258,7 @@ public class OpenApiController {
         out.put("description", task.getDescription());
         out.put("targetKind", task.getTargetKindOrDefault().name());
         out.put("targetTable", task.getTargetTable());
-        out.put("writeMode", task.getWriteMode() == null ? null : task.getWriteMode().name());
+        out.put("writeMode", task.getWriteModeOrDefault().name());
         out.put("cronExpression", task.getCronExpression());
         out.put("enabled", Boolean.TRUE.equals(task.getEnabled()));
         out.put("running", etlTasks.isRunning(id));

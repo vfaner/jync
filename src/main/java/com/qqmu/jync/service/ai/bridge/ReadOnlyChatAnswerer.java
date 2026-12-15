@@ -105,7 +105,7 @@ public class ReadOnlyChatAnswerer {
             }
             text = text.isEmpty() ? notice : text + "\n" + notice;
         } else if (text.length() > MAX_REPLY_CHARS) {
-            text = text.substring(0, MAX_REPLY_CHARS) + "…";
+            text = text.substring(0, MAX_REPLY_CHARS - 1) + "…";
         }
         return text;
     }

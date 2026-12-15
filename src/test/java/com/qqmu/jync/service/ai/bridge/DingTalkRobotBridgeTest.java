@@ -84,6 +84,15 @@ class DingTalkRobotBridgeTest {
     }
 
     @Test
+    void aRetriedMessageDoesNotConsumeTheRateBudget() {
+        when(bridgeSettings.rateLimitPerMinute()).thenReturn(1);
+
+        assertThat(bridge.handle(message("m1", "问")).accepted()).isTrue();
+        assertThat(bridge.handle(message("m1", "问")).reason()).isEqualTo("duplicate");
+        assertThat(bridge.handle(message("m2", "再问")).reason()).isEqualTo("rate-limited");
+    }
+
+    @Test
     void thePerConversationRateLimitHoldsAndSendsANotice() {
         assertThat(bridge.handle(message("m1", "一")).accepted()).isTrue();
         assertThat(bridge.handle(message("m2", "二")).accepted()).isTrue();

@@ -22,6 +22,8 @@ import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.Project;
+import com.qqmu.jync.model.SyncSourceKind;
+import com.qqmu.jync.model.SyncTargetKind;
 import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.service.connection.DataSourceManager;
@@ -131,7 +133,9 @@ public class SequenceAlignmentService {
     public Result alignProject(Long projectId) {
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new IllegalArgumentException("error.project.not.found"));
-        if (project.getSourceDbId() == null || project.getTargetDbId() == null) {
+        if (project.getSourceKindOrDefault() != SyncSourceKind.JDBC
+                || project.getTargetKindOrDefault() != SyncTargetKind.JDBC
+                || project.getSourceDbId() == null || project.getTargetDbId() == null) {
             throw new IllegalArgumentException("error.sequenceAlign.unsupported");
         }
         DatabaseConfig source = databaseConfigRepository.findById(project.getSourceDbId())
@@ -194,11 +198,11 @@ public class SequenceAlignmentService {
         Map<String, TableSequences> sourceCatalog = null;
         Map<String, TableSequences> targetCatalog = null;
         try {
-            if (!tables.isEmpty()) {
+            if (!tables.isEmpty() && ctx.getTargetSchema() != null
+                    && !ctx.getTargetSchema().isBlank()) {
                 sourceCatalog = loadSequenceCatalog(sourceConn, sourceSchemas(tables));
                 targetCatalog = loadSequenceCatalog(targetConn,
-                        ctx.getTargetSchema() == null ? List.of()
-                                : List.of(ctx.getTargetSchema()));
+                        List.of(ctx.getTargetSchema()));
             }
         } catch (SQLException | RuntimeException e) {
             // Older or non-standard forks without this pg_depend relation shape fall back

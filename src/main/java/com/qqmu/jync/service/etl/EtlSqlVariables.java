@@ -196,10 +196,13 @@ final class EtlSqlVariables {
         resolved.setPreSql(substitute(task.getPreSql(), values));
         resolved.setPostSql(substitute(task.getPostSql(), values));
         resolved.setTargetTable(task.getTargetTable());
-        resolved.setWriteMode(task.getWriteMode());
+        // Legacy rows can have a null write_mode; every other layer treats that as OVERWRITE.
+        // Normalize here so the runner's delete branch cannot silently skip the target DELETE.
+        EtlWriteMode writeMode = task.getWriteModeOrDefault();
+        resolved.setWriteMode(writeMode);
         // The condition only runs inside a range overwrite's DELETE; elsewhere it is copied
         // as typed rather than resolved, so a stale value cannot fail the run.
-        resolved.setRangeCondition(task.getWriteMode() == EtlWriteMode.RANGE_OVERWRITE
+        resolved.setRangeCondition(writeMode == EtlWriteMode.RANGE_OVERWRITE
                 ? substitute(task.getRangeCondition(), values) : task.getRangeCondition());
         resolved.setResumeKeyColumn(task.getResumeKeyColumn());
         resolved.setUpsertKeyColumns(task.getUpsertKeyColumns());
@@ -214,7 +217,7 @@ final class EtlSqlVariables {
         }
         texts.add(task.getPreSql());
         texts.add(task.getPostSql());
-        if (task.getWriteMode() == EtlWriteMode.RANGE_OVERWRITE) {
+        if (task.getWriteModeOrDefault() == EtlWriteMode.RANGE_OVERWRITE) {
             texts.add(task.getRangeCondition());
         }
         return texts;

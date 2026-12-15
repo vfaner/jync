@@ -90,6 +90,22 @@ class EtlRunnerTest {
     }
 
     @Test
+    void legacyTaskWithoutWriteModeOverwritesTheTargetContents() throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT PRIMARY KEY, name VARCHAR(20))",
+                "INSERT INTO src VALUES (1, 'a'), (2, 'b'), (3, 'c')");
+        execute(TARGET_URL, "CREATE TABLE dst (id INT PRIMARY KEY, name VARCHAR(20))",
+                "INSERT INTO dst VALUES (99, 'stale')");
+        EtlTask task = task("SELECT id, name FROM src", "dst", EtlWriteMode.OVERWRITE);
+        task.setWriteMode(null);
+
+        EtlRunResult result = runner.run(task, source, target, connections);
+
+        assertThat(result.success()).isTrue();
+        assertThat(rows("SELECT id, name FROM dst ORDER BY id"))
+                .containsExactly("1|a", "2|b", "3|c");
+    }
+
+    @Test
     void anIdentityTargetColumnIsLeftToTheTarget() throws SQLException {
         execute(SOURCE_URL, "CREATE TABLE src (id INT PRIMARY KEY, name VARCHAR(20))",
                 "INSERT INTO src VALUES (5, 'x')");

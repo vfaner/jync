@@ -1,12 +1,9 @@
 package com.qqmu.jync.service.ai.bridge;
 
 import java.util.ArrayDeque;
-import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -22,6 +19,8 @@ final class ChatBridgeGate {
     private static final long SEEN_TTL_MS = 3_600_000L;
     private static final int VERIFY_FAILURE_LIMIT = 20;
     private static final int MAP_PRUNE_THRESHOLD = 512;
+    /** Hard ceiling for per-key windows; a flood of distinct keys cannot grow them forever. */
+    private static final int MAX_WINDOW_KEYS = 2048;
 
     /** Access-ordered LRU bounded by SEEN_RETENTION; values carry the acceptance timestamp. */
     private final Map<String, Long> seen = Collections.synchronizedMap(
@@ -37,15 +36,16 @@ final class ChatBridgeGate {
 
     /** Exact, comma-separated allowlist match against any of the supplied platform ids. */
     boolean allowed(String configured, String... ids) {
-        if (configured == null || configured.isBlank()) {
+        if (configured == null || configured.isBlank() || ids == null) {
             return false;
         }
-        Set<String> allowed = new HashSet<>();
-        Arrays.stream(configured.split(",")).map(String::trim).filter(s -> !s.isEmpty())
-                .forEach(allowed::add);
-        if (ids != null) {
+        for (String token : configured.split(",")) {
+            String candidate = token.trim();
+            if (candidate.isEmpty()) {
+                continue;
+            }
             for (String id : ids) {
-                if (id != null && allowed.contains(id)) {
+                if (candidate.equals(id)) {
                     return true;
                 }
             }
@@ -69,24 +69,39 @@ final class ChatBridgeGate {
             window.addLast(now);
         }
         if (rateWindows.size() > MAP_PRUNE_THRESHOLD) {
-            purgeWindows(rateWindows);
+            trimWindows(rateWindows);
         }
         return true;
     }
 
-    /** True when this message/event id has already been accepted within the retention window. */
-    boolean duplicate(String id) {
+    /**
+     * Read-only duplicate probe used before the rate-limit check: a platform retry of an
+     * already accepted event must not consume another question slot.
+     */
+    boolean alreadyHandled(String id) {
         if (id == null || id.isBlank()) {
             return false;
         }
         long now = System.currentTimeMillis();
         synchronized (seen) {
             Long previous = seen.get(id);
+            return previous != null && now - previous <= SEEN_TTL_MS;
+        }
+    }
+
+    /** Atomically marks a message/event id as handled; false when it was already claimed. */
+    boolean claim(String id) {
+        if (id == null || id.isBlank()) {
+            return true;
+        }
+        long now = System.currentTimeMillis();
+        synchronized (seen) {
+            Long previous = seen.get(id);
             if (previous != null && now - previous <= SEEN_TTL_MS) {
-                return true;
+                return false;
             }
             seen.put(id, now);
-            return false;
+            return true;
         }
     }
 
@@ -106,9 +121,18 @@ final class ChatBridgeGate {
             window.addLast(now);
         }
         if (verifyFailureWindows.size() > MAP_PRUNE_THRESHOLD) {
-            purgeWindows(verifyFailureWindows);
+            trimWindows(verifyFailureWindows);
         }
         return true;
+    }
+
+    private static void trimWindows(Map<String, ArrayDeque<Long>> windows) {
+        purgeWindows(windows);
+        if (windows.size() > MAX_WINDOW_KEYS) {
+            // Flood of distinct keys inside one window: retaining the heap bound wins over
+            // preserving best-effort throttle state for every key.
+            windows.clear();
+        }
     }
 
     private static void purgeWindows(Map<String, ArrayDeque<Long>> windows) {

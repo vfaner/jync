@@ -406,7 +406,8 @@ public class ConfigExportService {
                 project.getDescription(), project.getSourceDbId(),
                 project.getSourceKindOrDefault(), project.getSourceKafkaId(),
                 project.getTargetDbId(),
-                project.getTargetKind(), project.getTargetRedisId(), project.getTargetKafkaId(),
+                project.getTargetKindOrDefault(), project.getTargetRedisId(),
+                project.getTargetKafkaId(),
                 project.getSyncConfig(),
                 project.getEnabled(), project.getOwnerUsername());
     }
@@ -424,7 +425,7 @@ public class ConfigExportService {
                 task.getBatchId(), task.getSourceSql(),
                 task.getSourceCollection(), task.getSourceFilter(), task.getVariables(),
                 task.getPreSql(),
-                task.getPostSql(), task.getTargetTable(), task.getWriteMode(),
+                task.getPostSql(), task.getTargetTable(), task.getWriteModeOrDefault(),
                 task.getRangeCondition(), task.getResumeKeyColumn(),
                 task.getUpsertKeyColumns(), task.getCronExpression(),
                 task.getEnabled(), task.getTimeoutSeconds(), task.getOwnerUsername());
@@ -448,7 +449,7 @@ public class ConfigExportService {
         return new ConfigPackageDtos.AlertConfigDto(config.isEnabled(), config.getWebhookUrl(),
                 config.getFormat(), config.getCategories(), config.getCooldownMinutes(),
                 config.getLanguage(), config.getEmailEnabled(), config.getSmtpHost(),
-                config.getSmtpPort(), config.getSmtpSecurity(), config.getSmtpUsername(),
+                config.getSmtpPort(), config.smtpSecurityOrDefault(), config.getSmtpUsername(),
                 config.getSmtpPassword(), config.getEmailFrom(), config.getEmailRecipients(),
                 config.getWebhookSignSecret(), config.getWebhookMessageTemplate(),
                 config.getCompletionEvents());

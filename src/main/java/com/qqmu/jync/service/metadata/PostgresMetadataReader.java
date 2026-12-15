@@ -117,9 +117,6 @@ public class PostgresMetadataReader extends GenericMetadataReader {
     }
 
     private ExtensionObjects extensionObjects(Connection conn, String schema) {
-        if (!isPgFamily(conn)) {
-            return ExtensionObjects.EMPTY;
-        }
         String schemaName = schema == null || schema.isBlank() ? "public" : schema;
         java.util.Map<String, ExtensionObjects> pass = passExtensionObjects.get();
         if (pass != null) {
@@ -127,6 +124,12 @@ public class PostgresMetadataReader extends GenericMetadataReader {
             if (cached != null) {
                 return cached;
             }
+        }
+        if (!isPgFamily(conn)) {
+            if (pass != null) {
+                pass.put(schemaName, ExtensionObjects.EMPTY);
+            }
+            return ExtensionObjects.EMPTY;
         }
         ExtensionObjects loaded = readExtensionObjects(conn, schemaName);
         if (pass != null) {

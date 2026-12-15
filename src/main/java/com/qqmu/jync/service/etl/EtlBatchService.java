@@ -664,7 +664,7 @@ public class EtlBatchService {
                     String keys = mode == EtlWriteMode.UPSERT
                             ? upsertKeysFor(sourceTableOf(member), sharedKeys, derivedKeys)
                             : member.getUpsertKeyColumns();
-                    boolean modeChanged = member.getWriteMode() != mode;
+                    boolean modeChanged = member.getWriteModeOrDefault() != mode;
                     // Case/space-only differences are the same key list at run time, so they
                     // must not cost the table its checkpoint and run counter.
                     boolean keysChanged = mode == EtlWriteMode.UPSERT

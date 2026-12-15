@@ -127,7 +127,7 @@ public class EtlStatusTool implements ReadOnlyTool {
         out.put("cron", task.getCronExpression());
         out.put("scheduleMode", scheduleMode(task));
         out.put("batchId", task.getBatchId());
-        out.put("writeMode", task.getWriteMode() == null ? null : task.getWriteMode().name());
+        out.put("writeMode", task.getWriteModeOrDefault().name());
         out.put("targetKind", targetKind(task));
         out.put("target", targetName(task));
         out.put("targetTable", task.getTargetTable());

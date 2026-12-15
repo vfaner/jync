@@ -14,6 +14,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.Project;
+import com.qqmu.jync.model.SyncTargetKind;
 import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.service.connection.DataSourceManager;
@@ -54,5 +55,21 @@ class SequenceAlignmentServiceTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("error.sequenceAlign.unsupported");
         verifyNoInteractions(contextFactory, dataSourceManager, stateWriter);
+    }
+
+    @Test
+    void nonJdbcTargetKindIsRefusedBeforeResolvingDatabaseConfigs() {
+        Project project = new Project();
+        project.setId(1L);
+        project.setSourceDbId(2L);
+        project.setTargetDbId(3L);
+        project.setTargetKind(SyncTargetKind.KAFKA);
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(project));
+
+        assertThatThrownBy(() -> service().alignProject(1L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.sequenceAlign.unsupported");
+        verifyNoInteractions(databaseConfigRepository, contextFactory, dataSourceManager,
+                stateWriter);
     }
 }

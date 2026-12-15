@@ -76,4 +76,26 @@ class ReadOnlyChatAnswererTest {
         assertThat(reply).endsWith("\nai.bridge.writeBlocked");
         assertThat(reply.length()).isLessThanOrEqualTo(ReadOnlyChatAnswerer.MAX_REPLY_CHARS);
     }
+
+    @Test
+    void aLongReadOnlyAnswerIsTruncatedWithinTheReplyLimit() {
+        SupportAssistantService assistant = mock(SupportAssistantService.class);
+        SupportToolRegistry tools = mock(SupportToolRegistry.class);
+        MessageSource messages = mock(MessageSource.class);
+        when(messages.getMessage(anyString(), any(), any(Locale.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+        doAnswer(invocation -> {
+            SupportSink sink = invocation.getArgument(3);
+            sink.delta("x".repeat(3_500));
+            sink.done();
+            return null;
+        }).when(assistant).askWithToolFilter(any(), anyString(), any(SupportChatRequest.class),
+                any(SupportSink.class), any(), any(Predicate.class));
+        ReadOnlyChatAnswerer answerer = new ReadOnlyChatAnswerer(assistant, tools, messages);
+
+        String reply = answerer.answer("feishu", "ou_1", "详细说明");
+
+        assertThat(reply.length()).isLessThanOrEqualTo(ReadOnlyChatAnswerer.MAX_REPLY_CHARS);
+        assertThat(reply).endsWith("…");
+    }
 }

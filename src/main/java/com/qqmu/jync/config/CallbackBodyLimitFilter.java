@@ -1,6 +1,7 @@
 package com.qqmu.jync.config;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -54,8 +55,10 @@ public class CallbackBodyLimitFilter extends OncePerRequestFilter {
 
         @Override
         public java.io.BufferedReader getReader() throws IOException {
-            return new java.io.BufferedReader(
-                    new java.io.InputStreamReader(getInputStream(), getCharacterEncoding()));
+            String encoding = getCharacterEncoding();
+            return new java.io.BufferedReader(encoding == null
+                    ? new java.io.InputStreamReader(getInputStream(), StandardCharsets.UTF_8)
+                    : new java.io.InputStreamReader(getInputStream(), encoding));
         }
 
         @Override

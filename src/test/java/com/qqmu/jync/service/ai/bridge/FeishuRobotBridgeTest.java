@@ -167,11 +167,14 @@ class FeishuRobotBridgeTest {
                 .toString().getBytes(StandardCharsets.UTF_8);
         byte[] second = eventNode("ev-b", "om_b", "oc_1", "ou_1", "二")
                 .toString().getBytes(StandardCharsets.UTF_8);
+        byte[] third = eventNode("ev-c", "om_c", "oc_1", "ou_1", "三")
+                .toString().getBytes(StandardCharsets.UTF_8);
 
         assertThat(bridge.process(first, null, null, null).outcome().accepted()).isTrue();
         assertThat(bridge.process(first, null, null, null).outcome().reason())
                 .isEqualTo("duplicate");
-        assertThat(bridge.process(second, null, null, null).outcome().reason())
+        assertThat(bridge.process(second, null, null, null).outcome().accepted()).isTrue();
+        assertThat(bridge.process(third, null, null, null).outcome().reason())
                 .isEqualTo("rate-limited");
         verify(api).sendText("cli_app", "app-secret", "oc_1", "ai.bridge.rateLimited");
 
@@ -192,8 +195,6 @@ class FeishuRobotBridgeTest {
         }).when(feedback).submit(any(Runnable.class));
         FeishuRobotBridge busy = new FeishuRobotBridge(settings, answerer, api,
                 rejecting, feedback);
-        byte[] third = eventNode("ev-c", "om_c", "oc_1", "ou_1", "三")
-                .toString().getBytes(StandardCharsets.UTF_8);
         assertThat(busy.process(third, null, null, null).outcome().reason())
                 .isEqualTo("busy");
         verify(api).sendText("cli_app", "app-secret", "oc_1", "ai.bridge.busy");

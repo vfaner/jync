@@ -7,6 +7,7 @@ import java.util.HexFormat;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.regex.Pattern;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.IvParameterSpec;
@@ -68,6 +69,8 @@ public class FeishuRobotBridge {
             return new CallbackResult(null, null, outcome);
         }
     }
+
+    private static final Pattern MENTION_TOKEN = Pattern.compile("@_user_\\d+\\s*");
 
     private final FeishuBridgeSettings settings;
     private final ReadOnlyChatAnswerer answerer;
@@ -307,7 +310,7 @@ public class FeishuRobotBridge {
                 }
             }
         }
-        return cleaned.replaceAll("@_user_\\d+\\s*", "").trim();
+        return MENTION_TOKEN.matcher(cleaned).replaceAll("").trim();
     }
 
     private static String text(JsonNode node, String field) {
@@ -329,12 +332,16 @@ public class FeishuRobotBridge {
                     message.chatId(), message.openId(), message.userId());
             return Outcome.no("not-allowed");
         }
+        if (gate.alreadyHandled(message.eventId())) {
+            log.debug("Feishu retry ignored: eventId={}", message.eventId());
+            return Outcome.no("duplicate");
+        }
         if (!gate.withinRate(message.chatId(), snapshot.rateLimitPerMinute())) {
             log.info("Feishu question throttled: chatId={}", message.chatId());
             sendFeedback(message, snapshot, "ai.bridge.rateLimited");
             return Outcome.no("rate-limited");
         }
-        if (gate.duplicate(message.eventId())) {
+        if (!gate.claim(message.eventId())) {
             log.debug("Feishu retry ignored: eventId={}", message.eventId());
             return Outcome.no("duplicate");
         }
