@@ -9,7 +9,7 @@ v2.7.4 集中优化全量与日志 CDC：非空目标暂存合并、MySQL LOAD D
 - **全量快路径扩展**：非空目标暂存合并支持 PostgreSQL / KingbaseES / MySQL / Oracle / 达梦 / SQL Server，默认开启并失败自动回落；MySQL 空目标支持 `LOAD DATA LOCAL INFILE`（含二进制列与流式大字段）；PG COPY / SQL Server BulkCopy 支持流式大字段按上限物化；新增首次全量可选删除/重建非唯一二级索引（`sync.full-load-drop-indexes`，默认关闭）。
 - **CDC 引擎与传输**：金仓新增 `syslogical_output` 二进制插件与自动探测/回退，独立源连接每 6 次 peek 轮换规避 `out of relcacheCallbackList slots`；PostgreSQL 新增 pgoutput、publication 自动维护、`START_REPLICATION` 流式复制（opt-in）及任务级「PostgreSQL 高级设置」。
 - **CDC 吞吐**：PG / MySQL / SQL Server / LogMiner / YStream 支持跨源事务分组提交（当前默认开启）；直连 JDBC 目标支持运行期连接复用与按表并行回放（默认 2 worker、同表保序、外键预检、失败顺序回退与冷却）；新增 `sync.cdc.apply-batch-size`（默认 2000）。
-- **序列对齐（切换前）**：任务详情新增「对齐序列」，按已选表将目标序列推进到源端当前值，只前进不回退、不改表数据，每个 schema 一次目录查询，不进入 CDC 热路径；当前支持 PostgreSQL/金仓同族源和目标。
+- **序列对齐（切换前）**：任务详情新增「对齐序列」，按已选表将目标序列推进到源端当前值，只前进不回退、不改表数据，每个 schema 一次目录查询，不进入 CDC 热路径；状态按 100 个序列一批读取、失败自动回退逐个核对，当前支持 PostgreSQL/金仓同族源和目标。
 - **元数据与观测**：PG 系（含金仓）自动过滤 `sys_stat_statements` 等扩展对象；扩充 CDC 状态面板（并行回放、回退原因、Top5 慢表、源库槽位/滞留 WAL/延迟告警、长事务与慢目标诊断）；支持停用 PG 任务按小时自动释放复制槽与孤儿槽清理。
 - **告警、界面与 AI**：重复提醒支持仅首次+恢复及长故障退避；Webhook 队列有界并短暂重试；新增磁盘空间不足、迁移失败/完成通知；上千张表页面渲染与轮询优化；登录片段重定向修复；AI 助手新增类型映射工具与知识库更新；钉钉机器人改为显式只读工具标记并补充限流/忙碌提示，新增飞书机器人只读问答（事件验签/解密、tenant_access_token 回复、白名单/限流/去重）。
 
@@ -20,6 +20,8 @@ v2.7.4 集中优化全量与日志 CDC：非空目标暂存合并、MySQL LOAD D
 - **CDC 与全量正确性**：修复 SQL Server 多捕获实例共享预算、MySQL 分组失败毒化与混合字符集、PG 绑定刷新/部分 TOAST 更新/主键变更、YStream checkpoint、DATE 光标同日漏读、空表探测缓存、暂存 latch 与续跑边界校验；Oracle 26ai LONG 元数据、CDB 挖掘权限与 APPEND_VALUES 修复。
 - **金仓/PostgreSQL 与日志**：修复系统扩展对象基线失败与部分唯一索引冲突误报；`PARSE_STRIKE_OUT` 带出最后失败原因并中文化；金仓 `test_decoding` 序列 `nextval()` 行静默忽略；无主键表无法映射 WARN 每表周期仅提示一次；健康检查 Hikari 重复 INFO/WARN 降噪；源库槽统计只统计当前数据库并排除当前轮询槽；唯一约束冲突中文诊断提示检查部分唯一索引/重复行/主键变更。
 - **安全与配置**：修复 MFA 已登录会话绕过验证注册、用户改名遗漏工作流/API Token/Webhook 归属、降权后旧会话仍有效、AI Provider 并发覆盖、配置包/诊断脱敏遗漏等；连接与空间错误提示中文化并点名连接身份。
+- **ETL 与自动同步**：历史 ETL 任务 `write_mode` 为空时按 `OVERWRITE` 处理，修复重跑不清理目标旧数据；自动同步新增表只自动加入有主键基表，无主键表跳过并在日志/变更日志提示一次，元数据读取失败下一轮重试。
+- **机器人回调**：钉钉/飞书回调先去重再计入限流，重复重试不再消耗提问额度；限流与验签失败窗口增加硬上限；只读回答截断不超过 3000 字符。
 
 ## 优化
 

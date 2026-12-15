@@ -35,7 +35,7 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
-    image: jync:2.7.3
+    image: jync:2.7.4
     container_name: jync-postgres
     restart: unless-stopped
     depends_on:
