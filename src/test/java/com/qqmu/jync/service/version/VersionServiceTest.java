@@ -637,17 +637,34 @@ class VersionServiceTest {
     }
 
     @Test
-    void clickCheckStaysSilentWhenBothMirrorsFail() {
+    void clickCheckFallsBackToOfficialSiteWhenBothMirrorsFail() {
         SourceAwareFakeFeed feed = new SourceAwareFakeFeed()
                 .fail(Source.GITHUB, new HttpTimeoutException("github slow"))
-                .fail(Source.GITEE, new HttpTimeoutException("gitee slow"));
+                .fail(Source.GITEE, new ReleaseFeed.RateLimitedException(Source.GITEE, 403))
+                .answer(Source.SITE,
+                        release("v1.7.10", "https://jync.qqmu.com/changelog.html", ""));
+        VersionService.UpdateCheck check =
+                new VersionService(() -> "1.7.9", feed, feed, true).checkNow();
+
+        assertThat(check.checked()).isTrue();
+        assertThat(check.updateAvailable()).isTrue();
+        assertThat(check.latestVersion()).isEqualTo("1.7.10");
+        assertThat(feed.calls).containsExactly(Source.GITHUB, Source.GITEE, Source.SITE);
+    }
+
+    @Test
+    void clickCheckStaysSilentWhenAllSourcesFail() {
+        SourceAwareFakeFeed feed = new SourceAwareFakeFeed()
+                .fail(Source.GITHUB, new HttpTimeoutException("github slow"))
+                .fail(Source.GITEE, new HttpTimeoutException("gitee slow"))
+                .fail(Source.SITE, new HttpTimeoutException("site slow"));
         VersionService.UpdateCheck check =
                 new VersionService(() -> "1.7.9", feed, feed, true).checkNow();
 
         assertThat(check.checked()).isFalse();
         assertThat(check.updateAvailable()).isFalse();
         assertThat(check.latestVersion()).isNull();
-        assertThat(feed.calls).containsExactly(Source.GITHUB, Source.GITEE);
+        assertThat(feed.calls).containsExactly(Source.GITHUB, Source.GITEE, Source.SITE);
     }
 
     @Test
@@ -727,6 +744,8 @@ class VersionServiceTest {
         assertThat(VersionService
                 .trustedReleaseUrl("https://gitee.com/o/r/releases/tag/v1"))
                 .isEqualTo("https://gitee.com/o/r/releases/tag/v1");
+        assertThat(VersionService.trustedReleaseUrl("https://jync.qqmu.com/changelog.html"))
+                .isEqualTo("https://jync.qqmu.com/changelog.html");
         assertThat(VersionService.trustedReleaseUrl("javascript:alert(1)")).isNull();
         assertThat(VersionService.trustedReleaseUrl("http://github.com/o/r")).isNull();
         assertThat(VersionService.trustedReleaseUrl("http://gitee.com/o/r")).isNull();

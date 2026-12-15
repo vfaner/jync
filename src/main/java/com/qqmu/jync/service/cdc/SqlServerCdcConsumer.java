@@ -136,6 +136,8 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
     private boolean ddlHighWaterKnown;
     private long lastFallbackBindingRefreshAtMs;
     private List<CaptureInstance> cachedCaptureInstances = List.of();
+    /** Capture instances that hit their fair-share row budget last cycle. */
+    private final Set<String> cutCaptureInstances = new HashSet<>();
     private final Set<String> knownCaptureInstances = new HashSet<>();
     /** Capture instance → start_lsn; a change means the instance was re-created. */
     private final Map<String, String> knownCaptureInstanceStarts = new HashMap<>();
@@ -375,6 +377,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 // 重放同一笔事务;修复没成功才停机,并把修复给出的原因带进 ERROR。
                 CdcTargetRepairService.Outcome repair = CdcTargetRepairGate.attempt(
                         targetRepair, ctx, failure, stats);
+                boolean repairDeferred = false;
                 if (repair != null) {
                     if (repair.repaired()) {
                         applyFailures.set(0);
@@ -383,18 +386,22 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                                 + " same LSN", projectId, repair.detail());
                         continue;
                     }
-                    if (!lock.renew()) {
-                        log.warn("SQLServer CDC consumer for project {} stopping: lease lost"
-                                + " (a takeover owns the position); not parking the shared task",
-                                projectId);
-                        stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
-                                ChangeType.INFO, "SQLServer CDC stopped: lease lost", true, 0L);
+                    if (repair.status() == CdcTargetRepairService.Status.DEFERRED) {
+                        repairDeferred = true;
+                    } else {
+                        if (!lock.renew()) {
+                            log.warn("SQLServer CDC consumer for project {} stopping: lease lost"
+                                    + " (a takeover owns the position); not parking the shared task",
+                                    projectId);
+                            stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
+                                    ChangeType.INFO, "SQLServer CDC stopped: lease lost", true, 0L);
+                            break;
+                        }
+                        fatalStop(projectId, new SQLException("targeted repair "
+                                + repair.status() + ": " + repair.detail()),
+                                CdcFailureClassifier.Kind.TARGET_TABLE_MISSING);
                         break;
                     }
-                    fatalStop(projectId, new SQLException("targeted repair "
-                            + repair.status() + ": " + repair.detail()),
-                            CdcFailureClassifier.Kind.TARGET_TABLE_MISSING);
-                    break;
                 }
                 // A transaction the buffer limit refused is retried once the limit is
                 // raised, provided the heap can afford it; the watermark never advanced,
@@ -407,7 +414,8 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                             ChangeType.INFO, escalationNote, true, 0L);
                     continue;
                 }
-                if (kind != CdcFailureClassifier.Kind.TRANSIENT || applyStrikeOut()) {
+                if (!repairDeferred
+                        && (kind != CdcFailureClassifier.Kind.TRANSIENT || applyStrikeOut())) {
                     if (!lock.renew()) {
                         log.warn("SQLServer CDC consumer for project {} stopping: lease lost"
                                 + " (a takeover owns the position); not parking the shared task",
@@ -711,7 +719,17 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         // earliest stop across capture instances wins (re-reading another instance's already
         // applied interval is idempotent, skipping an unscanned one is loss).
         String boundedTo = maxLsn;
-        for (CaptureInstance ci : instances) {
+        // Scan instances that did not hit their slice first. A quiet/empty instance then
+        // consumes nothing, leaving the whole shared budget to the busy instances at the
+        // end of the order; when every instance is cut the order stays fair-share.
+        List<CaptureInstance> scanOrder = new ArrayList<>(instances);
+        if (!cutCaptureInstances.isEmpty()) {
+            scanOrder.sort(java.util.Comparator.comparingInt(ci ->
+                    cutCaptureInstances.contains(ci.captureInstance) ? 1 : 0));
+        }
+        Set<String> cutNow = new HashSet<>();
+        for (int index = 0; index < scanOrder.size(); index++) {
+            CaptureInstance ci = scanOrder.get(index);
             // A stop landing between CIs makes the shared fold partial just as surely as one
             // landing mid-ResultSet: a transaction spanning tables only a later CI scans
             // would be missing rows. Do not start another scan, and (checked again below)
@@ -719,22 +737,20 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             if (!running || Thread.currentThread().isInterrupted()) {
                 return out;
             }
-            if (budget.spent()) {
-                // The shared budget was used up by an earlier capture instance. Entering
-                // this scan would stop on its very first row with no transaction seen and
-                // return the incoming from_lsn, lowering boundedTo below every folded
-                // transaction — the flush loop then commits nothing, the watermark does not
-                // move, and the same 100k-row window repeats forever. Leave these instances
-                // unscanned; boundedTo already points at the last complete transaction.
-                break;
-            }
+            // Each instance gets a fair slice of what is left, with at least one row's
+            // allowance so a huge transaction in an earlier instance cannot leave the
+            // remaining ones unscanned (which would let the watermark advance past their
+            // changes). Every slice still stops only at a complete transaction boundary.
+            int remainingInstances = scanOrder.size() - index;
+            long share = budget.remaining() / remainingInstances;
+            RowBudget ciBudget = budget.slice(Math.max(1L, share));
             // from_lsn is INCLUSIVE — pass fn_cdc_increment_lsn to skip the watermark
             // transaction we already applied on the previous cycle. The persisted value
             // remains fromLsn; only the SQL interval shifts.
             String scanEnd = null;
             try {
                 scanEnd = scanCi(conn, ci, changesSql(ci.captureInstance), fromLsn, maxLsn,
-                        fold, out, budget);
+                        fold, out, ciBudget);
             } catch (SQLException e) {
                 // SQL Server error 22054 == "an invalid LSN was specified for the capture
                 // instance": the @from_lsn we passed is BELOW this CI's valid range. It
@@ -799,8 +815,11 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                                 + " if needed", ci.captureInstance, ci.startLsn, fromLsn,
                                 clampTo, fromLsn, clampTo);
                         scanEnd = scanCi(conn, ci, changesSqlInclusive(ci.captureInstance),
-                                clampTo, maxLsn, fold, out, budget);
+                                clampTo, maxLsn, fold, out, ciBudget);
                         boundedTo = earlierLsn(boundedTo, scanEnd);
+                        if (scanEnd != null) {
+                            cutNow.add(ci.captureInstance);
+                        }
                         continue;
                     }
                     if (minLsn == null) {
@@ -837,7 +856,12 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 throw e;
             }
             boundedTo = earlierLsn(boundedTo, scanEnd);
+            if (scanEnd != null) {
+                cutNow.add(ci.captureInstance);
+            }
         }
+        cutCaptureInstances.clear();
+        cutCaptureInstances.addAll(cutNow);
         if (lastScannedTxLsn != null) {
             recordTxLag(conn, lastScannedTxLsn);
             lastScannedTxLsn = null;
@@ -968,9 +992,36 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
     /** Row budget shared by every capture instance of one drain; 0 configured = unlimited. */
     private static final class RowBudget {
         private long remaining;
-        RowBudget(long rows) { this.remaining = rows <= 0 ? Long.MAX_VALUE : rows; }
+        private final RowBudget parent;
+
+        RowBudget(long rows) {
+            this(rows <= 0 ? Long.MAX_VALUE : rows, null);
+        }
+
+        private RowBudget(long remaining, RowBudget parent) {
+            this.remaining = Math.max(0L, remaining);
+            this.parent = parent;
+        }
+
+        /** A per-capture-instance slice; consuming it also charges the shared budget. */
+        RowBudget slice(long maxRows) {
+            return new RowBudget(maxRows, this);
+        }
+
+        long remaining() {
+            return remaining;
+        }
+
         boolean spent() { return remaining <= 0; }
-        void consume() { if (remaining > 0) { remaining--; } }
+
+        void consume() {
+            if (remaining > 0) {
+                remaining--;
+                if (parent != null) {
+                    parent.consume();
+                }
+            }
+        }
     }
 
     private String scanCi(Connection conn, CaptureInstance ci, String sql, String fromBind,
@@ -1032,11 +1083,10 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                     String startLsn = rs.getString(1);
                     if (!startLsn.equals(currentTx)) {
                         if (budget.spent()) {
-                            // The budget is shared across capture instances. This instance
-                            // may start with it already spent: `currentTx` is null then, and
-                            // returning null would claim the WHOLE window was read, letting
-                            // the drain advance the watermark past rows this instance never
-                            // scanned. Bound at the incoming from_lsn instead.
+                            // Stop at the last complete transaction so the next cycle
+                            // resumes there. If no complete transaction was read, bound at
+                            // the incoming from_lsn rather than claiming the whole window
+                            // was consumed.
                             resumeAt = currentTx != null ? currentTx : fromBind;
                             break;
                         }

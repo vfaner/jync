@@ -38,6 +38,11 @@ final class EtlUpsertIndexes {
      * emulation is always correct at the cost of one extra statement per row.
      */
     static boolean coversKeys(Connection target, String targetName, List<String> keyColumns) {
+        return coversKeys(target, targetName, keyColumns, null);
+    }
+
+    static boolean coversKeys(Connection target, String targetName, List<String> keyColumns,
+                              com.qqmu.jync.model.DatabaseType targetType) {
         if (keyColumns.isEmpty()) {
             return false;
         }
@@ -55,10 +60,19 @@ final class EtlUpsertIndexes {
             // one — native upsert then runs against a table without the constraint
             // (PostgreSQL rejects it outright).
             String schema = null;
+            boolean mysqlFamily = targetType != null
+                    && targetType.getFamily() == com.qqmu.jync.model.DatabaseType.DialectFamily.MYSQL;
             if (qualifier == null || qualifier.isBlank()) {
                 // Unqualified: the name resolves in the connection's own schema. A driver
                 // without getSchema() support answers null, leaving the old behaviour.
                 schema = connectionSchema(target);
+            } else if (mysqlFamily) {
+                // MySQL has no schemas: the qualifier is another DATABASE, which belongs in
+                // the JDBC catalog argument. Treating it as a schema made Connector/J fall
+                // back to the connection's current database and could read a same-named
+                // table's unique index there (false "covered" -> native upsert duplicates).
+                catalog = qualifier;
+                schema = null;
             } else if (catalog != null && !qualifier.equalsIgnoreCase(catalog)) {
                 // The qualifier is not the catalog this connection reports, so it is a
                 // schema (PostgreSQL, Oracle, SQL Server) — the same rule executionSchema
@@ -66,8 +80,7 @@ final class EtlUpsertIndexes {
                 schema = qualifier;
             } else {
                 // ``db.table`` where the qualifier IS the connection's catalog (or the
-                // driver reports none): MySQL's schema-free form, where the qualifier
-                // belongs in the catalog argument, as before.
+                // driver reports none): the original behaviour.
                 catalog = qualifier;
             }
             Map<String, Set<String>> columnsByIndex = new HashMap<>();

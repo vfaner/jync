@@ -85,8 +85,16 @@ public class SecurityPolicyService {
                 boolValue(KEY_AUDIT_CHAIN, false),
                 boolValue(KEY_FORWARD, false),
                 value(KEY_FORWARD_TARGET, ""),
-                value(KEY_FORWARD_PROTOCOL, "udp").toLowerCase(Locale.ROOT),
+                protocol(value(KEY_FORWARD_PROTOCOL, "udp")),
                 mfa(value(KEY_MFA, "off")));
+    }
+
+    private static String protocol(String raw) {
+        String value = raw == null ? "udp" : raw.trim().toLowerCase(Locale.ROOT);
+        return switch (value) {
+            case "tcp", "http" -> value;
+            default -> "udp";
+        };
     }
 
     private String value(String key, String fallback) {

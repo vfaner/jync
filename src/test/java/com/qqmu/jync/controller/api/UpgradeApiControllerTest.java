@@ -47,10 +47,10 @@ class UpgradeApiControllerTest {
     }
 
     @Test
-    void startWithoutASourceDefaultsToTheGiteeMirror() throws Exception {
+    void startWithoutASourceDefaultsToTheOfficialSite() throws Exception {
         mvc.perform(post("/api/upgrade/start").with(csrf()))
                 .andExpect(status().isOk());
-        verify(upgradeService).start("GITEE");
+        verify(upgradeService).start("SITE");
     }
 
     @Test
@@ -130,14 +130,14 @@ class UpgradeApiControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.message").value(
                         "获取最新版本失败: Gitee 拒绝了匿名请求（HTTP 403，通常是匿名调用限流）"
-                                + "。请切换下载源，或稍后重试"));
+                                + "。请切换下载源（官网直链 / GitHub）或稍后重试"));
 
         mvc.perform(get("/api/upgrade/status").param("lang", "en"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.message").value(
                         "Could not fetch the latest version: Gitee refused the anonymous API"
-                                + " request (HTTP 403, usually rate limiting). Choose the other"
-                                + " download source or try again later"));
+                                + " request (HTTP 403, usually rate limiting). Choose another"
+                                + " source (Official site / GitHub) or try again later"));
     }
 
     @Test

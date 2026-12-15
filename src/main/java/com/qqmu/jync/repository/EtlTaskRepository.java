@@ -29,14 +29,27 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
         String getName();
     }
 
+    /**
+     * ETL tasks that read or write a database connection. A Kafka target stores a
+     * KafkaTarget id in {@code targetDbId}; the id spaces are independent, so only JDBC
+     * targets count on the target side.
+     */
+    @Query("select t from EtlTask t where t.sourceDbId = :id"
+            + " or ((t.targetKind is null or t.targetKind <> :kafka) and t.targetDbId = :id)")
+    List<EtlTask> findUsingConnection(@Param("id") Long id,
+                                      @Param("kafka") com.qqmu.jync.model.EtlTargetKind kafka);
+
     @Query("select t.id as id, t.name as name from EtlTask t order by t.name")
     List<NameOption> findNameOptions();
 
     /** Change-log name filter: fuzzy match, id+name only (the list may be long). */
+    default List<NameOption> findNameOptionsByNameContaining(String name) {
+        return findNameOptionsByNamePattern(LikePatterns.contains(name));
+    }
+
     @Query("select t.id as id, t.name as name from EtlTask t "
-            + "where lower(t.name) like lower(concat('%', cast(:name as string), '%')) "
-            + "order by t.name")
-    List<NameOption> findNameOptionsByNameContaining(@Param("name") String name);
+            + "where lower(t.name) like :pattern order by t.name")
+    List<NameOption> findNameOptionsByNamePattern(@Param("pattern") String pattern);
 
     @Query("select t.id as id, t.name as name from EtlTask t where t.id in :ids")
     List<NameOption> findNameOptionsByIdIn(@Param("ids") List<Long> ids);
@@ -60,8 +73,13 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
      * {@code status} is ALL / MANUAL / ENABLED / DISABLED / RUNNING; RUNNING matches the ids
      * this node or another node currently holds.
      */
+    default List<EtlTaskListRow> searchStandalone(String q, String status,
+                                                   List<Long> runningIds, Pageable pageable) {
+        return searchStandaloneByPattern(LikePatterns.contains(q), status, runningIds, pageable);
+    }
+
     @Query("select new com.qqmu.jync.repository.EtlTaskListRow(t.id, t.name, t.description, t.batchId, t.sourceDbId, t.targetDbId, t.targetKind, t.targetTable, t.writeMode, t.cronExpression, t.enabled, t.lastRunTime, t.lastRunSuccess, t.lastRunResult, t.ownerUsername) from EtlTask t where t.batchId is null "
-            + "and (:q is null or lower(t.name) like lower(concat('%', cast(:q as string), '%'))) "
+            + "and lower(t.name) like :pattern "
             + "and (:status = 'ALL' "
             + " or (:status = 'MANUAL' and (t.cronExpression is null or coalesce(length(trim(t.cronExpression)), 0) = 0)) "
             + " or (:status = 'ENABLED' and t.enabled = true "
@@ -70,12 +88,17 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
             + "     and t.cronExpression is not null and coalesce(length(trim(t.cronExpression)), 0) > 0) "
             + " or (:status = 'RUNNING' and t.id in :runningIds)) "
             + "order by t.id desc")
-    List<EtlTaskListRow> searchStandalone(@Param("q") String q, @Param("status") String status,
-                                          @Param("runningIds") List<Long> runningIds,
-                                          Pageable pageable);
+    List<EtlTaskListRow> searchStandaloneByPattern(@Param("pattern") String pattern,
+                                                   @Param("status") String status,
+                                                   @Param("runningIds") List<Long> runningIds,
+                                                   Pageable pageable);
+
+    default long countStandalone(String q, String status, List<Long> runningIds) {
+        return countStandaloneByPattern(LikePatterns.contains(q), status, runningIds);
+    }
 
     @Query("select count(t) from EtlTask t where t.batchId is null "
-            + "and (:q is null or lower(t.name) like lower(concat('%', cast(:q as string), '%'))) "
+            + "and lower(t.name) like :pattern "
             + "and (:status = 'ALL' "
             + " or (:status = 'MANUAL' and (t.cronExpression is null or coalesce(length(trim(t.cronExpression)), 0) = 0)) "
             + " or (:status = 'ENABLED' and t.enabled = true "
@@ -83,22 +106,31 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
             + " or (:status = 'DISABLED' and t.enabled = false "
             + "     and t.cronExpression is not null and coalesce(length(trim(t.cronExpression)), 0) > 0) "
             + " or (:status = 'RUNNING' and t.id in :runningIds))")
-    long countStandalone(@Param("q") String q, @Param("status") String status,
-                         @Param("runningIds") List<Long> runningIds);
+    long countStandaloneByPattern(@Param("pattern") String pattern,
+                                  @Param("status") String status,
+                                  @Param("runningIds") List<Long> runningIds);
 
     long countByBatchId(Long batchId);
 
     /** Expanded members filtered by name or target table; sorting is applied through Pageable. */
-    @Query("select new com.qqmu.jync.repository.EtlTaskListRow(t.id, t.name, t.description, t.batchId, t.sourceDbId, t.targetDbId, t.targetKind, t.targetTable, t.writeMode, t.cronExpression, t.enabled, t.lastRunTime, t.lastRunSuccess, t.lastRunResult, t.ownerUsername) from EtlTask t where t.batchId = :batchId and (:q is null "
-            + "or lower(t.name) like lower(concat('%', cast(:q as string), '%')) "
-            + "or lower(t.targetTable) like lower(concat('%', cast(:q as string), '%')))")
-    List<EtlTaskListRow> searchMembers(@Param("batchId") Long batchId, @Param("q") String q,
-                                       Pageable pageable);
+    default List<EtlTaskListRow> searchMembers(Long batchId, String q, Pageable pageable) {
+        return searchMembersByPattern(batchId, LikePatterns.contains(q), pageable);
+    }
 
-    @Query("select count(t) from EtlTask t where t.batchId = :batchId and (:q is null "
-            + "or lower(t.name) like lower(concat('%', cast(:q as string), '%')) "
-            + "or lower(t.targetTable) like lower(concat('%', cast(:q as string), '%')))")
-    long countMembers(@Param("batchId") Long batchId, @Param("q") String q);
+    @Query("select new com.qqmu.jync.repository.EtlTaskListRow(t.id, t.name, t.description, t.batchId, t.sourceDbId, t.targetDbId, t.targetKind, t.targetTable, t.writeMode, t.cronExpression, t.enabled, t.lastRunTime, t.lastRunSuccess, t.lastRunResult, t.ownerUsername) from EtlTask t where t.batchId = :batchId and ("
+            + "(lower(t.name) like :pattern or lower(t.targetTable) like :pattern))")
+    List<EtlTaskListRow> searchMembersByPattern(@Param("batchId") Long batchId,
+                                                @Param("pattern") String pattern,
+                                                Pageable pageable);
+
+    default long countMembers(Long batchId, String q) {
+        return countMembersByPattern(batchId, LikePatterns.contains(q));
+    }
+
+    @Query("select count(t) from EtlTask t where t.batchId = :batchId and ("
+            + "(lower(t.name) like :pattern or lower(t.targetTable) like :pattern))")
+    long countMembersByPattern(@Param("batchId") Long batchId,
+                               @Param("pattern") String pattern);
 
     /** The "N tables" badge for the visible batch cards, in one grouped query. */
     interface BatchMemberCount {

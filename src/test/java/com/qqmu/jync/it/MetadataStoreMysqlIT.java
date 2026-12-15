@@ -8,17 +8,31 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
 
 import javax.sql.DataSource;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
+
+import com.qqmu.jync.model.AuditAction;
+import com.qqmu.jync.model.ConnectionRole;
+import com.qqmu.jync.repository.ApiTokenRepository;
+import com.qqmu.jync.repository.AppUserRepository;
+import com.qqmu.jync.repository.AuditEventRepository;
+import com.qqmu.jync.repository.DatabaseConfigRepository;
+import com.qqmu.jync.repository.EtlBatchRepository;
+import com.qqmu.jync.repository.EtlTaskRepository;
+import com.qqmu.jync.repository.EtlWorkflowRepository;
+import com.qqmu.jync.repository.ProjectRepository;
 
 /**
  * 元数据库换成真实 MySQL 时的启动与读写契约。
@@ -54,6 +68,30 @@ class MetadataStoreMysqlIT extends AbstractMetadataStoreIT {
 
     @Autowired
     private DataSource mysqlDataSource;
+
+    @Autowired
+    private AppUserRepository appUsers;
+
+    @Autowired
+    private ApiTokenRepository apiTokens;
+
+    @Autowired
+    private AuditEventRepository auditEvents;
+
+    @Autowired
+    private DatabaseConfigRepository databaseConfigs;
+
+    @Autowired
+    private EtlTaskRepository etlTasks;
+
+    @Autowired
+    private EtlBatchRepository etlBatches;
+
+    @Autowired
+    private EtlWorkflowRepository etlWorkflows;
+
+    @Autowired
+    private ProjectRepository projects;
 
     @DynamicPropertySource
     static void datasource(DynamicPropertyRegistry registry) {
@@ -110,6 +148,70 @@ class MetadataStoreMysqlIT extends AbstractMetadataStoreIT {
         assertThat(narrow.toString().trim())
                 .as("tinytext 装不下一份真实同步配置，任何元数据列都不该停在 255 字节")
                 .isEmpty();
+    }
+
+    /**
+     * 旧版 MySQL 元数据库的表常是 {@code utf8mb4_unicode_ci}，而连接默认排序规则是
+     * {@code utf8mb4_0900_ai_ci}。HQL 里对参数做 {@code CAST(? AS CHAR)} 或 {@code lower(?)}
+     * 会让 MySQL 以 IMPLICIT 级别参与 LIKE 比较，直接报 error 1267，页面整页 500。
+     *
+     * <p>这里把所有元数据表临时转成旧排序规则，再逐个执行各页面的名称搜索入口，确保
+     * 查询不再把连接排序规则带进 LIKE 的另一侧。
+     */
+    @Test
+    void nameSearchesSurviveLegacyUnicodeCiTables() throws Exception {
+        record TableCollation(String table, String collation) {
+        }
+        List<TableCollation> original = new ArrayList<>();
+        try (Connection conn = mysqlDataSource.getConnection();
+             Statement statement = conn.createStatement()) {
+            try (ResultSet rs = statement.executeQuery(
+                    "SELECT TABLE_NAME, TABLE_COLLATION FROM information_schema.TABLES "
+                    + "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'")) {
+                while (rs.next()) {
+                    original.add(new TableCollation(rs.getString(1), rs.getString(2)));
+                }
+            }
+            for (TableCollation table : original) {
+                statement.execute("ALTER TABLE `" + table.table() + "` "
+                        + "CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+            }
+        }
+
+        try {
+            PageRequest page = PageRequest.of(0, 10);
+            String q = "Order";
+            assertThat(projects.searchProjectViews(q, page)).isEmpty();
+            assertThat(projects.countProjectViews(q)).isZero();
+            assertThat(projects.findByNameContainingIgnoreCase(q, page)).isEmpty();
+            assertThat(projects.countByNameContainingIgnoreCase(q)).isZero();
+            assertThat(databaseConfigs
+                    .findByRoleAndNameContainingIgnoreCaseOrderByNameAsc(
+                            ConnectionRole.SOURCE, q, page)).isEmpty();
+            assertThat(etlWorkflows.findByNameContainingIgnoreCase(q)).isEmpty();
+            assertThat(etlTasks.findNameOptionsByNameContaining(q)).isEmpty();
+            assertThat(etlTasks.findTop10ByNameContainingIgnoreCaseOrderByIdDesc(q)).isEmpty();
+            assertThat(etlTasks.searchStandalone(q, "ALL", List.of(-1L), page)).isEmpty();
+            assertThat(etlTasks.countStandalone(q, "ALL", List.of(-1L))).isZero();
+            assertThat(etlTasks.searchMembers(-1L, q, page)).isEmpty();
+            assertThat(etlTasks.countMembers(-1L, q)).isZero();
+            assertThat(etlBatches.findNameOptionsByNameContaining(q)).isEmpty();
+            assertThat(etlBatches.findTop10ByNameContainingIgnoreCaseOrderByIdDesc(q)).isEmpty();
+            assertThat(etlBatches.searchBatches(q, "ALL", List.of(-1L), page)).isEmpty();
+            assertThat(etlBatches.countBatches(q, "ALL", List.of(-1L))).isZero();
+            assertThat(auditEvents.findFirstByActionAndDetailContainingOrderByOccurredAtDesc(
+                    AuditAction.LOGIN, q)).isEmpty();
+            assertThat(appUsers.findByUsernameIgnoreCase(q)).isEmpty();
+            assertThat(apiTokens.countByNameIgnoreCase(q)).isZero();
+        } finally {
+            try (Connection conn = mysqlDataSource.getConnection();
+                 Statement statement = conn.createStatement()) {
+                for (TableCollation table : original) {
+                    statement.execute("ALTER TABLE `" + table.table() + "` "
+                            + "CONVERT TO CHARACTER SET utf8mb4 COLLATE " + table.collation());
+                }
+            }
+        }
     }
 
     private String columnType(String table, String column) throws SQLException {

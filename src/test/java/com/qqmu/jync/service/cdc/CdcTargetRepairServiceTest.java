@@ -215,6 +215,28 @@ class CdcTargetRepairServiceTest {
     }
 
     @Test
+    void aDeferredRepairIsNotAFailureAndDoesNotSpendTheAttemptBudget() throws Exception {
+        properties.getCdc().setTargetTableRepairMaxAttempts(1);
+        when(engine.runCycle(any())).thenAnswer(inv -> {
+            SyncResult deferred = new SyncResult();
+            deferred.setDeferred(true);
+            return deferred;
+        });
+
+        CdcTargetRepairService.Outcome deferred = service.repair(ctx(), missing("ORDERS"));
+        assertThat(deferred.status()).isEqualTo(CdcTargetRepairService.Status.DEFERRED);
+        verify(ddlTaskReconciler, never()).resolveAfterTargetRebuild(any(), any());
+
+        when(engine.runCycle(any())).thenAnswer(inv -> {
+            createTable(targetConn, "ORDERS");
+            createTable(targetConn, "CUSTOMERS");
+            return new SyncResult();
+        });
+        assertThat(service.repair(ctx(), missing("ORDERS")).status())
+                .isEqualTo(CdcTargetRepairService.Status.REPAIRED);
+    }
+
+    @Test
     void failsWhenTheTargetStillLacksTheTableAfterTheCycle() throws Exception {
         when(engine.runCycle(any())).thenReturn(new SyncResult());
 

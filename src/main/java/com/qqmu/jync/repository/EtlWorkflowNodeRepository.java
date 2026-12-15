@@ -21,6 +21,9 @@ public interface EtlWorkflowNodeRepository extends JpaRepository<EtlWorkflowNode
 
     List<EtlWorkflowNode> findByTaskId(Long taskId);
 
+    /** SCRIPT workflow nodes that run on a database connection. */
+    List<EtlWorkflowNode> findByScriptConnectionId(Long scriptConnectionId);
+
     long countByWorkflowId(Long workflowId);
 
     /** The "N nodes" badges for a workflow list, in one grouped query. */

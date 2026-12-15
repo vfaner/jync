@@ -63,20 +63,25 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
     List<ProjectView> findAllProjectViews();
 
     /** Open API project list: filter and page in SQL instead of loading every project. */
+    default List<ProjectView> searchProjectViews(String q,
+                                                 org.springframework.data.domain.Pageable pageable) {
+        return searchProjectViewsByPattern(LikePatterns.contains(q), pageable);
+    }
+
     @Query("select p.id as id, p.name as name, p.description as description,"
             + " p.enabled as enabled, p.updatedAt as updatedAt,"
             + " p.sourceKind as sourceKind, p.targetKind as targetKind"
             + " from Project p"
-            + " where (:q is null or lower(p.name) like"
-            + " lower(concat('%', cast(:q as string), '%')))"
-            + " order by p.id")
-    List<ProjectView> searchProjectViews(@Param("q") String q,
-                                         org.springframework.data.domain.Pageable pageable);
+            + " where lower(p.name) like :pattern order by p.id")
+    List<ProjectView> searchProjectViewsByPattern(@Param("pattern") String pattern,
+                                                  org.springframework.data.domain.Pageable pageable);
 
-    @Query("select count(p) from Project p"
-            + " where (:q is null or lower(p.name) like"
-            + " lower(concat('%', cast(:q as string), '%')))")
-    long countProjectViews(@Param("q") String q);
+    default long countProjectViews(String q) {
+        return countProjectViewsByPattern(LikePatterns.contains(q));
+    }
+
+    @Query("select count(p) from Project p where lower(p.name) like :pattern")
+    long countProjectViewsByPattern(@Param("pattern") String pattern);
 
     /** Two scalars the metrics poll needs; avoids loading the sync_config LOB every 3 s. */
     interface Access {

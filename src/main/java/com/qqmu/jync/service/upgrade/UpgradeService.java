@@ -719,7 +719,8 @@ public class UpgradeService {
                 return official;
             }
         }
-        Source mirror = source == Source.GITHUB ? Source.GITEE : Source.GITHUB;
+        Source mirror = source == Source.GITEE ? Source.GITHUB
+                : source == Source.GITHUB ? Source.GITEE : Source.GITHUB;
         try {
             Release counterpartRelease = feed.byTagFrom(mirror, tag);
             Asset counterpart = counterpartRelease == null

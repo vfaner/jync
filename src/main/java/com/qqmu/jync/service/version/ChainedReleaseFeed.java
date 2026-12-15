@@ -7,13 +7,13 @@ import org.springframework.stereotype.Component;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * GitHub-first release feed with an immediate Gitee fallback.
+ * GitHub-first release feed with Gitee and then the official-site manifest as fallbacks.
  *
  * <p>{@link #latest()} and {@link #byTag(String)} query GitHub first; ANY failure (timeout,
- * connection refused, non-200, malformed body) flips straight to the Gitee mirror instead of
- * painting the failure badge — for a China-hosted deployment GitHub being unreachable is the
- * common case, not an exceptional one. Only when both feeds fail does the caller learn it
- * (VersionService then caches UNKNOWN for a minute).
+ * connection refused, non-200, malformed body) flips to the Gitee mirror and finally the
+ * official site manifest instead of painting the failure badge — for a China-hosted
+ * deployment GitHub being unreachable, or Gitee's anonymous API rate-limiting, is common.
+ * Only when all feeds fail does the caller learn it.
  *
  * <p>{@link #latestFrom(Source)} queries exactly one feed: the in-app upgrade dialog lets the
  * user choose a download mirror, and silently switching that choice would be dishonest about
@@ -26,16 +26,23 @@ public class ChainedReleaseFeed implements ReleaseFeed, SourceAwareFeed {
 
     private final ReleaseFeed github;
     private final ReleaseFeed gitee;
+    private final ReleaseFeed official;
 
     @Autowired
-    public ChainedReleaseFeed(GithubReleaseFeed github, GiteeReleaseFeed gitee) {
-        this((ReleaseFeed) github, (ReleaseFeed) gitee);
+    public ChainedReleaseFeed(GithubReleaseFeed github, GiteeReleaseFeed gitee,
+                              OfficialSiteReleaseFeed official) {
+        this((ReleaseFeed) github, (ReleaseFeed) gitee, official);
     }
 
     /** Test seam: stubs implement {@link ReleaseFeed} without sockets. */
     ChainedReleaseFeed(ReleaseFeed github, ReleaseFeed gitee) {
+        this(github, gitee, null);
+    }
+
+    ChainedReleaseFeed(ReleaseFeed github, ReleaseFeed gitee, ReleaseFeed official) {
         this.github = github;
         this.gitee = gitee;
+        this.official = official;
     }
 
     @Override
@@ -48,11 +55,26 @@ public class ChainedReleaseFeed implements ReleaseFeed, SourceAwareFeed {
             try {
                 return gitee.latest();
             } catch (Exception giteeFailure) {
-                IllegalStateException both = new IllegalStateException(
-                        "Update check failed on both feeds: GitHub=" + githubFailure
-                                + ", GITEE=" + giteeFailure, giteeFailure);
-                both.addSuppressed(githubFailure);
-                throw both;
+                if (official == null) {
+                    IllegalStateException both = new IllegalStateException(
+                            "Update check failed on both feeds: GitHub=" + githubFailure
+                                    + ", GITEE=" + giteeFailure, giteeFailure);
+                    both.addSuppressed(githubFailure);
+                    throw both;
+                }
+                log.debug("Gitee update check failed ({}), trying official site",
+                        giteeFailure.toString());
+                try {
+                    return official.latest();
+                } catch (Exception officialFailure) {
+                    IllegalStateException all = new IllegalStateException(
+                            "Update check failed on all feeds: GitHub=" + githubFailure
+                                    + ", GITEE=" + giteeFailure
+                                    + ", SITE=" + officialFailure, officialFailure);
+                    all.addSuppressed(githubFailure);
+                    all.addSuppressed(giteeFailure);
+                    throw all;
+                }
             }
         }
     }
@@ -64,7 +86,16 @@ public class ChainedReleaseFeed implements ReleaseFeed, SourceAwareFeed {
         } catch (Exception githubFailure) {
             log.debug("GitHub tagged-release fetch failed ({}), trying Gitee",
                     githubFailure.toString());
-            return gitee.byTag(tag);
+            try {
+                return gitee.byTag(tag);
+            } catch (Exception giteeFailure) {
+                if (official == null) {
+                    throw giteeFailure;
+                }
+                log.debug("Gitee tagged-release fetch failed ({}), trying official site",
+                        giteeFailure.toString());
+                return official.byTag(tag);
+            }
         }
     }
 
@@ -77,6 +108,12 @@ public class ChainedReleaseFeed implements ReleaseFeed, SourceAwareFeed {
         return switch (source) {
             case GITHUB -> github.latest();
             case GITEE -> gitee.latest();
+            case SITE -> {
+                if (official == null) {
+                    throw new UnsupportedOperationException("Official site feed is unavailable");
+                }
+                yield official.latest();
+            }
         };
     }
 
@@ -86,6 +123,12 @@ public class ChainedReleaseFeed implements ReleaseFeed, SourceAwareFeed {
         return switch (source) {
             case GITHUB -> github.byTag(tag);
             case GITEE -> gitee.byTag(tag);
+            case SITE -> {
+                if (official == null) {
+                    throw new UnsupportedOperationException("Official site feed is unavailable");
+                }
+                yield official.byTag(tag);
+            }
         };
     }
 }

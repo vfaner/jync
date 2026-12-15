@@ -1389,6 +1389,7 @@ public class ProjectController {
         // CPU while the load is running.
         long completed = 0;
         long inProgress = 0;
+        long queued = 0;
         long incomplete = 0;
         long notStarted = 0;
         long incRunning = 0;
@@ -1403,9 +1404,13 @@ public class ProjectController {
             switch (status.state()) {
                 case COMPLETED -> completed++;
                 case IN_PROGRESS -> {
-                    inProgress++;
-                    if (inProgressName == null) {
-                        inProgressName = status.name();
+                    if (status.queued()) {
+                        queued++;
+                    } else {
+                        inProgress++;
+                        if (inProgressName == null) {
+                            inProgressName = status.name();
+                        }
                     }
                 }
                 case INCOMPLETE -> incomplete++;
@@ -1430,6 +1435,7 @@ public class ProjectController {
         model.addAttribute("fullLoadAllDone", allDone);
         model.addAttribute("tableStatusCompleted", completed);
         model.addAttribute("tableStatusInProgress", inProgress);
+        model.addAttribute("tableStatusQueued", queued);
         model.addAttribute("tableStatusIncomplete", incomplete);
         model.addAttribute("tableStatusNotStarted", notStarted);
         model.addAttribute("tableStatusIncRunning", incRunning);

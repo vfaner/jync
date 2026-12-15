@@ -1281,6 +1281,8 @@ public class DataSyncService {
                                      CursorStrategy strategy,
                                      SyncContext ctx, TableSyncResult result) throws SQLException {
         List<DroppedIndex> dropped = List.of();
+        Long activityProjectId = ctx.getProject() == null ? null : ctx.getProject().getId();
+        FullLoadActivity.begin(activityProjectId, table.getName());
         try {
             if (result.initialLoad && properties.isFullLoadDropIndexes()
                     && supportsIndexRebuild(ctx)) {
@@ -1288,6 +1290,7 @@ public class DataSyncService {
             }
             return doFullLoad(sourceConn, targetConn, table, targetTable, strategy, ctx, result);
         } finally {
+            FullLoadActivity.end(activityProjectId, table.getName());
             // The load (all chunks and worker ranges) is over: drop the staging tables it
             // reused. On failure the pass already dropped its own; this is the success path.
             dropReusableStaging(targetConn, ctx, targetTable);

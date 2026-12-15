@@ -224,6 +224,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     private long lastProgressRows = -1L;
     private long lastProgressAtNs;
     private boolean noProgressWarned;
+    private boolean lagHighActive;
     private static final long NO_PROGRESS_WARN_NS = 5 * 60_000_000_000L;
     /** Gate for the idle slot flush; one capture+advance per configured interval at most. */
     private volatile long lastIdleFlushNs;
@@ -565,12 +566,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     validateBinaryPlugin();
                     ensureSlot(conn, slotName, committedLsn, false, decodingPlugin);
                     if (!slotAligned) {
-                        slotAligned = true;
                         try {
                             alignSlotToRecordedPosition(conn, slotName, committedLsn);
+                            slotAligned = true;
                         } catch (SQLException | RuntimeException e) {
                             log.warn("PG 复制槽自动对齐到已记录位点失败（项目 {}，槽 {}）：{}；"
-                                    + "将继续从槽当前位点重放，若长期落后请手动释放复制槽后重建基线",
+                                    + "下个周期会重试，若长期落后请手动释放复制槽后重建基线",
                                     projectId, slotName, e.getMessage());
                         }
                     }
@@ -648,6 +649,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 // 重放同一笔事务;修复没成功才停机,并把修复给出的原因带进 ERROR。
                 CdcTargetRepairService.Outcome repair = CdcTargetRepairGate.attempt(
                         targetRepair, ctx, failure, stats);
+                boolean repairDeferred = false;
                 if (repair != null) {
                     if (repair.repaired()) {
                         parseFailures.set(0);
@@ -659,18 +661,22 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                 + " LSN", projectId, repair.detail());
                         continue;
                     }
-                    if (!lock.renew()) {
-                        log.warn("PG consumer for project {} stopping: lease lost (a"
-                                + " takeover owns the position); not parking the shared task",
-                                projectId);
-                        stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
-                                ChangeType.INFO, "PG consumer stopped: lease lost", true, 0L);
+                    if (repair.status() == CdcTargetRepairService.Status.DEFERRED) {
+                        repairDeferred = true;
+                    } else {
+                        if (!lock.renew()) {
+                            log.warn("PG consumer for project {} stopping: lease lost (a"
+                                    + " takeover owns the position); not parking the shared task",
+                                    projectId);
+                            stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
+                                    ChangeType.INFO, "PG consumer stopped: lease lost", true, 0L);
+                            break;
+                        }
+                        fatalStop(projectId, new SQLException("targeted repair "
+                                + repair.status() + ": " + repair.detail()),
+                                CdcFailureClassifier.Kind.TARGET_TABLE_MISSING);
                         break;
                     }
-                    fatalStop(projectId, new SQLException("targeted repair "
-                            + repair.status() + ": " + repair.detail()),
-                            CdcFailureClassifier.Kind.TARGET_TABLE_MISSING);
-                    break;
                 }
                 // A transaction the buffer limit refused is retried once the limit is
                 // raised, provided the heap can afford it; the slot never confirmed the
@@ -682,8 +688,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                             ChangeType.INFO, escalationNote, true, 0L);
                     continue;
                 }
-                if (kind != CdcFailureClassifier.Kind.TRANSIENT
-                        || parseStrikeOut() || applyStrikeOut()) {
+                if (!repairDeferred && (kind != CdcFailureClassifier.Kind.TRANSIENT
+                        || parseStrikeOut() || applyStrikeOut())) {
                     if (!lock.renew()) {
                         log.warn("PG consumer for project {} stopping: lease lost (a"
                                 + " takeover owns the position); not parking the shared task",
@@ -2346,17 +2352,30 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                         boolean lagHigh, boolean retainedHigh) {
         long now = System.nanoTime();
         long rows = stats.getRowsApplied();
-        if (rows != lastProgressRows) {
+        boolean highNow = lagHigh || retainedHigh;
+        if (!highNow) {
+            lagHighActive = false;
+            stats.clearLagDiagnosis();
+            noProgressWarned = false;
+            lastProgressRows = rows;
+            lastProgressAtNs = now;
+            return;
+        }
+        // Start the no-progress window when the high state begins, not when rows last
+        // changed while the stream was healthy: an idle source can leave rowsApplied
+        // untouched for hours before a burst creates a fresh backlog, and the watchdog
+        // must not fire immediately on the first high sample.
+        if (!lagHighActive) {
+            lagHighActive = true;
+            lastProgressRows = rows;
+            lastProgressAtNs = now;
+            noProgressWarned = false;
+        } else if (rows != lastProgressRows) {
             lastProgressRows = rows;
             lastProgressAtNs = now;
             noProgressWarned = false;
         } else if (lastProgressAtNs == 0L) {
             lastProgressAtNs = now;
-        }
-        if (!lagHigh && !retainedHigh) {
-            stats.clearLagDiagnosis();
-            noProgressWarned = false;
-            return;
         }
         if (now - lastLagDiagNs >= LAG_DIAG_INTERVAL_NS) {
             lastLagDiagNs = now;

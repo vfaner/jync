@@ -179,7 +179,8 @@ public class CdcPrereqDriftWatcher {
                     .failures();
             case PG_LOGICAL_CDC -> pgProbe.probe(conn, ownerTables).failures();
             case SQLSERVER_CDC -> sqlServerProbe.probe(conn, ownerTables).failures();
-            case YSTREAM_CDC -> yStreamProbe.probe(conn, ownerTables).failures();
+            case YSTREAM_CDC -> yStreamProbe.probe(conn, ownerTables,
+                    subject.projectId()).failures();
             default -> null;
         };
     }

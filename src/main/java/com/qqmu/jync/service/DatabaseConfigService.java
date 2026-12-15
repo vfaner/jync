@@ -1,6 +1,7 @@
 package com.qqmu.jync.service;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 
@@ -46,6 +47,16 @@ public class DatabaseConfigService {
     private final CryptoUtil cryptoUtil;
     private final AdminAuditService auditService;
     private final DbMetricSampleRepository metricSampleRepository;
+
+    /** Optional so hand-built service tests keep their constructor; production injects them. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.EtlTaskRepository etlTaskRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.EtlBatchRepository etlBatchRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.EtlWorkflowNodeRepository etlWorkflowNodeRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.EtlWorkflowRepository etlWorkflowRepository;
 
     public DatabaseConfigService(DatabaseConfigRepository repository,
                                  ProjectRepository projectRepository,
@@ -260,6 +271,16 @@ public class DatabaseConfigService {
                     throw new IllegalStateException(key + joinNames(blocking));
                 }
             }
+            // ETL tasks, batches and SCRIPT workflow nodes keep their own foreign-key
+            // references (and select connections by role), so a role flip would hide or
+            // break them even when no sync project uses the connection.
+            if (existing.getRole() != null && existing.getRole() != config.getRole()) {
+                List<String> etlUsers = etlUsers(config.getId());
+                if (!etlUsers.isEmpty()) {
+                    throw new IllegalStateException(
+                            "error.connection.role.etl.in.use:" + String.join(", ", etlUsers));
+                }
+            }
             if (rawPassword == null || rawPassword.isEmpty()) {
                 config.setPassword(existing.getPassword());
             } else {
@@ -449,6 +470,11 @@ public class DatabaseConfigService {
         if (!dependents.isEmpty()) {
             throw new IllegalStateException("error.connection.in.use:" + joinNames(dependents));
         }
+        List<String> etlUsers = etlUsers(id);
+        if (!etlUsers.isEmpty()) {
+            throw new IllegalStateException(
+                    "error.connection.etl.in.use:" + String.join(", ", etlUsers));
+        }
         dataSourceManager.evict(id);
         // The samples describe a connection that is about to stop existing; left behind they
         // would keep growing the metadata store with rows no page can reach.
@@ -525,6 +551,48 @@ public class DatabaseConfigService {
         } catch (RuntimeException e) {
             return "(" + e.getMessage() + ")";
         }
+    }
+
+    /** Distinct labels of ETL tasks/batches/workflow SCRIPT nodes referencing a connection. */
+    private List<String> etlUsers(Long connectionId) {
+        if (connectionId == null) {
+            return List.of();
+        }
+        LinkedHashSet<String> names = new LinkedHashSet<>();
+        if (etlTaskRepository != null) {
+            for (com.qqmu.jync.model.EtlTask task : etlTaskRepository.findUsingConnection(
+                    connectionId, com.qqmu.jync.model.EtlTargetKind.KAFKA)) {
+                if (task != null) {
+                    names.add("ETL任务:" + (task.getName() == null
+                            ? String.valueOf(task.getId()) : task.getName()));
+                }
+            }
+        }
+        if (etlBatchRepository != null) {
+            for (com.qqmu.jync.model.EtlBatch batch : etlBatchRepository.findUsingConnection(
+                    connectionId, com.qqmu.jync.model.EtlTargetKind.KAFKA)) {
+                if (batch != null) {
+                    names.add("ETL批次:" + (batch.getName() == null
+                            ? String.valueOf(batch.getId()) : batch.getName()));
+                }
+            }
+        }
+        if (etlWorkflowNodeRepository != null) {
+            for (com.qqmu.jync.model.EtlWorkflowNode node
+                    : etlWorkflowNodeRepository.findByScriptConnectionId(connectionId)) {
+                if (node == null) {
+                    continue;
+                }
+                String workflowName = null;
+                if (etlWorkflowRepository != null && node.getWorkflowId() != null) {
+                    workflowName = etlWorkflowRepository.findById(node.getWorkflowId())
+                            .map(com.qqmu.jync.model.EtlWorkflow::getName).orElse(null);
+                }
+                names.add("工作流脚本:" + (workflowName == null
+                        ? String.valueOf(node.getWorkflowId()) : workflowName));
+            }
+        }
+        return new ArrayList<>(names);
     }
 
     private static String joinNames(List<Project> projects) {

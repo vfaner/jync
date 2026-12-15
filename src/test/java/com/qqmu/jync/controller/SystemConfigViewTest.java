@@ -1,6 +1,9 @@
 package com.qqmu.jync.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
@@ -530,5 +533,44 @@ class SystemConfigViewTest {
         mvc.perform(post("/system-config/audit-verify").with(as(UserRole.ADMIN)).with(csrf()))
                 .andExpect(status().is3xxRedirection())
                 .andExpect(flash().attribute("warning", "msg.systemConfig.auditChainNothing"));
+    }
+
+    @Test
+    void auditForwardTargetsAreValidatedBeforeSaving() throws Exception {
+        assertThat(SystemConfigController.validForwardTarget("udp", "siem.internal:514"))
+                .isTrue();
+        assertThat(SystemConfigController.validForwardTarget("tcp", "[::1]:6514")).isTrue();
+        assertThat(SystemConfigController.validForwardTarget("http",
+                "https://siem.internal/api/events")).isTrue();
+        assertThat(SystemConfigController.validForwardTarget("udp", "siem.internal")).isFalse();
+        assertThat(SystemConfigController.validForwardTarget("udp", "siem.internal:0"))
+                .isFalse();
+        assertThat(SystemConfigController.validForwardTarget("udp", "siem.internal:70000"))
+                .isFalse();
+        assertThat(SystemConfigController.validForwardTarget("tcp", "host:notaport"))
+                .isFalse();
+        assertThat(SystemConfigController.validForwardTarget("http", "ftp://siem/events"))
+                .isFalse();
+        assertThat(SystemConfigController.validForwardTarget("http", "not a url")).isFalse();
+        assertThat(SystemConfigController.validForwardTarget("http",
+                "https://siem.internal:70000/events")).isFalse();
+        assertThat(SystemConfigController.validForwardTarget("udp", "")).isFalse();
+
+        mvc.perform(post("/system-config/audit-forward")
+                        .param("enabled", "true").param("protocol", "udp")
+                        .param("target", "bad-target")
+                        .with(as(UserRole.ADMIN)).with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(flash().attribute("error", "error.systemConfig.setting.invalid"));
+        verify(systemSettingService, never()).putValue(anyString(), anyString());
+
+        mvc.perform(post("/system-config/audit-forward")
+                        .param("enabled", "true").param("protocol", "udp")
+                        .param("target", "siem.internal:514")
+                        .with(as(UserRole.ADMIN)).with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(flash().attribute("message", "msg.systemConfig.security.saved"));
+        verify(systemSettingService, org.mockito.Mockito.times(3))
+                .putValue(anyString(), anyString());
     }
 }

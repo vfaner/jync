@@ -247,11 +247,12 @@ class SettingsVersionCardViewTest {
         assertThat(page).contains("2026-09-10");
         assertThat(page).doesNotContain("badge-ok");
 
-        // The dialog itself: mirror choice (Gitee pre-checked), wired to the upgrade API,
-        // plus the hidden restart-pending badge the poller reveals when a jar is installed.
+        // The dialog itself: source choice (official site pre-checked), wired to the upgrade
+        // API, plus the hidden restart-pending badge the poller reveals when a jar is installed.
         assertThat(page).contains("id=\"upgrade-modal\"");
         assertThat(page).containsPattern(
-                "name=\"upgrade-source\"[^>]*value=\"GITEE\"[^>]*checked");
+                "name=\"upgrade-source\"[^>]*value=\"SITE\"[^>]*checked");
+        assertThat(page).containsPattern("name=\"upgrade-source\"[^>]*value=\"GITEE\"");
         assertThat(page).containsPattern("name=\"upgrade-source\"[^>]*value=\"GITHUB\"");
         assertThat(page).contains("/api/upgrade/start");
         assertThat(page).contains("/api/upgrade/status");

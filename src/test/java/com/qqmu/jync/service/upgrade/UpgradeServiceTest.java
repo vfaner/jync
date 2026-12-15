@@ -240,6 +240,26 @@ class UpgradeServiceTest {
     }
 
     @Test
+    void officialSiteSourceDownloadsFromTheManifestAndVerifiesItsDigest() throws Exception {
+        byte[] nextJar = makeFatJar("official-site");
+        ScriptedDownloader downloader = new ScriptedDownloader();
+        downloader.blob = nextJar;
+        feed.release = new Release("v1.8.0", "https://jync.qqmu.com/changelog.html",
+                null, "", List.of(new Asset("jync.jar",
+                        "https://jync.qqmu.com/files/jync.jar",
+                        (long) nextJar.length, sha256Of(nextJar))), Source.SITE);
+        UpgradeService svc = service("1.7.2", downloader);
+
+        svc.start("SITE");
+        awaitPhase(svc, UpgradeService.Phase.READY);
+
+        assertThat(Files.readAllBytes(jarFile)).isEqualTo(nextJar);
+        assertThat(svc.status().source()).isEqualTo("SITE");
+        assertThat(downloader.requestedUrls)
+                .containsExactly("https://jync.qqmu.com/files/jync.jar");
+    }
+
+    @Test
     void happyPathDownloadsVerifiesSwapsAndKeepsBackupAndMarker() throws Exception {
         byte[] nextJar = makeFatJar("new-jar-bytes");
         ScriptedDownloader downloader = new ScriptedDownloader();

@@ -135,6 +135,22 @@ class ChainedReleaseFeedTest {
     }
 
     @Test
+    void fallsBackToTheOfficialSiteWhenBothMirrorApisFail() throws Exception {
+        StubFeed github = new StubFeed(Source.GITHUB)
+                .failsWith(new HttpTimeoutException("slow"));
+        StubFeed gitee = new StubFeed(Source.GITEE)
+                .failsWith(new IllegalStateException("Gitee API responded 403"));
+        StubFeed site = new StubFeed(Source.SITE);
+        ChainedReleaseFeed chain = new ChainedReleaseFeed(github, gitee, site);
+
+        Release release = chain.latest();
+
+        assertThat(release.source()).isEqualTo(Source.SITE);
+        assertThat(site.latestCalls()).isEqualTo(1);
+        assertThat(chain.latestFrom(Source.SITE).source()).isEqualTo(Source.SITE);
+    }
+
+    @Test
     void explicitSourceFailureDoesNotSilentlySwitchFeeds() {
         // The user picked a mirror in the upgrade dialog: if it fails, report it so the
         // choice (and error message) stays honest instead of downloading from elsewhere.

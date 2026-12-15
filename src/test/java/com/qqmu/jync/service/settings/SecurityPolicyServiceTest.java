@@ -65,4 +65,14 @@ class SecurityPolicyServiceTest {
                         ? Optional.of("sometimes") : Optional.empty());
         assertThat(service.policy().mfa()).isEqualTo(SecurityPolicyService.MfaPolicy.OFF);
     }
+
+    @Test
+    void unknownAuditForwardProtocolFallsBackToUdp() {
+        when(settings.revision()).thenReturn(1L);
+        when(settings.findValue(anyString())).thenAnswer(inv ->
+                SecurityPolicyService.KEY_FORWARD_PROTOCOL.equals(inv.getArgument(0))
+                        ? Optional.of("ftp") : Optional.empty());
+
+        assertThat(service.policy().auditForwardProtocol()).isEqualTo("udp");
+    }
 }

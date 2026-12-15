@@ -396,6 +396,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                 // 重放同一笔事务;修复没成功才停机,并把修复给出的原因带进 ERROR。
                 CdcTargetRepairService.Outcome repair = CdcTargetRepairGate.attempt(
                         targetRepair, ctx, failure, stats);
+                boolean repairDeferred = false;
                 if (repair != null) {
                     if (repair.repaired()) {
                         applyFailures.set(0);
@@ -405,18 +406,22 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                                 + " same SCN", projectId, repair.detail());
                         continue;
                     }
-                    if (!lock.renew()) {
-                        log.warn("LogMiner consumer for project {} stopping: lease lost (a"
-                                + " takeover owns the position); not parking the shared task",
-                                projectId);
-                        stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
-                                ChangeType.INFO, "LogMiner consumer stopped: lease lost", true, 0L);
+                    if (repair.status() == CdcTargetRepairService.Status.DEFERRED) {
+                        repairDeferred = true;
+                    } else {
+                        if (!lock.renew()) {
+                            log.warn("LogMiner consumer for project {} stopping: lease lost (a"
+                                    + " takeover owns the position); not parking the shared task",
+                                    projectId);
+                            stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
+                                    ChangeType.INFO, "LogMiner consumer stopped: lease lost", true, 0L);
+                            break;
+                        }
+                        fatalStop(projectId, new SQLException("targeted repair "
+                                + repair.status() + ": " + repair.detail()),
+                                CdcFailureClassifier.Kind.TARGET_TABLE_MISSING, lastScn);
                         break;
                     }
-                    fatalStop(projectId, new SQLException("targeted repair "
-                            + repair.status() + ": " + repair.detail()),
-                            CdcFailureClassifier.Kind.TARGET_TABLE_MISSING, lastScn);
-                    break;
                 }
                 // A transaction the buffer limit refused is retried once the limit is
                 // raised, provided the heap can afford it; the watermark never advanced,
@@ -428,8 +433,8 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                             ChangeType.INFO, escalationNote, true, 0L);
                     continue;
                 }
-                if (kind != CdcFailureClassifier.Kind.TRANSIENT
-                        || parseStrikeOut() || applyStrikeOut()) {
+                if (!repairDeferred && (kind != CdcFailureClassifier.Kind.TRANSIENT
+                        || parseStrikeOut() || applyStrikeOut())) {
                     if (!lock.renew()) {
                         log.warn("LogMiner consumer for project {} stopping: lease lost (a"
                                 + " takeover owns the position); not parking the shared task",

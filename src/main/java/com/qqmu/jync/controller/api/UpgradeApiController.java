@@ -43,7 +43,7 @@ public class UpgradeApiController {
     /** Begins download + verify + swap; progress arrives via {@link #status()} polling. */
     @PostMapping("/start")
     public ResponseEntity<Map<String, Object>> start(
-            @RequestParam(name = "source", defaultValue = "GITEE") String source) {
+            @RequestParam(name = "source", defaultValue = "SITE") String source) {
         upgradeService.start(source);
         return ResponseEntity.ok(ok("msg.upgrade.started"));
     }

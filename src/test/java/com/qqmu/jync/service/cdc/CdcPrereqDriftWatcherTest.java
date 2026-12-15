@@ -127,6 +127,25 @@ class CdcPrereqDriftWatcherTest {
         assertThat(tables.getValue().get(0)[1]).isEqualTo("orders");
     }
 
+    /** The drift probe must exclude the running project's own YStream service from capacity. */
+    @Test
+    void theYStreamDriftProbeCarriesTheProjectId() throws Exception {
+        DatabaseConfig source = new DatabaseConfig();
+        source.setType(DatabaseType.YASHANDB);
+        Map<Long, CdcConsumerManager.DriftSubject> subjects = new ConcurrentHashMap<>();
+        subjects.put(PROJECT, new CdcConsumerManager.DriftSubject(
+                PROJECT, "ys-src", CaptureStrategy.YSTREAM_CDC, source,
+                java.util.Set.of("orders")));
+        when(yStreamProbe.probe(any(), any(), anyLong()))
+                .thenReturn(CdcProbeResult.of(List.of()));
+        CdcPrereqDriftWatcher watcher = watcher(fastProperties());
+        when(manager.driftSubjects()).thenReturn(subjects);
+
+        watcher.scan();
+
+        verify(yStreamProbe).probe(any(), any(), eq(PROJECT));
+    }
+
     @Test
     void aProbeThatThrowsIsNotADriftVerdict() throws Exception {
         CdcPrereqDriftWatcher watcher = watcher(fastProperties());

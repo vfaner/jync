@@ -313,7 +313,8 @@ public class EtlRunner {
                                 writeColumns, upsertKeys)
                         : null;
                 if (nativeUpsertSql != null && !targetCreated
-                        && !EtlUpsertIndexes.coversKeys(target, targetName, upsertKeys)) {
+                        && !EtlUpsertIndexes.coversKeys(target, targetName, upsertKeys,
+                                targetConfig.effectiveType())) {
                     // A pre-existing target without a unique index on exactly the keys cannot
                     // make a repeated key collide: ON DUPLICATE KEY UPDATE would insert a
                     // second copy instead of updating the first.
@@ -402,9 +403,44 @@ public class EtlRunner {
                 // uses the batched insert instead of retrying COPY for every segment.
                 boolean etlCopyBroken = false;
                 int etlCopyFailures = 0;
-                // The APPEND fast paths are not resumable, so a bigger segment only trades a
-                // larger replay unit for fewer commits and COPY/bulk round trips.
-                int flushLimit = (pgCopyEtl || mssqlBulkEtl) ? bulkBatchLimit() : properties.getBatchSize();
+                // MySQL family: LOAD DATA LOCAL INFILE for APPEND/OVERWRITE/RANGE_OVERWRITE,
+                // and (for UPSERT) load into a key-less temporary staging table then merge
+                // with one ON DUPLICATE KEY UPDATE statement. Excludes Doris (no clause).
+                boolean mysqlBulkAvailable = properties.isMysqlLoadDataBaseline()
+                        && targetConfig.effectiveType() != null
+                        && targetConfig.effectiveType().getFamily()
+                                == DatabaseType.DialectFamily.MYSQL
+                        && targetConfig.effectiveType() != DatabaseType.DORIS
+                        && !emulatedUpsert
+                        && !EtlMySqlLoadData.hasTemporalWithZone(columns, writeTypes)
+                        && EtlMySqlLoadData.localInfileEnabled(target, targetConfig);
+                boolean mysqlLoadDirect = mysqlBulkAvailable
+                        && task.getWriteMode() != EtlWriteMode.UPSERT;
+                // If a fallback rolls back the transaction, a DELETE issued for OVERWRITE /
+                // RANGE_OVERWRITE in the same transaction must be replayed before inserting
+                // the buffered rows, or old rows would survive alongside the new ones.
+                boolean mysqlReDeleteOnFallback = task.getWriteMode() == EtlWriteMode.OVERWRITE
+                        || (task.getWriteMode() == EtlWriteMode.RANGE_OVERWRITE
+                                && checkpoint == null);
+                // Once the first segment commits, the DELETE is durable and a later segment's
+                // rollback no longer undoes it: re-running DELETE then would wipe the rows
+                // earlier segments already loaded. Only true while the DELETE is still in
+                // the uncommitted first segment.
+                boolean mysqlDeleteCommitted = false;
+                boolean mysqlUpsertStaging = mysqlBulkAvailable
+                        && task.getWriteMode() == EtlWriteMode.UPSERT
+                        && nativeUpsertSql != null;
+                List<Object[]> mysqlBuffered = new ArrayList<>();
+                boolean mysqlLoadBroken = false;
+                int mysqlLoadFailures = 0;
+                String mysqlStagingTable = null;
+                boolean mysqlStagingCreated = false;
+                if (mysqlUpsertStaging) {
+                    mysqlStagingTable = EtlMySqlLoadData.newStagingName(task.getId());
+                }
+                // Bulk paths use the larger segment budget; the historical batch size otherwise.
+                int flushLimit = (pgCopyEtl || mssqlBulkEtl || mysqlLoadDirect || mysqlUpsertStaging)
+                        ? bulkBatchLimit() : properties.getBatchSize();
 
                 stage = Side.TARGET;
                 // Temporary LOBs bound into a batch stay alive until it executes, then are
@@ -417,6 +453,22 @@ public class EtlRunner {
                              ? target.prepareStatement(
                                      EtlUpsertSql.selectByKey(targetName, upsertKeys))
                              : null) {
+                    if (mysqlUpsertStaging) {
+                        try (Statement staging = target.createStatement()) {
+                            staging.execute(EtlMySqlLoadData.stagingCreateSql(
+                                    mysqlStagingTable, writeColumns, targetName));
+                            mysqlStagingCreated = true;
+                        } catch (SQLException e) {
+                            // A target account without CREATE TEMPORARY TABLES (or a fork
+                            // refusing the syntax) keeps the existing per-row native upsert.
+                            log.warn("ETL task {}: could not create MySQL staging table; "
+                                    + "using native upsert instead: {}",
+                                    task.getId(), e.getMessage());
+                            safeRollback(target);
+                            mysqlUpsertStaging = false;
+                            mysqlStagingTable = null;
+                        }
+                    }
                     if (mssqlBulkEtl) {
                         // Precision/scale come from the TARGET column types via the prepared
                         // statement; when the driver cannot answer, the bulk path is turned
@@ -542,6 +594,8 @@ public class EtlRunner {
                             copyBuffered.add(row);
                         } else if (mssqlBulkEtl) {
                             bulkBuffered.add(row);
+                        } else if (mysqlLoadDirect || mysqlUpsertStaging) {
+                            mysqlBuffered.add(row);
                         } else {
                             bindRow(insert, writeTypes, row, targetDialect, lobTracker,
                                     writeBlobFlags);
@@ -577,10 +631,29 @@ public class EtlRunner {
                                         bulkTypeByColumn, bulkPrecisionScale, insert, writeTypes,
                                         writeBlobFlags, targetDialect, lobTracker,
                                         bulkBuffered, task);
+                            } else if (mysqlLoadDirect || mysqlUpsertStaging) {
+                                boolean attempted = !mysqlLoadBroken;
+                                boolean ok = flushEtlMySqlSegment(target, task, targetName,
+                                        writeColumns, writeTypes, writeBlobFlags, targetDialect,
+                                        lobTracker, mysqlBuffered, insert,
+                                        mysqlUpsertStaging ? mysqlStagingTable : null,
+                                        upsertKeys, mysqlLoadBroken,
+                                        mysqlReDeleteOnFallback && !mysqlDeleteCommitted);
+                                if (attempted) {
+                                    if (ok) {
+                                        mysqlLoadFailures = 0;
+                                    } else if (++mysqlLoadFailures >= 2) {
+                                        mysqlLoadBroken = true;
+                                        log.warn("ETL task {}: MySQL LOAD DATA failed twice; "
+                                                + "using batched INSERT for the rest of the run",
+                                                task.getId());
+                                    }
+                                }
                             } else {
                                 insert.executeBatch();
                             }
                             target.commit();
+                            mysqlDeleteCommitted = true;
                             lobTracker.releaseAll();
                             rowsWritten += pending;
                             pending = 0;
@@ -612,10 +685,18 @@ public class EtlRunner {
                                     bulkTypeByColumn, bulkPrecisionScale, insert, writeTypes,
                                     writeBlobFlags, targetDialect, lobTracker,
                                     bulkBuffered, task);
+                        } else if (mysqlLoadDirect || mysqlUpsertStaging) {
+                            flushEtlMySqlSegment(target, task, targetName, writeColumns,
+                                    writeTypes, writeBlobFlags, targetDialect, lobTracker,
+                                    mysqlBuffered, insert,
+                                    mysqlUpsertStaging ? mysqlStagingTable : null,
+                                    upsertKeys, mysqlLoadBroken,
+                                    mysqlReDeleteOnFallback && !mysqlDeleteCommitted);
                         } else {
                             insert.executeBatch();
                         }
                         target.commit();
+                        mysqlDeleteCommitted = true;
                         lobTracker.releaseAll();
                         rowsWritten += pending;
                         progress.onProgress(rowsRead, rowsWritten);
@@ -624,6 +705,13 @@ public class EtlRunner {
                     }
                 } finally {
                     lobTracker.releaseAll();
+                    if (mysqlStagingCreated && mysqlStagingTable != null) {
+                        try (Statement drop = target.createStatement()) {
+                            drop.execute("DROP TEMPORARY TABLE IF EXISTS " + mysqlStagingTable);
+                        } catch (SQLException | RuntimeException ignored) {
+                            // The temp table dies with its session; drop is best effort.
+                        }
+                    }
                     if (control != null) {
                         control.detach(cursor);
                     }
@@ -1329,6 +1417,66 @@ public class EtlRunner {
                 insert.addBatch();
             }
             insert.executeBatch();
+        } finally {
+            buffered.clear();
+        }
+    }
+
+    /**
+     * One MySQL LOAD DATA segment. Direct loads target the real table; UPSERT loads into a
+     * key-less staging table and merges with one ON DUPLICATE KEY UPDATE. Any failure rolls
+     * the transaction back and replays the buffered rows through the prepared statement
+     * (INSERT or native upsert), so correctness never depends on the fast path.
+     */
+    private boolean flushEtlMySqlSegment(Connection target, EtlTask task, String targetName,
+                                         List<String> columns, List<Integer> writeTypes,
+                                         boolean[] writeBlobFlags, SqlDialect targetDialect,
+                                         LobBinder.Tracker lobTracker, List<Object[]> buffered,
+                                         PreparedStatement insert, String stagingTable,
+                                         List<String> upsertKeys, boolean broken,
+                                         boolean reDeleteOnFallback)
+            throws SQLException {
+        if (buffered.isEmpty()) {
+            return true;
+        }
+        try {
+            if (!broken) {
+                try {
+                    if (stagingTable != null) {
+                        try (Statement clear = target.createStatement()) {
+                            // DELETE stays inside this transaction (unlike TRUNCATE, which
+                            // implicitly commits on non-temporary tables and has version
+                            // quirks); the staging table only holds one segment anyway.
+                            clear.executeUpdate("DELETE FROM " + stagingTable);
+                        }
+                    }
+                    EtlMySqlLoadData.loadSegment(target, targetDialect,
+                            stagingTable != null ? stagingTable : targetName,
+                            columns, buffered, writeTypes, properties);
+                    if (stagingTable != null) {
+                        String merge = EtlMySqlLoadData.mergeSql(targetName, stagingTable,
+                                columns, upsertKeys);
+                        try (Statement st = target.createStatement()) {
+                            st.executeUpdate(merge);
+                        }
+                    }
+                    return true;
+                } catch (Exception e) {
+                    log.warn("ETL task {} MySQL LOAD DATA segment failed; replaying {} "
+                            + "buffered row(s) through the batched path: {}",
+                            task.getId(), buffered.size(), e.toString());
+                    safeRollback(target);
+                    if (reDeleteOnFallback) {
+                        deleteForWriteMode(target, task, targetName, null);
+                    }
+                }
+            }
+            for (Object[] row : buffered) {
+                bindRow(insert, writeTypes, row, targetDialect, lobTracker, writeBlobFlags);
+                insert.addBatch();
+            }
+            insert.executeBatch();
+            return false;
         } finally {
             buffered.clear();
         }

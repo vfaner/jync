@@ -194,6 +194,29 @@ class EtlUpsertIndexesTest {
         assertThat(EtlUpsertIndexes.coversKeys(target, "ODS.dst", List.of("id"))).isTrue();
     }
 
+    /**
+     * MySQL has no schemas: a qualified target {@code OTHER.dst} lives in another database,
+     * so the catalog argument must be OTHER, not the connection's current database. Reading
+     * the current database's same-named table could falsely report a unique key and make the
+     * native upsert duplicate rows in OTHER.
+     */
+    @Test
+    void mysqlQualifiedTargetIsProbedInItsNamedDatabase() throws SQLException {
+        Connection target = mock(Connection.class);
+        DatabaseMetaData metadata = mock(DatabaseMetaData.class);
+        when(target.getMetaData()).thenReturn(metadata);
+        when(target.getCatalog()).thenReturn("APP");
+        ResultSet wrongDatabase = indexRows(new IndexRow("uk_id", "ID", "dst", true));
+        ResultSet targetDatabase = indexRows();
+        when(metadata.getIndexInfo(eq("APP"), isNull(), eq("dst"), eq(true), eq(true)))
+                .thenReturn(wrongDatabase);
+        when(metadata.getIndexInfo(eq("OTHER"), isNull(), eq("dst"), eq(true), eq(true)))
+                .thenReturn(targetDatabase);
+
+        assertThat(EtlUpsertIndexes.coversKeys(target, "OTHER.dst", List.of("id"),
+                com.qqmu.jync.model.DatabaseType.MYSQL)).isFalse();
+    }
+
     // --- harness ------------------------------------------------------------------------
 
     private static Connection target(IndexRow... rows) throws SQLException {

@@ -20,11 +20,16 @@ public interface ReleaseFeed {
     /** Which hosting platform a feed talks to; also drives the in-app upgrade download. */
     enum Source {
         GITHUB,
-        GITEE;
+        GITEE,
+        SITE;
 
         /** Brand name for user-facing text; a proper noun, so it is never translated. */
         public String displayName() {
-            return this == GITHUB ? "GitHub" : "Gitee";
+            return switch (this) {
+                case GITHUB -> "GitHub";
+                case GITEE -> "Gitee";
+                case SITE -> "Official Site";
+            };
         }
     }
 

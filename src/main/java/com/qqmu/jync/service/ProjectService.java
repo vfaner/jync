@@ -3160,13 +3160,29 @@ public class ProjectService {
                                   IncrementalState incremental,
                                   Integer targetsDone, Integer targetsTotal,
                                   boolean externalBaseline, Integer fullLoadPercent,
-                                  Instant fullLoadCompletedAt, String resumeUnsupportedReason) {
+                                  Instant fullLoadCompletedAt, String resumeUnsupportedReason,
+                                  boolean queued) {
         /** Compatibility constructor for callers/tests that only need the full-load state. */
         public TableSyncStatus(String name, SyncState state, Long rowsSyncedTotal,
                                Instant lastSyncTime, Long rowsCopied, Instant lastUpdatedAt) {
             this(name, state, rowsSyncedTotal, lastSyncTime, rowsCopied, lastUpdatedAt,
                     null, null, null, null, IncrementalState.NOT_STARTED, null, null, false,
-                    null, null, null);
+                    null, null, null, false);
+        }
+
+        /** Compatibility constructor without the queued flag. */
+        public TableSyncStatus(String name, SyncState state, Long rowsSyncedTotal,
+                               Instant lastSyncTime, Long rowsCopied, Instant lastUpdatedAt,
+                               String cursorStrategy, String cursorColumn,
+                               Boolean resumableLoad, Boolean fullLoadWithoutCursor,
+                               IncrementalState incremental,
+                               Integer targetsDone, Integer targetsTotal,
+                               boolean externalBaseline, Integer fullLoadPercent,
+                               Instant fullLoadCompletedAt, String resumeUnsupportedReason) {
+            this(name, state, rowsSyncedTotal, lastSyncTime, rowsCopied, lastUpdatedAt,
+                    cursorStrategy, cursorColumn, resumableLoad, fullLoadWithoutCursor,
+                    incremental, targetsDone, targetsTotal, externalBaseline, fullLoadPercent,
+                    fullLoadCompletedAt, resumeUnsupportedReason, false);
         }
 
         public TableSyncStatus(String name, SyncState state, Long rowsSyncedTotal,
@@ -3176,7 +3192,7 @@ public class ProjectService {
                                IncrementalState incremental) {
             this(name, state, rowsSyncedTotal, lastSyncTime, rowsCopied, lastUpdatedAt,
                     cursorStrategy, cursorColumn, resumableLoad, fullLoadWithoutCursor,
-                    incremental, null, null, false, null, null, null);
+                    incremental, null, null, false, null, null, null, false);
         }
 
         public TableSyncStatus(String name, SyncState state, Long rowsSyncedTotal,
@@ -3187,7 +3203,7 @@ public class ProjectService {
                                Integer targetsDone, Integer targetsTotal) {
             this(name, state, rowsSyncedTotal, lastSyncTime, rowsCopied, lastUpdatedAt,
                     cursorStrategy, cursorColumn, resumableLoad, fullLoadWithoutCursor,
-                    incremental, targetsDone, targetsTotal, false, null, null, null);
+                    incremental, targetsDone, targetsTotal, false, null, null, null, false);
         }
 
         /** Compatibility constructor for callers/tests that do not carry the reason. */
@@ -3202,7 +3218,7 @@ public class ProjectService {
             this(name, state, rowsSyncedTotal, lastSyncTime, rowsCopied, lastUpdatedAt,
                     cursorStrategy, cursorColumn, resumableLoad, fullLoadWithoutCursor,
                     incremental, targetsDone, targetsTotal, externalBaseline,
-                    fullLoadPercent, fullLoadCompletedAt, null);
+                    fullLoadPercent, fullLoadCompletedAt, null, false);
         }
 
     }
@@ -3321,6 +3337,13 @@ public class ProjectService {
         Map<String, FullLoadProgress> loadsByUpper = new LinkedHashMap<>();
         loads.forEach((table, load) ->
                 loadsByUpper.put(table.toUpperCase(Locale.ROOT), load));
+        // Tables this node is actively full-loading right now. When that set is non-empty,
+        // an IN_PROGRESS table outside it is queued behind the table/worker limit — the
+        // rows were reset during the structure phase, which is why it looks "in progress"
+        // even though nothing has started reading it yet.
+        java.util.Set<String> activeLoads = com.qqmu.jync.service.sync.FullLoadActivity
+                .active(projectId);
+        boolean activeKnown = !activeLoads.isEmpty();
         // The external-dump table list is one long text; the per-table check used to split and
         // upper-case it again for every selected table, which is O(tables²) on a 2000-table
         // project polled every few seconds. Parse it once per call instead.
@@ -3393,6 +3416,8 @@ public class ProjectService {
             } else {
                 state = SyncState.NOT_STARTED;
             }
+            boolean queued = state == SyncState.IN_PROGRESS && working && activeKnown
+                    && !activeLoads.contains(key);
             Long rowsSynced = progress == null ? null : progress.rowsSyncedTotal();
             Instant lastSync = progress == null ? null : progress.lastSyncTime();
             if (externalBaseline) {
@@ -3481,7 +3506,7 @@ public class ProjectService {
                     progress == null ? null : progress.fullLoadWithoutCursor(),
                     incremental, targetsDone, targetsTotal, externalBaseline,
                     fullLoadPercent, progress == null ? null : progress.fullLoadCompletedAt(),
-                    progress == null ? null : progress.resumeUnsupportedReason()));
+                    progress == null ? null : progress.resumeUnsupportedReason(), queued));
         }
         return result;
     }

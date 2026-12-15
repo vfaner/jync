@@ -33,7 +33,10 @@
 </th:block>
 
 <td th:fragment="fullState(s)" data-status-cell="fullState">
-    <span class="badge"
+    <span class="badge badge-mute" th:if="${s.queued}"
+          th:title="#{tablesync.queued.help}"
+          th:text="#{tablesync.queued}">queued</span>
+    <span class="badge" th:unless="${s.queued}"
           th:classappend="${s.state.name() == 'COMPLETED'} ? 'badge-ok'
                         : (${s.state.name() == 'IN_PROGRESS'} ? 'badge-info'
                         : (${s.state.name() == 'INCOMPLETE'} ? 'badge-warn'
@@ -80,14 +83,17 @@
 <td th:fragment="fullProgress(s)" class="num small" data-status-cell="fullProgress"
     data-role="progress-full"
     th:classappend="${fullLoadAllDone} ? 'is-hidden' : ''">
-    <span class="badge" th:if="${s.fullLoadPercent != null}"
+    <span th:if="${s.queued}" class="small muted"
+          th:title="#{tablesync.queued.help}"
+          th:text="#{tablesync.queued.waiting}">waiting</span>
+    <span class="badge" th:if="${!s.queued and s.fullLoadPercent != null}"
           th:classappend="${s.state.name() == 'COMPLETED' and s.fullLoadPercent == 100}
                            ? 'badge-ok' : 'badge-info'"
           th:title="#{tablesync.percentHint}"
           th:text="${s.state.name() == 'COMPLETED' ? '100%' : '~' + s.fullLoadPercent + '%'}">~0%</span>
-    <span th:if="${s.fullLoadPercent == null and s.state.name() == 'IN_PROGRESS'}"
+    <span th:if="${!s.queued and s.fullLoadPercent == null and s.state.name() == 'IN_PROGRESS'}"
           class="small muted" th:text="#{tablesync.loading}">Loading…</span>
-    <span th:if="${s.fullLoadPercent == null and s.state.name() != 'IN_PROGRESS'}"
+    <span th:if="${!s.queued and s.fullLoadPercent == null and s.state.name() != 'IN_PROGRESS'}"
           class="muted" th:text="#{tablesync.noActive}">—</span>
 </td>
 </body>

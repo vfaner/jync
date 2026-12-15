@@ -140,6 +140,21 @@ class CdcTargetRepairConsumerTest {
                 eq(ChangeType.ERROR), contains("CAP_REACHED"), eq(false), eq(0L));
     }
 
+    @Test
+    void aDeferredRepairIsRetriedInsteadOfParkingTheProject() throws Exception {
+        CdcTargetRepairService repair = mock(CdcTargetRepairService.class);
+        when(repair.repair(any(), any())).thenReturn(new CdcTargetRepairService.Outcome(
+                CdcTargetRepairService.Status.DEFERRED, List.of("ORDERS"),
+                "the repair cycle was deferred by connection-pool contention"));
+
+        LogMinerCdcConsumer consumer = consumer(missingOnFirstTransaction(), repair, 20);
+        consumer.run();
+
+        verify(repair, atLeastOnce()).repair(any(), any());
+        verify(taskStore, never()).recordCdcFailure(eq(1L), contains("TARGET_TABLE_MISSING"));
+        verify(taskStore, never()).recordCdcFailure(eq(1L), contains("CAP_REACHED"));
+    }
+
     /**
      * An engine built without the repair service (tests, hand-built consumers) must still stop
      * the reconnect loop — the step-1 behaviour — rather than replay the same absent table.

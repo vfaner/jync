@@ -149,6 +149,26 @@ class CdcConsumerGroupCommitTest {
     }
 
     @Test
+    void aGracefulStopFlushesThePositionOfTheCommittedGroup() throws Exception {
+        CdcTargetTransactionFactory factory = mock(CdcTargetTransactionFactory.class);
+        CdcTargetTransaction target = mock(CdcTargetTransaction.class);
+        when(factory.open(any(), any())).thenReturn(target);
+        CdcPositionStore positions = mock(CdcPositionStore.class);
+        CdcConsumer consumer = consumer(true, new SyncProperties(), factory, positions);
+
+        consumer.sinkForTest().apply(List.of(change(1L)),
+                new CdcPositionMark("mysql-bin.000007", 100L, null));
+        verify(positions, never()).advance(anyLong(), anyString(), anyLong(), any(),
+                any(), anyBoolean());
+
+        consumer.flushGroupOnStopForTest();
+
+        verify(positions, times(1)).advance(anyLong(), anyString(), anyLong(), any(),
+                any(), anyBoolean());
+        verify(positions, times(1)).flush(1L);
+    }
+
+    @Test
     void theDefaultStillCommitsEverySourceTransaction() throws Exception {
         CdcTargetTransactionFactory factory = mock(CdcTargetTransactionFactory.class);
         CdcTargetTransaction target = mock(CdcTargetTransaction.class);

@@ -188,11 +188,15 @@ class JarArtifactComparisonTest {
 
     @Test
     void aDownloadUrlOnAnotherHostIsNeverProbed() {
-        // The HEAD goes to whatever URL the feed JSON names; anything but the two known
-        // mirrors stays untouched even when the payload is otherwise well formed.
+        // The HEAD goes to whatever URL the feed JSON names; anything but the official
+        // sites stays untouched even when the payload is otherwise well formed.
         assertThat(comparison(true, 16L)
                 .compare(release(new Asset("jync.jar", "https://evil.example/jync.jar", null))))
                 .isEqualTo(ArtifactComparison.Result.UNKNOWN);
         assertThat(probes).hasValue(0);
+        assertThat(JarArtifactComparison.isTrustedDownloadUrl(
+                "https://jync.qqmu.com/files/jync.jar")).isTrue();
+        assertThat(JarArtifactComparison.isTrustedDownloadUrl(
+                "https://evil.example/jync.jar")).isFalse();
     }
 }

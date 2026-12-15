@@ -562,6 +562,95 @@ class CdcEventStreamHandlerTest {
     }
 
     @Test
+    void rollbackToSavepointDiscardsRowsBufferedAfterIt() {
+        tableMap(11L, "app", "orders");
+        write(11L, row(1L, "kept"));
+        query("SAVEPOINT `s`");
+        write(11L, row(2L, "rolled-back"));
+        query("ROLLBACK TO SAVEPOINT `s`");
+        xid(500L);
+
+        assertThat(sink.changes).hasSize(1);
+        assertThat(sink.changes.get(0).upserts()).hasSize(1);
+        assertThat(sink.changes.get(0).upserts().get(0))
+                .containsEntry("id", 1L)
+                .containsEntry("name", "kept");
+    }
+
+    @Test
+    void rollbackToSavepointRestoresTheEarlierImageOfTheSamePrimaryKey() {
+        tableMap(11L, "app", "orders");
+        write(11L, row(1L, "before"));
+        query("SAVEPOINT s");
+        write(11L, row(1L, "after"));
+        write(11L, row(2L, "new"));
+        query("ROLLBACK TO SAVEPOINT s");
+        xid(501L);
+
+        assertThat(sink.changes).hasSize(1);
+        assertThat(sink.changes.get(0).upserts()).hasSize(1);
+        assertThat(sink.changes.get(0).upserts().get(0))
+                .containsEntry("id", 1L)
+                .containsEntry("name", "before");
+    }
+
+    @Test
+    void rollbackToAnOlderSavepointDiscardsYoungerSavepointsAndTheirRows() {
+        tableMap(11L, "app", "orders");
+        write(11L, row(1L, "kept"));
+        query("SAVEPOINT a");
+        write(11L, row(2L, "rollback-a"));
+        query("SAVEPOINT b");
+        write(11L, row(3L, "rollback-b"));
+        query("ROLLBACK TO SAVEPOINT a");
+        write(11L, row(4L, "after-rollback"));
+        xid(502L);
+
+        assertThat(sink.changes).hasSize(1);
+        assertThat(sink.changes.get(0).upserts())
+                .extracting(row -> row.get("id"))
+                .containsExactlyInAnyOrder(1L, 4L);
+    }
+
+    @Test
+    void releaseSavepointKeepsRowsAndDropsTheSnapshot() {
+        tableMap(11L, "app", "orders");
+        write(11L, row(1L, "a"));
+        query("SAVEPOINT s");
+        write(11L, row(2L, "b"));
+        query("RELEASE SAVEPOINT s");
+        xid(503L);
+
+        assertThat(sink.changes).hasSize(1);
+        assertThat(sink.changes.get(0).upserts()).hasSize(2);
+    }
+
+    @Test
+    void savepointSnapshotsCountTowardTheTransactionBudget() {
+        handler = new CdcEventStreamHandler(config, "app", supplier, new CdcRowMapper(), stats,
+                () -> "uuid:1-7", sink, null, 0L, new CdcTransactionBudget(2L, 0L));
+        tableMap(11L, "app", "orders");
+        write(11L, row(1L, "a"));
+        query("SAVEPOINT s1"); // 1 buffered row + 1 snapshot copy = 2
+
+        assertThatThrownBy(() -> query("SAVEPOINT s2"))
+                .isInstanceOf(CdcTransactionBudget.CdcTransactionTooLargeException.class)
+                .hasMessageContaining("savepoint");
+    }
+
+    @Test
+    void savepointsDoNotCrossACommitBoundary() {
+        tableMap(11L, "app", "orders");
+        write(11L, row(1L, "a"));
+        query("SAVEPOINT s");
+        xid(504L);
+
+        assertThatThrownBy(() -> query("ROLLBACK TO SAVEPOINT s"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("no buffered snapshot");
+    }
+
+    @Test
     void xaRollbackDiscardsBufferedRows() {
         // XA START → DML → XA END → XA PREPARE → XA ROLLBACK:行事件在 PREPARE 时已写入
         // binlog 并进 buffer,但事务已被源端回滚,ROLLBACK 之后不会再来该事务的 XID。

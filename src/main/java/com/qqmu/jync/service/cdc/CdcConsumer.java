@@ -362,6 +362,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 // 重放同一笔事务;修复没成功才停机,并把修复给出的原因带进 ERROR。
                 CdcTargetRepairService.Outcome repair = CdcTargetRepairGate.attempt(
                         targetRepair, ctx, failure, stats);
+                boolean repairDeferred = false;
                 if (repair != null) {
                     if (repair.repaired()) {
                         deserializationFailures.set(0);
@@ -372,17 +373,23 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                                 + " position", projectId, repair.detail());
                         continue;
                     }
-                    if (!ctx.renewLease()) {
-                        log.warn("CDC consumer for project {} stopping: lease lost (a takeover"
-                                + " owns the position); not parking the shared task", projectId);
-                        stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
-                                ChangeType.INFO, "CDC consumer stopped: lease lost", true, 0L);
+                    if (repair.status() == CdcTargetRepairService.Status.DEFERRED) {
+                        // Pool contention, not a failed repair: back off and retry instead
+                        // of parking the project under the permanent ERROR hat.
+                        repairDeferred = true;
+                    } else {
+                        if (!ctx.renewLease()) {
+                            log.warn("CDC consumer for project {} stopping: lease lost (a takeover"
+                                    + " owns the position); not parking the shared task", projectId);
+                            stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
+                                    ChangeType.INFO, "CDC consumer stopped: lease lost", true, 0L);
+                            break;
+                        }
+                        fatalStop(projectId, new SQLException("targeted repair "
+                                + repair.status() + ": " + repair.detail()),
+                                CdcFailureClassifier.Kind.TARGET_TABLE_MISSING.name());
                         break;
                     }
-                    fatalStop(projectId, new SQLException("targeted repair "
-                            + repair.status() + ": " + repair.detail()),
-                            CdcFailureClassifier.Kind.TARGET_TABLE_MISSING.name());
-                    break;
                 }
                 // A transaction the buffer limit refused is retried once the limit is
                 // raised when the heap can afford it; the position was never persisted,
@@ -395,8 +402,9 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                             ChangeType.INFO, escalationNote, true, 0L);
                     continue;
                 }
-                if (kind != CdcFailureClassifier.Kind.TRANSIENT || deserializationStrikeOut()
-                        || schemaMismatchStrikeOut() || applyStrikeOut()) {
+                if (!repairDeferred
+                        && (kind != CdcFailureClassifier.Kind.TRANSIENT || deserializationStrikeOut()
+                        || schemaMismatchStrikeOut() || applyStrikeOut())) {
                     // The classification only knows the driver's wording; the strike-out
                     // counters know which repeated failure actually parked the project.
                     String reason = kind != CdcFailureClassifier.Kind.TRANSIENT
@@ -537,6 +545,11 @@ public final class CdcConsumer implements ManagedCdcConsumer {
     /** The transaction sink the stream handler calls; package-private for tests. */
     CdcEventStreamHandler.TransactionSink sinkForTest() {
         return sink;
+    }
+
+    /** Exercises the graceful-stop group flush; package-private for tests. */
+    void flushGroupOnStopForTest() {
+        flushGroupOnStop();
     }
 
     /**
@@ -1208,6 +1221,11 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                         + " the next start replays it: {}", project.getId(), e.getMessage());
             }
         }
+        // The group commit just landed after the stream loop's own flushPosition; its
+        // throttled advance lives only in memory until flushed here. Without this, a
+        // graceful stop within the throttle window replays the committed group on the
+        // next start (duplicate target/MQ/Redis delivery).
+        flushPosition(project.getId());
     }
 
     /** Files a replayed flush failure with the complete DDL that left the target behind. */

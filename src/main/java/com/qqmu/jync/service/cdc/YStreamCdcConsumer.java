@@ -340,6 +340,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                 // 重放同一笔事务;修复没成功才停机,并把修复给出的原因带进 ERROR。
                 CdcTargetRepairService.Outcome repair = CdcTargetRepairGate.attempt(
                         targetRepair, ctx, failure, stats);
+                boolean repairDeferred = false;
                 if (repair != null) {
                     if (repair.repaired()) {
                         applyFailures.set(0);
@@ -348,18 +349,22 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                                 + " same position", projectId, repair.detail());
                         continue;
                     }
-                    if (!lock.renew()) {
-                        log.warn("YStream consumer for project {} stopping: lease lost (a"
-                                + " takeover owns the position); not parking the shared task",
-                                projectId);
-                        stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
-                                ChangeType.INFO, "YStream consumer stopped: lease lost", true, 0L);
+                    if (repair.status() == CdcTargetRepairService.Status.DEFERRED) {
+                        repairDeferred = true;
+                    } else {
+                        if (!lock.renew()) {
+                            log.warn("YStream consumer for project {} stopping: lease lost (a"
+                                    + " takeover owns the position); not parking the shared task",
+                                    projectId);
+                            stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
+                                    ChangeType.INFO, "YStream consumer stopped: lease lost", true, 0L);
+                            break;
+                        }
+                        fatalStop(projectId, new SQLException("targeted repair "
+                                + repair.status() + ": " + repair.detail()),
+                                CdcFailureClassifier.Kind.TARGET_TABLE_MISSING);
                         break;
                     }
-                    fatalStop(projectId, new SQLException("targeted repair "
-                            + repair.status() + ": " + repair.detail()),
-                            CdcFailureClassifier.Kind.TARGET_TABLE_MISSING);
-                    break;
                 }
                 // A transaction the buffer limit refused is retried once the limit is
                 // raised, provided the heap can afford it; the position never advanced,
@@ -375,7 +380,8 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                     budget = CdcBudgetEscalation.budgetFor(projectId, properties);
                     continue;
                 }
-                if (kind != CdcFailureClassifier.Kind.TRANSIENT || applyStrikeOut()) {
+                if (!repairDeferred
+                        && (kind != CdcFailureClassifier.Kind.TRANSIENT || applyStrikeOut())) {
                     if (!lock.renew()) {
                         log.warn("YStream consumer for project {} stopping: lease lost (a"
                                 + " takeover owns the position); not parking the shared task",

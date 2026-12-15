@@ -606,10 +606,17 @@ docker compose up -d</pre>
             <label><span th:text="#{settings.upgradeSource}">Download source</span></label>
             <div class="role-group">
                 <label class="role-pick">
-                    <input type="radio" name="upgrade-source" value="GITEE" checked>
+                    <input type="radio" name="upgrade-source" value="SITE" checked>
+                    <span class="role-text">
+                        <strong th:text="#{settings.upgradeSourceSite}">Official site</strong>
+                        <span class="help" th:text="#{settings.upgradeSourceSiteHelp}">Direct from jync.qqmu.com</span>
+                    </span>
+                </label>
+                <label class="role-pick">
+                    <input type="radio" name="upgrade-source" value="GITEE">
                     <span class="role-text">
                         <strong th:text="#{settings.upgradeSourceGitee}">Gitee</strong>
-                        <span class="help" th:text="#{settings.upgradeSourceGiteeHelp}">Faster in China</span>
+                        <span class="help" th:text="#{settings.upgradeSourceGiteeHelp}">China mirror (API may rate-limit)</span>
                     </span>
                 </label>
                 <label class="role-pick">

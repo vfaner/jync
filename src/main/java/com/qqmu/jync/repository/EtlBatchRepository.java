@@ -23,14 +23,23 @@ public interface EtlBatchRepository extends JpaRepository<EtlBatch, Long> {
         String getName();
     }
 
+    /** ETL batches that read or write a database connection (Kafka targets excluded). */
+    @Query("select b from EtlBatch b where b.sourceDbId = :id"
+            + " or ((b.targetKind is null or b.targetKind <> :kafka) and b.targetDbId = :id)")
+    List<EtlBatch> findUsingConnection(@Param("id") Long id,
+                                       @Param("kafka") com.qqmu.jync.model.EtlTargetKind kafka);
+
     @Query("select b.id as id, b.name as name from EtlBatch b order by b.name")
     List<NameOption> findNameOptions();
 
     /** Change-log name filter: fuzzy match, id+name only (the list may be long). */
+    default List<NameOption> findNameOptionsByNameContaining(String name) {
+        return findNameOptionsByNamePattern(LikePatterns.contains(name));
+    }
+
     @Query("select b.id as id, b.name as name from EtlBatch b "
-            + "where lower(b.name) like lower(concat('%', cast(:name as string), '%')) "
-            + "order by b.name")
-    List<NameOption> findNameOptionsByNameContaining(@Param("name") String name);
+            + "where lower(b.name) like :pattern order by b.name")
+    List<NameOption> findNameOptionsByNamePattern(@Param("pattern") String pattern);
 
     /** The assistant lists at most ten; filter and limit in the query, not after loading all. */
     List<EtlBatch> findTop10ByOrderByIdDesc();
@@ -38,8 +47,12 @@ public interface EtlBatchRepository extends JpaRepository<EtlBatch, Long> {
     List<EtlBatch> findTop10ByNameContainingIgnoreCaseOrderByIdDesc(String name);
 
     /** The ETL list's batch tab: optional name search and status filter, one page at a time. */
-    @Query("select b from EtlBatch b where "
-            + "(:q is null or lower(b.name) like lower(concat('%', cast(:q as string), '%'))) "
+    default List<EtlBatch> searchBatches(String q, String status, List<Long> runningIds,
+                                         Pageable pageable) {
+        return searchBatchesByPattern(LikePatterns.contains(q), status, runningIds, pageable);
+    }
+
+    @Query("select b from EtlBatch b where lower(b.name) like :pattern "
             + "and (:status = 'ALL' "
             + " or (:status = 'MANUAL' and (b.cronExpression is null or coalesce(length(trim(b.cronExpression)), 0) = 0)) "
             + " or (:status = 'ENABLED' and b.enabled = true "
@@ -48,12 +61,16 @@ public interface EtlBatchRepository extends JpaRepository<EtlBatch, Long> {
             + "     and b.cronExpression is not null and coalesce(length(trim(b.cronExpression)), 0) > 0) "
             + " or (:status = 'RUNNING' and b.id in :runningIds)) "
             + "order by b.id desc")
-    List<EtlBatch> searchBatches(@Param("q") String q, @Param("status") String status,
-                                 @Param("runningIds") List<Long> runningIds,
-                                 Pageable pageable);
+    List<EtlBatch> searchBatchesByPattern(@Param("pattern") String pattern,
+                                          @Param("status") String status,
+                                          @Param("runningIds") List<Long> runningIds,
+                                          Pageable pageable);
 
-    @Query("select count(b) from EtlBatch b where "
-            + "(:q is null or lower(b.name) like lower(concat('%', cast(:q as string), '%'))) "
+    default long countBatches(String q, String status, List<Long> runningIds) {
+        return countBatchesByPattern(LikePatterns.contains(q), status, runningIds);
+    }
+
+    @Query("select count(b) from EtlBatch b where lower(b.name) like :pattern "
             + "and (:status = 'ALL' "
             + " or (:status = 'MANUAL' and (b.cronExpression is null or coalesce(length(trim(b.cronExpression)), 0) = 0)) "
             + " or (:status = 'ENABLED' and b.enabled = true "
@@ -61,8 +78,9 @@ public interface EtlBatchRepository extends JpaRepository<EtlBatch, Long> {
             + " or (:status = 'DISABLED' and b.enabled = false "
             + "     and b.cronExpression is not null and coalesce(length(trim(b.cronExpression)), 0) > 0) "
             + " or (:status = 'RUNNING' and b.id in :runningIds))")
-    long countBatches(@Param("q") String q, @Param("status") String status,
-                      @Param("runningIds") List<Long> runningIds);
+    long countBatchesByPattern(@Param("pattern") String pattern,
+                               @Param("status") String status,
+                               @Param("runningIds") List<Long> runningIds);
 
     List<EtlBatch> findByEnabledTrue();
 

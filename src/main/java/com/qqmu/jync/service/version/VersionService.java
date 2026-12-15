@@ -264,7 +264,8 @@ public class VersionService {
 
     /**
      * GitHub first (canonical feed, and its API reports download counts), Gitee as the
-     * fallback for hosts that cannot reach github.com.
+     * fallback for hosts that cannot reach github.com, and the official site manifest as
+     * the final rate-limit-free fallback.
      */
     private ReleaseFeed.Release latestGithubFirst() throws Exception {
         if (sourceAwareFeed == null) {
@@ -274,7 +275,13 @@ public class VersionService {
             return sourceAwareFeed.latestFrom(ReleaseFeed.Source.GITHUB);
         } catch (Exception githubFailure) {
             log.debug("GitHub update check failed ({}), trying Gitee", githubFailure.toString());
-            return sourceAwareFeed.latestFrom(ReleaseFeed.Source.GITEE);
+            try {
+                return sourceAwareFeed.latestFrom(ReleaseFeed.Source.GITEE);
+            } catch (Exception giteeFailure) {
+                log.debug("Gitee update check failed ({}), trying official site",
+                        giteeFailure.toString());
+                return sourceAwareFeed.latestFrom(ReleaseFeed.Source.SITE);
+            }
         }
     }
 
@@ -475,17 +482,17 @@ public class VersionService {
 
     /**
      * The release link is rendered straight into {@code th:href} and comes from the feed's
-     * JSON. Only an https github.com / gitee.com URL may reach the page — anything else,
-     * including a {@code javascript:} target or an http downgrade, is dropped and the
-     * template renders no link.
+     * JSON. Only an https github.com / gitee.com / official site URL may reach the page —
+     * anything else, including a {@code javascript:} target or an http downgrade, is dropped
+     * and the template renders no link.
      */
     static String trustedReleaseUrl(String url) {
         if (url == null) {
             return null;
         }
         String u = url.trim();
-        return (u.startsWith("https://github.com/") || u.startsWith("https://gitee.com/"))
-                ? u : null;
+        return (u.startsWith("https://github.com/") || u.startsWith("https://gitee.com/")
+                || u.startsWith("https://jync.qqmu.com/")) ? u : null;
     }
 
     /** Strips one leading {@code v}: {@code v1.1.1} -> {@code 1.1.1}. */

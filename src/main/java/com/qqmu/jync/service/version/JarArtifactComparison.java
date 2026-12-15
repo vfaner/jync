@@ -160,7 +160,8 @@ public class JarArtifactComparison implements ArtifactComparison {
             return false;
         }
         return url.startsWith("https://github.com/vfaner/jync/")
-                || url.startsWith("https://gitee.com/super_rgh/jync/");
+                || url.startsWith("https://gitee.com/super_rgh/jync/")
+                || url.startsWith("https://jync.qqmu.com/");
     }
 
     private static boolean splitJarRelease(ReleaseFeed.Release release) {
@@ -176,7 +177,7 @@ public class JarArtifactComparison implements ArtifactComparison {
     }
 
     /**
-     * Only the two mirrors this app ships from. The URL arrives in feed JSON and the probe
+     * Only the official project sites/mirrors. The URL arrives in feed JSON and the probe
      * sends a request to it, so anything else — a typo, a hostile payload — stays untouched.
      */
     public static boolean isTrustedDownloadUrl(String url) {
@@ -184,7 +185,8 @@ public class JarArtifactComparison implements ArtifactComparison {
             return false;
         }
         String u = url.trim();
-        return u.startsWith("https://github.com/") || u.startsWith("https://gitee.com/");
+        return u.startsWith("https://github.com/") || u.startsWith("https://gitee.com/")
+                || u.startsWith("https://jync.qqmu.com/");
     }
 
     /** Streaming hex SHA-256; the jar is far too large to read into a byte array. */

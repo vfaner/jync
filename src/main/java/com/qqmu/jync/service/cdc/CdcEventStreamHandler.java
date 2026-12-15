@@ -3,7 +3,9 @@ package com.qqmu.jync.service.cdc;
 import java.io.IOException;
 import java.io.Serializable;
 import java.sql.SQLException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -233,6 +235,17 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     private final Set<Long> evictedTableIds = new HashSet<>();
     /** "database.table" -> current transaction's buffered changes. */
     private final Map<String, TableChange> buffered = new LinkedHashMap<>();
+    /**
+     * SAVEPOINT snapshots of {@link #buffered}, newest first. MySQL's ROW binlog still
+     * logs SAVEPOINT / ROLLBACK TO SAVEPOINT / RELEASE SAVEPOINT as Query events so a
+     * replica can undo rows it has already received; ignoring them committed rolled-back
+     * images to the target and advanced the position past them.
+     */
+    private final Deque<BinlogSavepoint> savepoints = new ArrayDeque<>();
+
+    private record BinlogSavepoint(String name, Map<String, TableChange> snapshot) {
+    }
+
     private String currentFile;
     private long lastNextPosition;
 
@@ -506,35 +519,41 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                     + " cannot safely replay it");
         }
         EventDeserializer deserializer = CdcEventDeserializers.newClientDeserializer();
-        List<Event> inner = new ArrayList<>();
         try (ZstdInputStream zstd = new ZstdInputStream(new java.io.ByteArrayInputStream(payload));
              ByteArrayInputStream in = new ByteArrayInputStream(zstd)) {
             Event event;
             while ((event = deserializer.nextEvent(in)) != null) {
-                inner.add(event);
+                // Dispatch one event at a time instead of materializing the whole decoded
+                // transaction in a list: the transaction budget, LOB spiller and handler
+                // buffer are then exercised while decompressing, so a large compressed
+                // transaction cannot blow the heap before either guard sees a row.
+                dispatchTransactionPayloadEvent(event, end);
             }
         } catch (IOException e) {
             throw new IllegalStateException("compressed binlog transaction payload could not"
                     + " be decoded; the stream cannot skip it without losing rows", e);
         }
-        dispatchTransactionPayloadEvents(inner, end);
     }
 
     /** Package-private seam: the payload decoder has already produced these events. */
     void dispatchTransactionPayloadEvents(List<Event> inner, long endPosition) {
         for (Event event : inner) {
-            EventHeaderV4 header = event.getHeader();
-            if (header == null) {
-                continue;
-            }
-            if (header.getEventType() == com.github.shyiko.mysql.binlog.event.EventType.TRANSACTION_PAYLOAD) {
-                throw new IllegalStateException("nested compressed binlog transaction payload;"
-                        + " this shape is not supported and cannot be applied safely");
-            }
-            // The payload is one transaction: COMMIT/DDL inside it end at the outer event.
-            header.setNextPosition(endPosition);
-            handleEvent(event);
+            dispatchTransactionPayloadEvent(event, endPosition);
         }
+    }
+
+    private void dispatchTransactionPayloadEvent(Event event, long endPosition) {
+        EventHeaderV4 header = event.getHeader();
+        if (header == null) {
+            return;
+        }
+        if (header.getEventType() == com.github.shyiko.mysql.binlog.event.EventType.TRANSACTION_PAYLOAD) {
+            throw new IllegalStateException("nested compressed binlog transaction payload;"
+                    + " this shape is not supported and cannot be applied safely");
+        }
+        // The payload is one transaction: COMMIT/DDL inside it end at the outer event.
+        header.setNextPosition(endPosition);
+        handleEvent(event);
     }
 
     /**
@@ -704,7 +723,8 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     }
 
     /**
-     * Contract 5: BEGIN/COMMIT are no-ops; XA / SAVEPOINT / SET / CREATE TEMPORARY TABLE
+     * Contract 5: BEGIN/COMMIT are no-ops; SAVEPOINT / ROLLBACK TO SAVEPOINT / RELEASE
+     * SAVEPOINT snapshot and restore the folded buffer; XA / SET / CREATE TEMPORARY TABLE
      * are treated as no-ops as well (they are NOT DDL against tracked tables); anything
      * else is DDL — invalidate caches and discard the buffer.
      *
@@ -760,10 +780,27 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             // XA END / SUSPEND / RECOVER — branch control, not DDL; rows stay buffered.
             return;
         }
-        if (upper.startsWith("SAVEPOINT ") || upper.startsWith("RELEASE SAVEPOINT ")
-                || upper.startsWith("ROLLBACK TO SAVEPOINT ")
-                || upper.startsWith("ROLLBACK TO ")) {
-            return; // sub-transaction control: buffer semantics stay
+        if (upper.startsWith("SAVEPOINT ")) {
+            saveSqlSavepoint(savepointName(normalized.substring("SAVEPOINT ".length())));
+            return;
+        }
+        if (upper.startsWith("RELEASE SAVEPOINT ")) {
+            releaseSqlSavepoint(savepointName(
+                    normalized.substring("RELEASE SAVEPOINT ".length())));
+            return;
+        }
+        String rollbackToName = null;
+        for (String prefix : new String[] {
+                "ROLLBACK TO SAVEPOINT ", "ROLLBACK WORK TO SAVEPOINT ",
+                "ROLLBACK TO ", "ROLLBACK WORK TO "}) {
+            if (upper.startsWith(prefix)) {
+                rollbackToName = savepointName(normalized.substring(prefix.length()));
+                break;
+            }
+        }
+        if (rollbackToName != null) {
+            rollbackToSqlSavepoint(rollbackToName);
+            return;
         }
         if (upper.startsWith("SET ") || upper.startsWith("SET@@")) {
             return; // session variable change: no DDL, no buffer impact
@@ -1095,11 +1132,102 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     /** Drops the buffered transaction together with the files it spilled. */
     private void clearBuffer() {
         buffered.clear();
+        savepoints.clear();
         // The eviction marker only matters until this transaction ends; a later
         // transaction re-announces every table id in its TABLE_MAP events.
         evictedTableIds.clear();
         budget.reset();
         releaseSpill();
+    }
+
+    /** Normalises a savepoint identifier from a binlog Query event. */
+    private static String savepointName(String raw) {
+        String name = raw == null ? "" : raw.trim();
+        if (name.length() >= 2) {
+            char quote = name.charAt(0);
+            if ((quote == '`' || quote == '"' || quote == '\'')
+                    && name.charAt(name.length() - 1) == quote) {
+                name = name.substring(1, name.length() - 1)
+                        .replace(String.valueOf(quote) + quote, String.valueOf(quote));
+            }
+        }
+        return name.toLowerCase(Locale.ROOT);
+    }
+
+    private int bufferedRowCount() {
+        int rows = 0;
+        for (TableChange change : buffered.values()) {
+            rows += change.upsertCount() + change.deleteCount();
+        }
+        return rows;
+    }
+
+    /** Copies the folded buffer maps; row objects are treated as immutable once buffered. */
+    private Map<String, TableChange> snapshotBuffer() {
+        Map<String, TableChange> copy = new LinkedHashMap<>();
+        for (Map.Entry<String, TableChange> entry : buffered.entrySet()) {
+            TableChange source = entry.getValue();
+            TableChange clone = new TableChange(source.binding);
+            clone.upserts.putAll(source.upserts);
+            clone.deletes.putAll(source.deletes);
+            copy.put(entry.getKey(), clone);
+        }
+        return copy;
+    }
+
+    private void restoreBuffer(Map<String, TableChange> snapshot) {
+        buffered.clear();
+        for (Map.Entry<String, TableChange> entry : snapshot.entrySet()) {
+            TableChange source = entry.getValue();
+            TableChange restored = new TableChange(source.binding);
+            restored.upserts.putAll(source.upserts);
+            restored.deletes.putAll(source.deletes);
+            buffered.put(entry.getKey(), restored);
+        }
+    }
+
+    private void saveSqlSavepoint(String name) {
+        if (name.isEmpty()) {
+            return;
+        }
+        int heldRows = bufferedRowCount();
+        Map<String, TableChange> snapshot = snapshotBuffer();
+        // Saving the same name replaces the earlier savepoint; the snapshot copies still
+        // count toward the transaction budget so a savepoint-per-row source cannot OOM.
+        budget.addSavepointSnapshot(heldRows);
+        savepoints.removeIf(savepoint -> savepoint.name().equals(name));
+        savepoints.push(new BinlogSavepoint(name, snapshot));
+    }
+
+    private void releaseSqlSavepoint(String name) {
+        if (name.isEmpty()) {
+            return;
+        }
+        // RELEASE drops the named savepoint and every savepoint created after it.
+        while (!savepoints.isEmpty()) {
+            BinlogSavepoint removed = savepoints.pop();
+            if (removed.name().equals(name)) {
+                return;
+            }
+        }
+    }
+
+    private void rollbackToSqlSavepoint(String name) {
+        if (name.isEmpty()) {
+            return;
+        }
+        while (!savepoints.isEmpty() && !savepoints.peek().name().equals(name)) {
+            savepoints.pop();
+        }
+        BinlogSavepoint target = savepoints.peek();
+        if (target == null) {
+            throw new IllegalStateException("CDC binlog ROLLBACK TO SAVEPOINT '" + name
+                    + "' has no buffered snapshot; refusing to commit rows that may have"
+                    + " been rolled back on the source");
+        }
+        // SQL semantics keep the savepoint itself usable for another rollback; restoring
+        // copies keeps the stored snapshot intact.
+        restoreBuffer(target.snapshot());
     }
 
     /**

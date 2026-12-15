@@ -524,7 +524,7 @@
 
     function selectedSource() {
       var checked = modal.querySelector('input[name="upgrade-source"]:checked');
-      return checked ? checked.value : 'GITEE';
+      return checked ? checked.value : 'SITE';
     }
 
     function mb(bytes) { return (bytes / 1048576).toFixed(1) + ' MB'; }

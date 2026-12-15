@@ -17,7 +17,9 @@
             </div>
             <span class="badge badge-info" th:if="${tableStatusInProgress > 0}"
                   th:text="#{tablesync.full.running}">In progress</span>
-            <span class="badge badge-mute" th:unless="${tableStatusInProgress > 0}"
+            <span class="badge badge-mute" th:if="${tableStatusInProgress == 0 and tableStatusQueued > 0}"
+                  th:text="#{tablesync.full.queued}">Queued</span>
+            <span class="badge badge-mute" th:if="${tableStatusInProgress == 0 and tableStatusQueued == 0}"
                   th:text="#{tablesync.full.idle}">Idle</span>
         </div>
         <div class="progress-counts">
@@ -29,6 +31,10 @@
                 <b th:text="${tableStatusInProgress}">0</b>
                 <span th:text="#{tablesync.full.inProgress}">In progress</span>
             </span>
+            <span class="progress-count is-mute" th:if="${tableStatusQueued > 0}">
+                <b th:text="${tableStatusQueued}">0</b>
+                <span th:text="#{tablesync.full.queued}">Queued</span>
+            </span>
             <span class="progress-count is-warn">
                 <b th:text="${tableStatusIncomplete}">0</b>
                 <span th:text="#{tablesync.full.incomplete}">Incomplete</span>
@@ -38,7 +44,7 @@
                 <span th:text="#{tablesync.full.notStarted}">Not started</span>
             </span>
         </div>
-        <div class="progress-live" th:if="${tableStatusInProgress > 0}">
+        <div class="progress-live" th:if="${tableStatusInProgress > 0 or tableStatusQueued > 0}">
             <span th:if="${fullLoadCurrentTable != null}" class="progress-live-item">
                 <span class="small muted" th:text="#{fullload.currentLabel}">Current</span>
                 <b class="mono" th:text="${fullLoadCurrentTable}">table</b>

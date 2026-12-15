@@ -1778,6 +1778,43 @@ class ProjectServiceTest {
     }
 
     @Test
+    void queuedTableIsDistinguishedFromTheTableActuallyLoading() {
+        Project project = project(1L);
+        project.setOwnerUsername("admin");
+        project.setEnabled(true);
+        SyncConfig cdc = new SyncConfig();
+        cdc.setCaptureStrategy(com.qqmu.jync.model.CaptureStrategy.BINLOG_CDC);
+        cdc.setTables(new java.util.LinkedHashSet<>(
+                java.util.List.of("ORDERS", "CUSTOMERS")));
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(project));
+        when(taskStore.find(1L)).thenReturn(Optional.empty());
+        when(progressRepository.findStatusRowsByProjectId(1L,
+                com.qqmu.jync.model.ObjectType.TABLE)).thenReturn(java.util.List.of(
+                new ProgressStatusRow("ORDERS", false, 0L, null, null, null, null, null),
+                new ProgressStatusRow("CUSTOMERS", false, 0L, null, null, null, null, null)));
+        stubCheckpoints();
+        com.qqmu.jync.service.sync.FullLoadActivity.begin(1L, "ORDERS");
+        try {
+            java.util.List<ProjectService.TableSyncStatus> statuses =
+                    service.findTableSyncStatuses(1L, cdc);
+            ProjectService.TableSyncStatus orders = statuses.stream()
+                    .filter(s -> s.name().equals("ORDERS")).findFirst().orElseThrow();
+            ProjectService.TableSyncStatus customers = statuses.stream()
+                    .filter(s -> s.name().equals("CUSTOMERS")).findFirst().orElseThrow();
+            assertThat(orders.state()).isEqualTo(ProjectService.SyncState.IN_PROGRESS);
+            assertThat(orders.queued()).isFalse();
+            assertThat(customers.state()).isEqualTo(ProjectService.SyncState.IN_PROGRESS);
+            assertThat(customers.queued()).isTrue();
+        } finally {
+            com.qqmu.jync.service.sync.FullLoadActivity.end(1L, "ORDERS");
+        }
+        // Without an active tracker on this node the queued flag is not guessed.
+        assertThat(service.findTableSyncStatuses(1L, cdc).stream()
+                .filter(s -> s.name().equals("CUSTOMERS")).findFirst().orElseThrow().queued())
+                .isFalse();
+    }
+
+    @Test
     void anAdoptedExternalBaselineMarksOnlyTheTablesItCoveredComplete() {
         Project project = project(1L);
         project.setOwnerUsername("admin");

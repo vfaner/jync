@@ -57,6 +57,8 @@ public class CdcTargetRepairService {
         REPAIRED,
         /** 修复已执行,但目标仍缺表,或引擎报告了错误。 */
         FAILED,
+        /** 本轮因共享连接池繁忙而延后执行,不是故障,下一轮重试。 */
+        DEFERRED,
         /** 连续修复次数达到上限,必须人工介入。 */
         CAP_REACHED,
         /** 配置里关闭了自动修复。 */
@@ -140,7 +142,8 @@ public class CdcTargetRepairService {
 
         int maxAttempts = Math.max(1, properties.getCdc().getTargetTableRepairMaxAttempts());
         long projectId = ctx.projectId();
-        AtomicInteger used = attempts.computeIfAbsent(attemptKey(ctx), id -> new AtomicInteger());
+        String attemptKey = attemptKey(ctx);
+        AtomicInteger used = attempts.computeIfAbsent(attemptKey, id -> new AtomicInteger());
         if (used.get() >= maxAttempts) {
             return Outcome.of(Status.CAP_REACHED, List.of(),
                     "the target table was missing in " + used.get() + " consecutive repair"
@@ -166,7 +169,7 @@ public class CdcTargetRepairService {
         }
 
         used.incrementAndGet();
-        lastRepairAt.put(attemptKey(ctx), System.currentTimeMillis());
+        Long previousRepairAt = lastRepairAt.put(attemptKey, System.currentTimeMillis());
         log.warn("Project {}: target table missing during CDC replay; recreating and reloading"
                 + " {} table(s) without moving the CDC position: {}", projectId,
                 repairTables.size(), repairTables);
@@ -175,6 +178,22 @@ public class CdcTargetRepairService {
                 .cdcRepairRun(true)
                 .build());
 
+        if (result != null && result.isDeferred()) {
+            // The shared connection pool was busy, so nothing was attempted. Do not spend
+            // the repair budget or park the project: the consumer backs off and retries.
+            used.updateAndGet(value -> Math.max(0, value - 1));
+            if (previousRepairAt == null) {
+                lastRepairAt.remove(attemptKey);
+            } else {
+                lastRepairAt.put(attemptKey, previousRepairAt);
+            }
+            return Outcome.of(Status.DEFERRED, repairTables,
+                    "the repair cycle was deferred by connection-pool contention");
+        }
+        if (result == null) {
+            return Outcome.of(Status.FAILED, repairTables,
+                    "the repair cycle returned no result");
+        }
         if (!result.isSuccess()) {
             String detail = result.getErrors().isEmpty()
                     ? "the repair cycle did not succeed" : String.join("; ", result.getErrors());

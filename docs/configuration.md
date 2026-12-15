@@ -147,7 +147,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.ai.digest-enabled` | `false` | 每日运维摘要：汇总 24h 项目 / 变更日志 / 告警 / ETL 情况，经 AI 写成摘要后推送到告警 Webhook 或邮件。需要已启用的 AI 提供方与至少一个告警通道；页面无开关 |
 | `sync.ai.digest-cron` / `digest-zone` | `0 30 9 * * *` / `Asia/Shanghai` | 摘要的触发时间与时区；容器默认 UTC，配错会按 UTC 发送 |
 | `sync.ai.bridge.*` | 全关 | 钉钉/飞书机器人只读问答：钉钉字段 `enabled`、`app-key`、`app-secret`、`allowed-conversations`（留空=拒绝全部）、`rate-limit-per-minute`（默认 6）；飞书嵌套字段 `feishu.enabled`、`app-id`、`app-secret`、`verification-token`、`encrypt-key`、`allowed-conversations`、`rate-limit-per-minute`。页面「系统配置 → AI 聊天机器人（钉钉/飞书）」保存的值优先，未保存过的键回落到这里；所有 Secret/Token/Encrypt Key 加密存储且不随配置包导出。配置步骤与安全门槛见 [AI 运维摘要与钉钉/飞书机器人](ai-ops.md) |
-| `app.update-check.enabled` | `true` | 新版本检查；关闭后不发起外网请求。也可在「系统配置 → 更新检查」关闭；此处显式设置时页面开关变为只读。同版本重发比对顺序：GitHub 资产 digest → 官网 `https://jync.qqmu.com/release-artifact.json` 的 SHA-256 → Gitee HEAD 大小；官网清单按版本号匹配、10 分钟缓存，取不到就退回大小比较 |
+| `app.update-check.enabled` | `true` | 新版本检查；关闭后不发起外网请求。也可在「系统配置 → 更新检查」关闭；此处显式设置时页面开关变为只读。检查来源顺序：GitHub → Gitee → 官网 `release-artifact.json`（官网优先用于一键升级，自带 SHA-256 与大小）；同版本重发比对顺序：GitHub 资产 digest → 官网 `https://jync.qqmu.com/release-artifact.json` 的 SHA-256 → Gitee HEAD 大小；官网清单按版本号匹配、10 分钟缓存，取不到就退回大小比较 |
 | `alert.webhook.allow-private` | `false` | 是否允许告警与开放集成（Open API）Webhook 指向本机或内网（回环、10/8、172.16/12、192.168/16、100.64/10、fc00::/7）。默认拒绝，避免把「保存 Webhook」变成对服务端所在内网的探测；要发到内网聊天服务或内网接收方时设为 `true`。两类 Webhook 都在保存时校验、并在每次投递前重新解析地址再校验（防 DNS 重绑定）；云元数据地址（169.254.169.254、100.100.100.200）无论该开关都不允许 |
 | `metrics.enabled` | `true` | 性能采样总开关，关闭不影响同步链路 |
 | `sync.content-audit-interval-ms` | `900000` | 内容级校验间隔（15 分钟）；`0` 关闭。手工「检查内容」不受此值限制 |

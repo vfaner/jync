@@ -616,6 +616,7 @@ public class ConfigImportService {
         Set<Long> migrationIds = ids(content.migrationConnections(),
                 ConfigPackageDtos.MigrationConnectionDto::id);
         Set<Long> batchIds = ids(content.etlBatches(), ConfigPackageDtos.EtlBatchDto::id);
+        Set<Long> taskIds = ids(content.etlTasks(), ConfigPackageDtos.EtlTaskDto::id);
 
         for (ConfigPackageDtos.ProjectDto project : content.projects()) {
             SyncSourceKind sourceKind = project.sourceKind() == null
@@ -633,6 +634,7 @@ public class ConfigImportService {
                     throw new ConfigPackageException("error.config.import.sourceKindInvalid");
                 }
             } else {
+                requirePresent(project.sourceDbId());
                 require(databaseIds, project.sourceDbId());
             }
             require(databaseIds, project.targetDbId());
@@ -665,17 +667,60 @@ public class ConfigImportService {
             }
         }
         for (ConfigPackageDtos.EtlBatchDto batch : content.etlBatches()) {
+            requirePresent(batch.sourceDbId());
             require(databaseIds, batch.sourceDbId());
+            requirePresent(batch.targetDbId());
             requireTarget(batch.targetKind(), batch.targetDbId(), databaseIds, kafkaIds);
         }
         for (ConfigPackageDtos.EtlTaskDto task : content.etlTasks()) {
+            requirePresent(task.sourceDbId());
             require(databaseIds, task.sourceDbId());
+            requirePresent(task.targetDbId());
             requireTarget(task.targetKind(), task.targetDbId(), databaseIds, kafkaIds);
             require(batchIds, task.batchId());
         }
         for (ConfigPackageDtos.MigrationTaskDto task : content.migrationTasks()) {
+            requirePresent(task.sourceConnectionId());
+            requirePresent(task.targetConnectionId());
             require(migrationIds, task.sourceConnectionId());
             require(migrationIds, task.targetConnectionId());
+        }
+        if (content.etlWorkflows() != null) {
+            for (ConfigPackageDtos.EtlWorkflowDto workflow : content.etlWorkflows()) {
+                Set<Long> nodeIds = new HashSet<>();
+                if (workflow.nodes() != null) {
+                    for (ConfigPackageDtos.EtlWorkflowNodeDto node : workflow.nodes()) {
+                        if (node.id() == null || !nodeIds.add(node.id())) {
+                            throw new ConfigPackageException("error.config.import.badFormat");
+                        }
+                        if (node.kindOrDefault()
+                                == com.qqmu.jync.model.EtlWorkflowNodeKind.TASK) {
+                            requirePresent(node.taskId());
+                            require(taskIds, node.taskId());
+                        } else if (node.kindOrDefault()
+                                == com.qqmu.jync.model.EtlWorkflowNodeKind.SCRIPT) {
+                            requirePresent(node.scriptConnectionId());
+                            require(databaseIds, node.scriptConnectionId());
+                        }
+                    }
+                }
+                if (workflow.edges() != null) {
+                    for (ConfigPackageDtos.EtlWorkflowEdgeDto edge : workflow.edges()) {
+                        if (edge.fromNodeId() == null || edge.toNodeId() == null
+                                || !nodeIds.contains(edge.fromNodeId())
+                                || !nodeIds.contains(edge.toNodeId())) {
+                            throw new ConfigPackageException(
+                                    "error.config.import.referenceMissing");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static void requirePresent(Long id) {
+        if (id == null) {
+            throw new ConfigPackageException("error.config.import.referenceMissing");
         }
     }
 

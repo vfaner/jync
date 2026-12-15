@@ -250,7 +250,8 @@ public class SystemConfigController {
                 : protocol.trim().toLowerCase(java.util.Locale.ROOT);
         String cleanTarget = target == null ? "" : target.trim();
         if (!java.util.Set.of("udp", "tcp", "http").contains(normalizedProtocol)
-                || (enabled && cleanTarget.isEmpty())) {
+                || cleanTarget.length() > 512
+                || (enabled && !validForwardTarget(normalizedProtocol, cleanTarget))) {
             flash.addFlashAttribute("error", "error.systemConfig.setting.invalid");
             return "redirect:/system-config";
         }
@@ -285,6 +286,54 @@ public class SystemConfigController {
         saveSecurityValue(SystemSettingKey.SECURITY_CONNECTION_DETAILS.key(), "masked", request);
         flash.addFlashAttribute("message", "msg.systemConfig.security.baselineApplied");
         return "redirect:/system-config";
+    }
+
+    /** Rejects targets that can never be delivered, instead of silently dropping every event. */
+    static boolean validForwardTarget(String protocol, String target) {
+        if (target == null || target.isBlank()) {
+            return false;
+        }
+        if ("http".equals(protocol)) {
+            try {
+                java.net.URI uri = new java.net.URI(target);
+                String scheme = uri.getScheme();
+                int port = uri.getPort();
+                return ("http".equalsIgnoreCase(scheme)
+                        || "https".equalsIgnoreCase(scheme))
+                        && uri.getHost() != null && !uri.getHost().isBlank()
+                        && (port == -1 || (port >= 1 && port <= 65535));
+            } catch (java.net.URISyntaxException e) {
+                return false;
+            }
+        }
+        String host;
+        String port;
+        if (target.startsWith("[")) {
+            int close = target.indexOf(']');
+            if (close < 2 || close + 1 >= target.length()
+                    || target.charAt(close + 1) != ':') {
+                return false;
+            }
+            host = target.substring(1, close);
+            port = target.substring(close + 2);
+        } else {
+            int colon = target.lastIndexOf(':');
+            if (colon <= 0 || colon == target.length() - 1) {
+                return false;
+            }
+            host = target.substring(0, colon);
+            port = target.substring(colon + 1);
+        }
+        if (host.isBlank() || host.chars().anyMatch(Character::isWhitespace)
+                || !port.chars().allMatch(Character::isDigit)) {
+            return false;
+        }
+        try {
+            int value = Integer.parseInt(port);
+            return value >= 1 && value <= 65535;
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
 
     private void saveSecurityValue(String key, String value, HttpServletRequest request) {

@@ -2041,10 +2041,14 @@ public class SyncEngine {
         // Queued for the cycle's single progress commit; a version clash there is retried
         // row by row inside SyncStateWriter.flushAdvances.
         stateWriter.queueAdvance(progress, tableResult, strategy);
-        if (tableResult.isInitialLoad() && !table.hasPrimaryKey()) {
-            // Persist the completion marker now instead of at the end of the data phase: a
-            // keyless table cannot be reloaded into a non-empty target, so a crash after the
-            // rows committed but before the phase-end flush leaves it permanently refused.
+        if (tableResult.isInitialLoad()) {
+            // Persist a completed full load immediately instead of at the end of the data
+            // phase. With many large tables the phase can run for hours: without this the
+            // finished table kept showing 装载中/0 rows while the next one loaded, and a
+            // crash mid-phase rolled its progress back to "never loaded" so the whole table
+            // was copied again on the next cycle. A keyless table additionally needs this
+            // marker before it can ever be resumed (it refuses a reload into a non-empty
+            // target). Incremental cycles still batch their advances in one commit.
             stateWriter.flushAdvances();
         }
 
