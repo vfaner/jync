@@ -87,6 +87,22 @@ class DatabaseConfigServiceValidationTest {
     }
 
     @Test
+    void outOfRangePortIsRejected() {
+        DatabaseConfig zero = preset(DatabaseType.MYSQL, null);
+        zero.setPort(0);
+        assertThatThrownBy(() -> service.save(zero, null, null, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.connection.port.invalid");
+
+        DatabaseConfig tooHigh = preset(DatabaseType.MYSQL, null);
+        tooHigh.setPort(70000);
+        assertThatThrownBy(() -> service.save(tooHigh, null, null, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.connection.port.invalid");
+        verify(repository, never()).save(any());
+    }
+
+    @Test
     void gbaseWithoutJarIsRejected() {
         assertThatThrownBy(() -> service.save(preset(DatabaseType.GBASE, "  "), null, null, AccessGuard.system()))
                 .isInstanceOf(IllegalArgumentException.class)

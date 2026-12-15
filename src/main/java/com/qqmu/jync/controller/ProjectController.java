@@ -1794,7 +1794,7 @@ public class ProjectController {
         boolean cdcBaselinePending = false;
         if (isKafkaTarget) {
             SyncConfig mqConfig = projectService.loadConfig(project);
-            if (mqConfig.getCaptureStrategyOrDefault().isLogCdc()) {
+            if (mqConfig != null && mqConfig.getCaptureStrategyOrDefault().isLogCdc()) {
                 var position = cdcPositionStore.find(id).orElse(null);
                 cdcBaselinePending = position == null
                         || !Boolean.TRUE.equals(position.isBaselineDone());

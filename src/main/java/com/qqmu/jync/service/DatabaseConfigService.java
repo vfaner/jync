@@ -403,6 +403,12 @@ public class DatabaseConfigService {
         checkLength(config.getMinerUsername(), 255, "error.connection.username.too.long");
         checkLength(config.getCustomDriver(), 255, "error.connection.driver.too.long");
         checkLength(config.getCustomJarPath(), 1024, "error.connection.jarpath.too.long");
+        if (config.getPort() != null
+                && (config.getPort() < 1 || config.getPort() > 65535)) {
+            // A crafted POST or an old bookmark can carry 0/negative/70000; without this the
+            // bad value is saved and every later connection attempt fails in the driver.
+            throw new IllegalArgumentException("error.connection.port.invalid");
+        }
         if (type == DatabaseType.MONGODB_NATIVE) {
             // The native Mongo preset is source-only and has no JDBC driver: the jar check and
             // the JDBC host/URL rules below do not apply. Its URI is validated as a whole.

@@ -598,6 +598,16 @@ public class ConfigImportService {
         requireUniqueIds(content.kafkaTargets(), ConfigPackageDtos.KafkaTargetDto::id);
         requireUniqueIds(content.migrationConnections(),
                 ConfigPackageDtos.MigrationConnectionDto::id);
+        for (ConfigPackageDtos.DatabaseConfigDto db : content.databaseConfigs()) {
+            if (db.port() != null && (db.port() < 1 || db.port() > 65535)) {
+                throw new ConfigPackageException("error.config.import.portInvalid");
+            }
+        }
+        for (ConfigPackageDtos.RedisTargetDto redis : content.redisTargets()) {
+            if (redis.port() != null && (redis.port() < 1 || redis.port() > 65535)) {
+                throw new ConfigPackageException("error.config.import.portInvalid");
+            }
+        }
         requireUniqueIds(content.projects(), ConfigPackageDtos.ProjectDto::id);
         requireUniqueIds(content.etlBatches(), ConfigPackageDtos.EtlBatchDto::id);
         requireUniqueIds(content.etlTasks(), ConfigPackageDtos.EtlTaskDto::id);
