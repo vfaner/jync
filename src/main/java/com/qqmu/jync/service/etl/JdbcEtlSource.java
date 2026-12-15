@@ -19,6 +19,7 @@ import java.util.Set;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.service.iotdb.IotdbJdbcSupport;
 import com.qqmu.jync.service.sync.JdbcRowMapper;
 
 /**
@@ -54,6 +55,7 @@ final class JdbcEtlSource implements EtlSource {
 
     @Override
     public EtlSourceCursor query(EtlTask task, EtlCheckpointValue checkpoint) throws SQLException {
+        requireSupportedSource();
         List<String> statements = EtlSqlScript.split(task.getSourceSql(), scriptFamily());
         if (statements.isEmpty()) {
             throw new IllegalArgumentException("error.etl.script.empty");
@@ -101,6 +103,7 @@ final class JdbcEtlSource implements EtlSource {
 
     @Override
     public EtlSourceProbe probe(EtlTask task, int timeoutSeconds) throws SQLException {
+        requireSupportedSource();
         List<String> statements = EtlSqlScript.split(task.getSourceSql(), scriptFamily());
         String select = statements.isEmpty()
                 ? EtlSqlSupport.stripTrailingSemicolon(task.getSourceSql())
@@ -385,6 +388,12 @@ final class JdbcEtlSource implements EtlSource {
         }
         return connection.prepareStatement(sql, ResultSet.TYPE_FORWARD_ONLY,
                 ResultSet.CONCUR_READ_ONLY);
+    }
+
+    private void requireSupportedSource() throws SQLException {
+        if (config != null && config.effectiveType() == DatabaseType.IOTDB) {
+            IotdbJdbcSupport.requireMillisecondPrecision(connection);
+        }
     }
 
     /**

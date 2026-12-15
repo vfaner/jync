@@ -36,6 +36,48 @@ class IotdbJdbcQuirksTest {
     }
 
     @Test
+    void aNullTimestampFieldReturnsNullDespiteItsSentinelValue() throws Exception {
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.getTimestamp(1)).thenReturn(Timestamp.valueOf("1970-01-01 08:00:00"));
+        when(rs.wasNull()).thenReturn(true);
+
+        assertThat(JdbcRowMapper.readTemporal(rs, 1, Types.TIMESTAMP, "TIMESTAMP",
+                DatabaseType.IOTDB)).isNull();
+    }
+
+    @Test
+    void aRealEpochZeroTimestampIsKept() throws Exception {
+        ResultSet rs = mock(ResultSet.class);
+        Timestamp epoch = Timestamp.valueOf("1970-01-01 00:00:00");
+        when(rs.getTimestamp(1)).thenReturn(epoch);
+        when(rs.wasNull()).thenReturn(false);
+
+        assertThat(JdbcRowMapper.readTemporal(rs, 1, Types.TIMESTAMP, "TIMESTAMP",
+                DatabaseType.IOTDB)).isSameAs(epoch);
+    }
+
+    @Test
+    void aNullDateFieldReturnsNullDespiteItsSentinelValue() throws Exception {
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.getDate(1)).thenReturn(java.sql.Date.valueOf("0002-11-30"));
+        when(rs.wasNull()).thenReturn(true);
+
+        assertThat(JdbcRowMapper.readValue(rs, 1, Types.DATE, "DATE", DatabaseType.IOTDB))
+                .isNull();
+    }
+
+    @Test
+    void aRealEpochZeroDateIsKept() throws Exception {
+        ResultSet rs = mock(ResultSet.class);
+        java.sql.Date epoch = java.sql.Date.valueOf("1970-01-01");
+        when(rs.getDate(1)).thenReturn(epoch);
+        when(rs.wasNull()).thenReturn(false);
+
+        assertThat(JdbcRowMapper.readValue(rs, 1, Types.DATE, "DATE", DatabaseType.IOTDB))
+                .isSameAs(epoch);
+    }
+
+    @Test
     void bindsLocalDateTimeCursorBoundsAsTimestampObjects() throws Exception {
         PreparedStatement ps = mock(PreparedStatement.class);
         LocalDateTime wall = LocalDateTime.of(2026, 1, 1, 0, 0, 1);

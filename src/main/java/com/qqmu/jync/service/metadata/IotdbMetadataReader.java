@@ -13,10 +13,12 @@ import java.util.Locale;
 import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.dto.meta.ColumnMeta;
+import com.qqmu.jync.dto.meta.DatabaseMeta;
 import com.qqmu.jync.dto.meta.ProcedureMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.dto.meta.ViewMeta;
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.service.iotdb.IotdbJdbcSupport;
 
 /**
  * Apache IoTDB 2.0 table-model metadata through the server's own dictionary.
@@ -30,6 +32,17 @@ import com.qqmu.jync.model.DatabaseType;
  */
 @Component
 public class IotdbMetadataReader extends GenericMetadataReader {
+
+    /**
+     * Total characters shared by the TAG columns that form the composite primary key. IoTDB
+     * strings are unbounded and expose no declared length, while a relational target indexes
+     * only a bounded key (SQL Server's 900-byte clustered key, DB2's 1024-byte 4K-page key,
+     * MySQL's 3072 bytes and PostgreSQL's ~2704 bytes). 240 characters at 4 bytes each
+     * (utf8mb4) stays inside the tightest of those with headroom for the TIME key and length
+     * prefixes; the budget is split evenly across the table's TAGs. A longer TAG fails on
+     * read with its table and column named instead of being truncated.
+     */
+    static final int TAG_KEY_CHAR_BUDGET = 240;
 
     @Override
     public boolean supports(DatabaseType type) {
@@ -101,8 +114,41 @@ public class IotdbMetadataReader extends GenericMetadataReader {
         table.setName(tableName);
         table.setSchema(schema);
         table.setColumns(columns);
+        assignTagKeySizes(columns, categories);
         table.setPrimaryKeys(primaryKeys(columns, categories));
         return table;
+    }
+
+    @Override
+    public DatabaseMeta readAll(Connection conn, String schema, List<String> tables,
+                                List<String> views, List<String> procedures,
+                                boolean includeViews, boolean includeProcedures)
+            throws SQLException {
+        IotdbJdbcSupport.requireMillisecondPrecision(conn);
+        return super.readAll(conn, schema, tables, views, procedures, includeViews,
+                includeProcedures);
+    }
+
+    @Override
+    public DatabaseMeta readAllForData(Connection conn, String schema, List<String> tables,
+                                       List<String> views, List<String> procedures,
+                                       boolean includeViews, boolean includeProcedures)
+            throws SQLException {
+        IotdbJdbcSupport.requireMillisecondPrecision(conn);
+        return super.readAllForData(conn, schema, tables, views, procedures, includeViews,
+                includeProcedures);
+    }
+
+    @Override
+    public DatabaseMeta readAllForDataWithForeignKeys(Connection conn, String schema,
+                                                      List<String> tables, List<String> views,
+                                                      List<String> procedures,
+                                                      boolean includeViews,
+                                                      boolean includeProcedures)
+            throws SQLException {
+        IotdbJdbcSupport.requireMillisecondPrecision(conn);
+        return super.readAllForDataWithForeignKeys(conn, schema, tables, views, procedures,
+                includeViews, includeProcedures);
     }
 
     @Override
@@ -159,6 +205,24 @@ public class IotdbMetadataReader extends GenericMetadataReader {
             column.setPrimaryKey(keys.contains(column.getName()));
         }
         return keys;
+    }
+
+    private static void assignTagKeySizes(List<ColumnMeta> columns, List<String> categories) {
+        int tagCount = 0;
+        for (String category : categories) {
+            if (isCategory(category, "TAG")) {
+                tagCount++;
+            }
+        }
+        if (tagCount == 0) {
+            return;
+        }
+        int size = Math.max(1, TAG_KEY_CHAR_BUDGET / tagCount);
+        for (int i = 0; i < columns.size(); i++) {
+            if (isCategory(categories.get(i), "TAG")) {
+                columns.get(i).setSize(size);
+            }
+        }
     }
 
     private static ColumnMeta column(String name, String typeText, String category,

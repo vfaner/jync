@@ -574,7 +574,10 @@ Redis 是**实时同步的目标端**，不是数据库连接的一种：它只�
 - 只支持 **2.0 表模型**：JDBC URL 必须带 `sql_dialect=table`（预设已带），默认 RPC 端口 6667；树模型、1.x 不在支持范围。驱动需自备官方 `iotdb-jdbc-2.0.10-jar-with-dependencies.jar`（约 23 MB，含 Thrift / TsFile 依赖，普通 jar 会缺类）。
 - 只作实时同步的源（ETL 源也可用）；本版不能作为 ETL 目标，也没有日志级 CDC：只有轮询与全表比对。开启「同步删除」且表在 `sync.full-compare-max-rows` / `sync.delete-compare-max-rows` 上限内时，按主键比对可删掉目标端多余的行。
 - 行身份是 `time` + 全部 TAG 列：每张表有且只有一个 TIME 列（默认 `time`，2.0.8 起可自定义名称）。目标端按这个复合主键建表；TAG 值参与主键，修改 TAG 等于换了一台设备。
+- TAG 不能为空：IoTDB 允许 TAG 为 NULL，但目标关系型主键无法表达空 TAG。首次/全量装载前会先按 TAG 检查 `IS NULL`，增量读取也会逐行检查；发现空 TAG 时任务失败并报出表名和列名，不再静默漏行。可空的 `TIMESTAMP` / `DATE` FIELD 仍是合法的空值，Jync 通过 `wasNull()` 区分 SQL NULL 与真实的 1970-01-01 纪元零点。
+- STRING 没有长度：TAG 作为复合主键时按有界 VARCHAR 映射，所有 TAG 共享 **240 字符**预算（单 TAG 240，两个各 120，依此类推；按 utf8mb4 4 字节/字符计算仍能落入常见目标的主键索引预算）。TAG 值超过该预算时读取失败并报告表、列和字符数，不会截断或用前缀代替完整设备身份；非主键 STRING/TEXT 仍按无界文本读取。
 - 游标列必须手工指定（通常是 TIME 列），自动发现不识别该列名。时间游标只看得到新时间点：同一个 (time, TAG) 的值被覆盖、或旧时间点被改写时，轮询看不到，需要全表比对或内容校验（`sync.content-audit-*`）。`MAX(time)` 与窗口函数分桶在 2.0.10 可用。
 - 类型映射：`STRING` / `TEXT` → VARCHAR，`INT32` → INTEGER，`INT64` → BIGINT，`FLOAT` → REAL，`DOUBLE` → DOUBLE，`BOOLEAN` → BOOLEAN，`DATE` → DATE，`TIMESTAMP` → TIMESTAMP，`BLOB` → BLOB；未知类型按文本读取。驱动不支持 `getCharacterStream` / `getBinaryStream`（报 `Method not supported`），Jync 的 LOB 流式读取对 IoTDB 关闭，大文本与 `BLOB` 按整值读取，超大值需注意内存。驱动不支持 `getPrimaryKeys`（报 `Method not supported`），读取器用 `DESC` 的 Category 生成主键；`getCatalog()` 返回产品名而不是库名，默认库来自 `SHOW CURRENT_DATABASE`。
 - 驱动绑定差异：PreparedStatement 不支持 `setObject(LocalDateTime)`（报 `Can't infer the SQL type`），时间参数要按 `Timestamp` 绑定；`getObject(idx, LocalDateTime.class)` 也不支持，按 `getTimestamp` 读取。TIMESTAMP 列与字符串字面量比较会报 `TIMESTAMP < STRING`，时间条件应始终使用参数绑定。
+- 只支持毫秒精度：Jync 用 `java.sql.Timestamp` 绑定时间边界，驱动 2.0.10 的 PreparedStatement 也只发送毫秒值。同步/ETL 在读取元数据前检查 `TimestampPrecision`（优先 `SHOW VARIABLES`；普通只读账号没有 SYSTEM 权限时，用 `information_schema.databases` 上 `now()` 的时间量级识别毫秒/微秒/纳秒，不额外要求系统权限），发现 `us` 或 `ns` 会拒绝并报 `timestamp_precision=...`；需在 IoTDB 服务端把 `timestamp_precision` 设为 `ms` 后再同步。
 - 版本基线：服务端与驱动 2.0.10（测试镜像 `apache/iotdb:2.0.10-standalone`）；其他版本未验证。

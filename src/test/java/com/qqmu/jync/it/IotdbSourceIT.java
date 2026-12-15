@@ -11,6 +11,7 @@ import java.sql.Statement;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -151,12 +152,12 @@ class IotdbSourceIT {
         assertThat(targetPrimaryKey(TABLE)).containsExactly("time", "region", "device_id");
         assertThat(targetTypes(TABLE))
                 .containsEntry("time", "timestamp without time zone")
-                .containsEntry("region", "text")
-                .containsEntry("device_id", "text")
+                .containsEntry("region", "character varying")
+                .containsEntry("device_id", "character varying")
                 .containsEntry("temperature", "real")
                 .containsEntry("total", "bigint")
                 .containsEntry("active", "boolean")
-                .containsEntry("note", "text")
+                .containsEntry("note", "character varying")
                 .containsEntry("day", "date")
                 .containsEntry("raw", "bytea");
         assertThat(targetRow("evt-1"))
@@ -230,6 +231,8 @@ class IotdbSourceIT {
                     .doesNotContain("information_schema");
             TableMeta table = reader.readTable(conn, SOURCE_DB, META_TABLE);
             assertThat(table.getPrimaryKeys()).containsExactly("ts", "site");
+            assertThat(table.column("site").map(ColumnMeta::getSize).orElseThrow())
+                    .isEqualTo(240);
             assertThat(table.column("ts").map(ColumnMeta::isNullable).orElseThrow()).isFalse();
             assertThat(table.column("reading").map(ColumnMeta::getJdbcType).orElseThrow())
                     .isEqualTo(Types.DOUBLE);
@@ -294,6 +297,125 @@ class IotdbSourceIT {
                 assertThat(rows.get(0).get(3)).isEqualTo("a");
             }
         }
+    }
+
+    @Test
+    void nullableTimestampFieldStaysNullAndEpochZeroSurvives() throws Exception {
+        createSourceDatabase();
+        source("DROP TABLE IF EXISTS null_ts",
+                "CREATE TABLE null_ts (time TIMESTAMP TIME, site STRING TAG,"
+                        + " val DOUBLE FIELD, seen TIMESTAMP FIELD)",
+                "INSERT INTO null_ts (time, site, val) VALUES "
+                        + "('2026-01-02T00:00:00', 'north', 1.0)",
+                "INSERT INTO null_ts (time, site, val, seen) VALUES "
+                        + "('2026-01-02T00:00:01', 'north', 2.0, '1970-01-01T00:00:00')");
+        Project project = savedProject("null-ts-it", "null_ts", "time", false);
+
+        SyncResult result = syncEngine.runCycle(contextFactory.build(project, "it-lock", null));
+        assertThat(result.isSuccess()).as("同步错误: %s", result.getErrors()).isTrue();
+
+        try (Connection conn = targetConnection(); Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT val, seen FROM public.null_ts ORDER BY val")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getTimestamp(2)).isNull();
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getTimestamp(2).toLocalDateTime())
+                    .isEqualTo(LocalDateTime.of(1970, 1, 1, 0, 0));
+        }
+    }
+
+    @Test
+    void nullableDateFieldStaysNullAndEpochZeroSurvives() throws Exception {
+        createSourceDatabase();
+        source("DROP TABLE IF EXISTS null_date",
+                "CREATE TABLE null_date (time TIMESTAMP TIME, site STRING TAG,"
+                        + " val DOUBLE FIELD, day DATE FIELD)",
+                "INSERT INTO null_date (time, site, val) VALUES "
+                        + "('2026-01-02T00:00:00', 'north', 1.0)",
+                "INSERT INTO null_date (time, site, val, day) VALUES "
+                        + "('2026-01-02T00:00:01', 'north', 2.0, '1970-01-01')");
+        Project project = savedProject("null-date-it", "null_date", "time", false);
+
+        SyncResult result = syncEngine.runCycle(contextFactory.build(project, "it-lock", null));
+        assertThat(result.isSuccess()).as("同步错误: %s", result.getErrors()).isTrue();
+
+        try (Connection conn = targetConnection(); Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT val, day FROM public.null_date ORDER BY val")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getDate(2)).isNull();
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getDate(2).toLocalDate())
+                    .isEqualTo(java.time.LocalDate.of(1970, 1, 1));
+        }
+    }
+
+    @Test
+    void aNullTagFailsBeforeAnyRowIsWritten() throws Exception {
+        createSourceDatabase();
+        source("DROP TABLE IF EXISTS nulltag",
+                "CREATE TABLE nulltag (time TIMESTAMP TIME, region STRING TAG,"
+                        + " device_id STRING TAG, val DOUBLE FIELD)",
+                "INSERT INTO nulltag (time, region, device_id, val) VALUES "
+                        + "('2026-01-02T00:00:00', 'north', 'd1', 1.0)",
+                "INSERT INTO nulltag (time, device_id, val) VALUES "
+                        + "('2026-01-02T00:00:01', 'd1', 2.0)");
+        Project project = savedProject("nulltag-fails", "nulltag", "time", false);
+
+        SyncResult result = syncEngine.runCycle(contextFactory.build(project, "it-lock", null));
+
+        assertThat(result.isSuccess()).as("空 TAG 不得静默成功").isFalse();
+        assertThat(String.join(" ", result.getErrors()))
+                .contains("nulltag")
+                .contains("region")
+                .contains("NULL TAG");
+        assertThat(targetRowCount("nulltag")).isZero();
+    }
+
+    @Test
+    void aNullTagInAnIncrementalWindowFails() throws Exception {
+        createSourceDatabase();
+        source("DROP TABLE IF EXISTS nulltag_inc",
+                "CREATE TABLE nulltag_inc (time TIMESTAMP TIME, region STRING TAG,"
+                        + " device_id STRING TAG, val DOUBLE FIELD)",
+                "INSERT INTO nulltag_inc (time, region, device_id, val) VALUES "
+                        + "('2026-01-02T00:00:00', 'north', 'd1', 1.0)");
+        Project project = savedProject("nulltag-inc", "nulltag_inc", "time", false);
+
+        SyncResult first = syncEngine.runCycle(contextFactory.build(project, "it-lock", null));
+        assertThat(first.isSuccess()).as("首轮错误: %s", first.getErrors()).isTrue();
+
+        source("INSERT INTO nulltag_inc (time, device_id, val) VALUES "
+                + "('2026-01-02T00:00:05', 'd1', 2.0)");
+        SyncResult second = syncEngine.runCycle(contextFactory.build(project, "it-lock", null));
+
+        assertThat(second.isSuccess()).as("增量空 TAG 不得静默成功").isFalse();
+        assertThat(String.join(" ", second.getErrors()))
+                .contains("nulltag_inc")
+                .contains("region")
+                .contains("NULL TAG");
+    }
+
+    @Test
+    void aTagOverTheIndexableBudgetFailsInsteadOfTruncating() throws Exception {
+        createSourceDatabase();
+        String tooLong = "x".repeat(241);
+        source("DROP TABLE IF EXISTS longtag",
+                "CREATE TABLE longtag (time TIMESTAMP TIME, sn STRING TAG, val DOUBLE FIELD)",
+                "INSERT INTO longtag (time, sn, val) VALUES "
+                        + "('2026-01-02T00:00:00', '" + tooLong + "', 1.0)");
+        Project project = savedProject("longtag-it", "longtag", "time", false);
+
+        SyncResult result = syncEngine.runCycle(contextFactory.build(project, "it-lock", null));
+
+        assertThat(result.isSuccess()).as("超长 TAG 不得静默截断").isFalse();
+        assertThat(String.join(" ", result.getErrors()))
+                .contains("longtag")
+                .contains("sn")
+                .contains("241 characters")
+                .contains("240");
+        assertThat(targetRowCount("longtag")).isZero();
     }
 
     private void createSourceDatabase() throws Exception {

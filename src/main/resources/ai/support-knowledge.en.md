@@ -1181,6 +1181,14 @@ form; override the driver class on the same card when it differs.
   Specify the cursor column by hand (usually the TIME column). A time cursor cannot see an
   overwritten value at an existing time point; use full comparison or content audit for that.
   `MAX(time)` and the window functions used by bucket sampling work on 2.0.10.
+- TAGs cannot be NULL: a NULL TAG cannot be written to a relational primary key. A full load
+  checks for it before writing and incremental reads check every row, failing with the table
+  and column name rather than silently skipping rows. SQL NULL in nullable TIMESTAMP / DATE
+  fields is preserved as NULL, while a real 1970-01-01 epoch value is kept.
+- STRING has no declared length: TAG key columns map to a bounded VARCHAR, with all TAGs
+  sharing a 240-character budget (one TAG gets 240, two get 120 each). An over-long TAG fails
+  on read with its column and character count instead of being truncated; non-key STRING /
+  TEXT stays unbounded.
 - Type mapping: `STRING` / `TEXT` become text, `INT32` → INTEGER, `INT64` → BIGINT, `FLOAT`
   → REAL, `DOUBLE` → DOUBLE, `BOOLEAN` → BOOLEAN, `DATE` → DATE, `TIMESTAMP` → TIMESTAMP,
   `BLOB` → BLOB; unknown types read as text. The driver has no `getCharacterStream` /
@@ -1189,6 +1197,9 @@ form; override the driver class on the same card when it differs.
   temporal values travel as `Timestamp`. `getCatalog()` returns the product name instead of
   the database: the default database comes from `SHOW CURRENT_DATABASE`, and the primary key
   comes from the DESC Category column.
+- Millisecond precision only: sync and ETL check the server's `timestamp_precision` before
+  reading (`SHOW VARIABLES`, falling back to the `now()` epoch magnitude when the account lacks
+  SYSTEM privilege) and reject `us` or `ns`, asking the operator to set `ms`.
 - Baseline: server and driver 2.0.10.
 
 ## Users, roles and permissions

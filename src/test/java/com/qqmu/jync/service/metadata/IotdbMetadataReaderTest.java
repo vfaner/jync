@@ -1,6 +1,7 @@
 package com.qqmu.jync.service.metadata;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -11,6 +12,7 @@ import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.sql.Types;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.stubbing.OngoingStubbing;
@@ -18,6 +20,7 @@ import org.mockito.stubbing.OngoingStubbing;
 import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.service.converter.MySqlDialect;
 
 class IotdbMetadataReaderTest {
 
@@ -60,6 +63,10 @@ class IotdbMetadataReaderTest {
         assertThat(column(table, "temperature").getJdbcType()).isEqualTo(Types.REAL);
         assertThat(column(table, "note").getJdbcType()).isEqualTo(Types.VARCHAR);
         assertThat(column(table, "device_id").getJdbcType()).isEqualTo(Types.VARCHAR);
+        // The two TAGs share the 240-character key budget.
+        assertThat(column(table, "region").getSize()).isEqualTo(120);
+        assertThat(column(table, "device_id").getSize()).isEqualTo(120);
+        assertThat(column(table, "note").getSize()).isNull();
     }
 
     @Test
@@ -70,6 +77,7 @@ class IotdbMetadataReaderTest {
                 row("value", "DOUBLE", "FIELD"));
 
         assertThat(table.getPrimaryKeys()).containsExactly("ts", "site");
+        assertThat(column(table, "site").getSize()).isEqualTo(240);
     }
 
     @Test
@@ -97,6 +105,78 @@ class IotdbMetadataReaderTest {
         assertThat(column(table, "bin").getJdbcType()).isEqualTo(Types.BLOB);
         assertThat(table.getColumns()).extracting(ColumnMeta::getName)
                 .containsExactly("time", "b", "i32", "i64", "f", "d", "s", "t", "day", "bin");
+    }
+
+    @Test
+    void keyTagGetsABoundedMySqlPrimaryKeyColumn() throws Exception {
+        TableMeta table = read("events",
+                row("time", "TIMESTAMP", "TIME"),
+                row("sn", "STRING", "TAG"),
+                row("val", "DOUBLE", "FIELD"));
+
+        String ddl = new MySqlDialect().getCreateTableSql(table, "tgt", "events",
+                DatabaseType.IOTDB);
+
+        assertThat(ddl)
+                .contains("`sn` VARCHAR(240)")
+                .contains("PRIMARY KEY (`time`, `sn`)")
+                .doesNotContain("`sn` LONGTEXT");
+    }
+
+    @Test
+    void allKeyTagsShareTheBoundedKeyBudget() throws Exception {
+        TableMeta table = read("wide_events",
+                row("time", "TIMESTAMP", "TIME"),
+                row("a", "STRING", "TAG"),
+                row("b", "STRING", "TAG"),
+                row("c", "STRING", "TAG"),
+                row("d", "STRING", "TAG"),
+                row("value", "DOUBLE", "FIELD"));
+
+        assertThat(table.column("a").orElseThrow().getSize()).isEqualTo(60);
+        assertThat(table.column("b").orElseThrow().getSize()).isEqualTo(60);
+        assertThat(table.column("c").orElseThrow().getSize()).isEqualTo(60);
+        assertThat(table.column("d").orElseThrow().getSize()).isEqualTo(60);
+        assertThat(new MySqlDialect().getCreateTableSql(table, "tgt", "wide_events",
+                DatabaseType.IOTDB))
+                .contains("PRIMARY KEY (`time`, `a`, `b`, `c`, `d`)")
+                .doesNotContain("`a` LONGTEXT")
+                .doesNotContain("`b` LONGTEXT")
+                .doesNotContain("`c` LONGTEXT")
+                .doesNotContain("`d` LONGTEXT");
+    }
+
+    @Test
+    void readAllRejectsMicrosecondPrecisionBeforeReadingTables() throws Exception {
+        ResultSet vars = mock(ResultSet.class);
+        when(vars.next()).thenReturn(true, false);
+        when(vars.getString(1)).thenReturn("TimestampPrecision");
+        when(vars.getString(2)).thenReturn("us");
+        Statement statement = mock(Statement.class);
+        when(statement.executeQuery("SHOW VARIABLES")).thenReturn(vars);
+        Connection conn = mock(Connection.class);
+        when(conn.createStatement()).thenReturn(statement);
+
+        assertThatThrownBy(() -> READER.readAll(conn, "iot", List.of(), List.of(), List.of(),
+                false, false))
+                .isInstanceOf(java.sql.SQLException.class)
+                .hasMessageContaining("timestamp_precision=us")
+                .hasMessageContaining("millisecond");
+    }
+
+    @Test
+    void readAllAcceptsMillisecondPrecision() throws Exception {
+        ResultSet vars = mock(ResultSet.class);
+        when(vars.next()).thenReturn(true, false);
+        when(vars.getString(1)).thenReturn("TimestampPrecision");
+        when(vars.getString(2)).thenReturn("ms");
+        Statement statement = mock(Statement.class);
+        when(statement.executeQuery("SHOW VARIABLES")).thenReturn(vars);
+        Connection conn = mock(Connection.class);
+        when(conn.createStatement()).thenReturn(statement);
+
+        assertThat(READER.readAll(conn, "iot", List.of(), List.of(), List.of(), false, false))
+                .isNotNull();
     }
 
     @Test

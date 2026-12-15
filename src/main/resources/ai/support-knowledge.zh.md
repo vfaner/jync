@@ -715,11 +715,14 @@ Elasticsearch、MongoDB 外，驱动随包内置。这些厂商需要自备 JDBC
   开启同步删除且表在行数上限内时，可按主键清理目标端多余的行。
 - 行身份是 `time` + 全部 TAG 列；修改 TAG 等于换一台设备。游标列要手工指定（通常是 TIME 列），
   时间游标看不到旧时间点被覆盖或改写，需要全表比对 / 内容校验。`MAX(time)` 与窗口函数在 2.0.10 可用。
+- TAG 不能为空：空 TAG 无法写入关系型主键，全量装载前会检查和增量逐行检查，失败时报告表名和列名，不会静默漏行。TIMESTAMP / DATE 字段的 SQL NULL 会保留为 NULL，真实的 1970-01-01 零点不会被误清空。
+- STRING 没有长度：TAG 主键列按有界 VARCHAR 映射，所有 TAG 共享 240 字符预算（单 TAG 240，两个各 120）。TAG 超长时读取失败并报告列名和字符数，不截断；非主键 STRING / TEXT 按无界文本读取。
 - 类型映射：`STRING` / `TEXT` 为文本，`INT32` → INTEGER，`INT64` → BIGINT，`FLOAT` → REAL，
   `DOUBLE` → DOUBLE，`BOOLEAN` → BOOLEAN，`DATE` → DATE，`TIMESTAMP` → TIMESTAMP，`BLOB` → BLOB；
   未知类型按文本读取。驱动不支持 `getCharacterStream` / `getBinaryStream`，大文本与 `BLOB` 整值读取，超大值注意内存。
 - 驱动拒绝 `setObject(LocalDateTime)` 与 `getObject(idx, LocalDateTime.class)`，时间值按 `Timestamp` 读写；
   `getCatalog()` 返回产品名而不是库名，默认库来自 `SHOW CURRENT_DATABASE`，主键来自 `DESC` 的 Category。
+- 只支持毫秒精度：同步 / ETL 会在读取前检查服务端的 `timestamp_precision`（`SHOW VARIABLES`，无 SYSTEM 权限时回退到 `now()` 的时间量级），`us` 或 `ns` 会被拒绝并提示改为 `ms`。
 - 版本基线：服务端与驱动 2.0.10。
 
 ## 用户角色与权限

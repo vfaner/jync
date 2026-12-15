@@ -1,6 +1,7 @@
 package com.qqmu.jync.service.sync;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.lang.reflect.Proxy;
 import java.sql.ResultSet;
@@ -13,6 +14,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.junit.jupiter.api.Test;
 
+import com.qqmu.jync.dto.meta.ColumnMeta;
+import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.service.lob.LobReadPolicy;
 
@@ -172,5 +175,62 @@ class RowReadPlanTest {
                 List.of(Types.INTEGER, Types.VARCHAR), List.of("NUMBER", "VARCHAR2"),
                 LobReadPolicy.disabled());
         assertThat(inline.mayStreamLobValue()).isFalse();
+    }
+
+    @Test
+    void aNullIotdbTagKeyIsRejectedWithTableAndColumn() {
+        RowReadPlan plan = RowReadPlan.of(
+                List.of("time", "region", "val"),
+                List.of(Types.TIMESTAMP, Types.VARCHAR, Types.DOUBLE),
+                List.of("TIMESTAMP", "STRING", "DOUBLE"),
+                LobReadPolicy.disabled(), java.util.Set.of(), iotdbTable());
+        ResultSet rs = recording(new CopyOnWriteArrayList<>(),
+                java.sql.Timestamp.valueOf("2026-01-01 00:00:00"), null, 1.0);
+
+        assertThatThrownBy(() -> JdbcRowMapper.readRowInto(rs, plan, DatabaseType.IOTDB,
+                new LinkedHashMap<>(), null))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("events")
+                .hasMessageContaining("region")
+                .hasMessageContaining("NULL TAG");
+    }
+
+    @Test
+    void anOverLongIotdbTagIsRejectedInsteadOfTruncated() {
+        RowReadPlan plan = RowReadPlan.of(
+                List.of("time", "region", "val"),
+                List.of(Types.TIMESTAMP, Types.VARCHAR, Types.DOUBLE),
+                List.of("TIMESTAMP", "STRING", "DOUBLE"),
+                LobReadPolicy.disabled(), java.util.Set.of(), iotdbTable());
+        ResultSet rs = recording(new CopyOnWriteArrayList<>(),
+                java.sql.Timestamp.valueOf("2026-01-01 00:00:00"), "x".repeat(121), 1.0);
+
+        assertThatThrownBy(() -> JdbcRowMapper.readRowInto(rs, plan, DatabaseType.IOTDB,
+                new LinkedHashMap<>(), null))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("events")
+                .hasMessageContaining("region")
+                .hasMessageContaining("121 characters")
+                .hasMessageContaining("120");
+    }
+
+    private static TableMeta iotdbTable() {
+        TableMeta table = new TableMeta();
+        table.setName("events");
+        ColumnMeta time = column("time", Types.TIMESTAMP, null);
+        ColumnMeta region = column("region", Types.VARCHAR, 120);
+        ColumnMeta val = column("val", Types.DOUBLE, null);
+        table.setColumns(new java.util.ArrayList<>(List.of(time, region, val)));
+        table.setPrimaryKeys(List.of("time", "region"));
+        return table;
+    }
+
+    private static ColumnMeta column(String name, int jdbcType, Integer size) {
+        ColumnMeta column = new ColumnMeta();
+        column.setName(name);
+        column.setJdbcType(jdbcType);
+        column.setSize(size);
+        column.setPrimaryKey("time".equals(name) || "region".equals(name));
+        return column;
     }
 }

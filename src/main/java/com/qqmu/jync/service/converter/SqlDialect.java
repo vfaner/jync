@@ -1,5 +1,7 @@
 package com.qqmu.jync.service.converter;
 
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.List;
 
 import com.qqmu.jync.dto.meta.ColumnMeta;
@@ -369,6 +371,16 @@ public interface SqlDialect {
     /** {@code SELECT MAX("col") FROM "schema"."table"} in this dialect's quoting. */
     default String getMaxValueSql(String schema, String table, String column) {
         return "SELECT MAX(" + quoteIdentifier(column) + ") FROM " + qualify(schema, table);
+    }
+
+    /**
+     * Optional source-data validation before a full load. Most products enforce their key
+     * columns as non-NULL at the source; Apache IoTDB TAG columns are nullable even though they
+     * form the composite device key, so its dialect verifies no NULL TAG exists before the
+     * keyset sampler can silently skip a row. The default is a no-op.
+     */
+    default void validateSourceTableData(Connection conn, String schema, TableMeta table)
+            throws SQLException {
     }
 
     /**
