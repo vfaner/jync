@@ -2,6 +2,7 @@ package com.qqmu.jync.service.sync;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -126,6 +127,48 @@ class AutoSyncServiceTest {
 
         assertThat(added).containsExactly("WITH_PK");
         assertThat(config.getTables()).doesNotContain("NO_PK");
+        assertThat(config.getAutoSyncIgnoredTables()).containsExactly("NO_PK");
+        verify(stateWriter).recordLog(eqId(), any(), anyString(), any(ChangeType.class),
+                org.mockito.ArgumentMatchers.contains("skipped 1 new table"), anyBoolean(),
+                anyLong());
+    }
+
+    @Test
+    void aRejectedTableIsCheckedAndReportedOnlyOnce() {
+        config.setAutoSyncKnownTables(new ArrayList<>(List.of("KEEP")));
+        java.util.concurrent.atomic.AtomicInteger checks =
+                new java.util.concurrent.atomic.AtomicInteger();
+
+        service.reconcile(project, config, List.of("KEEP", "NO_PK"),
+                table -> checks.incrementAndGet() > 0 && !table.equals("NO_PK"));
+        List<String> second = service.reconcile(project, config, List.of("KEEP", "NO_PK"),
+                table -> checks.incrementAndGet() > 0 && !table.equals("NO_PK"));
+
+        assertThat(second).isEmpty();
+        assertThat(checks.get()).isEqualTo(1);
+        verify(stateWriter).recordLog(eqId(), any(), anyString(), any(ChangeType.class),
+                org.mockito.ArgumentMatchers.contains("skipped 1 new table"), anyBoolean(),
+                anyLong());
+    }
+
+    @Test
+    void aFailedEligibilityCheckIsRetriedInsteadOfBeingIgnored() {
+        config.setAutoSyncKnownTables(new ArrayList<>(List.of("KEEP")));
+
+        List<String> first = service.reconcile(project, config, List.of("KEEP", "NEW"),
+                table -> {
+                    throw new IllegalStateException("metadata unavailable");
+                });
+
+        assertThat(first).isEmpty();
+        assertThat(config.getAutoSyncIgnoredTables()).isEmpty();
+        verify(stateWriter, never()).recordLog(anyLong(), any(), anyString(), any(),
+                anyString(), any(Boolean.class), anyLong());
+
+        List<String> second = service.reconcile(project, config, List.of("KEEP", "NEW"),
+                table -> true);
+        assertThat(second).containsExactly("NEW");
+        assertThat(config.getTables()).contains("NEW");
     }
 
     @Test

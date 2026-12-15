@@ -523,8 +523,10 @@ public class CdcBaselineService {
                             .readTable(conn, ctx.getSourceSchema(), name);
                     return table != null && table.hasPrimaryKey();
                 } catch (SQLException e) {
-                    log.debug("Auto-sync: cannot read metadata for {}: {}", name, e.getMessage());
-                    return false;
+                    // Let the reconciler treat a metadata failure as retryable instead of a
+                    // permanently keyless table.
+                    throw new IllegalStateException("cannot read metadata for " + name + ": "
+                            + e.getMessage(), e);
                 }
             });
         }

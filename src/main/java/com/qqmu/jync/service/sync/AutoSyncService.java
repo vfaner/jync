@@ -61,7 +61,9 @@ public class AutoSyncService {
 
     /**
      * @param eligible decides whether a newly seen table may be auto-added (for example, the
-     *     CDC path requires a primary key); rejected names are simply not added
+     *     CDC and polling paths require a primary key); rejected names are recorded in the
+     *     ignored list with a log notice, while a predicate exception leaves the candidate
+     *     to be retried on a later scan
      */
     public synchronized List<String> reconcile(Project project, SyncConfig config,
                                                 List<String> sourceTables,
@@ -84,8 +86,12 @@ public class AutoSyncService {
 
         Set<String> knownUpper = upper(known);
         Set<String> selectedUpper = upper(config.getTables());
+        if (config.getAutoSyncIgnoredTables() == null) {
+            config.setAutoSyncIgnoredTables(new ArrayList<>());
+        }
         Set<String> ignoredUpper = upper(config.getAutoSyncIgnoredTables());
         List<String> added = new ArrayList<>();
+        List<String> rejected = new ArrayList<>();
         for (String table : sourceTables) {
             if (table == null || table.isBlank()) {
                 continue;
@@ -95,7 +101,21 @@ public class AutoSyncService {
                     || ignoredUpper.contains(key)) {
                 continue;
             }
-            if (!eligible.test(table)) {
+            boolean acceptable;
+            try {
+                acceptable = eligible.test(table);
+            } catch (RuntimeException e) {
+                // A metadata hiccup must not permanently blacklist a valid new table.
+                log.warn("Project '{}': cannot check auto-sync candidate {}; retrying on a"
+                                + " later scan: {}", project.getName(), table, e.toString());
+                continue;
+            }
+            if (!acceptable) {
+                // Permanent ineligibility (e.g. keyless table): remember the decision so
+                // every later poll does not re-read its metadata and log the skip again.
+                config.getAutoSyncIgnoredTables().add(table);
+                ignoredUpper.add(key);
+                rejected.add(table);
                 continue;
             }
             if (added.size() >= MAX_PER_CYCLE) {
@@ -108,18 +128,31 @@ public class AutoSyncService {
             knownUpper.add(key);
             selectedUpper.add(key);
         }
-        if (added.isEmpty()) {
+        if (added.isEmpty() && rejected.isEmpty()) {
             return List.of();
         }
-        config.getTables().addAll(added);
-        known.addAll(added);
+        if (!added.isEmpty()) {
+            config.getTables().addAll(added);
+            known.addAll(added);
+        }
         persist(project, config);
-        String names = String.join(", ", added);
-        log.info("Project '{}': auto-sync added {} new source table(s): {}",
-                project.getName(), added.size(), names);
-        stateWriter.recordLog(project.getId(), ObjectType.PROJECT, project.getName(),
-                ChangeType.UPDATE, "auto-sync added " + added.size() + " new table(s): "
-                        + names, true, 0L);
+        if (!added.isEmpty()) {
+            String names = String.join(", ", added);
+            log.info("Project '{}': auto-sync added {} new source table(s): {}",
+                    project.getName(), added.size(), names);
+            stateWriter.recordLog(project.getId(), ObjectType.PROJECT, project.getName(),
+                    ChangeType.UPDATE, "auto-sync added " + added.size() + " new table(s): "
+                            + names, true, 0L);
+        }
+        if (!rejected.isEmpty()) {
+            String names = String.join(", ", rejected);
+            log.info("Project '{}': auto-sync skipped {} new table(s) without a primary key"
+                    + " (select manually if needed): {}", project.getName(), rejected.size(),
+                    names);
+            stateWriter.recordLog(project.getId(), ObjectType.PROJECT, project.getName(),
+                    ChangeType.UPDATE, "auto-sync skipped " + rejected.size()
+                            + " new table(s) without a primary key: " + names, true, 0L);
+        }
         return added;
     }
 

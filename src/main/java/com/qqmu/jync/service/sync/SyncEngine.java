@@ -445,7 +445,19 @@ public class SyncEngine {
                 && ctx.getRepairTables() == null
                 && !ctx.getConfig().getCaptureStrategyOrDefault().isLogCdc()) {
             autoSync.reconcile(ctx.getProject(), ctx.getConfig(),
-                    ctx.getSourceReader().listTableNames(sourceConn, ctx.getSourceSchema()));
+                    ctx.getSourceReader().listTableNames(sourceConn, ctx.getSourceSchema()),
+                    name -> {
+                        try {
+                            TableMeta table = ctx.getSourceReader()
+                                    .readTable(sourceConn, ctx.getSourceSchema(), name);
+                            return table != null && table.hasPrimaryKey();
+                        } catch (SQLException e) {
+                            // Throwing lets AutoSyncService skip this candidate without
+                            // permanently ignoring it; the next cycle retries.
+                            throw new IllegalStateException("cannot read metadata for " + name
+                                    + ": " + e.getMessage(), e);
+                        }
+                    });
         }
         List<String> tables;
         List<String> views;

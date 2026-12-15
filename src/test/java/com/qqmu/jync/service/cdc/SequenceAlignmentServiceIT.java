@@ -48,11 +48,19 @@ class SequenceAlignmentServiceIT {
                 st.execute("CREATE SCHEMA dst");
                 st.execute("CREATE TABLE src.orders (id BIGSERIAL PRIMARY KEY, name TEXT)");
                 st.execute("CREATE TABLE dst.orders (id BIGSERIAL PRIMARY KEY, name TEXT)");
+                st.execute("CREATE TABLE src.items (id BIGSERIAL PRIMARY KEY, name TEXT)");
+                st.execute("CREATE TABLE dst.items (id BIGSERIAL PRIMARY KEY, name TEXT)");
+                st.execute("CREATE TABLE src.kept (id BIGSERIAL PRIMARY KEY, name TEXT)");
+                st.execute("CREATE TABLE dst.kept (id BIGSERIAL PRIMARY KEY, name TEXT)");
                 st.execute("INSERT INTO src.orders(name) VALUES ('a')");
                 st.execute("SELECT setval('src.orders_id_seq', 500, true)");
                 // Explicit-id target insert leaves its sequence behind; simulate an old
                 // baseline target sequence that is far behind the source.
                 st.execute("SELECT setval('dst.orders_id_seq', 100, true)");
+                st.execute("SELECT setval('src.items_id_seq', 800, true)");
+                st.execute("SELECT setval('dst.items_id_seq', 200, true)");
+                st.execute("SELECT setval('src.kept_id_seq', 300, true)");
+                st.execute("SELECT setval('dst.kept_id_seq', 900, true)");
             }
             SequenceAlignmentService service =
                     new SequenceAlignmentService(null, null, null, null, null);
@@ -60,11 +68,14 @@ class SequenceAlignmentServiceIT {
 
             SequenceAlignmentService.Result first = service.alignConnections(ctx, conn, conn);
 
-            assertThat(first.tablesChecked()).isEqualTo(1);
-            assertThat(first.aligned()).isEqualTo(1);
+            assertThat(first.tablesChecked()).isEqualTo(3);
+            assertThat(first.aligned()).isEqualTo(2);
+            assertThat(first.alreadyCurrent()).isEqualTo(1);
             assertThat(first.failed()).isZero();
             assertThat(first.problems()).isEmpty();
             assertThat(sequenceValue(conn, "dst.orders_id_seq")).isEqualTo(500L);
+            assertThat(sequenceValue(conn, "dst.items_id_seq")).isEqualTo(800L);
+            assertThat(sequenceValue(conn, "dst.kept_id_seq")).isEqualTo(900L);
             try (Statement st = conn.createStatement();
                  ResultSet rs = st.executeQuery(
                          "INSERT INTO dst.orders(name) VALUES ('after') RETURNING id")) {
@@ -77,9 +88,11 @@ class SequenceAlignmentServiceIT {
                 st.execute("SELECT setval('src.orders_id_seq', 400, true)");
             }
             SequenceAlignmentService.Result second = service.alignConnections(ctx, conn, conn);
-            assertThat(second.alreadyCurrent()).isEqualTo(1);
+            assertThat(second.alreadyCurrent()).isEqualTo(3);
             assertThat(second.aligned()).isZero();
             assertThat(sequenceValue(conn, "dst.orders_id_seq")).isEqualTo(501L);
+            assertThat(sequenceValue(conn, "dst.items_id_seq")).isEqualTo(800L);
+            assertThat(sequenceValue(conn, "dst.kept_id_seq")).isEqualTo(900L);
         }
     }
 
@@ -100,7 +113,7 @@ class SequenceAlignmentServiceIT {
         DatabaseConfig target = new DatabaseConfig();
         target.setType(DatabaseType.POSTGRESQL);
         SyncConfig config = new SyncConfig();
-        config.setTables(new LinkedHashSet<>(List.of("orders")));
+        config.setTables(new LinkedHashSet<>(List.of("orders", "items", "kept")));
         return SyncContext.builder()
                 .project(project)
                 .config(config)

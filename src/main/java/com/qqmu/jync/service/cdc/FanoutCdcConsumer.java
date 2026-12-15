@@ -215,9 +215,8 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
                                     .readTable(conn, ctx.getSourceSchema(), name);
                             return table != null && table.hasPrimaryKey();
                         } catch (java.sql.SQLException e) {
-                            log.debug("Auto-sync: cannot read metadata for {}: {}",
-                                    name, e.getMessage());
-                            return false;
+                            throw new IllegalStateException("cannot read metadata for "
+                                    + name + ": " + e.getMessage(), e);
                         }
                     });
             if (!added.isEmpty()) {

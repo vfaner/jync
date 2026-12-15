@@ -652,9 +652,10 @@ public final class CdcConsumer implements ManagedCdcConsumer {
 
     /**
      * Whether auto-sync could ever add this table (it requires a primary key). A catalog
-     * error answers false: not disconnecting is safe, the next CREATE or reconnect retries.
+     * error answers {@code null}: not disconnecting is safe because the periodic reconcile
+     * retries, and it must not be reported as a keyless table.
      */
-    private boolean autoSyncEligible(String db, String table) {
+    private Boolean autoSyncEligible(String db, String table) {
         try (java.sql.Connection conn = ctx.getConnectionProvider()
                 .open(ctx.getSourceConfig())) {
             String schema = db == null || db.isBlank() ? ctx.getSourceSchema() : db;
@@ -663,7 +664,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             return meta != null && meta.hasPrimaryKey();
         } catch (Exception e) {
             log.debug("Auto-sync: cannot check {}: {}", table, e.toString());
-            return false;
+            return null;
         }
     }
 
@@ -729,7 +730,16 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                     if (!ctx.getConfig().isAutoSyncNewTables()) {
                         return;
                     }
-                    if (!autoSyncEligible(db, table)) {
+                    Boolean eligible = autoSyncEligible(db, table);
+                    if (eligible == null) {
+                        // Metadata temporarily unreadable: keep streaming; the periodic
+                        // reconcile will retry the source table list.
+                        log.debug("CDC project {}: cannot check new table {}.{} for auto-sync;"
+                                + " periodic reconcile will retry",
+                                project.getId(), db, table);
+                        return;
+                    }
+                    if (!eligible) {
                         // A keyless table is never added by the reconciler; disconnecting
                         // for it would replay the same CREATE on every reconnect, because
                         // the position never moves past a DDL nothing consumed.

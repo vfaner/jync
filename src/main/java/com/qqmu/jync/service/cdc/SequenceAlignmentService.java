@@ -4,7 +4,9 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -124,6 +126,23 @@ public class SequenceAlignmentService {
 
     private enum ColumnOutcome { ALIGNED, CURRENT, SKIPPED, FAILED }
 
+    /** Number of sequence relations read in one UNION ALL query. */
+    static final int STATE_QUERY_BATCH = 100;
+
+    /** Batch-read sequence states; per-sequence failures stay isolated for reporting. */
+    record SequenceStates(Map<String, long[]> states, Map<String, String> errors) {
+        static final SequenceStates EMPTY =
+                new SequenceStates(Map.of(), Map.of());
+
+        long[] state(String sequence) {
+            return states.get(sequence);
+        }
+
+        String error(String sequence) {
+            return errors.get(sequence);
+        }
+    }
+
     /**
      * Aligns the target sequences of every auto-increment column in the project's selected
      * tables to the source's current sequence position. Safe to run while the project is
@@ -197,12 +216,43 @@ public class SequenceAlignmentService {
 
         Map<String, TableSequences> sourceCatalog = null;
         Map<String, TableSequences> targetCatalog = null;
+        SequenceStates sourceStates = SequenceStates.EMPTY;
+        SequenceStates targetStates = SequenceStates.EMPTY;
+        Map<String, Long> targetAdvanced = new LinkedHashMap<>();
         try {
             if (!tables.isEmpty() && ctx.getTargetSchema() != null
                     && !ctx.getTargetSchema().isBlank()) {
                 sourceCatalog = loadSequenceCatalog(sourceConn, sourceSchemas(tables));
                 targetCatalog = loadSequenceCatalog(targetConn,
                         List.of(ctx.getTargetSchema()));
+                Set<String> sourceSeqs = new LinkedHashSet<>();
+                Set<String> targetSeqs = new LinkedHashSet<>();
+                for (TableRef ref : tables) {
+                    TableSequences sourceTable = sourceCatalog.get(catalogKey(
+                            ref.schema(), ref.table()));
+                    if (sourceTable == null || sourceTable.columns().isEmpty()) {
+                        continue;
+                    }
+                    String mappedTarget = config.targetTableName(sourceTable.tableName());
+                    TableSequences targetTableSequences = targetCatalog.get(catalogKey(
+                            ctx.getTargetSchema(), mappedTarget));
+                    for (SequenceColumn column : sourceTable.columns()) {
+                        sourceSeqs.add(column.sequence());
+                        if (targetTableSequences != null) {
+                            String targetSequence =
+                                    targetTableSequences.sequenceFor(column.column());
+                            if (targetSequence != null) {
+                                targetSeqs.add(targetSequence);
+                            }
+                        }
+                    }
+                }
+                if (!sourceSeqs.isEmpty()) {
+                    sourceStates = loadSequenceStates(sourceConn, sourceSeqs);
+                }
+                if (!targetSeqs.isEmpty()) {
+                    targetStates = loadSequenceStates(targetConn, targetSeqs);
+                }
             }
         } catch (SQLException | RuntimeException e) {
             // Older or non-standard forks without this pg_depend relation shape fall back
@@ -210,6 +260,9 @@ public class SequenceAlignmentService {
             log.debug("序列对齐批量目录查询不可用，回退逐表元数据读取：{}", e.getMessage());
             sourceCatalog = null;
             targetCatalog = null;
+            sourceStates = SequenceStates.EMPTY;
+            targetStates = SequenceStates.EMPTY;
+            targetAdvanced = new LinkedHashMap<>();
         }
 
         for (TableRef ref : tables) {
@@ -230,7 +283,7 @@ public class SequenceAlignmentService {
                                 : targetTableSequences.sequenceFor(column.column());
                         ColumnOutcome outcome = alignResolved(ref, column.column(),
                                 sourceConn, targetConn, column.sequence(), targetSequence,
-                                problems);
+                                problems, sourceStates, targetStates, targetAdvanced);
                         switch (outcome) {
                             case ALIGNED -> aligned++;
                             case CURRENT -> alreadyCurrent++;
@@ -397,12 +450,15 @@ public class SequenceAlignmentService {
             return ColumnOutcome.FAILED;
         }
         return alignResolved(ref, column, sourceConn, targetConn, sourceSeq, targetSeq,
-                problems);
+                problems, null, null, null);
     }
 
     private ColumnOutcome alignResolved(TableRef ref, String column, Connection sourceConn,
                                         Connection targetConn, String sourceSeq,
-                                        String targetSeq, List<String> problems) {
+                                        String targetSeq, List<String> problems,
+                                        SequenceStates sourceStates,
+                                        SequenceStates targetStates,
+                                        Map<String, Long> targetAdvanced) {
         if (sourceSeq == null) {
             return ColumnOutcome.SKIPPED;
         }
@@ -412,12 +468,24 @@ public class SequenceAlignmentService {
         }
         long[] sourceState;
         long[] targetState;
-        try {
-            sourceState = readSequenceState(sourceConn, sourceSeq);
-            targetState = readSequenceState(targetConn, targetSeq);
-        } catch (SQLException e) {
-            failedProblem(problems, ref, column, e);
-            return ColumnOutcome.FAILED;
+        if (sourceStates != null && targetStates != null) {
+            String sourceError = sourceStates.error(sourceSeq);
+            String targetError = targetStates.error(targetSeq);
+            if (sourceError != null || targetError != null) {
+                failedProblem(problems, ref, column,
+                        sourceError != null ? sourceError : targetError);
+                return ColumnOutcome.FAILED;
+            }
+            sourceState = sourceStates.state(sourceSeq);
+            targetState = targetStates.state(targetSeq);
+        } else {
+            try {
+                sourceState = readSequenceState(sourceConn, sourceSeq);
+                targetState = readSequenceState(targetConn, targetSeq);
+            } catch (SQLException e) {
+                failedProblem(problems, ref, column, e);
+                return ColumnOutcome.FAILED;
+            }
         }
         if (sourceState == null || sourceState[1] == 0L) {
             // Source sequence has never been called; there is no allocated value to copy.
@@ -426,6 +494,14 @@ public class SequenceAlignmentService {
         long sourceLast = sourceState[0];
         long targetLast = targetState == null ? Long.MIN_VALUE : targetState[0];
         boolean targetCalled = targetState != null && targetState[1] != 0L;
+        if (targetAdvanced != null) {
+            Long advanced = targetAdvanced.get(targetSeq);
+            if (advanced != null && (advanced > targetLast
+                    || (advanced == targetLast && !targetCalled))) {
+                targetLast = advanced;
+                targetCalled = true;
+            }
+        }
         boolean needsAdvance = sourceLast > targetLast
                 || (sourceLast == targetLast && !targetCalled);
         if (!needsAdvance) {
@@ -433,6 +509,9 @@ public class SequenceAlignmentService {
         }
         try {
             setSequence(targetConn, targetSeq, sourceLast);
+            if (targetAdvanced != null) {
+                targetAdvanced.merge(targetSeq, sourceLast, Math::max);
+            }
             log.debug("Aligned sequence {} of {}.{} to {}", targetSeq, ref.qualifiedKey(),
                     column, sourceLast);
             return ColumnOutcome.ALIGNED;
@@ -444,8 +523,13 @@ public class SequenceAlignmentService {
 
     private static void failedProblem(List<String> problems, TableRef ref, String column,
                                       SQLException e) {
-        problems.add(ref.qualifiedKey() + "." + column + "：" + e.getMessage());
-        log.warn("序列对齐失败（表 {}，列 {}）：{}", ref.qualifiedKey(), column, e.getMessage());
+        failedProblem(problems, ref, column, e.getMessage());
+    }
+
+    private static void failedProblem(List<String> problems, TableRef ref, String column,
+                                      String detail) {
+        problems.add(ref.qualifiedKey() + "." + column + "：" + detail);
+        log.warn("序列对齐失败（表 {}，列 {}）：{}", ref.qualifiedKey(), column, detail);
     }
 
     /** Resolves the PostgreSQL/Kingbase serial/identity sequence for one table column. */
@@ -461,6 +545,78 @@ public class SequenceAlignmentService {
                 }
                 String sequence = rs.getString(1);
                 return rs.wasNull() || sequence == null || sequence.isBlank() ? null : sequence;
+            }
+        }
+    }
+
+    /**
+     * Reads the state of many sequences with a small number of UNION ALL queries instead of
+     * two round trips per sequence. A failed chunk falls back to one query per sequence so a
+     * single missing/unreadable sequence cannot fail every other table's alignment.
+     */
+    static SequenceStates loadSequenceStates(Connection conn,
+                                              Collection<String> sequences) {
+        Map<String, long[]> states = new LinkedHashMap<>();
+        Map<String, String> errors = new LinkedHashMap<>();
+        if (sequences == null || sequences.isEmpty()) {
+            return new SequenceStates(states, errors);
+        }
+        List<String> unique = new ArrayList<>(new LinkedHashSet<>(sequences));
+        for (int from = 0; from < unique.size(); from += STATE_QUERY_BATCH) {
+            List<String> batch = unique.subList(from,
+                    Math.min(unique.size(), from + STATE_QUERY_BATCH));
+            try {
+                readSequenceStatesBatch(conn, batch, states);
+            } catch (SQLException | RuntimeException batchFailure) {
+                log.debug("批量读取 {} 个序列状态失败，回退逐个读取：{}", batch.size(),
+                        batchFailure.getMessage());
+                for (String sequence : batch) {
+                    try {
+                        long[] state = readSequenceState(conn, sequence);
+                        if (state != null) {
+                            states.put(sequence, state);
+                        }
+                    } catch (SQLException | RuntimeException e) {
+                        errors.put(sequence, e.getMessage());
+                    }
+                }
+            }
+        }
+        return new SequenceStates(states, errors);
+    }
+
+    private static void readSequenceStatesBatch(Connection conn, List<String> batch,
+                                                Map<String, long[]> states)
+            throws SQLException {
+        StringBuilder sql = new StringBuilder(batch.size() * 80);
+        if (batch.size() == 1) {
+            // Keep the single-sequence shape identical to the original query.
+            sql.append("SELECT 0, last_value, is_called FROM ").append(batch.get(0));
+        } else {
+            for (int i = 0; i < batch.size(); i++) {
+                if (i > 0) {
+                    sql.append(" UNION ALL ");
+                }
+                sql.append("SELECT ").append(i).append(", last_value, is_called FROM ")
+                        .append(batch.get(i));
+            }
+            sql.append(" ORDER BY 1");
+        }
+        try (Statement statement = conn.createStatement();
+             ResultSet rs = statement.executeQuery(sql.toString())) {
+            int rows = 0;
+            while (rs.next()) {
+                int index = rs.getInt(1);
+                if (index < 0 || index >= batch.size()) {
+                    throw new SQLException("unexpected sequence state ordinal " + index);
+                }
+                states.put(batch.get(index),
+                        new long[]{rs.getLong(2), rs.getBoolean(3) ? 1L : 0L});
+                rows++;
+            }
+            if (rows != batch.size()) {
+                throw new SQLException("expected " + batch.size()
+                        + " sequence state rows, got " + rows);
             }
         }
     }
