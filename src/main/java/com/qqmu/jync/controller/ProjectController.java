@@ -1286,7 +1286,7 @@ public class ProjectController {
         model.addAttribute("cdcTxBudget", cdcActive && cdcBudgetEscalation != null
                 ? cdcBudgetEscalation.statusFor(id, properties) : null);
         model.addAttribute("cdcSlotName", cdcSlotName(project, current));
-        model.addAttribute("cdcPgTransport", cdcPgTransport(current, config));
+        model.addAttribute("cdcPgTransport", cdcPgTransport(current, config, source));
         model.addAttribute("cdcPositionAgeSeconds", positionAgeSeconds(cdcPosition));
         model.addAttribute("cdcBaselinePending", cdcActive
                 && (cdcPosition == null || !Boolean.TRUE.equals(cdcPosition.isBaselineDone())));
@@ -1698,13 +1698,23 @@ public class ProjectController {
      * plugin is pgoutput, mirroring the consumer's own resolution (a test_decoding project
      * keeps polling even if streaming was requested globally). Null for other strategies.
      */
-    private String cdcPgTransport(CaptureStrategy strategy, SyncConfig config) {
+    private String cdcPgTransport(CaptureStrategy strategy, SyncConfig config,
+                                  DatabaseConfig source) {
         if (strategy != CaptureStrategy.PG_LOGICAL_CDC) {
             return null;
         }
         String plugin = config == null ? null : config.getPgPlugin();
         if (plugin == null || plugin.isBlank()) {
             plugin = properties.getCdc().getPg().getPlugin();
+        }
+        // Mirror PgLogicalCdcConsumer's capability gate: PG-family forks (KingbaseES etc.)
+        // lack the pgoutput plugin and always run test_decoding polling, even when the
+        // deployment default requests pgoutput/streaming.
+        boolean pgOutputCapable = source == null
+                || source.getType() == DatabaseType.POSTGRESQL
+                || source.getType() == DatabaseType.CUSTOM;
+        if (!pgOutputCapable) {
+            return "polling";
         }
         Boolean override = config == null ? null : config.getPgStreaming();
         boolean streaming = override != null
@@ -1741,7 +1751,9 @@ public class ProjectController {
                 cdcStats = stats == null ? null : stats.snapshot();
             }
             model.addAttribute("cdcSlotName", cdcSlotName(project, strategy));
-            model.addAttribute("cdcPgTransport", cdcPgTransport(strategy, pgConfig));
+            DatabaseConfig source = project.getSourceDbId() == null ? null
+                    : databaseConfigService.findById(project.getSourceDbId()).orElse(null);
+            model.addAttribute("cdcPgTransport", cdcPgTransport(strategy, pgConfig, source));
         }
         model.addAttribute("cdcActive", cdcActive);
         model.addAttribute("cdcPosition", cdcPosition);
