@@ -299,10 +299,14 @@ public class ConfigExportService {
                         .filter(row -> !row.getKey().startsWith("seed.")
                                         // 发送日期等运行态标记：随包带到新实例会让它当天漏发。
                                         && !row.getKey().startsWith("ai.digest.")
-                                        // 钉钉机器人 AppSecret：跨部署导入时不会重新加密（导入
+                                        // 钉钉/飞书机器人凭证：跨部署导入时不会重新加密（导入
                                         // 路径只写原值），带到新实例就是一段无法解密的密文；目标
                                         // 实例应在页面上重新填写。
-                                        && !row.getKey().equals("ai.bridge.app-secret"))
+                                        && !row.getKey().equals("ai.bridge.app-secret")
+                                        && !row.getKey().equals("ai.feishu-bridge.app-secret")
+                                        && !row.getKey().equals(
+                                                "ai.feishu-bridge.verification-token")
+                                        && !row.getKey().equals("ai.feishu-bridge.encrypt-key"))
                         .map(ConfigExportService::toDto).toList(),
                 // The five state tables can hold millions of rows; query them only when
                 // the package actually includes state (the default export is config only).

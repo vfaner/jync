@@ -1000,6 +1000,14 @@ public class ConfigImportService {
             if (dto.key().startsWith("seed.") || dto.key().startsWith("ai.digest.")) {
                 continue;
             }
+            // Robot credentials are encrypted with the source deployment's key and are not
+            // re-encrypted by the importer; they must be re-entered on the target page.
+            if (dto.key().equals("ai.bridge.app-secret")
+                    || dto.key().equals("ai.feishu-bridge.app-secret")
+                    || dto.key().equals("ai.feishu-bridge.verification-token")
+                    || dto.key().equals("ai.feishu-bridge.encrypt-key")) {
+                continue;
+            }
             String value = dto.value();
             if (REQUIRE_HTTPS.equals(dto.key()) && truthy(value) && !requestSecure) {
                 // Restoring "must use HTTPS" while the very request carrying it arrived in the

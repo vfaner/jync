@@ -10,6 +10,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
@@ -35,6 +36,12 @@ class PgLogicalCdcConsumerPluginTest {
 
     private static PgLogicalCdcConsumer consumer(DatabaseType sourceType, String projectPlugin,
                                                  SyncProperties properties) {
+        return consumer(sourceType, projectPlugin, properties, new CdcRuntimeStats());
+    }
+
+    private static PgLogicalCdcConsumer consumer(DatabaseType sourceType, String projectPlugin,
+                                                 SyncProperties properties,
+                                                 CdcRuntimeStats stats) {
         SyncConfig config = new SyncConfig();
         config.setPgPlugin(projectPlugin);
         DatabaseConfig source = new DatabaseConfig();
@@ -53,7 +60,7 @@ class PgLogicalCdcConsumerPluginTest {
                 mock(SyncLockService.LockHandle.class), ctx,
                 mock(CdcPositionStore.class), mock(CdcBaselineService.class),
                 mock(SyncTaskStore.class), mock(SyncStateWriter.class),
-                mock(DataSourceManager.class), new CdcRuntimeStats(), properties,
+                mock(DataSourceManager.class), stats, properties,
                 mock(CdcTargetTransactionFactory.class));
     }
 
@@ -171,4 +178,48 @@ class PgLogicalCdcConsumerPluginTest {
         assertThat(consumer.binaryOutput()).isTrue();
         assertThat(consumer.decodingPlugin()).isEqualTo("syslogical_output");
     }
+    @Test
+    void theCurrentPollingSlotIsNotReportedAsInactiveOrHigh() throws Exception {
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        PgLogicalCdcConsumer consumer = consumer(DatabaseType.KINGBASE, null,
+                new SyncProperties(), stats);
+        consumer.sampleSourceSlots(connectionWithSourceSlots(1, 1, "jync_1"), "jync_1", 0L);
+        Map<String, Object> snap = stats.snapshot();
+        assertThat(snap).containsEntry("sourceSlotCount", 1)
+                .containsEntry("sourceInactiveSlotCount", 0)
+                .containsEntry("sourceSlotsHigh", false);
+        assertThat((java.util.List<String>) snap.get("sourceInactiveSlotNames")).isEmpty();
+
+        // Another project's inactive slot is still surfaced (and triggers the hint). Use
+        // a distinct slot prefix so the shared source-wide sample cache is not reused.
+        SyncProperties otherProps = new SyncProperties();
+        otherProps.getCdc().getPg().setSlotPrefix("jync2_");
+        CdcRuntimeStats otherStats = new CdcRuntimeStats();
+        PgLogicalCdcConsumer other = consumer(DatabaseType.KINGBASE, null, otherProps,
+                otherStats);
+        other.sampleSourceSlots(connectionWithSourceSlots(2, 2, "jync_1,other_1"),
+                "jync_1", 0L);
+        snap = otherStats.snapshot();
+        assertThat(snap).containsEntry("sourceSlotCount", 2)
+                .containsEntry("sourceInactiveSlotCount", 1)
+                .containsEntry("sourceSlotsHigh", true);
+        assertThat((java.util.List<String>) snap.get("sourceInactiveSlotNames"))
+                .containsExactly("other_1");
+    }
+
+    private static Connection connectionWithSourceSlots(int count, int inactive, String names)
+            throws SQLException {
+        Connection conn = mock(Connection.class);
+        Statement st = mock(Statement.class);
+        when(conn.createStatement()).thenReturn(st);
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.next()).thenReturn(true, false);
+        when(rs.getInt(1)).thenReturn(count);
+        when(rs.getInt(2)).thenReturn(inactive);
+        when(rs.getLong(3)).thenReturn(48L);
+        when(rs.getString(4)).thenReturn(names);
+        when(st.executeQuery(contains("FROM pg_replication_slots WHERE left("))).thenReturn(rs);
+        return conn;
+    }
+
 }

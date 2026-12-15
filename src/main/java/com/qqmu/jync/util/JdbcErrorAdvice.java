@@ -33,6 +33,12 @@ public final class JdbcErrorAdvice {
             " (if the target is Huawei GaussDB, try batchMode=off — and blobMode=off for"
             + " bytea — in the connection's extra parameters or custom URL)";
 
+    private static final String UNIQUE_CONFLICT_HINT =
+            "（目标唯一约束冲突：Jync 按主键 upsert，主键之外的唯一约束/唯一索引不会被吸收；"
+            + "请核对源/目标唯一索引定义——PostgreSQL/金仓重点检查部分 UNIQUE INDEX 的"
+            + " WHERE 谓词——并排查目标主键不同的重复行或源端主键变更；对齐索引或清理"
+            + "冲突行后重试/重建基线）";
+
     private JdbcErrorAdvice() {
     }
 
@@ -47,16 +53,31 @@ public final class JdbcErrorAdvice {
             return "";
         }
         String lower = message.toLowerCase(Locale.ROOT);
-        // Already advised (a re-wrapped exception): do not repeat the sentence.
-        if (lower.contains("batchmode=off") || !lower.contains(GAUSSDB_BINARY_BIND_MARKER)) {
+        if (lower.contains(GAUSSDB_BINARY_BIND_MARKER)) {
+            // Already advised (a re-wrapped exception): do not repeat the sentence.
+            if (lower.contains("batchmode=off")) {
+                return "";
+            }
+            if (targetType == DatabaseType.GAUSSDB) {
+                return GAUSSDB_HINT;
+            }
+            if (targetType == null) {
+                return GAUSSDB_CONDITIONAL_HINT;
+            }
             return "";
         }
-        if (targetType == DatabaseType.GAUSSDB) {
-            return GAUSSDB_HINT;
-        }
-        if (targetType == null) {
-            return GAUSSDB_CONDITIONAL_HINT;
+        if (mentionsUniqueViolation(lower)) {
+            return lower.contains("目标唯一约束冲突")
+                    || lower.contains("unique-constraint conflict") ? "" : UNIQUE_CONFLICT_HINT;
         }
         return "";
+    }
+
+    private static boolean mentionsUniqueViolation(String lower) {
+        return lower.contains("duplicate key value violates unique constraint")
+                || lower.contains("violation of unique key constraint")
+                || (lower.contains("duplicate entry") && lower.contains("for key"))
+                || lower.contains("unique constraint failed")
+                || lower.contains("ora-00001");
     }
 }

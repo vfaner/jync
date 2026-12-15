@@ -10,12 +10,12 @@ import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.service.ai.support.SupportArgs;
 import com.qqmu.jync.service.ai.support.SupportKnowledgeBase;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import tools.jackson.databind.JsonNode;
 
 @Component
-public class SearchDocsTool implements SupportTool {
+public class SearchDocsTool implements ReadOnlyTool {
 
     private final SupportKnowledgeBase knowledge;
 

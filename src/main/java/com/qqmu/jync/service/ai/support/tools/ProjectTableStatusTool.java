@@ -13,7 +13,7 @@ import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.service.ProjectService;
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 
 import tools.jackson.databind.JsonNode;
@@ -33,7 +33,7 @@ import tools.jackson.databind.JsonNode;
  * with a {@code state} or {@code table} filter instead of pretending the sample is complete.
  */
 @Component
-public class ProjectTableStatusTool implements SupportTool {
+public class ProjectTableStatusTool implements ReadOnlyTool {
 
     static final int DEFAULT_LIMIT = 20;
     static final int MAX_LIMIT = 50;

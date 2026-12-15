@@ -16,6 +16,7 @@ import com.qqmu.jync.dto.meta.IndexMeta;
 import com.qqmu.jync.dto.meta.ProcedureMeta;
 import com.qqmu.jync.dto.meta.ViewMeta;
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.model.ObjectType;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -41,25 +42,172 @@ public class PostgresMetadataReader extends GenericMetadataReader {
                 || type == DatabaseType.SEABOXSQL;
     }
 
-    /**
-     * A structure scan reads every table of a schema in one pass. Asking pg_index once per
-     * table added one catalog query per table (200+ on a large schema); cache the whole
-     * schema's partial/expression index facts briefly so a scan pays one query, while a DDL
-     * change is still seen by the next cycle.
-     */
-    private static final long INDEX_CATALOG_TTL_MS = 5_000L;
-    /** Bound the per-connection catalog cache; long-running multi-source deployments rotate URLs. */
-    private static final int INDEX_CATALOG_MAX_ENTRIES = 64;
-
     private record IndexInfo(String predicate, boolean expression) {
     }
 
     private record IndexCatalog(java.util.Map<String, java.util.Map<String, IndexInfo>> byTable,
-                                long loadedAt) {
+                                boolean usable) {
     }
 
-    private final java.util.Map<String, IndexCatalog> indexCatalogCache =
-            new java.util.concurrent.ConcurrentHashMap<>();
+    /**
+     * Pass-scoped cache: GenericMetadataReader.readAll() reads every table of a schema in
+     * one pass, and asking pg_index once per table would add one catalog query per table
+     * (200+ on a large schema). The cache lives only for that pass (cleared in finally),
+     * never across polls: a DDL that recreates a partial index must be visible immediately,
+     * otherwise a stale null predicate would recreate it as a stricter full unique index.
+     */
+    private final ThreadLocal<java.util.Map<String, IndexCatalog>> passIndexCatalogs =
+            new ThreadLocal<>();
+
+    /**
+     * PG-family kernels install built-in extensions such as KingbaseES sys_stat_statements
+     * (or PostgreSQL pg_stat_statements) into public. Their views/functions are not
+     * application objects and cannot normally be recreated on other targets (SETOF record,
+     * internal functions). Detect extension membership through pg_depend/pg_extension and
+     * exclude those objects from selection and metadata passes for every PG-family source.
+     */
+    private record ExtensionObjects(Set<String> tables, Set<String> views, Set<String> routines) {
+        static final ExtensionObjects EMPTY = new ExtensionObjects(Set.of(), Set.of(), Set.of());
+
+        boolean contains(ObjectType type, String name) {
+            if (name == null) {
+                return false;
+            }
+            String lower = name.toLowerCase(Locale.ROOT);
+            return switch (type) {
+                case TABLE -> tables.contains(lower);
+                case VIEW -> views.contains(lower);
+                case PROCEDURE, FUNCTION -> routines.contains(lower);
+                default -> false;
+            };
+        }
+    }
+
+    private final ThreadLocal<java.util.Map<String, ExtensionObjects>> passExtensionObjects =
+            new ThreadLocal<>();
+
+    @Override
+    protected void beginMetadataPass(Connection conn, String schema) {
+        passIndexCatalogs.set(new java.util.HashMap<>());
+        passExtensionObjects.set(new java.util.HashMap<>());
+    }
+
+    @Override
+    protected void endMetadataPass() {
+        passIndexCatalogs.remove();
+        passExtensionObjects.remove();
+    }
+
+    @Override
+    protected boolean isExcludedObject(Connection conn, String schema, ObjectType type,
+                                       String name) {
+        return extensionObjects(conn, schema).contains(type, name);
+    }
+
+    private List<String> withoutExtensionObjects(Connection conn, String schema,
+                                                 List<String> names, ObjectType type) {
+        ExtensionObjects ext = extensionObjects(conn, schema);
+        List<String> kept = new java.util.ArrayList<>(names.size());
+        for (String name : names) {
+            if (!ext.contains(type, name)) {
+                kept.add(name);
+            }
+        }
+        return kept;
+    }
+
+    private ExtensionObjects extensionObjects(Connection conn, String schema) {
+        if (!isPgFamily(conn)) {
+            return ExtensionObjects.EMPTY;
+        }
+        String schemaName = schema == null || schema.isBlank() ? "public" : schema;
+        java.util.Map<String, ExtensionObjects> pass = passExtensionObjects.get();
+        if (pass != null) {
+            ExtensionObjects cached = pass.get(schemaName);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        ExtensionObjects loaded = readExtensionObjects(conn, schemaName);
+        if (pass != null) {
+            pass.put(schemaName, loaded);
+        }
+        return loaded;
+    }
+
+    private static boolean isPgFamily(Connection conn) {
+        try {
+            DatabaseMetaData md = conn.getMetaData();
+            String product = md == null ? null : md.getDatabaseProductName();
+            if (product == null) {
+                return false;
+            }
+            String lower = product.toLowerCase(Locale.ROOT);
+            return lower.contains("postgres") || lower.contains("kingbase")
+                    || lower.contains("opengauss") || lower.contains("gauss")
+                    || lower.contains("highgo") || lower.contains("vastbase")
+                    || lower.contains("oscar") || lower.contains("rasesql")
+                    || lower.contains("seabox") || lower.contains("enterprisedb");
+        } catch (SQLException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    private ExtensionObjects readExtensionObjects(Connection conn, String schema) {
+        Set<String> tables = new java.util.HashSet<>();
+        Set<String> views = new java.util.HashSet<>();
+        Set<String> routines = new java.util.HashSet<>();
+        String relationSql = "SELECT c.relname, c.relkind FROM pg_depend d"
+                + " JOIN pg_class c ON c.oid = d.objid"
+                + " JOIN pg_namespace n ON n.oid = c.relnamespace"
+                + " JOIN pg_extension e ON e.oid = d.refobjid"
+                + " WHERE d.deptype = 'e' AND d.classid = 'pg_class'::regclass"
+                + " AND n.nspname = ?";
+        try (PreparedStatement ps = conn.prepareStatement(relationSql)) {
+            MetadataTimeouts.apply(ps);
+            ps.setString(1, schema);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String name = rs.getString(1);
+                    String kind = rs.getString(2);
+                    if (name == null || kind == null) {
+                        continue;
+                    }
+                    String lower = name.toLowerCase(Locale.ROOT);
+                    if ("v".equals(kind) || "m".equals(kind)) {
+                        views.add(lower);
+                    } else if ("r".equals(kind) || "p".equals(kind)) {
+                        tables.add(lower);
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            log.debug("Could not read PG-family extension relations for {}: {}", schema,
+                    e.getMessage());
+        }
+        String routineSql = "SELECT p.proname FROM pg_depend d"
+                + " JOIN pg_proc p ON p.oid = d.objid"
+                + " JOIN pg_namespace n ON n.oid = p.pronamespace"
+                + " JOIN pg_extension e ON e.oid = d.refobjid"
+                + " WHERE d.deptype = 'e' AND d.classid = 'pg_proc'::regclass"
+                + " AND n.nspname = ?";
+        try (PreparedStatement ps = conn.prepareStatement(routineSql)) {
+            MetadataTimeouts.apply(ps);
+            ps.setString(1, schema);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String name = rs.getString(1);
+                    if (name != null) {
+                        routines.add(name.toLowerCase(Locale.ROOT));
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            log.debug("Could not read PG-family extension routines for {}: {}", schema,
+                    e.getMessage());
+        }
+        return new ExtensionObjects(tables, views, routines);
+    }
 
     /** One WARN per expression index per JVM; a 2-second poll would otherwise flood the log. */
     private final java.util.Set<String> warnedExpressionIndexes =
@@ -88,67 +236,68 @@ public class PostgresMetadataReader extends GenericMetadataReader {
             }
         }
         String schemaName = schema == null || schema.isBlank() ? "public" : schema;
-        Map<String, IndexInfo> info = indexInfoFor(conn, schemaName)
+        IndexCatalog catalog = indexInfoFor(conn, schemaName);
+        if (!catalog.usable()) {
+            // Without the catalog we cannot tell a partial/expression index from a full
+            // one. Creating a full UNIQUE index from a partial source definition would be
+            // stricter than the source and cause "duplicate key" failures later; mark the
+            // definitions unavailable so StructureSyncService skips them safely instead.
+            for (IndexMeta index : indexes) {
+                index.setDefinitionUnavailable(true);
+            }
+            return indexes;
+        }
+        Map<String, IndexInfo> info = catalog.byTable()
                 .getOrDefault(tableName.toLowerCase(Locale.ROOT), Map.of());
-        for (Map.Entry<String, IndexInfo> entry : info.entrySet()) {
-            IndexMeta index = byName.get(entry.getKey());
-            if (index == null) {
-                if (entry.getValue().expression() && warnedExpressionIndexes.add(
-                        schemaName + "|" + tableName + "|" + entry.getKey())) {
-                    // Expression-only index: getIndexInfo returns no column name, so it never
-                    // became an IndexMeta. Say so once instead of dropping it silently (or
-                    // repeating the warning on every metadata poll).
-                    log.warn("Expression index '{}' on {}.{} cannot be recreated from column"
-                                    + " metadata and will not be created on the target",
-                            entry.getKey(), schemaName, tableName);
-                }
+        for (IndexMeta index : indexes) {
+            IndexInfo catalogInfo = index.getName() == null ? null
+                    : info.get(index.getName().toLowerCase(Locale.ROOT));
+            if (catalogInfo == null) {
+                // The JDBC index list names an index the catalog query did not return: we
+                // cannot prove it is not partial/expression, so never fabricate a full
+                // unique index from incomplete metadata.
+                index.setDefinitionUnavailable(true);
                 continue;
             }
-            index.setPredicate(entry.getValue().predicate());
-            index.setExpression(entry.getValue().expression());
+            index.setPredicate(catalogInfo.predicate());
+            index.setExpression(catalogInfo.expression());
+        }
+        for (Map.Entry<String, IndexInfo> entry : info.entrySet()) {
+            if (byName.containsKey(entry.getKey())) {
+                continue;
+            }
+            if (entry.getValue().expression() && warnedExpressionIndexes.add(
+                    schemaName + "|" + tableName + "|" + entry.getKey())) {
+                // Expression-only index: getIndexInfo returns no column name, so it never
+                // became an IndexMeta. Say so once instead of dropping it silently (or
+                // repeating the warning on every metadata poll).
+                log.warn("Expression index '{}' on {}.{} cannot be recreated from column"
+                                + " metadata and will not be created on the target",
+                        entry.getKey(), schemaName, tableName);
+            }
         }
         return indexes;
     }
 
-    /** Schema-wide partial/expression index facts, cached for a few seconds per schema. */
-    private Map<String, Map<String, IndexInfo>> indexInfoFor(Connection conn, String schema) {
-        String key = indexCatalogKey(conn, schema);
-        IndexCatalog cached = indexCatalogCache.get(key);
-        long now = System.currentTimeMillis();
-        if (cached != null && now - cached.loadedAt() < INDEX_CATALOG_TTL_MS) {
-            return cached.byTable();
-        }
-        Map<String, Map<String, IndexInfo>> byTable = readIndexCatalog(conn, schema);
-        if (byTable == null) {
-            return Map.of();
-        }
-        // Cache an empty result too: a schema with no partial/filtered indexes would
-        // otherwise pay one catalog query per table for exactly the same answer.
-        if (indexCatalogCache.size() >= INDEX_CATALOG_MAX_ENTRIES) {
-            indexCatalogCache.entrySet().removeIf(
-                    entry -> now - entry.getValue().loadedAt() >= INDEX_CATALOG_TTL_MS);
-            if (indexCatalogCache.size() >= INDEX_CATALOG_MAX_ENTRIES) {
-                indexCatalogCache.clear();
+    /** Schema-wide partial/expression index facts, cached only for one metadata pass. */
+    private IndexCatalog indexInfoFor(Connection conn, String schema) {
+        java.util.Map<String, IndexCatalog> pass = passIndexCatalogs.get();
+        if (pass != null) {
+            IndexCatalog cached = pass.get(schema);
+            if (cached != null) {
+                return cached;
             }
         }
-        indexCatalogCache.put(key, new IndexCatalog(byTable, now));
-        return byTable;
-    }
-
-    private static String indexCatalogKey(Connection conn, String schema) {
-        String url;
-        try {
-            url = conn.getMetaData().getURL();
-        } catch (SQLException e) {
-            url = "conn@" + System.identityHashCode(conn);
+        Map<String, Map<String, IndexInfo>> byTable = readIndexCatalog(conn, schema);
+        // A failed (unavailable) catalog is cached for the rest of this pass too, so a
+        // schema scan does not retry the same broken query once per table; every such
+        // table's indexes are marked unavailable and skipped safely instead.
+        IndexCatalog fresh = new IndexCatalog(byTable == null ? Map.of() : byTable,
+                byTable != null);
+        if (pass != null) {
+            pass.put(schema, fresh);
         }
-        String catalog;
-        try {
-            catalog = conn.getCatalog();
-        } catch (SQLException e) {
-            catalog = "";
-        }
-        return url + "|" + catalog + "|" + schema;
+        return fresh;
     }
 
     private Map<String, Map<String, IndexInfo>> readIndexCatalog(Connection conn, String schema) {
@@ -230,25 +379,35 @@ public class PostgresMetadataReader extends GenericMetadataReader {
     @Override
     public List<String> listTableNames(Connection conn, String schema)
             throws SQLException {
+        List<String> names;
         try {
-            return super.listTableNames(conn, schema);
+            names = super.listTableNames(conn, schema);
         } catch (SQLException e) {
             log.debug("Widened PostgreSQL table listing failed ({}); listing plain tables",
                     e.getMessage());
-            return listNames(conn, schema, new String[]{"TABLE"});
+            names = listNames(conn, schema, new String[]{"TABLE"});
         }
+        return withoutExtensionObjects(conn, schema, names, ObjectType.TABLE);
     }
 
     @Override
     public List<String> listViewNames(Connection conn, String schema)
             throws SQLException {
+        List<String> names;
         try {
-            return super.listViewNames(conn, schema);
+            names = super.listViewNames(conn, schema);
         } catch (SQLException e) {
             log.debug("Widened PostgreSQL view listing failed ({}); listing plain views",
                     e.getMessage());
-            return listNames(conn, schema, new String[]{"VIEW"});
+            names = listNames(conn, schema, new String[]{"VIEW"});
         }
+        return withoutExtensionObjects(conn, schema, names, ObjectType.VIEW);
+    }
+
+    @Override
+    public List<String> listProcedureNames(Connection conn, String schema) throws SQLException {
+        return withoutExtensionObjects(conn, schema,
+                super.listProcedureNames(conn, schema), ObjectType.PROCEDURE);
     }
 
     /**

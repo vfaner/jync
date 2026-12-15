@@ -27,7 +27,7 @@
             <th:block th:if="${task != null and task.lastSyncResult != null}">
                 <dt th:text="#{common.details}">Result</dt>
                 <dd><span class="chip" data-role="task-result"
-                          th:text="${task.lastSyncResult}">result</span></dd>
+                          th:text="${@changeLogDetailsLocalizer.localize(task.lastSyncResult)}">result</span></dd>
             </th:block>
             <!--/* 下次自动运行：调度是否真的就绪必须在触发前可见。项目未启动时 Quartz
                    里根本没有这个 job，光看页面和运行中的项目毫无区别，只能等过了时间
@@ -148,6 +148,18 @@
                              data-busy-text=#{common.loading}">
                 <svg class="ico"><use href="#arrow-counterclockwise"/></svg>
                 <span th:text="#{cdc.rebaseline.button}">Rebuild baseline</span>
+            </button>
+            <!--/* 序列对齐：逻辑复制只同步表行，不带序列当前值。目标库切换写入前/低频对齐时
+                   使用；只在 PostgreSQL/金仓同族源目标上显示，不影响 CDC 热路径。 */-->
+            <button type="button" class="btn btn-ghost btn-sm"
+                    th:if="${sequenceAlignSupported and !isRedisTarget and !isKafkaTarget}"
+                    data-role="api-btn" data-reload="false"
+                    th:title="#{sequenceAlign.hint}"
+                    th:attr="data-action=@{/api/projects/{id}/align-sequences(id=${project.id})},
+                             data-confirm=#{sequenceAlign.confirm},
+                             data-busy-text=#{common.loading}">
+                <svg class="ico"><use href="#arrow-repeat"/></svg>
+                <span th:text="#{sequenceAlign.button}">Align sequences</span>
             </button>
             <!--/* 停用任务上的 PG/金仓复制槽会永久占住 WAL；提供显式释放入口。启用中的任务
                    必须先停用，否则监督会立刻在已重置的位点上重启消费者。 */-->

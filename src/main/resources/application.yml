@@ -584,11 +584,27 @@ sync:
       app-secret: ""
       allowed-conversations: ""
       rate-limit-per-minute: 6
+      # 飞书机器人（自建应用事件订阅，只读问答）。页面「系统配置 → 诊断与开关 → AI 聊天机器人（飞书）」
+      # 保存的值优先。回调地址：POST /api/integrations/feishu/robot（公网 HTTPS）。
+      # 需在飞书开放平台开启机器人能力、订阅 im.message.receive_v1，并授予 im:message 等权限。
+      feishu:
+        enabled: false
+        app-id: ""
+        app-secret: ""
+        verification-token: ""
+        encrypt-key: ""
+        allowed-conversations: ""
+        rate-limit-per-minute: 6
 
 logging:
   level:
     root: INFO
     org.hibernate.SQL: WARN
+    # 连接健康检查每轮会为每个连接创建/关闭一次性探测池，Hikari 的
+    # Starting/Start completed/Shutdown 生命周期 INFO 会成批重复写满日志。
+    # 只保留 WARN/ERROR（真实连接池异常仍会输出）。
+    com.zaxxer.hikari.HikariDataSource: WARN
+    com.zaxxer.hikari.pool.HikariPool: WARN
   file:
     name: ./logs/jync.log
   # 系统日志页按 UTF-8 读文件。JDK 17 在中文 Windows 上默认字符集是 GBK，

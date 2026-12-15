@@ -49,6 +49,11 @@ public class EtlWorkflowRun {
     @Column(name = "status", length = 16)
     private EtlWorkflowRunStatus status = EtlWorkflowRunStatus.RUNNING;
 
+    /** Null on legacy rows; display/API readers use this default instead of dereferencing null. */
+    public EtlWorkflowRunStatus getStatusOrDefault() {
+        return status == null ? EtlWorkflowRunStatus.RUNNING : status;
+    }
+
     @Column(name = "started_at")
     private Instant startedAt;
 

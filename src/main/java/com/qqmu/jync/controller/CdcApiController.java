@@ -1,10 +1,15 @@
 package com.qqmu.jync.controller;
 
+import java.text.MessageFormat;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.MessageSource;
+import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -19,6 +24,7 @@ import com.qqmu.jync.service.cdc.CdcNotHolderException;
 import com.qqmu.jync.service.cdc.CdcOperationsService;
 import com.qqmu.jync.service.cdc.CdcProbeResult;
 import com.qqmu.jync.service.cdc.CdcRestartFailedException;
+import com.qqmu.jync.service.cdc.SequenceAlignmentService;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -53,10 +59,64 @@ public class CdcApiController {
 
     private final CdcOperationsService operations;
     private final ProjectService projectService;
+    private final SequenceAlignmentService sequenceAlignments;
 
-    public CdcApiController(CdcOperationsService operations, ProjectService projectService) {
+    @Autowired(required = false)
+    private MessageSource messageSource;
+
+    public CdcApiController(CdcOperationsService operations, ProjectService projectService,
+                            SequenceAlignmentService sequenceAlignments) {
         this.operations = operations;
         this.projectService = projectService;
+        this.sequenceAlignments = sequenceAlignments;
+    }
+
+    /**
+     * Aligns target PG/Kingbase sequences to the source's current values. This is the
+     * pre-cutover helper for the fact that logical replication carries rows, not sequence
+     * positions; it never runs on the hot apply path.
+     */
+    @PostMapping("/{id}/align-sequences")
+    public ResponseEntity<Map<String, Object>> alignSequences(@PathVariable Long id) {
+        try {
+            projectService.requireEditable(id, AccessGuard.current());
+        } catch (IllegalArgumentException e) {
+            return badRequest(e);
+        }
+        SequenceAlignmentService.Result result;
+        try {
+            result = sequenceAlignments.alignProject(id);
+        } catch (IllegalArgumentException e) {
+            return badRequest(e);
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("ok", true);
+        body.put("success", true);
+        body.put("message", "msg.cdc.sequenceAlign.done");
+        body.put("summary", sequenceAlignSummary(result));
+        body.put("aligned", result.aligned());
+        body.put("alreadyCurrent", result.alreadyCurrent());
+        body.put("skipped", result.skipped());
+        body.put("failed", result.failed());
+        if (!result.problems().isEmpty()) {
+            body.put("details", result.problems());
+        }
+        if (result.failed() > 0) {
+            body.put("toastKind", "warn");
+        }
+        return ResponseEntity.ok(body);
+    }
+
+    private String sequenceAlignSummary(SequenceAlignmentService.Result result) {
+        Object[] args = {result.aligned(), result.alreadyCurrent(), result.skipped(),
+                result.failed()};
+        Locale locale = LocaleContextHolder.getLocale();
+        if (messageSource != null) {
+            return messageSource.getMessage("msg.cdc.sequenceAlign.summary", args,
+                    "aligned {0}, current {1}, skipped {2}, failed {3}", locale);
+        }
+        return MessageFormat.format(
+                "aligned {0}, current {1}, skipped {2}, failed {3}", args);
     }
 
     /**

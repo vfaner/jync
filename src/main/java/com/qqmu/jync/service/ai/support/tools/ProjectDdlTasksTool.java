@@ -14,7 +14,7 @@ import com.qqmu.jync.model.ChangeLog;
 import com.qqmu.jync.repository.ChangeLogRepository;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.sync.SyncStateWriter;
 
@@ -29,7 +29,7 @@ import tools.jackson.databind.JsonNode;
  * statement and the gap tables to explain the next action without guessing.
  */
 @Component
-public class ProjectDdlTasksTool implements SupportTool {
+public class ProjectDdlTasksTool implements ReadOnlyTool {
 
     static final int LIMIT = 20;
 

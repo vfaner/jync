@@ -11,7 +11,7 @@ import org.springframework.stereotype.Component;
 import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.converter.SqlDialect;
 import com.qqmu.jync.service.converter.SqlDialectFactory;
@@ -29,7 +29,7 @@ import tools.jackson.databind.JsonNode;
  * connects to a database and reads no stored object.
  */
 @Component
-public class ExplainTypeMappingTool implements SupportTool {
+public class ExplainTypeMappingTool implements ReadOnlyTool {
 
     private final SqlDialectFactory dialects;
 

@@ -23,7 +23,8 @@
               gtid=${stats != null and stats.gtidSet != null ? stats.gtidSet : (cdcPosition != null ? cdcPosition.gtidSet : null)},
               gtidShort=${gtid != null and #strings.length(gtid) > 12
                           ? #strings.substring(gtid, 0, 12) + '…' : gtid},
-              lastError=${stats != null ? stats.lastError : null},
+              lastError=${stats != null and stats.lastError != null
+                          ? @changeLogDetailsLocalizer.localize(stats.lastError) : null},
               lastErrorShort=${lastError != null and #strings.length(lastError) > 160 ? #strings.substring(lastError, 0, 160) + '…' : lastError},
               verifyStatus=${cdcPosition != null ? cdcPosition.externalBaselineVerifyStatus : null},
               verifyDetails=${cdcPosition != null ? cdcPosition.externalBaselineVerifyDetails : null},
@@ -131,7 +132,13 @@
             <!--/* 单个源事务的缓冲上限：超限先自动抬升(有界)再重放，仍不行才停车。
                    抬升后的上限与已用次数直接显示，运维无需翻配置文件。 */-->
             <div class="kv wide" th:if="${cdcTxBudget != null}">
-                <dt th:text="#{cdc.status.txBudget}">Transaction buffer</dt>
+                <dt>
+                    <span th:text="#{cdc.status.txBudget}">Transaction buffer</span>
+                    <span class="tip-icon" tabindex="0" role="img"
+                          th:attr="aria-label=#{cdc.status.txBudget.help}, data-tip=#{cdc.status.txBudget.help}">
+                        <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                    </span>
+                </dt>
                 <dd>
                     <span class="chip mono" th:unless="${cdcTxBudget.raised}"
                           th:text="#{cdc.status.txBudget.value(${cdcTxBudget.configuredRows}, ${cdcTxBudget.configuredBytesLabel})}">rows 1000000 / 512 MiB</span>
@@ -143,7 +150,6 @@
                     <span class="chip mono" th:if="${cdcTxBudget.raised and cdcTxBudget.escalations == 0}"
                           th:classappend="'badge-warn'"
                           th:text="#{cdc.status.txBudget.raisedPlain(${cdcTxBudget.effectiveRows}, ${cdcTxBudget.effectiveBytesLabel})}">raised</span>
-                    <div class="small muted" th:text="#{cdc.status.txBudget.help}">help</div>
                 </dd>
             </div>
             <th:block th:if="${stats != null}">
@@ -190,7 +196,7 @@
                 <div class="kv wide"
                      th:if="${stats.topTableApply != null and !#lists.isEmpty(stats.topTableApply)}">
                     <dt th:text="#{cdc.status.topTables}">Slowest target tables</dt>
-                    <dd>
+                    <dd style="display:block">
                         <div class="small mono" style="margin-bottom:2px"
                              th:each="t : ${stats.topTableApply}">
                             <span th:text="${t.table}">table</span>
@@ -248,20 +254,23 @@
                 <!--/* 同一源库上的全部 jync_* 槽：多个项目=多份重复 WAL 解码，inactive 槽
                      会永久占 WAL。数据只在 PG 系消费者采样成功时出现。 */-->
                 <div class="kv" th:if="${stats.sourceSlotCount != null}">
-                    <dt th:text="#{cdc.status.sourceSlots}">Jync slots on source</dt>
+                    <dt>
+                        <span th:text="#{cdc.status.sourceSlots}">Jync slots on source</span>
+                        <span class="tip-icon" tabindex="0" role="img"
+                              th:attr="aria-label=#{cdc.status.sourceSlots.help}, data-tip=#{cdc.status.sourceSlots.help}">
+                            <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                        </span>
+                    </dt>
                     <dd>
                         <span class="mono" th:text="#{cdc.status.sourceSlots.summary(${stats.sourceSlotCount}, ${stats.sourceInactiveSlotCount}, ${stats.sourceSlotsRetainedLabel})}">0</span>
                         <span class="badge badge-warn" th:if="${stats.sourceSlotsHigh}"
                               th:text="#{cdc.status.sourceSlots.high}">high</span>
-                        <div class="small muted" th:if="${stats.sourceSlotsHigh}"
-                             th:text="#{cdc.status.sourceSlots.highHint}">hint</div>
                         <div th:if="${stats.sourceInactiveSlotNames != null and !#lists.isEmpty(stats.sourceInactiveSlotNames)}"
                              style="margin-top:4px">
                             <span class="small muted" th:text="#{cdc.status.sourceSlots.inactive}">Inactive slots</span>
                             <span class="chip mono" style="margin:0 4px 4px 0"
                                   th:each="slotName : ${stats.sourceInactiveSlotNames}"
                                   th:text="${slotName}">jync_1</span>
-                            <div class="small muted" th:text="#{cdc.status.sourceSlots.dropHint}">drop hint</div>
                         </div>
                     </dd>
                 </div>

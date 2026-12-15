@@ -33,9 +33,26 @@ class JdbcErrorAdviceTest {
     @Test
     void otherTargetsAndUnrelatedErrorsAreLeftAlone() {
         assertThat(JdbcErrorAdvice.hintFor(MESSAGE, DatabaseType.POSTGRESQL)).isEmpty();
-        assertThat(JdbcErrorAdvice.hintFor("duplicate key value violates unique constraint",
+        assertThat(JdbcErrorAdvice.hintFor("relation \"orders\" does not exist",
                 DatabaseType.GAUSSDB)).isEmpty();
         assertThat(JdbcErrorAdvice.hintFor(null, DatabaseType.GAUSSDB)).isEmpty();
+    }
+
+    @Test
+    void uniqueConstraintConflictsGetAnActionableHint() {
+        String pgMessage = "ERROR: duplicate key value violates unique constraint"
+                + " \"drug_apply_detail_uq_apply_detail$drug_id\" Detail: Key"
+                + " (apply_id, drug_id, lot)=(1, 2, 3) already exists.";
+        assertThat(JdbcErrorAdvice.hintFor(pgMessage, DatabaseType.KINGBASE))
+                .contains("目标唯一约束冲突")
+                .contains("WHERE 谓词")
+                .contains("主键不同的重复行");
+        assertThat(JdbcErrorAdvice.hintFor("Duplicate entry '1' for key 'PRIMARY'",
+                DatabaseType.MYSQL)).contains("目标唯一约束冲突");
+        assertThat(JdbcErrorAdvice.hintFor("ORA-00001: unique constraint (APP.UQ) violated",
+                DatabaseType.ORACLE)).contains("目标唯一约束冲突");
+        String advised = pgMessage + JdbcErrorAdvice.hintFor(pgMessage, DatabaseType.KINGBASE);
+        assertThat(JdbcErrorAdvice.hintFor(advised, DatabaseType.KINGBASE)).isEmpty();
     }
 
     @Test

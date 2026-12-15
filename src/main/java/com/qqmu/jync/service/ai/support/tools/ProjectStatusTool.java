@@ -21,14 +21,14 @@ import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.ProjectService;
 import com.qqmu.jync.service.ProjectTuning;
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.metrics.MetricsQueryService;
 
 import tools.jackson.databind.JsonNode;
 
 @Component
-public class ProjectStatusTool implements SupportTool {
+public class ProjectStatusTool implements ReadOnlyTool {
 
     private static final int MAX_PROGRESS_ROWS = 10;
     private static final int MAX_CURSOR_COLUMNS = 50;

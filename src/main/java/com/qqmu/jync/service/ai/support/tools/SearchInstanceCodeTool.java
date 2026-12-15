@@ -22,7 +22,7 @@ import java.util.stream.Stream;
 import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 
 import tools.jackson.databind.JsonNode;
@@ -38,7 +38,7 @@ import tools.jackson.databind.JsonNode;
  * fragments, property names). Scanning is bounded and never touches business data.
  */
 @Component
-public class SearchInstanceCodeTool implements SupportTool {
+public class SearchInstanceCodeTool implements ReadOnlyTool {
 
     static final int DEFAULT_RESULTS = 15;
     static final int MAX_RESULTS = 50;

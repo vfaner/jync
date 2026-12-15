@@ -25,6 +25,7 @@ import com.qqmu.jync.dto.meta.ProcedureMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.dto.meta.ViewMeta;
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.util.JdbcUtil;
 
 import lombok.extern.slf4j.Slf4j;
@@ -723,6 +724,27 @@ public class GenericMetadataReader implements MetadataReader {
                 true, true);
     }
 
+    /**
+     * Hook for a product reader to open/close per-pass caches (for example PostgreSQL's
+     * schema-wide pg_index lookup and KingbaseES extension membership). Called once around
+     * the whole readAll pass, including views and procedures.
+     */
+    protected void beginMetadataPass(Connection conn, String schema) {
+    }
+
+    protected void endMetadataPass() {
+    }
+
+    /**
+     * Hook for a product reader to skip an object that belongs to a database extension
+     * rather than to the application schema. The object is marked unreadable so change
+     * detection never mistakes the deliberate skip for a source-side DROP.
+     */
+    protected boolean isExcludedObject(Connection conn, String schema, ObjectType type,
+                                       String name) {
+        return false;
+    }
+
     @Override
     public DatabaseMeta readAllForData(Connection conn, String schema,
                                        List<String> tables, List<String> views,
@@ -750,7 +772,21 @@ public class GenericMetadataReader implements MetadataReader {
             throws SQLException {
         DatabaseMeta meta = new DatabaseMeta();
         meta.setSchema(schema);
+        beginMetadataPass(conn, schema);
+        try {
+            return readAllPass(conn, schema, tables, views, procedures, includeViews,
+                    includeProcedures, includeTableDetail, includeForeignKeys, meta);
+        } finally {
+            endMetadataPass();
+        }
+    }
 
+    private DatabaseMeta readAllPass(Connection conn, String schema,
+                                     List<String> tables, List<String> views,
+                                     List<String> procedures, boolean includeViews,
+                                     boolean includeProcedures, boolean includeTableDetail,
+                                     boolean includeForeignKeys, DatabaseMeta meta)
+            throws SQLException {
         // null = "all discovered"; an EMPTY list = "none". The two must stay distinct or an
         // unchecked picker silently syncs everything again.
         List<String> tableNames = tables != null ? tables : listTableNames(conn, schema);
@@ -759,6 +795,10 @@ public class GenericMetadataReader implements MetadataReader {
         }
         try {
             for (String name : tableNames) {
+                if (isExcludedObject(conn, schema, ObjectType.TABLE, name)) {
+                    meta.addUnreadableTable(name);
+                    continue;
+                }
                 try {
                     meta.getTables().add(readTable(conn, schema, name, includeTableDetail,
                             includeForeignKeys));
@@ -785,6 +825,10 @@ public class GenericMetadataReader implements MetadataReader {
         if (includeViews) {
             List<String> viewNames = views != null ? views : listViewNames(conn, schema);
             for (String name : viewNames) {
+                if (isExcludedObject(conn, schema, ObjectType.VIEW, name)) {
+                    meta.addUnreadableView(name);
+                    continue;
+                }
                 try {
                     meta.getViews().add(readView(conn, schema, name));
                 } catch (SQLException e) {
@@ -800,6 +844,10 @@ public class GenericMetadataReader implements MetadataReader {
             List<String> procNames = procedures != null ? procedures
                     : listProcedureNames(conn, schema);
             for (String name : procNames) {
+                if (isExcludedObject(conn, schema, ObjectType.PROCEDURE, name)) {
+                    meta.addUnreadableProcedure(name);
+                    continue;
+                }
                 try {
                     meta.getProcedures().add(readProcedure(conn, schema, name));
                 } catch (SQLException e) {

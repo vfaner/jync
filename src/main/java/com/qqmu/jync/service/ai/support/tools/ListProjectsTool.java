@@ -14,12 +14,12 @@ import com.qqmu.jync.model.Project;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.service.ProjectService;
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import tools.jackson.databind.JsonNode;
 
 @Component
-public class ListProjectsTool implements SupportTool {
+public class ListProjectsTool implements ReadOnlyTool {
 
     private static final int MAX_ROWS = 50;
 

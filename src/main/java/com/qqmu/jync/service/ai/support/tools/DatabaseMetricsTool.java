@@ -10,7 +10,7 @@ import org.springframework.stereotype.Component;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.auth.Ownership;
 import com.qqmu.jync.service.metrics.DbMetricsView;
@@ -19,7 +19,7 @@ import com.qqmu.jync.service.metrics.MetricsRange;
 import tools.jackson.databind.JsonNode;
 
 @Component
-public class DatabaseMetricsTool implements SupportTool {
+public class DatabaseMetricsTool implements ReadOnlyTool {
 
     private final MetricsQueryService metrics;
     private final DatabaseConfigService configs;

@@ -170,11 +170,11 @@ public final class PgOutputParser {
                     Relation relation = relations.get(relationId);
                     if (relation == null) {
                         return row(PgTestDecodingParser.ParsedChange.decodeFailure(
-                                "pgoutput INSERT for unknown relation " + relationId));
+                                "pgoutput 收到 INSERT，但未知表关系 id=" + relationId));
                     }
                     if (buf.get() != 'N') {
                         return row(PgTestDecodingParser.ParsedChange.decodeFailure(
-                                "pgoutput INSERT without a new tuple"));
+                                "pgoutput INSERT 消息缺少新行数据"));
                     }
                     Tuple tuple = tuple(buf, relation);
                     if (tuple.problem != null) {
@@ -196,7 +196,7 @@ public final class PgOutputParser {
                     Relation relation = relations.get(relationId);
                     if (relation == null) {
                         return row(PgTestDecodingParser.ParsedChange.decodeFailure(
-                                "pgoutput UPDATE for unknown relation " + relationId));
+                                "pgoutput 收到 UPDATE，但未知表关系 id=" + relationId));
                     }
                     char marker = (char) (buf.get() & 0xFF);
                     Map<String, Object> oldImage = null;
@@ -210,7 +210,7 @@ public final class PgOutputParser {
                     }
                     if (marker != 'N') {
                         return row(PgTestDecodingParser.ParsedChange.decodeFailure(
-                                "pgoutput UPDATE without a new tuple"));
+                                "pgoutput UPDATE 消息缺少新行数据"));
                     }
                     Tuple tuple = tuple(buf, relation);
                     if (tuple.problem != null) {
@@ -225,12 +225,12 @@ public final class PgOutputParser {
                     Relation relation = relations.get(relationId);
                     if (relation == null) {
                         return row(PgTestDecodingParser.ParsedChange.decodeFailure(
-                                "pgoutput DELETE for unknown relation " + relationId));
+                                "pgoutput 收到 DELETE，但未知表关系 id=" + relationId));
                     }
                     char marker = (char) (buf.get() & 0xFF);
                     if (marker != 'K' && marker != 'O') {
                         return row(PgTestDecodingParser.ParsedChange.decodeFailure(
-                                "pgoutput DELETE without an old tuple"));
+                                "pgoutput DELETE 消息缺少旧行数据"));
                     }
                     Tuple old = tuple(buf, relation);
                     if (old.problem != null) {
@@ -255,11 +255,11 @@ public final class PgOutputParser {
                 }
                 default:
                     return row(PgTestDecodingParser.ParsedChange.unsupportedEvent(
-                            "unsupported pgoutput message '" + type + "'"));
+                            "不支持的 pgoutput 消息 '" + type + "'"));
             }
         } catch (RuntimeException e) {
             return row(PgTestDecodingParser.ParsedChange.decodeFailure(
-                    "malformed pgoutput message '" + type + "': " + e.getMessage()));
+                    "pgoutput 二进制消息 '" + type + "' 解析失败：" + e.getMessage()));
         }
     }
 
@@ -282,9 +282,9 @@ public final class PgOutputParser {
             if (count != keys.size()) {
                 return new Tuple(null, Set.of(),
                         PgTestDecodingParser.ParsedChange.decodeFailure(
-                                "pgoutput tuple has " + count + " columns, relation "
-                                        + relation.qualified() + " has "
-                                        + relation.columns.size()));
+                                "pgoutput 行列数 " + count + " 与表 "
+                                        + relation.qualified() + " 的列数 "
+                                        + relation.columns.size() + " 不一致"));
             }
             columns = keys;
             schema = relation.keySchema;
@@ -322,13 +322,12 @@ public final class PgOutputParser {
                     buf.position(Math.min(buf.limit(), buf.position() + length));
                     return new Tuple(null, Set.of(),
                             PgTestDecodingParser.ParsedChange.unsupportedEvent(
-                                    "pgoutput binary tuple format for " + relation.qualified()
-                                            + " is not supported"));
+                                    "pgoutput 二进制行格式暂不支持：" + relation.qualified()));
                 }
                 default:
                     return new Tuple(null, Set.of(),
                             PgTestDecodingParser.ParsedChange.decodeFailure(
-                                    "unknown pgoutput tuple field kind '" + kind + "'"));
+                                    "pgoutput 行字段类型未知：'" + kind + "'"));
             }
         }
         return new Tuple(values, unchanged, null);

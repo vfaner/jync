@@ -883,6 +883,75 @@
                     </form>
                 </div>
             </div>
+
+            <!-- 飞书机器人只读问答：页面保存到元数据库（AppSecret / Verification Token /
+                 Encrypt Key 加密、掩码回显），未保存过的键回落 sync.ai.bridge.feishu.*。 -->
+            <div class="card" data-sc-group="ops">
+                <div class="card-head">
+                    <h2><svg class="ico"><use href="#chat-dots"/></svg>
+                        <span th:text="#{ai.feishuBridge.title}">Feishu robot</span></h2>
+                </div>
+                <div class="card-body">
+                    <p class="help" th:text="#{ai.feishuBridge.note}">Receive Feishu bot messages and answer read-only.</p>
+                    <form method="post" data-ajax-save th:action="@{/system-config/ai-feishu-bridge}">
+                        <label class="switch" style="margin:8px 0 16px">
+                            <input type="checkbox" name="enabled" value="true" th:checked="${feishuBridgeEnabled}">
+                            <span class="track"></span>
+                            <span class="switch-text"><strong th:text="#{ai.feishuBridge.enabledLabel}">Enable</strong></span>
+                        </label>
+                        <div class="grid-2">
+                            <div class="field">
+                                <label for="feishu-bridge-app-id" th:text="#{ai.feishuBridge.appIdLabel}">App ID</label>
+                                <input class="input" id="feishu-bridge-app-id" name="appId" maxlength="128"
+                                       th:value="${feishuBridgeAppId}">
+                                <div class="help" th:text="#{ai.feishuBridge.appIdHint}">App ID</div>
+                            </div>
+                            <div class="field">
+                                <label for="feishu-bridge-app-secret" th:text="#{ai.feishuBridge.appSecretLabel}">App Secret</label>
+                                <input type="password" class="input" id="feishu-bridge-app-secret" name="appSecret"
+                                       maxlength="256" autocomplete="new-password"
+                                       th:value="${feishuBridgeAppSecretDisplay}">
+                                <div class="help" th:text="#{ai.feishuBridge.appSecretHint}">Secret</div>
+                            </div>
+                        </div>
+                        <div class="grid-2">
+                            <div class="field">
+                                <label for="feishu-bridge-verification-token" th:text="#{ai.feishuBridge.verificationTokenLabel}">Verification Token</label>
+                                <input type="password" class="input" id="feishu-bridge-verification-token" name="verificationToken"
+                                       maxlength="256" autocomplete="new-password"
+                                       th:value="${feishuBridgeVerificationTokenDisplay}">
+                                <div class="help" th:text="#{ai.feishuBridge.verificationTokenHint}">Token</div>
+                            </div>
+                            <div class="field">
+                                <label for="feishu-bridge-encrypt-key" th:text="#{ai.feishuBridge.encryptKeyLabel}">Encrypt Key</label>
+                                <input type="password" class="input" id="feishu-bridge-encrypt-key" name="encryptKey"
+                                       maxlength="256" autocomplete="new-password"
+                                       th:value="${feishuBridgeEncryptKeyDisplay}">
+                                <div class="help" th:text="#{ai.feishuBridge.encryptKeyHint}">Encrypt Key</div>
+                            </div>
+                        </div>
+                        <div class="grid-2">
+                            <div class="field">
+                                <label for="feishu-bridge-allowed" th:text="#{ai.feishuBridge.allowedLabel}">Allowed</label>
+                                <input class="input" id="feishu-bridge-allowed" name="allowedConversations"
+                                       maxlength="1024" th:value="${feishuBridgeAllowed}">
+                                <div class="help" th:text="#{ai.feishuBridge.allowedHint}">Allowlist</div>
+                            </div>
+                            <div class="field">
+                                <label for="feishu-bridge-rate" th:text="#{ai.feishuBridge.rateLabel}">Rate</label>
+                                <input class="input" id="feishu-bridge-rate" name="rateLimitPerMinute"
+                                       type="number" min="1" max="60" th:value="${feishuBridgeRate}">
+                                <div class="help" th:text="#{ai.feishuBridge.rateHint}">1-60</div>
+                            </div>
+                        </div>
+                        <p class="help" th:text="#{ai.feishuBridge.callback}">POST /api/integrations/feishu/robot</p>
+                        <div class="btn-row" style="margin-top:12px">
+                            <button class="btn btn-primary btn-sm" type="submit"
+                                    th:text="#{ai.feishuBridge.save}">Save</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
 </div>
 </th:block>
 

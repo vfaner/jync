@@ -76,10 +76,10 @@
                         <td class="small" th:text="#{${'wf.trigger.' + run.triggerType}}">MANUAL</td>
                         <td>
                             <span class="badge"
-                                  th:classappend="${run.status.name() == 'SUCCESS'} ? 'badge-ok'
-                                                : (${run.status.name() == 'RUNNING'} ? 'badge-brand'
-                                                : (${run.status.name() == 'CANCELED'} ? 'badge-warn' : 'badge-danger'))"
-                                  th:text="#{${'wf.status.' + run.status.name()}}">—</span>
+                                  th:classappend="${run.statusOrDefault.name() == 'SUCCESS'} ? 'badge-ok'
+                                                : (${run.statusOrDefault.name() == 'RUNNING'} ? 'badge-brand'
+                                                : (${run.statusOrDefault.name() == 'CANCELED'} ? 'badge-warn' : 'badge-danger'))"
+                                  th:text="#{${'wf.status.' + run.statusOrDefault.name()}}">—</span>
                         </td>
                         <td class="muted small"
                             th:text="${run.startedAt == null ? '—' : #temporals.format(run.startedAt, 'MM-dd HH:mm:ss')}">—</td>
@@ -89,7 +89,7 @@
                                且当前没有运行中的执行时才可用。普通表单 POST，与运行/取消同款。 */-->
                         <td class="num" th:if="${canWrite and access.canEdit(workflow.ownerUsername)}">
                             <form method="post" style="display:inline"
-                                  th:if="${!running and (run.status.name() == 'FAILED' or run.status.name() == 'CANCELED')}"
+                                  th:if="${!running and (run.statusOrDefault.name() == 'FAILED' or run.statusOrDefault.name() == 'CANCELED')}"
                                   th:action="@{/etl/workflows/{id}/resume/{runId}(id=${workflow.id}, runId=${run.id})}">
                                 <button type="submit" class="btn btn-ghost btn-sm"
                                         th:title="#{wf.run.resumeTip}">

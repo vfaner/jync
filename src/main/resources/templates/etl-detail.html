@@ -87,7 +87,7 @@
                     <tr>
                         <td class="muted" th:text="#{etl.writeMode}">Write mode</td>
                         <td>
-                            <span class="chip" th:text="#{${'etl.mode.' + task.writeMode.name()}}">Overwrite</span>
+                            <span class="chip" th:text="#{${'etl.mode.' + task.writeModeOrDefault.name()}}">Overwrite</span>
                         </td>
                     </tr>
                     <tr>

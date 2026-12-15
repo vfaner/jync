@@ -16,7 +16,7 @@ import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.etl.EtlProgressStore;
 import com.qqmu.jync.service.etl.EtlResultText;
@@ -35,7 +35,7 @@ import tools.jackson.databind.JsonNode;
  * list tool would be one more id to resolve by hand.
  */
 @Component
-public class EtlStatusTool implements SupportTool {
+public class EtlStatusTool implements ReadOnlyTool {
 
     private static final int MAX_RESULT_DETAIL = 300;
     private static final int MAX_RESULT_LIST = 160;

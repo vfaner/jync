@@ -109,7 +109,7 @@
                                      : #{common.never}">Never</td>
                         <td>
                             <span class="chip" th:if="${task != null and task.lastSyncResult != null}"
-                                  th:text="${task.lastSyncResult}">result</span>
+                                  th:text="${@changeLogDetailsLocalizer.localize(task.lastSyncResult)}">result</span>
                             <span class="muted" th:unless="${task != null and task.lastSyncResult != null}">—</span>
                         </td>
                         <td>

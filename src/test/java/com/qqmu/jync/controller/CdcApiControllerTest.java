@@ -23,6 +23,7 @@ import com.qqmu.jync.service.ProjectService;
 import com.qqmu.jync.service.cdc.CdcOperationsService;
 import com.qqmu.jync.service.cdc.CdcProbeResult;
 import com.qqmu.jync.service.cdc.CdcRestartFailedException;
+import com.qqmu.jync.service.cdc.SequenceAlignmentService;
 
 /**
  * The JSON contract behind the CDC detail-page pair (task book B7/C3, Task 17):
@@ -41,6 +42,7 @@ class CdcApiControllerTest {
     @Autowired private MockMvc mvc;
     @MockitoBean private CdcOperationsService operations;
     @MockitoBean private ProjectService projectService;
+    @MockitoBean private SequenceAlignmentService sequenceAlignments;
 
     /** 5 过 2 败(SERVER_ID 冲突 + 权限缺失),与 CdcOperationsServiceTest 同款样本。 */
     private static CdcProbeResult fivePassTwoFail() {
@@ -160,5 +162,33 @@ class CdcApiControllerTest {
                 .andExpect(jsonPath("$.success").value(false))
                 .andExpect(jsonPath("$.message").value("error.cdc.rebaseline.restartFailed"))
                 .andExpect(jsonPath("$.ok").doesNotExist());
+    }
+
+    @Test
+    void alignSequencesReturnsCountsAndNeverFailTheRequestOnPartialFailures()
+            throws Exception {
+        when(sequenceAlignments.alignProject(1L)).thenReturn(
+                new SequenceAlignmentService.Result(3, 2, 1, 0, 1, List.of("public.t.id: denied")));
+
+        mvc.perform(post("/api/projects/1/align-sequences").with(csrf()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.message").value("msg.cdc.sequenceAlign.done"))
+                .andExpect(jsonPath("$.aligned").value(2))
+                .andExpect(jsonPath("$.alreadyCurrent").value(1))
+                .andExpect(jsonPath("$.failed").value(1))
+                .andExpect(jsonPath("$.toastKind").value("warn"))
+                .andExpect(jsonPath("$.details[0]").value("public.t.id: denied"));
+    }
+
+    @Test
+    void alignSequencesOnUnsupportedFamilyBecomes400() throws Exception {
+        when(sequenceAlignments.alignProject(1L))
+                .thenThrow(new IllegalArgumentException("error.sequenceAlign.unsupported"));
+
+        mvc.perform(post("/api/projects/1/align-sequences").with(csrf()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("error.sequenceAlign.unsupported"));
     }
 }

@@ -125,4 +125,21 @@ class SupportToolRegistryTest {
     private ToolContext context() {
         return new ToolContext(mock(AccessGuard.class));
     }
+
+    @Test
+    void readOnlyIsAnExplicitCapabilityNotANameGuess() {
+        SupportTool plain = tool("control_like_read_name", Map.of());
+        ReadOnlyTool marked = new ReadOnlyTool() {
+            public String name() { return "list_things"; }
+            public String description() { return "read tool"; }
+            public Map<String, Object> parameters() { return Map.of("type", "object"); }
+            public Set<String> allowedKeys() { return Set.of(); }
+            public Object execute(JsonNode args, ToolContext ctx) { return Map.of(); }
+        };
+        var registry = new SupportToolRegistry(List.of(plain, marked));
+
+        assertThat(registry.isReadOnly("list_things")).isTrue();
+        assertThat(registry.isReadOnly("control_like_read_name")).isFalse();
+        assertThat(registry.isReadOnly("unknown")).isFalse();
+    }
 }

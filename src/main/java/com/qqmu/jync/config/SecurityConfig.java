@@ -387,7 +387,7 @@ public class SecurityConfig {
                 // Its shared secret (X-Jync-Drain-Token) is the replacement: a web page on the
                 // node cannot read the container's environment.
                 .csrf(csrf -> csrf.ignoringRequestMatchers("/api/cluster/drain", "/open-api/**",
-                        "/api/integrations/dingtalk/**"))
+                        "/api/integrations/**"))
 
                 .authorizeHttpRequests(reg -> reg
                         .requestMatchers(PUBLIC).permitAll()
@@ -396,8 +396,8 @@ public class SecurityConfig {
                         // above the blanket POST rule below, which would otherwise demand an
                         // admin role from the very person trying to log in.
                         .requestMatchers(HttpMethod.POST, "/login/oa").permitAll()
-                        // 钉钉机器人回调：平台没有会话，入口只信签名（见 DingTalkRobotBridge）。
-                        .requestMatchers(HttpMethod.POST, "/api/integrations/dingtalk/**")
+                        // 钉钉/飞书机器人回调：平台没有会话，入口只信签名与白名单。
+                        .requestMatchers(HttpMethod.POST, "/api/integrations/**")
                         .permitAll()
                         .requestMatchers("/login/otp").permitAll()
 

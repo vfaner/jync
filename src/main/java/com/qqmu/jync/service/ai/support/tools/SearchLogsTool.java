@@ -10,7 +10,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.util.HtmlUtils;
 
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.log.SystemLogService;
 
@@ -25,7 +25,7 @@ import tools.jackson.databind.JsonNode;
  * rolled archives, keyword/level filter), so this tool only narrows the output for a prompt.
  */
 @Component
-public class SearchLogsTool implements SupportTool {
+public class SearchLogsTool implements ReadOnlyTool {
 
     static final int DEFAULT_LINES = 40;
     static final int MAX_LINES = 100;

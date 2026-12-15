@@ -52,19 +52,19 @@ class PgTestDecodingParserTest {
     }
 
     @Test
-    void sequenceAndNonRowTableLinesAreUnsupportedEventsNotDecodeFailures() {
-        // Some PG-family versions emit sequence activity as a "table public.*_seq:" line
-        // with no row op. It must not count as a parse failure (a burst of sequence
-        // increments would otherwise park a healthy project).
+    void sequenceAndNonRowTableLinesAreIgnorableNotDecodeFailures() {
+        // KingbaseES test_decoding emits nextval() activity as "table public.*_seq:" with
+        // no row op. It is not a table change Jync mirrors and must be ignored silently:
+        // counting it as unsupported or a decode failure caused warning/parse-failure noise.
         PgTestDecodingParser.SlotLine seq =
                 parser.parse("table public.trans_process_id_seq:");
         assertThat(seq.change.isSkipped()).isTrue();
-        assertThat(seq.change.skip).isEqualTo(PgTestDecodingParser.Skip.UNSUPPORTED_EVENT);
+        assertThat(seq.change.skip).isEqualTo(PgTestDecodingParser.Skip.IGNORABLE);
         assertThat(seq.change.unsupportedReason).contains("序列");
 
         PgTestDecodingParser.SlotLine noColon =
                 parser.parse("table public.trans_process_id_seq");
-        assertThat(noColon.change.skip).isEqualTo(PgTestDecodingParser.Skip.UNSUPPORTED_EVENT);
+        assertThat(noColon.change.skip).isEqualTo(PgTestDecodingParser.Skip.IGNORABLE);
 
         PgTestDecodingParser.SlotLine truncate =
                 parser.parse("table public.orders: TRUNCATE: ...");

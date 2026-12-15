@@ -347,7 +347,7 @@ com.qqmu.jync
 - **Message-queue event target (Kafka / RocketMQ)**: [docs/kafka-target.md](docs/kafka-target.md)
 - **Message-queue source (Kafka / RocketMQ)**: [docs/kafka-source.md](docs/kafka-source.md)
 - **Open integration (API tokens / REST v1 / webhooks)**: [docs/open-api.md](docs/open-api.md)
-- **AI ops digest and DingTalk robot**: [docs/ai-ops.md](docs/ai-ops.md)
+- **AI ops digest and DingTalk/Feishu robots**: [docs/ai-ops.md](docs/ai-ops.md)
 - **Multi-instance HA deployment (cluster / leases / load balancing)**: [docs/deploy-cluster.md](docs/deploy-cluster.md)
 - **Container deployment**: [docs/deploy-container.md](docs/deploy-container.md)
 - **Security and data boundary**: [docs/security-data-boundary.md](docs/security-data-boundary.md)

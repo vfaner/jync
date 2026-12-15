@@ -693,9 +693,9 @@ class SecurityConfigTest {
         // Bearer-only surface: viewers (and everyone without a token) get a JSON 401 here;
         // OpenApiSecurityTest owns that matrix.
         writes.removeIf(path -> path.startsWith("/open-api/"));
-        // Machine callback: authenticated by the DingTalk signature, not by a Jync role (the
-        // platform holds no session). DingTalkRobotBridgeTest owns its verify/allowlist matrix.
-        writes.removeIf(path -> path.equals("/api/integrations/dingtalk/robot"));
+        // Machine callbacks: authenticated by the platform signature/verification token, not by
+        // a Jync role (the platform holds no session). The bridge tests own their verify matrix.
+        writes.removeIf(path -> path.startsWith("/api/integrations/"));
 
         // Guards the enumeration itself: a getHandlerMethods() that came back empty would make
         // every assertion below vacuous and the test green for the wrong reason.

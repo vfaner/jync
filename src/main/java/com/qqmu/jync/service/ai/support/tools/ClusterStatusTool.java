@@ -13,7 +13,7 @@ import java.util.Set;
 import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.model.ClusterNode;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.cluster.ClusterLeaseService;
 import com.qqmu.jync.service.cluster.ClusterNodeService;
@@ -36,7 +36,7 @@ import tools.jackson.databind.JsonNode;
  * <p>The tool never enables the registry, drains a node or releases a lease.
  */
 @Component
-public class ClusterStatusTool implements SupportTool {
+public class ClusterStatusTool implements ReadOnlyTool {
 
     /**
      * A registry is normally small; the cap keeps a misconfigured shared database bounded and

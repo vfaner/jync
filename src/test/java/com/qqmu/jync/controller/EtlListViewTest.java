@@ -309,6 +309,36 @@ class EtlListViewTest {
                 .doesNotContain("SUCCESS read=0");
     }
 
+    @Test
+    void legacyRowsWithNullWriteModeDoNotBreakListOrDetail() throws Exception {
+        EtlTaskListRow legacy = new EtlTaskListRow(11L, "legacy-task", null, null, 1L, 2L,
+                null, "people", null, null, false, null, null, null, "admin");
+        when(etlTaskService.countStandalone(any(), any(), any())).thenReturn(1L);
+        when(etlTaskService.searchStandalone(any(), any(), any(), any()))
+                .thenReturn(List.of(legacy));
+        when(etlTaskService.connections()).thenReturn(List.of());
+        when(etlTaskService.isRunning(11L)).thenReturn(false);
+        when(etlBatchService.countBatches(any(), any(), any())).thenReturn(0L);
+
+        String list = mvc.perform(get("/etl").locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(list).contains("legacy-task").contains("覆盖");
+
+        EtlTask task = task(11L, "legacy-task", null, "people");
+        task.setWriteMode(null);
+        when(etlTaskService.findById(11L)).thenReturn(Optional.of(task));
+        when(etlTaskService.recentRuns(11L)).thenReturn(List.of());
+        when(etlTaskService.recentRuns(11L, null)).thenReturn(List.of());
+        when(etlTaskService.progress(11L)).thenReturn(Optional.empty());
+
+        String detail = mvc.perform(get("/etl/11").locale(Locale.SIMPLIFIED_CHINESE)
+                        .with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(detail).contains("legacy-task").contains("覆盖");
+    }
+
     private static EtlTaskListRow row(Long id, String name, Long batchId, String targetTable) {
         return new EtlTaskListRow(id, name, null, batchId, 1L, 2L, null, targetTable,
                 EtlWriteMode.OVERWRITE, null, false, null, null, null, "admin");

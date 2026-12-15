@@ -260,7 +260,9 @@ public class DataSourceManager {
             hikari.setMinimumIdle(1);
             hikari.setConnectionTimeout(connectTimeoutMs);
             hikari.setValidationTimeout(Math.min(5_000, connectTimeoutMs));
-            hikari.setIdleTimeout(300_000);
+            // A one-connection pool (the health probe) is fixed-size: HikariCP warns on every
+            // probe that idleTimeout has no effect. Disable it there; larger pools keep it.
+            hikari.setIdleTimeout(poolSize > 1 ? 300_000L : 0L);
             hikari.setMaxLifetime(1_800_000);
             // Fail fast on a bad connection instead of blocking the sync job for minutes.
             hikari.setInitializationFailTimeout(-1);
@@ -345,6 +347,20 @@ public class DataSourceManager {
                                    String username, String password) throws SQLException {
         driverLoader.ensureDriverLoaded(driverClass, jarPath);
         return java.sql.DriverManager.getConnection(jdbcUrl, username, password);
+    }
+
+    /**
+     * Opens a fresh, non-pooled connection for a consumer that must not reuse a backend
+     * across operations. KingbaseES's syslogical_output leaks a relcache callback on every
+     * pg_logical_slot_peek_binary_changes invocation; a reused backend fails with
+     * "out of relcacheCallbackList slots" after about eight peeks. The caller owns close().
+     */
+    public Connection openFreshConnection(DatabaseConfig config) throws SQLException {
+        if (config == null) {
+            throw new SQLException("A source connection is required");
+        }
+        return openUnpooled(resolveDriverClass(config), config.getCustomJarPath(),
+                buildJdbcUrl(config), config.getUsername(), cryptoUtil.decrypt(config.getPassword()));
     }
 
     /**

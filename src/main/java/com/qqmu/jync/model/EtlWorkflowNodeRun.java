@@ -51,6 +51,11 @@ public class EtlWorkflowNodeRun {
     @Column(name = "status", length = 16)
     private EtlWorkflowNodeStatus status = EtlWorkflowNodeStatus.WAITING;
 
+    /** Null on legacy rows; display/API readers use this default instead of dereferencing null. */
+    public EtlWorkflowNodeStatus getStatusOrDefault() {
+        return status == null ? EtlWorkflowNodeStatus.WAITING : status;
+    }
+
     @Column(name = "started_at")
     private Instant startedAt;
 

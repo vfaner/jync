@@ -1,11 +1,12 @@
-# AI 运维摘要与钉钉机器人
+# AI 运维摘要与钉钉/飞书机器人
 
-Jync 的 AI 默认只在页面里做运维助手。另外提供两种触达方式：**每日运维摘要**（出站推送）与**钉钉机器人只读问答**（入站回调 + 出站回复）。两者互相独立、默认关闭，与同步链路完全解耦；保持关闭时不产生任何外部请求。
+Jync 的 AI 默认只在页面里做运维助手。另外提供三种触达方式：**每日运维摘要**（出站推送）与**钉钉 / 飞书机器人只读问答**（入站回调 + 出站回复）。三者互相独立、默认关闭，与同步链路完全解耦；保持关闭时不产生任何外部请求。
 
 | 能力 | 方向 | 默认 | 前置条件 |
 |---|---|---|---|
 | 每日运维摘要 | 出站（Webhook / 邮件） | 关闭 | 已启用的 AI 提供方 + 已配置的告警 Webhook 或邮件通道 |
 | 钉钉机器人只读问答 | 入站回调 + 出站回复 | 关闭 | 企业内部应用机器人 + 公网 HTTPS 回调地址 + 已启用的 AI 提供方 |
+| 飞书机器人只读问答 | 入站回调 + 出站回复 | 关闭 | 飞书企业自建应用机器人 + 公网 HTTPS 回调地址 + 已启用的 AI 提供方 |
 
 ## 1. 每日运维摘要
 
@@ -44,7 +45,7 @@ Jync 的 AI 默认只在页面里做运维助手。另外提供两种触达方�
 - **失败排查**：日志关键字 `AI digest`；典型返回值 `ai.digest.unavailable` / `alreadySent` / `noChannel` / `dispatchFailed`。投递失败时当天不写标记，下一次调度或手动触发会重试。
 - **配置包**：`ai.digest.*` 属于运行态标记，不随配置包导入导出，避免新实例把「已发送」状态带过去导致当天漏发。
 
-## 2. 钉钉机器人只读问答
+## 2. 聊天机器人只读问答（钉钉 / 飞书）
 
 ### 2.1 能力与边界
 
@@ -52,7 +53,7 @@ Jync 的 AI 默认只在页面里做运维助手。另外提供两种触达方�
 
 - 只接受 `text` 类型的消息，图片、富文本、文件等一律忽略；
 - 回答固定为简体中文，最长 3000 字，超出截断；
-- **只读**：`control*` / `draft*` / `update*` 工具既不下发也不执行；模型尝试写操作时回答「该问题涉及写操作；聊天入口为只读模式，未执行任何变更」，不会生成确认卡；
+- **只读**：只下发显式声明为只读（`ReadOnlyTool`）的工具，写工具默认不可见、不执行；模型尝试写操作时回答「该问题涉及写操作；聊天入口为只读模式，未执行任何变更」，不会生成确认卡；
 - 多轮上下文为空：每条钉钉消息是一次独立提问，不延续会话历史。
 
 群自定义机器人**收不到消息**，不能用于此功能；必须用企业内部应用机器人并开启「机器人接收消息」。
@@ -74,7 +75,7 @@ Jync 的 AI 默认只在页面里做运维助手。另外提供两种触达方�
 | 白名单 | `sync.ai.bridge.allowed-conversations` | 空 | `conversationId` 或 `senderStaffId`，逗号分隔；**留空 = 全部拒绝** |
 | 限流 | `sync.ai.bridge.rate-limit-per-minute` | `6` | 每个会话每分钟允许的问题数（1–60） |
 
-> AppSecret 与白名单是访问控制的一部分：白名单每次变更都会写审计（只含变更前后的 ID），AppSecret 不随配置包导出，换实例后需要在页面上重新填写。
+> AppSecret 与白名单是访问控制的一部分：白名单每次变更都会写审计（只含变更前后的 ID），AppSecret 不随配置包导出，换实例后需要在页面上重新填写。飞书机器人的 App Secret / Verification Token / Encrypt Key 同样不随配置包导出，换实例后需重新填写。
 
 ### 2.3 回调的安全门槛
 
@@ -103,6 +104,7 @@ Jync 的 AI 默认只在页面里做运维助手。另外提供两种触达方�
 - `throttled`：超过该会话每分钟上限；
 - `queue full`：两个回答线程都在忙，该问题被丢弃（钉钉不会重试，因为已经返回 200）；
 - `reply refused`：sessionWebhook 不是钉钉域名，通常是伪造或异常报文；
+- 被限流或回答队列满时，机器人会异步回一条简短提示（提问过于频繁 / 当前排队较多），不会静默无响应；
 - AI 不可用时回答「AI 暂时不可用，请稍后再试」；AI 返回空内容时提示换个问法或到 Jync 页面查看。
 
 ### 2.6 关闭
@@ -110,8 +112,32 @@ Jync 的 AI 默认只在页面里做运维助手。另外提供两种触达方�
 - 页面关闭开关，或设 `sync.ai.bridge.enabled=false`，回调立即返回 404；
 - 需要彻底移除 AI 能力：`SYNC_AI_ENABLED=false`，菜单与接口一并下线，机器人不再回答。
 
+### 2.7 飞书机器人
+
+飞书**企业自建应用**机器人收到消息后，同样以 VIEWER 只读身份提问并通过飞书开放平台回复：
+
+1. 在飞书开放平台创建企业自建应用，启用机器人能力，订阅 `im.message.receive_v1` 事件，并授予 `im:message` 等收发消息权限后发布版本；
+2. 准备公网可达 HTTPS 回调地址：`https://<你的域名>/api/integrations/feishu/robot`；
+3. 在「系统配置 → 诊断与开关 → AI 聊天机器人（飞书）」填写 App ID、App Secret、Verification Token、Encrypt Key（推荐）、白名单与限流，保存后各节点最多 5 秒生效；
+4. 将回调地址填入事件订阅配置。飞书保存回调时的 `url_verification` challenge 会校验验签/Token 后原样返回。
+
+| 项 | 元数据库键 / yml 键 | 默认 | 说明 |
+|---|---|---|---|
+| 启用 | `ai.feishu-bridge.enabled` / `sync.ai.bridge.feishu.enabled` | `false` | 关闭时回调返回 404 |
+| App ID / App Secret | `ai.feishu-bridge.app-id` / `-app-secret` | 空 | 换取 `tenant_access_token` 调用消息接口；Secret 加密存储、掩码回显 |
+| Verification Token | `ai.feishu-bridge.verification-token` | 空 | 校验 challenge 与事件 `header.token`；加密存储 |
+| Encrypt Key | `ai.feishu-bridge.encrypt-key` | 空 | 配置后回调按飞书规则校验 `X-Lark-Signature` 并解密 `encrypt`；加密存储 |
+| 白名单 | `ai.feishu-bridge.allowed-conversations` | 空 | `chat_id` / `open_id` / `user_id`，逗号分隔；**留空 = 全部拒绝** |
+| 限流 | `ai.feishu-bridge.rate-limit-per-minute` | `6` | 每个会话每分钟问题数（1–60） |
+
+- 安全：签名使用 `SHA-256(timestamp + nonce + encryptKey + rawBody)` 常量时间比较；未配置 Encrypt Key 时必须配置 Verification Token，两者都为空时拒绝所有回调；请求体同样限制 64 KB，验签/Token 失败按来源 IP 限流；白名单、event_id 去重、只读工具过滤、`{rateLimited,busy}` 提示与钉钉一致。
+- 回复只调用固定域名 `https://open.feishu.cn/`（不跟随重定向），token 在内存中缓存到过期前 60 秒；飞书返回 token 失效码时会刷新一次重试。日志不记录 App Secret/Token/Encrypt Key。
+- 多实例部署与钉钉相同：设置共享，限流/去重窗口在节点内存；需要严格一次请对回调地址做会话粘滞。
+- 日志关键字：`Feishu callback signature refused` / `verification token refused` / `question refused` / `throttled` / `queue full` / `reply failed`。
+- 关闭：页面开关或 `sync.ai.bridge.feishu.enabled=false`，回调返回 404。
+
 ## 3. 数据边界与离线部署
 
-- 两个能力默认关闭；air-gap 部署保持默认即可，不会产生任何出站请求。
-- 摘要的 AI 调用会发往已配置的 AI 提供方（OpenAI 兼容 / Anthropic / Ollama），内容见 1.1；机器人回复只发往 `https://oapi.dingtalk.com/`。
+- 三种能力默认关闭；air-gap 部署保持默认即可，不会产生任何出站请求。
+- 摘要的 AI 调用会发往已配置的 AI 提供方（OpenAI 兼容 / Anthropic / Ollama），内容见 1.1；机器人回复只发往钉钉 `https://oapi.dingtalk.com/` 或飞书 `https://open.feishu.cn/`。
 - 完整的出网点清单、入站回调说明与关闭方式见[安全与数据边界](security-data-boundary.md)。

@@ -11,7 +11,7 @@ import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.model.EtlWorkflow;
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.etl.EtlWorkflowRunner;
 import com.qqmu.jync.service.etl.EtlWorkflowService;
@@ -25,7 +25,7 @@ import tools.jackson.databind.JsonNode;
  * (names, timestamps, statuses and counts only).
  */
 @Component
-public class EtlWorkflowStatusTool implements SupportTool {
+public class EtlWorkflowStatusTool implements ReadOnlyTool {
 
     private static final int MAX_ROWS = 50;
 

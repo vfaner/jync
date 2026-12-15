@@ -23,4 +23,9 @@ public record EtlTaskListRow(Long id, String name, String description, Long batc
     public EtlTargetKind getTargetKindOrDefault() {
         return targetKind == null ? EtlTargetKind.JDBC : targetKind;
     }
+
+    /** Nullable on legacy rows; templates must never call the enum name unguarded. */
+    public EtlWriteMode getWriteModeOrDefault() {
+        return writeMode == null ? EtlWriteMode.OVERWRITE : writeMode;
+    }
 }

@@ -11,7 +11,7 @@ import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.model.AlertState;
 import com.qqmu.jync.repository.AlertStateRepository;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 
 import tools.jackson.databind.JsonNode;
@@ -26,7 +26,7 @@ import tools.jackson.databind.JsonNode;
  * failure is read.
  */
 @Component
-public class AlertsTool implements SupportTool {
+public class AlertsTool implements ReadOnlyTool {
 
     private static final int MAX_ROWS = 20;
 

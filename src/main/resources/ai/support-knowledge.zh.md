@@ -114,7 +114,7 @@ sync.delete-compare-max-rows 可分页比较（默认 0 关闭，代价是每轮
 
 ## 全量到底做了什么
 - MySQL 5.7 源的表注释同步（Gitee #IL270F）：Connector/J 对 5.7 服务端不回填 getTables().REMARKS（列注释正常、8.0 正常）；读取器在 REMARKS 为空时回落 information_schema.TABLES.TABLE_COMMENT（按 schema 整批、5 分钟缓存）。用户反馈"表注释有时没同步"先问源端版本与表注释是否为空串。
-- **为什么全量基线默认一张表一张表跑**：`sync.max-concurrent-tables` 默认 1（历史保守值：外键波次父先子后、连接池不超卖、源库读压可控）；表内另有 `sync.full-load-parallelism`（默认 2）按主键区间并行。用户要"多表同时跑"时：先用 system_params 读当前值与表规模，给出建议（一般 4 起步、上限 8），并按公式 `sync.max-pool-size ≥ 1 + 并发表数 × 表内并行度 + 1~2 余量` 检查连接池，不够就把池一起调（一次 set 多键或两张确认卡）；经 update_system_params 出确认卡，用户点击后即时生效、无需重启。正确性不受并行影响：CDC 模式每表读前记位点锚点、基线期间变更由 CDC 回放补齐；外键波次仍父先子后；源库与生产共用时建议并发 ≤2–4 并错峰。小表（≤ sync.small-table-fast-path-rows，默认 5 万）走单趟快路径，"很多小表"场景配合表级并发收益更明显。
+- **全量默认可多表并发**：`sync.max-concurrent-tables` 默认 2（受连接池、外键波次和源库读压约束），表内 `sync.full-load-parallelism` 默认 4（受连接池约束，仍按主键区间并行）。用户要调整时：先用 system_params 读当前值与表规模，给出建议（一般 2–4 起步、上限 8），并按公式 `sync.max-pool-size ≥ 1 + 并发表数 × 表内并行度 + 1~2 余量` 检查连接池，不够就把池一起调（一次 set 多键或两张确认卡）；经 update_system_params 出确认卡，用户点击后即时生效、无需重启。正确性不受并行影响：CDC 模式每表读前记位点锚点、基线期间变更由 CDC 回放补齐；外键波次仍父先子后；源库与生产共用或 2C4G 低配机器建议调低到并行度 2、表并发 1–2 并错峰。小表（≤ sync.small-table-fast-path-rows，默认 5 万）走单趟快路径，"很多小表"场景配合表级并发收益更明显。
 
 - 全量不是只对比或只取水位：Jync 会按源端当前数据整表读取，并按主键 upsert 到目标，
   同时记录水位；之后的增量只读水位之后的变化。水位是全量的副产物，不是它的全部。
@@ -160,15 +160,22 @@ sync.delete-compare-max-rows 可分页比较（默认 0 关闭，代价是每轮
 - 任务管理器里 Java 内存长期偏高不一定是泄漏：不写 `-Xmx` 时 JVM 默认堆上限是物理内存的 1/4，任务结束后已提交堆不会马上还给系统；Windows 上展开「Windows 命令处理程序」组确认 `java` 进程和 `-Xmx`，建议 `-Xms512m -Xmx2g`，并用 `jcmd <pid> GC.heap_info` 看 `used`/`committed`。全量 COPY/BulkCopy/LOAD DATA 在堆使用超过上限约 87.5% 时会提前提交当前段释放缓冲，堆充足时切段行为不变。
 - 改同步策略、游标列或表清单会重新初始化对应表，先评估数据量再改。
 
+## 序列 / 自增值会实时同步吗
+
+- **不会实时同步序列当前值。** 全量和 CDC 同步的是表里的行数据；目标端自增/序列生成器只会在全量装载后按已同步的最大主键校正（PostgreSQL/金仓的 SERIAL/IDENTITY 用 `setval` 推进到 `MAX(id)` 且不会低于目标已有序列值；SQL Server 用 `DBCC CHECKIDENT`；Oracle 系按各自方言校正；MySQL 目标的自增列会随显式主键写入自动跟进）。
+- CDC 阶段源端新行的主键值会原样写入目标，但源端后续 `nextval()` 不会推进目标序列，因此源、目标序列的“最后值”可能长期不一致；源端有回滚、删除或预取号时差异更明显。这对只读目标/查询库没有影响。
+- 如果目标库也要用同一序列/自增列写入，切换前把目标序列对齐到源端当前值（金仓/PostgreSQL 示例：`SELECT setval(pg_get_serial_sequence('schema.table','id'), <源端最后值>, true);`，或对齐到目标 `MAX(id)` 之后留出足够余量），避免应用写入时主键冲突；不要在同步仍在写目标时把目标序列调到低于已同步最大主键的值。任务详情操作栏提供「对齐序列」按钮（仅 PostgreSQL/金仓源和目标同族时显示）：按任务已选表把所有自增列的序列推进到源端当前值，只会向前不会回退，不修改表数据，可按需在切换写入前手动执行或低频执行；源账号需要读取序列权限，目标账号需要 `setval` 权限，一源多目标只对齐主目标，其他数据库族需按方言手工对齐。
+- 金仓 `test_decoding` 会把序列的 `nextval()` 输出成 `table public.xxx_id_seq:` 这类无操作类型行，Jync 会静默忽略（仅 DEBUG），不代表数据丢失或解析失败。
+
 ## 全量加载性能调优
 
 四个最常用的参数（application.yml 的 sync.*，改完重启）：
 - sync.full-load-batch-size：默认 2000，建议 1000–5000。每批行数，越大提交越少，回滚与内存成本越高。
 - sync.full-load-fetch-size：默认 2000，建议 1000–5000。源端结果集批量，大字段表调小。
-- sync.full-load-parallelism：默认 2，建议 1–4。单表并行 worker 数，1→2 收益最大。
+- sync.full-load-parallelism：默认 4（受连接池约束），建议 1–4。单表并行 worker 数，1→2 收益最大。
 - sync.chunk-size：默认 100000，建议 5 万–20 万。每块行数，也是崩溃后最多重读的行数；0 关闭分块。
 - PG 族目标（PostgreSQL / openGauss / GaussDB / KingbaseES / RaseSQL / SeaboxSQL / HighGo）预设 URL 自本版起默认带 reWriteBatchedInserts=true，批写入折成多行 VALUES 一次往返，是全量写入的主要提速项；MySQL 族一直自带 rewriteBatchedStatements=true；自定义 URL 需自行添加。
-- sync.max-concurrent-tables：默认 1（表间串行）。几十张表的库设 2–4 可显著缩短墙钟时间，按外键波次并发、受连接池约束；sync.small-table-fast-path-rows：默认 50000，近似行数不超过阈值且有主键的表跳过采样与逐块 checkpoint、单趟流式读完（重试整表重放）。这两个与 full-load-parallelism 都可在系统配置的性能参数里由 AI 确认卡热调，不必重启。
+- sync.max-concurrent-tables：默认 2（按外键波次并发、受连接池约束；几十张表可适当调大，低配/共用库建议 1–2）。sync.small-table-fast-path-rows：默认 50000，近似行数不超过阈值且有主键的表跳过采样与逐块 checkpoint、单趟流式读完（重试整表重放）。这两个与 full-load-parallelism 都可在系统配置的性能参数里由 AI 确认卡热调，不必重启。
 - MySQL 族空目标全量默认走 `LOAD DATA`（服务端需 `local_infile=ON`，失败自动回落批量）。段大小用 `sync.mysql-load-data-segment-bytes`（默认 64MB，0 表示只按行数），不再跟 CDC 的内存参数联动。
 - Oracle 连接会自动注入 `defaultRowPrefetch=500` 和语句缓存（`sync.oracle-statement-cache-size`，默认 200）；表很多时可调大，内存随条数增加。
 实测 1000 万行表全量约 40 秒（约 25 万行/秒）；表宽、索引、网络、目标库写入能力与并发负载都会明显影响结果。
@@ -351,8 +358,11 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 - 位点是 LSN；复制槽滞留 WAL 超过 4GiB 会在面板告警。
 - 复制槽可能被 PostgreSQL 失效（`wal_status=lost`、`restart_lsn` 为空）：常见于消费者长时间停摆、`max_slot_wal_keep_size` 或磁盘压力、备库提升/恢复。报错 `can no longer get changes from replication slot ... has been invalidated` 表示槽里需要的 WAL 已不可恢复，不能续传；删除旧槽并「重建基线」。新版会在重建时自动删除失效槽，旧版需先手工 `pg_drop_replication_slot('槽名')`。
 - 默认每 `sync.cdc.pg.idle-flush-ms`（30 秒，0 关闭）在空 peek 时把槽推进到捕获的 flush LSN，避免低写入源库的槽无限保留 WAL；槽失效后需重建基线。
-- 人大金仓 KingbaseES 自带二进制输出插件 `syslogical_output`（协议等价 pgoutput v1，支持 publication 与 `pg_logical_slot_peek_binary_changes`）。源库为金仓时捕获策略卡显示为「人大金仓逻辑 CDC」，但底层仍复用 PG 逻辑解码引擎；解码插件可选 test_decoding 或 syslogical_output，跟随默认时首次建槽优先探测 syslogical_output，不支持/旧版本回退 test_decoding，已有复制槽保持原插件不会自动切换（切换需重建基线）。金仓目前为轮询读取，不使用 START_REPLICATION 流式；CDC 自检也会按金仓自己的插件验证。
+- PG 系内置扩展对象（例如金仓 `sys_stat_statements`、原生 PG `pg_stat_statements` 的视图/函数）通过 `pg_depend` 扩展归属自动识别，不会出现在可选对象列表，也不会进入结构同步/基线（旧配置里若已勾选会被跳过并标记为不可读，不会触发 DROP）；这些系统对象无需、通常也无法同步到其他数据库。
+- 人大金仓 KingbaseES 自带二进制输出插件 `syslogical_output`（协议等价 pgoutput v1，支持 publication 与 `pg_logical_slot_peek_binary_changes`）。源库为金仓时捕获策略卡显示为「人大金仓逻辑 CDC」，但底层仍复用 PG 逻辑解码引擎；解码插件可选 test_decoding 或 syslogical_output，跟随默认时首次建槽优先探测 syslogical_output，不支持/旧版本回退 test_decoding，已有复制槽保持原插件不会自动切换（切换需重建基线）。金仓目前为轮询读取，不使用 START_REPLICATION 流式；CDC 自检也会按金仓自己的插件验证。金仓 syslogical_output 存在内核缺陷：同一后端连接重复调用 peek 约 9 次会报 `out of relcacheCallbackList slots`；Jync 对金仓 syslogical 使用独立非池化源连接，每 6 次 peek 自动换新后端，避免周期性断开。
 - 大字段（TOAST，通常 >2KB 的 text/bytea/json）在 UPDATE 未变化时，test_decoding 只输出 `unchanged-toast-datum` 占位，逻辑流里没有真实值。Jync 默认（`sync.cdc.pg.partial-lob-update=true`）对直连 JDBC 目标执行「部分列更新」：只写流里有值的列，未变化的大字段保留目标原值；目标没有这一行（UPDATE 影响 0 行）时无法补值，按表计入面板「跳过缺失 LOB 变更」和「含无法还原 LOB 变更的表（跳过数）」，也计入「跳过不支持事件」总数（两个数字不要相加）。INSERT 复用已有 TOAST 值、主键发生变更、fan-out / Redis 目标仍整行跳过并计数；关闭该开关可回到整行跳过。计数从本次 CDC 消费启动开始累计；缺口用单表重载或全量补齐，经常出现可把大字段拆到附表，或该表改用轮询 / 定时全量。
+
+- `APPLY_STRIKE_OUT` 伴随 `duplicate key value violates unique constraint`：Jync 按主键 upsert，主键之外的唯一约束/唯一索引冲突不会被吸收；先核对源/目标唯一索引定义（PostgreSQL/金仓重点看部分唯一索引的 `WHERE` 谓词是否一致），再查目标是否有主键不同的重复行或源端发生过主键更新（key-move 可能先 upsert 新键再删旧键）。对齐索引或清理冲突行后重试/重建基线；这不是逻辑解码插件问题。
 
 ## SQL Server CDC 前提
 
@@ -947,13 +957,14 @@ config/sync-settings.json；系统日志滚动保留 30 天
 - 探测与转换都会请求你配置的端点，转换还会带上存储过程源码；内网或有合规要求的部署请优先接
   本地/自建端点。没有启用供应商时不产生任何外部请求；sync.ai.enabled=false 彻底移除该功能。
 
-## 钉钉机器人只读问答（聊天入口）
+## 钉钉/飞书机器人只读问答（聊天入口）
 
 - 开关与凭证：「系统配置 → 诊断与开关 → AI 聊天机器人（钉钉）」页面配置（保存到元数据库，AppSecret 加密存储、掩码回显），未保存过的项回落 `sync.ai.bridge.*`；钉钉开放平台把机器人的「消息接收地址」配置为 `POST /api/integrations/dingtalk/robot`，回调需公网可达（建议 HTTPS + 反向代理限流）。群自定义机器人不能接收消息，必须是企业内部应用机器人。
 - 安全：入口是公开路径，只信钉钉签名（`timestamp` 头 + `Base64(HMAC-SHA256(timestamp + "\n" + appSecret))`，时间戳超过 1 小时拒绝，验签失败按来源 IP 限流且请求体不超过 64KB）；回发地址必须是钉钉官方域。`allowed-conversations`（conversationId 或 senderStaffId，逗号分隔）留空=拒绝所有会话，必须显式放行；每个会话每分钟最多 `rate-limit-per-minute` 条（默认 6）；同一 msgId 在单节点内去重（钉钉会重试；多实例部署时重复消息可能被另一节点各答一次）。
-- 只读保证：该入口以 viewer 身份提问，且工具集再过滤一层——`control_*` / `draft_*` / `update_*` 这类写操作工具对聊天入口不可见、即使模型凭空给出也不会执行；涉及写操作的提问会收到「请到 Jync 页面操作」的提示。
+- 只读保证：该入口以 viewer 身份提问，且工具集按显式只读标记再过滤一层——只有 `ReadOnlyTool` 工具对聊天入口可见，写工具默认不可见、即使模型凭空给出也不会执行；涉及写操作的提问会收到「请到 Jync 页面操作」的提示。
 - 交互：钉钉要求秒回，回调立即 200，答案在后台生成后经 `sessionWebhook` 回发（纯文本，超长截断）；
-- 前提：AI 端点已配置并启用；入站路径只记录被拒的会话 ID 与投递失败，不保存提问正文。
+- 飞书入口：「系统配置 → 诊断与开关 → AI 聊天机器人（飞书）」配置 App ID、App Secret、Verification Token、Encrypt Key、白名单与限流（保存到元数据库，`sync.ai.bridge.feishu.*` 为默认值），回调 `POST /api/integrations/feishu/robot`；需在飞书开放平台启用自建应用机器人、订阅 `im.message.receive_v1` 并授予 `im:message` 等权限。配置 Encrypt Key 时校验 `X-Lark-Signature` 并用 AES-256-CBC 解密；回复固定调用 `https://open.feishu.cn/`（tenant_access_token 换取）。
+- 限流或回答队列满时会异步回一条简短提示（提问过于频繁 / 当前排队较多）；前提：AI 端点已配置并启用；入站路径只记录被拒的会话 ID 与投递失败，不保存提问正文。
 
 ## AI 每日运维摘要（推送到通知通道）
 

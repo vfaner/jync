@@ -175,6 +175,10 @@ class ChangeLogDetailsLocalizerTest {
         assertThat(localizer.localize("APPLY_STRIKE_OUT: the target kept refusing to apply"
                 + " transactions", ZH)).isEqualTo(
                 "写入连续失败（APPLY_STRIKE_OUT）：目标库持续拒绝写入事务");
+        assertThat(localizer.localize("PARSE_STRIKE_OUT: repeated PG failures: pgoutput 行列数"
+                + " 3 与表 public.t 的列数 4 不一致 (sample: abc)", ZH))
+                .isEqualTo("解析连续失败（PARSE_STRIKE_OUT）：PG 消费器连续失败："
+                        + "pgoutput 行列数 3 与表 public.t 的列数 4 不一致 (sample: abc)");
         // English keeps the stored wording byte-for-byte.
         assertThat(localizer.localize("AUTH_FAILURE: access denied", Locale.ENGLISH))
                 .isEqualTo("AUTH_FAILURE: access denied");
@@ -535,4 +539,15 @@ class ChangeLogDetailsLocalizerTest {
         assertThat(localizer.localize("DROP not permitted by project settings", ZH))
                 .doesNotContain("log.detail");
     }
+    @Test
+    void failedTaskSummaryPrefixIsLocalized() {
+        assertThat(localizer.localize(
+                "FAILED: 6 error(s) — You have an error in your SQL syntax (orders)", ZH))
+                .isEqualTo("失败：6 项错误 — You have an error in your SQL syntax (orders)");
+        assertThat(localizer.localize("FAILED: no error detail", ZH))
+                .isEqualTo("失败：没有错误详情");
+        assertThat(localizer.localize("FAILED: 1 error(s) — boom", Locale.ENGLISH))
+                .isEqualTo("Failed: 1 error(s) — boom");
+    }
+
 }

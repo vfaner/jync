@@ -12,12 +12,12 @@ import org.springframework.stereotype.Component;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import tools.jackson.databind.JsonNode;
 
 @Component
-public class ListConnectionsTool implements SupportTool {
+public class ListConnectionsTool implements ReadOnlyTool {
 
     private static final int MAX_ROWS = 50;
 

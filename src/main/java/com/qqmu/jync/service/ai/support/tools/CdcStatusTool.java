@@ -14,7 +14,7 @@ import com.qqmu.jync.model.Project;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.ProjectService;
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.cdc.CdcConsumerManager;
 import com.qqmu.jync.service.cdc.CdcPositionStore;
@@ -37,7 +37,7 @@ import tools.jackson.databind.JsonNode;
  */
 @Component
 @Slf4j
-public class CdcStatusTool implements SupportTool {
+public class CdcStatusTool implements ReadOnlyTool {
 
     /** A GTID set can be thousands of characters; the model needs its shape, not all of it. */
     private static final int MAX_TEXT = 300;

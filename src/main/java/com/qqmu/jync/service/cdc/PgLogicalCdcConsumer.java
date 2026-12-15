@@ -71,6 +71,14 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     static final String PLUGIN_SYSLOGICAL_OUTPUT = "syslogical_output";
 
     /**
+     * KingbaseES syslogical_output registers a relcache callback on every invocation of
+     * pg_logical_slot_peek_binary_changes without releasing it; the backend fails with
+     * "out of relcacheCallbackList slots" at the ninth call. Recycle the dedicated source
+     * backend before reaching that limit.
+     */
+    static final int SYSLOGICAL_MAX_PEEKS_PER_BACKEND = 6;
+
+    /**
      * How many times one drain cycle re-peeks a transaction truncated by the row budget. Each
      * peek restarts at confirmed_flush, so a server that always truncates at max_changes would
      * keep returning the same rows; a small bound turns an endless spin into one retryable
@@ -168,6 +176,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
 
     private volatile boolean running = true;
     private volatile Connection currentSource;
+    /** Dedicated unpooled source backend for KingbaseES syslogical polling. */
+    private volatile Connection syslogicalConn;
+    private volatile int syslogicalPeeks;
+    private volatile boolean syslogicalConnBroken;
     /**
      * The source statement currently blocked in the driver. {@code requestStop()} cancels it
      * so a hung poll (a huge transaction being decoded, a network black hole) cannot keep a
@@ -229,6 +241,9 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      */
     private static final long BASELINE_WAL_SAMPLE_INTERVAL_MS = 30_000L;
     private final AtomicInteger parseFailures = new AtomicInteger();
+    /** Last decode-failure reason/sample, included in PARSE_STRIKE_OUT's parked detail. */
+    private volatile String lastParseFailureReason;
+    private volatile String lastParseFailureSample;
     // F-10:连续失败周期计数(drain 抛异常的周期 +1,成功 flush 一个事务清零)。
     // 只覆盖解析失败的 parseFailures 拦不住「每周期必然失败的目标端写入」——典型是
     // 源库停机期 ADD COLUMN 而目标表没有该列:openGauss 42703 分类为 TRANSIENT,
@@ -373,6 +388,48 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         }
     }
 
+    /** Whether this run must recycle its source backend around syslogical_output peeks. */
+    private boolean recyclesSyslogicalBackend() {
+        return kingbaseSource && PLUGIN_SYSLOGICAL_OUTPUT.equals(decodingPlugin);
+    }
+
+    Connection syslogicalSourceConnection() throws SQLException {
+        Connection existing = syslogicalConn;
+        if (existing != null && (syslogicalConnBroken || syslogicalPeeks
+                >= SYSLOGICAL_MAX_PEEKS_PER_BACKEND || isClosed(existing))) {
+            closeSyslogicalSource();
+            existing = null;
+        }
+        if (existing == null) {
+            existing = dataSourceManager.openFreshConnection(ctx.getSourceConfig());
+            syslogicalConn = existing;
+            syslogicalPeeks = 0;
+            syslogicalConnBroken = false;
+        }
+        return existing;
+    }
+
+    void closeSyslogicalSource() {
+        Connection current = syslogicalConn;
+        syslogicalConn = null;
+        syslogicalPeeks = 0;
+        syslogicalConnBroken = false;
+        if (current != null && current != currentSource) {
+            closeQuietly(current);
+        } else if (current != null) {
+            closeQuietly(current);
+            currentSource = null;
+        }
+    }
+
+    private static boolean isClosed(Connection connection) {
+        try {
+            return connection.isClosed();
+        } catch (SQLException e) {
+            return true;
+        }
+    }
+
     @Override
     public void run() {
         long projectId = project.getId();
@@ -486,7 +543,15 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 // every drain exception parked the project after ~30 s of network trouble.
                 applyFailedThisCycle = false;
                 int rowsDrained;
-                try (Connection conn = dataSourceManager.getConnection(ctx.getSourceConfig())) {
+                Connection conn = null;
+                boolean dedicatedSource = false;
+                try {
+                    if (recyclesSyslogicalBackend()) {
+                        conn = syslogicalSourceConnection();
+                        dedicatedSource = true;
+                    } else {
+                        conn = dataSourceManager.getConnection(ctx.getSourceConfig());
+                    }
                     currentSource = conn;
                     if (!dialectDetected) {
                         // Capability + version probes are two extra source round trips;
@@ -545,7 +610,18 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     // drops it; a healthy cycle leaves the panel green until the next poll.
                     stats.setConnected(false);
                 } finally {
-                    closeQuietly(currentSource);
+                    if (dedicatedSource) {
+                        // Keep the dedicated backend for the next cycle until its peek
+                        // budget is spent; a failed cycle discards it immediately.
+                        if (lastFailure.get() != null) {
+                            syslogicalConnBroken = true;
+                        }
+                        if (currentSource != conn) {
+                            closeQuietly(conn);
+                        }
+                    } else {
+                        closeQuietly(currentSource);
+                    }
                     activeStatement = null;
                     currentSource = null;
                     // Cycle boundary: the position throttle may still hold the newest
@@ -575,6 +651,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 if (repair != null) {
                     if (repair.repaired()) {
                         parseFailures.set(0);
+                        lastParseFailureReason = null;
+                        lastParseFailureSample = null;
                         applyFailures.set(0);
                         stats.setLastError(null);
                         log.warn("PG consumer for project {}: {}; replaying from the same"
@@ -669,6 +747,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 log.error("PG consumer for project {} failed", projectId, e);
             }
         } finally {
+            closeSyslogicalSource();
             closeQuietly(currentSource);
             activeStatement = null;
             currentSource = null;
@@ -897,10 +976,17 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         if (unsupportedWarnState.size() > 512) {
             unsupportedWarnState.clear();
         }
-        log.warn("跳过不支持的 PG 逻辑解码行（项目 {}）：{}。样本：{}。"
-                        + "该行不是目标表的 INSERT/UPDATE/DELETE 数据变更（例如序列/系统对象输出或 TRUNCATE），"
+        String reasonText = truncate(reason, 160);
+        // The text parser already embeds the raw line in its reason; printing it again as
+        // "样本" made every warning read the same line twice.
+        String detail = (sample == null || sample.isBlank()
+                || (reason != null && reason.contains(sample)))
+                ? reasonText
+                : reasonText + "。样本：" + truncate(sample, 120);
+        log.warn("跳过不支持的 PG 逻辑解码行（项目 {}）：{}。"
+                        + "该行不是目标表的 INSERT/UPDATE/DELETE 数据变更（例如 TRUNCATE 等），"
                         + "不会写入目标库，也不计入解析失败。{}",
-                project.getId(), truncate(reason, 160), truncate(sample, 120),
+                project.getId(), detail,
                 suppressed > 0
                         ? "此前 " + (UNSUPPORTED_WARN_INTERVAL_MS / 1000) + " 秒内同类日志已合并 "
                                 + suppressed + " 条。"
@@ -963,15 +1049,19 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 warnUnsupportedRow(reason, sample);
                 return;
             }
+            lastParseFailureReason = reason == null ? "unknown decode failure" : reason;
+            lastParseFailureSample = truncate(sample, 200);
             parseFailures.incrementAndGet();
-            log.warn("Skipping PG slot row: {} (sample: {})",
-                    reason, truncate(sample, 120));
+            log.warn("跳过无法解析的 PG 逻辑解码行：{}（样本：{}）",
+                    truncate(reason, 200), truncate(sample, 120));
             return;
         }
         // H3 analog (LogMinerCdcConsumer): a row that decoded proves the
         // stream shape is understood, so it breaks the run of consecutive
         // poison rows even before the transaction flushes.
         parseFailures.set(0);
+        lastParseFailureReason = null;
+        lastParseFailureSample = null;
         if (!matchesProjectTable(change.qualifiedTable)) {
             return;
         }
@@ -1119,6 +1209,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         refreshPublicationIfNeeded(conn);
         try {
             while (running && !Thread.currentThread().isInterrupted()) {
+                if (recyclesSyslogicalBackend()
+                        && syslogicalPeeks >= SYSLOGICAL_MAX_PEEKS_PER_BACKEND) {
+                    break; // recycle the Kingbase backend before the plugin callback list overflows
+                }
                 String idleFlushLsn = null;
                 long idleNow = System.nanoTime();
                 if (idleFlushIntervalNanos > 0 && dialect.canIdleFlush()
@@ -1268,6 +1362,9 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                             handleChange(line.change, data, tx, budget);
                         }
                     }
+                }
+                if (recyclesSyslogicalBackend()) {
+                    syslogicalPeeks++;
                 }
                 if (!running || Thread.currentThread().isInterrupted()) {
                     break; // shutdown mid-drain; the slot was not advanced
@@ -1898,6 +1995,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         committedLsn = commitLsn;
         stats.recordPositionLsn(commitLsn);
         parseFailures.set(0);
+        lastParseFailureReason = null;
+        lastParseFailureSample = null;
         // F-10:一个事务完整落库即证明毒事务已消失(DBA 补了列/目标恢复),连续失败
         // 计数必须清零 —— 否则偶发几次抖动后长期健康运行也会被老账 park。
         applyFailures.set(0);
@@ -2183,7 +2282,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             return;
         }
         long warnBytes = properties.getCdc().getPg().getWalRetentionWarnBytes();
-        sampleSourceSlots(conn, warnBytes);
+        sampleSourceSlots(conn, slotName, warnBytes);
         boolean crossed = stats.recordRetainedWal(bytes, warnBytes);
         boolean retainedHigh = warnBytes > 0 && bytes > warnBytes;
         if (crossed) {
@@ -2403,7 +2502,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * inactive slot pins WAL forever. Sampled on the same 30-second cadence as the slot's
      * own retained-WAL gauge; a failed query leaves the previous sample alone.
      */
-    private void sampleSourceSlots(Connection conn, long warnBytes) {
+    void sampleSourceSlots(Connection conn, String currentSlot, long warnBytes) {
         String prefix = properties.getCdc().getPg().getSlotPrefix();
         if (prefix == null || prefix.isEmpty()) {
             prefix = "jync_";
@@ -2429,7 +2528,18 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         int count = sample.count();
         int inactive = sample.inactive();
         long total = sample.totalBytes();
-        java.util.List<String> inactiveNames = sample.inactiveNames();
+        java.util.List<String> inactiveNames = new java.util.ArrayList<>(sample.inactiveNames());
+        // A polling consumer's own slot is inactive between peek calls (pg_replication_slots
+        // .active only reflects an open decoding session). This sampling runs inside that
+        // running consumer, so its own slot is managed and must not be reported as an
+        // abandoned/inactive slot or trigger the "merge tasks" warning.
+        if (currentSlot != null) {
+            boolean removed = inactiveNames.removeIf(
+                    name -> name.equalsIgnoreCase(currentSlot));
+            if (removed) {
+                inactive = Math.max(0, inactive - 1);
+            }
+        }
         boolean high = count > 4 || inactive > 0
                 || (warnBytes > 0 && total > warnBytes * 2);
         stats.recordSourceSlots(count, inactive, total, high, inactiveNames);
@@ -2441,9 +2551,9 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             firstHigh = false;
         }
         if (high && firstHigh) {
-            log.warn("源库 PG 复制槽汇总告警（项目 {}）：同一源实例上共有 {} 个 Jync 槽，"
+            log.warn("源库 PG 复制槽汇总告警（项目 {}）：当前源数据库共有 {} 个 Jync 槽，"
                             + "其中 {} 个未激活{}，累计滞留 {} WAL。每个槽都会独立解码 WAL，"
-                            + "未激活槽永远不会释放 WAL。建议把同源库的表合并到更少的任务，"
+                            + "未激活槽会持续保留 WAL。建议把同源库的表合并到更少的任务，"
                             + "并释放停用任务的槽；如果是多个源库同步到同一个目标库，"
                             + "请重点检查目标库写入瓶颈（连接池、锁等待、慢 SQL）。",
                     project.getId(), count, inactive,
@@ -2457,7 +2567,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         String instance = source == null
                 ? "project:" + project.getId()
                 : com.qqmu.jync.util.DatabaseEndpointKey.instanceOf(source);
-        return instance + "|" + prefix;
+        // The sample is scoped to the current source database; a different database on
+        // the same server/instance has its own slots and must not reuse this cached sample.
+        String database = source == null || source.getDatabaseName() == null
+                ? "project:" + project.getId()
+                : source.getDatabaseName().trim().toLowerCase(Locale.ROOT);
+        return instance + "|" + database + "|" + prefix;
     }
 
     private SourceSlotSample querySourceSlots(Connection conn, String prefix) {
@@ -2469,7 +2584,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 + " ELSE pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) END), 0),"
                 + " COALESCE(string_agg(CASE WHEN active THEN NULL ELSE slot_name END, ','), '')"
                 + " FROM pg_replication_slots WHERE left(slot_name, " + prefix.length()
-                + ") = '" + escapedPrefix + "'";
+                + ") = '" + escapedPrefix + "' AND database = current_database()";
         try (Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery(sql)) {
             if (!rs.next()) {
@@ -2830,13 +2945,23 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             label = "PARSE_STRIKE_OUT";
         }
         String detail = label + ": " + (failure == null
-                ? "repeated PG failures"
+                ? parseStrikeOutDetail()
                 : CdcFailureClassifier.describe(failure));
         stats.setLastError(detail);
         taskStore.recordCdcFailure(projectId, detail);
         stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
                 ChangeType.ERROR, detail, false, 0L);
         log.error("PG consumer for project {} parking in ERROR — {}", projectId, detail);
+    }
+
+    private String parseStrikeOutDetail() {
+        String reason = lastParseFailureReason;
+        if (reason == null || reason.isBlank()) {
+            return "repeated PG failures";
+        }
+        String sample = lastParseFailureSample;
+        return "repeated PG failures: " + reason
+                + (sample == null || sample.isBlank() ? "" : " (sample: " + sample + ")");
     }
 
     private static String truncate(String s, int max) {
@@ -2901,6 +3026,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         private final Map<String, Resolution> cache =
                 Collections.synchronizedMap(new LinkedHashMap<>());
         private final Map<String, Long> refreshedAt = new ConcurrentHashMap<>();
+        /** Tables already warned as unmappable; rechecks stay silent until mapped again. */
+        private final Set<String> warnedUnmappable = ConcurrentHashMap.newKeySet();
 
         Resolution resolve(String qualified) {
             Resolution cached = cache.get(qualified);
@@ -2933,10 +3060,19 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 MetadataReader reader = ctx.getSourceReader();
                 TableMeta meta = reader.readTable(conn, schema, table);
                 if (meta == null || !meta.hasPrimaryKey()) {
-                    log.warn("PG cannot map source table {}.{} (missing or no PK);"
-                            + " skipping its row events", schema, table);
+                    // The 10-minute unmappable recheck exists to notice a later ADD PRIMARY
+                    // KEY. Logging every recheck repeated the same WARN forever for a table
+                    // that simply stays keyless; warn once per unmappable spell instead.
+                    if (warnedUnmappable.add(qualified)) {
+                        log.warn("PG 无法映射源表 {}.{}（源表不存在或没有主键），已跳过该表的数据变更",
+                                schema, table);
+                    } else {
+                        log.debug("PG 源表 {}.{} 仍无法映射（缺少主键或不存在），继续跳过",
+                                schema, table);
+                    }
                     resolution = Resolution.unmappable(System.currentTimeMillis());
                 } else {
+                    warnedUnmappable.remove(qualified);
                     CdcTableBinding b = CdcTableBinding.of(schema, table, meta,
                             ctx.getConfig().targetTableName(meta.getName()),
                             Collections.emptyMap());

@@ -151,7 +151,7 @@
                                 src → dst
                             </td>
                             <td>
-                                <span class="chip" th:text="#{${'etl.mode.' + task.writeMode.name()}}">Overwrite</span>
+                                <span class="chip" th:text="#{${'etl.mode.' + task.writeModeOrDefault.name()}}">Overwrite</span>
                             </td>
                             <td class="small muted nowrap">
                                 <div th:text="${task.cronExpression != null and !#strings.isEmpty(task.cronExpression)
@@ -440,8 +440,7 @@
                                 src → dst
                             </td>
                             <td>
-                                <span class="chip" th:if="${member.writeMode != null}"
-                                      th:text="#{${'etl.mode.' + member.writeMode.name()}}">Overwrite</span>
+                                <span class="chip" th:text="#{${'etl.mode.' + member.writeModeOrDefault.name()}}">Overwrite</span>
                             </td>
                             <td>
                                 <div class="small muted nowrap"

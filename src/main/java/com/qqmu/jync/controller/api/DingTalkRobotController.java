@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.qqmu.jync.service.ai.bridge.DingTalkRobotBridge;
+import com.qqmu.jync.util.ClientIpResolver;
 
 /**
  * 钉钉机器人「接收消息」回调入口（公开路径，安全由签名 + 白名单 + 限流承担）。
@@ -41,7 +42,7 @@ public class DingTalkRobotController {
         if (!bridge.verify(timestamp, sign)) {
             // A failed signature must not become a free oracle: throttle by caller address
             // before answering 401 (the body-size filter caps the request itself).
-            if (!bridge.allowVerificationFailure(request.getRemoteAddr())) {
+            if (!bridge.allowVerificationFailure(ClientIpResolver.resolve(request))) {
                 return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).build();
             }
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();

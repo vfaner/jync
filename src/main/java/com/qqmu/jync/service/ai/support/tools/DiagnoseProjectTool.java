@@ -17,7 +17,7 @@ import com.qqmu.jync.model.Project;
 import com.qqmu.jync.repository.ChangeLogRepository;
 import com.qqmu.jync.service.ProjectService;
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 
 import tools.jackson.databind.JsonNode;
@@ -35,7 +35,7 @@ import tools.jackson.databind.node.ObjectNode;
  * it can reason. Everything here is metadata-only; no source or target database is opened.
  */
 @Component
-public class DiagnoseProjectTool implements SupportTool {
+public class DiagnoseProjectTool implements ReadOnlyTool {
 
     static final int DEFAULT_HOURS = 24;
     static final int MAX_HOURS = 168;

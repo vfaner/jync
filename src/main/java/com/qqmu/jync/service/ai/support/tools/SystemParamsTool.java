@@ -6,7 +6,7 @@ import java.util.Set;
 
 import org.springframework.stereotype.Component;
 
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.settings.SystemTuningService;
 
@@ -18,7 +18,7 @@ import tools.jackson.databind.JsonNode;
  * an override is active, so a recommendation can start from the real numbers.
  */
 @Component
-public class SystemParamsTool implements SupportTool {
+public class SystemParamsTool implements ReadOnlyTool {
 
     private final SystemTuningService tuning;
 

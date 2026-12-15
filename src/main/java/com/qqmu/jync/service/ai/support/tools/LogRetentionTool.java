@@ -10,7 +10,7 @@ import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.config.MetricsProperties;
 import com.qqmu.jync.config.SyncProperties;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 
 import tools.jackson.databind.JsonNode;
@@ -26,7 +26,7 @@ import tools.jackson.databind.JsonNode;
  * cannot delete logs.
  */
 @Component
-public class LogRetentionTool implements SupportTool {
+public class LogRetentionTool implements ReadOnlyTool {
 
     private final SyncProperties sync;
     private final MetricsProperties metrics;

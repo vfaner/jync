@@ -18,6 +18,14 @@ public interface SupportTool {
         return false;
     }
 
+    /**
+     * True only for tools explicitly declared read-only. Chat-bot bridges use this capability
+     * instead of guessing from names, so a future mutating tool is denied by default.
+     */
+    default boolean readOnly() {
+        return false;
+    }
+
     String name();
 
     /** English description shown to the model; not a user-facing string. */

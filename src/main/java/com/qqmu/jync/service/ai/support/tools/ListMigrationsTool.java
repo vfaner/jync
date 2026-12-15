@@ -14,7 +14,7 @@ import com.qqmu.jync.model.MigrationTask;
 import com.qqmu.jync.model.MigrationType;
 import com.qqmu.jync.repository.MigrationTaskRepository;
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.migration.MigrationTaskService;
 
@@ -26,7 +26,7 @@ import tools.jackson.databind.JsonNode;
  * never answer this.
  */
 @Component
-public class ListMigrationsTool implements SupportTool {
+public class ListMigrationsTool implements ReadOnlyTool {
 
     private static final int MAX_ROWS = 10;
     private static final int MAX_RESULT_LIST = 160;

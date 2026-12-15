@@ -662,6 +662,24 @@ public class SyncProperties {
 
         /** 每个会话每分钟最多几条问题（AI 调用有成本，也是防刷的第一道闸）。 */
         private int rateLimitPerMinute = 6;
+
+        /** 飞书机器人（只读问答）接入配置，绑定 {@code sync.ai.bridge.feishu.*}。 */
+        private final Feishu feishu = new Feishu();
+
+        @Getter
+        @Setter
+        public static class Feishu {
+            private boolean enabled = false;
+            /** 飞书自建应用凭证；tenant_access_token 用于调用消息接口回复。 */
+            private String appId = "";
+            private String appSecret = "";
+            /** 事件订阅 Verification Token；配置 Encrypt Key 时用于解密与签名校验。 */
+            private String verificationToken = "";
+            private String encryptKey = "";
+            /** 允许提问的 chat_id / open_id / user_id 列表（逗号分隔）；留空拒绝全部。 */
+            private String allowedConversations = "";
+            private int rateLimitPerMinute = 6;
+        }
     }
 
     /** Multi-instance visibility and lifecycle. Bound from {@code sync.cluster.*}. */

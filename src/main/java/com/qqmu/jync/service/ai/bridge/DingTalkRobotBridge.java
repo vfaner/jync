@@ -2,14 +2,8 @@ package com.qqmu.jync.service.ai.bridge;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.util.ArrayDeque;
-import java.util.Arrays;
 import java.util.Base64;
-import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 
@@ -17,16 +11,10 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.context.MessageSource;
 import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.model.AlertWebhookFormat;
-import com.qqmu.jync.model.UserRole;
-import com.qqmu.jync.service.ai.support.SupportAssistantService;
 import com.qqmu.jync.service.alert.AlertNotifier;
-import com.qqmu.jync.service.ai.support.SupportChatRequest;
-import com.qqmu.jync.service.ai.support.SupportSink;
-import com.qqmu.jync.service.auth.AccessGuard;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -40,8 +28,8 @@ import lombok.extern.slf4j.Slf4j;
  *       一小时内的请求，签名比较用常量时间；</li>
  *   <li>会话/提问人必须在白名单内（留空即全部拒绝）；</li>
  *   <li>每个会话每分钟限几条问题（AI 调用有成本，也是防刷的第一道闸）；</li>
- *   <li>工具集会再过滤一层：control / draft 这类写操作工具对聊天入口完全不可见，
- *       即使模型凭空给出名字也不会执行——写操作只能去 Jync 页面完成。</li>
+ *   <li>工具集会再过滤一层：只有显式声明只读的工具对聊天入口可见，即使模型凭空给出
+ *       写工具名字也不会执行——写操作只能去 Jync 页面完成。</li>
  * </ul>
  *
  * <p>钉钉要求回调快速应答，因此这里只做验签与入队，答案在后台生成后经
@@ -53,9 +41,6 @@ public class DingTalkRobotBridge {
 
     /** DingTalk signs timestamp + "\n" + secret; anything older than this is refused. */
     private static final long MAX_SKEW_MS = 3_600_000L;
-    private static final long RATE_WINDOW_MS = 60_000L;
-    private static final int SEEN_RETENTION = 1024;
-    private static final int MAX_REPLY_CHARS = 3_000;
 
     public record RobotMessage(String conversationId, String messageId, String senderNick,
                                String senderStaffId, String sessionWebhook, String text) {
@@ -72,19 +57,16 @@ public class DingTalkRobotBridge {
     }
 
     private final AiBridgeSettings bridgeSettings;
-    private final SupportAssistantService assistant;
-    private final MessageSource messages;
+    private final ReadOnlyChatAnswerer answerer;
     private final AlertNotifier notifier;
     private final ExecutorService workers;
-
-    private final Map<String, Long> seenMessages = new ConcurrentHashMap<>();
-    private final Map<String, ArrayDeque<Long>> rateWindows = new ConcurrentHashMap<>();
-    private final Map<String, ArrayDeque<Long>> verifyFailureWindows = new ConcurrentHashMap<>();
+    private final ExecutorService feedbackWorkers;
+    private final ChatBridgeGate gate = new ChatBridgeGate();
 
     @Autowired
-    public DingTalkRobotBridge(AiBridgeSettings bridgeSettings, SupportAssistantService assistant,
-                               MessageSource messages, AlertNotifier notifier) {
-        this(bridgeSettings, assistant, messages, notifier, defaultWorkers());
+    public DingTalkRobotBridge(AiBridgeSettings bridgeSettings, ReadOnlyChatAnswerer answerer,
+                               AlertNotifier notifier) {
+        this(bridgeSettings, answerer, notifier, defaultWorkers(), defaultFeedbackWorkers());
     }
 
     /** Two answering threads with a bounded queue: a burst parks, it does not grow a heap. */
@@ -100,20 +82,41 @@ public class DingTalkRobotBridge {
                 new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
     }
 
+    /** Separate tiny queue so a throttled/busy notice still goes out while answers are full. */
+    private static ExecutorService defaultFeedbackWorkers() {
+        java.util.concurrent.ThreadFactory factory = runnable -> {
+            Thread thread = new Thread(runnable, "jync-dingtalk-feedback");
+            thread.setDaemon(true);
+            return thread;
+        };
+        return new java.util.concurrent.ThreadPoolExecutor(1, 1, 0L,
+                java.util.concurrent.TimeUnit.MILLISECONDS,
+                new java.util.concurrent.ArrayBlockingQueue<>(16), factory,
+                new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
+    }
+
     /** Test seam: a direct executor makes the asynchronous answer run inline. */
-    DingTalkRobotBridge(AiBridgeSettings bridgeSettings, SupportAssistantService assistant,
-                        MessageSource messages, AlertNotifier notifier,
-                        ExecutorService workers) {
+    DingTalkRobotBridge(AiBridgeSettings bridgeSettings, ReadOnlyChatAnswerer answerer,
+                        AlertNotifier notifier, ExecutorService workers) {
+        this(bridgeSettings, answerer, notifier, workers, workers);
+    }
+
+    DingTalkRobotBridge(AiBridgeSettings bridgeSettings, ReadOnlyChatAnswerer answerer,
+                        AlertNotifier notifier, ExecutorService workers,
+                        ExecutorService feedbackWorkers) {
         this.bridgeSettings = bridgeSettings;
-        this.assistant = assistant;
-        this.messages = messages;
+        this.answerer = answerer;
         this.notifier = notifier;
         this.workers = workers;
+        this.feedbackWorkers = feedbackWorkers;
     }
 
     @jakarta.annotation.PreDestroy
     void shutdown() {
         workers.shutdownNow();
+        if (feedbackWorkers != workers) {
+            feedbackWorkers.shutdownNow();
+        }
     }
 
     public boolean isEnabled() {
@@ -148,20 +151,7 @@ public class DingTalkRobotBridge {
      * filter caps each request; this keeps a scanner from making the 401 path free.
      */
     public boolean allowVerificationFailure(String remoteAddress) {
-        String key = remoteAddress == null ? "-" : remoteAddress;
-        ArrayDeque<Long> window = verifyFailureWindows.computeIfAbsent(key,
-                k -> new ArrayDeque<>());
-        long now = System.currentTimeMillis();
-        synchronized (window) {
-            while (!window.isEmpty() && now - window.peekFirst() > RATE_WINDOW_MS) {
-                window.pollFirst();
-            }
-            if (window.size() >= 20) {
-                return false;
-            }
-            window.addLast(now);
-            return true;
-        }
+        return gate.allowVerificationFailure(remoteAddress);
     }
 
     /** Package-private for the test; the same primitive DingTalk documents. */
@@ -206,7 +196,8 @@ public class DingTalkRobotBridge {
         if (!isEnabled()) {
             return Outcome.no("disabled");
         }
-        if (!allowed(message)) {
+        if (!gate.allowed(bridgeSettings.allowedConversations(),
+                message.conversationId(), message.senderStaffId())) {
             // Deliberately logs the identifiers (not the question): the operator needs the
             // conversationId/senderStaffId to fill allowed-conversations, and the address is
             // public anyway — the signature already proves the caller is DingTalk.
@@ -215,167 +206,57 @@ public class DingTalkRobotBridge {
                     message.conversationId(), message.senderStaffId());
             return Outcome.no("not-allowed");
         }
-        // Rate-limit BEFORE touching the dedupe map: otherwise a valid-signature caller can
-        // grow seenMessages without limit while the rate window (correctly) rejects them.
-        if (!withinRate(message)) {
+        if (!gate.withinRate(message.conversationId(),
+                bridgeSettings.rateLimitPerMinute())) {
             log.info("DingTalk question throttled: conversationId={}", message.conversationId());
+            sendFeedback(message, "ai.bridge.rateLimited");
             return Outcome.no("rate-limited");
         }
-        if (message.messageId() != null
-                && seenMessages.putIfAbsent(message.messageId(), System.currentTimeMillis()) != null) {
+        if (gate.duplicate(message.messageId())) {
             log.debug("DingTalk retry ignored: msgId={}", message.messageId());
             return Outcome.no("duplicate");
         }
-        trimSeen();
         try {
             workers.submit(() -> answer(message));
         } catch (RejectedExecutionException e) {
             log.warn("DingTalk bridge queue full; dropping one question");
+            sendFeedback(message, "ai.bridge.busy");
             return Outcome.no("busy");
         }
         return Outcome.yes();
     }
 
-    private boolean allowed(RobotMessage message) {
-        String configured = bridgeSettings.allowedConversations();
-        if (configured == null || configured.isBlank()) {
-            return false;
-        }
-        Set<String> ids = new java.util.HashSet<>();
-        Arrays.stream(configured.split(",")).map(String::trim).filter(s -> !s.isEmpty())
-                .forEach(ids::add);
-        return (message.conversationId() != null && ids.contains(message.conversationId()))
-                || (message.senderStaffId() != null && ids.contains(message.senderStaffId()));
+    private static boolean isSafeWebhook(String url) {
+        return url != null && url.startsWith("https://oapi.dingtalk.com/");
     }
 
-    private boolean withinRate(RobotMessage message) {
-        int limit = Math.max(1, bridgeSettings.rateLimitPerMinute());
-        String key = message.conversationId() == null ? "-" : message.conversationId();
-        ArrayDeque<Long> window = rateWindows.computeIfAbsent(key, k -> new ArrayDeque<>());
-        long now = System.currentTimeMillis();
-        synchronized (window) {
-            while (!window.isEmpty() && now - window.peekFirst() > RATE_WINDOW_MS) {
-                window.pollFirst();
-            }
-            if (window.size() >= limit) {
-                return false;
-            }
-            window.addLast(now);
-            return true;
+    private void sendFeedback(RobotMessage message, String key) {
+        String webhook = message.sessionWebhook();
+        if (!isSafeWebhook(webhook)) {
+            return;
         }
-    }
-
-    private void trimSeen() {
-        long cutoff = System.currentTimeMillis() - MAX_SKEW_MS;
-        if (seenMessages.size() > SEEN_RETENTION) {
-            seenMessages.entrySet().removeIf(entry -> entry.getValue() < cutoff);
-        }
-        // The window maps are keyed by caller/ip: prune empty and expired deques so a scanner
-        // cannot grow them indefinitely.
-        if (rateWindows.size() > 512) {
-            purgeWindows(rateWindows);
-        }
-        if (verifyFailureWindows.size() > 512) {
-            purgeWindows(verifyFailureWindows);
-        }
-    }
-
-    private static void purgeWindows(Map<String, ArrayDeque<Long>> windows) {
-        long cutoff = System.currentTimeMillis() - RATE_WINDOW_MS;
-        windows.entrySet().removeIf(entry -> {
-            ArrayDeque<Long> window = entry.getValue();
-            synchronized (window) {
-                while (!window.isEmpty() && window.peekFirst() < cutoff) {
-                    window.pollFirst();
+        try {
+            feedbackWorkers.submit(() -> {
+                try {
+                    notifier.deliverQuiet(webhook, AlertWebhookFormat.DING_TALK, null,
+                            answerer.localize(key));
+                } catch (RuntimeException e) {
+                    log.warn("DingTalk feedback dispatch failed: {}", e.toString());
                 }
-                return window.isEmpty();
-            }
-        });
-    }
-
-    /**
-     * Write-capable tools are never offered or executed on this path: control/draft/update
-     * covers every mutating tool the registry exposes today (the update_* family changes
-     * project parameters); read-only tools all keep other names.
-     */
-    static boolean readOnlyTool(String name) {
-        String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
-        return !lower.startsWith("control") && !lower.startsWith("draft")
-                && !lower.startsWith("update");
+            });
+        } catch (RejectedExecutionException e) {
+            log.debug("DingTalk feedback queue full; notice dropped");
+        }
     }
 
     private void answer(RobotMessage message) {
-        StringBuilder out = new StringBuilder();
-        boolean[] writeAttempted = {false};
-        try {
-            AccessGuard actor = AccessGuard.of(
-                    "dingtalk:" + (message.senderStaffId() == null
-                            ? "anonymous" : message.senderStaffId()), UserRole.VIEWER);
-            assistant.askWithToolFilter(actor, "zh",
-                    new SupportChatRequest(message.text(), List.of()),
-                    new SupportSink() {
-                        @Override
-                        public void delta(String chunk) {
-                            out.append(chunk);
-                        }
-
-                        @Override
-                        public void tool(String callId, String name, String labelKey,
-                                         ToolState state) {
-                            // Progress is a UI concern; the chat answer is the final text.
-                        }
-
-                        @Override
-                        public void draft(DraftView draft) {
-                            writeAttempted[0] = true;
-                        }
-
-                        @Override
-                        public void action(ActionView action) {
-                            writeAttempted[0] = true;
-                        }
-
-                        @Override
-                        public void error(String messageKey) {
-                            out.setLength(0);
-                            out.append(localize(messageKey));
-                        }
-
-                        @Override
-                        public void error(String messageKey, String detail) {
-                            out.setLength(0);
-                            out.append(localize(messageKey));
-                            if (detail != null && !detail.isBlank()) {
-                                out.append("（").append(detail).append('）');
-                            }
-                        }
-
-                        @Override
-                        public void done() {
-                        }
-                    }, () -> false, DingTalkRobotBridge::readOnlyTool);
-        } catch (RuntimeException e) {
-            log.warn("DingTalk bridge answer failed: {}", e.toString());
-            out.setLength(0);
-            out.append(localize("ai.bridge.failed"));
-        }
-        String text = out.toString().trim();
-        if (writeAttempted[0]) {
-            text = text.isEmpty() ? localize("ai.bridge.writeBlocked")
-                    : text + "\n" + localize("ai.bridge.writeBlocked");
-        }
-        if (text.isEmpty()) {
-            text = localize("ai.bridge.empty");
-        }
-        if (text.length() > MAX_REPLY_CHARS) {
-            text = text.substring(0, MAX_REPLY_CHARS) + "…";
-        }
+        String text = answerer.answer("dingtalk", message.senderStaffId(), message.text());
         if (message.sessionWebhook() == null) {
             return;
         }
         // The signature only covers the timestamp header, not the body: without this check a
         // captured (timestamp, sign) pair could make Jync POST the answer to an arbitrary URL.
-        if (!message.sessionWebhook().startsWith("https://oapi.dingtalk.com/")) {
+        if (!isSafeWebhook(message.sessionWebhook())) {
             log.warn("DingTalk reply refused: sessionWebhook is not a DingTalk address");
             return;
         }
@@ -387,9 +268,5 @@ public class DingTalkRobotBridge {
         } catch (RuntimeException e) {
             log.warn("DingTalk reply dispatch failed: {}", e.toString());
         }
-    }
-
-    private String localize(String key) {
-        return messages.getMessage(key, null, Locale.SIMPLIFIED_CHINESE);
     }
 }

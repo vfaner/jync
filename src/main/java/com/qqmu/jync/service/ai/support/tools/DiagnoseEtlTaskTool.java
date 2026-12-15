@@ -21,7 +21,7 @@ import com.qqmu.jync.repository.EtlRunRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.etl.EtlCheckpointStore;
 import com.qqmu.jync.service.etl.EtlProgressStore;
@@ -42,7 +42,7 @@ import tools.jackson.databind.JsonNode;
  * row counts and timestamps answer the liveness question without carrying business data.
  */
 @Component
-public class DiagnoseEtlTaskTool implements SupportTool {
+public class DiagnoseEtlTaskTool implements ReadOnlyTool {
 
     private static final int MAX_RESULT_DETAIL = 300;
     private static final int MAX_RUNS = 20;

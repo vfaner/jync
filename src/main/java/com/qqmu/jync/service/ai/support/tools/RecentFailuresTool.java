@@ -15,7 +15,7 @@ import com.qqmu.jync.model.Project;
 import com.qqmu.jync.repository.ChangeLogRepository;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 
 import tools.jackson.databind.JsonNode;
@@ -29,7 +29,7 @@ import tools.jackson.databind.JsonNode;
  * reads that history, capped at twenty rows and one week, and never the successful traffic.
  */
 @Component
-public class RecentFailuresTool implements SupportTool {
+public class RecentFailuresTool implements ReadOnlyTool {
 
     static final int DEFAULT_HOURS = 24;
     static final int MAX_HOURS = 168;

@@ -9,7 +9,7 @@ import org.springframework.boot.SpringBootVersion;
 import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.config.DeploymentMode;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.version.VersionInfo;
 import com.qqmu.jync.service.version.VersionService;
@@ -29,7 +29,7 @@ import tools.jackson.databind.JsonNode;
  * prompt forbids claiming an upgrade happened.
  */
 @Component
-public class RuntimeInfoTool implements SupportTool {
+public class RuntimeInfoTool implements ReadOnlyTool {
 
     private final VersionService versions;
 

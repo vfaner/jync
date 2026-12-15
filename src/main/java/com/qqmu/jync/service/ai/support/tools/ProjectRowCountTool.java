@@ -13,7 +13,7 @@ import com.qqmu.jync.model.Project;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.service.TablePreviewService;
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.auth.Ownership;
 import tools.jackson.databind.JsonNode;
@@ -27,7 +27,7 @@ import tools.jackson.databind.JsonNode;
  * the quota counts scans, not questions.
  */
 @Component
-public class ProjectRowCountTool implements SupportTool {
+public class ProjectRowCountTool implements ReadOnlyTool {
 
     static final int MAX_SCANS_PER_CONVERSATION = 3;
     static final long CACHE_TTL_MS = 60_000L;

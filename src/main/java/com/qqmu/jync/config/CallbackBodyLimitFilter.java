@@ -15,8 +15,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * Caps the body of the public DingTalk callback: the signature check happens after Jackson
- * has already parsed the JSON, so an unauthenticated caller could otherwise make the node
+ * Caps the body of the public chat-bot callbacks (DingTalk/Feishu): the signature check happens
+ * after the request body is read, so an unauthenticated caller could otherwise make the node
  * buffer arbitrary payloads. 64 KB is far above any real robot message.
  */
 @Component
@@ -24,7 +24,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 public class CallbackBodyLimitFilter extends OncePerRequestFilter {
 
     static final long MAX_BYTES = 64L * 1024;
-    private static final String CALLBACK_PREFIX = "/api/integrations/dingtalk/";
+    private static final String CALLBACK_PREFIX = "/api/integrations/";
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {

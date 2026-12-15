@@ -30,7 +30,11 @@ import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.service.connection.DataSourceManager;
+import com.qqmu.jync.dto.meta.DatabaseMeta;
+import com.qqmu.jync.dto.meta.IndexMeta;
 import com.qqmu.jync.service.converter.GenericSqlDialect;
+import com.qqmu.jync.service.converter.KingbaseDialect;
+import com.qqmu.jync.service.metadata.PostgresMetadataReader;
 import com.qqmu.jync.service.metadata.MetadataReader;
 import com.qqmu.jync.service.sync.SyncContext;
 import com.qqmu.jync.service.sync.SyncStateWriter;
@@ -73,7 +77,8 @@ class KingbaseSyslogicalOutputIT {
                     "DROP PUBLICATION IF EXISTS jync_sys_it_pub",
                     "DROP TABLE IF EXISTS t",
                     "DROP TABLE IF EXISTS jync_sys_t",
-                    "DROP TABLE IF EXISTS jync_sys_u"}) {
+                    "DROP TABLE IF EXISTS jync_sys_u",
+                    "DROP TABLE IF EXISTS jync_partial_t"}) {
                 try {
                     st.execute(sql);
                 } catch (SQLException ignored) {
@@ -128,12 +133,14 @@ class KingbaseSyslogicalOutputIT {
                 .build();
         SyncProperties properties = new SyncProperties();
         properties.getCdc().getPg().setGroupCommit(false);
+        properties.getCdc().getPg().setBatchSize(100);
         Project project = new Project();
         project.setId(1L);
         project.setName("kb-syslogical");
         CdcPositionStore positionStore = mock(CdcPositionStore.class);
         DataSourceManager dsm = mock(DataSourceManager.class);
         when(dsm.getConnection(any())).thenAnswer(inv -> source());
+        when(dsm.openFreshConnection(any())).thenAnswer(inv -> source());
         return new PgLogicalCdcConsumer(project,
                 mock(SyncLockService.LockHandle.class), ctx, positionStore,
                 mock(CdcBaselineService.class), mock(SyncTaskStore.class),
@@ -254,4 +261,131 @@ class KingbaseSyslogicalOutputIT {
             }
         }
     }
+    @Test
+    void partialUniqueIndexPredicateIsReadAndRecreatedOnKingbase() throws Exception {
+        try (Connection conn = source(); Statement st = conn.createStatement()) {
+            cleanSource(conn);
+            st.execute("CREATE TABLE jync_partial_t (id BIGINT PRIMARY KEY,"
+                    + " apply_id BIGINT, deleted BOOLEAN)");
+            st.execute("CREATE UNIQUE INDEX jync_partial_uq ON jync_partial_t (apply_id)"
+                    + " WHERE deleted = false");
+
+            PostgresMetadataReader metadata = new PostgresMetadataReader();
+            IndexMeta index = metadata.readTable(conn, "public", "jync_partial_t")
+                    .secondaryIndexes().stream()
+                    .filter(i -> i.getName().equalsIgnoreCase("jync_partial_uq"))
+                    .findFirst().orElseThrow();
+            assertThat(index.isUnique()).isTrue();
+            assertThat(index.getPredicate()).isNotBlank().contains("deleted");
+
+            String ddl = new KingbaseDialect().getCreateIndexSql(index, "public",
+                    "jync_partial_t");
+            assertThat(ddl).contains("WHERE").contains("deleted");
+
+            // Drop and recreate through Jync's generated DDL: the WHERE predicate must
+            // survive rather than becoming a stricter full unique index.
+            st.execute("DROP INDEX jync_partial_uq");
+            st.execute(ddl);
+            IndexMeta recreated = metadata.readTable(conn, "public", "jync_partial_t")
+                    .secondaryIndexes().stream()
+                    .filter(i -> i.isUnique() && i.getColumns().stream()
+                            .anyMatch(c -> c.equalsIgnoreCase("apply_id")))
+                    .findFirst().orElseThrow();
+            assertThat(recreated.getPredicate()).isNotBlank().contains("deleted");
+        } finally {
+            try (Connection conn = source()) {
+                cleanSource(conn);
+            }
+        }
+    }
+
+    @Test
+    void kingbaseSystemExtensionObjectsAreFilteredFromMetadata() throws Exception {
+        try (Connection conn = source()) {
+            PostgresMetadataReader metadata = new PostgresMetadataReader();
+            List<String> views = metadata.listViewNames(conn, "public");
+            List<String> routines = metadata.listProcedureNames(conn, "public");
+            assertThat(views).doesNotContain("sys_stat_statements",
+                    "sys_stat_statements_all");
+            assertThat(routines).doesNotContain("sys_stat_statements",
+                    "sys_stat_statements_all", "sys_stat_statements_reset",
+                    "sys_stat_statements_limit_len");
+
+            // A config saved before this filter (or created by selecting all objects)
+            // still lists them: the metadata pass must skip them and mark them unreadable
+            // so change detection never mistakes the skip for a source DROP.
+            DatabaseMeta pass = metadata.readAll(conn, "public", List.of(),
+                    List.of("sys_stat_statements", "sys_stat_statements_all"),
+                    List.of("sys_stat_statements_reset"), true, true);
+            assertThat(pass.getViews()).isEmpty();
+            assertThat(pass.getProcedures()).isEmpty();
+            assertThat(pass.getUnreadableViews())
+                    .contains("SYS_STAT_STATEMENTS", "SYS_STAT_STATEMENTS_ALL");
+            assertThat(pass.getUnreadableProcedures())
+                    .contains("SYS_STAT_STATEMENTS_RESET");
+        }
+    }
+
+    @Test
+    void kingbaseSyslogicalBackendIsRecycledBeforeThePluginCallbackListOverflows()
+            throws Exception {
+        try (Connection conn = source(); Statement st = conn.createStatement()) {
+            cleanSource(conn);
+            st.execute("CREATE TABLE t (id BIGINT PRIMARY KEY, name VARCHAR(64))");
+            st.execute("CREATE PUBLICATION jync_pub_1 FOR TABLE t");
+            st.execute("SELECT pg_create_logical_replication_slot('jync_1',"
+                    + " 'syslogical_output')");
+            try (PreparedStatement ins = conn.prepareStatement(
+                    "INSERT INTO t VALUES (?, ?)")) {
+                for (int i = 0; i < 650; i++) {
+                    ins.setLong(1, i);
+                    ins.setString(2, "row-" + i);
+                    ins.executeUpdate();
+                }
+            }
+        }
+        try (Connection h2 = target(); Statement st = h2.createStatement()) {
+            st.execute("DROP ALL OBJECTS");
+            st.execute("CREATE TABLE t (id BIGINT PRIMARY KEY, name VARCHAR(64))");
+        }
+        MetadataReader reader = mock(MetadataReader.class);
+        when(reader.readTable(any(), anyString(), anyString())).thenReturn(ordersMeta());
+        PgLogicalCdcConsumer consumer = consumer(reader);
+        try (Connection probe = source()) {
+            consumer.resolvePluginIfNeeded(probe, "jync_1");
+        }
+        try {
+            Connection first = consumer.syslogicalSourceConnection();
+            boolean recycled = false;
+            for (int cycle = 0; cycle < 40; cycle++) {
+                Connection current = consumer.syslogicalSourceConnection();
+                if (current != first) {
+                    recycled = true;
+                }
+                consumer.drain(current, "jync_1");
+                try (Connection h2 = target(); Statement st = h2.createStatement();
+                     ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM t")) {
+                    rs.next();
+                    if (rs.getInt(1) == 650) {
+                        break;
+                    }
+                }
+            }
+            // The first backend handled six peeks and stopped cleanly before KingbaseES's
+            // relcache callback list overflowed; the next cycle gets a fresh backend.
+            assertThat(recycled).isTrue();
+            assertThat(first.isClosed()).isTrue();
+        } finally {
+            consumer.closeSyslogicalSource();
+            try (Connection c = source()) {
+                cleanSource(c);
+            }
+        }
+        try (Connection h2 = target(); Statement st = h2.createStatement();
+             ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM t")) {
+            rs.next();
+            assertThat(rs.getInt(1)).isEqualTo(650);
+        }
+    }
+
 }

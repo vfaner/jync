@@ -12,7 +12,7 @@ import com.qqmu.jync.model.Project;
 import com.qqmu.jync.service.auth.Ownership;
 import com.qqmu.jync.service.ProjectService;
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.auth.AccessGuard;
 import com.qqmu.jync.service.cdc.CdcOperationsService;
@@ -32,7 +32,7 @@ import tools.jackson.databind.JsonNode;
  * at all, is refused as defence in depth.
  */
 @Component
-public class CdcProbeTool implements SupportTool {
+public class CdcProbeTool implements ReadOnlyTool {
 
     /** Two probe runs per conversation: one to look, one to re-check after a fix. */
     static final int MAX_PROBES = 2;

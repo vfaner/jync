@@ -157,6 +157,28 @@ class OwnerConfigRoundTripTest {
                 .isEqualTo("false");
     }
 
+    @Test
+    void chatRobotSecretsNeverEnterOrLeaveAPackage() {
+        saveSetting("ai.bridge.enabled", "true");
+        saveSetting("ai.bridge.app-secret", "enc:dingtalk-secret");
+        saveSetting("ai.feishu-bridge.enabled", "true");
+        saveSetting("ai.feishu-bridge.app-secret", "enc:feishu-secret");
+        saveSetting("ai.feishu-bridge.verification-token", "enc:verify");
+        saveSetting("ai.feishu-bridge.encrypt-key", "enc:encrypt");
+
+        byte[] pkg = exportService.build(PASSPHRASE, false).bytes();
+        List<String> packagedKeys = reader.read(pkg, PASSPHRASE).systemSettings().stream()
+                .map(ConfigPackageDtos.SystemSettingDto::key)
+                .toList();
+
+        assertThat(packagedKeys)
+                .contains("ai.bridge.enabled", "ai.feishu-bridge.enabled")
+                .doesNotContain("ai.bridge.app-secret",
+                        "ai.feishu-bridge.app-secret",
+                        "ai.feishu-bridge.verification-token",
+                        "ai.feishu-bridge.encrypt-key");
+    }
+
     // --- helpers ------------------------------------------------------------------------
 
     private void saveSetting(String key, String value) {

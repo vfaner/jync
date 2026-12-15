@@ -19,7 +19,7 @@ import com.qqmu.jync.repository.MigrationConnectionRepository;
 import com.qqmu.jync.repository.MigrationRunRepository;
 import com.qqmu.jync.repository.MigrationTaskRepository;
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.migration.MigrationTaskService;
 
@@ -36,7 +36,7 @@ import tools.jackson.databind.JsonNode;
  * and the opaque options JSON.
  */
 @Component
-public class DiagnoseMigrationTool implements SupportTool {
+public class DiagnoseMigrationTool implements ReadOnlyTool {
 
     private static final int MAX_RESULT_DETAIL = 300;
     private static final int MAX_RUNS = 20;

@@ -42,6 +42,12 @@ public class SupportToolRegistry {
         return definitions(null);
     }
 
+    /** True only when the named tool is registered and explicitly declared read-only. */
+    public boolean isReadOnly(String name) {
+        SupportTool tool = name == null ? null : tools.get(name);
+        return tool != null && tool.readOnly();
+    }
+
     /** Role-filtered schema list: admin-only tools are invisible to other roles. */
     public List<Map<String, Object>> definitions(
             com.qqmu.jync.service.auth.AccessGuard actor) {

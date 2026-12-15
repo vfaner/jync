@@ -80,10 +80,10 @@
                         <td th:with="run=${lastRuns.get(wf.id)}">
                             <span th:if="${run == null}" class="muted">—</span>
                             <span th:if="${run != null}" class="badge"
-                                  th:classappend="${run.status.name() == 'SUCCESS'} ? 'badge-ok'
-                                                : (${run.status.name() == 'RUNNING'} ? 'badge-brand'
-                                                : (${run.status.name() == 'CANCELED'} ? 'badge-warn' : 'badge-danger'))"
-                                  th:text="#{${'wf.status.' + run.status.name()}}">—</span>
+                                  th:classappend="${run.statusOrDefault.name() == 'SUCCESS'} ? 'badge-ok'
+                                                : (${run.statusOrDefault.name() == 'RUNNING'} ? 'badge-brand'
+                                                : (${run.statusOrDefault.name() == 'CANCELED'} ? 'badge-warn' : 'badge-danger'))"
+                                  th:text="#{${'wf.status.' + run.statusOrDefault.name()}}">—</span>
                             <span class="small muted" th:if="${run != null and run.startedAt != null}"
                                   th:text="${#temporals.format(run.startedAt, 'MM-dd HH:mm:ss')}">—</span>
                         </td>

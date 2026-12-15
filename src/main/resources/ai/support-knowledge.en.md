@@ -136,7 +136,7 @@ above that it is skipped.
 
 ## What a full load actually does
 - MySQL 5.7 source table comments (Gitee #IL270F): Connector/J does not populate getTables().REMARKS for 5.7 servers (column comments are fine, 8.0 is fine); the reader falls back to information_schema.TABLES.TABLE_COMMENT when REMARKS is blank (one schema-wide read, 5-minute cache). For "table comments sometimes missing" reports, ask for the source version and whether the comment is an empty string.
-- Why baselines run one table at a time by default: sync.max-concurrent-tables defaults to 1 (conservative: FK waves parent-first, pool seats, source read pressure); intra-table parallelism is sync.full-load-parallelism (default 2, key-range workers). When a user wants tables in parallel: read current values with system_params, propose a concurrency (start at 4, cap 8) and check the pool with pool >= 1 + tables x parallelism + 1-2 spare, raising sync.max-pool-size in the same recommendation when needed; issue the update_system_params confirmation card — it applies immediately after the click, no restart. Parallelism never costs correctness: CDC projects anchor the log position per table before reading and replay the in-between changes; FK waves still order parents first; on sources shared with production keep concurrency <= 2-4 and off-peak. Small tables (<= sync.small-table-fast-path-rows, default 50k) take the single-pass fast path, which combines well with table concurrency.
+- **Full loads run concurrent tables by default**: sync.max-concurrent-tables defaults to 2 (bounded by the connection pool, FK waves and source read pressure); intra-table workers are sync.full-load-parallelism (default 4, key-range workers, also pool-capped). When a user wants to tune it: read current values with system_params, propose a concurrency (typically 2-4, cap 8) and check the pool with pool >= 1 + tables x parallelism + 1-2 spare, raising sync.max-pool-size in the same recommendation when needed; issue the update_system_params confirmation card — it applies immediately after the click, no restart. Parallelism never costs correctness: CDC projects anchor the log position per table before reading and replay the in-between changes; FK waves still order parents first; on sources shared with production or a 2C4G host lower to parallelism 2 and tables 1-2 and off-peak. Small tables (<= sync.small-table-fast-path-rows, default 50k) take the single-pass fast path, which combines well with table concurrency.
 
 - A full load is not a comparison or a watermark probe: Jync reads the whole source table and
   upserts it into the target, recording the watermark as a side effect; later incremental
@@ -199,15 +199,43 @@ above that it is skipped.
   ceiling; segmentation is unchanged on a healthy heap.
 - Changing the strategy, cursor column or table list re-initialises those tables.
 
+## Are sequence / auto-increment values replicated in real time?
+
+- **No — sequence current values are not replicated in real time.** Full load and CDC
+  replicate table rows. The target's sequence/identity generator is advanced once after a
+  full load to at least the largest loaded key (PostgreSQL/Kingbase SERIAL/IDENTITY use
+  `setval` raised to `MAX(id)` without lowering an already-higher target sequence;
+  SQL Server uses `DBCC CHECKIDENT`; Oracle-family targets use their dialect; MySQL
+  auto-increment columns advance automatically with explicit key inserts).
+- During CDC the source row's key value is written as-is, but later source `nextval()`
+  calls do not advance the target sequence, so the two "last value"s can drift apart
+  (especially with rolled-back transactions, deletes or cached pre-allocations). This does
+  not matter for a read-only target.
+- If the target application also inserts through that sequence, align the target sequence
+  to the source's current value before cutover (Kingbase/PostgreSQL example:
+  `SELECT setval(pg_get_serial_sequence('schema.table','id'), <source last_value>, true);`)
+  or leave enough headroom above target `MAX(id)` to avoid duplicate-key errors. Never
+  lower the target sequence below the largest key already synced while CDC is still
+  writing. The task detail action bar also has an "Align sequences" button (shown when the
+  source and target are both PostgreSQL-family): it advances every auto-increment column of
+  the selected tables to the source's current value, only forwards and never lowers, and
+  does not modify table data — run it manually before cutover or at low frequency. The
+  source account needs permission to read sequences and the target account needs `setval`
+  permission; fan-out only aligns the primary target, and other database families need
+  manual alignment with their own sequence SQL.
+- KingbaseES `test_decoding` prints sequence `nextval()` activity as a no-op line such as
+  `table public.xxx_id_seq:`. Jync ignores these silently (DEBUG only); they are not data
+  loss or decode failures.
+
 ## Tuning a full load
 
 Useful sync.* settings (restart to apply):
 - full-load-batch-size: 2000 (1000–5000). Rows per commit; larger means fewer commits, more
   rollback and memory.
 - full-load-fetch-size: 2000 (1000–5000). Source result batch; lower it for wide fields.
-- full-load-parallelism: 2 (1–4). Workers per table; 1→2 gains most.
+- full-load-parallelism: 4 by default (pool-capped), range 1–4; workers per table, 1→2 gains most.
 - chunk-size: 100000 (50k–200k). Rows per chunk and the most a crash re-reads; 0 disables it.
-- max-concurrent-tables: 1 (tables sequential). Libraries with dozens of tables benefit from 2-4; tables load in foreign-key waves and stay bounded by the connection pool. small-table-fast-path-rows: 50000; keyed tables at or below the approximate row count skip sampling and per-chunk checkpoints for one streamed pass (a retry replays the whole table). Both, like full-load-parallelism, are hot-tunable through the AI confirmation card in the system performance parameters.
+- max-concurrent-tables: 2 by default (tables load in foreign-key waves and stay bounded by the connection pool; set 1-2 on shared boards or 2C4G hosts). small-table-fast-path-rows: 50000; keyed tables at or below the approximate row count skip sampling and per-chunk checkpoints for one streamed pass (a retry replays the whole table). Both, like full-load-parallelism, are hot-tunable through the AI confirmation card in the system performance parameters.
 - MySQL-family empty targets use `LOAD DATA` by default (the server needs `local_infile=ON`; failures fall back to batched INSERT). The segment budget is `sync.mysql-load-data-segment-bytes` (default 64MB; 0 means row count only) and no longer tracks the CDC memory setting.
 - Oracle connections automatically set `defaultRowPrefetch=500` and a statement cache (`sync.oracle-statement-cache-size`, default 200). Raise the cache when a project has many tables; memory grows with the entry count.
 A 10M-row table took about 40 seconds in our test (~250k rows/s). Row width, indexes, network,
@@ -471,7 +499,8 @@ multi-instance startups are deduplicated by the execution lease).
 - The position is the LSN; a replication slot retaining more than 4GiB of WAL raises a panel alert.
 - PostgreSQL can invalidate a slot (`wal_status=lost`, `restart_lsn` NULL) when the consumer is down too long, `max_slot_wal_keep_size` or disk pressure discards its WAL, or a standby promotion/restore loses it. `can no longer get changes from replication slot ... has been invalidated` means the WAL is unrecoverable and the slot cannot resume: drop it and rebuild the baseline. New builds drop the invalid slot during the rebuild; older builds need `pg_drop_replication_slot('<name>')` first.
 - By default every `sync.cdc.pg.idle-flush-ms` (30 s, 0 disables) an empty peek advances the slot to the flush LSN captured just before it, so a low-write source does not retain WAL forever; an invalidated slot still needs a fresh baseline.
-- KingbaseES ships its own binary output plugin `syslogical_output` (protocol v1 equivalent to pgoutput, supporting publications and `pg_logical_slot_peek_binary_changes`). A KingbaseES source shows the capture strategy as "KingbaseES logical CDC" while reusing the PG logical decoding engine underneath; its decoding plugin can be test_decoding or syslogical_output. With the inherited default, first slot creation probes syslogical_output and falls back to test_decoding when unavailable/older; an existing slot keeps its plugin (switching requires a baseline rebuild). KingbaseES currently polls and does not use START_REPLICATION streaming; the CDC probe verifies Kingbase's own plugin as well.
+- PG-family built-in extension objects (for example KingbaseES `sys_stat_statements` or native PostgreSQL `pg_stat_statements` views/functions) are recognized via `pg_depend` extension membership and excluded from object listings and structure/baseline sync; a legacy selection that still lists them is skipped and marked unreadable (never treated as a source DROP). These system objects cannot normally be recreated on other databases and do not need syncing.
+- KingbaseES ships its own binary output plugin `syslogical_output` (protocol v1 equivalent to pgoutput, supporting publications and `pg_logical_slot_peek_binary_changes`). A KingbaseES source shows the capture strategy as "KingbaseES logical CDC" while reusing the PG logical decoding engine underneath; its decoding plugin can be test_decoding or syslogical_output. With the inherited default, first slot creation probes syslogical_output and falls back to test_decoding when unavailable/older; an existing slot keeps its plugin (switching requires a baseline rebuild). KingbaseES currently polls and does not use START_REPLICATION streaming; the CDC probe verifies Kingbase's own plugin as well. A KingbaseES syslogical_output kernel defect exhausts relcache callbacks after about nine peek calls on one backend (`out of relcacheCallbackList slots`); Jync uses a dedicated non-pooled source connection for syslogical_output and recycles it every six peeks.
 - A large column (TOASTed, typically text/bytea/json over 2 KB) that an UPDATE did not change is
   emitted by test_decoding as an `unchanged-toast-datum` placeholder — the logical stream has no real
   value. With the default `sync.cdc.pg.partial-lob-update=true`, a direct JDBC target gets a partial
@@ -484,6 +513,8 @@ multi-instance startups are deduplicated by the execution lease).
   that behaviour everywhere. The tally accumulates from this CDC consumer start; catch up with a
   single-table reload or a full load. If it recurs often, move the large column to a side table or
   switch that table to polling / a scheduled full load.
+
+- `APPLY_STRIKE_OUT` with `duplicate key value violates unique constraint`: Jync upserts by primary key, so a secondary/partial unique constraint or index conflict is not absorbed; compare source/target unique index definitions (on PostgreSQL/Kingbase check partial unique index `WHERE` predicates first), then look for duplicate target rows with another primary key or a source key-changing update (key-move may upsert the new key before deleting the old one). Align the index or remove the conflicting row, then retry/re-baseline; this is not a logical decoding plugin failure.
 
 ## SQL Server CDC prerequisites
 
@@ -1454,13 +1485,13 @@ like database passwords. Uses: AI drafts for procedure conversion and the floati
 - Probes and drafts call your endpoint and send procedure source; prefer a local endpoint. With no
   provider there is no external request; sync.ai.enabled=false removes the feature.
 
-## DingTalk robot read-only Q&A (chat entry)
+## DingTalk/Feishu robot read-only Q&A (chat entry)
 
 - Switch and credentials: configured on the system settings page (System settings -> Diagnostics & switches -> AI chat robot (DingTalk); stored in the metadata store with the AppSecret encrypted and echoed as a mask), falling back to `sync.ai.bridge.*` for anything never saved there; point the robot's message-receiving address in the DingTalk console at `POST /api/integrations/dingtalk/robot` (needs to be reachable from the internet; use HTTPS and a rate-limited reverse proxy). Group custom robots cannot receive messages - use an enterprise application robot.
 - Security: the endpoint is public and trusts only the DingTalk signature (failed verifications are throttled per source IP and the body is capped at 64 KB; the reply address must be a DingTalk official domain) (`timestamp` header + `Base64(HMAC-SHA256(timestamp + "\n" + appSecret))`, requests older than one hour are refused); `allowed-conversations` (conversationId or senderStaffId, comma-separated) empty means deny everyone - conversations must be explicitly allowed; at most `rate-limit-per-minute` questions per conversation per minute (default 6); each msgId is deduplicated within one node (DingTalk retries; in a multi-instance deployment a duplicate may be answered once by each node).
-- Read-only guarantee: questions run as a viewer, and the tool list is filtered again - `control_*` / `draft_*` / `update_*` write tools are invisible to this channel and will not execute even if the model names one; write-intent questions get a "do it on the Jync page" notice.
+- Read-only guarantee: questions run as a viewer, and the tool list is filtered by an explicit read-only capability marker (`ReadOnlyTool`) - write tools are invisible to this channel and will not execute even if the model names one; write-intent questions get a "do it on the Jync page" notice.
 - Interaction: DingTalk expects a fast acknowledgement; the callback answers 200 immediately and the answer is pushed back through `sessionWebhook` (plain text, truncated when long).
-- Requires an enabled AI provider; inbound traffic logs only refused conversation IDs and delivery failures - question text is never stored.
+- Feishu entry: configure App ID, App Secret, Verification Token, Encrypt Key, allowlist and rate limit under System settings -> Diagnostics & switches -> AI chat robot (Feishu) (stored in metadata; `sync.ai.bridge.feishu.*` supplies defaults); callback is `POST /api/integrations/feishu/robot`. Requires a Feishu self-built app bot with `im.message.receive_v1` subscribed and `im:message` permissions. With Encrypt Key set, callbacks are checked via `X-Lark-Signature` and AES-256-CBC decrypted; replies call only `https://open.feishu.cn/` using tenant_access_token. Throttled or busy questions receive a short notice; requires an enabled AI provider; inbound traffic logs only refused IDs and delivery failures - question text is never stored.
 
 ## AI daily ops digest (pushed to the notification channels)
 

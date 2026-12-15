@@ -37,6 +37,9 @@ public class ChangeLogDetailsLocalizer {
     // through untranslated.
     private static final Pattern CONSUMER_START_FAILED =
             Pattern.compile("^CDC consumer failed to start: (.+)$", Pattern.DOTALL);
+    /** A failed sync cycle summary: FAILED: N error(s) — first-reason (tables). */
+    private static final Pattern TASK_FAILED_SUMMARY =
+            Pattern.compile("^FAILED: (\\d+) error\\(s\\) — (.*)$", Pattern.DOTALL);
     private static final Pattern CONSUMER_STARTED =
             Pattern.compile("^(\\w+) consumer started$");
     private static final Pattern CONSUMER_STOPPED =
@@ -260,7 +263,20 @@ public class ChangeLogDetailsLocalizer {
 
     /** CDC/LogMiner/PG/SQLServer/YStream consumer lifecycle lines. */
     private String consumer(String details, Locale locale) {
-        Matcher m = CONSUMER_START_FAILED.matcher(details);
+        Matcher m = TASK_FAILED_SUMMARY.matcher(details);
+        if (m.matches()) {
+            String text = get(locale, "log.detail.task.failed", m.group(1), m.group(2));
+            if (text != null) {
+                return text;
+            }
+        }
+        if ("FAILED: no error detail".equals(details)) {
+            String text = get(locale, "log.detail.task.failedNoDetail");
+            if (text != null) {
+                return text;
+            }
+        }
+        m = CONSUMER_START_FAILED.matcher(details);
         if (m.matches()) {
             return get(locale, "log.detail.consumer.startFailed", m.group(1));
         }
@@ -401,7 +417,8 @@ public class ChangeLogDetailsLocalizer {
                 causeText = causeText + " " + hint;
             }
         }
-        if ("APPLY_STRIKE_OUT".equals(label) && isUniqueConstraintText(cause)) {
+        if ("APPLY_STRIKE_OUT".equals(label) && isUniqueConstraintText(cause)
+                && !cause.contains("目标唯一约束冲突")) {
             // 目标表的主键之外还有唯一约束时，ON CONFLICT (主键) 管不到它。
             // 这不是程序能安全自动处理的冲突（更新哪一行业务上并不确定），
             // 但至少要把排查方向直接写在用户看得到的地方。
@@ -443,6 +460,13 @@ public class ChangeLogDetailsLocalizer {
     }
 
     private String parkedCause(String cause, Locale locale) {
+        if (cause.startsWith("repeated PG failures: ")) {
+            String detail = cause.substring("repeated PG failures: ".length());
+            String sentence = get(locale, "log.detail.cdc.sentence.repeatedPg");
+            if (sentence != null) {
+                return sentence + (detail.isEmpty() ? "" : "：" + detail);
+            }
+        }
         Matcher m = CDC_TARGETED_REPAIR.matcher(cause);
         if (m.matches()) {
             String status = get(locale,

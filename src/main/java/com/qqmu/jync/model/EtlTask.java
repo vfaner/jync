@@ -70,6 +70,11 @@ public class EtlTask {
         return targetKind == null ? EtlTargetKind.JDBC : targetKind;
     }
 
+    /** Null on legacy rows; page templates read this instead of calling the enum name. */
+    public EtlWriteMode getWriteModeOrDefault() {
+        return writeMode == null ? EtlWriteMode.OVERWRITE : writeMode;
+    }
+
     /**
      * Non-null when this task is a member of a batch. The batch owns the source/target
      * connections and the schedule; this row keeps only its own extraction and load settings.

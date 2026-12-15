@@ -396,7 +396,7 @@ public class OpenApiController {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("nodeId", nodeRun.getNodeId());
             item.put("taskId", nodeRun.getTaskId());
-            item.put("status", nodeRun.getStatus().name());
+            item.put("status", nodeRun.getStatusOrDefault().name());
             item.put("error", nodeRun.getErrorMessage());
             item.put("startedAt", nodeRun.getStartedAt() == null
                     ? null : nodeRun.getStartedAt().toString());
@@ -614,7 +614,7 @@ public class OpenApiController {
         item.put("id", run.getId());
         item.put("workflowId", run.getWorkflowId());
         item.put("trigger", run.getTriggerType());
-        item.put("status", run.getStatus().name());
+        item.put("status", run.getStatusOrDefault().name());
         item.put("startedAt", run.getStartedAt() == null
                 ? null : run.getStartedAt().toString());
         item.put("finishedAt", run.getFinishedAt() == null

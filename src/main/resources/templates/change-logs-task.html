@@ -290,10 +290,10 @@
                                          ? #messages.msg('etl.run.trigger.' + run.triggerType) : '—'}">—</td>
                             <td>
                                 <span class="badge"
-                                      th:classappend="${run.status.name() == 'SUCCESS'} ? 'badge-ok'
-                                                    : (${run.status.name() == 'RUNNING'} ? 'badge-brand'
-                                                    : (${run.status.name() == 'CANCELED'} ? 'badge-warn' : 'badge-danger'))"
-                                      th:text="#{${'wf.status.' + run.status.name()}}">—</span>
+                                      th:classappend="${run.statusOrDefault.name() == 'SUCCESS'} ? 'badge-ok'
+                                                    : (${run.statusOrDefault.name() == 'RUNNING'} ? 'badge-brand'
+                                                    : (${run.statusOrDefault.name() == 'CANCELED'} ? 'badge-warn' : 'badge-danger'))"
+                                      th:text="#{${'wf.status.' + run.statusOrDefault.name()}}">—</span>
                             </td>
                             <td class="num">
                                 <a class="btn-icon"

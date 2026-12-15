@@ -245,17 +245,20 @@ public final class PgTestDecodingParser {
         int colonIdx = indexOfOutsideDoubleQuotes(trimmed, ':');
         if (colonIdx < 0) {
             // Sequence/system-object output from some PG-family servers/versions starts with
-            // "table " but carries no row operation. It is not a decodable row, and treating
-            // it as a decode failure turned sequence activity into parse-failure noise (and
-            // could park the project on a burst of it): classify as an unsupported non-row.
-            return SlotLine.row(ParsedChange.unsupportedEvent(
-                    "非表数据行（缺少表名分隔符，可能是序列/系统对象输出）: " + trimmed));
+            // "table " but carries no row operation. It is not a decodable row and nothing is
+            // lost by skipping it (Jync mirrors table rows, not sequence values): classify as
+            // ignorable so normal nextval() activity neither parks a project nor floods the
+            // WARN log once per minute per sequence.
+            return SlotLine.row(ParsedChange.ignorable(
+                    "序列/系统对象非数据行（缺少表名分隔符）: " + trimmed));
         }
         String qualified = trimmed.substring(6, colonIdx).trim();
         int opIdx = trimmed.indexOf(':', colonIdx + 1);
         if (opIdx < 0) {
-            return SlotLine.row(ParsedChange.unsupportedEvent(
-                    "非表数据行（缺少操作类型，可能是序列/系统对象输出）: " + trimmed));
+            // Observed on KingbaseES test_decoding: nextval() emits
+            // "table public.<name>_id_seq:" with no operation or payload.
+            return SlotLine.row(ParsedChange.ignorable(
+                    "序列/系统对象非数据行（缺少操作类型）: " + trimmed));
         }
         String opToken = trimmed.substring(colonIdx + 1, opIdx).trim().toUpperCase(Locale.ROOT);
         String payload = trimmed.substring(opIdx + 1).trim();
@@ -282,7 +285,7 @@ public final class PgTestDecodingParser {
             row = parseColumns(payload.substring(newIdx));
             if (oldImage == null || row == null) {
                 return SlotLine.row(ParsedChange.decodeFailure(
-                        "malformed UPDATE old/new image: " + payload));
+                        "test_decoding UPDATE 旧/新行数据格式异常：" + payload));
             }
         } else if (payload.startsWith(OLD_KEY_MARKER)) {
             // Old image without a new image: the segment we would parse as the new one
@@ -292,7 +295,7 @@ public final class PgTestDecodingParser {
             row = parseColumns(payload);
         }
         if (row == null) {
-            return SlotLine.row(ParsedChange.decodeFailure("malformed column payload: " + payload));
+            return SlotLine.row(ParsedChange.decodeFailure("test_decoding 列数据格式异常：" + payload));
         }
         // The old image needs no branch of its own: test_decoding prints the marker for a
         // column it did not modify, so a marker in the old image means the same column is a

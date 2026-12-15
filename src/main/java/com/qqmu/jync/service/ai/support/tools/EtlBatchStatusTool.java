@@ -18,7 +18,7 @@ import com.qqmu.jync.model.EtlTargetKind;
 import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.etl.EtlBatchService;
 import com.qqmu.jync.service.etl.EtlProgressStore;
@@ -35,7 +35,7 @@ import tools.jackson.databind.JsonNode;
  * <p>No extraction SQL, variable text or row data: names, timestamps and counts only.
  */
 @Component
-public class EtlBatchStatusTool implements SupportTool {
+public class EtlBatchStatusTool implements ReadOnlyTool {
 
     private static final int MAX_RUNS = 10;
     private static final int MAX_RESULT_DETAIL = 300;

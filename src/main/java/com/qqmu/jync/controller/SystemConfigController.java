@@ -57,6 +57,9 @@ public class SystemConfigController {
     /** 钉钉机器人接入设置（页面存储，回落 sync.ai.bridge.*）；可选以保持切片测试。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.ai.bridge.AiBridgeSettings aiBridgeSettings;
+    /** 飞书机器人接入设置（页面存储，回落 sync.ai.bridge.feishu.*）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.ai.bridge.FeishuBridgeSettings feishuBridgeSettings;
 
     public SystemConfigController(RequireHttpsResolver requireHttps,
                                   UpdateCheckResolver updateCheck,
@@ -107,6 +110,28 @@ public class SystemConfigController {
             model.addAttribute("bridgeSecretDisplay", "");
             model.addAttribute("bridgeAllowed", "");
             model.addAttribute("bridgeRate", 6);
+        }
+        if (feishuBridgeSettings != null) {
+            model.addAttribute("feishuBridgeEnabled", feishuBridgeSettings.enabled());
+            model.addAttribute("feishuBridgeAppId", feishuBridgeSettings.appId());
+            model.addAttribute("feishuBridgeAppSecretDisplay",
+                    feishuBridgeSettings.appSecretDisplay());
+            model.addAttribute("feishuBridgeVerificationTokenDisplay",
+                    feishuBridgeSettings.verificationTokenDisplay());
+            model.addAttribute("feishuBridgeEncryptKeyDisplay",
+                    feishuBridgeSettings.encryptKeyDisplay());
+            model.addAttribute("feishuBridgeAllowed",
+                    feishuBridgeSettings.allowedConversations());
+            model.addAttribute("feishuBridgeRate",
+                    feishuBridgeSettings.rateLimitPerMinute());
+        } else {
+            model.addAttribute("feishuBridgeEnabled", false);
+            model.addAttribute("feishuBridgeAppId", "");
+            model.addAttribute("feishuBridgeAppSecretDisplay", "");
+            model.addAttribute("feishuBridgeVerificationTokenDisplay", "");
+            model.addAttribute("feishuBridgeEncryptKeyDisplay", "");
+            model.addAttribute("feishuBridgeAllowed", "");
+            model.addAttribute("feishuBridgeRate", 6);
         }
         model.addAttribute("connectionDetailsLevel", connectionDetails.level().name());
         model.addAttribute("cryptoSuite", cryptoSuiteResolver != null
@@ -430,6 +455,45 @@ public class SystemConfigController {
                         previousAllowlist == null ? "" : previousAllowlist,
                         allowedConversations == null ? "" : allowedConversations.trim()));
         flash.addFlashAttribute("message", "msg.ai.bridge.saved");
+        return "redirect:/system-config";
+    }
+
+    /**
+     * 飞书机器人接入设置：页面保存的值覆盖 yml 默认值。AppSecret / Verification Token /
+     * Encrypt Key 落库前加密，页面只回显固定掩码；原样或留空提交保留已存值。
+     */
+    @PostMapping("/system-config/ai-feishu-bridge")
+    public String saveFeishuBridge(@RequestParam(defaultValue = "false") boolean enabled,
+                                   @RequestParam(required = false) String appId,
+                                   @RequestParam(required = false) String appSecret,
+                                   @RequestParam(required = false) String verificationToken,
+                                   @RequestParam(required = false) String encryptKey,
+                                   @RequestParam(required = false) String allowedConversations,
+                                   @RequestParam(defaultValue = "6") Integer rateLimitPerMinute,
+                                   HttpServletRequest request, RedirectAttributes flash) {
+        if (feishuBridgeSettings == null) {
+            flash.addFlashAttribute("error", "error.systemConfig.setting.invalid");
+            return "redirect:/system-config";
+        }
+        int rate = rateLimitPerMinute == null ? 6 : rateLimitPerMinute;
+        if (rate < 1 || rate > 60) {
+            flash.addFlashAttribute("error", "error.ai.feishuBridge.rate");
+            return "redirect:/system-config";
+        }
+        String previousAllowlist = feishuBridgeSettings.allowedConversations();
+        try {
+            feishuBridgeSettings.save(enabled, appId, appSecret, verificationToken,
+                    encryptKey, allowedConversations, rate);
+        } catch (IllegalArgumentException e) {
+            flash.addFlashAttribute("error", e.getMessage());
+            return "redirect:/system-config";
+        }
+        audit.record(AuditAction.SYSTEM_SETTING_SAVE,
+                AuditDetail.of("audit.detail.systemSettingSave", AuditOrigin.of(request),
+                        "ai.feishu-bridge.allowed-conversations",
+                        previousAllowlist == null ? "" : previousAllowlist,
+                        allowedConversations == null ? "" : allowedConversations.trim()));
+        flash.addFlashAttribute("message", "msg.ai.feishuBridge.saved");
         return "redirect:/system-config";
     }
 

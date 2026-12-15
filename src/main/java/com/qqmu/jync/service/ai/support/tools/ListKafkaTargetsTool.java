@@ -11,7 +11,7 @@ import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.kafka.KafkaTargetService;
 
@@ -22,7 +22,7 @@ import tools.jackson.databind.JsonNode;
  * assistant just like database hosts do; the model only needs names, contracts and flags.
  */
 @Component
-public class ListKafkaTargetsTool implements SupportTool {
+public class ListKafkaTargetsTool implements ReadOnlyTool {
 
     private static final int MAX_ROWS = 50;
 

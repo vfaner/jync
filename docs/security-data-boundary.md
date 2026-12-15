@@ -27,13 +27,14 @@ Jync 是自托管单体进程：业务数据只在「源库 → Jync 进程内�
 | `api.github.com` / `api.gitee.com` / `jync.qqmu.com/release-artifact.json` | 启动后与页面上的版本检查；官网清单只在 Release 没带 digest（如 Gitee 回退）时用于同版本精确比对 | **开启** | 仅 HTTPS GET 读取 Release 元数据或官网公开制品清单（version / sha256 / sizeBytes）；带固定 `User-Agent: jync-update-check`，不含业务数据、主机名或账号 | `APP_UPDATE_CHECK_ENABLED=false`（`app.update-check.enabled`） |
 | 管理员配置的告警 Webhook（钉钉 / 企业微信 / 飞书 / 通用 JSON） | 产生告警或恢复通知时，或工作流通知节点触发时（含节点级自定义 Webhook） | 关闭（地址为空） | 告警文本：项目名、表名、失败/积压摘要与计数；通知节点为模板渲染后的消息文本 | 清空告警地址，或停用告警；地址加密存储 |
 | 管理员配置的告警邮件（SMTP） | 产生告警或恢复通知且邮件通道开启时 | 关闭（未配置） | 与 Webhook 同口径的告警文本；SMTP 凭据只发往所配置的邮件服务器 | 关闭邮件通道或清空配置；凭据加密存储 |
-| AI 辅助端点（OpenAI 兼容 / Anthropic / 原生 Ollama） | 仅在**已配置提供方且界面启用**后，用户点击过程转换/诊断、在运维助手里提问、开启每日运维摘要后的定时汇总，或收到验签通过的钉钉机器人消息时 | 关闭（无提供方） | 待转换的存储过程/函数 SQL 文本与提示词；运维助手的问题与工具返回的最小字段（见 2.1）；每日摘要的计数与对象名事实（见 2.2）；钉钉问题原文；API Key 随请求头发往所配置的端点 | `SYNC_AI_ENABLED=false` 整体下线；或删除提供方配置；每日摘要另有 `sync.ai.digest-enabled`。纯内网可指向本机 Ollama（`http://127.0.0.1:11434`） |
+| AI 辅助端点（OpenAI 兼容 / Anthropic / 原生 Ollama） | 仅在**已配置提供方且界面启用**后，用户点击过程转换/诊断、在运维助手里提问、开启每日运维摘要后的定时汇总，或收到验签通过的钉钉/飞书机器人消息时 | 关闭（无提供方） | 待转换的存储过程/函数 SQL 文本与提示词；运维助手的问题与工具返回的最小字段（见 2.1）；每日摘要的计数与对象名事实（见 2.2）；钉钉/飞书问题原文；API Key 随请求头发往所配置的端点 | `SYNC_AI_ENABLED=false` 整体下线；或删除提供方配置；每日摘要另有 `sync.ai.digest-enabled`。纯内网可指向本机 Ollama（`http://127.0.0.1:11434`） |
 | 钉钉会话回发（`oapi.dingtalk.com`） | 钉钉机器人已启用且收到验签通过的回调后 | 关闭（未启用） | AI 助手的回答文本（简体中文，最长 3000 字）；回发地址只接受 `https://oapi.dingtalk.com/` | 关闭「系统配置 → AI 聊天机器人（钉钉）」开关，或设 `sync.ai.bridge.enabled=false`（回调返回 404） |
+| 飞书消息回复（`open.feishu.cn`） | 飞书机器人已启用且收到签名/Token 校验通过的回调后 | 关闭（未启用） | App ID/App Secret 换取 tenant_access_token；发送 AI 助手回答文本（简体中文，最长 3000 字）到会话；回复接口固定 `https://open.feishu.cn/` | 关闭「系统配置 → AI 聊天机器人（飞书）」开关，或设 `sync.ai.bridge.feishu.enabled=false`（回调返回 404） |
 | 源库、目标库、外部元数据库 | 同步、结构同步、ETL、CDC | 仅管理员配置的库 | 业务数据与 SQL | 不配置即不连接 |
 | Elasticsearch / OpenSearch / Easysearch 端点 | 专属迁移预检、索引发现与写入 | 仅管理员配置的端点 | 索引名、settings/mappings、文档内容 | 不创建专属连接即无访问 |
 | 企业统一认证网关（网关头模式 / 回调校验） | 已启用外部认证时 | 关闭 | 认证请求与身份头 | 使用本地登录；相关地址由环境变量配置 |
 
-明确没有的能力：无埋点、无崩溃上报、无远程日志、无 CDN、无外部字体；页面与静态资源全部随包分发。`https://github.com`、`https://gitee.com` 等链接只在用户点击时打开浏览器；默认安装（未配置告警 / AI / 钉钉机器人）下，程序自身的出网请求仅限上表的版本检查（含官网制品清单）。会话、审计与版本检查都不上传业务数据。
+明确没有的能力：无埋点、无崩溃上报、无远程日志、无 CDN、无外部字体；页面与静态资源全部随包分发。`https://github.com`、`https://gitee.com` 等链接只在用户点击时打开浏览器；默认安装（未配置告警 / AI / 钉钉机器人 / 飞书机器人）下，程序自身的出网请求仅限上表的版本检查（含官网制品清单）。会话、审计与版本检查都不上传业务数据。
 
 > 元数据库若换成远程 MySQL/PostgreSQL/Oracle，元数据（含 `enc:` 密文）会离开本机到该数据库，这是管理员选择的部署拓扑，不是隐式外发。
 
@@ -55,9 +56,9 @@ Jync 是自托管单体进程：业务数据只在「源库 → Jync 进程内�
 - `SYNC_AI_ENABLED=false`、或系统配置里关闭 AI 时，入口与接口都不可用（接口返回 200 的 `error.ai.disabled` SSE 事件），且不会产生任何出站请求。
 - `COUNT(*)` 类行数核对每次会话最多 3 次，同一 `(任务, 表)` 在 60 秒内复用上次结果，避免对生产库反复全表扫描。
 
-### 2.2 AI 运维摘要与钉钉机器人
+### 2.2 AI 运维摘要与钉钉/飞书机器人
 
-两者默认关闭，与同步链路解耦；配置与排障见 [AI 运维摘要与钉钉机器人](ai-ops.md)。
+三者默认关闭，与同步链路解耦；配置与排障见 [AI 运维摘要与钉钉/飞书机器人](ai-ops.md)。
 
 **每日运维摘要**（出站）：`sync.ai.digest-enabled=true` 后按 cron 汇总过去 24 小时的项目数、ERROR 任务的项目名、变更日志成功/失败计数与失败对象 Top 5、未恢复告警计数与主要条目、ETL 失败次数，交给 AI 端点写成摘要，再经**已配置的告警 Webhook / 邮件通道**发出。不含表内数据、SQL 原文、连接串与凭据；AI 不可用时直接发送上述原始事实。
 
@@ -71,7 +72,10 @@ Jync 是自托管单体进程：业务数据只在「源库 → Jync 进程内�
 | 白名单 | `conversationId` / `senderStaffId` 逗号分隔；**留空拒绝全部**，被拒 ID 写日志 |
 | 限流与去重 | 每会话每分钟 1–60 条（默认 6）；同一 `msgId` 只回答一次 |
 | 回发地址 | 只允许 `https://oapi.dingtalk.com/`，不接受报文里的任意 URL |
-| 权限 | 固定 VIEWER 身份；`control*` / `draft*` / `update*` 工具不下发也不执行，写操作只回提示 |
+| 权限 | 固定 VIEWER 身份；仅下发显式声明只读的工具，写工具不下发也不执行，写操作只回提示 |
+| 反馈 | 被限流或队列满时异步回一条简短提示，不静默丢弃 |
+
+**飞书机器人**（入站 + 出站）：公开入口 `POST /api/integrations/feishu/robot`，仅在启用时存在（否则 404）。配置 `Encrypt Key` 时校验 `X-Lark-Signature`（SHA-256 of timestamp + nonce + encryptKey + raw body）并解密 `encrypt`（AES-256-CBC）；校验 Verification Token；请求体 64 KB 上限、验签/Token 失败按来源 IP 限流、白名单默认拒绝、按会话限流与 event_id 去重；回复只调用固定 `https://open.feishu.cn/`。
 
 AppSecret 加密存储且不随配置包导出；回调不会把问题或回答写入审计，仅记录工具名、耗时与成败的 `AI_SUPPORT_ASK` 事件。
 
@@ -128,7 +132,7 @@ sync:
 ```
 
 1. 不配置告警 Webhook，或只指向内网告警网关。
-2. 需要 AI 能力时使用本机 Ollama；不需要则保持 `SYNC_AI_ENABLED=false`，菜单与接口一并消失。每日摘要保持 `sync.ai.digest-enabled=false`，钉钉机器人保持关闭（回调返回 404）。
+2. 需要 AI 能力时使用本机 Ollama；不需要则保持 `SYNC_AI_ENABLED=false`，菜单与接口一并消失。每日摘要保持 `sync.ai.digest-enabled=false`，钉钉/飞书机器人保持关闭（回调返回 404）。
 3. 应用内 HTTPS 使用自签证书或内部 CA 签发证书；续期离线完成。也可以继续由前置反向代理终止 TLS，Jync 只监听内网 HTTP。
 4. 防火墙只放行「Jync → 源库 / 目标库 / 元数据库」与管理员访问端口，其余出站全部拒绝。版本检查会静默失败，同步与页面功能不受影响。
 5. 需要离线升级时，把发行 jar 与 SHA-256 摘要带入内网；系统信息页的「检查更新」在无网时不可用，但可直接替换 jar 并重启。

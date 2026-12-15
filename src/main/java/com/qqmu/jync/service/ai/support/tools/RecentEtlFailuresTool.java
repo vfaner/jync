@@ -21,7 +21,7 @@ import com.qqmu.jync.repository.EtlRunRepository;
 import com.qqmu.jync.repository.EtlTaskFailureOwner;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.etl.EtlResultText;
 
@@ -34,7 +34,7 @@ import tools.jackson.databind.JsonNode;
  * history rows do not store their own error text.
  */
 @Component
-public class RecentEtlFailuresTool implements SupportTool {
+public class RecentEtlFailuresTool implements ReadOnlyTool {
 
     static final int DEFAULT_HOURS = 24;
     static final int MAX_HOURS = 168;

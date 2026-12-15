@@ -4683,6 +4683,7 @@ public class DataSyncService {
                                              boolean commitEachBatch)
             throws SQLException {
         WriteStats stats = new WriteStats();
+        boolean applyCleanser = !cleanser.isNoOp();
         int inBatch = 0;
         // A one-shot row is executed alone — its stream dies with the cursor — but it does
         // not have to be committed alone. Rows accumulate until the batch cadence or the
@@ -4721,7 +4722,9 @@ public class DataSyncService {
                     long read = System.nanoTime();
                     throughput.recordRead(read - mark);
 
-                    cleanser.apply(row);
+                    if (applyCleanser) {
+                        cleanser.apply(row);
+                    }
                     boolean immediate = false;
                     long rowBytes = 0L;
                     for (Object value : row.values()) {
@@ -4847,6 +4850,7 @@ public class DataSyncService {
                                               CopyLatch copyLatch, boolean stagingMode)
             throws SQLException {
         WriteStats stats = new WriteStats();
+        boolean applyCleanser = !cleanser.isNoOp();
         List<Map<String, Object>> buffered = new ArrayList<>(batchSize);
         List<Map<String, Object>> spare = new ArrayList<>(batchSize);
         Map<String, Object> row = newRow(spare);
@@ -4863,7 +4867,9 @@ public class DataSyncService {
             }
             long read = System.nanoTime();
             throughput.recordRead(read - mark);
-            cleanser.apply(row);
+            if (applyCleanser) {
+                cleanser.apply(row);
+            }
             if (streamedColumns) {
                 // The bulk row source needs plain values, and the plain batched fallback
                 // below has no immediate-execution path: materialize what fits the cap (a
@@ -5106,6 +5112,7 @@ public class DataSyncService {
                                               boolean commitEachBatch, CopyLatch copyLatch)
             throws SQLException {
         WriteStats stats = new WriteStats();
+        boolean applyCleanser = !cleanser.isNoOp();
         List<Map<String, Object>> buffered = new ArrayList<>(batchSize);
         List<Map<String, Object>> spare = new ArrayList<>(batchSize);
         Map<String, Object> row = newRow(spare);
@@ -5124,7 +5131,9 @@ public class DataSyncService {
             }
             long read = System.nanoTime();
             throughput.recordRead(read - mark);
-            cleanser.apply(row);
+            if (applyCleanser) {
+                cleanser.apply(row);
+            }
             if (streamedColumns) {
                 // The TSV needs plain values, and the batched fallback has no immediate-
                 // execution path: materialize what fits the cap (a one-shot is read
@@ -5668,6 +5677,7 @@ public class DataSyncService {
                                        CopyLatch copyLatch)
             throws SQLException {
         WriteStats stats = new WriteStats();
+        boolean applyCleanser = !cleanser.isNoOp();
         // One segment buffer instead of a per-row byte[] list; the UTF-8 encoder writes
         // directly into it from a reusable char[].
         ReusableByteArrayOutputStream rendered = new ReusableByteArrayOutputStream(64 * 1024);
@@ -5708,7 +5718,9 @@ public class DataSyncService {
             }
             long read = System.nanoTime();
             throughput.recordRead(read - mark);
-            cleanser.apply(row);
+            if (applyCleanser) {
+                cleanser.apply(row);
+            }
             // Materialize/spill BEFORE the cursor moves, even when COPY is already broken:
             // the fallback binds these values only at the next segment boundary, and a
             // one-shot stream is invalid by then. A replayable over-cap value needs no
@@ -5967,6 +5979,7 @@ public class DataSyncService {
         }
 
         WriteStats stats = new WriteStats();
+        boolean applyCleanser = !cleanser.isNoOp();
         // The existence probe is reached from the guarded replay path and from every
         // key-only conflict, and it is prepared once per copy pass rather than per row.
         // A keyless table has neither a key predicate nor a key conflict to resolve.
@@ -5996,7 +6009,9 @@ public class DataSyncService {
                     }
                     read = System.nanoTime();
                     throughput.recordRead(read - mark);
-                    cleanser.apply(row);
+                    if (applyCleanser) {
+                        cleanser.apply(row);
+                    }
                     // A row may bind twice (update then insert, or update again after a unique
                     // violation), so a streamed value must be replayable. The read policy
                     // spills for this path; this is a guard against a future policy

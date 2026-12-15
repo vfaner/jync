@@ -12,7 +12,7 @@ import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.ai.support.SupportArgs;
-import com.qqmu.jync.service.ai.support.SupportTool;
+import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.connection.ConnectionParams;
 
@@ -27,7 +27,7 @@ import tools.jackson.databind.JsonNode;
  * <p>Metadata only — host, port, account, password, URL and driver jar are never returned.
  */
 @Component
-public class ConnectionDetailsTool implements SupportTool {
+public class ConnectionDetailsTool implements ReadOnlyTool {
 
     private static final int MAX_PROJECTS = 20;
     private static final int MAX_PARAMS = 50;

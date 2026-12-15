@@ -1089,6 +1089,12 @@ public class ProjectController {
         // rendered there at all.
         model.addAttribute("isOracleTarget", target != null
                 && target.resolvedFamily() == DatabaseType.DialectFamily.ORACLE);
+        // PG-family sequence alignment is a pre-cutover helper (logical replication carries
+        // rows, not sequence positions); show the action only where it is implemented.
+        boolean sequenceAlignSupported = source != null && target != null
+                && source.resolvedFamily() == DatabaseType.DialectFamily.POSTGRES
+                && target.resolvedFamily() == DatabaseType.DialectFamily.POSTGRES;
+        model.addAttribute("sequenceAlignSupported", sequenceAlignSupported);
         // The staging merge stages in the TARGET database (the COPY/CTAS/MERGE syntax is the
         // target's), so the switch is rendered by target type, not source type. Native
         // PostgreSQL, KingbaseES (PostgreSQL compatibility mode), the MySQL family, native

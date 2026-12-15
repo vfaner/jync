@@ -51,7 +51,13 @@ class JavaKeyLiteralsExistInBothBundlesTest {
             // under ai.bridge.* in the bundles with different casing/shape), plus the audit
             // detail's setting-family name.
             "ai.bridge", "ai.bridge.enabled", "ai.bridge.app-key", "ai.bridge.app-secret",
-            "ai.bridge.allowed-conversations", "ai.bridge.rate-limit-per-minute");
+            "ai.bridge.allowed-conversations", "ai.bridge.rate-limit-per-minute",
+            // Feishu chat-bridge settings stored in system_setting (page labels live under
+            // ai.feishuBridge.* in the bundles, so the hyphenated storage keys are not keys).
+            "ai.feishu-bridge", "ai.feishu-bridge.enabled", "ai.feishu-bridge.app-id",
+            "ai.feishu-bridge.app-secret", "ai.feishu-bridge.verification-token",
+            "ai.feishu-bridge.encrypt-key", "ai.feishu-bridge.allowed-conversations",
+            "ai.feishu-bridge.rate-limit-per-minute");
 
     /**
      * Spring configuration property names, not message keys: the shared boolean-switch parse
