@@ -568,6 +568,16 @@ public class AlertConfigService {
                 && (config.getSmtpPort() < 1 || config.getSmtpPort() > 65535)) {
             throw new IllegalArgumentException("error.alert.email.port");
         }
+        // Validate addresses whenever present, even when the email channel is off — the
+        // page's save path does the same, so a hand-edited package cannot install a row
+        // that fails only when an alert finally tries to send.
+        if (trimToNull(config.getEmailFrom()) != null) {
+            validateAddress(trimToNull(config.getEmailFrom()),
+                    "error.alert.email.from.invalid");
+        }
+        if (splitRecipients(config.getEmailRecipients()).size() > 0) {
+            parseRecipients(config.getEmailRecipients());
+        }
         if (config.emailEnabledOrFalse()) {
             if (trimToNull(config.getSmtpHost()) == null) {
                 throw new IllegalArgumentException("error.alert.email.host.required");
