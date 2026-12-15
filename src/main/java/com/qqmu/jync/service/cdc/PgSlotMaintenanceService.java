@@ -178,24 +178,42 @@ public class PgSlotMaintenanceService {
                 }
                 for (Map.Entry<Long, Boolean> entry : slots.entrySet()) {
                     long projectId = entry.getKey();
-                    if (projectRepository.existsById(projectId)) {
+                    if (ownsSlot(projectId, source.getId())) {
                         continue;
                     }
                     if (Boolean.TRUE.equals(entry.getValue())) {
-                        log.warn("PG replication slot '{}' belongs to a deleted project but is"
-                                + " still active (source '{}'); it will be dropped once the"
-                                + " consumer exits", prefix + projectId, source.getName());
+                        log.warn("PG replication slot '{}' is orphaned (project deleted,"
+                                + " switched strategy or source) but is still active"
+                                + " (source '{}'); it will be dropped once the consumer exits",
+                                prefix + projectId, source.getName());
                         continue;
                     }
                     PgLogicalCdcConsumer.dropSlotQuietly(conn, projectId, properties);
-                    log.info("Dropped orphan PG replication slot '{}' (project deleted) on"
-                            + " source '{}'", prefix + projectId, source.getName());
+                    log.info("Dropped orphan PG replication slot '{}' (project deleted,"
+                            + " switched strategy or source) on source '{}'",
+                            prefix + projectId, source.getName());
                 }
             } catch (SQLException | RuntimeException e) {
                 log.debug("Could not scan PG slots on source '{}' ({}): {}",
                         source.getName(), source.getId(), e.getMessage());
             }
         }
+    }
+
+    /**
+     * Whether the project still exists AND still uses this source configuration with the
+     * PG logical strategy. A project that switched to another source or strategy leaves the
+     * old slot behind even though the project row itself exists; the retry sweep drops it.
+     */
+    private boolean ownsSlot(long projectId, Long sourceConfigId) {
+        Project project = projectRepository.findById(projectId).orElse(null);
+        if (project == null) {
+            return false;
+        }
+        return CaptureStrategyParser.parse(project.getSyncConfig())
+                == CaptureStrategy.PG_LOGICAL_CDC
+                && sourceConfigId != null
+                && sourceConfigId.equals(project.getSourceDbId());
     }
 
     private static boolean isPgFamily(DatabaseConfig config) {

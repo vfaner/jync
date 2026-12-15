@@ -88,8 +88,12 @@ class PgSlotMaintenanceServiceTest {
         when(rs.next()).thenReturn(true, true, true, false);
         when(rs.getString(1)).thenReturn("jync_9", "jync_7", "other_slot");
         when(rs.getBoolean(2)).thenReturn(false, false, false);
-        when(projectRepository.existsById(9L)).thenReturn(false);
-        when(projectRepository.existsById(7L)).thenReturn(true);
+        when(projectRepository.findById(9L)).thenReturn(Optional.empty());
+        com.qqmu.jync.model.Project kept = new com.qqmu.jync.model.Project();
+        kept.setId(7L);
+        kept.setSourceDbId(5L);
+        kept.setSyncConfig("{\"captureStrategy\":\"PG_LOGICAL_CDC\"}");
+        when(projectRepository.findById(7L)).thenReturn(Optional.of(kept));
 
         service.sweep();
 

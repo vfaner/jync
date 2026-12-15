@@ -1779,6 +1779,16 @@ public class ProjectController {
                         : cardKafka.getBootstrapServers()));
         CdcRuntimeStats stats = isKafkaTarget ? cdcConsumerManager.statsFor(id) : null;
         model.addAttribute("cdcStats", stats == null ? null : stats.snapshot());
+        boolean cdcBaselinePending = false;
+        if (isKafkaTarget) {
+            SyncConfig mqConfig = projectService.loadConfig(project);
+            if (mqConfig.getCaptureStrategyOrDefault().isLogCdc()) {
+                var position = cdcPositionStore.find(id).orElse(null);
+                cdcBaselinePending = position == null
+                        || !Boolean.TRUE.equals(position.isBaselineDone());
+            }
+        }
+        model.addAttribute("cdcBaselinePending", cdcBaselinePending);
         return "project-detail/mq-target :: mq-card";
     }
 

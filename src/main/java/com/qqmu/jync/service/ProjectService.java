@@ -3416,8 +3416,6 @@ public class ProjectService {
             } else {
                 state = SyncState.NOT_STARTED;
             }
-            boolean queued = state == SyncState.IN_PROGRESS && working && activeKnown
-                    && !activeLoads.contains(key);
             Long rowsSynced = progress == null ? null : progress.rowsSyncedTotal();
             Instant lastSync = progress == null ? null : progress.lastSyncTime();
             if (externalBaseline) {
@@ -3448,6 +3446,10 @@ public class ProjectService {
                     }
                 }
             }
+            // Computed after the fan-out override above: a fan-out table becomes IN_PROGRESS
+            // only there, so deciding earlier left it showing 全量中 while it was still queued.
+            boolean queued = state == SyncState.IN_PROGRESS && working && activeKnown
+                    && !activeLoads.contains(key);
             // A full load is persisted only when its final round commits (advanceCursor), so
             // rowsSyncedTotal stays at the previous value for the whole load while the
             // checkpoint rows already show real progress. Add the in-flight rows for the

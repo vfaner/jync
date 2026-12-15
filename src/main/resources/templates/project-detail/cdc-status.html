@@ -34,10 +34,19 @@
             <h2><svg class="ico"><use href="#activity"/></svg> <span th:text="#{cdc.status.title}">CDC status</span></h2>
             <!--/* 连接状态圆点:connected 绿(呼吸动画)/断红。持有者才有圆点。
                    与标题同组靠左，避免 card-head 的 space-between 把它挤到卡片中间。 */-->
+            <!--/* 基线全量阶段还没有建立日志流连接：用蓝色「基线全量中」而不是红色「已断开」，
+                   避免把正常的首次全量误报成故障；任务停用或基线已完成但仍连不上时才显示已断开。 */-->
             <span class="badge" th:if="${stats != null}"
-                  th:classappend="${stats.connected} ? 'badge-ok' : 'badge-danger'">
+                  th:classappend="${stats.connected} ? 'badge-ok'
+                                : (${project.enabled}
+                                    ? (${cdcBaselinePending} ? 'badge-info' : 'badge-danger')
+                                    : 'badge-mute')">
                 <span class="dot" th:classappend="${stats.connected} ? 'dot-live' : ''"></span>
-                <span th:text="${stats.connected} ? #{cdc.status.connected} : #{cdc.status.disconnected}">Connected</span>
+                <span th:text="${stats.connected} ? #{cdc.status.connected}
+                              : (${project.enabled}
+                                  ? (${cdcBaselinePending} ? #{cdc.status.baseline.running}
+                                     : #{cdc.status.disconnected})
+                                  : #{status.STOPPED})">Connected</span>
             </span>
         </div>
         <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
@@ -113,8 +122,13 @@
                          th:attr="data-tip=${#temporals.format(cdcPosition.updatedAt, 'yyyy-MM-dd HH:mm:ss')}"
                          th:text="#{cdc.status.position.updated} + ' '
                                   + ${#temporals.format(cdcPosition.updatedAt, 'MM-dd HH:mm:ss')}">updated</div>
+                    <!--/* 基线全量期间位点是起始锚点，本来就不推进；显示「N 秒未推进」会让人
+                           误以为卡住，改为说明它将在基线完成后才开始推进。 */-->
                     <div class="small muted"
-                         th:if="${cdcPositionAgeSeconds != null}"
+                         th:if="${cdcBaselinePending and cdcPosition != null}"
+                         th:text="#{cdc.status.position.baselineAnchor}">基线起点位点，全量完成后开始推进</div>
+                    <div class="small muted"
+                         th:if="${cdcPositionAgeSeconds != null and !cdcBaselinePending}"
                          th:text="#{cdc.status.position.age(${cdcPositionAgeSeconds})}">age</div>
                 </dd>
             </div>

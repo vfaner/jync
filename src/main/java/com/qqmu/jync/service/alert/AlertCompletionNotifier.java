@@ -114,17 +114,30 @@ public class AlertCompletionNotifier {
                     : messages.getMessage("alert.webhook.completion",
                             new Object[]{category, subject, detail}, locale);
 
-            String url = configService.webhookUrlOrNull();
-            if (url != null) {
-                notifier.send(url, config.formatOrDefault(),
-                        configService.webhookSignSecretOrNull(), text);
+            // Each channel is resolved and queued independently: an unreadable webhook
+            // credential (crypto key changed) must not prevent the working email channel
+            // from receiving the same completion notice.
+            try {
+                String url = configService.webhookUrlOrNull();
+                if (url != null) {
+                    notifier.send(url, config.formatOrDefault(),
+                            configService.webhookSignSecretOrNull(), text);
+                }
+            } catch (RuntimeException e) {
+                log.warn("Completion webhook for {} {} skipped: {}", event.entityType(),
+                        event.entityId(), e.toString());
             }
-            SmtpSettings email = configService.emailSettingsOrNull();
-            if (email != null) {
-                emailNotifier.send(email,
-                        messages.getMessage("alert.email.completionSubject",
-                                new Object[]{category, subject}, locale),
-                        text);
+            try {
+                SmtpSettings email = configService.emailSettingsOrNull();
+                if (email != null) {
+                    emailNotifier.send(email,
+                            messages.getMessage("alert.email.completionSubject",
+                                    new Object[]{category, subject}, locale),
+                            text);
+                }
+            } catch (RuntimeException e) {
+                log.warn("Completion email for {} {} skipped: {}", event.entityType(),
+                        event.entityId(), e.toString());
             }
         } catch (RuntimeException e) {
             // A notification failure must never travel back into the engine that finished
