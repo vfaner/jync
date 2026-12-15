@@ -1137,7 +1137,7 @@ consume the JDBC pool.
 ## Connections and drivers
 
 Drivers are bundled except GBase, ShenTong, GaussDB, SAP HANA, ClickHouse, Hive, Impala,
-TDengine, Elasticsearch and MongoDB. For those, provide the vendor jar path in the connection
+TDengine, Apache IoTDB, Elasticsearch and MongoDB. For those, provide the vendor jar path in the connection
 form; override the driver class on the same card when it differs.
 
 ## TDengine and time-series data
@@ -1167,6 +1167,29 @@ form; override the driver class on the same card when it differs.
   primary-key column every incremental read scans the whole table. No transactions, so a failed
   rerun may leave partial data.
 - Baseline: server 3.3.6 community with driver 3.10.0; other combinations are unverified.
+
+## Apache IoTDB (table-model polling source)
+
+- Table model 2.0 only: the JDBC URL must carry `sql_dialect=table`, and the default RPC port
+  is 6667. Tree-model and 1.x deployments are unsupported. Supply
+  `iotdb-jdbc-2.0.10-jar-with-dependencies.jar` (the plain jar misses Thrift / TsFile
+  dependencies); the connection must name a database.
+- A real-time sync SOURCE only (also usable as an ETL source); this version cannot be an ETL
+  target and has no log CDC — polling or full comparison only. With sync-deletes enabled and a
+  table inside the row limits, the primary-key comparison still cleans extra target rows.
+- The row identity is `time` plus every TAG column; changing a TAG identifies another device.
+  Specify the cursor column by hand (usually the TIME column). A time cursor cannot see an
+  overwritten value at an existing time point; use full comparison or content audit for that.
+  `MAX(time)` and the window functions used by bucket sampling work on 2.0.10.
+- Type mapping: `STRING` / `TEXT` become text, `INT32` → INTEGER, `INT64` → BIGINT, `FLOAT`
+  → REAL, `DOUBLE` → DOUBLE, `BOOLEAN` → BOOLEAN, `DATE` → DATE, `TIMESTAMP` → TIMESTAMP,
+  `BLOB` → BLOB; unknown types read as text. The driver has no `getCharacterStream` /
+  `getBinaryStream`, so large text and `BLOB` values are read whole; very large values need memory.
+- The driver rejects `setObject(LocalDateTime)` and `getObject(idx, LocalDateTime.class)`;
+  temporal values travel as `Timestamp`. `getCatalog()` returns the product name instead of
+  the database: the default database comes from `SHOW CURRENT_DATABASE`, and the primary key
+  comes from the DESC Category column.
+- Baseline: server and driver 2.0.10.
 
 ## Users, roles and permissions
 

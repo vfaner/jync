@@ -3898,7 +3898,7 @@ public class DataSyncService {
 
                 ColumnCleanser cleanser = ColumnCleanser.forTable(
                         ctx.getConfig(), table.getName());
-                LobReadPolicy lobPolicy = buildLobPolicy(table, columns, md,
+                LobReadPolicy lobPolicy = buildLobPolicy(ctx.getSourceDialect(), table, columns, md,
                         pkColumns, pkTrack, cleanser, emulated,
                         !ctx.getSourceDialect().streamsValidAcrossColumns(),
                         ctx.resolveTargetFamily() == DatabaseType.DialectFamily.MYSQL);
@@ -4579,14 +4579,16 @@ public class DataSyncService {
      * reader may stay open across columns; a native target otherwise keeps them one-shot
      * and the writer executes those rows immediately.
      */
-    private LobReadPolicy buildLobPolicy(TableMeta table, List<String> columns,
-                                         ResultSetMetaData md, List<String> pkColumns,
+    private LobReadPolicy buildLobPolicy(SqlDialect sourceDialect, TableMeta table,
+                                         List<String> columns, ResultSetMetaData md,
+                                         List<String> pkColumns,
                                          List<String> pkTrack, ColumnCleanser cleanser,
                                          boolean emulatedUpsert, boolean drainEagerly,
                                          boolean mysqlTarget)
             throws SQLException {
         SyncProperties.Lob config = properties.getLob();
-        if (config == null || !config.isStreamingEnabled()) {
+        if (config == null || !config.isStreamingEnabled()
+                || (sourceDialect != null && sourceDialect.lobStreamingUnsupported())) {
             return LobReadPolicy.disabled();
         }
         List<String> forceInline = new ArrayList<>();

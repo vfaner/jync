@@ -80,6 +80,20 @@ public interface SqlDialect {
     }
 
     /**
+     * Whether the source driver's streaming LOB getters
+     * ({@code getCharacterStream} / {@code getBinaryStream}) are unsupported.
+     *
+     * <p>Apache IoTDB 2.0.10 throws "Method not supported" from both getters while
+     * {@code getString}/{@code getBytes} work, so its dialect answers true and every value is
+     * read inline. A driver that cannot stream must not have its LOB columns classified as
+     * streamable, or the whole table fails at the first such column. The default is the
+     * negative form so every other product keeps its historical streaming behavior.
+     */
+    default boolean lobStreamingUnsupported() {
+        return false;
+    }
+
+    /**
      * Largest string value this dialect can bind inline; anything larger must be sent as a
      * LOB handle. Oracle's answer is 4000: a {@code MERGE ... USING (SELECT ?)} projection
      * binds the placeholder as a LONG — not as the CLOB column it is assigned to — as soon

@@ -4,12 +4,14 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.service.converter.IotdbDialect;
 import com.qqmu.jync.service.converter.PollingSourceDialect;
 import com.qqmu.jync.service.converter.SqlDialect;
 import com.qqmu.jync.service.converter.TdengineDialect;
 
 /**
- * Read-only dialects for the seven analytic / search engines that take part in real-time sync as
+ * Read-only dialects for the eight analytic / search / time-series engines that take part in
+ * real-time sync as
  * polling sources.
  *
  * <p>These beans extend {@code GenericSqlDialect} so they inherit its whole ANSI implementation.
@@ -49,6 +51,11 @@ public class SourceReadDialectConfig {
     @Bean
     public SqlDialect tdengineReadDialect() {
         return new TdengineDialect();
+    }
+
+    @Bean
+    public SqlDialect iotdbReadDialect() {
+        return new IotdbDialect();
     }
 
     @Bean

@@ -681,8 +681,8 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 
 ## 连接与驱动
 
-除 GBase、神通、GaussDB、SAP HANA、ClickHouse、Hive、Impala、TDengine、Elasticsearch、
-MongoDB 外，驱动随包内置。这些厂商需要自备 JDBC jar 并在连接表单里填写 jar 路径；驱动类名
+除 GBase、神通、GaussDB、SAP HANA、ClickHouse、Hive、Impala、TDengine、Apache IoTDB、
+Elasticsearch、MongoDB 外，驱动随包内置。这些厂商需要自备 JDBC jar 并在连接表单里填写 jar 路径；驱动类名
 不同可在同一张卡片覆盖。
 
 ## TDengine 与时序数据
@@ -706,6 +706,21 @@ MongoDB 外，驱动随包内置。这些厂商需要自备 JDBC jar 并在连�
 - 没有二级索引（索引只能建在 TAG 上）；游标列不是主键前导列时，每次增量读取都是全表扫描。
   没有事务，失败重跑可能留下部分数据。
 - 版本基线：服务端 3.3.6 社区版 + 驱动 3.10.0，其他组合未验证。
+
+## Apache IoTDB（表模型轮询源）
+
+- 仅 2.0 表模型：JDBC URL 必须带 `sql_dialect=table`，默认 RPC 端口 6667；树模型与 1.x 不支持。
+  需自备 `iotdb-jdbc-2.0.10-jar-with-dependencies.jar`（普通 jar 缺 Thrift / TsFile 依赖），连接必须写明数据库名。
+- 只作实时同步的源（ETL 源也可用），本版不能作 ETL 目标，没有日志 CDC；只有轮询与全表比对。
+  开启同步删除且表在行数上限内时，可按主键清理目标端多余的行。
+- 行身份是 `time` + 全部 TAG 列；修改 TAG 等于换一台设备。游标列要手工指定（通常是 TIME 列），
+  时间游标看不到旧时间点被覆盖或改写，需要全表比对 / 内容校验。`MAX(time)` 与窗口函数在 2.0.10 可用。
+- 类型映射：`STRING` / `TEXT` 为文本，`INT32` → INTEGER，`INT64` → BIGINT，`FLOAT` → REAL，
+  `DOUBLE` → DOUBLE，`BOOLEAN` → BOOLEAN，`DATE` → DATE，`TIMESTAMP` → TIMESTAMP，`BLOB` → BLOB；
+  未知类型按文本读取。驱动不支持 `getCharacterStream` / `getBinaryStream`，大文本与 `BLOB` 整值读取，超大值注意内存。
+- 驱动拒绝 `setObject(LocalDateTime)` 与 `getObject(idx, LocalDateTime.class)`，时间值按 `Timestamp` 读写；
+  `getCatalog()` 返回产品名而不是库名，默认库来自 `SHOW CURRENT_DATABASE`，主键来自 `DESC` 的 Category。
+- 版本基线：服务端与驱动 2.0.10。
 
 ## 用户角色与权限
 

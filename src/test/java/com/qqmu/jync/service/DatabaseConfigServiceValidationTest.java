@@ -165,6 +165,45 @@ class DatabaseConfigServiceValidationTest {
     }
 
     @Test
+    void iotdbWithoutADatabaseNameIsRejected() {
+        DatabaseConfig c = preset(DatabaseType.IOTDB, null);
+        c.setDatabaseName(" ");
+
+        assertThatThrownBy(() -> service.save(c, null, null, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.connection.iotdb.database.required");
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void iotdbWithADatabaseNameIsAccepted() {
+        when(repository.findByName(any())).thenReturn(Optional.empty());
+        when(cryptoUtil.encrypt(any())).thenReturn("enc");
+        when(repository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        DatabaseConfig c = preset(DatabaseType.IOTDB, null);
+        c.setDatabaseName("iot");
+
+        service.save(c, null, null, AccessGuard.system());
+
+        verify(repository).save(any());
+    }
+
+    @Test
+    void iotdbWithACustomUrlNeedsNoDatabaseName() {
+        when(repository.findByName(any())).thenReturn(Optional.empty());
+        when(cryptoUtil.encrypt(any())).thenReturn("enc");
+        when(repository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        DatabaseConfig c = preset(DatabaseType.IOTDB, null);
+        c.setCustomUrl("jdbc:iotdb://iotdb:6667/iot?sql_dialect=table");
+
+        service.save(c, null, null, AccessGuard.system());
+
+        verify(repository).save(any());
+    }
+
+    @Test
     void tdengineWithACustomUrlNeedsNoDatabaseName() {
         when(repository.findByName(any())).thenReturn(Optional.empty());
         when(cryptoUtil.encrypt(any())).thenReturn("enc");

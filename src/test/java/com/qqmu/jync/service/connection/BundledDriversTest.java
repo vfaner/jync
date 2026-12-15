@@ -21,11 +21,11 @@ import com.qqmu.jync.model.DatabaseType;
  * <p>Without this, removing (or forgetting) a driver dependency in {@code pom.xml} compiles
  * fine and only fails at the customer site when they click "Test connection". Instead every
  * preset type must either resolve from the application classpath or be explicitly classified
- * as external (user-supplied jar). The external set is GBase, Oscar, Huawei GaussDB,
- * SAP HANA, ClickHouse, Hive, Impala, Elasticsearch and MongoDB — none of their vendors
- * publishes a redistributable artifact we bundle — plus CUSTOM, which never has a driver,
- * and MONGODB_NATIVE, which has no JDBC driver class at all (it is served by the bundled
- * {@code mongodb-driver-sync}, not by a {@link java.sql.Driver}).
+     * as external (user-supplied jar). The external set is GBase, Oscar, Huawei GaussDB,
+     * SAP HANA, ClickHouse, Hive, Impala, TDengine, Apache IoTDB, Elasticsearch and MongoDB —
+     * none of those drivers is shipped in the distribution — plus CUSTOM, which never has a
+     * driver, and MONGODB_NATIVE, which has no JDBC driver class at all (it is served by the
+     * bundled {@code mongodb-driver-sync}, not by a {@link java.sql.Driver}).
  * Doris is deliberately not external: it speaks the MySQL protocol and reuses Connector/J.
  * MongoDB is external on size: its Atlas SQL driver is ~40 MB on Maven Central.
  */
@@ -36,7 +36,7 @@ class BundledDriversTest {
                     DatabaseType.GAUSSDB, DatabaseType.HANA, DatabaseType.CLICKHOUSE,
                     DatabaseType.HIVE, DatabaseType.IMPALA, DatabaseType.ELASTICSEARCH,
                     DatabaseType.MONGODB, DatabaseType.MONGODB_NATIVE,
-                    DatabaseType.TDENGINE);
+                    DatabaseType.TDENGINE, DatabaseType.IOTDB);
 
     @Test
     @DisplayName("每个预设类型要么内置驱动,要么显式走外部 jar")
@@ -49,7 +49,8 @@ class BundledDriversTest {
                 // so Maven never puts them in the distribution. The two *DriverStaysTestScoped
                 // guards below protect that scope — without them this exemption would hide a
                 // real leak.
-                if ((type == DatabaseType.CLICKHOUSE || type == DatabaseType.TDENGINE)
+                if ((type == DatabaseType.CLICKHOUSE || type == DatabaseType.TDENGINE
+                        || type == DatabaseType.IOTDB)
                         && present) {
                     continue;
                 }
@@ -89,6 +90,18 @@ class BundledDriversTest {
         assertTrue(end > start, "taos-jdbcdriver 依赖块不完整");
         assertTrue(pom.substring(start, end).contains("<scope>test</scope>"),
                 "taos-jdbcdriver 必须保持 test scope,否则会随发行包分发");
+    }
+
+    @Test
+    @DisplayName("Apache IoTDB JDBC 只作为测试夹具,不得进入发行包")
+    void iotdbDriverStaysTestScoped() throws Exception {
+        String pom = Files.readString(Path.of("pom.xml"));
+        int start = pom.indexOf("<artifactId>iotdb-jdbc</artifactId>");
+        assertTrue(start > 0, "pom.xml 里找不到 iotdb-jdbc 依赖");
+        int end = pom.indexOf("</dependency>", start);
+        assertTrue(end > start, "iotdb-jdbc 依赖块不完整");
+        assertTrue(pom.substring(start, end).contains("<scope>test</scope>"),
+                "iotdb-jdbc 必须保持 test scope,否则会随发行包分发");
     }
 
     /**

@@ -80,8 +80,7 @@ final class JdbcEtlSource implements EtlSource {
             requireUniqueBoundary(select, task, checkpoint);
         }
         String sql = sourceQuery(select, task, checkpoint, resumable);
-        PreparedStatement statement = connection.prepareStatement(
-                sql, ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY);
+        PreparedStatement statement = prepare(sql);
         try {
             statement.setFetchSize(fetchSize());
             Integer timeout = task.getTimeoutSeconds();
@@ -326,9 +325,8 @@ final class JdbcEtlSource implements EtlSource {
     private void requireUniqueBoundary(String select, EtlTask task, EtlCheckpointValue checkpoint)
             throws SQLException {
         String key = task.getResumeKeyColumn().trim();
-        try (PreparedStatement boundary = connection.prepareStatement(
-                EtlSqlSupport.resumeBoundary(select, key, family()),
-                ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY)) {
+        try (PreparedStatement boundary = prepare(
+                EtlSqlSupport.resumeBoundary(select, key, family()))) {
             boundary.setMaxRows(2);
             Integer timeout = task.getTimeoutSeconds();
             if (timeout != null && timeout > 0) {
@@ -373,6 +371,20 @@ final class JdbcEtlSource implements EtlSource {
     private int fetchSize() {
         DatabaseType type = config == null ? null : config.effectiveType();
         return type != null && type.needsConnectorJStreamingSentinel() ? Integer.MIN_VALUE : FETCH_SIZE;
+    }
+
+    /**
+     * The read-only forward cursor is requested through the (type, concurrency) overload on
+     * every product except IoTDB: its 2.0.10 driver throws "Does not support prepareStatement"
+     * for that overload, while the plain form opens the same statement.
+     */
+    private PreparedStatement prepare(String sql) throws SQLException {
+        DatabaseType type = config == null ? null : config.effectiveType();
+        if (type == DatabaseType.IOTDB) {
+            return connection.prepareStatement(sql);
+        }
+        return connection.prepareStatement(sql, ResultSet.TYPE_FORWARD_ONLY,
+                ResultSet.CONCUR_READ_ONLY);
     }
 
     /**

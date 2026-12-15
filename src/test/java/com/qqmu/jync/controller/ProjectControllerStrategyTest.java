@@ -342,13 +342,14 @@ class ProjectControllerStrategyTest {
     }
 
     /**
-     * 六个分析型 / 搜索型引擎只做轮询源:项目详情页只能出现 POLLING 与 FULL_COMPARE 两张卡,
+     * 八个只读 / 轮询源只做轮询源:项目详情页只能出现 POLLING 与 FULL_COMPARE 两张卡,
      * 任何一种 CDC 卡都不该渲染。
      */
     @Test
     void detailHidesEveryCdcStrategyForPollingOnlyEngines() throws Exception {
         for (DatabaseType type : List.of(DatabaseType.DORIS, DatabaseType.CLICKHOUSE,
-                DatabaseType.HIVE, DatabaseType.IMPALA,
+                DatabaseType.HIVE, DatabaseType.IMPALA, DatabaseType.TDENGINE,
+                DatabaseType.IOTDB,
                 DatabaseType.ELASTICSEARCH, DatabaseType.MONGODB)) {
             stubDetail(type);
 

@@ -568,3 +568,13 @@ Redis 是**实时同步的目标端**，不是数据库连接的一种：它只�
 - 如果目标库也要用同一序列写入，可在任务详情操作栏点击 **「对齐序列」**（仅 PostgreSQL/金仓同族源和目标时显示）：按已选表查找所有自增/序列列，通过 `pg_depend` 每个 schema 一次目录查询获取序列，只把落后的目标序列推进到源端当前值，不会回退，也不修改表数据。源账号需要读取序列的权限，目标账号需要对该序列执行 `setval` 的权限；一源多目标（fan-out）当前只对齐主目标；其他数据库族暂未提供自动按钮，可用对应数据库的序列重置命令在切换前人工对齐。
 - 对齐是显式的切换前操作，不进入 CDC 热路径、没有后台轮询，对同步吞吐没有影响；切换前执行一次即可，或按运维需要低频执行。
 - 金仓 `test_decoding` 会把 `nextval()` 输出为 `table public.xxx_id_seq:` 这类无操作类型行，Jync 会按非数据行静默忽略（仅 DEBUG），不代表数据丢失或解析失败。
+
+## 26. Apache IoTDB（表模型轮询源）
+
+- 只支持 **2.0 表模型**：JDBC URL 必须带 `sql_dialect=table`（预设已带），默认 RPC 端口 6667；树模型、1.x 不在支持范围。驱动需自备官方 `iotdb-jdbc-2.0.10-jar-with-dependencies.jar`（约 23 MB，含 Thrift / TsFile 依赖，普通 jar 会缺类）。
+- 只作实时同步的源（ETL 源也可用）；本版不能作为 ETL 目标，也没有日志级 CDC：只有轮询与全表比对。开启「同步删除」且表在 `sync.full-compare-max-rows` / `sync.delete-compare-max-rows` 上限内时，按主键比对可删掉目标端多余的行。
+- 行身份是 `time` + 全部 TAG 列：每张表有且只有一个 TIME 列（默认 `time`，2.0.8 起可自定义名称）。目标端按这个复合主键建表；TAG 值参与主键，修改 TAG 等于换了一台设备。
+- 游标列必须手工指定（通常是 TIME 列），自动发现不识别该列名。时间游标只看得到新时间点：同一个 (time, TAG) 的值被覆盖、或旧时间点被改写时，轮询看不到，需要全表比对或内容校验（`sync.content-audit-*`）。`MAX(time)` 与窗口函数分桶在 2.0.10 可用。
+- 类型映射：`STRING` / `TEXT` → VARCHAR，`INT32` → INTEGER，`INT64` → BIGINT，`FLOAT` → REAL，`DOUBLE` → DOUBLE，`BOOLEAN` → BOOLEAN，`DATE` → DATE，`TIMESTAMP` → TIMESTAMP，`BLOB` → BLOB；未知类型按文本读取。驱动不支持 `getCharacterStream` / `getBinaryStream`（报 `Method not supported`），Jync 的 LOB 流式读取对 IoTDB 关闭，大文本与 `BLOB` 按整值读取，超大值需注意内存。驱动不支持 `getPrimaryKeys`（报 `Method not supported`），读取器用 `DESC` 的 Category 生成主键；`getCatalog()` 返回产品名而不是库名，默认库来自 `SHOW CURRENT_DATABASE`。
+- 驱动绑定差异：PreparedStatement 不支持 `setObject(LocalDateTime)`（报 `Can't infer the SQL type`），时间参数要按 `Timestamp` 绑定；`getObject(idx, LocalDateTime.class)` 也不支持，按 `getTimestamp` 读取。TIMESTAMP 列与字符串字面量比较会报 `TIMESTAMP < STRING`，时间条件应始终使用参数绑定。
+- 版本基线：服务端与驱动 2.0.10（测试镜像 `apache/iotdb:2.0.10-standalone`）；其他版本未验证。

@@ -182,13 +182,14 @@ class CaptureStrategyParserTest {
     }
 
     /**
-     * 六个分析型 / 搜索型引擎没有日志 CDC，只能轮询或全表比对。这条钉住策略卡片：卡片由
+     * 八个只读 / 轮询源没有日志 CDC，只能轮询或全表比对。这条钉住策略卡片：卡片由
      * supportedFor 驱动，若哪天有人给它们补了一个 CDC 策略，页面会跟着出现，这里先红。
      */
     @Test
     void pollingOnlyEnginesGetExactlyPollingAndFullCompare() {
         for (DatabaseType type : List.of(DatabaseType.DORIS, DatabaseType.CLICKHOUSE,
-                DatabaseType.HIVE, DatabaseType.IMPALA,
+                DatabaseType.HIVE, DatabaseType.IMPALA, DatabaseType.TDENGINE,
+                DatabaseType.IOTDB,
                 DatabaseType.ELASTICSEARCH, DatabaseType.MONGODB)) {
             assertThat(CaptureStrategyParser.supportedFor(type, type.getFamily()))
                     .as(type.name())

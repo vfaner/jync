@@ -26,6 +26,7 @@ class MetadataReaderFactoryTest {
             new HanaMetadataReader(),
             new KeylessEngineMetadataReader(),
             new TdengineMetadataReader(),
+            new IotdbMetadataReader(),
             new GenericMetadataReader()));
 
     @Test
@@ -81,6 +82,13 @@ class MetadataReaderFactoryTest {
     void tdengineGetsItsOwnReader() {
         assertThat(factory.forType(DatabaseType.TDENGINE))
                 .isInstanceOf(TdengineMetadataReader.class);
+    }
+
+    @Test
+    @DisplayName("Apache IoTDB 走表模型字典读取器")
+    void iotdbGetsItsOwnReader() {
+        assertThat(factory.forType(DatabaseType.IOTDB))
+                .isInstanceOf(IotdbMetadataReader.class);
     }
 
     @Test

@@ -20,7 +20,7 @@
 
 Jync is an open-source tool for **database migration and heterogeneous data integration**:
 start one jar, open the browser, and build continuous **schema + data** synchronization between
-**35 database types** (19 domestic / Xinchuang, custom JDBC types included). Three non-JDBC **dedicated migrations** cover
+**36 database types** (19 domestic / Xinchuang, custom JDBC types included). Three non-JDBC **dedicated migrations** cover
 Elasticsearch / OpenSearch → Easysearch, MongoDB → MongoDB, and MongoDB → KingbaseES.
 
 No Kafka, Flink or ZooKeeper cluster is required to run Jync, and there is no job code to write.
@@ -190,15 +190,15 @@ no outbound request, and `sync.ai.enabled=false` removes the feature entirely.
 
 ## Supported databases
 
-**35** preset types, 25 drivers bundled. The capability map below shows the JDBC sync / ETL matrix
+**36** preset types, 25 drivers bundled. The capability map below shows the JDBC sync / ETL matrix
 and the separate dedicated-migration chains.
 
 [![Database capability map](docs/images/jync_dbmaps.png)](https://jync.qqmu.com/database.html)
 
 - **Six log CDC engines**: MySQL binlog, Oracle LogMiner, DM LogMiner, PostgreSQL logical
   decoding, SQL Server CDC, YashanDB YStream.
-- **Source-only engines**: Doris, ClickHouse, Hive, Impala, TDengine, Elasticsearch and MongoDB
-  have no log CDC — polling or full comparison only.
+- **Source-only engines**: Doris, ClickHouse, Hive, Impala, TDengine, Apache IoTDB (2.0 table
+  model), Elasticsearch and MongoDB have no log CDC — polling or full comparison only.
 - **Redis is a target**: each row is projected to a JSON / HASH entry via CDC, with TTL, prefix
   sweep and baseline rebuild.
 - **Kafka / RocketMQ can be an event target or a source**: log CDC changes are published as
@@ -207,7 +207,7 @@ and the separate dedicated-migration chains.
 - **Custom databases**: JDBC URL + driver class + driver jar, loaded at runtime in an isolated
   class loader.
 - **Driver not bundled**: GBase, ShenTong Oscar, GaussDB, SAP HANA, ClickHouse, Hive, Impala,
-  TDengine, Elasticsearch and MongoDB artifacts cannot be redistributed.
+  TDengine, Apache IoTDB, Elasticsearch and MongoDB artifacts cannot be redistributed.
 
 ### CDC prerequisites (checked by the task-page self-check)
 

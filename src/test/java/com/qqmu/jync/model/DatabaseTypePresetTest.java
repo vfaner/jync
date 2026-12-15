@@ -105,21 +105,23 @@ class DatabaseTypePresetTest {
         for (DatabaseType type : new DatabaseType[] {
                 DatabaseType.HANA, DatabaseType.DORIS, DatabaseType.CLICKHOUSE,
                 DatabaseType.HIVE, DatabaseType.IMPALA, DatabaseType.ELASTICSEARCH,
-                DatabaseType.MONGODB, DatabaseType.MONGODB_NATIVE}) {
+                DatabaseType.MONGODB, DatabaseType.MONGODB_NATIVE, DatabaseType.IOTDB}) {
             assertThat(DatabaseType.fromName(type.name())).isSameAs(type);
         }
     }
 
     /**
-     * Elasticsearch's and MongoDB's SQL interfaces can only read. Every other preset — even
-     * the ETL-only analytic engines — can at least receive writes, so only these two are
-     * refused as an ETL target.
+     * Elasticsearch's and MongoDB's SQL interfaces can only read, the native MongoDB preset has
+     * no JDBC endpoint at all, and Apache IoTDB is deliberately source-only until its table
+     * model gets a Jync-managed write path. Every other preset — even the ETL-only analytic
+     * engines — can at least receive writes.
      */
     @Test
-    void readOnlySqlProductsCannotBeEtlTargets() {
+    void sourceOnlyProductsCannotBeEtlTargets() {
         assertThat(DatabaseType.ELASTICSEARCH.supportsEtlTarget()).isFalse();
         assertThat(DatabaseType.MONGODB.supportsEtlTarget()).isFalse();
         assertThat(DatabaseType.MONGODB_NATIVE.supportsEtlTarget()).isFalse();
+        assertThat(DatabaseType.IOTDB.supportsEtlTarget()).isFalse();
 
         for (DatabaseType type : new DatabaseType[] {
                 DatabaseType.MYSQL, DatabaseType.HANA, DatabaseType.DORIS,
@@ -167,8 +169,29 @@ class DatabaseTypePresetTest {
     }
 
     @Test
+    void iotdbUsesTheTableModelJdbcDriverOnTheRpcPort() {
+        DatabaseType type = DatabaseType.IOTDB;
+
+        assertThat(type.getDriverClassName()).isEqualTo("org.apache.iotdb.jdbc.IoTDBDriver");
+        assertThat(type.getDefaultPort()).isEqualTo(6667);
+        assertThat(url(type))
+                .isEqualTo("jdbc:iotdb://localhost:6667/db?sql_dialect=table");
+        assertThat(type.getFamily()).isEqualTo(DatabaseType.DialectFamily.GENERIC);
+        assertThat(type.supportsSyncSource()).isTrue();
+        assertThat(type.supportsSyncTarget()).isFalse();
+        assertThat(type.pollingOnlySource()).isTrue();
+        assertThat(type.supportsEtlTarget()).isFalse();
+        assertThat(DatabaseCategory.of(type)).isEqualTo(DatabaseCategory.ANALYTICS);
+    }
+
+    @Test
     void tdengineIsSelectableByItsName() {
         assertThat(DatabaseType.fromName("TDENGINE")).isSameAs(DatabaseType.TDENGINE);
+    }
+
+    @Test
+    void iotdbIsSelectableByItsName() {
+        assertThat(DatabaseType.fromName("IOTDB")).isSameAs(DatabaseType.IOTDB);
     }
 
     /**
@@ -195,6 +218,8 @@ class DatabaseTypePresetTest {
                 .isEqualTo("mongodb-jdbc-4.0.3-all.jar");
         assertThat(DatabaseType.TDENGINE.driverJarHint())
                 .isEqualTo("taos-jdbcdriver-3.10.0-dist.jar");
+        assertThat(DatabaseType.IOTDB.driverJarHint())
+                .isEqualTo("iotdb-jdbc-2.0.10-jar-with-dependencies.jar");
     }
 
     @Test

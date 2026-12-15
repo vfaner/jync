@@ -10,9 +10,10 @@ import org.junit.jupiter.api.Test;
 import com.qqmu.jync.model.DatabaseType;
 
 /**
- * The six analytic / search engines are sync sources only, so their dialects exist solely for
- * the read path: identifier quoting and the pagination tail. They inherit every write-side
- * statement from {@link GenericSqlDialect}, which is exactly why they must never be a target.
+ * The eight analytic / search / time-series engines are sync sources only, so their dialects
+ * exist solely for the read path: identifier quoting and the pagination tail. They inherit
+ * every write-side statement from {@link GenericSqlDialect}, which is exactly why they must
+ * never be a target.
  *
  * <p>OFFSET is only offered where the product's own grammar makes it safe. Hive and Impala both
  * document an offset form, but only from server releases this build cannot verify; Elasticsearch
@@ -28,6 +29,8 @@ class SourceReadDialectTest {
             new PollingSourceDialect(DatabaseType.CLICKHOUSE, '`', true),
             new PollingSourceDialect(DatabaseType.HIVE, '`', false),
             new PollingSourceDialect(DatabaseType.IMPALA, '`', false),
+            new TdengineDialect(),
+            new IotdbDialect(),
             new PollingSourceDialect(DatabaseType.ELASTICSEARCH, '"', false),
             new PollingSourceDialect(DatabaseType.MONGODB, '"', false)),
             new GenericSqlDialect());
@@ -82,7 +85,8 @@ class SourceReadDialectTest {
     @Test
     void theFactoryRoutesEveryPollingOnlyPresetToItsReadDialect() {
         for (DatabaseType type : List.of(DatabaseType.DORIS, DatabaseType.CLICKHOUSE,
-                DatabaseType.HIVE, DatabaseType.IMPALA,
+                DatabaseType.HIVE, DatabaseType.IMPALA, DatabaseType.TDENGINE,
+                DatabaseType.IOTDB,
                 DatabaseType.ELASTICSEARCH, DatabaseType.MONGODB)) {
             assertThat(factory.forType(type).explicitType()).as(type.name()).isEqualTo(type);
         }

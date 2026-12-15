@@ -444,6 +444,13 @@ public final class JdbcRowMapper {
                 return literal.trim();
             }
         }
+        if (sourceType == com.qqmu.jync.model.DatabaseType.IOTDB) {
+            // IoTDB's JDBC driver implements getTimestamp but rejects
+            // getObject(idx, LocalDateTime.class) with "Method not supported"; getTimestamp
+            // returns the session-zone wall clock, which is how the rest of the source path
+            // reads the time column. Avoid one thrown SQLException per timestamp cell.
+            return rs.getTimestamp(idx);
+        }
         if (jdbcType == Types.TIMESTAMP_WITH_TIMEZONE) {
             return rs.getTimestamp(idx);
         }
@@ -1020,7 +1027,11 @@ public final class JdbcRowMapper {
      */
     public static boolean bindsWallClockThroughTimestampObject(
             com.qqmu.jync.model.DatabaseType type) {
-        return type == com.qqmu.jync.model.DatabaseType.CLICKHOUSE;
+        // IoTDB's PreparedStatement rejects setObject(LocalDateTime) ("Can't infer the SQL
+        // type") while setObject(Timestamp) works; the ETL resume key and the sync cursor
+        // bounds therefore travel as Timestamp objects.
+        return type == com.qqmu.jync.model.DatabaseType.CLICKHOUSE
+                || type == com.qqmu.jync.model.DatabaseType.IOTDB;
     }
 
     /**

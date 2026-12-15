@@ -12,9 +12,9 @@ import org.junit.jupiter.params.provider.EnumSource;
  * declared one) must not be offered as a source or target of a real-time project — its
  * structure, type mapping and upsert contract are guesses the engine cannot make.
  *
- * <p>The six analytic / search engines are the one deliberate exception, and only as a
- * source: they have no log-based CDC, so polling and full compare are all they can offer, and
- * the write path (DDL, keyed upsert, delete) has no meaning on them.
+ * <p>The eight polling-only engines are the one deliberate exception, and only as a source:
+ * they have no log-based CDC, so polling and full compare are all they can offer, and the
+ * write path (DDL, keyed upsert, delete) has no meaning on them.
  */
 class FullSyncCapabilityTest {
 
@@ -31,7 +31,8 @@ class FullSyncCapabilityTest {
 
     @ParameterizedTest
     @EnumSource(value = DatabaseType.class, names = {
-            "DORIS", "CLICKHOUSE", "HIVE", "IMPALA", "ELASTICSEARCH", "MONGODB"
+            "DORIS", "CLICKHOUSE", "HIVE", "IMPALA", "TDENGINE", "IOTDB", "ELASTICSEARCH",
+            "MONGODB"
     })
     void pollingOnlyEnginesAreSourcesButNeverTargets(DatabaseType type) {
         assertThat(type.supportsSyncSource()).isTrue();
