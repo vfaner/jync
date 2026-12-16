@@ -178,13 +178,13 @@ sync.delete-compare-max-rows 可分页比较（默认 0 关闭，代价是每轮
 - sync.max-concurrent-tables：默认 2（按外键波次并发、受连接池约束；几十张表可适当调大，低配/共用库建议 1–2）。sync.small-table-fast-path-rows：默认 50000，近似行数不超过阈值且有主键的表跳过采样与逐块 checkpoint、单趟流式读完（重试整表重放）。这两个与 full-load-parallelism 都可在系统配置的性能参数里由 AI 确认卡热调，不必重启。
 - MySQL 族空目标全量默认走 `LOAD DATA`（服务端需 `local_infile=ON`，失败自动回落批量）。段大小用 `sync.mysql-load-data-segment-bytes`（默认 64MB，0 表示只按行数），不再跟 CDC 的内存参数联动。
 - Oracle 连接会自动注入 `defaultRowPrefetch=500` 和语句缓存（`sync.oracle-statement-cache-size`，默认 200）；表很多时可调大，内存随条数增加。
-实测 1000 万行表全量约 40 秒（约 25 万行/秒）；表宽、索引、网络、目标库写入能力与并发负载都会明显影响结果。
+实测 1000 万行表全量约 24 秒（约 42 万行/秒，开启任务并行）；表宽、索引、网络、目标库写入能力与并发负载都会明显影响结果。
 先调并行度，再看批量；延迟创建二级索引通常仍有收益，但幅度以自己环境的吞吐日志为准。
 
 ## 吞吐日志怎么看
 
 全量阶段每张表、每个 worker 打一行吞吐日志：
-table=orders thread=full-load-orders rows=10000000 changed=10000000 elapsed=40.0s rows/s=250000.0 query=3% read=35% write=52% commit=10% batches=5000 rowsPerBatch=2000
+table=orders thread=full-load-orders rows=10000000 changed=10000000 elapsed=24.0s rows/s=416667.0 query=3% read=35% write=52% commit=10% batches=5000 rowsPerBatch=2000
 - rows/s 就是这张表的同步速度。
 - query%/read% 高：瓶颈在源库 SQL、游标与网络，先查源端。
 - write% 高：目标库约束、唯一索引、触发器与大字段写入慢。

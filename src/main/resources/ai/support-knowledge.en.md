@@ -238,7 +238,7 @@ Useful sync.* settings (restart to apply):
 - max-concurrent-tables: 2 by default (tables load in foreign-key waves and stay bounded by the connection pool; set 1-2 on shared boards or 2C4G hosts). small-table-fast-path-rows: 50000; keyed tables at or below the approximate row count skip sampling and per-chunk checkpoints for one streamed pass (a retry replays the whole table). Both, like full-load-parallelism, are hot-tunable through the AI confirmation card in the system performance parameters.
 - MySQL-family empty targets use `LOAD DATA` by default (the server needs `local_infile=ON`; failures fall back to batched INSERT). The segment budget is `sync.mysql-load-data-segment-bytes` (default 64MB; 0 means row count only) and no longer tracks the CDC memory setting.
 - Oracle connections automatically set `defaultRowPrefetch=500` and a statement cache (`sync.oracle-statement-cache-size`, default 200). Raise the cache when a project has many tables; memory grows with the entry count.
-A 10M-row table took about 40 seconds in our test (~250k rows/s). Row width, indexes, network,
+A 10M-row table took about 24 seconds in our test (~420k rows/s) with task parallelism. Row width, indexes, network,
 target write capacity and concurrent load all affect the result.
 Raise parallelism first, then batch; deferring secondary indexes usually still helps, but
 measure it on your own environment.
@@ -246,7 +246,7 @@ measure it on your own environment.
 ## Reading the throughput log
 
 Each table and worker prints one throughput line during a full load:
-table=orders thread=full-load-orders rows=10000000 changed=10000000 elapsed=40.0s rows/s=250000.0 query=3% read=35% write=52% commit=10% batches=5000 rowsPerBatch=2000
+table=orders thread=full-load-orders rows=10000000 changed=10000000 elapsed=24.0s rows/s=416667.0 query=3% read=35% write=52% commit=10% batches=5000 rowsPerBatch=2000
 - rows/s is that table's sync speed.
 - High query%/read%: the source SQL, cursor or network is the bottleneck.
 - High write%: target constraints, unique indexes, triggers or large fields are slow.

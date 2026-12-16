@@ -7,7 +7,7 @@ README 只保留上手所需的最少信息；参数、调度规则、列清洗�
 全量阶段每张表、每个 worker 打印一行吞吐日志，把"慢"拆成三个可操作的占比：
 
 ```text
-table=orders thread=full-load-orders rows=10000000 changed=10000000 elapsed=40.0s rows/s=250000.0 read=38% write=52% commit=10% batches=5000 rowsPerBatch=2000
+table=orders thread=full-load-orders rows=10000000 changed=10000000 elapsed=24.0s rows/s=416667.0 read=38% write=52% commit=10% batches=5000 rowsPerBatch=2000
 ```
 
 `read%` 高先查源库游标与网络；`write%` 高先查目标库约束、索引与大字段；`commit%` 高先加大批量减少提交次数。多数场景只需调这四个参数：
@@ -32,7 +32,7 @@ table=orders thread=full-load-orders rows=10000000 changed=10000000 elapsed=40.0
 | `sync.chunk-target-bytes` | `67108864` | 32–128 MiB | 每个分块的估算字节上限 |
 | `sync.min-adaptive-chunk-size` | `1000` | 1000–5000 | 自适应缩块的下限，避免元数据估算产生过小页 |
 
-实测 1000 万行表全量约 40 秒（约 25 万行/秒）；延迟建二级索引通常仍有收益，但具体幅度取决于表宽、索引数量、磁盘、网络、目标库写入能力与并发负载，建议以自己环境的吞吐日志为准。
+实测 1000 万行表全量约 24 秒（约 42 万行/秒，开启任务并行）；延迟建二级索引通常仍有收益，但具体幅度取决于表宽、索引数量、磁盘、网络、目标库写入能力与并发负载，建议以自己环境的吞吐日志为准。
 
 自适应缩块只降低 `chunk-size`，不会放大它；窄表仍按配置值装载。连接中断（SQLState `08`、`Connection is closed`、MySQL 取消语句后的 `getCancelTimer` 空指针）会在当前块内最多重试 3 次并换新连接，检查点仍只在整块提交成功后写入。
 

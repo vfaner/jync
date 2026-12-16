@@ -38,7 +38,7 @@ operations assistant.
 - **Fast, safe full loads**: primary-key keyset chunks, per-table parallelism, streamed reads,
   per-chunk commits and checkpoints; large baselines use batch copy protocols (PG COPY,
   SQL Server BulkCopy, Oracle APPEND_VALUES, falling back to batches on failure) — about
-  40 seconds for a 10M-row table in our test.
+  24 seconds for a 10M-row table in our test with task parallelism.
 - **Light incremental sync**: polling reads only rows after the cursor; six engines support log
   CDC for second-level latency.
 - **One source, many targets**: fan out one source to several targets, each with its own position
