@@ -600,8 +600,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 }
                 lastFailure.set(null);
                 connectedAtNs.set(0L);
-                // Between cycles is the only safe point: the targeted load opens its own
-                // source connection and writes the target, so it must not run mid-drain.
+                // Polling runs maintenance between drains; the streaming loop runs the
+                // same check at safe transaction boundaries while keeping its stream open.
+                // The targeted load opens its own source connection and writes the target,
+                // so it must not overlap an in-flight target apply transaction.
                 reconcileAutoSync(projectId);
                 // F-10 counts APPLY failures only. drain marks this when a target flush
                 // fails; a source read/stream failure mid-drain leaves it false, so it
@@ -671,18 +673,46 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         stats.setConnected(false);
                         break;
                     }
-                    lastFailure.compareAndSet(null, e);
-                    // A failed cycle may mean the connection or slot is gone; recheck both
-                    // immediately on the next cycle instead of trusting the TTL.
-                    lastSlotValidationNs = 0L;
-                    rowsDrained = 0;
-                    if (applyFailedThisCycle && !CdcFailureClassifier.isTargetConnectivity(e)) {
-                        applyFailures.incrementAndGet();
+                    if (streaming && !applyFailedThisCycle
+                            && isStreamingTransportUnsupported(e)) {
+                        // A driver/source/proxy that cannot carry the replication protocol
+                        // still supports pgoutput through the polling path. Degrade once for
+                        // this run instead of failing every cycle forever; keep the failure
+                        // out of the F-10 apply strike-out and out of the error panel.
+                        streaming = false;
+                        stats.setPgTransport("polling");
+                        stats.setPgTransportFallback(true);
+                        log.warn("PG streaming transport is unavailable for project {} ({});"
+                                        + " falling back to polling for this run",
+                                projectId, CdcFailureClassifier.describe(e));
+                        try {
+                            stateWriter.recordLog(projectId, ObjectType.PROJECT,
+                                    project.getName(), ChangeType.INFO,
+                                    "PG 流式传输不可用，已自动降级为拉取：" + truncate(
+                                            CdcFailureClassifier.describe(e), 160),
+                                    true, 0L);
+                        } catch (RuntimeException logFailure) {
+                            log.debug("Could not record the streaming fallback log for"
+                                    + " project {}: {}", projectId, logFailure.getMessage());
+                        }
+                        lastSlotValidationNs = 0L;
+                        rowsDrained = 0;
+                        stats.setConnected(false);
+                    } else {
+                        lastFailure.compareAndSet(null, e);
+                        // A failed cycle may mean the connection or slot is gone; recheck
+                        // both immediately on the next cycle instead of trusting the TTL.
+                        lastSlotValidationNs = 0L;
+                        rowsDrained = 0;
+                        if (applyFailedThisCycle
+                                && !CdcFailureClassifier.isTargetConnectivity(e)) {
+                            applyFailures.incrementAndGet();
+                        }
+                        // The polling path keeps its connection across idle cycles, but
+                        // the panel must not depend on a connection's lifetime: a healthy
+                        // cycle leaves it green, only a failed cycle drops it.
+                        stats.setConnected(false);
                     }
-                    // The polling path keeps its connection across idle cycles, but the
-                    // panel must not depend on a connection's lifetime: a healthy cycle
-                    // leaves it green, only a failed cycle drops it.
-                    stats.setConnected(false);
                 } finally {
                     if (dedicatedSource) {
                         if (!recyclesSyslogicalBackend()) {
@@ -875,6 +905,41 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         return PLUGIN_PGOUTPUT.equals(plugin) || PLUGIN_SYSLOGICAL_OUTPUT.equals(plugin);
     }
 
+    /**
+     * Whether a streaming failure means this endpoint/driver/proxy cannot use the
+     * PostgreSQL logical replication transport at all (as opposed to a transient network,
+     * slot, target or apply error that should be retried on the same transport). Such a
+     * source can still be read through the polling peek path, so the consumer degrades to
+     * polling for this run instead of retrying streaming forever.
+     */
+    static boolean isStreamingTransportUnsupported(Throwable failure) {
+        Throwable current = failure;
+        int depth = 0;
+        while (current != null && depth++ < 8) {
+            String message = current.getMessage();
+            if (message != null) {
+                String lower = message.toLowerCase(Locale.ROOT);
+                if (lower.contains("logical replication streaming needs the postgresql"
+                        + " jdbc driver")
+                        || lower.contains("unsupported startup parameter")
+                        || lower.contains("no pg_hba.conf entry")
+                        || lower.contains("max_wal_senders")
+                        || lower.contains("number of requested standby connections")
+                        || (lower.contains("replication")
+                                && (lower.contains("not supported")
+                                        || lower.contains("unsupported")
+                                        || lower.contains("not allowed")
+                                        || lower.contains("not permitted")
+                                        || lower.contains("does not support")))) {
+                    return true;
+                }
+            }
+            Throwable next = current.getCause();
+            current = next == current ? null : next;
+        }
+        return false;
+    }
+
     private static String normalizePlugin(String plugin) {
         if (plugin == null || plugin.isBlank()) {
             return null;
@@ -889,12 +954,13 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         // START_REPLICATION is only implemented for native PostgreSQL's pgoutput.
         this.streaming = wantedStreaming && PLUGIN_PGOUTPUT.equals(resolved);
         if (wantedStreaming && !PLUGIN_PGOUTPUT.equals(resolved)) {
-            log.info("Project {} requested the streaming transport but uses {}; keeping"
-                    + " the polling transport", project.getId(), resolved);
+            log.debug("Project {} uses {}; streaming applies only to native PostgreSQL +"
+                    + " pgoutput, keeping the pull transport", project.getId(), resolved);
         }
         if (stats != null) {
             stats.setPgPlugin(resolved);
             stats.setPgTransport(this.streaming ? "streaming" : "polling");
+            stats.setPgTransportFallback(false);
         }
     }
 
@@ -1936,12 +2002,14 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * Adds source tables created after auto-sync was enabled: the config gains them and each
      * one gets a per-table baseline at the current LSN, without touching the stream's
      * position. PG test_decoding already emits rows for every table in the database, so no
-     * engine-side enablement step is needed. Runs between cycles only; a failure leaves the
-     * existing tables streaming and is retried on the next scan.
+     * engine-side enablement step is needed; pgoutput/syslogical_output refresh their
+     * publication on the next cycle. Called between polling cycles and at safe transaction
+     * boundaries inside the streaming loop; a failure leaves existing tables streaming and
+     * is retried on the next scan.
      */
-    private void reconcileAutoSync(long projectId) {
-        // Runs on the same 60s tick but is throttled to 10 minutes inside the service and
-        // gated on the auto-add switch, so it costs nothing when the feature is off.
+    private boolean reconcileAutoSync(long projectId) {
+        // Runs on the same tick but is throttled inside the service and gated on the
+        // auto-add switch, so it costs nothing when the feature is off.
         try {
             baselineService.recheckMissingColumns(ctx);
         } catch (RuntimeException e) {
@@ -1949,20 +2017,21 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         }
 
         if (!ctx.getConfig().isAutoSyncNewTables()) {
-            return;
+            return false;
         }
         long now = System.currentTimeMillis();
         if (now - lastAutoSyncCheckMs < 60_000L) {
-            return;
+            return false;
         }
         lastAutoSyncCheckMs = now;
         try {
-            baselineService.reconcileAutoSync(ctx);
+            return baselineService.reconcileAutoSync(ctx);
         } catch (Exception e) {
             log.warn("Project {}: auto-sync reconciliation failed; existing tables keep"
                     + " streaming and the new ones are retried on a later scan: {}",
                     projectId, e.toString());
             stats.setLastError("auto-sync: " + CdcFailureClassifier.describe(e));
+            return false;
         }
     }
 
@@ -2068,16 +2137,21 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         long configuredBudget = properties.getCdc().getPg().getMaxRowsPerCycle();
         int cycleBudget = configuredBudget <= 0 ? batchSize
                 : (int) Math.min(Integer.MAX_VALUE, configuredBudget);
-        // idle-flush-ms=0 disables the polling idle flush, not the stream's cycle bound: a
-        // 10ms bound would tear down and reopen the replication connection twice a second
-        // on an idle source.
-        long streamingIdleMs = properties.getCdc().getPg().getIdleFlushMs();
+        // Idle bound for a stream is its own setting, not the polling idle-flush cadence:
+        // a large transaction is decoded by the server before its first protocol message
+        // arrives, so closing after 30s of silence would reconnect in a loop and never
+        // deliver it. 0 falls back to 30s as a safe lower bound.
+        long streamingIdleMs = properties.getCdc().getPg().getStreamingIdleMs();
         if (streamingIdleMs <= 0) {
             streamingIdleMs = 30_000L;
         }
         long idleNanos = Math.max(10, streamingIdleMs) * 1_000_000L;
-        long cycleNanos = 60_000_000_000L;
+        // Periodic maintenance (auto-add columns / auto-sync new tables) now runs inside
+        // the streaming loop, so a busy stream no longer needs a one-minute reconnect;
+        // keep a generous cap only as a backstop.
+        long cycleNanos = Math.max(60_000_000_000L, idleNanos * 2);
         long renewEveryNanos = 5_000_000_000L;
+        long maintenanceEveryNanos = 15_000_000_000L;
         int total = 0;
         CdcTransactionBuffer tx = new CdcTransactionBuffer();
         CdcTransactionBudget budget = CdcBudgetEscalation.budgetFor(projectId, properties);
@@ -2085,6 +2159,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         String pendingLsn = null;
         int rowsSinceFlush = 0;
         long started = System.nanoTime();
+        long lastMaintenanceNs = started;
         long lastData = started;
         long lastRenew = started;
         Connection replication = null;
@@ -2103,13 +2178,34 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                 + " lost its lease during streaming");
                     }
                 }
+                // Column auto-add and auto-sync new-table discovery must not wait for the
+                // stream to go idle/close: run them on the consumer thread at a safe
+                // transaction boundary while the stream stays open. A newly loaded table
+                // changes the publication, so leave this cycle to refresh it and reconnect.
+                if (!insideTransaction && now - lastMaintenanceNs >= maintenanceEveryNanos) {
+                    lastMaintenanceNs = now;
+                    if (reconcileAutoSync(projectId)) {
+                        // The publication table list changed: flush any completed group
+                        // before leaving the stream; the outer cycle refreshes the
+                        // publication and starts a new stream carrying the new table.
+                        if (pendingLsn != null) {
+                            flushStreamingBatch(stream, projectId, pendingLsn, tx, budget);
+                            pendingLsn = null;
+                            rowsSinceFlush = 0;
+                        }
+                        break;
+                    }
+                }
                 // Never stop mid-transaction: the stream has no resume point inside a
                 // transaction, so cutting at the budget/time cap would discard it and
                 // replay the same prefix forever (livelock for transactions larger than
                 // maxRowsPerCycle). Finish the transaction; the buffer budget still guards
                 // memory and lease renewal keeps running inside the loop.
-                if (!insideTransaction && (now - started >= cycleNanos
-                        || total >= cycleBudget)) {
+                // total > 0 gate: a stream that has not received any message yet may be
+                // waiting for the server to finish decoding a huge transaction at commit;
+                // only the (much longer, configurable) idle timeout may end that wait.
+                if (!insideTransaction && total > 0
+                        && (now - started >= cycleNanos || total >= cycleBudget)) {
                     break;
                 }
                 byte[] message;

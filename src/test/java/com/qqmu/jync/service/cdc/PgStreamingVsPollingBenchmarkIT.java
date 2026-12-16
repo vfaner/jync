@@ -170,6 +170,7 @@ class PgStreamingVsPollingBenchmarkIT {
         properties.getCdc().getPg().setPlugin("pgoutput");
         properties.getCdc().getPg().setStreaming(streaming);
         properties.getCdc().getPg().setIdleFlushMs(idleFlushMs);
+        properties.getCdc().getPg().setStreamingIdleMs(idleFlushMs);
         properties.getCdc().setApplyBatchSize(200);
 
         DatabaseConfig sourceConfig = new DatabaseConfig();

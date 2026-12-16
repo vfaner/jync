@@ -132,6 +132,8 @@ public final class CdcRuntimeStats {
     /** Effective decoding plugin and transport reported by the PG consumer (auto resolution). */
     private volatile String pgPlugin;
     private volatile String pgTransport;
+    /** True when streaming was requested but this run had to fall back to pull polling. */
+    private volatile boolean pgTransportFallback;
 
     private volatile String positionFile;
     private volatile long positionPos;
@@ -592,6 +594,11 @@ public final class CdcRuntimeStats {
         this.pgTransport = pgTransport;
     }
 
+    /** Whether this run degraded from streaming to polling because streaming was unavailable. */
+    public void setPgTransportFallback(boolean pgTransportFallback) {
+        this.pgTransportFallback = pgTransportFallback;
+    }
+
     public void setConnected(boolean connected) {
         if (connected && !this.connected) {
             long now = clockMillis.getAsLong();
@@ -1029,6 +1036,7 @@ public final class CdcRuntimeStats {
         snapshot.put("lastError", lastError);
         snapshot.put("pgPlugin", pgPlugin);
         snapshot.put("pgTransport", pgTransport);
+        snapshot.put("pgTransportFallback", pgTransportFallback);
         snapshot.put("positionFile", positionFile);
         snapshot.put("positionPos", positionPos);
         snapshot.put("gtidSet", gtidSet);

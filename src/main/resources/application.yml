@@ -460,9 +460,12 @@ sync:
       # 把一个 peek 批次内的多个源事务合并成一次目标提交（默认开启）。小事务密集时可省掉
       # 每笔目标 commit 的 WAL flush；目标看到批次最终状态，失败整批幂等重放。
       group-commit: true
-      # 用 START_REPLICATION 流式接收已解码 WAL（opt-in），代替轮询 peek；仅 pgoutput + 原生 PG。
-      # 槽的 confirmed_flush 由目标提交后的 standby 反馈推进，空闲 30 秒结束本轮并重连。
-      streaming: false
+      # 用 START_REPLICATION 流式接收已解码变更（默认开启），代替轮询 peek；仅 pgoutput + 原生 PG 生效，
+      # 金仓 syslogical_output / 回退 test_decoding 自动使用拉取；代理/驱动不支持流式时运行时自动降级为拉取。
+      # 槽的 confirmed_flush 由目标提交后的 standby 反馈推进；无消息空闲等待超过 streaming-idle-ms 才结束本轮重连。
+      streaming: true
+      # 流式空闲上限：超大事务提交前源端解码期间没有消息推送，需留足等待时间；0 回退 30 秒。
+      streaming-idle-ms: 300000
     # SQL Server CDC：把一个 drain 窗口内的多个源事务合并为一次目标提交（默认开启）。
     mssql:
       group-commit: true

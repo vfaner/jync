@@ -91,8 +91,11 @@ public final class PgReplicationBridge {
         } catch (InvocationTargetException e) {
             throw asSqlException(e.getCause());
         } catch (ReflectiveOperationException | RuntimeException e) {
-            throw new SQLException("Could not start the logical replication stream: "
-                    + e.getMessage(), e);
+            // Reflect failures mean this pgjdbc build/connection cannot use the replication
+            // API at all; phrase it so the consumer's streaming detector falls back to the
+            // pull path instead of retrying an unsupported transport forever.
+            throw new SQLException("Logical replication streaming is not supported by this"
+                    + " PostgreSQL JDBC driver: " + e.getMessage(), e);
         }
     }
 

@@ -1705,9 +1705,10 @@ public class ProjectController {
     }
 
     /**
-     * The transport the PG logical CDC card reports: streaming only when the effective
-     * plugin is pgoutput, mirroring the consumer's own resolution (a test_decoding project
-     * keeps polling even if streaming was requested globally). Null for other strategies.
+     * The transport the PG logical CDC card reports: streaming for explicit pgoutput, pull
+     * for explicit test_decoding or disabled streaming, and "auto" while the plugin default
+     * is unresolved (the running consumer replaces it with its actual resolved transport).
+     * Null for other strategies.
      */
     private String cdcPgTransport(CaptureStrategy strategy, SyncConfig config,
                                   DatabaseConfig source) {
@@ -1732,8 +1733,16 @@ public class ProjectController {
                 ? override : properties.getCdc().getPg().isStreaming();
         boolean autoPlugin = plugin == null || plugin.isBlank()
                 || "auto".equalsIgnoreCase(plugin);
-        return streaming && (autoPlugin || "pgoutput".equalsIgnoreCase(plugin))
-                ? "streaming" : "polling";
+        if (!streaming) {
+            return "polling";
+        }
+        if (autoPlugin) {
+            // The plugin default resolves at runtime (existing slot wins; fresh slots
+            // probe pgoutput then test_decoding), so the stopped-project card must not
+            // claim streaming until the consumer reports its effective transport.
+            return "auto";
+        }
+        return "pgoutput".equalsIgnoreCase(plugin) ? "streaming" : "polling";
     }
 
     /** Age of the persisted position, including when the consumer lives on another node. */

@@ -475,11 +475,13 @@ public class CdcBaselineService {
      * Adds source tables that appeared after the auto-sync switch was enabled and gives each
      * one its own full load, without resetting the CDC position or touching other tables.
      *
-     * <p>The caller invokes this while no binlog client is attached (before connecting or
-     * after a disconnect). The stored position is therefore the anchor: changes made during
-     * the load are replayed from it afterwards, and the new tables' full load covers their
-     * rows up to the load; both are idempotent upserts. A failed load rolls the additions
-     * back so the next reconnect retries instead of streaming a table with missing history.
+     * <p>The caller invokes this without an in-flight target apply transaction: between
+     * cycles for polling engines, or at a transaction boundary inside the streaming loop
+     * (the stream is paused in the same consumer thread while the new table loads). The
+     * stored position is therefore the anchor: changes made during the load are replayed
+     * from it afterwards, and the new tables' full load covers their rows up to the load;
+     * both are idempotent upserts. A failed load rolls the additions back so the next
+     * reconnect retries instead of streaming a table with missing history.
      *
      * @return true when at least one table was added and loaded
      */

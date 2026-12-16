@@ -171,7 +171,7 @@ class PgLogicalCdcConsumerPluginTest {
         assertThat(consumer.decodingPlugin()).isEqualTo("pgoutput");
         assertThat(consumer.binaryOutput()).isTrue();
         assertThat(stats.snapshot()).containsEntry("pgPlugin", "pgoutput")
-                .containsEntry("pgTransport", "polling");
+                .containsEntry("pgTransport", "streaming");
     }
 
     @Test
@@ -203,6 +203,16 @@ class PgLogicalCdcConsumerPluginTest {
         consumer.resolvePluginIfNeeded(conn, "jync_1");
         assertThat(consumer.decodingPlugin()).isEqualTo("test_decoding");
         assertThat(consumer.binaryOutput()).isFalse();
+    }
+
+    @Test
+    void nativePostgresExplicitPollingOverridesTheDefaultStreaming() throws Exception {
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        PgLogicalCdcConsumer consumer = consumer(DatabaseType.POSTGRESQL, "pgoutput", false,
+                new SyncProperties(), stats);
+        consumer.resolvePluginIfNeeded(connectionWithSlot("pgoutput", false), "jync_1");
+        assertThat(consumer.decodingPlugin()).isEqualTo("pgoutput");
+        assertThat(stats.snapshot()).containsEntry("pgTransport", "polling");
     }
 
     @Test

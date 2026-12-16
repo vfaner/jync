@@ -1067,14 +1067,27 @@ public class SyncProperties {
             private String publicationPrefix = "jync_pub_";
             /**
              * Use PostgreSQL's logical replication stream ({@code START_REPLICATION})
-             * instead of polling {@code pg_logical_slot_peek_changes} (opt-in). The server
-             * pushes decoded WAL as it commits, removing the poll interval from the
-             * end-to-end latency and the repeated peek queries from the source. Requires
-             * the pgoutput plugin and a native PostgreSQL source (pgjdbc's replication
-             * API); other products keep polling. The slot/publication lifecycle, target
-             * apply and at-least-once contract are unchanged.
+             * instead of polling {@code pg_logical_slot_peek_changes} (default on for
+             * native PostgreSQL with pgoutput). The server pushes decoded WAL as it
+             * commits, removing the poll interval from the end-to-end latency and the
+             * repeated peek queries from the source. Requires the pgoutput plugin and a
+             * native PostgreSQL source (pgjdbc's replication API); KingbaseES/openGauss
+             * and test_decoding fallbacks keep polling automatically, and an unsupported
+             * replication transport falls back to polling at runtime. The slot/publication
+             * lifecycle, target apply and at-least-once contract are unchanged.
              */
-            private boolean streaming = false;
+            private boolean streaming = true;
+            /**
+             * How long a streaming cycle may sit without any decoded message before it
+             * ends and reconnects. Separate from {@link #idleFlushMs} (the polling idle
+             * flush cadence): a large source transaction is decoded before its first
+             * protocol message arrives, so a 30-second idle cut used to reconnect in a
+             * loop while the server was still decoding it. Default 5 minutes; lower it to
+             * end idle streaming connections sooner, or raise it for very large
+             * transactions. Auto-add/auto-sync maintenance runs inside the stream at
+             * transaction boundaries and does not depend on this timeout.
+             */
+            private long streamingIdleMs = 300_000L;
             /**
              * WAL a slot may hold back before the status panel flags it. A slot that stops
              * advancing pins every WAL segment after its {@code restart_lsn}, and a full

@@ -579,4 +579,27 @@ class PgLogicalCdcConsumerTest {
         return Thread.getAllStackTraces().keySet().stream()
                 .anyMatch(t -> t.isAlive() && name.equals(t.getName()));
     }
+    @Test
+    void streamingTransportUnsupportedClassifierSeparatesFallbackFromTransientFailures() {
+        assertThat(PgLogicalCdcConsumer.isStreamingTransportUnsupported(new SQLException(
+                "Logical replication streaming needs the PostgreSQL JDBC driver;"
+                        + " connection 'src' uses com.kingbase8.Driver"))).isTrue();
+        assertThat(PgLogicalCdcConsumer.isStreamingTransportUnsupported(new SQLException(
+                "unsupported startup parameter: replication"))).isTrue();
+        assertThat(PgLogicalCdcConsumer.isStreamingTransportUnsupported(new SQLException(
+                "no pg_hba.conf entry for host \"10.0.0.1\", user \"jync\", database \"db\"")))
+                .isTrue();
+        assertThat(PgLogicalCdcConsumer.isStreamingTransportUnsupported(new SQLException(
+                "replication connections are not supported by this proxy"))).isTrue();
+        assertThat(PgLogicalCdcConsumer.isStreamingTransportUnsupported(new SQLException(
+                "number of requested standby connections exceeds max_wal_senders (currently 10)")))
+                .isTrue();
+        assertThat(PgLogicalCdcConsumer.isStreamingTransportUnsupported(
+                new java.net.ConnectException("Connection refused"))).isFalse();
+        assertThat(PgLogicalCdcConsumer.isStreamingTransportUnsupported(new SQLException(
+                "This replication stream has been closed."))).isFalse();
+        assertThat(PgLogicalCdcConsumer.isStreamingTransportUnsupported(new SQLException(
+                "PG cdc purge: replication slot 'jync_1' no longer exists"))).isFalse();
+    }
+
 }

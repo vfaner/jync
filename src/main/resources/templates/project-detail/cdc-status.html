@@ -142,11 +142,16 @@
                 <dd>
                     <span class="chip mono" th:text="${cdcSlotName}">jync_17</span>
                     <!--/* 实际生效的传输方式：运行中以消费器解析结果为准（含自动插件回退），
-                           停止时回退到配置推断。流式需要 pgoutput，否则仍走轮询。 */-->
+                           停止时显式配置才显示确定方式；自动插件显示「自动」，避免误报。 */-->
                     <span class="chip mono" th:if="${pgTransport == 'streaming'}"
                           th:text="#{cdc.status.transport.streaming}">START_REPLICATION</span>
                     <span class="chip mono" th:if="${pgTransport == 'polling'}"
                           th:text="#{cdc.status.transport.polling}">peek_changes</span>
+                    <span class="chip mono" th:if="${pgTransport == 'auto'}"
+                          th:text="#{cdc.status.transport.auto}">Auto</span>
+                    <div class="small muted" style="margin-top:4px"
+                         th:if="${cdcStats != null and cdcStats.pgTransportFallback}"
+                         th:text="#{cdc.status.transport.fallback}">Streaming fallback</div>
                 </dd>
             </div>
             <!--/* 单个源事务的缓冲上限：超限先自动抬升(有界)再重放，仍不行才停车。

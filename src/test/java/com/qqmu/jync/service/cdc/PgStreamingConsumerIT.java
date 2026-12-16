@@ -90,6 +90,7 @@ class PgStreamingConsumerIT {
         properties.getCdc().getPg().setPlugin("pgoutput");
         properties.getCdc().getPg().setStreaming(true);
         properties.getCdc().getPg().setIdleFlushMs(100);
+        properties.getCdc().getPg().setStreamingIdleMs(100);
         properties.getCdc().setApplyBatchSize(100);
 
         consumer = newConsumer();
@@ -207,7 +208,7 @@ class PgStreamingConsumerIT {
     @Test
     @org.junit.jupiter.api.Timeout(60)
     void requestStopClosesAnIdleStream() throws Exception {
-        properties.getCdc().getPg().setIdleFlushMs(30_000);
+        properties.getCdc().getPg().setStreamingIdleMs(30_000);
         PgLogicalCdcConsumer slow = newConsumer();
         Thread stream = new Thread(() -> {
             try {
