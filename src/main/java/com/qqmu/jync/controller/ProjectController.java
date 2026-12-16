@@ -841,12 +841,18 @@ public class ProjectController {
                     new java.util.LinkedHashSet<>();
             java.util.LinkedHashSet<Long> neededConfigIds = new java.util.LinkedHashSet<>();
             java.util.List<Project> enabled = projectService.findEnabled();
+            java.util.Map<Long, Boolean> logCdcPeerCache = new java.util.HashMap<>();
             if (enabled != null) {
                 for (Project peer : enabled) {
                     if (peer == null || !Boolean.TRUE.equals(peer.getEnabled())) {
                         continue;
                     }
-                    if (!CaptureStrategyParser.parse(peer.getSyncConfig()).isLogCdc()) {
+                    boolean peerLogCdc = peer.getSyncConfig() == null ? false
+                            : CaptureStrategyParser.parse(peer.getSyncConfig()).isLogCdc();
+                    if (peer.getId() != null) {
+                        logCdcPeerCache.put(peer.getId(), peerLogCdc);
+                    }
+                    if (!peerLogCdc) {
                         continue;
                     }
                     Long peerTargetId = peer.getTargetDbId();
@@ -875,7 +881,8 @@ public class ProjectController {
                     if (peer == null || !Boolean.TRUE.equals(peer.getEnabled())
                             || peer.getTargetDbId() == null
                             || peer.getTargetDbId().equals(project.getTargetDbId())
-                            || !CaptureStrategyParser.parse(peer.getSyncConfig()).isLogCdc()) {
+                            || !Boolean.TRUE.equals(peer.getId() == null ? null
+                                    : logCdcPeerCache.get(peer.getId()))) {
                         continue;
                     }
                     DatabaseConfig peerTarget = configs.get(peer.getTargetDbId());

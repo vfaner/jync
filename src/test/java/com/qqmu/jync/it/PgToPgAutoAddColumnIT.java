@@ -4,6 +4,8 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
 
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.testcontainers.containers.GenericContainer;
@@ -30,6 +32,16 @@ class PgToPgAutoAddColumnIT extends PgCdcHarnessIT {
 
     @Autowired private CdcConsumerManager manager;
     @Autowired private CdcPositionStore positionStore;
+
+    @BeforeAll
+    static void fastIdleColumnRecheck() {
+        System.setProperty("jync.cdc.column-recheck-ms", "1000");
+    }
+
+    @AfterAll
+    static void restoreIdleColumnRecheck() {
+        System.clearProperty("jync.cdc.column-recheck-ms");
+    }
 
     @Override
     protected Connection targetJdbc() throws java.sql.SQLException {

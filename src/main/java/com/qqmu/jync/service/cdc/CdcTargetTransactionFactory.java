@@ -200,6 +200,9 @@ public class CdcTargetTransactionFactory {
     }
 
     public CdcTargetTransaction open(Project project, SyncContext ctx) throws SQLException {
+        if (project != null) {
+            CdcDdlAutoExecutor.awaitPending(project.getId());
+        }
         com.qqmu.jync.service.fanout.FanoutRuntime fanout =
                 fanoutRuntimes == null ? null : fanoutRuntimes.get(project.getId());
         if (fanout != null) {

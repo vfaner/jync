@@ -60,15 +60,10 @@ enum PgLogicalDialect {
                     // include-timestamp: 给 COMMIT 行加 "(at <时刻>)"。没有它,延迟指标
                     // 只能拿处理时刻冒充源提交时刻,永远是 0。openGauss 自己就会带,
                     // 且未在真库验证过该选项,故只在本分支打开。
+                    // test_decoding rejects the pgoutput-only "streaming" option on PG16
+                    // ("option streaming = on is unknown" in the plugin startup callback).
                     + " VARIADIC ARRAY['include-xids', '1', 'include-timestamp',"
                     + " '1']::text[])",
-            // PG 14+ 的 test_decoding 支持 streaming：大事务在解码侧边解边发，
-            // 不再等整事务落盘 spill 后一次性吐出——大事务的 CDC 延迟与服务器
-            // 磁盘占用都显著下降。仅原生 PG 分支打开（openGauss 无此选项）。
-            "SELECT lsn::text, data FROM pg_logical_slot_peek_changes("
-                    + "?::name, NULL::pg_lsn, ?::integer,"
-                    + " VARIADIC ARRAY['include-xids', '1', 'include-timestamp',"
-                    + " '1', 'streaming', 'on']::text[])",
             "SELECT end_lsn::text FROM pg_replication_slot_advance("
                     + "?::name, ?::pg_lsn)",
             "SELECT pg_current_wal_lsn()::text",
@@ -91,7 +86,6 @@ enum PgLogicalDialect {
             "SELECT location::text, data FROM pg_logical_slot_peek_changes("
                     + "?::name, NULL::text, ?::integer,"
                     + " VARIADIC ARRAY['include-xids', '1']::text[])",
-            null,
             "SELECT end_lsn::text FROM pg_replication_slot_advance(?::name, ?::text)",
             // openGauss forked PG 9.2: the WAL-position function keeps its pre-10 name.
             "SELECT pg_current_xlog_location()::text",
@@ -99,7 +93,6 @@ enum PgLogicalDialect {
             false /* no pg_lsn type at all */);
 
     private final String peekChangesSql;
-    private final String streamingPeekChangesSql;
     private final String advanceSlotSql;
     private final String currentLsnSql;
     /** {@code null} when the server has no durable-flush LSN function (openGauss). */
@@ -111,11 +104,10 @@ enum PgLogicalDialect {
      */
     private final boolean pgLsnType;
 
-    PgLogicalDialect(String peekChangesSql, String streamingPeekChangesSql,
+    PgLogicalDialect(String peekChangesSql,
             String advanceSlotSql, String currentLsnSql,
                      String idleFlushLsnSql, boolean pgLsnType) {
         this.peekChangesSql = peekChangesSql;
-        this.streamingPeekChangesSql = streamingPeekChangesSql;
         this.advanceSlotSql = advanceSlotSql;
         this.currentLsnSql = currentLsnSql;
         this.idleFlushLsnSql = idleFlushLsnSql;
@@ -229,12 +221,6 @@ enum PgLogicalDialect {
 
     String peekChangesSql() {
         return peekChangesSql;
-    }
-
-    /** The streaming variant when this product has one (PG 14+), else the plain peek. */
-    String peekChangesSql(boolean streaming) {
-        return streaming && streamingPeekChangesSql != null
-                ? streamingPeekChangesSql : peekChangesSql;
     }
 
     String advanceSlotSql() {

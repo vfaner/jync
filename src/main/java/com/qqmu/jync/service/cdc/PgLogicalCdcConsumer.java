@@ -201,8 +201,6 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     private volatile PgLogicalDialect dialect = PgLogicalDialect.POSTGRES;
     /** The capability/version probes behind {@link #dialect} are run once per consumer run. */
     private volatile boolean dialectDetected;
-    /** PG 14+ test_decoding can stream large transactions instead of spilling them whole. */
-    private volatile boolean streamingSupported;
 
     private final AtomicReference<Throwable> lastFailure = new AtomicReference<>();
     /**
@@ -950,12 +948,9 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         return false;
     }
 
-    /** Instance-side wrapper: remembers whether this server can stream large transactions. */
+    /** Instance-side wrapper: resolves the server's logical-decoding SQL dialect. */
     private PgLogicalDialect detectDialect(Connection conn) {
-        PgLogicalDialect detected = dialectOf(conn);
-        streamingSupported = detected == PgLogicalDialect.POSTGRES
-                && serverIsPg14OrNewer(conn);
-        return detected;
+        return dialectOf(conn);
     }
 
     /** Throttled Chinese diagnostic for a row the decoder understands but Jync does not apply. */
@@ -1308,7 +1303,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 String groupCommitLsn = null;
                 boolean insideTransaction = false;
                 String peekSql = binaryOutput ? BINARY_PEEK_SQL
-                        : dialect.peekChangesSql(streamingSupported);
+                        : dialect.peekChangesSql();
                 try (PreparedStatement ps = conn.prepareStatement(peekSql)) {
                     ps.setString(1, slotName);
                     ps.setLong(2, batchSize);
@@ -1610,16 +1605,6 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
 
     private void resetSpiller() {
         spillers.reset();
-    }
-
-    /** {@code server_version_num >= 140000}; anything unreadable counts as "no streaming". */
-    private static boolean serverIsPg14OrNewer(Connection conn) {
-        try (Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery("SELECT current_setting('server_version_num')")) {
-            return rs.next() && Integer.parseInt(rs.getString(1).trim()) >= 140000;
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     /** The LOB spill store, or {@code null} when streaming is switched off. */
