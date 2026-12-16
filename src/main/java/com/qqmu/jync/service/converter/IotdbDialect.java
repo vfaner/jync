@@ -40,6 +40,29 @@ public class IotdbDialect extends PollingSourceDialect {
     }
 
     @Override
+    public String comparisonPlaceholder(Integer jdbcType) {
+        // IoTDB refuses DATE <= STRING ("Cannot apply operator: DATE <= STRING") and a bare
+        // prepared DATE parameter is interpolated as a quoted string. CAST(? AS DATE) both
+        // binds a PreparedStatement Date and accepts an inlined '2026-01-06' literal.
+        if (jdbcType != null && jdbcType == Types.DATE) {
+            return "CAST(? AS DATE)";
+        }
+        return super.comparisonPlaceholder(jdbcType);
+    }
+
+    @Override
+    public String comparisonPlaceholder(Integer jdbcType, Object value) {
+        return comparisonPlaceholder(jdbcType);
+    }
+
+    @Override
+    public int streamingFetchSize(int configured) {
+        // The driver's default fetch batch is 5000 rows per RPC; Jync's generic 1000/2000
+        // budgets would override it downward and add Thrift round trips.
+        return Math.max(configured, IotdbJdbcSupport.MIN_FETCH_SIZE);
+    }
+
+    @Override
     public boolean lobStreamingUnsupported() {
         // ResultSet.getCharacterStream / getBinaryStream throw "Method not supported" in the
         // 2.0.10 driver; the shared sync reader reads getString / getBytes inline instead.

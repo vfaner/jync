@@ -88,8 +88,13 @@ public final class EtlSqlSupport {
      * any error; this wrapper is what lets {@link JdbcEtlSource} notice and stop instead.
      */
     static String resumeBoundary(String sql, String key, DatabaseType.DialectFamily family) {
+        return resumeBoundary(sql, key, family, "?");
+    }
+
+    static String resumeBoundary(String sql, String key, DatabaseType.DialectFamily family,
+                                 String placeholder) {
         return "SELECT " + key + " FROM (" + derivedTableSource(sql, family) + "\n) "
-                + SUBQUERY_ALIAS + " WHERE " + key + " = ?";
+                + SUBQUERY_ALIAS + " WHERE " + key + " = " + placeholder;
     }
 
     /**

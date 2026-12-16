@@ -34,6 +34,7 @@ import com.qqmu.jync.service.converter.SqlDialect;
 import com.qqmu.jync.service.monitor.CursorStrategy;
 import com.qqmu.jync.util.JdbcUtil;
 import com.qqmu.jync.util.TargetTableVerifier;
+import com.qqmu.jync.service.iotdb.IotdbReadQuery;
 
 /**
  * Value-level companion to the row-count audit.
@@ -485,6 +486,25 @@ public class ContentAuditService {
         String sql = KeysetChunker.keysSelectSql(dialect, schema, tableName, pkColumns,
                 selectColumns, keys, strategy, bound, params);
         Map<String, Map<String, Object>> rows = new LinkedHashMap<>();
+        if (type == com.qqmu.jync.model.DatabaseType.IOTDB) {
+            try (IotdbReadQuery query = IotdbReadQuery.execute(conn, sql, params,
+                    timeoutSeconds);
+                 ResultSet rs = query.resultSet()) {
+                List<String> names = JdbcRowMapper.columnNames(rs.getMetaData());
+                List<Integer> types = JdbcRowMapper.columnTypes(rs.getMetaData());
+                List<String> typeNames = JdbcRowMapper.columnTypeNames(rs.getMetaData());
+                while (rs.next()) {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    JdbcRowMapper.readRowInto(rs, names, types, typeNames, type, row);
+                    List<Object> key = new ArrayList<>(pkColumns.size());
+                    for (String pk : pkColumns) {
+                        key.add(lookup(row, pk));
+                    }
+                    rows.put(DataSyncService.normalizedKey(key), row);
+                }
+            }
+            return rows;
+        }
         try (PreparedStatement st = conn.prepareStatement(sql)) {
             JdbcUtil.applyQueryTimeout(st, timeoutSeconds);
             for (int i = 0; i < params.size(); i++) {

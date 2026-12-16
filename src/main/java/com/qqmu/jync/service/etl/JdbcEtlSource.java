@@ -81,20 +81,28 @@ final class JdbcEtlSource implements EtlSource {
         if (checkpoint != null && resumable) {
             requireUniqueBoundary(select, task, checkpoint);
         }
-        String sql = sourceQuery(select, task, checkpoint, resumable);
-        PreparedStatement statement = prepare(sql);
+        DatabaseType type = config == null ? null : config.effectiveType();
+        boolean iotdb = type == DatabaseType.IOTDB;
+        String sql = sourceQuery(select, task, checkpoint, resumable, iotdb, type);
+        // The IoTDB 2.0.10 PreparedStatement returns result values in table-schema order
+        // while its ResultSetMetaData reports the SELECT order, so a projection whose order
+        // differs from the table (a user ETL query such as SELECT site, time ...) reads each
+        // value under the wrong column name. The driver's plain Statement returns columns in
+        // the requested order, so IoTDB runs through Statement with the single resume
+        // boundary inlined as a quoted literal.
+        Statement statement = iotdb ? connection.createStatement() : prepare(sql);
         try {
             statement.setFetchSize(fetchSize());
             Integer timeout = task.getTimeoutSeconds();
             if (timeout != null && timeout > 0) {
                 statement.setQueryTimeout(timeout);
             }
-            if (checkpoint != null && resumable) {
-                bindResumeKey(statement, checkpoint, config == null ? null : config.effectiveType());
+            if (checkpoint != null && resumable && !iotdb) {
+                bindResumeKey((PreparedStatement) statement, checkpoint, type);
             }
-            ResultSet resultSet = statement.executeQuery();
-            return new JdbcEtlSourceCursor(statement, resultSet, task, resumable,
-                    config == null ? null : config.effectiveType());
+            ResultSet resultSet = iotdb ? ((Statement) statement).executeQuery(sql)
+                    : ((PreparedStatement) statement).executeQuery();
+            return new JdbcEtlSourceCursor(statement, resultSet, task, resumable, type);
         } catch (SQLException | RuntimeException e) {
             closeQuietly(statement);
             throw e;
@@ -328,8 +336,11 @@ final class JdbcEtlSource implements EtlSource {
     private void requireUniqueBoundary(String select, EtlTask task, EtlCheckpointValue checkpoint)
             throws SQLException {
         String key = task.getResumeKeyColumn().trim();
-        try (PreparedStatement boundary = prepare(
-                EtlSqlSupport.resumeBoundary(select, key, family()))) {
+        boolean iotdbDate = config != null
+                && config.effectiveType() == DatabaseType.IOTDB
+                && checkpoint.jdbcType() == Types.DATE;
+        try (PreparedStatement boundary = prepare(EtlSqlSupport.resumeBoundary(select, key,
+                family(), iotdbDate ? "CAST(? AS DATE)" : "?"))) {
             boundary.setMaxRows(2);
             Integer timeout = task.getTimeoutSeconds();
             if (timeout != null && timeout > 0) {
@@ -347,7 +358,8 @@ final class JdbcEtlSource implements EtlSource {
     }
 
     private String sourceQuery(String select, EtlTask task, EtlCheckpointValue checkpoint,
-                               boolean resumable) {
+                               boolean resumable, boolean inlineResume,
+                               DatabaseType type) {
         String sql = select;
         String key = task.getResumeKeyColumn() == null
                 ? null : task.getResumeKeyColumn().trim();
@@ -358,12 +370,68 @@ final class JdbcEtlSource implements EtlSource {
                     + EtlSqlSupport.derivedTableSource(sql, family())
                     + "\n) " + EtlSqlSupport.SUBQUERY_ALIAS;
             if (checkpoint != null) {
-                wrapped += " WHERE " + key + " > ?";
+                wrapped += " WHERE " + key + " > "
+                        + (inlineResume ? resumeKeyLiteral(checkpoint, type) : "?");
             }
             wrapped += " ORDER BY " + key;
             sql = wrapped;
         }
         return sql;
+    }
+
+    /**
+     * Renders a checkpoint boundary as a SQL literal for the IoTDB Statement path. The value
+     * comes from Jync's own checkpoint table, and each typed branch validates it with the same
+     * parser {@link #bindResumeKey} uses before emitting it, so no unparsed text reaches SQL.
+     */
+    static String resumeKeyLiteral(EtlCheckpointValue checkpoint, DatabaseType type) {
+        String value = checkpoint.value();
+        try {
+            Object parsed;
+            switch (checkpoint.jdbcType()) {
+                case Types.TINYINT:
+                case Types.SMALLINT:
+                case Types.INTEGER:
+                case Types.BIGINT:
+                    parsed = Long.parseLong(value);
+                    break;
+                case Types.NUMERIC:
+                case Types.DECIMAL:
+                    parsed = new BigDecimal(value);
+                    break;
+                case Types.REAL:
+                case Types.FLOAT:
+                case Types.DOUBLE:
+                    parsed = Double.parseDouble(value);
+                    break;
+                case Types.DATE:
+                    parsed = Date.valueOf(value);
+                    break;
+                case Types.TIME:
+                    parsed = Time.valueOf(value);
+                    break;
+                case Types.TIMESTAMP: {
+                    java.time.LocalDateTime wall = wallClock(value);
+                    parsed = wall != null ? wall : Timestamp.valueOf(value).toLocalDateTime();
+                    break;
+                }
+                case Types.TIMESTAMP_WITH_TIMEZONE:
+                default:
+                    parsed = value;
+                    break;
+            }
+            String literal = IotdbJdbcSupport.sqlLiteral(parsed);
+            if (checkpoint.jdbcType() == Types.DATE) {
+                return "CAST(" + literal + " AS DATE)";
+            }
+            return literal;
+        } catch (IllegalArgumentException e) {
+            throw new EtlProgramException("stored resume value '" + value
+                    + "' cannot be read back as JDBC type " + checkpoint.jdbcType());
+        } catch (SQLException e) {
+            throw new EtlProgramException("stored resume value '" + value
+                    + "' cannot be written as an IoTDB SQL literal: " + e.getMessage());
+        }
     }
 
     /**
@@ -373,7 +441,13 @@ final class JdbcEtlSource implements EtlSource {
      */
     private int fetchSize() {
         DatabaseType type = config == null ? null : config.effectiveType();
-        return type != null && type.needsConnectorJStreamingSentinel() ? Integer.MIN_VALUE : FETCH_SIZE;
+        if (type != null && type.needsConnectorJStreamingSentinel()) {
+            return Integer.MIN_VALUE;
+        }
+        // IoTDB's default Statement fetch batch is 5000 rows per RPC; the generic 1000
+        // would override it downward.
+        return type == DatabaseType.IOTDB
+                ? Math.max(FETCH_SIZE, IotdbJdbcSupport.MIN_FETCH_SIZE) : FETCH_SIZE;
     }
 
     /**

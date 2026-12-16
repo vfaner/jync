@@ -455,14 +455,17 @@ public final class JdbcRowMapper {
             }
         }
         if (sourceType == com.qqmu.jync.model.DatabaseType.IOTDB) {
-            // IoTDB's JDBC driver implements getTimestamp but rejects
-            // getObject(idx, LocalDateTime.class) with "Method not supported"; getTimestamp
-            // returns the session-zone wall clock, which is how the rest of the source path
-            // reads the time column. Avoid one thrown SQLException per timestamp cell.
-            // SQL NULL comes back as a sentinel Timestamp, so wasNull() is the only reliable
-            // signal; a real 1970-01-01 00:00:00 value stays intact.
-            Timestamp timestamp = rs.getTimestamp(idx);
-            return rs.wasNull() ? null : timestamp;
+            // Read raw epoch milliseconds through getLong and build the Timestamp ourselves.
+            // The 2.0.10 driver's getTimestamp(int) calls RpcUtils.convertToTimestamp, whose
+            // getMilliSecond/getNanoSecond use truncating division and remainder: any
+            // pre-1970 timestamp with a fractional millisecond (e.g. 1969-12-31T23:59:59.123)
+            // yields a negative nanos and throws IllegalArgumentException
+            // "nanos > 999999999 or < 0". Jync enforces ms precision before reading, so the
+            // raw long is already epoch millis and new Timestamp(millis) is exact for both
+            // positive and negative values. getObject(idx, LocalDateTime.class) is also
+            // unsupported by the driver.
+            long millis = rs.getLong(idx);
+            return rs.wasNull() ? null : new Timestamp(millis);
         }
         if (jdbcType == Types.TIMESTAMP_WITH_TIMEZONE) {
             return rs.getTimestamp(idx);

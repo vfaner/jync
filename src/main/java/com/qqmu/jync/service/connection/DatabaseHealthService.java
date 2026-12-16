@@ -25,6 +25,7 @@ import org.springframework.stereotype.Service;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.util.JdbcUtil;
+import com.qqmu.jync.service.iotdb.IotdbJdbcSupport;
 import com.zaxxer.hikari.HikariDataSource;
 
 import lombok.extern.slf4j.Slf4j;
@@ -267,6 +268,10 @@ public class DatabaseHealthService {
             try (Connection connection = pool.getConnection()) {
                 if (!connection.isValid(VALIDATION_SECONDS)) {
                     return new Health(config.getId(), false, elapsed(start), INVALID_MESSAGE);
+                }
+                if (config.effectiveType() == DatabaseType.IOTDB) {
+                    // IoTDB's isValid only checks the local closed flag; ping the server.
+                    IotdbJdbcSupport.validateConnection(connection, VALIDATION_SECONDS);
                 }
                 return new Health(config.getId(), true, elapsed(start), null);
             }

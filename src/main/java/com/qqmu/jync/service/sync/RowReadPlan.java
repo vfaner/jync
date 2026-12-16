@@ -204,7 +204,9 @@ final class RowReadPlan {
             throw new SQLException(IotdbJdbcSupport.nullKeyMessage(tableName, columns.get(index)));
         }
         int max = keyMaxChars[index];
-        if (max > 0 && value instanceof CharSequence text) {
+        if (max > 0 && value instanceof CharSequence text && text.length() > max) {
+            // UTF-16 length is an upper bound on code points, so ordinary TAG values skip the
+            // full scan; only a value that is long in code units needs the exact count.
             int actual = Character.codePointCount(text, 0, text.length());
             if (actual > max) {
                 throw new SQLException(IotdbJdbcSupport.keyLengthMessage(tableName,

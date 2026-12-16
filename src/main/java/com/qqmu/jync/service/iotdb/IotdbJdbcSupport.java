@@ -1,9 +1,11 @@
 package com.qqmu.jync.service.iotdb;
 
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -20,6 +22,15 @@ public final class IotdbJdbcSupport {
      * never cached: a misconfigured server must keep failing visibly and succeed as soon as
      * it is corrected.
      */
+    /**
+     * The 2.0.10 driver defaults an untouched Statement to 5000 rows per fetch RPC and maps
+     * {@code setFetchSize(0)} to 5000 as well. Jync's generic budgets (1000 incremental / ETL,
+     * 2000 full load) are lower than that default, so forcing them on IoTDB would shrink every
+     * fetchResults batch and multiply the Thrift round trips for no benefit. Never go below
+     * the driver's own default; an operator who configured a larger value keeps it.
+     */
+    public static final int MIN_FETCH_SIZE = 5000;
+
     private static final long PRECISION_CACHE_TTL_MS = 10 * 60 * 1000L;
     private static final int PRECISION_CACHE_MAX_ENTRIES = 256;
     private static final ConcurrentHashMap<String, Long> PRECISION_CACHE =
@@ -87,10 +98,11 @@ public final class IotdbJdbcSupport {
     /** The connection's JDBC URL, or null when the driver cannot supply one (no caching). */
     private static String precisionCacheKey(Connection conn) {
         try {
-            if (conn.getMetaData() == null) {
+            DatabaseMetaData meta = conn.getMetaData();
+            if (meta == null) {
                 return null;
             }
-            String url = conn.getMetaData().getURL();
+            String url = meta.getURL();
             return url == null || url.isBlank() ? null : url;
         } catch (SQLException | RuntimeException e) {
             return null;
@@ -143,6 +155,154 @@ public final class IotdbJdbcSupport {
             }
             return shifts == 0 ? "ms" : shifts == 1 ? "us" : "ns";
         }
+    }
+
+    /**
+     * Lightweight round-trip query used by HikariCP validation and Jync's connection/health
+     * checks. IoTDB 2.0.10's Connection.isValid only returns !isClosed and never contacts
+     * the server, so relying on it reports a dead server as healthy and lets stale pooled
+     * connections pass validation. The query is readable even by an ordinary data account
+     * without SYSTEM privilege.
+     */
+    public static final String VALIDATION_QUERY =
+            "SELECT now() FROM information_schema.databases LIMIT 1";
+
+    /** Executes {@link #VALIDATION_QUERY} and fails when the server returns no row. */
+    public static void validateConnection(Connection conn, int timeoutSeconds)
+            throws SQLException {
+        try (Statement statement = conn.createStatement()) {
+            if (timeoutSeconds > 0) {
+                statement.setQueryTimeout(timeoutSeconds);
+            }
+            try (ResultSet rs = statement.executeQuery(VALIDATION_QUERY)) {
+                if (!rs.next()) {
+                    throw new SQLException("Apache IoTDB validation query returned no row");
+                }
+            }
+        }
+    }
+
+    /**
+     * Replaces JDBC {@code ?} placeholders with validated SQL literals for a plain
+     * {@code Statement}. The 2.0.10 PreparedStatement already interpolates every parameter
+     * client-side, but its result set returns values in table-schema order while its
+     * ResultSetMetaData reports the SELECT order, so a projection whose order differs from
+     * the table maps values to the wrong columns. Statements return columns in the requested
+     * order; queries executed through them inline their parameters with this helper instead.
+     */
+    public static String inlineParameters(String sql, List<Object> params) throws SQLException {
+        if (params == null) {
+            params = List.of();
+        }
+        StringBuilder out = new StringBuilder(sql.length() + 64);
+        int next = 0;
+        boolean single = false;
+        boolean dbl = false;
+        boolean backtick = false;
+        boolean escaped = false;
+        for (int i = 0; i < sql.length(); i++) {
+            char c = sql.charAt(i);
+            if (escaped) {
+                out.append(c);
+                escaped = false;
+                continue;
+            }
+            if (c == '\\' && single) {
+                out.append(c);
+                escaped = true;
+                continue;
+            }
+            if (c == '\'' && !dbl && !backtick) {
+                single = !single;
+                out.append(c);
+                continue;
+            }
+            if (c == '"' && !single && !backtick) {
+                dbl = !dbl;
+                out.append(c);
+                continue;
+            }
+            if (c == '`' && !single && !dbl) {
+                backtick = !backtick;
+                out.append(c);
+                continue;
+            }
+            if (c == '?' && !single && !dbl && !backtick) {
+                if (next >= params.size()) {
+                    throw new SQLException("No bound parameter for SQL placeholder #"
+                            + (next + 1));
+                }
+                out.append(sqlLiteral(params.get(next++)));
+            } else {
+                out.append(c);
+            }
+        }
+        if (next != params.size()) {
+            throw new SQLException("Bound parameter count " + params.size()
+                    + " does not match SQL placeholders " + next);
+        }
+        return out.toString();
+    }
+
+    /** Renders one Jync-bound value as an IoTDB SQL literal after validating its type. */
+    public static String sqlLiteral(Object value) throws SQLException {
+        if (value == null) {
+            return "NULL";
+        }
+        if (value instanceof java.sql.Timestamp ts) {
+            // Driver setTimestamp sends the wall clock unquoted; IoTDB rejects a quoted string
+            // compared with a TIMESTAMP column ("TIMESTAMP < STRING" / "<= STRING") and its
+            // parser requires the full hh:mm:ss form (LocalDateTime.toString omits ":00").
+            return java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME
+                    .format(ts.toLocalDateTime());
+        }
+        if (value instanceof java.time.LocalDateTime ldt) {
+            return java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(ldt);
+        }
+        if (value instanceof java.sql.Date d) {
+            return quoteLiteral(d.toString());
+        }
+        if (value instanceof java.time.LocalDate d) {
+            return quoteLiteral(d.toString());
+        }
+        if (value instanceof java.sql.Time t) {
+            return quoteLiteral(t.toString());
+        }
+        if (value instanceof java.time.LocalTime t) {
+            return quoteLiteral(t.toString());
+        }
+        if (value instanceof Boolean b) {
+            return b ? "true" : "false";
+        }
+        if (value instanceof java.math.BigDecimal bd) {
+            return bd.toPlainString();
+        }
+        if (value instanceof Double d && !Double.isFinite(d)) {
+            throw new SQLException("Cannot inline a non-finite numeric value: " + d);
+        }
+        if (value instanceof Float f && !Float.isFinite(f)) {
+            throw new SQLException("Cannot inline a non-finite numeric value: " + f);
+        }
+        if (value instanceof Number n) {
+            return n.toString();
+        }
+        if (value instanceof CharSequence text) {
+            return quoteLiteral(text.toString());
+        }
+        if (value instanceof byte[] bytes) {
+            StringBuilder hex = new StringBuilder(bytes.length * 2 + 3).append("X'");
+            for (byte b : bytes) {
+                hex.append(Character.forDigit((b >>> 4) & 0xF, 16))
+                        .append(Character.forDigit(b & 0xF, 16));
+            }
+            return hex.append('\'').toString();
+        }
+        throw new SQLException("Cannot inline parameter of type "
+                + value.getClass().getName() + " into IoTDB SQL");
+    }
+
+    private static String quoteLiteral(String text) {
+        return "'" + text.replace("'", "''") + "'";
     }
 
     public static String nullKeyMessage(String table, String column) {

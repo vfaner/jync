@@ -19,6 +19,7 @@ import com.qqmu.jync.service.cdc.PgLogicalReplicationCdcProbe;
 import com.qqmu.jync.service.cdc.SqlServerCdcProbe;
 import com.qqmu.jync.service.cdc.YStreamCdcProbe;
 import com.qqmu.jync.util.JdbcUtil;
+import com.qqmu.jync.service.iotdb.IotdbJdbcSupport;
 import com.zaxxer.hikari.HikariDataSource;
 
 import lombok.Getter;
@@ -104,6 +105,10 @@ public class ConnectionTestService {
         if (!conn.isValid(5)) {
             return TestResult.failure("Connection was established but is not valid",
                     System.currentTimeMillis() - start);
+        }
+        if (config.effectiveType() == DatabaseType.IOTDB) {
+            // The driver's isValid never contacts the server; force one real round trip.
+            IotdbJdbcSupport.validateConnection(conn, 5);
         }
         DatabaseMetaData md = conn.getMetaData();
         String product = md.getDatabaseProductName() + " " + md.getDatabaseProductVersion();

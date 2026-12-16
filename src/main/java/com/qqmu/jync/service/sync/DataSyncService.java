@@ -60,6 +60,7 @@ import com.qqmu.jync.util.CollectionUtil;
 import com.qqmu.jync.util.TargetTableVerifier;
 import com.qqmu.jync.util.DbErrorHints;
 import com.qqmu.jync.util.JdbcUtil;
+import com.qqmu.jync.service.iotdb.IotdbReadQuery;
 
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -2570,6 +2571,20 @@ public class DataSyncService {
                                         List<Object> params, int arity, DatabaseType type)
             throws SQLException {
         List<List<Object>> keys = new ArrayList<>();
+        if (type == DatabaseType.IOTDB) {
+            try (IotdbReadQuery query = IotdbReadQuery.execute(conn, sql, params,
+                    properties.getQueryTimeoutSeconds());
+                 ResultSet rs = query.resultSet()) {
+                while (rs.next()) {
+                    List<Object> key = new ArrayList<>(arity);
+                    for (int i = 1; i <= arity; i++) {
+                        key.add(keyColumn(rs, i, type));
+                    }
+                    keys.add(key);
+                }
+            }
+            return keys;
+        }
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             JdbcUtil.applyQueryTimeout(ps, properties.getQueryTimeoutSeconds());
             for (int i = 0; i < params.size(); i++) {
@@ -7208,6 +7223,22 @@ public class DataSyncService {
                 ctx.getSourceSchema(), table.getName(), pkColumns, strategy, upperBound,
                 buckets, params);
         List<List<Object>> boundaries = new ArrayList<>();
+        if (ctx.effectiveSourceType() == DatabaseType.IOTDB) {
+            try (IotdbReadQuery query = IotdbReadQuery.execute(sourceConn, sql, params,
+                    properties.getQueryTimeoutSeconds());
+                 ResultSet rs = query.resultSet()) {
+                ResultSetMetaData md = rs.getMetaData();
+                while (rs.next()) {
+                    List<Object> key = new ArrayList<>(pkColumns.size());
+                    for (int i = 1; i <= pkColumns.size(); i++) {
+                        key.add(JdbcRowMapper.readValue(rs, i, md.getColumnType(i),
+                                md.getColumnTypeName(i), ctx.effectiveSourceType()));
+                    }
+                    boundaries.add(key);
+                }
+            }
+            return boundaries;
+        }
         try (PreparedStatement st = sourceConn.prepareStatement(sql)) {
             JdbcUtil.applyQueryTimeout(st, properties.getQueryTimeoutSeconds());
             for (int i = 0; i < params.size(); i++) {
@@ -8230,6 +8261,20 @@ public class DataSyncService {
         }
         String sql = "SELECT " + sourceColumns + " FROM " + sourceRef + " WHERE " + predicate;
         java.util.Set<String> keys = new java.util.HashSet<>();
+        if (sourceType == DatabaseType.IOTDB) {
+            List<Object> params = new ArrayList<>();
+            for (Object[] row : chunk) {
+                params.addAll(java.util.Arrays.asList(row));
+            }
+            try (IotdbReadQuery query = IotdbReadQuery.execute(conn, sql, params,
+                    properties.getQueryTimeoutSeconds());
+                 ResultSet rs = query.resultSet()) {
+                while (rs.next()) {
+                    keys.add(keyOf(rs, pk.size(), sourceType));
+                }
+            }
+            return keys;
+        }
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             JdbcUtil.applyQueryTimeout(ps, properties.getQueryTimeoutSeconds());
             int index = 1;

@@ -38,6 +38,21 @@ class IotdbDialectTest {
     }
 
     @Test
+    void castsDateComparisonsBecauseIotdbRejectsDateAgainstString() {
+        assertThat(dialect.comparisonPlaceholder(Types.DATE)).isEqualTo("CAST(? AS DATE)");
+        assertThat(dialect.comparisonPlaceholder(Types.DATE, java.sql.Date.valueOf("2026-01-06")))
+                .isEqualTo("CAST(? AS DATE)");
+        assertThat(dialect.comparisonPlaceholder(Types.TIMESTAMP)).isEqualTo("?");
+    }
+
+    @Test
+    void keepsTheDriversDefaultFetchBatchInsteadOfShrinkingIt() {
+        assertThat(dialect.streamingFetchSize(1000)).isEqualTo(5000);
+        assertThat(dialect.streamingFetchSize(2000)).isEqualTo(5000);
+        assertThat(dialect.streamingFetchSize(12000)).isEqualTo(12000);
+    }
+
+    @Test
     void keepsMaxWatermarksAndWindowFunctionsThat2010Supports() {
         // Probed on apache/iotdb:2.0.10-standalone: MAX(time) works and the key sampler's
         // NTILE / ROW_NUMBER OVER (ORDER BY ...) queries return rows.

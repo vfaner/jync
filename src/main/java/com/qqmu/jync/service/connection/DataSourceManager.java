@@ -19,6 +19,7 @@ import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.util.CryptoUtil;
+import com.qqmu.jync.service.iotdb.IotdbJdbcSupport;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 
@@ -260,6 +261,11 @@ public class DataSourceManager {
             hikari.setMinimumIdle(1);
             hikari.setConnectionTimeout(connectTimeoutMs);
             hikari.setValidationTimeout(Math.min(5_000, connectTimeoutMs));
+            if (config.effectiveType() == DatabaseType.IOTDB) {
+                // IoTDB's Connection.isValid only checks the client-side closed flag; without
+                // an explicit test query Hikari treats dead server connections as alive.
+                hikari.setConnectionTestQuery(IotdbJdbcSupport.VALIDATION_QUERY);
+            }
             // A one-connection pool (the health probe) is fixed-size: HikariCP warns on every
             // probe that idleTimeout has no effect. Disable it there; larger pools keep it.
             hikari.setIdleTimeout(poolSize > 1 ? 300_000L : 0L);

@@ -1,6 +1,6 @@
 package com.qqmu.jync.service.etl;
 
-import java.sql.PreparedStatement;
+import java.sql.Statement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
@@ -22,7 +22,7 @@ import com.qqmu.jync.service.sync.JdbcValueNormalizer;
  */
 final class JdbcEtlSourceCursor implements EtlSourceCursor {
 
-    private final PreparedStatement statement;
+    private final Statement statement;
     private final ResultSet resultSet;
     private final List<EtlSourceColumn> columns;
     /** Normalized type name when the vendor normalizer applies; null otherwise. */
@@ -30,7 +30,7 @@ final class JdbcEtlSourceCursor implements EtlSourceCursor {
     private final int resumeKeyIndex;
     private final DatabaseType sourceType;
 
-    JdbcEtlSourceCursor(PreparedStatement statement, ResultSet resultSet,
+    JdbcEtlSourceCursor(Statement statement, ResultSet resultSet,
                         com.qqmu.jync.model.EtlTask task, boolean resumable,
                         DatabaseType sourceType) throws SQLException {
         this.statement = statement;
@@ -132,6 +132,12 @@ final class JdbcEtlSourceCursor implements EtlSourceCursor {
             if (normalized != JdbcValueNormalizer.UNHANDLED) {
                 return normalized;
             }
+        }
+        if (column.jdbcType() == Types.TIMESTAMP && sourceType == DatabaseType.IOTDB) {
+            // IoTDB's getObject / getTimestamp(int) both hit the driver's broken negative-epoch
+            // millis conversion; the shared reader reads raw millis and preserves NULL.
+            return JdbcRowMapper.readTemporal(resultSet, oneBasedIndex, column.jdbcType(),
+                    column.typeName(), sourceType);
         }
         if (column.jdbcType() == Types.TIMESTAMP
                 && JdbcRowMapper.bindsZoneLessThroughUtcCalendar(sourceType)) {

@@ -505,7 +505,14 @@ public class TablePreviewService {
             // read through getString; every other source keeps getObject.
             int colType = meta.getColumnType(i);
             Object value;
-            if (sourceType == DatabaseType.TDENGINE && colType == java.sql.Types.VARCHAR) {
+            if (sourceType == DatabaseType.IOTDB
+                    && (colType == java.sql.Types.TIMESTAMP
+                        || colType == java.sql.Types.TIMESTAMP_WITH_TIMEZONE)) {
+                // The IoTDB 2.0.10 driver's getTimestamp(int) / getObject(int) fail on
+                // pre-1970 fractional timestamps; the shared reader reads raw epoch millis.
+                value = com.qqmu.jync.service.sync.JdbcRowMapper.readTemporal(rs, i, colType,
+                        meta.getColumnTypeName(i), sourceType);
+            } else if (sourceType == DatabaseType.TDENGINE && colType == java.sql.Types.VARCHAR) {
                 value = rs.getString(i);
             } else if (sourceType != null
                     && sourceType.getFamily() == DatabaseType.DialectFamily.MYSQL

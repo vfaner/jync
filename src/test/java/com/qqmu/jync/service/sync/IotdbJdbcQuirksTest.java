@@ -23,22 +23,34 @@ import com.qqmu.jync.service.converter.IotdbDialect;
 class IotdbJdbcQuirksTest {
 
     @Test
-    void readsTimestampsWithGetTimestampInsteadOfTheUnsupportedTypedGetter() throws Exception {
+    void readsTimestampsFromRawMillisInsteadOfTheDriverConverter() throws Exception {
         ResultSet rs = mock(ResultSet.class);
         Timestamp value = Timestamp.valueOf("2026-01-01 00:00:01");
-        when(rs.getTimestamp(1)).thenReturn(value);
+        when(rs.getLong(1)).thenReturn(value.getTime());
 
         assertThat(JdbcRowMapper.readTemporal(rs, 1, Types.TIMESTAMP, "TIMESTAMP",
-                DatabaseType.IOTDB)).isSameAs(value);
+                DatabaseType.IOTDB)).isEqualTo(value);
 
-        verify(rs).getTimestamp(1);
+        verify(rs).getLong(1);
+        verify(rs, never()).getTimestamp(1);
         verify(rs, never()).getObject(1, LocalDateTime.class);
     }
 
     @Test
-    void aNullTimestampFieldReturnsNullDespiteItsSentinelValue() throws Exception {
+    void readsAPreEpochFractionalTimestampThatBreaksTheDriverConverter() throws Exception {
         ResultSet rs = mock(ResultSet.class);
-        when(rs.getTimestamp(1)).thenReturn(Timestamp.valueOf("1970-01-01 08:00:00"));
+        Timestamp value = Timestamp.valueOf("1969-12-31 23:59:59.123");
+        when(rs.getLong(1)).thenReturn(value.getTime());
+        when(rs.wasNull()).thenReturn(false);
+
+        assertThat(JdbcRowMapper.readTemporal(rs, 1, Types.TIMESTAMP, "TIMESTAMP",
+                DatabaseType.IOTDB)).isEqualTo(value);
+    }
+
+    @Test
+    void aNullTimestampFieldReturnsNull() throws Exception {
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.getLong(1)).thenReturn(0L);
         when(rs.wasNull()).thenReturn(true);
 
         assertThat(JdbcRowMapper.readTemporal(rs, 1, Types.TIMESTAMP, "TIMESTAMP",
@@ -48,12 +60,11 @@ class IotdbJdbcQuirksTest {
     @Test
     void aRealEpochZeroTimestampIsKept() throws Exception {
         ResultSet rs = mock(ResultSet.class);
-        Timestamp epoch = Timestamp.valueOf("1970-01-01 00:00:00");
-        when(rs.getTimestamp(1)).thenReturn(epoch);
+        when(rs.getLong(1)).thenReturn(0L);
         when(rs.wasNull()).thenReturn(false);
 
         assertThat(JdbcRowMapper.readTemporal(rs, 1, Types.TIMESTAMP, "TIMESTAMP",
-                DatabaseType.IOTDB)).isSameAs(epoch);
+                DatabaseType.IOTDB)).isEqualTo(new Timestamp(0L));
     }
 
     @Test

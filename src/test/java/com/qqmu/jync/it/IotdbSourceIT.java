@@ -32,6 +32,7 @@ import org.testcontainers.utility.DockerImageName;
 
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.dto.SyncResult;
+import com.qqmu.jync.dto.TableContentAudit;
 import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.ConnectionRole;
@@ -49,6 +50,7 @@ import com.qqmu.jync.service.etl.EtlSourceFactory;
 import com.qqmu.jync.service.etl.EtlSourceProbe;
 import com.qqmu.jync.service.metadata.MetadataReader;
 import com.qqmu.jync.service.metadata.MetadataReaderFactory;
+import com.qqmu.jync.service.sync.ContentAuditRunner;
 import com.qqmu.jync.service.sync.SyncEngine;
 import com.qqmu.jync.service.task.SyncContextFactory;
 import com.qqmu.jync.util.CryptoUtil;
@@ -123,6 +125,7 @@ class IotdbSourceIT {
     @Autowired private DatabaseConfigRepository databaseConfigRepository;
     @Autowired private SyncContextFactory contextFactory;
     @Autowired private SyncEngine syncEngine;
+    @Autowired private ContentAuditRunner contentAuditRunner;
     @Autowired private MetadataReaderFactory readerFactory;
     @Autowired private EtlSourceFactory etlSourceFactory;
     @Autowired private CryptoUtil cryptoUtil;
@@ -456,6 +459,201 @@ class IotdbSourceIT {
                 .contains("241 characters")
                 .contains("240");
         assertThat(targetRowCount("longtag")).isZero();
+    }
+
+    @Test
+    void specialFieldValuesAndReorderedEtlColumnsKeepTheirTypes() throws Exception {
+        createSourceDatabase();
+        source("DROP TABLE IF EXISTS edge_types",
+                "CREATE TABLE edge_types (time TIMESTAMP TIME, site STRING TAG,"
+                        + " s STRING FIELD, t TEXT FIELD, b BOOLEAN FIELD, i32 INT32 FIELD,"
+                        + " i64 INT64 FIELD, f FLOAT FIELD, d DOUBLE FIELD, day DATE FIELD,"
+                        + " seen TIMESTAMP FIELD, raw BLOB FIELD)",
+                "INSERT INTO edge_types (time, site, d) VALUES "
+                        + "('2026-01-02T00:00:00', '设备😀', NULL)",
+                "INSERT INTO edge_types (time, site, s, t, b, i32, i64, f, d, day, seen, raw) VALUES "
+                        + "('2026-01-02T00:00:01', 'dev-2', 'text', 'long-text', true,"
+                        + " -2147483648, 9223372036854775807, -1.25, 3.141592653589793,"
+                        + " '1969-12-31', '1969-12-31T23:59:59.123', X'00FF')");
+        Project project = savedProject("edge-types-it", "edge_types", "time", false);
+
+        SyncResult result = syncEngine.runCycle(contextFactory.build(project, "it-lock", null));
+        assertThat(result.isSuccess()).as("同步错误: %s", result.getErrors()).isTrue();
+        assertThat(targetRowCount("edge_types")).isEqualTo(2);
+
+        try (Connection conn = targetConnection(); Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT site, s, t, b, i32, i64, f, d, day, seen, raw"
+                             + " FROM public.edge_types ORDER BY time")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1)).isEqualTo("设备😀");
+            for (int i = 2; i <= 11; i++) {
+                assertThat(rs.getObject(i)).as("第 %d 列应为 NULL", i).isNull();
+            }
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1)).isEqualTo("dev-2");
+            assertThat(rs.getString(2)).isEqualTo("text");
+            assertThat(rs.getString(3)).isEqualTo("long-text");
+            assertThat(rs.getBoolean(4)).isTrue();
+            assertThat(rs.getInt(5)).isEqualTo(-2147483648);
+            assertThat(rs.getLong(6)).isEqualTo(9223372036854775807L);
+            assertThat(rs.getFloat(7)).isEqualTo(-1.25f);
+            assertThat(rs.getDouble(8)).isEqualTo(3.141592653589793d);
+            assertThat(rs.getDate(9).toLocalDate())
+                    .isEqualTo(java.time.LocalDate.of(1969, 12, 31));
+            assertThat(rs.getTimestamp(10).toLocalDateTime())
+                    .isEqualTo(LocalDateTime.of(1969, 12, 31, 23, 59, 59, 123_000_000));
+            assertThat(rs.getBytes(11)).containsExactly(0x00, (byte) 0xFF);
+        }
+
+        DatabaseConfig config = new DatabaseConfig();
+        config.setType(DatabaseType.IOTDB);
+        config.setHost(IOTDB.getHost());
+        config.setPort(IOTDB.getMappedPort(RPC_PORT));
+        config.setDatabaseName(SOURCE_DB);
+        config.setSchemaName(SOURCE_DB);
+        config.setUsername(USER);
+        EtlTask task = new EtlTask();
+        task.setSourceSql("SELECT site, d, seen, time FROM edge_types ORDER BY time, site");
+        task.setWriteMode(EtlWriteMode.APPEND);
+        try (EtlSource source = etlSourceFactory.open(config, cfg ->
+                DriverManager.getConnection(
+                        "jdbc:iotdb://" + IOTDB.getHost() + ":"
+                                + IOTDB.getMappedPort(RPC_PORT) + "/" + SOURCE_DB
+                                + "?sql_dialect=table", USER, PASSWORD));
+             EtlSourceCursor cursor = source.query(task, null)) {
+            EtlSourceProbe probe = source.probe(task, 10);
+            assertThat(probe.columns()).extracting(EtlSourceColumn::name)
+                    .containsExactly("site", "d", "seen", "time");
+            assertThat(cursor.columns()).extracting(EtlSourceColumn::jdbcType)
+                    .containsExactly(Types.VARCHAR, Types.DOUBLE, Types.TIMESTAMP,
+                            Types.TIMESTAMP);
+            assertThat(cursor.next()).isTrue();
+            assertThat(cursor.getObject(1)).isEqualTo("设备😀");
+            assertThat(cursor.getObject(2)).isNull();
+            assertThat(cursor.getObject(3)).isNull();
+        }
+    }
+
+    @Test
+    void nonStandardColumnOrderStillSyncsCorrectly() throws Exception {
+        createSourceDatabase();
+        source("DROP TABLE IF EXISTS edge_order",
+                "CREATE TABLE edge_order (site STRING TAG, val DOUBLE FIELD,"
+                        + " ts TIMESTAMP TIME, region STRING TAG)",
+                "INSERT INTO edge_order (site, val, ts, region) VALUES "
+                        + "('s1', 1.0, '2026-01-04T00:00:01', 'north'),"
+                        + "('s2', 2.0, '2026-01-04T00:00:02', 'south'),"
+                        + "('s3', 3.0, '2026-01-04T00:00:03', 'north'),"
+                        + "('s4', 4.0, '2026-01-04T00:00:04', 'south'),"
+                        + "('s5', 5.0, '2026-01-04T00:00:05', 'north')");
+        Project project = savedProject("edge-order-it", "edge_order", "ts", false);
+
+        SyncResult result = syncEngine.runCycle(contextFactory.build(project, "it-lock", null));
+
+        assertThat(result.isSuccess()).as("同步错误: %s", result.getErrors()).isTrue();
+        assertThat(targetRowCount("edge_order")).isEqualTo(5);
+        try (Connection conn = targetConnection(); Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT site, val, ts, region FROM public.edge_order ORDER BY val LIMIT 2")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1)).isEqualTo("s1");
+            assertThat(rs.getDouble(2)).isEqualTo(1.0);
+            assertThat(rs.getTimestamp(3).toLocalDateTime())
+                    .isEqualTo(LocalDateTime.of(2026, 1, 4, 0, 0, 1));
+            assertThat(rs.getString(4)).isEqualTo("north");
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1)).isEqualTo("s2");
+            assertThat(rs.getString(4)).isEqualTo("south");
+        }
+
+        source("INSERT INTO edge_order (site, val, ts, region) VALUES "
+                + "('s6', 6.0, '2026-01-04T00:00:06', 'south')");
+        SyncResult incremental = syncEngine.runCycle(contextFactory.build(project, "it-lock", null));
+        assertThat(incremental.isSuccess()).as("增量错误: %s", incremental.getErrors()).isTrue();
+        assertThat(incremental.totalRows()).isEqualTo(1);
+        try (Connection conn = targetConnection(); Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT ts, site, region FROM public.edge_order WHERE val = 6.0")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getTimestamp(1).toLocalDateTime())
+                    .isEqualTo(LocalDateTime.of(2026, 1, 4, 0, 0, 6));
+            assertThat(rs.getString(2)).isEqualTo("s6");
+            assertThat(rs.getString(3)).isEqualTo("south");
+        }
+
+        TableContentAudit audit = contentAuditRunner.auditProject(project.getId(), "edge_order");
+        assertThat(audit.status()).as("内容核对明细: %s", audit.detail())
+                .isEqualTo(TableContentAudit.Status.OK);
+        assertThat(audit.sampled()).isPositive();
+        assertThat(audit.mismatched()).isZero();
+    }
+
+    @Test
+    void dateCursorSupportsIncrementalWindows() throws Exception {
+        createSourceDatabase();
+        source("DROP TABLE IF EXISTS date_cursor",
+                "CREATE TABLE date_cursor (time TIMESTAMP TIME, site STRING TAG,"
+                        + " val DOUBLE FIELD, day DATE FIELD)",
+                "INSERT INTO date_cursor (time, site, val, day) VALUES "
+                        + "('2026-01-06T00:00:01', 'north', 1.0, '2026-01-06')");
+        Project project = savedProject("date-cursor-it", "date_cursor", "day", false);
+
+        SyncResult first = syncEngine.runCycle(contextFactory.build(project, "it-lock", null));
+        assertThat(first.isSuccess()).as("首轮错误: %s", first.getErrors()).isTrue();
+
+        source("INSERT INTO date_cursor (time, site, val, day) VALUES "
+                + "('2026-01-06T00:00:02', 'north', 2.0, '2026-01-07')");
+        SyncResult second = syncEngine.runCycle(contextFactory.build(project, "it-lock", null));
+        assertThat(second.isSuccess()).as("DATE 游标增量错误: %s", second.getErrors()).isTrue();
+        assertThat(targetRowCount("date_cursor")).isEqualTo(2);
+        try (Connection conn = targetConnection(); Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT val FROM public.date_cursor ORDER BY day")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getDouble(1)).isEqualTo(1.0);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getDouble(1)).isEqualTo(2.0);
+        }
+    }
+
+    @Test
+    void etlResumeBoundaryUsesPlainStatementAndInlineTimestamp() throws Exception {
+        createSourceDatabase();
+        source("DROP TABLE IF EXISTS etl_resume",
+                "CREATE TABLE etl_resume (time TIMESTAMP TIME, site STRING TAG, val DOUBLE FIELD)",
+                "INSERT INTO etl_resume (time, site, val) VALUES "
+                        + "('2026-01-05T00:00:01', 'north', 1.0),"
+                        + "('2026-01-05T00:00:02', 'north', 2.0),"
+                        + "('2026-01-05T00:00:03', 'south', 3.0)");
+        DatabaseConfig config = new DatabaseConfig();
+        config.setType(DatabaseType.IOTDB);
+        config.setHost(IOTDB.getHost());
+        config.setPort(IOTDB.getMappedPort(RPC_PORT));
+        config.setDatabaseName(SOURCE_DB);
+        config.setSchemaName(SOURCE_DB);
+        config.setUsername(USER);
+        EtlTask task = new EtlTask();
+        task.setSourceSql("SELECT time, site, val FROM etl_resume ORDER BY time, site");
+        task.setResumeKeyColumn("time");
+        task.setWriteMode(EtlWriteMode.APPEND);
+        try (EtlSource source = etlSourceFactory.open(config, cfg ->
+                DriverManager.getConnection(
+                        "jdbc:iotdb://" + IOTDB.getHost() + ":"
+                                + IOTDB.getMappedPort(RPC_PORT) + "/" + SOURCE_DB
+                                + "?sql_dialect=table", USER, PASSWORD));
+             EtlSourceCursor cursor = source.query(task,
+                     new com.qqmu.jync.service.etl.EtlCheckpointValue(
+                             Types.TIMESTAMP, "2026-01-05T00:00:01"))) {
+            List<Object> rows = new ArrayList<>();
+            while (cursor.next()) {
+                rows.add(cursor.getObject(1) + "|" + cursor.getObject(2) + "|"
+                        + cursor.getObject(3));
+            }
+            assertThat(rows).containsExactly(
+                    "2026-01-05 00:00:02.0|north|2.0",
+                    "2026-01-05 00:00:03.0|south|3.0");
+        }
     }
 
     private void createSourceDatabase() throws Exception {

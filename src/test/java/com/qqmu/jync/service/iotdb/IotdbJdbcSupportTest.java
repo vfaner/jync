@@ -1,5 +1,6 @@
 package com.qqmu.jync.service.iotdb;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
@@ -12,6 +13,8 @@ import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Timestamp;
+import java.util.List;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -135,6 +138,58 @@ class IotdbJdbcSupportTest {
         assertThatCode(() -> IotdbJdbcSupport.requireMillisecondPrecision(conn))
                 .doesNotThrowAnyException();
         verify(statement, times(2)).executeQuery("SHOW VARIABLES");
+    }
+
+    @Test
+    void validationQueryFailsWhenTheServerReturnsNoRow() throws Exception {
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.next()).thenReturn(false);
+        Statement statement = mock(Statement.class);
+        when(statement.executeQuery(IotdbJdbcSupport.VALIDATION_QUERY)).thenReturn(rs);
+        Connection conn = mock(Connection.class);
+        when(conn.createStatement()).thenReturn(statement);
+
+        assertThatThrownBy(() -> IotdbJdbcSupport.validateConnection(conn, 5))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("validation");
+    }
+
+    @Test
+    void validationQueryAcceptsARow() throws Exception {
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.next()).thenReturn(true);
+        Statement statement = mock(Statement.class);
+        when(statement.executeQuery(IotdbJdbcSupport.VALIDATION_QUERY)).thenReturn(rs);
+        Connection conn = mock(Connection.class);
+        when(conn.createStatement()).thenReturn(statement);
+
+        assertThatCode(() -> IotdbJdbcSupport.validateConnection(conn, 5))
+                .doesNotThrowAnyException();
+        verify(statement).setQueryTimeout(5);
+    }
+
+    @Test
+    void inlinesBoundValuesAndLeavesPlaceholdersInsideQuotesAlone() throws Exception {
+        String sql = "SELECT \'?\' FROM \"t?\" WHERE \"time\" > ? AND \"site\" = ?"
+                + " AND \"val\" > ?";
+
+        String inlined = IotdbJdbcSupport.inlineParameters(sql, List.of(
+                Timestamp.valueOf("2026-01-02 00:00:00"), "a'b", 5L));
+
+        assertThat(inlined).isEqualTo("SELECT \'?\' FROM \"t?\" WHERE \"time\" >"
+                + " 2026-01-02T00:00:00 AND \"site\" = \'a\'\'b\' AND \"val\" > 5");
+    }
+
+    @Test
+    void rejectsAParameterCountMismatch() {
+        assertThatThrownBy(() -> IotdbJdbcSupport.inlineParameters(
+                "SELECT * FROM t WHERE a = ?", List.of()))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("placeholder");
+        assertThatThrownBy(() -> IotdbJdbcSupport.inlineParameters(
+                "SELECT * FROM t", List.of("x")))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("does not match");
     }
 
     private static Connection withUrl(String url, Statement statement) throws Exception {

@@ -124,6 +124,12 @@ class RowReadPlanTest {
                         if ("getInt".equals(name)) {
                             return value == null ? 0 : ((Number) value).intValue();
                         }
+                        if ("getLong".equals(name) && value instanceof java.sql.Timestamp ts) {
+                            return ts.getTime();
+                        }
+                        if ("getLong".equals(name) && value instanceof Number n) {
+                            return n.longValue();
+                        }
                         return value;
                     }
                     if ("wasNull".equals(method.getName())) {
