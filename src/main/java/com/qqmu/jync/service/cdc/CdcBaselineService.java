@@ -669,11 +669,12 @@ public class CdcBaselineService {
         if (position == null || !Boolean.TRUE.equals(position.isBaselineDone())) {
             return false;                                  // the normal baseline owns this run
         }
-        if (position.baselineCoversAllTables()) {
-            return false;
-        }
         Set<String> covered;
-        boolean legacyScope = !position.hasBaselineTableScope();
+        // A wildcard/absent scope means concrete coverage is unknown (legacy rows and
+        // externally adopted all-tables baselines); do not treat later-added selected
+        // tables as already covered.
+        boolean legacyScope = !position.hasBaselineTableScope()
+                || position.baselineCoversAllTables();
         if (!legacyScope) {
             covered = position.baselineTableNames();
         } else {
@@ -801,8 +802,10 @@ public class CdcBaselineService {
      */
     private Set<String> legacyCoveredTables(SyncContext ctx, CdcPosition position,
                                             Set<String> selected) {
-        if (position.externalBaselineIsAllTables()) {
-            return new TreeSet<>(selected);
+        if (position.externalBaselineIsAllTables() || position.baselineCoversAllTables()) {
+            // Unknown concrete coverage: baseline the selected tables once rather than
+            // assuming a table added later was part of the old external dump.
+            return new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         }
         if (position.hasExternalBaseline()) {
             return new TreeSet<>(position.externalBaselineTableNames());

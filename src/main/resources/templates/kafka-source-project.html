@@ -159,7 +159,7 @@
                 <span class="badge"
                       th:classappend="${check.level.name() == 'OK'} ? 'badge-ok'
                                      : (${check.level.name() == 'WARN'} ? 'badge-warn' : 'badge-danger')"
-                      th:text="${check.level.name()}">OK</span>
+                      th:text="${#messages.msg('precheck.severity.' + check.level.name())}">OK</span>
             </td>
             <td th:text="${#messages.msgOrNull(check.code, check.detail) ?: check.code}">check</td>
             <td class="mono small" th:text="${check.detail}">detail</td>

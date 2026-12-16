@@ -85,8 +85,8 @@
                                            : #{migration.never}">Never</span>
                             <span class="badge" th:if="${task.lastRunResult != null}"
                                   th:classappend="${task.lastRunSuccess} ? 'badge-ok' : 'badge-danger'"
-                                  th:title="${task.lastRunResult}"
-                                  th:text="${#strings.abbreviate(task.lastRunResult, 80)}">result</span>
+                                  th:title="${@changeLogDetailsLocalizer.localize(task.lastRunResult)}"
+                                  th:text="${#strings.abbreviate(@changeLogDetailsLocalizer.localize(task.lastRunResult), 80)}">result</span>
                         </td>
                     </tr>
                     </tbody>
@@ -142,7 +142,7 @@
                         <td>
                             <span class="badge"
                                   th:classappend="${run.status.name() == 'SUCCESS'} ? 'badge-ok'
-                                                  : (${run.status.name() == 'FAILED'} ? 'badge-danger' : 'badge-mute')"
+                                                  : (${run.status.name() == 'FAILED' or run.status.name() == 'INTERRUPTED'} ? 'badge-danger' : 'badge-mute')"
                                   th:text="#{${'migration.run.status.' + run.status.name()}}">SUCCESS</span>
                         </td>
                         <td class="small"

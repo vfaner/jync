@@ -15,6 +15,10 @@
   var dialog = (window.JyncUI || {}).dialog || {};
   var toast = (window.JyncUI || {}).toast;
 
+  function requestFailedText() {
+    return window.JyncUI ? window.JyncUI.t('error.unexpected') : 'error.unexpected';
+  }
+
   /**
    * 带 CSRF 的 POST，返回服务端回话 {success, message}。
    *
@@ -159,7 +163,7 @@
   function afterResult(btn, payload) {
     btn.disabled = false;
     var ok = !!(payload && payload.success);
-    var text = (payload && payload.message) || 'Request failed';
+    var text = (payload && payload.message) || requestFailedText();
     if (ok) {
       if (dialog.alert) {
         dialog.alert(text, 'info', function () { window.location.reload(); });
@@ -187,7 +191,7 @@
    */
   function afterExecution(btn, payload) {
     btn.disabled = false;
-    var text = (payload && payload.message) || 'Request failed';
+    var text = (payload && payload.message) || requestFailedText();
     if (!payload || !payload.success) {
       showMessage(text);
       return;
@@ -229,7 +233,7 @@
       postJson(btn.dataset.action, form).then(function (payload) {
         afterExecution(btn, payload);
       }).catch(function () {
-        afterExecution(btn, { success: false, message: 'Request failed' });
+        afterExecution(btn, { success: false, message: requestFailedText() });
       });
     });
   }
@@ -246,7 +250,7 @@
         postJson(btn.dataset.action, new FormData()).then(function (payload) {
           afterResult(btn, payload);
         }).catch(function () {
-          afterResult(btn, { success: false, message: 'Request failed' });
+          afterResult(btn, { success: false, message: requestFailedText() });
         });
       };
       var confirmText = btn.getAttribute('data-confirm-text');
@@ -270,7 +274,7 @@
         postJson(btn.dataset.action, new FormData()).then(function (payload) {
           afterResult(btn, payload);
         }).catch(function () {
-          afterResult(btn, { success: false, message: 'Request failed' });
+          afterResult(btn, { success: false, message: requestFailedText() });
         });
       };
       var confirmText = btn.getAttribute('data-confirm-text');

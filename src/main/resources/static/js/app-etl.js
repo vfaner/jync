@@ -618,10 +618,12 @@
 
         var objectCell = document.createElement('td');
         objectCell.className = 'mono';
+        var objectTypeLabel = check.objectType
+            ? t('objectType.' + check.objectType) : '';
         objectCell.textContent = check.objectName
-            ? (check.objectType ? check.objectType + ' · ' + check.objectName
+            ? (objectTypeLabel ? objectTypeLabel + ' · ' + check.objectName
                 : check.objectName)
-            : (check.objectType || '');
+            : objectTypeLabel;
         var messageCell = document.createElement('td');
         messageCell.textContent = t(check.messageKey);
         var detailCell = document.createElement('td');

@@ -497,6 +497,19 @@ public interface SqlDialect {
     /** DDL to add one column to an existing table. */
     String getAddColumnSql(String schema, String table, ColumnMeta column, DatabaseType sourceType);
 
+    /** Charset-free fallback for ADD COLUMN when the target rejects a source collation. */
+    default String getAddColumnSqlWithoutCharset(String schema, String table, ColumnMeta column,
+                                                  DatabaseType sourceType) {
+        return getAddColumnSql(schema, table, column, sourceType);
+    }
+
+    /** Charset-free fallback for ADD COLUMN with a known source table. */
+    default String getAddColumnSqlWithoutCharset(String schema, String table, ColumnMeta column,
+                                                  DatabaseType sourceType,
+                                                  TableMeta sourceTable) {
+        return getAddColumnSql(schema, table, column, sourceType, sourceTable);
+    }
+
     /**
      * {@code ADD COLUMN} for a column of a known source table, so a target with whole-table
      * constraints (MySQL's row-size budget) can keep using the plan the table was created
@@ -509,6 +522,19 @@ public interface SqlDialect {
 
     /** DDL to widen or otherwise change a column's type or nullability. */
     String getModifyColumnSql(String schema, String table, ColumnMeta column, DatabaseType sourceType);
+
+    /** Charset-free fallback for MODIFY COLUMN when the target rejects a source collation. */
+    default String getModifyColumnSqlWithoutCharset(String schema, String table,
+                                                     ColumnMeta column, DatabaseType sourceType) {
+        return getModifyColumnSql(schema, table, column, sourceType);
+    }
+
+    /** Charset-free fallback for MODIFY COLUMN with a known source table. */
+    default String getModifyColumnSqlWithoutCharset(String schema, String table,
+                                                     ColumnMeta column, DatabaseType sourceType,
+                                                     TableMeta sourceTable) {
+        return getModifyColumnSql(schema, table, column, sourceType, sourceTable);
+    }
 
     /** {@link #getModifyColumnSql(String, String, ColumnMeta, DatabaseType)} with the table. */
     default String getModifyColumnSql(String schema, String table, ColumnMeta column,

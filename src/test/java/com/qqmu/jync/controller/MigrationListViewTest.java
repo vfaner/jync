@@ -30,7 +30,7 @@ import com.qqmu.jync.service.migration.MigrationTaskService;
 import com.qqmu.jync.service.migration.MigrationTypeRegistry;
 
 @WebMvcTest(MigrationController.class)
-@Import(GlobalModelAdvice.class)
+@Import({GlobalModelAdvice.class, com.qqmu.jync.service.ChangeLogDetailsLocalizer.class})
 @TestPropertySource(properties = "app.github-url=https://example.com/repo")
 class MigrationListViewTest {
 

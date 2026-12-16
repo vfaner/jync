@@ -379,7 +379,10 @@ public class CdcOperationsService {
         String adopted = switch (strategy) {
             case BINLOG_CDC -> binlogFile.trim() + ":" + binlogPos;
             case LOGMINER_CDC -> "SCN " + scn;
-            default -> strategy.name() + " " + (lsn == null ? "" : lsn.trim());
+            case PG_LOGICAL_CDC, SQLSERVER_CDC ->
+                    "LSN " + (lsn == null ? "" : lsn.trim());
+            case YSTREAM_CDC -> "YStream " + (lsn == null ? "" : lsn.trim());
+            default -> "LSN " + (lsn == null ? "" : lsn.trim());
         };
         changeLogRepository.save(ChangeLog.of(projectId, ObjectType.PROJECT,
                 project.getName(), ChangeType.INFO,

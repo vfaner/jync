@@ -154,9 +154,11 @@ final class KafkaSourceTableBindings {
             column.setName(entry.getKey());
             String ddl = ctx.getTargetDialect().getAddColumnSql(
                     ctx.getTargetSchema(), targetTable, column, ctx.effectiveTargetType());
-            try (Statement statement = connection.createStatement()) {
-                statement.execute(ddl);
-            }
+            new com.qqmu.jync.service.sync.DdlExecutor(connection)
+                    .executeIdempotentCreateWithCharsetFallback(ddl,
+                            () -> ctx.getTargetDialect().getAddColumnSqlWithoutCharset(
+                                    ctx.getTargetSchema(), targetTable, column,
+                                    ctx.effectiveTargetType()));
             column.setOrdinalPosition(meta.getColumns().size() + 1);
             meta.getColumns().add(column);
             log.info("Added column {} to target table {} from a Kafka source event",

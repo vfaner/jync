@@ -1246,6 +1246,29 @@ class CdcBaselineServiceTest {
     }
 
     @Test
+    void anExternalAllTablesWildcardStillBaselinesAnExplicitSelectionOnce() throws Exception {
+        CdcPosition position = donePosition(7L);
+        position.setBaselineTableNames(null);
+        position.setExternalBaselineTableNames(
+                java.util.Set.of(CdcPosition.EXTERNAL_ALL_TABLES));
+        when(positionStore.find(7L)).thenReturn(java.util.Optional.of(position));
+        Connection anchorConn = stubSource("mysql-bin.000010", 1500L, "OFF", null);
+        when(dataSourceManager.getConnection(any())).thenReturn(anchorConn);
+        SyncResult ok = successResult();
+        when(engine.runCycle(any())).thenReturn(ok);
+
+        boolean changed = service.reconcileNewSelectedTables(
+                newSelectionCtx(7L, "orders", "new_orders"));
+
+        assertThat(changed).isTrue();
+        org.mockito.ArgumentCaptor<SyncContext> used =
+                org.mockito.ArgumentCaptor.forClass(SyncContext.class);
+        verify(engine).runCycle(used.capture());
+        assertThat(used.getValue().getRepairTables())
+                .containsExactlyInAnyOrder("orders", "new_orders");
+    }
+
+    @Test
     void autoSyncRecordsAMySqlReplayFloorForTheNewTables() throws Exception {
         AutoSyncService autoSync = mock(AutoSyncService.class);
         CdcBaselineService svc = new CdcBaselineService(

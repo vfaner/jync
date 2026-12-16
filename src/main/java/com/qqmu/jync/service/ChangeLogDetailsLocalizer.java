@@ -85,6 +85,47 @@ public class ChangeLogDetailsLocalizer {
             "^the target still lacks (.+) after the repair cycle$", Pattern.DOTALL);
     private static final Pattern REPAIR_ENUMERATE = Pattern.compile(
             "^could not enumerate the target tables: (.+)$", Pattern.DOTALL);
+    /** A targeted baseline loaded tables added to a stopped project's selection. */
+    private static final Pattern TARGETED_BASELINE = Pattern.compile(
+            "^CDC baseline loaded (\\d+) newly selected table\\(s\\): (.+)$", Pattern.DOTALL);
+    private static final Pattern EXTERNAL_ADOPTED = Pattern.compile(
+            "^external baseline adopted at (.+)$", Pattern.DOTALL);
+    private static final Pattern EXTERNAL_BACKFILLED = Pattern.compile(
+            "^external baseline table scope backfilled: (\\d+) table\\(s\\)$", Pattern.DOTALL);
+    private static final Pattern LEGACY_EXTERNAL_POSITION = Pattern.compile(
+            "^(BINLOG_CDC|LOGMINER_CDC|PG_LOGICAL_CDC|SQLSERVER_CDC|YSTREAM_CDC) (.*)$",
+            Pattern.DOTALL);
+    private static final Pattern NEW_BASELINE_NO_RESULT = Pattern.compile(
+            "^new-table baseline produced no result for (.+)$", Pattern.DOTALL);
+    private static final Pattern NEW_BASELINE_DEFERRED = Pattern.compile(
+            "^new-table CDC baseline for project (\\d+) was deferred: (.+)$", Pattern.DOTALL);
+    private static final Pattern NEW_BASELINE_FAILED = Pattern.compile(
+            "^CDC baseline of newly selected table\\(s\\) (.+) failed: (.*)$", Pattern.DOTALL);
+    private static final Pattern NEW_BASELINE_PREPARE = Pattern.compile(
+            "^cannot prepare newly selected table\\(s\\) (.+) for ([A-Z_]+): (.*)$",
+            Pattern.DOTALL);
+    /** Jync's own IoTDB validation/read errors (driver messages stay raw). */
+    private static final Pattern IOTDB_NULL_TAG = Pattern.compile(
+            "^Apache IoTDB table \"(.+?)\" has a NULL TAG in key column \"(.+?)\"; "
+                    + "TAG columns form the device identity and cannot be stored as a NULL"
+                    + " relational primary key\\. Fix the source data or exclude the table\\.$",
+            Pattern.DOTALL);
+    private static final Pattern IOTDB_LONG_TAG = Pattern.compile(
+            "^Apache IoTDB table \"(.+?)\" has a TAG value of (\\d+) characters in key"
+                    + " column \"(.+?)\"; Jync maps TAG key columns to at most (\\d+)"
+                    + " characters so the composite primary key fits its target index\\. Shorten"
+                    + " the TAG value or exclude the table\\.$", Pattern.DOTALL);
+    private static final Pattern IOTDB_PRECISION = Pattern.compile(
+            "^Apache IoTDB timestamp_precision=(.+?) is not supported by Jync; only millisecond"
+                    + " \\(ms\\) precision is supported\\. Set timestamp_precision=ms in the"
+                    + " IoTDB server configuration before syncing\\.$", Pattern.DOTALL);
+    private static final String IOTDB_VALIDATION_NO_ROW =
+            "Apache IoTDB validation query returned no row";
+    /** Migration task last-run summary written by MigrationRunStore / recovery. */
+    private static final Pattern MIGRATION_SUMMARY = Pattern.compile(
+            "^(SUCCESS|FAILED|CANCELLED) indices=(\\d+)/(\\d+) read=(\\d+) written=(\\d+)"
+                    + "(?: message=(.*))?$", Pattern.DOTALL);
+    private static final String MIGRATION_INTERRUPTED = "INTERRUPTED";
 
     private static final Pattern DATA_ROWS = Pattern.compile(
             "^(Initial load|Incremental sync|CDC baseline full load"
@@ -258,6 +299,15 @@ public class ChangeLogDetailsLocalizer {
         if ((text = notices(details, locale)) != null) {
             return text;
         }
+        if ((text = iotdbError(details, locale)) != null) {
+            return text;
+        }
+        if ((text = migration(details, locale)) != null) {
+            return text;
+        }
+        if ((text = targetedBaselineFailure(details, locale)) != null) {
+            return text;
+        }
         return detector(details, locale);
     }
 
@@ -370,6 +420,9 @@ public class ChangeLogDetailsLocalizer {
     private String failureCause(String raw, Locale locale) {
         String text = stripOwnExceptionPrefix(raw);
         String translated = targetMissing(text, locale);
+        if (translated == null) {
+            translated = iotdbError(text, locale);
+        }
         return translated == null ? text : translated;
     }
 
@@ -384,6 +437,90 @@ public class ChangeLogDetailsLocalizer {
             current = m.group(1);
         }
         return current;
+    }
+
+    /**
+     * Jync's own IoTDB messages carry a fixed English shape; translate them for the page.
+     * Unrecognized text (including the JDBC driver's own wording) returns null and is left raw.
+     */
+    private String iotdbError(String details, Locale locale) {
+        String text = stripOwnExceptionPrefix(details == null ? "" : details.trim());
+        Matcher m = IOTDB_NULL_TAG.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.iotdb.nullTag", m.group(1), m.group(2));
+        }
+        m = IOTDB_LONG_TAG.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.iotdb.tagTooLong", m.group(1), m.group(2),
+                    m.group(3), m.group(4));
+        }
+        m = IOTDB_PRECISION.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.iotdb.precision", m.group(1));
+        }
+        if (IOTDB_VALIDATION_NO_ROW.equals(text)) {
+            return get(locale, "log.detail.iotdb.validationNoRow");
+        }
+        return null;
+    }
+
+    /** Program messages from a targeted baseline (they reach lastError / change logs). */
+    private String targetedBaselineFailure(String details, Locale locale) {
+        String text = stripOwnExceptionPrefix(details == null ? "" : details.trim());
+        Matcher m = NEW_BASELINE_NO_RESULT.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.cdc.newBaselineNoResult", m.group(1));
+        }
+        m = NEW_BASELINE_DEFERRED.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.cdc.newBaselineDeferred", m.group(1), m.group(2));
+        }
+        m = NEW_BASELINE_FAILED.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.cdc.newBaselineFailed", m.group(1), m.group(2));
+        }
+        m = NEW_BASELINE_PREPARE.matcher(text);
+        if (m.matches()) {
+            String label = get(locale, "audit.strategy." + m.group(2));
+            return get(locale, "log.detail.cdc.newBaselinePrepare", m.group(1),
+                    label == null ? m.group(2) : label, m.group(3));
+        }
+        return null;
+    }
+
+    /** Translate a migration task's stored last-run summary for the badge. */
+    private String migration(String details, Locale locale) {
+        String text = details == null ? "" : details.trim();
+        if (MIGRATION_INTERRUPTED.equals(text)) {
+            return get(locale, "migration.run.status.INTERRUPTED");
+        }
+        Matcher m = MIGRATION_SUMMARY.matcher(text);
+        if (!m.matches()) {
+            return null;
+        }
+        // Keep the stored English summary's uppercase token in the English UI (existing
+        // pages/tests showed "FAILED indices=..."); Chinese and other locales use the
+        // translated status label.
+        String status = m.group(1);
+        if (!Locale.ENGLISH.getLanguage().equals(locale.getLanguage())) {
+            status = get(locale, "migration.run.status." + m.group(1));
+            if (status == null) {
+                return null;
+            }
+        }
+        String formatted = get(locale, "log.detail.migration.result", status, m.group(2),
+                m.group(3), m.group(4), m.group(5));
+        if (formatted == null) {
+            return null;
+        }
+        if (m.group(6) != null && !m.group(6).isEmpty()) {
+            String message = get(locale, "log.detail.migration.message", m.group(6));
+            if (message == null) {
+                return null;
+            }
+            formatted += message;
+        }
+        return formatted;
     }
 
     private String targetMissing(String text, Locale locale) {
@@ -480,7 +617,11 @@ public class ChangeLogDetailsLocalizer {
             return text == null ? cause : text;
         }
         String sentence = sentence(cause, locale);
-        return sentence == null ? cause : sentence;
+        if (sentence == null) {
+            String iotdb = iotdbError(cause, locale);
+            return iotdb == null ? cause : iotdb;
+        }
+        return sentence;
     }
 
     private String repairReason(String reason, Locale locale) {
@@ -855,7 +996,27 @@ public class ChangeLogDetailsLocalizer {
      * content-audit row is parsed by the alert collector); only the rendered page changes.
      */
     private String notices(String details, Locale locale) {
-        Matcher m = CONTENT_AUDIT.matcher(details);
+        Matcher m = TARGETED_BASELINE.matcher(details);
+        if (m.matches()) {
+            return get(locale, "log.detail.cdc.targetedBaseline", m.group(1), m.group(2));
+        }
+        m = EXTERNAL_ADOPTED.matcher(details);
+        if (m.matches()) {
+            String position = m.group(1);
+            Matcher legacy = LEGACY_EXTERNAL_POSITION.matcher(position);
+            if (legacy.matches()) {
+                String label = get(locale, "audit.strategy." + legacy.group(1));
+                if (label != null) {
+                    position = label + " " + legacy.group(2);
+                }
+            }
+            return get(locale, "log.detail.cdc.externalAdopted", position);
+        }
+        m = EXTERNAL_BACKFILLED.matcher(details);
+        if (m.matches()) {
+            return get(locale, "log.detail.cdc.externalScopeBackfilled", m.group(1));
+        }
+        m = CONTENT_AUDIT.matcher(details);
         if (m.matches()) {
             String text = get(locale, "log.detail.data.contentAudit",
                     m.group(1), m.group(2), m.group(3));

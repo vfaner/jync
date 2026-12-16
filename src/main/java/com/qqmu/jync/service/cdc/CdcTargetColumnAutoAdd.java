@@ -75,9 +75,13 @@ final class CdcTargetColumnAutoAdd {
             SqlDialect dialect = ctx.getTargetDialect();
             DdlExecutor executor = new DdlExecutor(target);
             for (ColumnMeta column : missing) {
-                executor.executeIdempotentCreate(dialect.getAddColumnSql(
-                        ctx.getTargetSchema(), binding.getTargetTable(), column,
-                        ctx.effectiveSourceType(), binding.getMeta()));
+                executor.executeIdempotentCreateWithCharsetFallback(
+                        dialect.getAddColumnSql(ctx.getTargetSchema(),
+                                binding.getTargetTable(), column, ctx.effectiveSourceType(),
+                                binding.getMeta()),
+                        () -> dialect.getAddColumnSqlWithoutCharset(ctx.getTargetSchema(),
+                                binding.getTargetTable(), column, ctx.effectiveSourceType(),
+                                binding.getMeta()));
                 log.info("CDC target {} was missing source column {}; added it automatically"
                                 + " (project {})", binding.getTargetTable(), column.getName(),
                         ctx.projectId());

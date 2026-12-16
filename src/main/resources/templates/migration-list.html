@@ -86,8 +86,8 @@
                                 <span class="badge"
                                       th:if="${task.lastRunResult != null}"
                                       th:classappend="${task.lastRunSuccess} ? 'badge-ok' : 'badge-danger'"
-                                      th:title="${task.lastRunResult}"
-                                      th:text="${#strings.abbreviate(task.lastRunResult, 60)}">result</span>
+                                      th:title="${@changeLogDetailsLocalizer.localize(task.lastRunResult)}"
+                                      th:text="${#strings.abbreviate(@changeLogDetailsLocalizer.localize(task.lastRunResult), 60)}">result</span>
                             </td>
                             <td>
                                 <div class="btn-row" style="justify-content:flex-end">

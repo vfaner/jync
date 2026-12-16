@@ -110,6 +110,55 @@ public class DdlExecutor {
      * Executes a CREATE whose "already exists" failure is acceptable — the object being
      * present is the desired end state, which keeps structure sync idempotent on replay.
      */
+    /** True for MySQL-family errors saying the target does not know a charset/collation. */
+    public static boolean isUnknownCharset(SQLException e) {
+        if (e.getErrorCode() == 1273 || e.getErrorCode() == 1253) {
+            return true;
+        }
+        String message = e.getMessage();
+        if (message == null) {
+            return false;
+        }
+        String lower = message.toLowerCase(Locale.ROOT);
+        return lower.contains("unknown collation") || lower.contains("unknown character set")
+                || lower.contains("unknown charset");
+    }
+
+    /**
+     * Runs an idempotent CREATE/ADD and, when an older MySQL-family target rejects a source
+     * collation, retries with the supplied charset-free DDL. Only the charset error is caught;
+     * every other failure surfaces unchanged.
+     */
+    public boolean executeIdempotentCreateWithCharsetFallback(
+            String sql, java.util.function.Supplier<String> withoutCharset) throws SQLException {
+        try {
+            return executeIdempotentCreate(sql);
+        } catch (SQLException e) {
+            if (!isUnknownCharset(e)) {
+                throw e;
+            }
+            log.warn("Target does not know the source charset/collation ({}); retrying without"
+                    + " the explicit charset/collation", e.getMessage());
+            return executeIdempotentCreate(withoutCharset.get());
+        }
+    }
+
+    /** As {@link #executeWithCharsetFallback} for an ALTER that must not tolerate absence. */
+    public boolean executeWithCharsetFallback(String sql,
+                                               java.util.function.Supplier<String> withoutCharset)
+            throws SQLException {
+        try {
+            return execute(sql, false);
+        } catch (SQLException e) {
+            if (!isUnknownCharset(e)) {
+                throw e;
+            }
+            log.warn("Target does not know the source charset/collation ({}); retrying without"
+                    + " the explicit charset/collation", e.getMessage());
+            return execute(withoutCharset.get(), false);
+        }
+    }
+
     public boolean executeIdempotentCreate(String sql) throws SQLException {
         try (Statement st = connection.createStatement()) {
             log.debug("Executing idempotent DDL: {}", abbreviate(sql));

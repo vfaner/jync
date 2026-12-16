@@ -205,7 +205,8 @@ public class ConversionApiController {
         String sql = body.get("sql");
 
         if (name == null || sql == null) {
-            return ResponseEntity.badRequest().body(Map.of("success", false, "message", "Missing parameters"));
+            return ResponseEntity.badRequest().body(Map.of("success", false, "message",
+                    "error.conversion.missingParameters"));
         }
 
         requireAssist(projectId);

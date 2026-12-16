@@ -181,6 +181,15 @@ class IotdbJdbcSupportTest {
     }
 
     @Test
+    void inlineParametersKeepsPlaceholdersAlignedAfterBackslashBeforeQuote() throws Exception {
+        String inlined = IotdbJdbcSupport.inlineParameters(
+                "SELECT * FROM t WHERE \"s\" = ? AND \"n\" = ?",
+                List.of("a\\'b", 7L));
+        assertThat(inlined).isEqualTo(
+                "SELECT * FROM t WHERE \"s\" = 'a\\''b' AND \"n\" = 7");
+    }
+
+    @Test
     void rejectsAParameterCountMismatch() {
         assertThatThrownBy(() -> IotdbJdbcSupport.inlineParameters(
                 "SELECT * FROM t WHERE a = ?", List.of()))

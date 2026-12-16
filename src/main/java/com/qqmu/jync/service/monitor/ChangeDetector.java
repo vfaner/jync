@@ -274,9 +274,16 @@ public class ChangeDetector {
             } else if (!col.signature().equals(old.signature())
                     || typeDeclarationChanged(col, old)
                     || columnCollationChanged(current, col, old)) {
+                boolean collationChanged = columnCollationChanged(current, col, old);
+                String before = old.toString()
+                        + (collationChanged ? " COLLATE "
+                                + (old.getCollation() == null ? "(none)" : old.getCollation()) : "");
+                String after = col.toString()
+                        + (collationChanged ? " COLLATE "
+                                + (col.getCollation() == null ? "(none)" : col.getCollation()) : "");
                 ChangeEvent event = ChangeEvent.of(ObjectType.COLUMN, ChangeType.ALTER,
                         current.getName(),
-                        "Column " + col.getName() + " changed: " + old + " -> " + col, col);
+                        "Column " + col.getName() + " changed: " + before + " -> " + after, col);
                 event.setDetailName(col.getName());
                 event.setSourceTable(current);
                 events.add(event);

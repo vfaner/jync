@@ -74,7 +74,8 @@
         if (list) {
           list.hidden = false;
           text(list, indices.map(function (row) {
-            return row.name + ' · ' + row.docsCount + ' docs · ' + row.storeSize;
+            return row.name + ' · ' + row.docsCount + ' '
+                + JyncUI.t('migration.opt.discover.docs') + ' · ' + row.storeSize;
           }).join('\n'));
           list.style.whiteSpace = 'pre-line';
         }

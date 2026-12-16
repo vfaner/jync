@@ -421,6 +421,16 @@ final class JdbcEtlSource implements EtlSource {
                     parsed = wall != null ? wall : Timestamp.valueOf(value).toLocalDateTime();
                     break;
                 }
+                case Types.BOOLEAN:
+                case Types.BIT: {
+                    String normalized = value == null ? "" : value.trim();
+                    if (!"true".equalsIgnoreCase(normalized)
+                            && !"false".equalsIgnoreCase(normalized)) {
+                        throw new IllegalArgumentException("not a boolean: " + value);
+                    }
+                    parsed = Boolean.parseBoolean(normalized);
+                    break;
+                }
                 case Types.TIMESTAMP_WITH_TIMEZONE:
                 default:
                     parsed = value;

@@ -73,7 +73,7 @@
                                  data-task-kind=${task.kind},
                                  data-scheduled=${task.scheduled} ? 'true' : null"
                         th:title="${task.name}">
-                        <span class="badge badge-brand" th:text="${task.kind}">JDBC</span>
+                        <span class="badge badge-brand" th:text="${#messages.msg('etl.targetKind.' + #strings.toLowerCase(task.kind))}">JDBC</span>
                         <span class="wf-palette-name" th:text="${task.name}">task</span>
                         <span class="badge badge-warn" th:if="${task.scheduled}"
                               th:text="#{wf.palette.scheduled}"
@@ -141,7 +141,7 @@
                         <option value="" th:text="#{wf.script.connectionPlaceholder}">Choose…</option>
                         <option th:each="connection : ${scriptConnections}"
                                 th:value="${connection.id}"
-                                th:text="|${connection.name} (${connection.type})|">conn</option>
+                                th:text="${connection.name} + ' (' + #messages.msg('db.type.' + connection.type) + ')'">conn</option>
                     </select>
                     <label for="wf-node-script-sql" style="margin-top:10px"
                            th:text="#{wf.script.sql}">SQL</label>

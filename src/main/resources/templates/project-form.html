@@ -108,7 +108,7 @@
                             <option th:each="kt : ${kafkaTargets}" th:value="${kt.id}"
                                     th:selected="${project.sourceKafkaId != null and kt.id == project.sourceKafkaId}"
                                     th:attr="data-mq-type=${kt.mqTypeOrDefault.name()}"
-                                    th:text="|${kt.name} · ${kt.mqTypeOrDefault.name()} · ${kt.bootstrapServers}|">mq</option>
+                                    th:text="${kt.name} + ' · ' + #messages.msg('mq.type.' + #strings.toLowerCase(kt.mqTypeOrDefault.name())) + ' · ' + kt.bootstrapServers}">mq</option>
                         </select>
                         <input type="hidden" name="sourceKafkaId" th:if="${topologyLocked}"
                                th:value="${project.sourceKafkaId}">
@@ -285,7 +285,7 @@
                                        th:checked="${fanoutKafkaSelected != null
                                                     and fanoutKafkaSelected.contains(kt.id)}"
                                        th:attr="disabled=${topologyLocked} ? 'disabled' : null">
-                                <span th:text="|${kt.name} · ${kt.mqTypeOrDefault.name()} · ${kt.bootstrapServers}|">mq</span>
+                                <span th:text="${kt.name} + ' · ' + #messages.msg('mq.type.' + #strings.toLowerCase(kt.mqTypeOrDefault.name())) + ' · ' + kt.bootstrapServers}">mq</span>
                             </label>
                         </div>
                         <div class="help" th:text="#{option.fanoutKafkaHelp}">help</div>
@@ -323,7 +323,7 @@
                                          disabled=${topologyLocked} ? 'disabled' : null">
                             <option value="" th:text="#{project.kafkaTarget.select}">-- select --</option>
                             <option th:each="kt : ${kafkaTargets}" th:value="${kt.id}"
-                                    th:text="|${kt.name} · ${kt.mqTypeOrDefault.name()} · ${kt.bootstrapServers}|">kafka</option>
+                                    th:text="${kt.name} + ' · ' + #messages.msg('mq.type.' + #strings.toLowerCase(kt.mqTypeOrDefault.name())) + ' · ' + kt.bootstrapServers}">kafka</option>
                         </select>
                         <input type="hidden" name="targetKafkaId" th:if="${topologyLocked}"
                                th:value="${project.targetKafkaId}">

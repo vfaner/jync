@@ -355,6 +355,27 @@ class MySqlTableDdlTest {
         assertThat(sql).contains("COMMENT='客户表'");
     }
 
+    @Test
+    void addAndModifyColumnFallbacksDropColumnCharsetClauses() {
+        ColumnMeta code = column("CODE", Types.VARCHAR, 50, null);
+        code.setCharset("utf8mb4");
+        code.setCollation("utf8mb4_0900_ai_ci");
+        TableMeta table = table(column("ID", Types.BIGINT, 0, null));
+        table.getColumns().add(code);
+
+        String add = dialect.getAddColumnSql("db", "t", code, DatabaseType.MYSQL, table);
+        String addPlain = dialect.getAddColumnSqlWithoutCharset("db", "t", code,
+                DatabaseType.MYSQL, table);
+        assertThat(add).contains("CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci");
+        assertThat(addPlain).doesNotContain("CHARACTER SET").doesNotContain("COLLATE");
+
+        String modify = dialect.getModifyColumnSql("db", "t", code, DatabaseType.MYSQL, table);
+        String modifyPlain = dialect.getModifyColumnSqlWithoutCharset("db", "t", code,
+                DatabaseType.MYSQL, table);
+        assertThat(modify).contains("CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci");
+        assertThat(modifyPlain).doesNotContain("CHARACTER SET").doesNotContain("COLLATE");
+    }
+
     private static int count(String haystack, String needle) {
         int count = 0;
         int at = 0;

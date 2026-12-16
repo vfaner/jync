@@ -226,7 +226,7 @@
                             <td>
                                 <span class="badge"
                                       th:classappend="${run.skipped} ? 'badge-mute' : (${run.canceled} ? 'badge-mute' : (${run.success} ? 'badge-ok' : 'badge-danger'))"
-                                      th:text="${run.skipped} ? #{etl.result.status.SKIPPED} : (${run.canceled} ? #{etl.result.status.CANCELED} : (${run.success} ? #{etl.result.status.SUCCESS} : #{etl.result.status.PARTIAL}))">Status</span>
+                                      th:text="${run.skipped} ? #{etl.result.status.SKIPPED} : (${run.canceled} ? #{etl.result.status.CANCELED} : (${run.success} ? #{etl.result.status.SUCCESS} : (${run.allFailed} ? #{etl.result.status.FAILED} : #{etl.result.status.PARTIAL})))">Status</span>
                             </td>
                             <td class="num">
                                 <a class="btn-icon"
@@ -330,6 +330,8 @@
                                 th:text="#{migration.run.status.CANCELLED}">Cancelled</option>
                         <option value="RUNNING" th:selected="${migrationStatus == 'RUNNING'}"
                                 th:text="#{migration.run.status.RUNNING}">Running</option>
+                        <option value="INTERRUPTED" th:selected="${migrationStatus == 'INTERRUPTED'}"
+                                th:text="#{migration.run.status.INTERRUPTED}">Interrupted</option>
                     </select>
                 </div>
                 <div style="margin-left:auto;display:flex;gap:8px">

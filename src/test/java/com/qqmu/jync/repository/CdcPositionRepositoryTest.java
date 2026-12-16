@@ -111,6 +111,16 @@ class CdcPositionRepositoryTest {
     }
 
     @Test
+    void externalAllTablesSentinelDoesNotBecomeAPermanentBaselineScope() {
+        store.adoptExternalBaseline(42L, null, null, null, null, "0/16B6C50", null,
+                java.util.Set.of(CdcPosition.EXTERNAL_ALL_TABLES));
+        CdcPosition found = store.find(42L).orElseThrow();
+        assertThat(found.externalBaselineIsAllTables()).isTrue();
+        assertThat(found.hasBaselineTableScope()).isFalse();
+        assertThat(found.baselineCoversAllTables()).isFalse();
+    }
+
+    @Test
     void advanceWithoutRowIsIgnored() {
         store.advance(404L, "mysql-bin.000009", 1L, null); // must not throw
         assertThat(store.find(404L)).isEmpty();

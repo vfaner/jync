@@ -512,6 +512,10 @@ public class TablePreviewService {
                 // pre-1970 fractional timestamps; the shared reader reads raw epoch millis.
                 value = com.qqmu.jync.service.sync.JdbcRowMapper.readTemporal(rs, i, colType,
                         meta.getColumnTypeName(i), sourceType);
+            } else if (sourceType == DatabaseType.IOTDB && colType == java.sql.Types.DATE) {
+                // getDate returns a sentinel for SQL NULL; only wasNull distinguishes it.
+                value = com.qqmu.jync.service.sync.JdbcRowMapper.readValue(rs, i, colType,
+                        meta.getColumnTypeName(i), sourceType);
             } else if (sourceType == DatabaseType.TDENGINE && colType == java.sql.Types.VARCHAR) {
                 value = rs.getString(i);
             } else if (sourceType != null

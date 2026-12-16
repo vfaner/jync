@@ -73,6 +73,65 @@ class ChangeLogDetailsLocalizerTest {
     }
 
     @Test
+    void targetedBaselineAndIotdbMessagesAreTranslated() {
+        assertThat(localizer.localize(
+                "CDC baseline loaded 2 newly selected table(s): orders, new_orders", ZH))
+                .isEqualTo("已为新增勾选的 2 张表补齐 CDC 基线：orders, new_orders");
+        assertThat(localizer.localize(
+                "Apache IoTDB table \"orders\" has a NULL TAG in key column \"site\"; "
+                        + "TAG columns form the device identity and cannot be stored as a NULL"
+                        + " relational primary key. Fix the source data or exclude the table.",
+                ZH))
+                .contains("Apache IoTDB 表「orders」")
+                .contains("「site」")
+                .contains("NULL");
+        assertThat(localizer.localize(
+                "Apache IoTDB table \"orders\" has a TAG value of 241 characters in key"
+                        + " column \"site\"; Jync maps TAG key columns to at most 240"
+                        + " characters so the composite primary key fits its target index."
+                        + " Shorten the TAG value or exclude the table.", ZH))
+                .contains("241")
+                .contains("240")
+                .contains("缩短");
+        assertThat(localizer.localize(
+                "Apache IoTDB timestamp_precision=us is not supported by Jync; only millisecond"
+                        + " (ms) precision is supported. Set timestamp_precision=ms in the IoTDB"
+                        + " server configuration before syncing.", ZH))
+                .contains("timestamp_precision=us")
+                .contains("毫秒");
+    }
+
+    @Test
+    void targetedBaselineFailureDetailsAreTranslated() {
+        assertThat(localizer.localize(
+                "cannot prepare newly selected table(s) [new_orders] for BINLOG_CDC: denied", ZH))
+                .contains("无法为新增勾选的表 [new_orders] 准备 Binlog CDC 基线：denied");
+        assertThat(localizer.localize(
+                "new-table CDC baseline for project 7 was deferred: [new_orders]", ZH))
+                .contains("新增表 CDC 基线已延后");
+    }
+
+    @Test
+    void externalBaselineDetailsAreTranslated() {
+        assertThat(localizer.localize("external baseline adopted at PG_LOGICAL_CDC 0/16B6C50", ZH))
+                .isEqualTo("已接管外部基线，起始位点：PostgreSQL 逻辑解码 0/16B6C50");
+        assertThat(localizer.localize(
+                "external baseline table scope backfilled: 3 table(s)", ZH))
+                .contains("3 张表");
+    }
+
+    @Test
+    void migrationLastRunSummaryIsTranslated() {
+        assertThat(localizer.localize("FAILED indices=1/2 read=10 written=7", ZH))
+                .isEqualTo("失败：索引 1/2，读取 10，写入 7");
+        assertThat(localizer.localize("SUCCESS indices=1/1 read=2 written=2", ZH))
+                .isEqualTo("成功：索引 1/1，读取 2，写入 2");
+        assertThat(localizer.localize("SUCCESS indices=1/1 read=2 written=2 message=done", ZH))
+                .isEqualTo("成功：索引 1/1，读取 2，写入 2，消息：done");
+        assertThat(localizer.localize("INTERRUPTED", ZH)).isEqualTo("已中断");
+    }
+
+    @Test
     void cdcWindowCountsAreTranslated() {
         assertThat(localizer.localize("CDC window: 12 upserts, 3 deletes", ZH))
                 .isEqualTo("CDC 窗口：写入 12 条，删除 3 条");

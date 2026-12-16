@@ -31,6 +31,19 @@ import com.qqmu.jync.model.DatabaseType;
 class JdbcEtlSourceResumeKeyTest {
 
     @Test
+    void anIotdbBooleanResumeKeyIsInlinedAsABooleanLiteral() {
+        assertThat(JdbcEtlSource.resumeKeyLiteral(
+                new EtlCheckpointValue(Types.BOOLEAN, "true"), DatabaseType.IOTDB))
+                .isEqualTo("true");
+        assertThat(JdbcEtlSource.resumeKeyLiteral(
+                new EtlCheckpointValue(Types.BOOLEAN, "FALSE"), DatabaseType.IOTDB))
+                .isEqualTo("false");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> JdbcEtlSource.resumeKeyLiteral(
+                new EtlCheckpointValue(Types.BOOLEAN, "1"), DatabaseType.IOTDB))
+                .isInstanceOf(EtlProgramException.class);
+    }
+
+    @Test
     void aWallClockResumeKeyBindsWithoutTheGapShift() throws Exception {
         PreparedStatement ps = mock(PreparedStatement.class);
         LocalDateTime wall = LocalDateTime.of(1948, 5, 1, 0, 0);

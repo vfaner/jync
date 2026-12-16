@@ -371,16 +371,7 @@ public class StructureSyncService {
      * {@link DdlExecutor} with its code preserved but its message prefixed.
      */
     static boolean isUnknownCharset(SQLException e) {
-        if (e.getErrorCode() == 1273 || e.getErrorCode() == 1253) {
-            return true;
-        }
-        String message = e.getMessage();
-        if (message == null) {
-            return false;
-        }
-        String lower = message.toLowerCase(Locale.ROOT);
-        return lower.contains("unknown collation") || lower.contains("unknown character set")
-                || lower.contains("unknown charset");
+        return DdlExecutor.isUnknownCharset(e);
     }
 
     private ApplyOutcome applyTable(Connection targetConn, DdlExecutor executor,
@@ -575,8 +566,11 @@ public class StructureSyncService {
         for (ColumnMeta column : missing) {
             // Idempotent: two cycles can race to add the same column, and "already there" is
             // the desired end state just as it is for a table.
-            executor.executeIdempotentCreate(dialect.getAddColumnSql(
-                    ctx.getTargetSchema(), targetTable, column, ctx.effectiveSourceType(), table));
+            executor.executeIdempotentCreateWithCharsetFallback(
+                    dialect.getAddColumnSql(ctx.getTargetSchema(), targetTable, column,
+                            ctx.effectiveSourceType(), table),
+                    () -> dialect.getAddColumnSqlWithoutCharset(ctx.getTargetSchema(),
+                            targetTable, column, ctx.effectiveSourceType(), table));
             runPostColumnDdl(executor, dialect, targetTable, column, ctx);
             added.add(column.getName());
         }
@@ -697,9 +691,12 @@ public class StructureSyncService {
                 // The source table travels with the event so a target with a whole-table
                 // constraint (MySQL's row-size budget) keeps the type this table's plan
                 // picked for the column rather than re-mapping it in isolation.
-                executor.executeIdempotentCreate(dialect.getAddColumnSql(
-                        ctx.getTargetSchema(), targetTable, column, ctx.effectiveSourceType(),
-                        event.getSourceTable()));
+                executor.executeIdempotentCreateWithCharsetFallback(
+                        dialect.getAddColumnSql(ctx.getTargetSchema(), targetTable, column,
+                                ctx.effectiveSourceType(), event.getSourceTable()),
+                        () -> dialect.getAddColumnSqlWithoutCharset(ctx.getTargetSchema(),
+                                targetTable, column, ctx.effectiveSourceType(),
+                                event.getSourceTable()));
                 runPostColumnDdl(executor, dialect, targetTable, column, ctx);
                 return ApplyOutcome.ok("Added column " + column.getName() + " to " + targetTable);
             case ALTER:
@@ -708,9 +705,12 @@ public class StructureSyncService {
                 }
                 // A comment-only edit reissues the column definition: re-mapping the source
                 // type here would undo the narrowing and blow the row-size budget.
-                executor.execute(dialect.getModifyColumnSql(
-                        ctx.getTargetSchema(), targetTable, column, ctx.effectiveSourceType(),
-                        event.getSourceTable()), false);
+                executor.executeWithCharsetFallback(
+                        dialect.getModifyColumnSql(ctx.getTargetSchema(), targetTable, column,
+                                ctx.effectiveSourceType(), event.getSourceTable()),
+                        () -> dialect.getModifyColumnSqlWithoutCharset(ctx.getTargetSchema(),
+                                targetTable, column, ctx.effectiveSourceType(),
+                                event.getSourceTable()));
                 runPostColumnDdl(executor, dialect, targetTable, column, ctx);
                 return ApplyOutcome.ok("Modified column " + column.getName() + " on " + targetTable);
             case DROP:

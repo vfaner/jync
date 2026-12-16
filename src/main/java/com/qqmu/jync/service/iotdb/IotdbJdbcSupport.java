@@ -199,19 +199,11 @@ public final class IotdbJdbcSupport {
         boolean single = false;
         boolean dbl = false;
         boolean backtick = false;
-        boolean escaped = false;
         for (int i = 0; i < sql.length(); i++) {
             char c = sql.charAt(i);
-            if (escaped) {
-                out.append(c);
-                escaped = false;
-                continue;
-            }
-            if (c == '\\' && single) {
-                out.append(c);
-                escaped = true;
-                continue;
-            }
+            // IoTDB string literals escape a quote by doubling it; backslash is an ordinary
+            // character. Treating backslash as an escape here desynchronised the quote state
+            // for a literal such as 'a\''b' and left later ? placeholders unreplaced.
             if (c == '\'' && !dbl && !backtick) {
                 single = !single;
                 out.append(c);

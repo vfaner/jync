@@ -185,7 +185,11 @@ public class CdcPositionStore {
         position.setSchemaSignatures(null);
         position.setBaselineDone(true);
         position.setExternalBaselineTableNames(externalTables);
-        position.setBaselineTableNames(externalTables);
+        // The wildcard sentinel means the old external scope could not be enumerated; it
+        // must not become a permanent "all tables including ones selected later" baseline
+        // scope. Null keeps the concrete coverage unknown so a later explicit selection is
+        // baselined instead of being assumed covered.
+        position.setBaselineTableNames(isAllTablesWildcard(externalTables) ? null : externalTables);
         position.setBaselineAnchorMap(null);
         position.setExternalBaselineVerifyStatus(
                 com.qqmu.jync.model.CdcPosition.VERIFY_PENDING);
@@ -223,7 +227,7 @@ public class CdcPositionStore {
                 return false;
             }
             position.setExternalBaselineTableNames(tables);
-            position.setBaselineTableNames(tables);
+            position.setBaselineTableNames(isAllTablesWildcard(tables) ? null : tables);
             position.setExternalBaselineVerifyStatus(
                     com.qqmu.jync.model.CdcPosition.VERIFY_PENDING);
             position.setExternalBaselineVerifiedAt(null);
@@ -1309,5 +1313,14 @@ public class CdcPositionStore {
             }
             return "unknown position";
         }
+    }
+
+    private static boolean isAllTablesWildcard(java.util.Collection<String> tables) {
+        if (tables == null || tables.size() != 1) {
+            return false;
+        }
+        String only = tables.iterator().next();
+        return only != null
+                && com.qqmu.jync.model.CdcPosition.EXTERNAL_ALL_TABLES.equals(only.trim());
     }
 }

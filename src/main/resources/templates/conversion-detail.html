@@ -11,7 +11,7 @@
                 <span class="mono" th:text="${detail.name}">NAME</span>
             </h1>
             <p class="sub">
-                <span class="badge badge-brand" th:text="${detail.routineType}">PROCEDURE</span>
+                <span class="badge badge-brand" th:text="${#messages.msg('objectType.' + detail.routineType)}">PROCEDURE</span>
                 <span th:with="pk=${detail.sourceProduct != null ? 'db.type.' + detail.sourceProduct.name() : null}"
                       th:text="${pk != null} ? #{${pk}} : ''">Oracle</span>
                 <svg class="ico"><use href="#arrow-left-right"/></svg>

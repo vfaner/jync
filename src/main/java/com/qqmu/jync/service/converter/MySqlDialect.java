@@ -539,7 +539,13 @@ public class MySqlDialect extends AbstractSqlDialect {
     @Override
     public String getAddColumnSql(String schema, String table, ColumnMeta column,
                                   DatabaseType sourceType) {
-        return getAddColumnSql(schema, table, column, sourceType, null);
+        return addColumnSql(schema, table, column, sourceType, null, true);
+    }
+
+    @Override
+    public String getAddColumnSqlWithoutCharset(String schema, String table, ColumnMeta column,
+                                                 DatabaseType sourceType) {
+        return addColumnSql(schema, table, column, sourceType, null, false);
     }
 
     /**
@@ -552,12 +558,24 @@ public class MySqlDialect extends AbstractSqlDialect {
     @Override
     public String getAddColumnSql(String schema, String table, ColumnMeta column,
                                   DatabaseType sourceType, TableMeta sourceTable) {
+        return addColumnSql(schema, table, column, sourceType, sourceTable, true);
+    }
+
+    @Override
+    public String getAddColumnSqlWithoutCharset(String schema, String table, ColumnMeta column,
+                                                 DatabaseType sourceType, TableMeta sourceTable) {
+        return addColumnSql(schema, table, column, sourceType, sourceTable, false);
+    }
+
+    private String addColumnSql(String schema, String table, ColumnMeta column,
+                                DatabaseType sourceType, TableMeta sourceTable,
+                                boolean includeCharset) {
         // The unique key must be part of the SAME ALTER statement: MySQL rejects a standalone
         // ADD COLUMN of an AUTO_INCREMENT column without a key (ER_WRONG_AUTO_KEY, 1075), so a
         // follow-up companion statement would arrive too late.
         String sql = "ALTER TABLE " + qualify(schema, table) + " ADD COLUMN "
                 + columnDefinition(column, sourceType, narrowedType(sourceTable, sourceType,
-                        column));
+                        column), true, includeCharset);
         if (column.isAutoIncrement() && !column.isPrimaryKey()) {
             sql += ", ADD UNIQUE KEY " + quoteIdentifier(autoKeyName(table, column.getName()))
                     + " (" + quoteIdentifier(column.getName()) + ")";
@@ -922,7 +940,13 @@ public class MySqlDialect extends AbstractSqlDialect {
     @Override
     public String getModifyColumnSql(String schema, String table, ColumnMeta column,
                                      DatabaseType sourceType) {
-        return getModifyColumnSql(schema, table, column, sourceType, null);
+        return modifyColumnSql(schema, table, column, sourceType, null, true);
+    }
+
+    @Override
+    public String getModifyColumnSqlWithoutCharset(String schema, String table,
+                                                    ColumnMeta column, DatabaseType sourceType) {
+        return modifyColumnSql(schema, table, column, sourceType, null, false);
     }
 
     /**
@@ -935,9 +959,22 @@ public class MySqlDialect extends AbstractSqlDialect {
     @Override
     public String getModifyColumnSql(String schema, String table, ColumnMeta column,
                                      DatabaseType sourceType, TableMeta sourceTable) {
+        return modifyColumnSql(schema, table, column, sourceType, sourceTable, true);
+    }
+
+    @Override
+    public String getModifyColumnSqlWithoutCharset(String schema, String table,
+                                                    ColumnMeta column, DatabaseType sourceType,
+                                                    TableMeta sourceTable) {
+        return modifyColumnSql(schema, table, column, sourceType, sourceTable, false);
+    }
+
+    private String modifyColumnSql(String schema, String table, ColumnMeta column,
+                                   DatabaseType sourceType, TableMeta sourceTable,
+                                   boolean includeCharset) {
         return "ALTER TABLE " + qualify(schema, table) + " MODIFY COLUMN "
                 + columnDefinition(column, sourceType, narrowedType(sourceTable, sourceType,
-                        column));
+                        column), true, includeCharset);
     }
 
     /** The LONGTEXT override for this column, or null when the plan leaves it as mapped. */
