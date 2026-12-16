@@ -3,16 +3,25 @@ package com.qqmu.jync.service.iotdb;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 class IotdbJdbcSupportTest {
+
+    @AfterEach
+    void clearCache() {
+        IotdbJdbcSupport.clearPrecisionCache();
+    }
 
     @Test
     void acceptsTheMillisecondPrecisionJyncBinds() throws Exception {
@@ -89,6 +98,52 @@ class IotdbJdbcSupportTest {
         assertThatThrownBy(() -> IotdbJdbcSupport.requireMillisecondPrecision(conn))
                 .isInstanceOf(SQLException.class)
                 .hasMessageContaining("now() probe failed");
+    }
+
+    @Test
+    void remembersAnAcceptedProbeForTheSameJdbcUrl() throws Exception {
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.next()).thenReturn(true, false);
+        when(rs.getString(1)).thenReturn("TimestampPrecision");
+        when(rs.getString(2)).thenReturn("ms");
+        Statement statement = mock(Statement.class);
+        when(statement.executeQuery("SHOW VARIABLES")).thenReturn(rs);
+        Connection conn = withUrl("jdbc:iotdb://db:6667/app?sql_dialect=table", statement);
+
+        IotdbJdbcSupport.requireMillisecondPrecision(conn);
+        IotdbJdbcSupport.requireMillisecondPrecision(conn);
+
+        verify(statement, times(1)).executeQuery("SHOW VARIABLES");
+    }
+
+    @Test
+    void doesNotCacheARejectedPrecisionSoAFixedServerRecovers() throws Exception {
+        ResultSet micro = mock(ResultSet.class);
+        when(micro.next()).thenReturn(true, false);
+        when(micro.getString(1)).thenReturn("TimestampPrecision");
+        when(micro.getString(2)).thenReturn("us");
+        ResultSet millis = mock(ResultSet.class);
+        when(millis.next()).thenReturn(true, false);
+        when(millis.getString(1)).thenReturn("TimestampPrecision");
+        when(millis.getString(2)).thenReturn("ms");
+        Statement statement = mock(Statement.class);
+        when(statement.executeQuery("SHOW VARIABLES")).thenReturn(micro, millis);
+        Connection conn = withUrl("jdbc:iotdb://db:6667/app?sql_dialect=table", statement);
+
+        assertThatThrownBy(() -> IotdbJdbcSupport.requireMillisecondPrecision(conn))
+                .isInstanceOf(SQLException.class);
+        assertThatCode(() -> IotdbJdbcSupport.requireMillisecondPrecision(conn))
+                .doesNotThrowAnyException();
+        verify(statement, times(2)).executeQuery("SHOW VARIABLES");
+    }
+
+    private static Connection withUrl(String url, Statement statement) throws Exception {
+        DatabaseMetaData meta = mock(DatabaseMetaData.class);
+        when(meta.getURL()).thenReturn(url);
+        Connection conn = mock(Connection.class);
+        when(conn.getMetaData()).thenReturn(meta);
+        when(conn.createStatement()).thenReturn(statement);
+        return conn;
     }
 
     private static Connection variables(String name, String value) throws Exception {

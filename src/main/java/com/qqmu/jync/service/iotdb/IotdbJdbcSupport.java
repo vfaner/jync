@@ -4,13 +4,33 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * JDBC facts shared by the Apache IoTDB source connector.
  */
 public final class IotdbJdbcSupport {
 
+    /**
+     * A successful probe is remembered per JDBC URL: metadata listing and ETL probe/query
+     * checks otherwise run {@code SHOW VARIABLES} on every table or query, which an ordinary
+     * source account is denied (falling back to a server-clock query each time). The server
+     * precision only changes in its configuration file and after a restart, so a short TTL
+     * is safe while still picking up a fixed server without restarting Jync. Failures are
+     * never cached: a misconfigured server must keep failing visibly and succeed as soon as
+     * it is corrected.
+     */
+    private static final long PRECISION_CACHE_TTL_MS = 10 * 60 * 1000L;
+    private static final int PRECISION_CACHE_MAX_ENTRIES = 256;
+    private static final ConcurrentHashMap<String, Long> PRECISION_CACHE =
+            new ConcurrentHashMap<>();
+
     private IotdbJdbcSupport() {
+    }
+
+    /** Clears cached probe results; intended for tests that reuse the same mocked URL. */
+    static void clearPrecisionCache() {
+        PRECISION_CACHE.clear();
     }
 
     /**
@@ -20,6 +40,16 @@ public final class IotdbJdbcSupport {
      * silently dropping rows, so reject it before reading any table.
      */
     public static void requireMillisecondPrecision(Connection conn) throws SQLException {
+        String cacheKey = precisionCacheKey(conn);
+        if (cacheKey != null) {
+            Long expiresAt = PRECISION_CACHE.get(cacheKey);
+            if (expiresAt != null) {
+                if (expiresAt > System.currentTimeMillis()) {
+                    return;
+                }
+                PRECISION_CACHE.remove(cacheKey, expiresAt);
+            }
+        }
         String precision = null;
         SQLException showFailure = null;
         try {
@@ -41,6 +71,29 @@ public final class IotdbJdbcSupport {
             throw new SQLException("Apache IoTDB timestamp_precision=" + precision
                     + " is not supported by Jync; only millisecond (ms) precision is supported."
                     + " Set timestamp_precision=ms in the IoTDB server configuration before syncing.");
+        }
+        if (cacheKey != null) {
+            if (PRECISION_CACHE.size() >= PRECISION_CACHE_MAX_ENTRIES) {
+                long now = System.currentTimeMillis();
+                PRECISION_CACHE.entrySet().removeIf(e -> e.getValue() <= now);
+                if (PRECISION_CACHE.size() >= PRECISION_CACHE_MAX_ENTRIES) {
+                    PRECISION_CACHE.clear();
+                }
+            }
+            PRECISION_CACHE.put(cacheKey, System.currentTimeMillis() + PRECISION_CACHE_TTL_MS);
+        }
+    }
+
+    /** The connection's JDBC URL, or null when the driver cannot supply one (no caching). */
+    private static String precisionCacheKey(Connection conn) {
+        try {
+            if (conn.getMetaData() == null) {
+                return null;
+            }
+            String url = conn.getMetaData().getURL();
+            return url == null || url.isBlank() ? null : url;
+        } catch (SQLException | RuntimeException e) {
+            return null;
         }
     }
 

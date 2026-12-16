@@ -300,6 +300,46 @@ class IotdbSourceIT {
     }
 
     @Test
+    void etlSourceKeepsNullableTimestampAndDateNull() throws Exception {
+        createSourceDatabase();
+        source("DROP TABLE IF EXISTS etl_null_temporal",
+                "CREATE TABLE etl_null_temporal (time TIMESTAMP TIME, site STRING TAG,"
+                        + " val DOUBLE FIELD, seen TIMESTAMP FIELD, day DATE FIELD)",
+                "INSERT INTO etl_null_temporal (time, site, val) VALUES "
+                        + "('2026-01-03T00:00:00', 'north', 1.0)",
+                "INSERT INTO etl_null_temporal (time, site, val, seen, day) VALUES "
+                        + "('2026-01-03T00:00:01', 'north', 2.0, '1970-01-01T00:00:00', '1970-01-01')");
+        DatabaseConfig config = new DatabaseConfig();
+        config.setType(DatabaseType.IOTDB);
+        config.setHost(IOTDB.getHost());
+        config.setPort(IOTDB.getMappedPort(RPC_PORT));
+        config.setDatabaseName(SOURCE_DB);
+        config.setSchemaName(SOURCE_DB);
+        config.setUsername(USER);
+        EtlTask task = new EtlTask();
+        task.setSourceSql("SELECT site, val, seen, day FROM etl_null_temporal ORDER BY time, site");
+        task.setWriteMode(EtlWriteMode.APPEND);
+
+        try (EtlSource source = etlSourceFactory.open(config, cfg ->
+                DriverManager.getConnection(
+                        "jdbc:iotdb://" + IOTDB.getHost() + ":"
+                                + IOTDB.getMappedPort(RPC_PORT) + "/" + SOURCE_DB
+                                + "?sql_dialect=table", USER, PASSWORD));
+             EtlSourceCursor cursor = source.query(task, null)) {
+            assertThat(cursor.next()).isTrue();
+            assertThat(cursor.getObject(3)).isNull();
+            assertThat(cursor.getObject(4)).isNull();
+            assertThat(cursor.next()).isTrue();
+            assertThat(cursor.getObject(3)).isInstanceOf(Timestamp.class);
+            assertThat(((Timestamp) cursor.getObject(3)).toLocalDateTime())
+                    .isEqualTo(LocalDateTime.of(1970, 1, 1, 0, 0));
+            assertThat(cursor.getObject(4)).isInstanceOf(java.sql.Date.class);
+            assertThat(((java.sql.Date) cursor.getObject(4)).toLocalDate())
+                    .isEqualTo(java.time.LocalDate.of(1970, 1, 1));
+        }
+    }
+
+    @Test
     void nullableTimestampFieldStaysNullAndEpochZeroSurvives() throws Exception {
         createSourceDatabase();
         source("DROP TABLE IF EXISTS null_ts",
