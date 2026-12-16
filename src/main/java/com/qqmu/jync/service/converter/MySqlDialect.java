@@ -617,6 +617,41 @@ public class MySqlDialect extends AbstractSqlDialect {
         return sb.toString();
     }
 
+    /**
+     * Keeps a source column's explicit charset/collation override on a MySQL -> MySQL
+     * target. Table-level defaults do not cover columns declared with their own
+     * {@code COLLATE} (commonly {@code _bin} business keys): copying such a column as the
+     * table's case-insensitive default changes unique-index semantics, and MySQL's
+     * {@code ON DUPLICATE KEY UPDATE} then merges distinct source rows without any error.
+     */
+    @Override
+    protected String columnCharsetClause(ColumnMeta col, DatabaseType sourceType) {
+        if (col == null || sourceType == null
+                || sourceType.getFamily() != DatabaseType.DialectFamily.MYSQL) {
+            return null;
+        }
+        String typeName = col.getTypeName() == null ? "" : col.getTypeName().toUpperCase(Locale.ROOT);
+        boolean character = typeName.startsWith("CHAR") || typeName.startsWith("VARCHAR")
+                || typeName.startsWith("NCHAR") || typeName.startsWith("NVARCHAR")
+                || typeName.startsWith("TINYTEXT") || typeName.startsWith("TEXT")
+                || typeName.startsWith("MEDIUMTEXT") || typeName.startsWith("LONGTEXT")
+                || typeName.startsWith("ENUM") || typeName.startsWith("SET");
+        if (!character) {
+            return null;
+        }
+        String charset = col.getCharset();
+        String collation = col.getCollation();
+        if (charset == null || !CHARSET_NAME.matcher(charset).matches()) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder(" CHARACTER SET ").append(charset);
+        if (collation != null && CHARSET_NAME.matcher(collation).matches()
+                && collation.startsWith(charset + "_")) {
+            sb.append(" COLLATE ").append(collation);
+        }
+        return sb.toString();
+    }
+
     @Override
     protected String createTableSuffixWithoutCharset(TableMeta table) {
         StringBuilder sb = new StringBuilder(" ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");

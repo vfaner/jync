@@ -102,6 +102,68 @@ class ChangeDetectorTest {
     }
 
     @Test
+    void anUpgradedSnapshotFlagsOnlyColumnsOverridingTheirTableCollation() {
+        TableMeta stored = new TableMeta();
+        stored.setName("ORDERS");
+        stored.setCollation("utf8mb4_general_ci");
+        stored.getColumns().add(column("ID", null));
+        ColumnMeta storedCode = column("CODE", null);
+        stored.getColumns().add(storedCode);
+
+        TableMeta live = new TableMeta();
+        live.setName("ORDERS");
+        live.setCollation("utf8mb4_general_ci");
+        live.getColumns().add(column("ID", null));
+        ColumnMeta liveId = live.getColumns().get(0);
+        liveId.setCollation("utf8mb4_general_ci");
+        ColumnMeta liveCode = column("CODE", null);
+        liveCode.setCollation("utf8mb4_bin");
+        live.getColumns().add(liveCode);
+
+        when(snapshotService.loadAll(1L, ObjectType.TABLE, TableMeta.class))
+                .thenReturn(Map.of("ORDERS", stored));
+        DatabaseMeta current = new DatabaseMeta();
+        current.setTables(List.of(live));
+        SyncConfig config = config();
+        config.setSyncStructure(true);
+
+        List<ChangeEvent> events = detector.detect(1L, current, config);
+
+        assertThat(events).hasSize(1);
+        assertThat(events.get(0).getChangeType()).isEqualTo(ChangeType.ALTER);
+        assertThat(events.get(0).getDetailName()).isEqualTo("CODE");
+    }
+
+    @Test
+    void aColumnCollationChangeAfterTheSnapshotIsStillDetected() {
+        TableMeta stored = new TableMeta();
+        stored.setName("ORDERS");
+        stored.setCollation("utf8mb4_general_ci");
+        ColumnMeta oldCode = column("CODE", null);
+        oldCode.setCollation("utf8mb4_general_ci");
+        stored.getColumns().add(oldCode);
+
+        TableMeta live = new TableMeta();
+        live.setName("ORDERS");
+        live.setCollation("utf8mb4_general_ci");
+        ColumnMeta newCode = column("CODE", null);
+        newCode.setCollation("utf8mb4_bin");
+        live.getColumns().add(newCode);
+
+        when(snapshotService.loadAll(1L, ObjectType.TABLE, TableMeta.class))
+                .thenReturn(Map.of("ORDERS", stored));
+        DatabaseMeta current = new DatabaseMeta();
+        current.setTables(List.of(live));
+        SyncConfig config = config();
+        config.setSyncStructure(true);
+
+        List<ChangeEvent> events = detector.detect(1L, current, config);
+
+        assertThat(events).hasSize(1);
+        assertThat(events.get(0).getDetailName()).isEqualTo("CODE");
+    }
+
+    @Test
     void aTableThatFailedToLoadIsNotReportedAsDropped() {
         // readTable() threw for a table the listing proved exists (revoked grant, lock timeout):
         // readAll records it as unreadable. allowDrop must not destroy the target table.

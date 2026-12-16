@@ -552,11 +552,11 @@ class ProjectServiceTest {
     }
 
     /**
-     * 改选表之后必须重新基线:新加的表在旧位点之前的历史变更已经不在流里了,只从当前位置
-     * 续放会让它们缺一段数据 —— 而且没有任何报错。
+     * 改选表不再删除位点:下次启动由按表基线只补新增的表并扩展 YStream 服务范围,
+     * 已覆盖的表继续沿用旧位点。删位点会迫使全部表重新全量。
      */
     @Test
-    void changingTheTableSelectionOfAYStreamProjectForcesARebaseline() {
+    void changingTheTableSelectionOfAYStreamProjectKeepsThePositionForPerTableBaseline() {
         Project p = project(42L);
         p.setSourceDbId(7L);
         p.setEnabled(false);
@@ -578,8 +578,8 @@ class ProjectServiceTest {
             synchronization.afterCommit();
         }
 
-        verify(positionStore).delete(42L);
-        verify(cdcManager).ensureStopped(42L);
+        verify(positionStore, never()).delete(42L);
+        verify(cdcManager, never()).ensureStopped(42L);
     }
 
     @Test

@@ -611,14 +611,14 @@ public abstract class AbstractSqlDialect implements SqlDialect {
     public String getCreateTableSql(TableMeta table, String targetSchema, String targetTable,
                                     DatabaseType sourceType) {
         return buildCreateTableSql(table, targetSchema, targetTable, sourceType,
-                createTableSuffix(table));
+                createTableSuffix(table), true);
     }
 
     @Override
     public String getCreateTableSqlWithoutCharset(TableMeta table, String targetSchema,
                                                   String targetTable, DatabaseType sourceType) {
         return buildCreateTableSql(table, targetSchema, targetTable, sourceType,
-                createTableSuffixWithoutCharset(table));
+                createTableSuffixWithoutCharset(table), false);
     }
 
     /**
@@ -630,14 +630,16 @@ public abstract class AbstractSqlDialect implements SqlDialect {
     }
 
     private String buildCreateTableSql(TableMeta table, String targetSchema, String targetTable,
-                                       DatabaseType sourceType, String suffix) {
+                                       DatabaseType sourceType, String suffix,
+                                       boolean includeColumnCharset) {
         StringBuilder sb = new StringBuilder();
         sb.append("CREATE TABLE ").append(qualify(targetSchema, targetTable)).append(" (\n");
 
         List<String> defs = new ArrayList<>();
         Map<String, String> typeOverrides = createColumnTypeOverrides(table, sourceType);
         for (ColumnMeta col : table.getColumns()) {
-            defs.add("  " + columnDefinition(col, sourceType, typeOverrides.get(keyOf(col))));
+            defs.add("  " + columnDefinition(col, sourceType, typeOverrides.get(keyOf(col)),
+                    true, includeColumnCharset));
         }
         if (table.hasPrimaryKey()) {
             String pkCols = table.getPrimaryKeys().stream()
@@ -653,6 +655,14 @@ public abstract class AbstractSqlDialect implements SqlDialect {
         sb.append("\n)");
         sb.append(suffix);
         return sb.toString();
+    }
+
+    /**
+     * Optional CHARACTER SET / COLLATE suffix for a column definition. Only MySQL-family
+     * targets override it, and only for character columns from a MySQL-family source.
+     */
+    protected String columnCharsetClause(ColumnMeta col, DatabaseType sourceType) {
+        return null;
     }
 
     /** One column's definition inside CREATE TABLE. */
@@ -676,6 +686,17 @@ public abstract class AbstractSqlDialect implements SqlDialect {
      */
     protected String columnDefinition(ColumnMeta col, DatabaseType sourceType,
                                       String typeOverride, boolean allowAutoIncrement) {
+        return columnDefinition(col, sourceType, typeOverride, allowAutoIncrement, true);
+    }
+
+    /**
+     * Full-form column definition; {@code includeColumnCharset} is false only on the
+     * old-target CREATE TABLE fallback, which strips every source charset/collation clause
+     * the target may not know.
+     */
+    protected String columnDefinition(ColumnMeta col, DatabaseType sourceType,
+                                      String typeOverride, boolean allowAutoIncrement,
+                                      boolean includeColumnCharset) {
         StringBuilder sb = new StringBuilder();
         sb.append(quoteIdentifier(col.getName())).append(' ');
 
@@ -689,6 +710,12 @@ public abstract class AbstractSqlDialect implements SqlDialect {
             type = mapType(col, sourceType);
         }
         sb.append(type);
+        if (includeColumnCharset) {
+            String charsetClause = columnCharsetClause(col, sourceType);
+            if (charsetClause != null && !charsetClause.isEmpty()) {
+                sb.append(charsetClause);
+            }
+        }
 
         // The auto-increment clause must follow the type IMMEDIATELY. T-SQL rejected the
         // old "type NOT NULL IDENTITY(1,1)" order — IDENTITY has to precede NOT NULL;

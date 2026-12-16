@@ -7,6 +7,7 @@ import org.springframework.stereotype.Component;
 import com.github.shyiko.mysql.binlog.BinaryLogClient;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDeserializer;
 import com.qqmu.jync.config.SyncProperties;
+import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.model.CdcPosition;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.util.CryptoUtil;
@@ -85,6 +86,17 @@ public class BinlogClientFactory {
             }
         }
         return client;
+    }
+
+    /**
+     * Switches an already configured client to the table-filtered row deserializer. Kept
+     * separate from {@link #createClient} so existing constructor-based callers/tests that
+     * build a client through the three-argument overload keep working unchanged.
+     */
+    static void applyTableFilter(BinaryLogClient client, SyncConfig config,
+                                 String sourceSchema) {
+        client.setEventDeserializer(CdcEventDeserializers.newClientDeserializer(
+                CdcEventDeserializers.tableFilter(config, sourceSchema)));
     }
 
     /**

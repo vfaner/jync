@@ -264,6 +264,8 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
             CdcPosition resume = positionStore.find(projectId).orElse(null);
             BinaryLogClient current = clientFactory.createClient(ctx.getSourceConfig(),
                     projectId, resume);
+            BinlogClientFactory.applyTableFilter(current, ctx.getConfig(),
+                    ctx.getSourceSchema());
             this.client = current;
             FanoutMetaSupplier supplier = new FanoutMetaSupplier(
                     new com.qqmu.jync.service.fanout.FanoutBindingResolver(ctx));
@@ -295,6 +297,7 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
                         disconnect(current);
                     });
             handler.seedCurrentFile(resume == null ? null : resume.getBinlogFile());
+            handler.useTableBaselineAnchors(positionStore.tableBaselineAnchors(projectId));
             handler.onEmptyTransaction(mark -> {
                 if (mark.getFile() == null || !ctx.renewLease()) {
                     return;

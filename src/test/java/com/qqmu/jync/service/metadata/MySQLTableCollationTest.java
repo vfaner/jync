@@ -67,6 +67,28 @@ class MySQLTableCollationTest {
     }
 
     @Test
+    void columnCollationsComeFromInformationSchemaPerTableAndColumn() throws Exception {
+        Connection conn = mock(Connection.class);
+        PreparedStatement ps = mock(PreparedStatement.class);
+        ResultSet rs = mock(ResultSet.class);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true, true, false);
+        when(rs.getString(1)).thenReturn("ORDERS", "orders");
+        when(rs.getString(2)).thenReturn("code", "note");
+        when(rs.getString(3)).thenReturn("utf8mb4", "utf8mb4");
+        when(rs.getString(4)).thenReturn("utf8mb4_bin", "utf8mb4_general_ci");
+
+        Map<String, Map<String, MySQLMetadataReader.ColumnCollation>> columns =
+                MySQLMetadataReader.readColumnCollations(conn, "school");
+
+        assertThat(columns.get("ORDERS")).containsEntry("CODE",
+                new MySQLMetadataReader.ColumnCollation("utf8mb4", "utf8mb4_bin"));
+        assertThat(columns.get("orders")).containsEntry("NOTE",
+                new MySQLMetadataReader.ColumnCollation("utf8mb4", "utf8mb4_general_ci"));
+    }
+
+    @Test
     void aSourceWithoutInformationSchemaKeepsTheReadAlive() throws Exception {
         Connection conn = mock(Connection.class);
         when(conn.prepareStatement(anyString())).thenThrow(new SQLException("denied"));

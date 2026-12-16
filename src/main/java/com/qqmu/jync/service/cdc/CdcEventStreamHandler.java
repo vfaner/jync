@@ -248,6 +248,14 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
 
     private String currentFile;
     private long lastNextPosition;
+    /**
+     * Per-table replay floors for targeted baselines: table -> {@code file:pos}. A TABLE_MAP
+     * or DDL event at or before the table's floor belongs to the history the targeted
+     * baseline snapshot already covers; skipping it prevents old row layouts, DDL tasks or
+     * truncates from corrupting the newly loaded table during replay from the project-wide
+     * position. Empty for tables covered by the project-wide baseline.
+     */
+    private Map<String, String> tableBaselineAnchors = Map.of();
 
     /**
      * Seeds the binlog file a DDL is filed under before the first ROTATE arrives. A consumer
@@ -260,6 +268,32 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         if (currentFile == null && file != null && !file.isBlank()) {
             currentFile = file;
         }
+    }
+
+    /** Wires the per-table targeted-baseline replay floors; null/empty disables filtering. */
+    void useTableBaselineAnchors(Map<String, String> anchors) {
+        if (anchors == null || anchors.isEmpty()) {
+            tableBaselineAnchors = Map.of();
+            return;
+        }
+        Map<String, String> copy = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        copy.putAll(anchors);
+        tableBaselineAnchors = copy;
+    }
+
+    /** True when this event is for a targeted-baseline table at or before its floor. */
+    private boolean beforeTableBaseline(String table, EventHeaderV4 header) {
+        if (table == null || tableBaselineAnchors.isEmpty()) {
+            return false;
+        }
+        String anchor = tableBaselineAnchors.get(table);
+        if (anchor == null) {
+            return false;
+        }
+        long position = header.getNextPosition() > 0
+                ? header.getNextPosition() : lastNextPosition;
+        return position > 0
+                && CdcBinlogPositions.atOrBefore(currentFile, position, anchor);
     }
 
     /**
@@ -439,7 +473,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         }
         switch (header.getEventType()) {
             case TABLE_MAP:
-                onTableMap(event.getData());
+                onTableMap(event.getData(), header);
                 break;
             case WRITE_ROWS: case EXT_WRITE_ROWS:
                 onWrite(event.getData());
@@ -518,7 +552,8 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             throw new IllegalStateException("compressed binlog transaction payload is empty;"
                     + " cannot safely replay it");
         }
-        EventDeserializer deserializer = CdcEventDeserializers.newClientDeserializer();
+        EventDeserializer deserializer = CdcEventDeserializers.newClientDeserializer(
+                CdcEventDeserializers.tableFilter(config, sourceSchema));
         try (ZstdInputStream zstd = new ZstdInputStream(new java.io.ByteArrayInputStream(payload));
              ByteArrayInputStream in = new ByteArrayInputStream(zstd)) {
             Event event;
@@ -578,7 +613,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     }
 
     /** Contract 1: record the map, then filter — schema, selection, applicability (B4). */
-    private void onTableMap(TableMapEventData data) {
+    private void onTableMap(TableMapEventData data, EventHeaderV4 header) {
         long tableId = data.getTableId();
         // Keep every table_id: MySQL emits TABLE_MAP per table INSTANCE, so one statement can
         // open the same table twice (FK cascade + trigger both touching a child) under two ids.
@@ -593,6 +628,13 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             return;
         }
         if (!config.includesTable(table)) {
+            bindings.remove(tableId);
+            evictedTableIds.remove(tableId);
+            return;
+        }
+        if (beforeTableBaseline(table, header)) {
+            // History already included in the table's targeted baseline snapshot; do not
+            // even build a binding (an older row layout would trip the drift guard).
             bindings.remove(tableId);
             evictedTableIds.remove(tableId);
             return;
@@ -835,6 +877,28 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         }
         // Same for a table this project does not sync. Only a shape that names exactly one
         // table is judged this way: a multi-table DROP or a RENAME may still touch one.
+        List<String> namedTables = CdcDdlTaskService.namedTables(normalized);
+        boolean anySelectedNamedTable = false;
+        boolean allSelectedNamedTablesPreBaseline = !namedTables.isEmpty();
+        for (String named : namedTables) {
+            if (!config.includesTable(named)) {
+                continue;
+            }
+            anySelectedNamedTable = true;
+            if (!beforeTableBaseline(named, header)) {
+                allSelectedNamedTablesPreBaseline = false;
+                break;
+            }
+        }
+        if (anySelectedNamedTable && allSelectedNamedTablesPreBaseline) {
+            // DDL from before the selected tables' targeted baseline snapshots is already
+            // reflected in the snapshots: filing a task or invalidating bindings for it
+            // would be wrong. A multi-table statement is skipped only when every selected
+            // table it names is covered by its baseline floor; one unanchored selected table
+            // keeps the statement in the normal path.
+            log.debug("Ignoring pre-baseline DDL for {}: {}", namedTables, normalized);
+            return;
+        }
         String singleTable = CdcDdlTaskService.exclusivelyNamedTable(normalized);
         if (singleTable != null && !config.includesTable(singleTable)) {
             // A newly created table is the one DDL an auto-sync project must not ignore.

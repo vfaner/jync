@@ -4,14 +4,24 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.lang.reflect.Field;
 import java.sql.Types;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
+import com.github.shyiko.mysql.binlog.event.DeleteRowsEventData;
 import com.github.shyiko.mysql.binlog.event.EventType;
+import com.github.shyiko.mysql.binlog.event.TableMapEventData;
+import com.github.shyiko.mysql.binlog.event.TransactionPayloadEventData;
+import com.github.shyiko.mysql.binlog.event.UpdateRowsEventData;
+import com.github.shyiko.mysql.binlog.event.WriteRowsEventData;
 import com.github.shyiko.mysql.binlog.event.deserialization.AbstractRowsEventDataDeserializer;
+import com.github.shyiko.mysql.binlog.event.deserialization.ColumnType;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDeserializer;
+import com.github.shyiko.mysql.binlog.io.ByteArrayInputStream;
+import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.dto.meta.ColumnMeta;
 
 /**
@@ -105,7 +115,12 @@ class CdcEventDeserializersTest {
                 EventType.DELETE_ROWS, EventType.EXT_WRITE_ROWS, EventType.EXT_UPDATE_ROWS,
                 EventType.EXT_DELETE_ROWS);
         for (EventType type : stock.keySet()) {
-            if (!rowTypes.contains(type)) {
+            if (type == EventType.TRANSACTION_PAYLOAD) {
+                // Jync deliberately parses only the payload envelope and lets the handler
+                // decode the zstd payload with its signed-TIME / table-filtered deserializer.
+                assertThat(ours.get(type))
+                        .isInstanceOf(CdcEventDeserializers.DeferredTransactionPayloadEventDataDeserializer.class);
+            } else if (!rowTypes.contains(type)) {
                 assertThat(ours.get(type).getClass())
                         .describedAs("registration drift for %s", type)
                         .isEqualTo(stock.get(type).getClass());
@@ -128,6 +143,153 @@ class CdcEventDeserializersTest {
                 .isInstanceOf(CdcEventDeserializers.SignedTimeV2UpdateRows.class);
         assertThat(ours.get(EventType.DELETE_ROWS))
                 .isInstanceOf(CdcEventDeserializers.SignedTimeV2DeleteRows.class);
+    }
+
+    // —— 未选表行事件提前跳过:行镜像在解码前按 TABLE_MAP 丢弃,选中表仍完整解码 ——
+
+    @Test
+    void skipsUnselectedTableRowEventsBeforeDecodingTheirPayload() throws Exception {
+        Map<Long, TableMapEventData> tables = new LinkedHashMap<>();
+        tables.put(5L, tableMap(5L, "app", "other_table"));
+        CdcEventDeserializers.SignedTimeV2WriteRows deserializer =
+                new CdcEventDeserializers.SignedTimeV2WriteRows(tables,
+                        CdcEventDeserializers.tableFilter(selection("orders"), "app"));
+        // Valid bytes for a selected table would be decoded; append an invalid/truncated
+        // payload and make sure the unselected path never touches it.
+        ByteArrayInputStream in = new ByteArrayInputStream(writeRowsBytes(5L, 42));
+        in.enterBlock(in.available());
+        WriteRowsEventData data = deserializer.deserialize(in);
+        assertThat(data.getTableId()).isEqualTo(5L);
+        assertThat(data.getRows()).isEmpty();
+        assertThat(in.available()).isZero(); // payload consumed by the reusable discard buffer
+    }
+
+    @Test
+    void decodesSelectedTableRowEventsNormally() throws Exception {
+        Map<Long, TableMapEventData> tables = new LinkedHashMap<>();
+        tables.put(5L, tableMap(5L, "app", "orders"));
+        CdcEventDeserializers.SignedTimeV2WriteRows deserializer =
+                new CdcEventDeserializers.SignedTimeV2WriteRows(tables,
+                        CdcEventDeserializers.tableFilter(selection("orders"), "app"));
+        ByteArrayInputStream in = new ByteArrayInputStream(writeRowsBytes(5L, 42));
+        in.enterBlock(in.available());
+        WriteRowsEventData data = deserializer.deserialize(in);
+        assertThat(data.getRows()).hasSize(1);
+        assertThat(data.getRows().get(0)).containsExactly(42);
+    }
+
+    @Test
+    void skipsUnselectedUpdateAndDeleteRowEventsToo() throws Exception {
+        Map<Long, TableMapEventData> tables = new LinkedHashMap<>();
+        tables.put(7L, tableMap(7L, "app", "other_table"));
+        CdcEventDeserializers.TableFilter filter =
+                CdcEventDeserializers.tableFilter(selection("orders"), "app");
+        byte[] header = new byte[] {7, 0, 0, 0, 0, 0, 0, 0, 99, 99, 99, 99};
+
+        UpdateRowsEventData update = new CdcEventDeserializers.SignedTimeV2UpdateRows(
+                tables, filter).deserialize(new ByteArrayInputStream(header));
+        DeleteRowsEventData delete = new CdcEventDeserializers.SignedTimeV2DeleteRows(
+                tables, filter).deserialize(new ByteArrayInputStream(header));
+
+        assertThat(update.getRows()).isEmpty();
+        assertThat(delete.getRows()).isEmpty();
+    }
+
+    @Test
+    void sharedTableMapBumpsGenerationOnEveryTableMapPut() {
+        CdcEventDeserializers.FilterState state = new CdcEventDeserializers.FilterState();
+        CdcEventDeserializers.GenerationTableMap map =
+                new CdcEventDeserializers.GenerationTableMap(state);
+        TableMapEventData first = tableMap(5L, "app", "orders");
+        map.put(5L, first);
+        long afterFirst = state.tableMapGeneration;
+        map.put(5L, tableMap(5L, "app", "other_table"));
+        map.put(6L, tableMap(6L, "app", "orders"));
+        assertThat(afterFirst).isEqualTo(1L);
+        assertThat(state.tableMapGeneration).isEqualTo(3L);
+        map.clear();
+        assertThat(state.tableMapGeneration).isEqualTo(4L);
+    }
+
+    @Test
+    void filterDecisionIsRecomputedWhenTableMapChanges() throws Exception {
+        Map<Long, TableMapEventData> tables = new LinkedHashMap<>();
+        tables.put(5L, tableMap(5L, "app", "other_table"));
+        CdcEventDeserializers.FilterState state = new CdcEventDeserializers.FilterState();
+        CdcEventDeserializers.SignedTimeV2WriteRows deserializer =
+                new CdcEventDeserializers.SignedTimeV2WriteRows(tables,
+                        CdcEventDeserializers.tableFilter(selection("orders"), "app"), state);
+
+        // Same table id redefined by a later TABLE_MAP event: the cached "filtered"
+        // decision must be invalidated even though the table id is unchanged.
+        ByteArrayInputStream first = new ByteArrayInputStream(writeRowsBytes(5L, 42));
+        first.enterBlock(first.available());
+        assertThat(deserializer.deserialize(first).getRows()).isEmpty();
+
+        tables.put(5L, tableMap(5L, "app", "orders"));
+        state.tableMapGeneration++;
+        ByteArrayInputStream second = new ByteArrayInputStream(writeRowsBytes(5L, 42));
+        second.enterBlock(second.available());
+        assertThat(deserializer.deserialize(second).getRows()).hasSize(1);
+
+        tables.put(5L, tableMap(5L, "app", "other_table"));
+        state.tableMapGeneration++;
+        ByteArrayInputStream third = new ByteArrayInputStream(writeRowsBytes(5L, 42));
+        third.enterBlock(third.available());
+        assertThat(deserializer.deserialize(third).getRows()).isEmpty();
+    }
+
+    @Test
+    void tableFilterRejectsRowsWhenProjectSchemaIsMissing() {
+        CdcEventDeserializers.TableFilter filter =
+                CdcEventDeserializers.tableFilter(selection("orders"), " ");
+        assertThat(filter.include("app", "orders")).isFalse();
+    }
+
+    @Test
+    void compressedPayloadEnvelopeIsParsedWithoutEagerDecompression() throws Exception {
+        // Field type 1 (payload_size), length 1, value 3; field type 2 (compression type),
+        // length 1, value 0; terminator 0; then three (deliberately not-zstd) payload bytes.
+        byte[] wire = new byte[] {1, 1, 3, 2, 1, 0, 0, 1, 2, 3};
+        TransactionPayloadEventData data =
+                new CdcEventDeserializers.DeferredTransactionPayloadEventDataDeserializer()
+                        .deserialize(new ByteArrayInputStream(wire));
+        assertThat(data.getPayloadSize()).isEqualTo(3);
+        assertThat(data.getCompressionType()).isZero();
+        assertThat(data.getPayload()).containsExactly(1, 2, 3);
+        assertThat(data.getUncompressedEvents()).isEmpty();
+    }
+
+    private static SyncConfig selection(String... tables) {
+        SyncConfig config = new SyncConfig();
+        config.setObjectSelectionExplicit(true);
+        config.getTables().addAll(List.of(tables));
+        return config;
+    }
+
+    private static TableMapEventData tableMap(long tableId, String db, String table) {
+        TableMapEventData map = new TableMapEventData();
+        map.setTableId(tableId);
+        map.setDatabase(db);
+        map.setTable(table);
+        map.setColumnTypes(new byte[] {(byte) ColumnType.TINY.getCode()});
+        map.setColumnMetadata(new int[] {0});
+        return map;
+    }
+
+    /** One TINY column row: 6-byte little-endian table_id, flags, packed count=1, bitset, null bitmap, 1 value. */
+    private static byte[] writeRowsBytes(long tableId, int value) {
+        byte[] bytes = new byte[12];
+        for (int i = 0; i < 6; i++) {
+            bytes[i] = (byte) (tableId >>> (8 * i));
+        }
+        // bytes[6..7] flags = 0; bytes[8] includedColumns=1; bytes[9] bitset bit0=1;
+        // bytes[10] null bitmap=0; bytes[11] TINY value.
+        bytes[8] = 1;
+        bytes[9] = 1;
+        bytes[10] = 0;
+        bytes[11] = (byte) value;
+        return bytes;
     }
 
     private static Map<EventType, ?> registrations(EventDeserializer deserializer) throws Exception {

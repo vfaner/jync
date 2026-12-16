@@ -4,7 +4,10 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -148,6 +151,33 @@ public class CdcPosition {
     /** Sentinel stored in {@link #externalBaselineTables} for an all-tables selection. */
     public static final String EXTERNAL_ALL_TABLES = "*";
 
+    /**
+     * Source tables covered by this project's completed baseline and still captured since,
+     * one name per line; {@code *} means an all-tables selection, and an empty string means
+     * an explicit empty selection. Null for rows written before this column existed.
+     *
+     * <p>When a stopped CDC project adds tables to its selection and is started again, the
+     * consumer compares this scope with the current selection and gives only the difference
+     * a per-table baseline. Tables removed from the selection are pruned here on the next
+     * start, so re-adding one later baselines it again instead of streaming a gap.
+     */
+    @JdbcType(LongTextJdbcType.class)
+    @Column(name = "baseline_tables", length = Integer.MAX_VALUE)
+    private String baselineTables;
+
+    /**
+     * Per-table replay floors for tables that received a targeted baseline after the
+     * project's main baseline: {@code table<TAB>position} per line. Events for such a table
+     * at or before its floor are already contained in the baseline snapshot and are skipped
+     * during replay from the older project-wide position. Null when no table needs a floor.
+     */
+    @JdbcType(LongTextJdbcType.class)
+    @Column(name = "baseline_table_anchors", length = Integer.MAX_VALUE)
+    private String baselineTableAnchors;
+
+    /** Sentinel stored in {@link #baselineTables} for a legacy all-tables selection. */
+    public static final String BASELINE_ALL_TABLES = "*";
+
     public static final String VERIFY_PENDING = "PENDING";
     public static final String VERIFY_RUNNING = "RUNNING";
     public static final String VERIFY_OK = "OK";
@@ -250,5 +280,99 @@ public class CdcPosition {
         externalBaselineVerifiedAt = null;
         externalBaselineVerifyIssues = null;
         externalBaselineVerifyDetails = null;
+    }
+
+    /**
+     * Replaces the baseline table scope. A null collection makes the scope unknown (legacy
+     * row); an empty collection records an explicit empty selection; the all-tables sentinel
+     * is preserved verbatim.
+     */
+    public void setBaselineTableNames(Collection<String> tableNames) {
+        if (tableNames == null) {
+            baselineTables = null;
+            return;
+        }
+        Set<String> unique = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        for (String name : tableNames) {
+            if (name != null && !name.isBlank()) {
+                unique.add(name.trim());
+            }
+        }
+        if (unique.size() == 1 && unique.contains(BASELINE_ALL_TABLES)) {
+            baselineTables = BASELINE_ALL_TABLES;
+        } else {
+            baselineTables = unique.isEmpty() ? "" : String.join("\n", unique);
+        }
+    }
+
+    /** True when this row knows its baseline table scope (even an empty explicit scope). */
+    public boolean hasBaselineTableScope() {
+        return baselineTables != null;
+    }
+
+    /** True when the baseline covered a legacy all-tables selection. */
+    public boolean baselineCoversAllTables() {
+        return baselineTables != null
+                && BASELINE_ALL_TABLES.equals(baselineTables.trim());
+    }
+
+    /** Explicit tables covered by the baseline, case-insensitive; empty for `*`/unknown. */
+    public Set<String> baselineTableNames() {
+        if (baselineTables == null || baselineTables.isBlank() || baselineCoversAllTables()) {
+            return Set.of();
+        }
+        Set<String> names = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        for (String name : baselineTables.split("\\R")) {
+            if (!name.isBlank()) {
+                names.add(name.trim());
+            }
+        }
+        return names;
+    }
+
+    /** Replaces the per-table replay floors; null/empty clears them. */
+    public void setBaselineAnchorMap(Map<String, String> anchors) {
+        if (anchors == null || anchors.isEmpty()) {
+            baselineTableAnchors = null;
+            return;
+        }
+        Map<String, String> sorted = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (Map.Entry<String, String> e : anchors.entrySet()) {
+            if (e.getKey() != null && !e.getKey().isBlank()
+                    && e.getValue() != null && !e.getValue().isBlank()) {
+                sorted.put(e.getKey().trim(), e.getValue().trim());
+            }
+        }
+        if (sorted.isEmpty()) {
+            baselineTableAnchors = null;
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> e : sorted.entrySet()) {
+            if (sb.length() > 0) {
+                sb.append('\n');
+            }
+            sb.append(e.getKey()).append('\t').append(e.getValue());
+        }
+        baselineTableAnchors = sb.toString();
+    }
+
+    /** Decoded per-table replay floors, keyed case-insensitively. */
+    public Map<String, String> baselineAnchorMap() {
+        if (baselineTableAnchors == null || baselineTableAnchors.isBlank()) {
+            return Map.of();
+        }
+        Map<String, String> anchors = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (String line : baselineTableAnchors.split("\\R")) {
+            int tab = line.indexOf('\t');
+            if (tab > 0 && tab + 1 < line.length()) {
+                String table = line.substring(0, tab).trim();
+                String position = line.substring(tab + 1).trim();
+                if (!table.isEmpty() && !position.isEmpty()) {
+                    anchors.put(table, position);
+                }
+            }
+        }
+        return anchors;
     }
 }

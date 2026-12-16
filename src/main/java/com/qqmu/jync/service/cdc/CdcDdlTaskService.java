@@ -418,6 +418,109 @@ public class CdcDdlTaskService {
         return name.isBlank() ? null : name;
     }
 
+    /**
+     * Every table a DDL statement names, without schema qualifiers; a single table for the
+     * shapes handled by {@link #exclusivelyNamedTable(String)}, and every reference for
+     * multi-table {@code DROP TABLE} / {@code RENAME TABLE}. Empty when the shape cannot be
+     * parsed completely, so callers never act on a partial list.
+     */
+    static List<String> namedTables(String sql) {
+        String single = exclusivelyNamedTable(sql);
+        if (single != null) {
+            return List.of(single);
+        }
+        String statement = CdcDdlStatements.stripLeadingNoise(sql).trim();
+        while (statement.endsWith(";")) {
+            statement = statement.substring(0, statement.length() - 1).trim();
+        }
+        java.util.regex.Matcher rename = java.util.regex.Pattern
+                .compile("(?is)^RENAME\\s+TABLE\\s+(.+)$").matcher(statement);
+        if (rename.matches()) {
+            List<String> result = new ArrayList<>();
+            for (String part : splitTopLevelComma(rename.group(1))) {
+                java.util.regex.Matcher pair = java.util.regex.Pattern
+                        .compile("(?is)^(.+?)\\s+TO\\s+(.+)$").matcher(part.trim());
+                if (!pair.matches()) {
+                    return List.of();
+                }
+                String from = tableNameOf(pair.group(1));
+                String to = tableNameOf(pair.group(2));
+                if (from == null || to == null) {
+                    return List.of();
+                }
+                addTableName(result, from);
+                addTableName(result, to);
+            }
+            return result;
+        }
+        java.util.regex.Matcher drop = java.util.regex.Pattern
+                .compile("(?is)^DROP\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(.+)$")
+                .matcher(statement);
+        if (drop.matches()) {
+            List<String> result = new ArrayList<>();
+            for (String part : splitTopLevelComma(drop.group(1))) {
+                String name = tableNameOf(part);
+                if (name == null) {
+                    return List.of();
+                }
+                addTableName(result, name);
+            }
+            return result;
+        }
+        return List.of();
+    }
+
+    private static String tableNameOf(String reference) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?is)^(" + IDENT + ")(?:\\s*\\.\\s*(" + IDENT + "))?$")
+                .matcher(reference.trim());
+        if (!m.matches()) {
+            return null;
+        }
+        String raw = m.group(2) != null ? m.group(2) : m.group(1);
+        String name = unquoteIdentifier(raw);
+        return name.isBlank() ? null : name;
+    }
+
+    private static void addTableName(List<String> tables, String name) {
+        for (String existing : tables) {
+            if (existing.equalsIgnoreCase(name)) {
+                return;
+            }
+        }
+        tables.add(name);
+    }
+
+    private static List<String> splitTopLevelComma(String text) {
+        List<String> parts = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        char closingQuote = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (closingQuote != 0) {
+                current.append(c);
+                if (c == closingQuote) {
+                    if (closingQuote != ']' && i + 1 < text.length()
+                            && text.charAt(i + 1) == closingQuote) {
+                        current.append(text.charAt(++i));
+                    } else {
+                        closingQuote = 0;
+                    }
+                }
+            } else if (c == '`' || c == '"' || c == '[') {
+                closingQuote = c == '[' ? ']' : c;
+                current.append(c);
+            } else if (c == ',') {
+                parts.add(current.toString());
+                current.setLength(0);
+            } else {
+                current.append(c);
+            }
+        }
+        parts.add(current.toString());
+        return parts;
+    }
+
     /** The ALTER TABLE clauses, split on the commas that separate them. */
     static List<String> alterClauses(String sql) {
         return alterClauses(sql, true);

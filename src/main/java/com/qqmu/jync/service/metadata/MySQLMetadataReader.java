@@ -72,6 +72,17 @@ public class MySQLMetadataReader extends GenericMetadataReader {
     private final java.util.Map<String, CollationCache> collationCache =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /** Column-level character set/collation pair read from information_schema.COLUMNS. */
+    record ColumnCollation(String charset, String collation) {
+    }
+
+    private record ColumnCollationCache(
+            Map<String, Map<String, ColumnCollation>> columns, long loadedAt) {
+    }
+
+    private final java.util.Map<String, ColumnCollationCache> columnCollationCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     @Override
     protected TableMeta readTable(Connection conn, String schema, String tableName,
                                   boolean includeDetail, boolean includeForeignKeys)
@@ -108,7 +119,113 @@ public class MySQLMetadataReader extends GenericMetadataReader {
                 table.setCharset(tableCharset);
             }
         }
+        applyColumnCollations(conn, schema, tableName, table);
         return table;
+    }
+
+    /**
+     * Copies each character column's own charset/collation from the cached schema-wide
+     * information_schema read. Failures are advisory: null columns simply inherit the table
+     * default as before.
+     */
+    private void applyColumnCollations(Connection conn, String schema, String tableName,
+                                       TableMeta table) {
+        boolean hasCharacterColumn = false;
+        for (var column : table.getColumns()) {
+            String type = column.getTypeName() == null ? ""
+                    : column.getTypeName().toUpperCase(java.util.Locale.ROOT);
+            if (type.startsWith("CHAR") || type.startsWith("VARCHAR")
+                    || type.startsWith("NCHAR") || type.startsWith("NVARCHAR")
+                    || type.startsWith("TINYTEXT") || type.startsWith("TEXT")
+                    || type.startsWith("MEDIUMTEXT") || type.startsWith("LONGTEXT")
+                    || type.startsWith("ENUM") || type.startsWith("SET")) {
+                hasCharacterColumn = true;
+                break;
+            }
+        }
+        if (!hasCharacterColumn) {
+            return;
+        }
+        Map<String, Map<String, ColumnCollation>> byTable =
+                columnCollationsFor(conn, schema);
+        if (byTable == null || byTable.isEmpty()) {
+            return;
+        }
+        Map<String, ColumnCollation> columns = byTable.get(tableName);
+        if (columns == null) {
+            columns = byTable.get(tableName.toLowerCase(java.util.Locale.ROOT));
+        }
+        if (columns == null) {
+            return;
+        }
+        for (var column : table.getColumns()) {
+            ColumnCollation cc = columns.get(
+                    column.getName().toUpperCase(java.util.Locale.ROOT));
+            if (cc != null) {
+                column.setCharset(cc.charset());
+                column.setCollation(cc.collation());
+            }
+        }
+    }
+
+    private Map<String, Map<String, ColumnCollation>> columnCollationsFor(Connection conn,
+                                                                           String schema) {
+        String catalog = catalogFor(conn, schema);
+        String key = metadataCacheKey(conn, catalog);
+        ColumnCollationCache cached = columnCollationCache.get(key);
+        long now = System.currentTimeMillis();
+        if (cached != null && now - cached.loadedAt() < COMMENT_TTL_MS) {
+            return cached.columns();
+        }
+        Map<String, Map<String, ColumnCollation>> columns = readColumnCollations(
+                conn, catalog == null ? "" : catalog);
+        if (columns == null) {
+            return Map.of();
+        }
+        putBounded(columnCollationCache, key, new ColumnCollationCache(columns, now), now,
+                ColumnCollationCache::loadedAt);
+        return columns;
+    }
+
+    /**
+     * One schema-wide read of every character column's charset/collation. Keys are both the
+     * exact and lower-case table spelling, with columns upper-cased like JDBC metadata names.
+     * Returns null when the source cannot answer so a transient failure is not cached.
+     */
+    static Map<String, Map<String, ColumnCollation>> readColumnCollations(Connection conn,
+                                                                          String catalog) {
+        Map<String, Map<String, ColumnCollation>> byTable = new java.util.HashMap<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT TABLE_NAME, COLUMN_NAME, CHARACTER_SET_NAME, COLLATION_NAME"
+                        + " FROM information_schema.COLUMNS"
+                        + " WHERE TABLE_SCHEMA = ? AND COLLATION_NAME IS NOT NULL")) {
+            ps.setString(1, catalog);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String table = rs.getString(1);
+                    String column = rs.getString(2);
+                    String charset = rs.getString(3);
+                    String collation = rs.getString(4);
+                    if (table == null || column == null || collation == null
+                            || collation.isBlank()) {
+                        continue;
+                    }
+                    ColumnCollation pair = new ColumnCollation(
+                            charset == null || charset.isBlank() ? charsetOf(collation)
+                                    : charset,
+                            collation);
+                    Map<String, ColumnCollation> columns =
+                            byTable.computeIfAbsent(table, k -> new java.util.HashMap<>());
+                    columns.put(column.toUpperCase(java.util.Locale.ROOT), pair);
+                    byTable.putIfAbsent(table.toLowerCase(java.util.Locale.ROOT), columns);
+                }
+            }
+        } catch (SQLException e) {
+            log.debug("Could not read column collations from information_schema for {}: {}",
+                    catalog, e.getMessage());
+            return null;
+        }
+        return byTable;
     }
 
     /** Tables with at least one column charset differing from the table default. */

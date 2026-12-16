@@ -280,6 +280,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 throw new IllegalStateException("SQL Server CDC baseline completed without"
                         + " a recorded LSN anchor");
             }
+            baselineNewSelectedTables();
             String fromLsn = position.getLsn();
             backoff = new CdcReconnectBackoff(
                     properties.getCdc().getReconnectBackoffMs(),
@@ -1259,6 +1260,18 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
      * instance (copying the role an existing instance uses). Runs between drain windows; a
      * failure leaves the existing tables streaming and is retried on the next scan.
      */
+    /** Strict pre-stream baseline for tables newly added to the selection. */
+    private void baselineNewSelectedTables() {
+        try {
+            baselineService.reconcileNewSelectedTables(ctx);
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("CDC baseline of newly selected tables failed: "
+                    + CdcFailureClassifier.describe(e), e);
+        }
+    }
+
     private void reconcileAutoSync(long projectId) {
         // Runs on the same 60s tick but is throttled to 10 minutes inside the service and
         // gated on the auto-add switch, so it costs nothing when the feature is off.

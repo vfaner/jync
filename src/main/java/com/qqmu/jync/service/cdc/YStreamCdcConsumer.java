@@ -253,6 +253,10 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                 // afterwards is an idempotent overlap, not a gap.
                 baselineService.runBaseline(ctx, lock::renew, stats);
             }
+            // Tables added to the selection while stopped: the lifecycle above already
+            // extended the service's scope; give only those tables their snapshot. The
+            // stored attach position and every previously covered table stay untouched.
+            baselineNewSelectedTables();
             attachFrom = outcome.attachFrom();
             backoff = new CdcReconnectBackoff(
                     properties.getCdc().getReconnectBackoffMs(),
@@ -515,6 +519,18 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
      * snapshot and the attach are already inside the stream. Runs between attach cycles; a
      * failure leaves the existing tables streaming and is retried on the next scan.
      */
+    /** Strict pre-stream baseline for tables newly added to the selection. */
+    private void baselineNewSelectedTables() {
+        try {
+            baselineService.reconcileNewSelectedTables(ctx);
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("CDC baseline of newly selected tables failed: "
+                    + CdcFailureClassifier.describe(e), e);
+        }
+    }
+
     private void reconcileAutoSync(long projectId, String serviceName) {
         // Runs on the same 60s tick but is throttled to 10 minutes inside the service and
         // gated on the auto-add switch, so it costs nothing when the feature is off.

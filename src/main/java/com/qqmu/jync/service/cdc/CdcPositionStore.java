@@ -185,6 +185,8 @@ public class CdcPositionStore {
         position.setSchemaSignatures(null);
         position.setBaselineDone(true);
         position.setExternalBaselineTableNames(externalTables);
+        position.setBaselineTableNames(externalTables);
+        position.setBaselineAnchorMap(null);
         position.setExternalBaselineVerifyStatus(
                 com.qqmu.jync.model.CdcPosition.VERIFY_PENDING);
         position.setExternalBaselineVerifiedAt(null);
@@ -221,6 +223,7 @@ public class CdcPositionStore {
                 return false;
             }
             position.setExternalBaselineTableNames(tables);
+            position.setBaselineTableNames(tables);
             position.setExternalBaselineVerifyStatus(
                     com.qqmu.jync.model.CdcPosition.VERIFY_PENDING);
             position.setExternalBaselineVerifiedAt(null);
@@ -256,6 +259,8 @@ public class CdcPositionStore {
         // through resetAnchorKeepingProjectionSignature.
         position.setBaselineDone(false);
         position.clearExternalBaseline();
+        position.setBaselineTableNames(null);
+        position.setBaselineAnchorMap(null);
         position.setUpdatedAt(Instant.now());
         return repository.save(position);
     }
@@ -274,6 +279,100 @@ public class CdcPositionStore {
             repository.save(position);
             publishBaselineDone(projectId);
         });
+    }
+
+    /**
+     * Marks a database baseline complete and records which source tables it covered.
+     * {@code tables} is the project's explicit selection, or the all-tables sentinel for a
+     * legacy all-tables project; it lets a later start baseline only newly selected tables
+     * instead of reloading the whole project.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void markBaselineDoneWithTables(Long projectId, Collection<String> tables) {
+        repository.findByProjectId(projectId).ifPresent(position -> {
+            position.setBaselineDone(true);
+            position.clearExternalBaseline();
+            position.setBaselineTableNames(tables == null ? null : tables);
+            position.setBaselineAnchorMap(null);
+            position.setUpdatedAt(Instant.now());
+            repository.save(position);
+            publishBaselineDone(projectId);
+        });
+    }
+
+    /**
+     * Updates only the baseline table scope of an already-done project, leaving its anchor
+     * and per-table replay floors untouched. Used after a targeted baseline or to prune
+     * tables removed from the selection.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void updateBaselineTableScope(Long projectId, Collection<String> tables) {
+        repository.findByProjectId(projectId).ifPresent(position -> {
+            if (!Boolean.TRUE.equals(position.isBaselineDone())) {
+                return;
+            }
+            position.setBaselineTableNames(tables == null ? null : tables);
+            if (tables != null) {
+                // A removed table's old floor is meaningless; pruning also keeps a later
+                // re-add from reusing a stale anchor before its fresh snapshot completes.
+                java.util.Set<String> scope = new java.util.TreeSet<>(
+                        String.CASE_INSENSITIVE_ORDER);
+                for (String table : tables) {
+                    if (table != null && !table.isBlank()) {
+                        scope.add(table.trim());
+                    }
+                }
+                Map<String, String> kept = new java.util.TreeMap<>(
+                        String.CASE_INSENSITIVE_ORDER);
+                for (Map.Entry<String, String> e : position.baselineAnchorMap().entrySet()) {
+                    if (scope.contains(e.getKey())) {
+                        kept.put(e.getKey(), e.getValue());
+                    }
+                }
+                position.setBaselineAnchorMap(kept);
+            }
+            position.setUpdatedAt(Instant.now());
+            repository.save(position);
+        });
+    }
+
+    /**
+     * Adds (or replaces) per-table replay floors for targeted baselines. Each value is the
+     * engine-specific position recorded just before that table's baseline snapshot; events
+     * at or before it are already covered by the snapshot and are skipped during replay.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void recordTableBaselineAnchors(Long projectId, Map<String, String> anchors) {
+        if (anchors == null || anchors.isEmpty()) {
+            return;
+        }
+        repository.findByProjectId(projectId).ifPresent(position -> {
+            Map<String, String> merged = new java.util.TreeMap<>(
+                    String.CASE_INSENSITIVE_ORDER);
+            merged.putAll(position.baselineAnchorMap());
+            for (Map.Entry<String, String> e : anchors.entrySet()) {
+                if (e.getKey() != null && !e.getKey().isBlank()
+                        && e.getValue() != null && !e.getValue().isBlank()) {
+                    merged.put(e.getKey().trim(), e.getValue().trim());
+                }
+            }
+            position.setBaselineAnchorMap(merged);
+            position.setUpdatedAt(Instant.now());
+            repository.save(position);
+        });
+    }
+
+    /** Per-table replay floors of one project, keyed case-insensitively. */
+    @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
+    public Map<String, String> tableBaselineAnchors(Long projectId) {
+        return find(projectId)
+                .map(position -> {
+                    Map<String, String> anchors = new java.util.TreeMap<>(
+                            String.CASE_INSENSITIVE_ORDER);
+                    anchors.putAll(position.baselineAnchorMap());
+                    return (Map<String, String>) anchors;
+                })
+                .orElseGet(java.util.Collections::emptyMap);
     }
 
     /**
@@ -749,6 +848,8 @@ public class CdcPositionStore {
             position.setSchemaSignatures(null);
             position.setBaselineDone(false);
             position.clearExternalBaseline();
+            position.setBaselineTableNames(null);
+            position.setBaselineAnchorMap(null);
             position.setUpdatedAt(Instant.now());
             repository.save(position);
         });
@@ -773,6 +874,8 @@ public class CdcPositionStore {
         // and is only replaced by a completed cache baseline.
         position.setBaselineDone(false);
         position.clearExternalBaseline();
+        position.setBaselineTableNames(null);
+        position.setBaselineAnchorMap(null);
         position.setUpdatedAt(Instant.now());
         return repository.save(position);
     }
@@ -861,6 +964,8 @@ public class CdcPositionStore {
         position.setLsn(lsn);
         position.setBaselineDone(false);
         position.clearExternalBaseline();
+        position.setBaselineTableNames(null);
+        position.setBaselineAnchorMap(null);
         position.setUpdatedAt(Instant.now());
         return repository.save(position);
     }
@@ -1152,6 +1257,8 @@ public class CdcPositionStore {
             copy.setServerId(stored.getServerId());
             copy.setProjectionSignature(stored.getProjectionSignature());
             copy.setBaselineDone(stored.isBaselineDone());
+            copy.setBaselineTables(stored.getBaselineTables());
+            copy.setBaselineTableAnchors(stored.getBaselineTableAnchors());
             copy.setExternalBaselineTables(stored.getExternalBaselineTables());
             copy.setExternalBaselineVerifyStatus(stored.getExternalBaselineVerifyStatus());
             copy.setExternalBaselineVerifiedAt(stored.getExternalBaselineVerifiedAt());

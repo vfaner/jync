@@ -226,6 +226,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                 throw new IllegalStateException("LogMiner baseline completed without a"
                         + " recorded SCN anchor; refusing to mine from an unknown position");
             }
+            baselineNewSelectedTables();
             long lastScn = position.getScn();
             Long resumeFloorScn = position.getResumeFloorScn();
             backoff = new CdcReconnectBackoff(
@@ -956,6 +957,18 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
      * system parameter covers every table. Runs between mining sessions; a failure leaves the
      * existing tables streaming and is retried on the next scan.
      */
+    /** Strict pre-stream baseline for tables newly added to the selection. */
+    private void baselineNewSelectedTables() {
+        try {
+            baselineService.reconcileNewSelectedTables(ctx);
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("CDC baseline of newly selected tables failed: "
+                    + CdcFailureClassifier.describe(e), e);
+        }
+    }
+
     private void reconcileAutoSync(long projectId) {
         if (!ctx.getConfig().isAutoSyncNewTables()) {
             return;

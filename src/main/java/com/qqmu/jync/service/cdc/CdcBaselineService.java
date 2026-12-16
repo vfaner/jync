@@ -4,7 +4,12 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -12,9 +17,14 @@ import java.util.function.BooleanSupplier;
 
 import org.springframework.stereotype.Service;
 
+import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.dto.SyncResult;
 import com.qqmu.jync.model.CaptureStrategy;
 import com.qqmu.jync.model.CdcPosition;
+import com.qqmu.jync.model.ChangeType;
+import com.qqmu.jync.model.ObjectType;
+import com.qqmu.jync.model.SyncProgress;
+import com.qqmu.jync.service.connection.PoolContentionException;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.SyncTargetKind;
 import com.qqmu.jync.dto.meta.TableMeta;
@@ -24,6 +34,7 @@ import com.qqmu.jync.service.sync.AutoSyncService;
 import com.qqmu.jync.service.sync.LockLostException;
 import com.qqmu.jync.service.sync.SyncContext;
 import com.qqmu.jync.service.sync.SyncEngine;
+import com.qqmu.jync.service.sync.SyncStateWriter;
 import com.qqmu.jync.service.task.SyncTaskStore;
 
 import lombok.extern.slf4j.Slf4j;
@@ -53,6 +64,13 @@ public class CdcBaselineService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.kafka.KafkaBaselineService kafkaBaseline;
     private final AutoSyncService autoSync;
+
+    /**
+     * Optional metadata reader: production injects it; hand-built unit tests may leave it
+     * null. Used only to derive legacy baseline coverage from per-table progress rows once.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SyncStateWriter stateWriter;
 
     /**
      * Fan-out runtimes of this node. When one is registered for the project, the baseline
@@ -536,6 +554,10 @@ public class CdcBaselineService {
             return false;
         }
         try {
+            // MySQL replay from the stored project position would otherwise re-apply
+            // history (including old DDL) that the snapshot being loaded already reflects.
+            String anchor = strategy == CaptureStrategy.BINLOG_CDC
+                    ? readTargetedBaselineAnchor(ctx) : null;
             if (strategy == CaptureStrategy.LOGMINER_CDC) {
                 enableMiningLogging(ctx, added);
             } else if (strategy == CaptureStrategy.SQLSERVER_CDC) {
@@ -551,6 +573,8 @@ public class CdcBaselineService {
                     fanoutRuntimes == null ? null : fanoutRuntimes.get(ctx.projectId());
             if (fanout != null) {
                 fanout.baseline();
+                rememberBaselineScope(ctx);
+                recordAutoSyncAnchors(ctx.projectId(), added, anchor);
                 log.info("Project '{}': auto-sync fan-out baseline loaded {} new table(s)"
                         + " into every target: {}", ctx.projectId(), added.size(), added);
                 return true;
@@ -567,6 +591,8 @@ public class CdcBaselineService {
                         + added + ": " + (result.isDeferred() ? "deferred"
                                 : String.valueOf(result.getErrors())));
             }
+            rememberBaselineScope(ctx);
+            recordAutoSyncAnchors(ctx.projectId(), added, anchor);
             log.info("Project '{}': auto-sync baseline loaded {} new table(s): {}",
                     ctx.projectId(), added.size(), added);
             return true;
@@ -578,6 +604,310 @@ public class CdcBaselineService {
             throw new IllegalStateException("auto-sync: cannot prepare the new table(s) "
                     + added + " for LogMiner: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Gives tables that were newly added to a stopped CDC project's selection their own
+     * baseline, without clearing the project's stream position or reloading the tables that
+     * were already covered.
+     *
+     * <p>The old position stays the replay anchor: changes to existing tables continue from
+     * it. For a newly selected table the snapshot covers the source as of the load, and the
+     * replay from the old position is idempotent over that snapshot. On MySQL binlog a
+     * per-table replay floor is recorded just before the load and the handler drops older
+     * events for that table, so DDL, truncate or schema history from before the baseline can
+     * never be replayed against the new snapshot. A failure leaves the coverage unchanged so
+     * the next start retries instead of streaming a table with missing history.
+     *
+     * @param beforeLoad optional hook run after the new tables are validated and before
+     *     their full load
+     * @return true when at least one table was baselined
+     */
+    public boolean reconcileNewSelectedTables(SyncContext ctx) throws Exception {
+        return reconcileNewSelectedTables(ctx, null);
+    }
+
+    /** @see #reconcileNewSelectedTables(SyncContext) */
+    public boolean reconcileNewSelectedTables(SyncContext ctx,
+                                              java.util.function.Consumer<List<String>> beforeLoad)
+            throws Exception {
+        if (ctx == null || ctx.getProject() == null || ctx.getConfig() == null) {
+            return false;
+        }
+        CaptureStrategy strategy = ctx.getConfig().getCaptureStrategyOrDefault();
+        if (strategy != CaptureStrategy.BINLOG_CDC
+                && strategy != CaptureStrategy.PG_LOGICAL_CDC
+                && strategy != CaptureStrategy.LOGMINER_CDC
+                && strategy != CaptureStrategy.SQLSERVER_CDC
+                && strategy != CaptureStrategy.YSTREAM_CDC) {
+            return false;
+        }
+        if (ctx.getProject().getTargetKindOrDefault().isEventTarget()) {
+            return false;
+        }
+        // Fan-out owns a shared runtime and its own baseline layout; a single-target
+        // project is the scope of per-table selection baselines for now.
+        if (fanoutRuntimes != null && fanoutRuntimes.get(ctx.projectId()) != null) {
+            return false;
+        }
+        SyncConfig config = ctx.getConfig();
+        boolean explicitSelection = config.isObjectSelectionExplicit()
+                || (config.getTables() != null && !config.getTables().isEmpty());
+        if (!explicitSelection) {
+            return false;                                  // legacy all-tables selection
+        }
+        LinkedHashSet<String> selected = new LinkedHashSet<>();
+        if (config.getTables() != null) {
+            for (String table : config.getTables()) {
+                if (table != null && !table.isBlank()) {
+                    selected.add(table.trim());
+                }
+            }
+        }
+        long projectId = ctx.projectId();
+        CdcPosition position = positionStore.find(projectId).orElse(null);
+        if (position == null || !Boolean.TRUE.equals(position.isBaselineDone())) {
+            return false;                                  // the normal baseline owns this run
+        }
+        if (position.baselineCoversAllTables()) {
+            return false;
+        }
+        Set<String> covered;
+        boolean legacyScope = !position.hasBaselineTableScope();
+        if (!legacyScope) {
+            covered = position.baselineTableNames();
+        } else {
+            covered = legacyCoveredTables(ctx, position, selected);
+            // Persist the pruned known scope before loading: a failed batch must retry from
+            // its unchanged coverage, not infer coverage from partially updated progress rows.
+            LinkedHashSet<String> retained = intersectSelected(selected, covered);
+            positionStore.updateBaselineTableScope(projectId, retained);
+        }
+        List<String> newlySelected = new ArrayList<>();
+        for (String table : selected) {
+            if (!containsIgnoreCase(covered, table)) {
+                newlySelected.add(table);
+            }
+        }
+        if (newlySelected.isEmpty()) {
+            if (!sameTableSet(covered, selected)) {
+                positionStore.updateBaselineTableScope(projectId, selected);
+            }
+            return false;
+        }
+        List<String> loadable = new ArrayList<>();
+        List<String> skippedKeyless = new ArrayList<>();
+        try (Connection conn = dataSourceManager.getConnection(ctx.getSourceConfig())) {
+            for (String table : newlySelected) {
+                if (ctx.getSourceReader() == null) {
+                    loadable.add(table);
+                    continue;
+                }
+                TableMeta meta = ctx.getSourceReader()
+                        .readTable(conn, ctx.getSourceSchema(), table);
+                // A metadata miss stays in the list: the engine reports the missing table
+                // instead of silently claiming a baseline that never happened.
+                if (meta == null || meta.hasPrimaryKey()) {
+                    loadable.add(table);
+                } else {
+                    skippedKeyless.add(table);
+                }
+            }
+        }
+        if (!skippedKeyless.isEmpty()) {
+            log.warn("Project '{}': newly selected table(s) {} have no primary key and cannot"
+                    + " be captured by CDC; skipped their targeted baseline", projectId,
+                    skippedKeyless);
+        }
+        // Tables without a primary key are deliberately left out of the baseline scope:
+        // recording them as covered would skip their baseline forever if a PK is added
+        // later while stopped, silently losing the rows that existed before that change.
+        LinkedHashSet<String> coveredScope = withoutIgnoringCase(selected, skippedKeyless);
+        if (loadable.isEmpty()) {
+            if (!sameTableSet(covered, coveredScope)) {
+                positionStore.updateBaselineTableScope(projectId, coveredScope);
+            }
+            return false;
+        }
+        // Only MySQL binlog needs a per-table replay floor today; the other engines rely on
+        // their project position plus idempotent replay and are not gated by this map.
+        String anchor = strategy == CaptureStrategy.BINLOG_CDC
+                ? readTargetedBaselineAnchor(ctx) : null;
+        try {
+            if (strategy == CaptureStrategy.LOGMINER_CDC) {
+                enableMiningLogging(ctx, loadable);
+            } else if (strategy == CaptureStrategy.SQLSERVER_CDC) {
+                enableSqlServerCapture(ctx, loadable);
+            }
+            if (beforeLoad != null) {
+                beforeLoad.accept(loadable);
+            }
+            SyncResult result = engine.runCycle(ctx.toBuilder()
+                    .repairTables(new LinkedHashSet<>(loadable))
+                    .cdcRepairRun(true)
+                    .build());
+            if (result == null) {
+                throw new IllegalStateException("new-table baseline produced no result for "
+                        + loadable);
+            }
+            if (result.isDeferred()) {
+                throw new PoolContentionException("new-table CDC baseline for project "
+                        + projectId + " was deferred: " + loadable);
+            }
+            if (!result.isSuccess()) {
+                throw new IllegalStateException("CDC baseline of newly selected table(s) "
+                        + loadable + " failed: " + result.summary());
+            }
+            if (anchor != null) {
+                Map<String, String> anchors = new LinkedHashMap<>();
+                for (String table : loadable) {
+                    anchors.put(table, anchor);
+                }
+                positionStore.recordTableBaselineAnchors(projectId, anchors);
+            }
+            positionStore.updateBaselineTableScope(projectId, coveredScope);
+            log.info("Project '{}': CDC baseline loaded {} newly selected table(s) without"
+                    + " resetting the stream position: {}", projectId, loadable.size(),
+                    loadable);
+            if (stateWriter != null) {
+                try {
+                    stateWriter.recordLog(projectId, ObjectType.PROJECT,
+                            ctx.getProject().getName(), ChangeType.INFO,
+                            "CDC baseline loaded " + loadable.size()
+                                    + " newly selected table(s): "
+                                    + String.join(", ", loadable), true, 0L);
+                } catch (RuntimeException e) {
+                    log.warn("Could not record the new-table baseline log for project {}: {}",
+                            projectId, e.getMessage());
+                }
+            }
+            return true;
+        } catch (java.sql.SQLException e) {
+            throw new IllegalStateException("cannot prepare newly selected table(s) " + loadable
+                    + " for " + strategy + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** MySQL binlog position recorded immediately before a targeted baseline snapshot. */
+    private String readTargetedBaselineAnchor(SyncContext ctx) {
+        CdcPositionMark mark = readCurrentPosition(ctx.getSourceConfig());
+        return mark.getFile() + ":" + mark.getPos();
+    }
+
+    /**
+     * Coverage for a position row written before the baseline scope column existed: the
+     * external-dump scope if one was adopted, otherwise the tables whose progress row says
+     * their initial load completed. The new table the operator just checked has no such row.
+     */
+    private Set<String> legacyCoveredTables(SyncContext ctx, CdcPosition position,
+                                            Set<String> selected) {
+        if (position.externalBaselineIsAllTables()) {
+            return new TreeSet<>(selected);
+        }
+        if (position.hasExternalBaseline()) {
+            return new TreeSet<>(position.externalBaselineTableNames());
+        }
+        if (stateWriter != null) {
+            Set<String> covered = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+            for (Map.Entry<String, SyncProgress> entry
+                    : stateWriter.loadProgressByTable(ctx.projectId()).entrySet()) {
+                SyncProgress progress = entry.getValue();
+                if (progress != null && Boolean.TRUE.equals(progress.getInitialLoadDone())
+                        && progress.getObjectName() != null) {
+                    covered.add(progress.getObjectName());
+                }
+            }
+            return covered;
+        }
+        // Hand-built service without a metadata reader: no evidence of uncovered tables, so
+        // keep the old no-op behavior rather than reloading everything on a guess.
+        return new TreeSet<>(selected);
+    }
+
+    /** Updates the recorded baseline scope to the project's current explicit selection. */
+    private void rememberBaselineScope(SyncContext ctx) {
+        if (ctx == null || ctx.getConfig() == null) {
+            return;
+        }
+        SyncConfig config = ctx.getConfig();
+        if (!config.isObjectSelectionExplicit()
+                && (config.getTables() == null || config.getTables().isEmpty())) {
+            return;
+        }
+        positionStore.updateBaselineTableScope(ctx.projectId(),
+                config.getTables() == null ? List.of() : new LinkedHashSet<>(config.getTables()));
+    }
+
+    /**
+     * Records a completed project-wide baseline. A context without a config (hand-built
+     * tests, Redis/Kafka callers) keeps the old no-scope call; a real project records the
+     * explicit selection or the legacy all-tables sentinel so later starts can diff it.
+     */
+    private void markBaselineComplete(SyncContext ctx, long projectId) {
+        SyncConfig config = ctx.getConfig();
+        if (config == null || (!config.isObjectSelectionExplicit()
+                && (config.getTables() == null || config.getTables().isEmpty()))) {
+            // Legacy all-tables selection: keep the old no-scope marker. A later explicit
+            // selection derives its coverage from the completed progress rows instead.
+            positionStore.markBaselineDone(projectId);
+            return;
+        }
+        positionStore.markBaselineDoneWithTables(projectId,
+                config.getTables() == null ? List.of()
+                        : new LinkedHashSet<>(config.getTables()));
+    }
+
+    private void recordAutoSyncAnchors(long projectId, List<String> tables, String anchor) {
+        if (anchor == null || tables == null || tables.isEmpty()) {
+            return;
+        }
+        Map<String, String> anchors = new LinkedHashMap<>();
+        for (String table : tables) {
+            if (table != null && !table.isBlank()) {
+                anchors.put(table.trim(), anchor);
+            }
+        }
+        if (!anchors.isEmpty()) {
+            positionStore.recordTableBaselineAnchors(projectId, anchors);
+        }
+    }
+
+    private static LinkedHashSet<String> withoutIgnoringCase(Collection<String> tables,
+                                                               Collection<String> excluded) {
+        LinkedHashSet<String> result = new LinkedHashSet<>();
+        for (String table : tables) {
+            if (!containsIgnoreCase(excluded, table)) {
+                result.add(table);
+            }
+        }
+        return result;
+    }
+
+    private static LinkedHashSet<String> intersectSelected(Set<String> selected,
+                                                           Set<String> covered) {
+        LinkedHashSet<String> retained = new LinkedHashSet<>();
+        for (String table : selected) {
+            if (containsIgnoreCase(covered, table)) {
+                retained.add(table);
+            }
+        }
+        return retained;
+    }
+
+    private static boolean containsIgnoreCase(Collection<String> tables, String table) {
+        for (String candidate : tables) {
+            if (candidate != null && candidate.equalsIgnoreCase(table)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean sameTableSet(Set<String> left, Set<String> right) {
+        if (left.size() != right.size()) {
+            return false;
+        }
+        return intersectSelected(new LinkedHashSet<>(left), right).size() == left.size();
     }
 
     /**
@@ -802,7 +1132,7 @@ public class CdcBaselineService {
             if (logMinerAnchorScn != null) {
                 assertArchiveStillCovers(ctx.getSourceConfig(), logMinerAnchorScn);
             }
-            positionStore.markBaselineDone(projectId);
+            markBaselineComplete(ctx, projectId);
             // The baseline just re-copied the source: rows landed in the target, so 上次同步
             // must move even when the stream afterwards sees no further changes. The change
             // window logger only stamps the streaming phase, which left a freshly

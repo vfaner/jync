@@ -237,6 +237,27 @@ public class ChangeDetector {
         return now != null && !now.equals(before);
     }
 
+    /**
+     * Column-level charset/collation changes are structural on MySQL: a column's collation
+     * decides unique-index equality. Snapshots written before this field was read have no
+     * old collation; on that first upgrade diff, flag only columns overriding their table
+     * default, because those are exactly the ones the old DDL could not copy.
+     */
+    private static boolean columnCollationChanged(TableMeta table, ColumnMeta current,
+                                                  ColumnMeta previous) {
+        String now = current.getCollation();
+        if (now == null || now.isBlank()) {
+            return false;
+        }
+        String before = previous.getCollation();
+        if (before == null || before.isBlank()) {
+            String tableDefault = table.getCollation();
+            return tableDefault != null && !tableDefault.isBlank()
+                    && !now.equalsIgnoreCase(tableDefault);
+        }
+        return !now.equalsIgnoreCase(before);
+    }
+
     private void diffColumns(TableMeta current, TableMeta previous, List<ChangeEvent> events) {
         Map<String, ColumnMeta> currentCols = current.columnsByUpperName();
         Map<String, ColumnMeta> previousCols = previous.columnsByUpperName();
@@ -251,7 +272,8 @@ public class ChangeDetector {
                 event.setSourceTable(current);
                 events.add(event);
             } else if (!col.signature().equals(old.signature())
-                    || typeDeclarationChanged(col, old)) {
+                    || typeDeclarationChanged(col, old)
+                    || columnCollationChanged(current, col, old)) {
                 ChangeEvent event = ChangeEvent.of(ObjectType.COLUMN, ChangeType.ALTER,
                         current.getName(),
                         "Column " + col.getName() + " changed: " + old + " -> " + col, col);

@@ -84,6 +84,33 @@ class CdcPositionRepositoryTest {
     }
 
     @Test
+    void baselineScopeAndPerTableAnchorsPersistAcrossStoreCalls() {
+        store.recordBaselineStart(41L, "mysql-bin.000001", 4L, null, 612041L);
+        store.markBaselineDoneWithTables(41L, java.util.Set.of("orders", "customers"));
+        store.recordTableBaselineAnchors(41L,
+                java.util.Map.of("orders", "mysql-bin.000001:900"));
+        store.recordTableBaselineAnchors(41L,
+                java.util.Map.of("new_orders", "mysql-bin.000001:1200"));
+
+        CdcPosition pos = store.find(41L).orElseThrow();
+        assertThat(pos.baselineTableNames()).containsExactlyInAnyOrder("orders", "customers");
+        assertThat(pos.baselineAnchorMap())
+                .containsEntry("orders", "mysql-bin.000001:900")
+                .containsEntry("NEW_ORDERS", "mysql-bin.000001:1200");
+
+        store.updateBaselineTableScope(41L, java.util.Set.of("orders"));
+        CdcPosition pruned = store.find(41L).orElseThrow();
+        assertThat(pruned.baselineTableNames()).containsExactly("orders");
+        assertThat(pruned.baselineAnchorMap()).containsOnlyKeys("orders");
+
+        // A fresh project-wide baseline clears the targeted floors and scope.
+        store.recordBaselineStart(41L, "mysql-bin.000002", 4L, null, 612041L);
+        CdcPosition reset = store.find(41L).orElseThrow();
+        assertThat(reset.hasBaselineTableScope()).isFalse();
+        assertThat(reset.baselineAnchorMap()).isEmpty();
+    }
+
+    @Test
     void advanceWithoutRowIsIgnored() {
         store.advance(404L, "mysql-bin.000009", 1L, null); // must not throw
         assertThat(store.find(404L)).isEmpty();

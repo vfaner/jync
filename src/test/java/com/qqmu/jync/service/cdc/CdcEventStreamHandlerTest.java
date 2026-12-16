@@ -376,6 +376,87 @@ class CdcEventStreamHandlerTest {
     }
 
     @Test
+    void eventsAtOrBeforeATablesTargetedBaselineFloorAreIgnored() {
+        handler.seedCurrentFile("mysql-bin.000001");
+        handler.useTableBaselineAnchors(java.util.Map.of("orders", "mysql-bin.000001:150"));
+
+        TableMapEventData oldMap = new TableMapEventData();
+        oldMap.setTableId(11L);
+        oldMap.setDatabase("app");
+        oldMap.setTable("orders");
+        handler.onEvent(event(EventType.TABLE_MAP, oldMap, 100L));
+        // An old image with a different layout must not even reach the drift guard.
+        oldMap.setColumnTypes(new byte[3]);
+        WriteRowsEventData oldWrite = new WriteRowsEventData();
+        oldWrite.setTableId(11L);
+        oldWrite.setRows(List.<Serializable[]>of(row(1L, "old")));
+        handler.onEvent(event(EventType.EXT_WRITE_ROWS, oldWrite, 120L));
+        handler.onEvent(event(EventType.XID, new XidEventData(), 160L));
+        assertThat(sink.changes).isEmpty();
+        assertThat(sink.marks).isEmpty();
+
+        TableMapEventData newMap = new TableMapEventData();
+        newMap.setTableId(12L);
+        newMap.setDatabase("app");
+        newMap.setTable("orders");
+        handler.onEvent(event(EventType.TABLE_MAP, newMap, 200L));
+        WriteRowsEventData newWrite = new WriteRowsEventData();
+        newWrite.setTableId(12L);
+        newWrite.setRows(List.<Serializable[]>of(row(2L, "new")));
+        handler.onEvent(event(EventType.EXT_WRITE_ROWS, newWrite, 220L));
+        handler.onEvent(event(EventType.XID, new XidEventData(), 260L));
+
+        assertThat(sink.changes).hasSize(1);
+        assertThat(sink.changes.get(0).upserts()).hasSize(1);
+        assertThat(sink.marks.get(0).getPos()).isEqualTo(260L);
+    }
+
+    @Test
+    void preBaselineDdlForATargetedTableIsNotFiledAsASkippedDdl() {
+        handler.seedCurrentFile("mysql-bin.000001");
+        handler.useTableBaselineAnchors(java.util.Map.of("orders", "mysql-bin.000001:150"));
+        List<String> captured = new ArrayList<>();
+        CdcEventStreamHandler withSink = new CdcEventStreamHandler(config, "app", supplier,
+                new CdcRowMapper(), stats, () -> "uuid:1-7", sink, null, 0L,
+                CdcTransactionBudget.unlimited(),
+                (db, statement, file, position) -> captured.add(statement));
+        withSink.seedCurrentFile("mysql-bin.000001");
+        withSink.useTableBaselineAnchors(
+                java.util.Map.of("orders", "mysql-bin.000001:150"));
+        QueryEventData oldDdl = new QueryEventData();
+        oldDdl.setSql("ALTER TABLE app.orders ADD COLUMN legacy INT");
+        oldDdl.setDatabase("app");
+
+        withSink.onEvent(event(EventType.QUERY, oldDdl, 140L));
+
+        assertThat(captured).isEmpty();
+        assertThat(stats.snapshot().get("skippedDdl")).isEqualTo(0L);
+        verify(supplier, never()).invalidate(any(), any());
+    }
+
+    @Test
+    void preBaselineMultiTableDdlIsSkippedWhenEverySelectedTableIsCovered() {
+        config.getTables().add("new_orders");
+        List<String> captured = new ArrayList<>();
+        CdcEventStreamHandler withSink = new CdcEventStreamHandler(config, "app", supplier,
+                new CdcRowMapper(), stats, () -> "uuid:1-7", sink, null, 0L,
+                CdcTransactionBudget.unlimited(),
+                (db, statement, file, position) -> captured.add(statement));
+        withSink.seedCurrentFile("mysql-bin.000001");
+        withSink.useTableBaselineAnchors(java.util.Map.of(
+                "orders", "mysql-bin.000001:150",
+                "new_orders", "mysql-bin.000001:150"));
+        QueryEventData oldDdl = new QueryEventData();
+        oldDdl.setSql("DROP TABLE app.orders, app.new_orders");
+        oldDdl.setDatabase("app");
+
+        withSink.onEvent(event(EventType.QUERY, oldDdl, 140L));
+
+        assertThat(captured).isEmpty();
+        assertThat(stats.snapshot().get("skippedDdl")).isEqualTo(0L);
+    }
+
+    @Test
     void ddlInvalidatesCacheAndDiscardsBuffer() {
         // Review Focus #1:流中 DDL → 缓存失效 + 当前缓冲丢弃(位点未推进,重连后整事务重放)。
         // 与 brief 测试稿的偏差:0.41.5 的 QueryEventData 没有 table 访问器(javap 实证,

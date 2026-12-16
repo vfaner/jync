@@ -284,6 +284,40 @@ class MySqlTableDdlTest {
     }
 
     @Test
+    void aMySqlSourceColumnKeepsItsOwnCollationOverride() {
+        TableMeta table = table(column("ID", Types.BIGINT, 0, null));
+        ColumnMeta code = column("CODE", Types.VARCHAR, 50, null);
+        code.setCharset("utf8mb4");
+        code.setCollation("utf8mb4_bin");
+        table.getColumns().add(code);
+        table.setCharset("utf8mb4");
+        table.setCollation("utf8mb4_general_ci");
+
+        String sql = dialect.getCreateTableSql(table, "db", "t", DatabaseType.MYSQL);
+
+        assertThat(sql).contains("`CODE` VARCHAR(50) CHARACTER SET utf8mb4"
+                + " COLLATE utf8mb4_bin");
+        assertThat(sql).contains("DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci");
+    }
+
+    @Test
+    void theTargetFallbackAlsoDropsColumnCollationClauses() {
+        TableMeta table = table(column("ID", Types.BIGINT, 0, null));
+        ColumnMeta code = column("CODE", Types.VARCHAR, 50, null);
+        code.setCharset("utf8mb4");
+        code.setCollation("utf8mb4_bin");
+        table.getColumns().add(code);
+        table.setCharset("utf8mb4");
+        table.setCollation("utf8mb4_0900_ai_ci");
+
+        String sql = dialect.getCreateTableSqlWithoutCharset(table, "db", "t",
+                DatabaseType.MYSQL);
+
+        assertThat(sql).doesNotContain("COLLATE");
+        assertThat(sql).doesNotContain("CHARACTER SET");
+    }
+
+    @Test
     void aMySqlSourceTableKeepsItsCharsetAndCollation() {
         TableMeta table = table(column("ID", Types.BIGINT, 0, null));
         table.setCharset("gbk");

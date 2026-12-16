@@ -1040,6 +1040,241 @@ class CdcBaselineServiceTest {
         assertThat(seen).containsExactly(java.util.List.of("orders2"));
     }
 
+    // —— 停止任务后新增勾选表：只补这些表的基线，位点保持不动 ——
+
+    private SyncContext newSelectionCtx(long projectId, String... tables) {
+        com.qqmu.jync.model.Project project = new com.qqmu.jync.model.Project();
+        project.setId(projectId);
+        project.setName("new-selection");
+        com.qqmu.jync.dto.SyncConfig cfg = new com.qqmu.jync.dto.SyncConfig();
+        cfg.setCaptureStrategy(com.qqmu.jync.model.CaptureStrategy.BINLOG_CDC);
+        cfg.setObjectSelectionExplicit(true);
+        for (String table : tables) {
+            cfg.getTables().add(table);
+        }
+        return SyncContext.builder().project(project).config(cfg).sourceConfig(source())
+                .sourceSchema("app").build();
+    }
+
+    private CdcPosition donePosition(long projectId, String... coveredTables) {
+        CdcPosition position = new CdcPosition();
+        position.setProjectId(projectId);
+        position.setBaselineDone(true);
+        position.setBinlogFile("mysql-bin.000010");
+        position.setBinlogPos(1000L);
+        position.setBaselineTableNames(java.util.Set.of(coveredTables));
+        return position;
+    }
+
+    @Test
+    void newlySelectedTablesGetATargetedBaselineWithoutResettingThePosition() throws Exception {
+        CdcPosition position = donePosition(7L, "orders", "customers");
+        when(positionStore.find(7L)).thenReturn(java.util.Optional.of(position));
+        Connection anchorConn = stubSource("mysql-bin.000010", 1500L, "OFF", null);
+        when(dataSourceManager.getConnection(any())).thenReturn(anchorConn);
+        SyncResult ok = successResult();
+        when(engine.runCycle(any())).thenReturn(ok);
+
+        boolean changed = service.reconcileNewSelectedTables(
+                newSelectionCtx(7L, "orders", "new_orders", "customers"));
+
+        assertThat(changed).isTrue();
+        org.mockito.ArgumentCaptor<SyncContext> used =
+                org.mockito.ArgumentCaptor.forClass(SyncContext.class);
+        verify(engine).runCycle(used.capture());
+        assertThat(used.getValue().getRepairTables()).containsExactly("new_orders");
+        assertThat(used.getValue().isCdcRepairRun()).isTrue();
+        verify(engine, never()).resetProject(7L);
+        verify(positionStore, never()).recordBaselineStart(any(), any(), anyLong(), any(),
+                anyLong());
+        verify(positionStore).recordTableBaselineAnchors(eq(7L),
+                org.mockito.ArgumentMatchers.argThat(anchors ->
+                        "mysql-bin.000010:1500".equals(anchors.get("new_orders"))
+                                && anchors.size() == 1));
+        verify(positionStore).updateBaselineTableScope(eq(7L),
+                org.mockito.ArgumentMatchers.argThat(scope ->
+                        scope.size() == 3 && scope.contains("orders")
+                                && scope.contains("customers")
+                                && scope.contains("new_orders")));
+    }
+
+    @Test
+    void aPrunedTableIsRemovedFromCoverageSoReAddingItBaselinesAgain() throws Exception {
+        CdcPosition position = donePosition(7L, "orders", "customers");
+        when(positionStore.find(7L)).thenReturn(java.util.Optional.of(position));
+
+        boolean changed = service.reconcileNewSelectedTables(newSelectionCtx(7L, "orders"));
+
+        assertThat(changed).isFalse();
+        verify(engine, never()).runCycle(any());
+        verify(positionStore).updateBaselineTableScope(eq(7L),
+                org.mockito.ArgumentMatchers.argThat(scope ->
+                        scope.size() == 1 && scope.contains("orders")));
+    }
+
+    @Test
+    void allCoveredSelectedTablesDoNotRunAnotherBaseline() throws Exception {
+        CdcPosition position = donePosition(7L, "orders", "customers");
+        when(positionStore.find(7L)).thenReturn(java.util.Optional.of(position));
+
+        boolean changed = service.reconcileNewSelectedTables(
+                newSelectionCtx(7L, "ORDERS", "customers"));
+
+        assertThat(changed).isFalse();
+        verify(engine, never()).runCycle(any());
+        verify(positionStore, never()).updateBaselineTableScope(anyLong(), any());
+    }
+
+    @Test
+    void aFailedTargetedBaselineLeavesCoverageAndAnchorsUnchanged() throws Exception {
+        CdcPosition position = donePosition(7L, "orders");
+        when(positionStore.find(7L)).thenReturn(java.util.Optional.of(position));
+        Connection anchorConn = stubSource("mysql-bin.000010", 1500L, "OFF", null);
+        when(dataSourceManager.getConnection(any())).thenReturn(anchorConn);
+        SyncResult failed = new SyncResult();
+        failed.addError("target table missing");
+        when(engine.runCycle(any())).thenReturn(failed);
+
+        assertThatThrownBy(() -> service.reconcileNewSelectedTables(
+                newSelectionCtx(7L, "orders", "new_orders")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("new_orders")
+                .hasMessageContaining("target table missing");
+        verify(positionStore, never()).recordTableBaselineAnchors(anyLong(), any());
+        verify(positionStore, never()).updateBaselineTableScope(anyLong(), any());
+    }
+
+    @Test
+    void aDeferredTargetedBaselineSurfacesAsPoolContention() throws Exception {
+        CdcPosition position = donePosition(7L, "orders");
+        when(positionStore.find(7L)).thenReturn(java.util.Optional.of(position));
+        Connection anchorConn = stubSource("mysql-bin.000010", 1500L, "OFF", null);
+        when(dataSourceManager.getConnection(any())).thenReturn(anchorConn);
+        SyncResult deferred = new SyncResult();
+        deferred.setDeferred(true);
+        when(engine.runCycle(any())).thenReturn(deferred);
+
+        assertThatThrownBy(() -> service.reconcileNewSelectedTables(
+                newSelectionCtx(7L, "orders", "new_orders")))
+                .isInstanceOf(com.qqmu.jync.service.connection.PoolContentionException.class);
+        verify(positionStore, never()).updateBaselineTableScope(anyLong(), any());
+    }
+
+    @Test
+    void aLegacyPositionDerivesCoverageFromCompletedProgressRows() throws Exception {
+        CdcPosition legacy = new CdcPosition();
+        legacy.setProjectId(7L);
+        legacy.setBaselineDone(true);
+        // A row written before the baseline-table scope column existed.
+        legacy.setBaselineTables(null);
+        when(positionStore.find(7L)).thenReturn(java.util.Optional.of(legacy));
+        com.qqmu.jync.service.sync.SyncStateWriter stateWriter =
+                mock(com.qqmu.jync.service.sync.SyncStateWriter.class);
+        com.qqmu.jync.model.SyncProgress ordersProgress =
+                new com.qqmu.jync.model.SyncProgress();
+        ordersProgress.setProjectId(7L);
+        ordersProgress.setObjectName("orders");
+        ordersProgress.setInitialLoadDone(true);
+        when(stateWriter.loadProgressByTable(7L))
+                .thenReturn(java.util.Map.of("orders", ordersProgress));
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                service, "stateWriter", stateWriter);
+        Connection anchorConn = stubSource("mysql-bin.000010", 1500L, "OFF", null);
+        when(dataSourceManager.getConnection(any())).thenReturn(anchorConn);
+        SyncResult ok = successResult();
+        when(engine.runCycle(any())).thenReturn(ok);
+
+        boolean changed = service.reconcileNewSelectedTables(
+                newSelectionCtx(7L, "orders", "new_orders"));
+
+        assertThat(changed).isTrue();
+        org.mockito.ArgumentCaptor<SyncContext> used =
+                org.mockito.ArgumentCaptor.forClass(SyncContext.class);
+        verify(engine).runCycle(used.capture());
+        assertThat(used.getValue().getRepairTables()).containsExactly("new_orders");
+        verify(positionStore).updateBaselineTableScope(eq(7L),
+                org.mockito.ArgumentMatchers.argThat(scope ->
+                        scope.size() == 1 && scope.contains("orders")));
+        verify(positionStore).updateBaselineTableScope(eq(7L),
+                org.mockito.ArgumentMatchers.argThat(scope ->
+                        scope.size() == 2 && scope.contains("new_orders")));
+    }
+
+    @Test
+    void keylessNewTableStaysOutOfTheCoveredScopeSoALaterPrimaryKeyStillBaselinesIt()
+            throws Exception {
+        CdcPosition position = donePosition(7L, "orders");
+        when(positionStore.find(7L)).thenReturn(java.util.Optional.of(position));
+        Connection anchorConn = stubSource("mysql-bin.000010", 1500L, "OFF", null);
+        when(dataSourceManager.getConnection(any())).thenReturn(anchorConn);
+        MetadataReader reader = mock(MetadataReader.class);
+        com.qqmu.jync.dto.meta.TableMeta keyless =
+                new com.qqmu.jync.dto.meta.TableMeta();
+        keyless.setName("new_orders");
+        com.qqmu.jync.dto.meta.TableMeta keyed =
+                new com.qqmu.jync.dto.meta.TableMeta();
+        keyed.setName("good_orders");
+        keyed.getPrimaryKeys().add("id");
+        when(reader.readTable(any(Connection.class), eq("app"), eq("new_orders")))
+                .thenReturn(keyless);
+        when(reader.readTable(any(Connection.class), eq("app"), eq("good_orders")))
+                .thenReturn(keyed);
+        SyncResult ok = successResult();
+        when(engine.runCycle(any())).thenReturn(ok);
+        com.qqmu.jync.model.Project project = new com.qqmu.jync.model.Project();
+        project.setId(7L);
+        project.setName("keyless-scope");
+        com.qqmu.jync.dto.SyncConfig cfg = new com.qqmu.jync.dto.SyncConfig();
+        cfg.setCaptureStrategy(com.qqmu.jync.model.CaptureStrategy.BINLOG_CDC);
+        cfg.setObjectSelectionExplicit(true);
+        cfg.getTables().addAll(java.util.List.of("orders", "new_orders", "good_orders"));
+        SyncContext ctx = SyncContext.builder().project(project).config(cfg)
+                .sourceConfig(source()).sourceSchema("app").sourceReader(reader).build();
+
+        boolean changed = service.reconcileNewSelectedTables(ctx);
+
+        assertThat(changed).isTrue();
+        org.mockito.ArgumentCaptor<SyncContext> used =
+                org.mockito.ArgumentCaptor.forClass(SyncContext.class);
+        verify(engine).runCycle(used.capture());
+        assertThat(used.getValue().getRepairTables()).containsExactly("good_orders");
+        verify(positionStore).updateBaselineTableScope(eq(7L),
+                org.mockito.ArgumentMatchers.argThat(scope ->
+                        scope.size() == 2 && scope.contains("orders")
+                                && scope.contains("good_orders")
+                                && !scope.contains("new_orders")));
+    }
+
+    @Test
+    void autoSyncRecordsAMySqlReplayFloorForTheNewTables() throws Exception {
+        AutoSyncService autoSync = mock(AutoSyncService.class);
+        CdcBaselineService svc = new CdcBaselineService(
+                positionStore, clientFactory, taskStore, dataSourceManager, engine,
+                redisBaseline, autoSync);
+        when(autoSync.reconcile(any(), any(), any(), any()))
+                .thenReturn(java.util.List.of("orders2"));
+        Connection anchorConn = stubSource("mysql-bin.000010", 1500L, "OFF", null);
+        when(dataSourceManager.getConnection(any())).thenReturn(anchorConn);
+        MetadataReader reader = mock(MetadataReader.class);
+        when(reader.listTableNames(any(Connection.class), any()))
+                .thenReturn(java.util.List.of("orders", "orders2"));
+        SyncResult ok = successResult();
+        when(engine.runCycle(any())).thenReturn(ok);
+        com.qqmu.jync.model.Project project = new com.qqmu.jync.model.Project();
+        project.setId(51L);
+        project.setName("auto-sync-anchor");
+        SyncContext ctx = SyncContext.builder().project(project).sourceConfig(source())
+                .config(autoSyncConfig(com.qqmu.jync.model.CaptureStrategy.BINLOG_CDC))
+                .sourceReader(reader).sourceSchema("app").build();
+
+        assertThat(svc.reconcileAutoSync(ctx)).isTrue();
+
+        verify(positionStore).recordTableBaselineAnchors(eq(51L),
+                org.mockito.ArgumentMatchers.argThat(anchors ->
+                        anchors.size() == 1
+                                && "mysql-bin.000010:1500".equals(anchors.get("orders2"))));
+    }
+
     private SyncResult successResult() {
         SyncResult result = mock(SyncResult.class);
         when(result.isSuccess()).thenReturn(true);

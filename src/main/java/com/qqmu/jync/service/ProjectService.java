@@ -1456,7 +1456,6 @@ public class ProjectService {
             }
         }
         SyncConfig previousConfig = parseConfigLenient(project.getSyncConfig());
-        boolean tablesChanged = tableSelectionChanged(previousConfig, config);
         if (!switching && mappingChanged(previousConfig, config)
                 && isRunning(project)) {
             throw new IllegalStateException(stoppedButRunningKey(project,
@@ -1499,16 +1498,9 @@ public class ProjectService {
             }
             // Interval or cron may have changed, so rebuild the trigger.
             afterCommit(saved.getId(), "reschedule", () -> scheduler.reschedule(saved));
-            // In this branch the strategy never changed, so the stored one is still effective
-            // (a form that omits captureStrategy keeps it — the pre-v1.5.0 behavior).
-            if (oldStrategy == CaptureStrategy.YSTREAM_CDC && tablesChanged) {
-                // A YStream service captures the table set it was built with. A table added
-                // now has history before the current position that the stream will never
-                // replay, and nothing reports the gap — so the position is dropped and the
-                // next start re-baselines (with the new ADD_TABLES membership).
-                afterCommit(saved.getId(), "ystream-tables-changed",
-                        () -> resetYStreamForNewTables(saved));
-            }
+            // Table-selection additions are handled at the next consumer start by the
+            // per-table baseline path: it extends the YStream service and baselines only the
+            // newly selected tables, keeping the existing position and the covered tables.
         }
         evictAdvisory(projectId);
         return saved;
@@ -1588,31 +1580,6 @@ public class ProjectService {
             // that is still active (55006).
             releasePgSlot(projectId, project.getSourceDbId(),
                     "switched away from PG logical CDC");
-        }
-    }
-
-    /**
-     * Drops the YStream position so the changed table selection gets a full baseline.
-     *
-     * <p>Runs after commit, like {@link #applyStrategySwitch}: the join must complete before
-     * the delete (a consumer still leaving re-persists its position on shutdown), and a
-     * rolled-back save must not have touched the running consumer at all.
-     */
-    private void resetYStreamForNewTables(Project project) {
-        Long projectId = project.getId();
-        cdcManager.ensureStopped(projectId);
-        positionStore.delete(projectId);
-        if (Boolean.TRUE.equals(project.getEnabled())) {
-            taskStore.markCdcRunning(projectId);
-            cdcManager.ensureStarted(project);
-            log.info("Project '{}': table selection changed; YStream re-baselines from the"
-                    + " new table set", project.getName());
-        } else {
-            // Disabled: nothing to start. The missing position is what makes the next
-            // start() re-baseline, so only the panel state is reset here.
-            taskStore.markStoppedClearingResult(projectId);
-            log.info("Project '{}': table selection changed while stopped; the next start"
-                    + " re-baselines the YStream capture", project.getName());
         }
     }
 
@@ -1761,23 +1728,6 @@ public class ProjectService {
             normalized.put(source, target);
         }
         return normalized;
-    }
-
-    /**
-     * The set of captured table names differs from what the row last persisted.
-     *
-     * <p>Name mappings are deliberately ignored: renaming a target table does not change
-     * what the source captures, so it must not cost a re-baseline. The legacy "empty means
-     * all" rule is shared with {@link #mappingChanged}.
-     */
-    private static boolean tableSelectionChanged(SyncConfig previous, SyncConfig next) {
-        Set<String> oldTables = previous == null || previous.getTables() == null
-                ? Set.of() : previous.getTables();
-        Set<String> newTables = next.getTables() == null ? Set.of() : next.getTables();
-        if (previous != null && !previous.isObjectSelectionExplicit() && oldTables.isEmpty()) {
-            return false;
-        }
-        return !oldTables.equals(newTables);
     }
 
     /**

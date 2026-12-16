@@ -131,6 +131,8 @@ public final class CdcConsumer implements ManagedCdcConsumer {
     private volatile boolean running = true;
     /** The client of the current loop iteration; requestStop disconnects it. */
     private volatile BinaryLogClient client;
+    /** Targeted-baseline replay floors loaded at run start; empty for ordinary runs. */
+    private java.util.Map<String, String> tableBaselineAnchors = java.util.Map.of();
 
     /**
      * Last binlog file seen, for the NULL-file guard: the handler's currentFile stays null
@@ -272,6 +274,8 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 lastFile = position.getBinlogFile();             // NULL-FILE 守卫的种子
             }
             if (position != null && Boolean.TRUE.equals(position.isBaselineDone())) {
+                baselineNewSelectedTables();
+                tableBaselineAnchors = positionStore.tableBaselineAnchors(projectId);
                 reconcileAutoSync(projectId);
             }
             backoff = new CdcReconnectBackoff(
@@ -306,6 +310,8 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 }
                 BinaryLogClient client = clientFactory.createClient(
                         ctx.getSourceConfig(), projectId, resume);
+                BinlogClientFactory.applyTableFilter(client, ctx.getConfig(),
+                        ctx.getSourceSchema());
                 this.client = client;
                 // Row images are positional: tell the supplier which layouts the position was
                 // written with, so a binding built from a catalog that has since changed is
@@ -681,6 +687,22 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         }
     }
 
+    /**
+     * Strict pre-stream baseline for tables the operator added while the project was
+     * stopped. Unlike auto-sync this must not swallow a failure: streaming a new table
+     * without its baseline would silently miss everything written before the stream.
+     */
+    private void baselineNewSelectedTables() {
+        try {
+            baselineService.reconcileNewSelectedTables(ctx);
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("CDC baseline of newly selected tables failed: "
+                    + CdcFailureClassifier.describe(e), e);
+        }
+    }
+
     private void reconcileAutoSync(long projectId) {
         if (!ctx.getConfig().isAutoSyncNewTables()) {
             return;
@@ -694,7 +716,9 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             // 与 PG/SqlServer/YStream 对齐：源端新增的可空列要自动补到目标，
             // 否则该列的变更会被投影裁剪后默默丢弃。
             baselineService.recheckMissingColumns(ctx);
-            baselineService.reconcileAutoSync(ctx);
+            if (baselineService.reconcileAutoSync(ctx)) {
+                tableBaselineAnchors = positionStore.tableBaselineAnchors(projectId);
+            }
         } catch (Exception e) {
             // The baseline service already rolled the additions back; the next reconnect
             // retries. Do not park the project for a new table the operator can still see.
@@ -803,6 +827,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         handler.keepJsonInline(ctx.resolveTargetFamily()
                 == com.qqmu.jync.model.DatabaseType.DialectFamily.MYSQL);
         handler.seedCurrentFile(lastFile);   // mid-file resume: no ROTATE for this file
+        handler.useTableBaselineAnchors(tableBaselineAnchors);
         handler.attachClient(client);                            // R1:choke 时自行断连
         // A committed transaction that touched no tracked table still moves the log
         // forward. Advancing the stored position with it is loss-free (nothing was applied

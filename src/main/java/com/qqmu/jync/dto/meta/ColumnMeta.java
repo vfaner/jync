@@ -42,6 +42,15 @@ public class ColumnMeta {
 
     private String remarks;
 
+    /**
+     * Source column character set and collation (MySQL family only). Kept so a same-family
+     * target inherits column-level overrides too: a {@code _bin} unique column copied as the
+     * table's case-insensitive default would silently merge rows under MySQL's
+     * {@code ON DUPLICATE KEY UPDATE}. Null for non-character columns and other products.
+     */
+    private String charset;
+    private String collation;
+
     /** 1-based position in the table. */
     private int ordinalPosition;
 
