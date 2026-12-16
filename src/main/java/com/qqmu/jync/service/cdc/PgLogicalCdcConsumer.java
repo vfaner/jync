@@ -999,6 +999,42 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         : "同类日志每 " + (UNSUPPORTED_WARN_INTERVAL_MS / 1000) + " 秒最多输出一次。");
     }
 
+    /** Throttled, actionable warning for a DELETE whose old tuple test_decoding did not log. */
+    private void warnNoTupleDataRow(String qualifiedTable, String reason) {
+        String table = qualifiedTable == null ? "(unknown table)" : qualifiedTable;
+        String key = "no-tuple-data:" + table;
+        long now = System.currentTimeMillis();
+        long[] state = unsupportedWarnState.computeIfAbsent(key, k -> new long[]{0L, 0L});
+        long suppressed = 0;
+        boolean logNow;
+        synchronized (state) {
+            if (state[0] == 0L || now - state[0] >= UNSUPPORTED_WARN_INTERVAL_MS) {
+                suppressed = state[1];
+                state[0] = now;
+                state[1] = 0L;
+                logNow = true;
+            } else {
+                state[1]++;
+                logNow = false;
+            }
+        }
+        if (!logNow) {
+            return;
+        }
+        if (unsupportedWarnState.size() > 512) {
+            unsupportedWarnState.clear();
+        }
+        log.warn("跳过 PG 逻辑解码的 no-tuple-data 变更（项目 {}，表 {}）：{}。"
+                        + "DELETE 通常因源表没有主键或 REPLICA IDENTITY 为 NOTHING；"
+                        + "请在源库为表设置主键或执行 ALTER TABLE ... REPLICA IDENTITY DEFAULT/FULL，"
+                        + "修改后重建 CDC 基线。该事件不会触发 PARSE_STRIKE_OUT，也不计入解析失败。{}",
+                project.getId(), table, truncate(reason, 160),
+                suppressed > 0
+                        ? "此前 " + (UNSUPPORTED_WARN_INTERVAL_MS / 1000) + " 秒内同类日志已合并 "
+                                + suppressed + " 条。"
+                        : "同类日志每 " + (UNSUPPORTED_WARN_INTERVAL_MS / 1000) + " 秒最多输出一次。");
+    }
+
     /**
      * Handles one decoded change row. Shared by the polling and streaming transports, so the
      * skip rules, binding refresh, partial TOAST update and key-move delete cannot diverge
@@ -1044,6 +1080,22 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 // PARSE_STRIKE_OUT and stopped every table in the project.
                 // A structural, understood skip belongs on the panel as a
                 // per-table tally, not on the strike-out path.
+                return;
+            }
+            if (skipKind == PgTestDecodingParser.Skip.NO_TUPLE_DATA) {
+                // test_decoding printed no row image at all (typically DELETE on a
+                // table without a primary key or with REPLICA IDENTITY NOTHING).
+                // Slots decode the whole database, so an unrelated table's deletes
+                // used to be counted as decode failures and parked the project
+                // with PARSE_STRIKE_OUT. It is a known source-side configuration
+                // gap, not a parser defect: skip with a throttled hint and never
+                // increment parseFailures.
+                if (change.qualifiedTable != null
+                        && !matchesProjectTable(change.qualifiedTable)) {
+                    return;
+                }
+                stats.addSkippedUnsupported(1);
+                warnNoTupleDataRow(change.qualifiedTable, reason);
                 return;
             }
             stats.addSkippedUnsupported(1);

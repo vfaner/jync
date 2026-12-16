@@ -440,6 +440,57 @@ class PgLogicalCdcConsumerFailureEscalationTest {
         assertThat(stats.missingLobByTable()).containsKey("public.orders");
     }
 
+    /**
+     * BEGIN + {@code deletes} 条 DELETE: (no-tuple-data) + COMMIT。整段没有可应用行，
+     * 没有 flush 清零失败计数，正是会暴露错误累计的形状（与 TOAST 占位符同路径）。
+     */
+    private ResultSet noTupleDataResultSet(int deletes) throws SQLException {
+        List<Boolean> next = new ArrayList<>();
+        List<String> lsns = new ArrayList<>();
+        List<String> lines = new ArrayList<>();
+        next.add(true);
+        lsns.add("0/4000");
+        lines.add("BEGIN 888");
+        for (int i = 0; i < deletes; i++) {
+            next.add(true);
+            lsns.add("0/40" + (10 + i));
+            lines.add("table public.orders: DELETE: (no-tuple-data)");
+        }
+        next.add(true);
+        lsns.add("0/4999");
+        lines.add("COMMIT 888");
+        next.add(false);
+
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.next()).thenReturn(next.get(0),
+                next.subList(1, next.size()).toArray(new Boolean[0]));
+        when(rs.getString(1)).thenReturn(lsns.get(0),
+                lsns.subList(1, lsns.size()).toArray(new String[0]));
+        when(rs.getString(2)).thenReturn(lines.get(0),
+                lines.subList(1, lines.size()).toArray(new String[0]));
+        return rs;
+    }
+
+    @Test
+    void deleteWithoutTupleDataDoesNotParkTheProject() throws Exception {
+        // 源表没有主键 / REPLICA IDENTITY NOTHING 时，test_decoding 的 DELETE 只有
+        // (no-tuple-data)。旧实现把它当列格式异常累计 6 次即 PARK 成
+        // PARSE_STRIKE_OUT，停掉整个项目的所有表。它应被识别为已知跳过并计数，
+        // 不能计入解析失败。
+        PreparedStatement ps = mock(PreparedStatement.class);
+        when(ps.executeQuery()).thenAnswer(inv -> noTupleDataResultSet(6));
+        when(source.prepareStatement(anyString())).thenReturn(ps);
+
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        PgLogicalCdcConsumer consumer = newConsumer(
+                stagedTargetContext(true), boundedLock(3), stats);
+
+        consumer.run();
+
+        verify(taskStore, never()).recordCdcFailure(any(), anyString());
+        assertThat(stats.snapshot().get("skippedUnsupported")).isEqualTo(18L);
+    }
+
     // —— 状态面板真实性:轮询式消费者的 connected 必须粘性、吞吐窗口只标一次 ——
 
     @Test

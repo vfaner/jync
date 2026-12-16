@@ -77,6 +77,13 @@ public final class PgTestDecodingParser {
     /** "new-tuple:" starts the new image of an UPDATE that logged the old tuple. */
     private static final String NEW_TUPLE_MARKER = "new-tuple:";
 
+    /**
+     * test_decoding prints this instead of a tuple image when the tuple is not in the
+     * stream — most commonly a DELETE on a table without a primary key or with
+     * {@code REPLICA IDENTITY NOTHING}. It is a known, understood gap, not a parse defect.
+     */
+    private static final String NO_TUPLE_DATA = "(no-tuple-data)";
+
     /** "old-key:" starts the old image — present exactly when NEW_TUPLE_MARKER is. */
     private static final String OLD_KEY_MARKER = "old-key:";
 
@@ -102,9 +109,13 @@ public final class PgTestDecodingParser {
      *       apply (an array's text representation). The row cannot be applied, but nothing
      *       is wrong with the decoder: the consumer reports it per table with a throttled
      *       warning, the same way LogMiner reports out-of-line LOBs.</li>
+     *   <li>{@link #NO_TUPLE_DATA} — test_decoding printed {@code (no-tuple-data)} instead
+     *       of a row image (typically DELETE on a table whose REPLICA IDENTITY logs no
+     *       tuple). The line is well-formed; the old image is simply absent. Skipping it
+     *       with a throttled warning must not park the whole project as a parse failure.</li>
      * </ul>
      */
-    public enum Skip { IGNORABLE, UNSUPPORTED_EVENT, VALUE_UNAVAILABLE, DECODE_FAILURE }
+    public enum Skip { IGNORABLE, UNSUPPORTED_EVENT, VALUE_UNAVAILABLE, NO_TUPLE_DATA, DECODE_FAILURE }
 
     /** One decoded row event, ready for {@link CdcEventApplier}. */
     public static final class ParsedChange {
@@ -177,6 +188,11 @@ public final class PgTestDecodingParser {
         static ParsedChange valueUnavailable(String qualifiedTable, String reason) {
             return new ParsedChange(null, qualifiedTable, null, null, reason,
                     Skip.VALUE_UNAVAILABLE, Set.of());
+        }
+
+        static ParsedChange noTupleData(Op op, String qualifiedTable, String reason) {
+            return new ParsedChange(op, qualifiedTable, null, null, reason,
+                    Skip.NO_TUPLE_DATA, Set.of());
         }
 
         static ParsedChange decodeFailure(String reason) {
@@ -270,6 +286,13 @@ public final class PgTestDecodingParser {
             default: return SlotLine.row(ParsedChange.unsupportedEvent(
                     "不支持的操作类型 " + opToken + "（可能是 TRUNCATE 或序列/系统对象）: " + trimmed));
         }
+        if (NO_TUPLE_DATA.equalsIgnoreCase(payload)) {
+            // Known gap: test_decoding has no row image to print (most often DELETE on a
+            // table without a primary key / with REPLICA IDENTITY NOTHING). It is not a
+            // malformed column payload and must not count toward PARSE_STRIKE_OUT.
+            return SlotLine.row(ParsedChange.noTupleData(op, unquoteQualified(qualified),
+                    noTupleDataReason(op)));
+        }
         // For UPDATE, the old image is a separate value part, not noise: when the key moved
         // the caller must delete the OLD key (the new image alone cannot locate it). For
         // DELETE, every column pair is the key image — parse as-is.
@@ -281,9 +304,15 @@ public final class PgTestDecodingParser {
             if (oldPart.startsWith(OLD_KEY_MARKER)) {
                 oldPart = oldPart.substring(OLD_KEY_MARKER.length());
             }
-            oldImage = parseColumns(oldPart);
-            row = parseColumns(payload.substring(newIdx));
-            if (oldImage == null || row == null) {
+            boolean oldNoTuple = NO_TUPLE_DATA.equalsIgnoreCase(oldPart);
+            oldImage = oldNoTuple ? null : parseColumns(oldPart);
+            String newPart = payload.substring(newIdx).trim();
+            if (NO_TUPLE_DATA.equalsIgnoreCase(newPart)) {
+                return SlotLine.row(ParsedChange.noTupleData(op,
+                        unquoteQualified(qualified), noTupleDataReason(op)));
+            }
+            row = parseColumns(newPart);
+            if ((!oldNoTuple && oldImage == null) || row == null) {
                 return SlotLine.row(ParsedChange.decodeFailure(
                         "test_decoding UPDATE 旧/新行数据格式异常：" + payload));
             }
@@ -510,6 +539,13 @@ public final class PgTestDecodingParser {
             }
         }
         return ROW_SCHEMAS.computeIfAbsent(key, CompactRow.RowSchema::new);
+    }
+
+    private static String noTupleDataReason(Op op) {
+        if (op == Op.DELETE) {
+            return "no-tuple-data: DELETE 缺少旧行影像（源表可能没有主键或 REPLICA IDENTITY 为 NOTHING）";
+        }
+        return "no-tuple-data: test_decoding 未输出该 " + op + " 的行数据";
     }
 
     /**

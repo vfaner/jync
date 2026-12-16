@@ -419,6 +419,29 @@ class PgTestDecodingParserTest {
     }
 
     @Test
+    void deleteWithoutTupleDataIsAKnownSkipNotADecodeFailure() {
+        // 源表无主键或 REPLICA IDENTITY NOTHING 时，test_decoding 的 DELETE 只输出
+        // (no-tuple-data)。这是已知的源端配置缺口，不是列格式错误，不能计入
+        // PARSE_STRIKE_OUT（整库解码时一张无关表的删除就会停掉整个项目）。
+        PgTestDecodingParser.SlotLine line = parser.parse(
+                "table public.msg_queue_log: DELETE: (no-tuple-data)");
+        assertThat(line.change.isSkipped()).isTrue();
+        assertThat(line.change.skip).isEqualTo(PgTestDecodingParser.Skip.NO_TUPLE_DATA);
+        assertThat(line.change.qualifiedTable).isEqualTo("public.msg_queue_log");
+        assertThat(line.change.unsupportedReason).contains("no-tuple-data");
+        assertThat(line.change.unsupportedReason).contains("REPLICA IDENTITY");
+    }
+
+    @Test
+    void noTupleDataAsTheNewImageOfAnUpdateIsAlsoSkipped() {
+        PgTestDecodingParser.SlotLine line = parser.parse(
+                "table public.\"Orders\": UPDATE: old-key: id[integer]:1"
+                        + " new-tuple: (no-tuple-data)");
+        assertThat(line.change.skip).isEqualTo(PgTestDecodingParser.Skip.NO_TUPLE_DATA);
+        assertThat(line.change.qualifiedTable).isEqualTo("public.Orders");
+    }
+
+    @Test
     void quotedLiteralThatLooksLikeTheToastSentinelIsKeptAsData() {
         // 引号值才是真正的文本数据——“unchanged-toast-datum” 作为列值必须原样保留。
         PgTestDecodingParser.SlotLine line = parser.parse(
