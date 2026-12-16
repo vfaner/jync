@@ -2,6 +2,9 @@ package com.qqmu.jync.service.etl;
 
 import java.sql.Statement;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -16,6 +19,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import com.qqmu.jync.model.EtlProgress;
 import com.qqmu.jync.repository.EtlProgressRepository;
 
 /**
@@ -93,17 +97,27 @@ public class EtlRunControl {
         if (progressRepository == null || handles.isEmpty()) {
             return;
         }
+        List<String> keys = new ArrayList<>(handles.keySet());
+        if (keys.isEmpty()) {
+            return;
+        }
+        Map<String, EtlProgress> rows = new HashMap<>();
+        try {
+            for (EtlProgress progress : progressRepository.findAllById(keys)) {
+                if (progress != null && progress.getProgressKey() != null) {
+                    rows.put(progress.getProgressKey(), progress);
+                }
+            }
+        } catch (RuntimeException e) {
+            log.debug("Cannot read shared cancellations for {} handle(s): {}",
+                    keys.size(), e.toString());
+            return;
+        }
         for (Handle handle : handles.values()) {
-            try {
-                progressRepository.findById(handle.key()).ifPresent(progress -> {
-                    if (progress.getCancelRequestedAt() != null
-                            && Objects.equals(progress.getRunToken(), handle.runToken())) {
-                        handle.cancel(progress.getCancelReason());
-                    }
-                });
-            } catch (RuntimeException e) {
-                log.debug("Cannot read shared cancellation for {}: {}",
-                        handle.key(), e.toString());
+            EtlProgress progress = rows.get(handle.key());
+            if (progress != null && progress.getCancelRequestedAt() != null
+                    && Objects.equals(progress.getRunToken(), handle.runToken())) {
+                handle.cancel(progress.getCancelReason());
             }
         }
     }

@@ -88,6 +88,13 @@ public class SyncEngine {
     private final java.util.Map<Long, CachedSourceMeta> sourceMetaCache =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /**
+     * When the auto-sync catalog table listing last ran, keyed project|schema|source.
+     * The listing is one catalog round trip; running it before the metadata cache on every
+     * 2s poll bypassed structure-interval throttling entirely.
+     */
+    private final Map<String, Long> autoSyncScannedAt = new ConcurrentHashMap<>();
+
     /** Round-robin position for the row-count audit cap (project id -> next table index). */
     private final java.util.Map<Long, Integer> rowAuditRotation =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -427,6 +434,14 @@ public class SyncEngine {
                 || !ctx.getTargetDialect().supportsConstraintToggle();
     }
 
+    private static String autoSyncScanKey(SyncContext ctx) {
+        DatabaseConfig source = ctx.getSourceConfig();
+        String sourceKey = source == null ? ""
+                : source.getId() + ":" + source.getHost() + ":" + source.getPort() + ":"
+                        + source.getDatabaseName() + ":" + source.getCustomUrl();
+        return ctx.projectId() + "|" + ctx.getSourceSchema() + "|" + sourceKey;
+    }
+
     DatabaseMeta readSourceMetadata(Connection sourceConn, SyncContext ctx)
             throws SQLException {
         return readSourceMetadata(sourceConn, ctx, true);
@@ -444,20 +459,31 @@ public class SyncEngine {
         if (reconcileAutoSync && autoSync != null && ctx.getConfig().isAutoSyncNewTables()
                 && ctx.getRepairTables() == null
                 && !ctx.getConfig().getCaptureStrategyOrDefault().isLogCdc()) {
-            autoSync.reconcile(ctx.getProject(), ctx.getConfig(),
-                    ctx.getSourceReader().listTableNames(sourceConn, ctx.getSourceSchema()),
-                    name -> {
-                        try {
-                            TableMeta table = ctx.getSourceReader()
-                                    .readTable(sourceConn, ctx.getSourceSchema(), name);
-                            return table != null && table.hasPrimaryKey();
-                        } catch (SQLException e) {
-                            // Throwing lets AutoSyncService skip this candidate without
-                            // permanently ignoring it; the next cycle retries.
-                            throw new IllegalStateException("cannot read metadata for " + name
-                                    + ": " + e.getMessage(), e);
-                        }
-                    });
+            long scanNow = System.currentTimeMillis();
+            long scanInterval = properties.getStructureIntervalMs();
+            String scanKey = autoSyncScanKey(ctx);
+            Long lastScan = autoSyncScannedAt.get(scanKey);
+            if (scanInterval <= 0 || lastScan == null || scanNow - lastScan >= scanInterval) {
+                autoSync.reconcile(ctx.getProject(), ctx.getConfig(),
+                        ctx.getSourceReader().listTableNames(sourceConn, ctx.getSourceSchema()),
+                        name -> {
+                            try {
+                                TableMeta table = ctx.getSourceReader()
+                                        .readTable(sourceConn, ctx.getSourceSchema(), name);
+                                return table != null && table.hasPrimaryKey();
+                            } catch (SQLException e) {
+                                // Throwing lets AutoSyncService skip this candidate without
+                                // permanently ignoring it; the next cycle retries.
+                                throw new IllegalStateException("cannot read metadata for " + name
+                                        + ": " + e.getMessage(), e);
+                            }
+                        });
+                autoSyncScannedAt.put(scanKey, scanNow);
+                if (autoSyncScannedAt.size() > 256) {
+                    long keepMs = Math.max(scanInterval > 0 ? scanInterval * 4 : 0L, 300_000L);
+                    autoSyncScannedAt.entrySet().removeIf(e -> scanNow - e.getValue() > keepMs);
+                }
+            }
         }
         List<String> tables;
         List<String> views;
@@ -2485,6 +2511,7 @@ public class SyncEngine {
         warnedOversizedFullCompare.removeIf(key -> key.startsWith(prefix));
         warnedDeletionSkips.removeIf(key -> key.startsWith(prefix));
         sourceMetaCache.remove(projectId);
+        autoSyncScannedAt.keySet().removeIf(key -> key.startsWith(projectId + "|"));
         rowAuditRotation.remove(projectId);
         rowAuditThisCycle.remove(projectId);
         structureSync.evictProject(projectId);

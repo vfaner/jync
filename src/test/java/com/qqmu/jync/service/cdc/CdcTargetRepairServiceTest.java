@@ -215,6 +215,28 @@ class CdcTargetRepairServiceTest {
     }
 
     @Test
+    void aFreshConsumerRunClearsTheRepairBudgetImmediately() throws Exception {
+        properties.getCdc().setTargetTableRepairMaxAttempts(1);
+        doAnswer(inv -> {
+            createTable(targetConn, "ORDERS");
+            createTable(targetConn, "CUSTOMERS");
+            return new SyncResult();
+        }).when(engine).runCycle(any());
+
+        assertThat(service.repair(ctx(), missing("ORDERS")).status())
+                .isEqualTo(CdcTargetRepairService.Status.REPAIRED);
+        assertThat(service.repair(ctx(), missing("ORDERS")).status())
+                .isEqualTo(CdcTargetRepairService.Status.CAP_REACHED);
+
+        // A human restart must get a fresh budget immediately, unlike a post-commit reset
+        // which stays quiet inside the reset window to prevent repair/commit flapping.
+        service.clearAttempts(PROJECT_ID);
+        assertThat(service.repair(ctx(), missing("ORDERS")).status())
+                .isEqualTo(CdcTargetRepairService.Status.REPAIRED);
+        verify(engine, org.mockito.Mockito.times(2)).runCycle(any());
+    }
+
+    @Test
     void aDeferredRepairIsNotAFailureAndDoesNotSpendTheAttemptBudget() throws Exception {
         properties.getCdc().setTargetTableRepairMaxAttempts(1);
         when(engine.runCycle(any())).thenAnswer(inv -> {

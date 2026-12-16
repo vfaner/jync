@@ -269,7 +269,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             // releases the daemon lease.
             taskStore.markCdcRunning(projectId);
             if (targetRepair != null) {
-                targetRepair.resetAttempts(projectId);
+                targetRepair.clearAttempts(projectId);
             }
             CdcPosition position = positionStore.find(projectId).orElse(null);
             if (position == null || !Boolean.TRUE.equals(position.isBaselineDone())) {

@@ -7,6 +7,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import jakarta.annotation.PreDestroy;
@@ -85,6 +87,14 @@ public class SyncTaskRunner {
         thread.setDaemon(true);
         return thread;
     });
+
+    /** Delays queued retries without parking a worker thread in Thread.sleep. */
+    private final ScheduledExecutorService rerunScheduler =
+            Executors.newSingleThreadScheduledExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "jync-rerun-scheduler");
+                thread.setDaemon(true);
+                return thread;
+            });
 
     /**
      * Per-project stop generation. {@link #requestStop} bumps it; a cycle captures the value
@@ -264,23 +274,28 @@ public class SyncTaskRunner {
      * delay keeps a database lock held by another instance from turning into a busy retry.
      */
     private void scheduleRerun(Long projectId, long delayMs) {
-        if (rerunExecutor.isShutdown()) {
+        if (rerunExecutor.isShutdown() || rerunScheduler.isShutdown()) {
             return;
         }
+        Runnable submit = () -> {
+            if (rerunExecutor.isShutdown()) {
+                return;
+            }
+            try {
+                rerunExecutor.execute(() -> runClaimedRerun(projectId));
+            } catch (RejectedExecutionException e) {
+                log.debug("Queued rerun for project {} was not accepted by the executor",
+                        projectId);
+            }
+        };
         try {
-            rerunExecutor.submit(() -> {
-                if (delayMs > 0) {
-                    try {
-                        Thread.sleep(delayMs);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        return;
-                    }
-                }
-                runClaimedRerun(projectId);
-            });
+            if (delayMs > 0) {
+                rerunScheduler.schedule(submit, delayMs, TimeUnit.MILLISECONDS);
+            } else {
+                submit.run();
+            }
         } catch (RejectedExecutionException e) {
-            log.debug("Queued rerun for project {} was not accepted by the executor", projectId);
+            log.debug("Queued rerun for project {} was not accepted by the scheduler", projectId);
         }
     }
 
@@ -419,6 +434,7 @@ public class SyncTaskRunner {
 
     @PreDestroy
     void shutdownRerunExecutor() {
+        rerunScheduler.shutdownNow();
         rerunExecutor.shutdown();
     }
 

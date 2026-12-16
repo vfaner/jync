@@ -87,12 +87,25 @@ public class EtlProgressStore {
             if (progress == null) {
                 return;
             }
+            updateTask(taskId, progress.getBatchId(), rowsRead, rowsWritten);
+        } catch (RuntimeException e) {
+            warn("update task " + taskId, e);
+        }
+    }
+
+    /**
+     * Progress callback where the caller already knows the member's batch id (from the task
+     * row it just loaded): skips the findById that otherwise ran on every progress tick.
+     */
+    public void updateTask(Long taskId, Long batchId, long rowsRead, long rowsWritten) {
+        try {
+            String key = "task:" + taskId;
             Instant now = Instant.now();
             // Narrow updates: a full-entity merge would overwrite a cancel request written
-            // by another node between this read and save.
-            repository.updateTaskCounters(progress.getProgressKey(), rowsRead, rowsWritten, now);
-            if (progress.getBatchId() != null) {
-                repository.updateBatchCurrent("batch:" + progress.getBatchId(), taskId,
+            // by another node between the read and save.
+            int updated = repository.updateTaskCounters(key, rowsRead, rowsWritten, now);
+            if (updated > 0 && batchId != null) {
+                repository.updateBatchCurrent("batch:" + batchId, taskId,
                         rowsRead, rowsWritten, now);
             }
         } catch (RuntimeException e) {

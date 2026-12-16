@@ -10,6 +10,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import jakarta.annotation.PreDestroy;
 
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -62,7 +68,39 @@ public class PgSlotMaintenanceService {
     /** Projects whose slot was already released by this sweep; retried best-effort if source was down. */
     private final Set<Long> released = ConcurrentHashMap.newKeySet();
 
+    /** Sweep opens source connections one by one; run it off the shared scheduler threads. */
+    private final ExecutorService sweepExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "jync-pg-slot-maintenance");
+        t.setDaemon(true);
+        return t;
+    });
+    private final AtomicBoolean sweepRunning = new AtomicBoolean();
+
     @Scheduled(initialDelay = 5 * 60_000L, fixedDelay = 60 * 60_000L)
+    public void sweepScheduled() {
+        if (!sweepRunning.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            sweepExecutor.execute(() -> {
+                try {
+                    sweep();
+                } catch (RuntimeException e) {
+                    log.warn("PG slot maintenance sweep failed: {}", e.getMessage());
+                } finally {
+                    sweepRunning.set(false);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            sweepRunning.set(false);
+        }
+    }
+
+    @PreDestroy
+    void shutdownSweepExecutor() {
+        sweepExecutor.shutdownNow();
+    }
+
     public void sweep() {
         try {
             releaseDisabledSlots();

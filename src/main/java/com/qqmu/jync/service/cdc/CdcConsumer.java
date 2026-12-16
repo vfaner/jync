@@ -249,7 +249,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             // releases the lease handle, not kill the thread with an open lock.
             taskStore.markCdcRunning(projectId);
             if (targetRepair != null) {
-                targetRepair.resetAttempts(projectId);
+                targetRepair.clearAttempts(projectId);
             }
             startGroupTimer();
             // The stop line alone reads like a crash loop on the change log: every restart

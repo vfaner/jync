@@ -74,7 +74,10 @@ public class SyncLockService {
     private static final ScheduledExecutorService WATCHDOG = createWatchdog();
 
     private static ScheduledExecutorService createWatchdog() {
-        ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(2, runnable -> {
+        // Four daemon threads: each held lease (all long-lived CDC consumers included) has
+        // its own renewal task doing a synchronous metadata UPDATE; two threads queued
+        // renewals behind each other on slow metadata stores and risked false lease expiry.
+        ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(4, runnable -> {
             Thread thread = new Thread(runnable, "jync-lock-watchdog");
             thread.setDaemon(true);
             return thread;

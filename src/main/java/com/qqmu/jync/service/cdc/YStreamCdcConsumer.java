@@ -243,7 +243,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
             // releases the daemon lease.
             taskStore.markCdcRunning(projectId);
             if (targetRepair != null) {
-                targetRepair.resetAttempts(projectId);
+                targetRepair.clearAttempts(projectId);
             }
             Outcome outcome = prepare(projectId);
             activeServiceName = outcome.serviceName();

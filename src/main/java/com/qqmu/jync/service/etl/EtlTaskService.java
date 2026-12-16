@@ -590,7 +590,7 @@ public class EtlTaskService {
                         result = kafkaEtlRunner.run(task, source, task.getTargetDbId(),
                                 connections,
                                 (rowsRead, rowsWritten) ->
-                                        progressStore.updateTask(id, rowsRead, rowsWritten),
+                                        progressStore.updateTask(id, task.getBatchId(), rowsRead, rowsWritten),
                                 control);
                     } else {
                         DatabaseConfig target = databaseConfigService.findById(
@@ -599,7 +599,7 @@ public class EtlTaskService {
                                         new IllegalArgumentException("error.etl.target.missing"));
                         result = runner.run(task, source, target, connections,
                                 (rowsRead, rowsWritten) ->
-                                        progressStore.updateTask(id, rowsRead, rowsWritten),
+                                        progressStore.updateTask(id, task.getBatchId(), rowsRead, rowsWritten),
                                 control, () -> !guard.isTaskLeaseLost(id));
                     }
                 } catch (IllegalArgumentException e) {

@@ -45,9 +45,9 @@ public class SyncLockStore {
         if (updated > 0) {
             return true;
         }
-        if (taskRepository.findByProjectId(projectId).isEmpty()) {
-            log.warn("No sync task row exists for project {}; cannot acquire its lock", projectId);
-        }
+        // Another owner holds the row (or no task row exists yet). Do not issue an extra
+        // SELECT here to tell them apart: passive cluster nodes take this path on every
+        // supervise/reconcile tick, and the caller ensures the task row beforehand.
         return false;
     }
 

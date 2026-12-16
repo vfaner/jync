@@ -215,7 +215,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
             // A fresh consumer run starts a fresh repair budget: the cause a previous run
             // could not clear deserves another look now that a human restarted the project.
             if (targetRepair != null) {
-                targetRepair.resetAttempts(projectId);
+                targetRepair.clearAttempts(projectId);
             }
             CdcPosition position = positionStore.find(projectId).orElse(null);
             if (position == null || !Boolean.TRUE.equals(position.isBaselineDone())) {

@@ -33,7 +33,7 @@ class EtlRunControlTest {
         progress.setRunToken(handle.runToken());
         progress.setCancelRequestedAt(Instant.now());
         progress.setCancelReason("error.etl.cancelled");
-        when(repository.findById("task:7")).thenReturn(Optional.of(progress));
+        when(repository.findAllById(java.util.List.of("task:7"))).thenReturn(java.util.List.of(progress));
 
         control.observeSharedCancellations();
 
@@ -49,7 +49,7 @@ class EtlRunControlTest {
         progress.setProgressKey("task:7");
         progress.setRunToken("older-token");
         progress.setCancelRequestedAt(Instant.now());
-        when(repository.findById("task:7")).thenReturn(Optional.of(progress));
+        when(repository.findAllById(java.util.List.of("task:7"))).thenReturn(java.util.List.of(progress));
 
         control.observeSharedCancellations();
 

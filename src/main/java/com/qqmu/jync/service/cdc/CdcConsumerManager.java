@@ -6,6 +6,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -20,6 +24,7 @@ import com.qqmu.jync.model.ChangeType;
 import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.model.SyncTargetKind;
+import com.qqmu.jync.model.SyncTask;
 import com.qqmu.jync.model.TaskStatus;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.repository.SyncTaskRepository;
@@ -194,6 +199,18 @@ public class CdcConsumerManager {
     private final Map<Long, Long> stopGenerations = new ConcurrentHashMap<>();
 
     /**
+     * Supervision runs on its own daemon thread: ensureStarted builds endpoint connections
+     * and ensureStopped joins consumers, which must not occupy the shared Spring scheduler
+     * threads that also drive ETL control, log pruning and alert evaluation.
+     */
+    private final ExecutorService supervisorExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "jync-cdc-supervise");
+        t.setDaemon(true);
+        return t;
+    });
+    private final AtomicBoolean supervisorRunning = new AtomicBoolean();
+
+    /**
      * Projects already warned about while parked in ERROR. {@link #supervise} re-asks every
      * tick, so without this the same WARN repeats every 10 s for as long as the project stays
      * parked (thousands of identical lines a day, hiding real ones). The warning marks a
@@ -360,8 +377,9 @@ public class CdcConsumerManager {
         // zero rows and the consumer would silently never start — a restored CDC project
         // looks configured but never resumes. Idempotent for the normal paths, where the
         // scheduler already created the row. Runs outside the monitor: it touches the DB.
+        SyncTask ensuredTask = null;
         try {
-            taskStore.ensureTask(project);
+            ensuredTask = taskStore.ensureTask(project);
         } catch (RuntimeException e) {
             log.warn("Could not ensure the sync-task row for CDC project {}: {}",
                     projectId, e.getMessage());
@@ -381,7 +399,7 @@ public class CdcConsumerManager {
                 // 会让新引擎永远起不来,整条流还停在旧策略上。
                 return;
             }
-            if (hasErrorHat(projectId)) {
+            if (hasErrorHat(projectId, ensuredTask)) {
                 if (parkedWarned.add(projectId)) {
                     log.warn("CDC project {} is parked in ERROR; not starting a consumer"
                             + " (rebuild the baseline to resume)", projectId);
@@ -587,6 +605,7 @@ public class CdcConsumerManager {
             drained = true;
             projects = new ArrayList<>(registry.keySet());
         }
+        supervisorExecutor.shutdown();
         // One shared budget, like onShutdown. Otherwise N projects could each wait the
         // full shutdown-wait plus the interrupt grace and overrun a preStop window.
         long deadline = System.currentTimeMillis() + Math.max(0L, properties.getShutdownWaitMs())
@@ -630,6 +649,9 @@ public class CdcConsumerManager {
                 budgetEscalation.clear(projectId);
             }
             registration = registry.remove(projectId);
+        }
+        if (targetRepair != null) {
+            targetRepair.clearAttempts(projectId);
         }
         if (registration == null) {
             return;                                              // 本节点没有该消费者
@@ -728,6 +750,28 @@ public class CdcConsumerManager {
      * thread can run while the startup runners are still working.
      */
     @Scheduled(fixedDelayString = "${sync.cdc.supervise-interval-ms:10000}")
+    public void superviseScheduled() {
+        if (!ready || shuttingDown || drained) {
+            return;
+        }
+        if (!supervisorRunning.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            supervisorExecutor.execute(() -> {
+                try {
+                    supervise();
+                } catch (RuntimeException e) {
+                    log.warn("CDC supervise tick failed: {}", e.toString());
+                } finally {
+                    supervisorRunning.set(false);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            supervisorRunning.set(false);
+        }
+    }
+
     public void supervise() {
         if (!ready || shuttingDown || drained) {
             return;
@@ -823,6 +867,7 @@ public class CdcConsumerManager {
             shuttingDown = true;
             consumers = new java.util.LinkedHashMap<>(registry);
         }
+        supervisorExecutor.shutdown();
         if (consumers.isEmpty()) {
             return;
         }
@@ -859,7 +904,10 @@ public class CdcConsumerManager {
     }
 
     /** The B7 ERROR hat: a fatally parked project must not be auto-restarted anywhere. */
-    private boolean hasErrorHat(Long projectId) {
+    private boolean hasErrorHat(Long projectId, SyncTask ensuredTask) {
+        if (ensuredTask != null) {
+            return ensuredTask.getStatus() == TaskStatus.ERROR;
+        }
         return taskRepository.findByProjectId(projectId)
                 .map(task -> task.getStatus() == TaskStatus.ERROR)
                 .orElse(false);

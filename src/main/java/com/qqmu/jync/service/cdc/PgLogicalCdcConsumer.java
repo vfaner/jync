@@ -452,7 +452,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             // lease, so the project stayed wedged until a process restart.
             taskStore.markCdcRunning(projectId);
             if (targetRepair != null) {
-                targetRepair.resetAttempts(projectId);
+                targetRepair.clearAttempts(projectId);
             }
             // Validates sync.cdc.pg.slot-prefix (P2-10) and throws for anything PG would
             // reject; a bad prefix must park the project with a visible failure, not leak

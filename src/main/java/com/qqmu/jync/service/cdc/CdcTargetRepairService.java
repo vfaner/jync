@@ -242,6 +242,20 @@ public class CdcTargetRepairService {
         }
     }
 
+    /**
+     * Drops every repair-budget entry of one project unconditionally. Called on a fresh
+     * consumer run (a human restart after CAP_REACHED must actually get a new budget even
+     * inside the quiet window — resetAttempts' quiet rule is only for post-commit resets).
+     */
+    public void clearAttempts(Long projectId) {
+        if (projectId == null) {
+            return;
+        }
+        String prefix = projectId + ":";
+        attempts.keySet().removeIf(key -> key.startsWith(prefix));
+        lastRepairAt.keySet().removeIf(key -> key.startsWith(prefix));
+    }
+
     /** 只重置某一个目标的预算；多目标项目里由该目标自己的成功提交调用。 */
     public void resetAttempts(Long projectId, Long targetDbId) {
         if (projectId != null) {

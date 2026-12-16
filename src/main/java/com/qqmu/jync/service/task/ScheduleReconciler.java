@@ -1,6 +1,12 @@
 package com.qqmu.jync.service.task;
 
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import jakarta.annotation.PreDestroy;
 
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -46,6 +52,19 @@ public class ScheduleReconciler {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.kafka.RocketMqSourceManager rocketMqSourceManager;
 
+    /** Dedicated daemon executor: reconcile can call ensureStarted/Stopped and connect/join. */
+    private final ExecutorService reconcileExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "jync-schedule-reconcile");
+        t.setDaemon(true);
+        return t;
+    });
+    private final AtomicBoolean reconcileRunning = new AtomicBoolean();
+
+    @PreDestroy
+    void shutdownReconcileExecutor() {
+        reconcileExecutor.shutdownNow();
+    }
+
     public ScheduleReconciler(ProjectRepository projectRepository, SyncScheduler scheduler,
                               CdcConsumerManager cdcManager, SyncTaskRunner taskRunner) {
         this.projectRepository = projectRepository;
@@ -56,6 +75,25 @@ public class ScheduleReconciler {
 
     /** Fixed delay, and the first tick lands one interval after startup — SyncBootstrap owns startup. */
     @Scheduled(fixedDelayString = "${sync.reconcile-interval-ms:30000}")
+    public void reconcileScheduled() {
+        if (!reconcileRunning.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            reconcileExecutor.execute(() -> {
+                try {
+                    reconcile();
+                } catch (RuntimeException e) {
+                    log.warn("Schedule reconciliation tick failed: {}", e.toString());
+                } finally {
+                    reconcileRunning.set(false);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            reconcileRunning.set(false);
+        }
+    }
+
     public void reconcile() {
         List<Project> projects;
         try {
