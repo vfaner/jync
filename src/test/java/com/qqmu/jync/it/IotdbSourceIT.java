@@ -32,6 +32,7 @@ import org.testcontainers.utility.DockerImageName;
 
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.dto.SyncResult;
+import com.qqmu.jync.dto.TablePreview;
 import com.qqmu.jync.dto.TableContentAudit;
 import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
@@ -52,6 +53,7 @@ import com.qqmu.jync.service.metadata.MetadataReader;
 import com.qqmu.jync.service.metadata.MetadataReaderFactory;
 import com.qqmu.jync.service.sync.ContentAuditRunner;
 import com.qqmu.jync.service.sync.SyncEngine;
+import com.qqmu.jync.service.TablePreviewService;
 import com.qqmu.jync.service.task.SyncContextFactory;
 import com.qqmu.jync.util.CryptoUtil;
 
@@ -126,6 +128,7 @@ class IotdbSourceIT {
     @Autowired private SyncContextFactory contextFactory;
     @Autowired private SyncEngine syncEngine;
     @Autowired private ContentAuditRunner contentAuditRunner;
+    @Autowired private TablePreviewService tablePreviewService;
     @Autowired private MetadataReaderFactory readerFactory;
     @Autowired private EtlSourceFactory etlSourceFactory;
     @Autowired private CryptoUtil cryptoUtil;
@@ -229,6 +232,7 @@ class IotdbSourceIT {
 
         MetadataReader reader = readerFactory.forType(DatabaseType.IOTDB);
         try (Connection conn = sourceConnection()) {
+            assertThat(reader.resolveDefaultSchema(conn)).isEqualTo(SOURCE_DB);
             assertThat(reader.listTableNames(conn, SOURCE_DB))
                     .contains(META_TABLE)
                     .doesNotContain("information_schema");
@@ -506,6 +510,12 @@ class IotdbSourceIT {
             assertThat(rs.getBytes(11)).containsExactly(0x00, (byte) 0xFF);
         }
 
+        TablePreview preview = tablePreviewService.preview(project.getId(), "edge_types",
+                TablePreviewService.Side.SOURCE);
+        assertThat(preview.rows()).hasSize(2);
+        assertThat(preview.rows().get(0).get(0)).isEqualTo("2026-01-02 00:00:00.0");
+        assertThat(preview.rows().get(1)).contains("dev-2");
+
         DatabaseConfig config = new DatabaseConfig();
         config.setType(DatabaseType.IOTDB);
         config.setHost(IOTDB.getHost());
@@ -514,7 +524,7 @@ class IotdbSourceIT {
         config.setSchemaName(SOURCE_DB);
         config.setUsername(USER);
         EtlTask task = new EtlTask();
-        task.setSourceSql("SELECT site, d, seen, time FROM edge_types ORDER BY time, site");
+        task.setSourceSql("SELECT site, d, seen, time, f FROM edge_types ORDER BY time, site");
         task.setWriteMode(EtlWriteMode.APPEND);
         try (EtlSource source = etlSourceFactory.open(config, cfg ->
                 DriverManager.getConnection(
@@ -524,10 +534,10 @@ class IotdbSourceIT {
              EtlSourceCursor cursor = source.query(task, null)) {
             EtlSourceProbe probe = source.probe(task, 10);
             assertThat(probe.columns()).extracting(EtlSourceColumn::name)
-                    .containsExactly("site", "d", "seen", "time");
+                    .containsExactly("site", "d", "seen", "time", "f");
             assertThat(cursor.columns()).extracting(EtlSourceColumn::jdbcType)
                     .containsExactly(Types.VARCHAR, Types.DOUBLE, Types.TIMESTAMP,
-                            Types.TIMESTAMP);
+                            Types.TIMESTAMP, Types.REAL);
             assertThat(cursor.next()).isTrue();
             assertThat(cursor.getObject(1)).isEqualTo("设备😀");
             assertThat(cursor.getObject(2)).isNull();
@@ -654,6 +664,38 @@ class IotdbSourceIT {
                     "2026-01-05 00:00:02.0|north|2.0",
                     "2026-01-05 00:00:03.0|south|3.0");
         }
+    }
+
+    @Test
+    void stringAndNumericCursorsSupportIncrementalWindows() throws Exception {
+        createSourceDatabase();
+        source("DROP TABLE IF EXISTS str_cur",
+                "CREATE TABLE str_cur (time TIMESTAMP TIME, site STRING TAG,"
+                        + " val DOUBLE FIELD, label STRING FIELD)",
+                "INSERT INTO str_cur (time, site, val, label) VALUES "
+                        + "('2026-01-07T00:00:01', 'north', 1.0, 'a-row')");
+        Project strProject = savedProject("str-cursor-it", "str_cur", "label", false);
+        SyncResult strFirst = syncEngine.runCycle(contextFactory.build(strProject, "it-lock", null));
+        assertThat(strFirst.isSuccess()).as("字符串游标首轮错误: %s", strFirst.getErrors()).isTrue();
+        source("INSERT INTO str_cur (time, site, val, label) VALUES "
+                + "('2026-01-07T00:00:02', 'north', 2.0, 'b-row')");
+        SyncResult strSecond = syncEngine.runCycle(contextFactory.build(strProject, "it-lock", null));
+        assertThat(strSecond.isSuccess()).as("字符串游标增量错误: %s", strSecond.getErrors()).isTrue();
+        assertThat(targetRowCount("str_cur")).isEqualTo(2);
+
+        source("DROP TABLE IF EXISTS num_cur",
+                "CREATE TABLE num_cur (time TIMESTAMP TIME, site STRING TAG,"
+                        + " val INT64 FIELD, name STRING FIELD)",
+                "INSERT INTO num_cur (time, site, val, name) VALUES "
+                        + "('2026-01-07T00:00:01', 'north', 10, 'n1')");
+        Project numProject = savedProject("num-cursor-it", "num_cur", "val", false);
+        SyncResult numFirst = syncEngine.runCycle(contextFactory.build(numProject, "it-lock", null));
+        assertThat(numFirst.isSuccess()).as("数值游标首轮错误: %s", numFirst.getErrors()).isTrue();
+        source("INSERT INTO num_cur (time, site, val, name) VALUES "
+                + "('2026-01-07T00:00:02', 'north', 20, 'n2')");
+        SyncResult numSecond = syncEngine.runCycle(contextFactory.build(numProject, "it-lock", null));
+        assertThat(numSecond.isSuccess()).as("数值游标增量错误: %s", numSecond.getErrors()).isTrue();
+        assertThat(targetRowCount("num_cur")).isEqualTo(2);
     }
 
     private void createSourceDatabase() throws Exception {

@@ -37,7 +37,7 @@ final class JdbcEtlSourceCursor implements EtlSourceCursor {
         this.resultSet = resultSet;
         this.sourceType = sourceType;
         ResultSetMetaData meta = resultSet.getMetaData();
-        this.columns = columns(meta);
+        this.columns = columns(meta, sourceType);
         // Resolved once per task, like the sync reader's RowReadPlan: the vendor-type
         // check is a function of the column, and running it per cell would allocate an
         // upper-cased type name on every value.
@@ -51,7 +51,8 @@ final class JdbcEtlSourceCursor implements EtlSourceCursor {
         this.resumeKeyIndex = resumeKeyIndex(resultSet, task, resumable);
     }
 
-    private static List<EtlSourceColumn> columns(ResultSetMetaData meta) throws SQLException {
+    private static List<EtlSourceColumn> columns(ResultSetMetaData meta, DatabaseType sourceType)
+            throws SQLException {
         List<EtlSourceColumn> columns = new ArrayList<>();
         // Unquoted identifiers fold, so two labels that differ only in case name the same
         // target column and the INSERT cannot carry both. Refusing here is before the runner
@@ -74,7 +75,11 @@ final class JdbcEtlSourceCursor implements EtlSourceCursor {
             } catch (SQLException e) {
                 nullable = true;
             }
-            columns.add(new EtlSourceColumn(label, meta.getColumnType(i),
+            int jdbcType = meta.getColumnType(i);
+            if (sourceType == DatabaseType.IOTDB) {
+                jdbcType = com.qqmu.jync.service.iotdb.IotdbJdbcSupport.normalizeJdbcType(jdbcType);
+            }
+            columns.add(new EtlSourceColumn(label, jdbcType,
                     meta.getColumnTypeName(i), precision > 0 ? precision : null,
                     scale >= 0 ? scale : null, nullable));
         }

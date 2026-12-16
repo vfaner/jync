@@ -159,6 +159,10 @@ public final class FanoutBaselineService {
                               EventTransport transport, String baselineRun) throws Exception {
         String sql = "SELECT * FROM " + sourceCtx.getSourceDialect()
                 .qualify(sourceCtx.getSourceSchema(), table.getName());
+        // IoTDB TAGs are nullable but form the composite key; fail with table/column name
+        // instead of publishing a snapshot that silently omits NULL-TAG rows.
+        sourceCtx.getSourceDialect().validateSourceTableData(sourceConn,
+                sourceCtx.getSourceSchema(), table);
         long rows = 0;
         com.qqmu.jync.service.converter.SqlDialect dialect = sourceCtx.getSourceDialect();
         // A streamed read, exactly like the single-target full load: with autocommit on the

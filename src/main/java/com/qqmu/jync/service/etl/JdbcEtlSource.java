@@ -140,7 +140,7 @@ final class JdbcEtlSource implements EtlSource {
             }
             EtlSourceProbe probe;
             try (ResultSet resultSet = statement.executeQuery(probeSql)) {
-                probe = probe(resultSet, task);
+                probe = probe(resultSet, task, config == null ? null : config.effectiveType());
             }
             if (resumable(task) && probe.resumeKeyIndex() > 0) {
                 List<EtlSourceIssue> issues = new ArrayList<>(probe.issues());
@@ -175,7 +175,8 @@ final class JdbcEtlSource implements EtlSource {
         }
     }
 
-    private static EtlSourceProbe probe(ResultSet resultSet, EtlTask task) throws SQLException {
+    private static EtlSourceProbe probe(ResultSet resultSet, EtlTask task, DatabaseType sourceType)
+            throws SQLException {
         java.sql.ResultSetMetaData meta = resultSet.getMetaData();
         int count = meta.getColumnCount();
         List<EtlSourceColumn> columns = new ArrayList<>();
@@ -197,7 +198,7 @@ final class JdbcEtlSource implements EtlSource {
                         "etl.precheck.column.duplicate", label));
                 continue;
             }
-            columns.add(column(meta, i, label));
+            columns.add(column(meta, i, label, sourceType));
         }
         issues.add(new EtlSourceIssue(EtlPrecheckResult.Level.OK,
                 "etl.precheck.source.ok", String.valueOf(count)));
@@ -251,7 +252,8 @@ final class JdbcEtlSource implements EtlSource {
         return message == null || message.isBlank() ? e.getClass().getSimpleName() : message;
     }
 
-    private static EtlSourceColumn column(java.sql.ResultSetMetaData meta, int index, String label)
+    private static EtlSourceColumn column(java.sql.ResultSetMetaData meta, int index,
+                                          String label, DatabaseType sourceType)
             throws SQLException {
         int precision = meta.getPrecision(index);
         int scale = meta.getScale(index);
@@ -261,7 +263,11 @@ final class JdbcEtlSource implements EtlSource {
         } catch (SQLException e) {
             nullable = true;
         }
-        return new EtlSourceColumn(label, meta.getColumnType(index), meta.getColumnTypeName(index),
+        int jdbcType = meta.getColumnType(index);
+        if (sourceType == DatabaseType.IOTDB) {
+            jdbcType = IotdbJdbcSupport.normalizeJdbcType(jdbcType);
+        }
+        return new EtlSourceColumn(label, jdbcType, meta.getColumnTypeName(index),
                 precision > 0 ? precision : null, scale >= 0 ? scale : null, nullable);
     }
 

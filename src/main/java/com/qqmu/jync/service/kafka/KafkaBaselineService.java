@@ -170,6 +170,9 @@ public class KafkaBaselineService {
                 : KafkaTopics.resolve(target.getTopicTemplate(), ctx.getProject().getId(),
                         ctx.getSourceSchema(), sourceName);
         List<String> pkColumns = table.getPrimaryKeys();
+        // IoTDB TAGs are nullable but form the composite key; the keyset walk can skip a
+        // NULL-TAG row, so prove none exists before publishing the snapshot.
+        ctx.getSourceDialect().validateSourceTableData(conn, ctx.getSourceSchema(), table);
         ColumnCleanser cleanser = ColumnCleanser.forTable(ctx.getConfig(), sourceName);
         com.qqmu.jync.service.cdc.CdcTableBinding binding = binding(table, ctx, sourceName);
         List<Object> lastPk = null;

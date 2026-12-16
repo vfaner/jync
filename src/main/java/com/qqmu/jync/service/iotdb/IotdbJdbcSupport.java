@@ -305,6 +305,16 @@ public final class IotdbJdbcSupport {
         return "'" + text.replace("'", "''") + "'";
     }
 
+    /**
+     * Maps the driver's result-set type code onto the type Jync's IoTDB metadata reader
+     * uses. The driver reports FLOAT (6) for IoTDB's 32-bit FLOAT, while the reader maps it
+     * to Types.REAL so targets use REAL/float4 instead of widening to DOUBLE; ETL probes and
+     * cursors read result metadata directly, so they apply the same normalization here.
+     */
+    public static int normalizeJdbcType(int jdbcType) {
+        return jdbcType == java.sql.Types.FLOAT ? java.sql.Types.REAL : jdbcType;
+    }
+
     public static String nullKeyMessage(String table, String column) {
         return "Apache IoTDB table \"" + table + "\" has a NULL TAG in key column \"" + column
                 + "\"; TAG columns form the device identity and cannot be stored as a NULL"
