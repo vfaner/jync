@@ -434,14 +434,16 @@ public class DatabaseConfigService {
                     throw new IllegalArgumentException("error.connection.host.required");
                 }
             }
-            if (type == DatabaseType.TDENGINE
+            if ((type == DatabaseType.TDENGINE || type == DatabaseType.IOTDB)
                     && (config.getDatabaseName() == null || config.getDatabaseName().isBlank())
                     && (config.getCustomUrl() == null || config.getCustomUrl().isBlank())) {
-                // A blank database still opens the connection, but SELECT DATABASE() then
-                // answers nothing and the metadata reader cannot qualify a single object;
+                // A blank database still opens the connection, but the metadata reader then
+                // has no current database to qualify a single object with (TDengine's
+                // SELECT DATABASE() and IoTDB's SHOW CURRENT_DATABASE both answer nothing);
                 // failing here beats failing on the first sync.
-                throw new IllegalArgumentException(
-                        "error.connection.tdengine.database.required");
+                throw new IllegalArgumentException(type == DatabaseType.TDENGINE
+                        ? "error.connection.tdengine.database.required"
+                        : "error.connection.iotdb.database.required");
             }
             // GBase / Oscar and any future preset without a bundled driver must bring a jar,
             // otherwise the failure surfaces much later in English at sync time.

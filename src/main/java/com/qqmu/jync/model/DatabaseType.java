@@ -341,6 +341,19 @@ public enum DatabaseType {
             6041, DialectFamily.GENERIC),
 
     /**
+     * Apache IoTDB 2.0 through its official JDBC driver on the RPC port (6667). GENERIC: the
+     * table model's (time, TAG) identity, INSERT-as-upsert and absence of transactions belong
+     * to no relational family, so the preset takes part in real-time sync as a polling source
+     * only and is not an ETL target yet. The JDBC URL pins {@code sql_dialect=table}; the
+     * tree model is not covered. The all-in-one {@code iotdb-jdbc-2.0.10-jar-with-dependencies.jar}
+     * (about 22.8 MB, bundling Thrift and friends) is supplied by the user and never shipped
+     * in the distribution.
+     */
+    IOTDB("db.type.IOTDB", "org.apache.iotdb.jdbc.IoTDBDriver",
+            "jdbc:iotdb://%s:%d/%s?sql_dialect=table",
+            6667, DialectFamily.GENERIC),
+
+    /**
      * Elasticsearch SQL, read-only by nature: the X-Pack SQL JDBC driver answers queries but
      * cannot INSERT, so this connection is an ETL <em>source</em>. The endpoint has no
      * database name — the third format argument is not part of the template, and
@@ -436,7 +449,8 @@ public enum DatabaseType {
             Map.entry(IMPALA, "ImpalaJDBC42.jar"),
             Map.entry(ELASTICSEARCH, "x-pack-sql-jdbc-7.17.22.jar"),
             Map.entry(MONGODB, "mongodb-jdbc-4.0.3-all.jar"),
-            Map.entry(TDENGINE, "taos-jdbcdriver-3.10.0-dist.jar"));
+            Map.entry(TDENGINE, "taos-jdbcdriver-3.10.0-dist.jar"),
+            Map.entry(IOTDB, "iotdb-jdbc-2.0.10-jar-with-dependencies.jar"));
 
     /** Recommended vendor jar file name, or {@code null} when the driver is bundled. */
     public String driverJarHint() {
@@ -469,7 +483,7 @@ public enum DatabaseType {
      */
     private static final Set<DatabaseType> POLLING_ONLY_SOURCES =
             Collections.unmodifiableSet(EnumSet.of(
-                    DORIS, CLICKHOUSE, HIVE, IMPALA, TDENGINE, ELASTICSEARCH, MONGODB));
+                    DORIS, CLICKHOUSE, HIVE, IMPALA, TDENGINE, IOTDB, ELASTICSEARCH, MONGODB));
 
     DatabaseType(String messageKey, String driverClassName, String urlTemplate,
                  int defaultPort, DialectFamily family) {
@@ -499,7 +513,7 @@ public enum DatabaseType {
      * out of real-time projects and remain usable in ETL, where the customer supplies the
      * extraction SQL and Jync only copies rows.
      *
-     * <p>The seven {@linkplain #POLLING_ONLY_SOURCES polling-only engines} are the exception, and
+     * <p>The eight {@linkplain #POLLING_ONLY_SOURCES polling-only engines} are the exception, and
      * only as a source: reading needs nothing more than quoting and pagination, which their
      * read-only dialects supply.
      */
@@ -516,7 +530,7 @@ public enum DatabaseType {
         return family != DialectFamily.GENERIC;
     }
 
-    /** True for the seven engine presets that may only ever be a sync source. */
+    /** True for the eight engine presets that may only ever be a sync source. */
     public boolean pollingOnlySource() {
         return POLLING_ONLY_SOURCES.contains(this);
     }
@@ -536,11 +550,14 @@ public enum DatabaseType {
      * and refuse every DML statement. The native MongoDB preset is likewise source-only — the
      * ETL engine writes through JDBC and it has no JDBC endpoint at all. A task pointed at one
      * of them as its target would save cleanly and then fail on its first write, so all three
-     * are refused up front. Every other preset — including the analytic engines that are
-     * ETL-only — can at least receive writes.
+     * are refused up front. Apache IoTDB is refused for now as well: its table model has no
+     * relational CREATE TABLE / UPDATE / UPSERT forms that Jync's ETL target path emits, and
+     * the write path is deliberately out of the first read-only integration. Every other
+     * preset — including the analytic engines that are ETL-only — can at least receive writes.
      */
     public boolean supportsEtlTarget() {
-        return this != ELASTICSEARCH && this != MONGODB && this != MONGODB_NATIVE;
+        return this != ELASTICSEARCH && this != MONGODB && this != MONGODB_NATIVE
+                && this != IOTDB;
     }
 
     /**

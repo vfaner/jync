@@ -17,7 +17,7 @@
   <a href="docs/images/jync.png" target="_blank" rel="noopener"><img src="docs/images/jync.png" alt="Jync 捷同 · 异构数据库实时同步工具" width="760"></a>
 </p>
 
-Jync 是面向**信创迁移与异构数据集成**的开源同步工具：单个 jar 启动，浏览器完成建连接、选表、配调度与启动；在 **35 种数据库（另支持自定义 JDBC 类型）** 之间持续同步**结构与数据**，另有三条不走 JDBC 的专属迁移链路（Elasticsearch / OpenSearch → Easysearch、MongoDB → MongoDB、MongoDB → KingbaseES）。
+Jync 是面向**信创迁移与异构数据集成**的开源同步工具：单个 jar 启动，浏览器完成建连接、选表、配调度与启动；在 **36 种数据库（另支持自定义 JDBC 类型）** 之间持续同步**结构与数据**，另有三条不走 JDBC 的专属迁移链路（Elasticsearch / OpenSearch → Easysearch、MongoDB → MongoDB、MongoDB → KingbaseES）。
 
 自身不依赖 Kafka、Flink、ZooKeeper，也不需要编写作业代码；如需事件驱动，可把日志 CDC / ETL 结果发布到 Kafka / RocketMQ，也可以从 Kafka / RocketMQ 消费事件写入数据库或 Redis（均为可选）。Apache-2.0 协议，可完全私有化部署、内网离线运行。覆盖全量、轮询、日志 CDC、ETL 与工作流、Redis 缓存投影、Kafka / RocketMQ 事件目标与源、一源多目标分发，并提供可选 AI 运维助手。
 
@@ -105,16 +105,16 @@ AI 只做**助手**，不参与同步链路：未启用供应商时不产生任�
 
 ## 支持的数据库
 
-内置 **35 种**预设类型（含 19 种国产 / 信创库），其中 25 种驱动随包内置；下图是官网的数据库能力地图（上半部分为 JDBC 实时同步 / ETL 矩阵，底部为独立的专属迁移链路）。
+内置 **36 种**预设类型（含 19 种国产 / 信创库），其中 25 种驱动随包内置；下图是官网的数据库能力地图（上半部分为 JDBC 实时同步 / ETL 矩阵，底部为独立的专属迁移链路）。
 
 [![数据库能力地图与专属迁移链路](docs/images/jync_dbmaps.png)](https://jync.qqmu.com/database.html)
 
 - **六类日志 CDC**：MySQL binlog、Oracle LogMiner、达梦 LogMiner、PostgreSQL 系逻辑解码、SQL Server CDC、崖山 YStream。
-- **只作源的引擎**：Doris、ClickHouse、Hive、Impala、TDengine、Elasticsearch、MongoDB 没有日志 CDC，走轮询或全表比对。
+- **只作源的引擎**：Doris、ClickHouse、Hive、Impala、TDengine、Apache IoTDB（2.0 表模型）、Elasticsearch、MongoDB 没有日志 CDC，走轮询或全表比对。
 - **Redis 是同步目标**：把每一行按 CDC 投影为 JSON / HASH 缓存，支持 TTL、前缀清扫与基线重建。
 - **Kafka / RocketMQ 是事件目标，也可以作为源**：日志 CDC / ETL 按行发布 JSON 事件；MQ 源消费同样的 JSON 事件写入数据库或 Redis，目标提交后才提交消费组位点（at-least-once）。MQ → MQ 会被拒绝。
 - **自定义数据库**：JDBC URL + 驱动类名 + 驱动 jar，运行时独立类加载，可选方言家族。
-- **需自备驱动**：GBase、神通 Oscar、华为 GaussDB、SAP HANA、ClickHouse、Hive、Impala、TDengine、Elasticsearch、MongoDB 的构件不可再分发，需自备 jar。
+- **需自备驱动**：GBase、神通 Oscar、华为 GaussDB、SAP HANA、ClickHouse、Hive、Impala、TDengine、Apache IoTDB、Elasticsearch、MongoDB 的驱动未随包内置（受包体大小或版本适配影响），需自备 jar。
 
 ### CDC 前提（任务页「自检」逐项检查）
 

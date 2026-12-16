@@ -1,0 +1,96 @@
+package com.qqmu.jync.service.sync;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Timestamp;
+import java.sql.Types;
+import java.time.LocalDateTime;
+
+import org.junit.jupiter.api.Test;
+
+import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.service.converter.IotdbDialect;
+
+/**
+ * Probe-backed JDBC quirks of the IoTDB 2.0.10 driver that the source path has to absorb.
+ */
+class IotdbJdbcQuirksTest {
+
+    @Test
+    void readsTimestampsWithGetTimestampInsteadOfTheUnsupportedTypedGetter() throws Exception {
+        ResultSet rs = mock(ResultSet.class);
+        Timestamp value = Timestamp.valueOf("2026-01-01 00:00:01");
+        when(rs.getTimestamp(1)).thenReturn(value);
+
+        assertThat(JdbcRowMapper.readTemporal(rs, 1, Types.TIMESTAMP, "TIMESTAMP",
+                DatabaseType.IOTDB)).isSameAs(value);
+
+        verify(rs).getTimestamp(1);
+        verify(rs, never()).getObject(1, LocalDateTime.class);
+    }
+
+    @Test
+    void aNullTimestampFieldReturnsNullDespiteItsSentinelValue() throws Exception {
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.getTimestamp(1)).thenReturn(Timestamp.valueOf("1970-01-01 08:00:00"));
+        when(rs.wasNull()).thenReturn(true);
+
+        assertThat(JdbcRowMapper.readTemporal(rs, 1, Types.TIMESTAMP, "TIMESTAMP",
+                DatabaseType.IOTDB)).isNull();
+    }
+
+    @Test
+    void aRealEpochZeroTimestampIsKept() throws Exception {
+        ResultSet rs = mock(ResultSet.class);
+        Timestamp epoch = Timestamp.valueOf("1970-01-01 00:00:00");
+        when(rs.getTimestamp(1)).thenReturn(epoch);
+        when(rs.wasNull()).thenReturn(false);
+
+        assertThat(JdbcRowMapper.readTemporal(rs, 1, Types.TIMESTAMP, "TIMESTAMP",
+                DatabaseType.IOTDB)).isSameAs(epoch);
+    }
+
+    @Test
+    void aNullDateFieldReturnsNullDespiteItsSentinelValue() throws Exception {
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.getDate(1)).thenReturn(java.sql.Date.valueOf("0002-11-30"));
+        when(rs.wasNull()).thenReturn(true);
+
+        assertThat(JdbcRowMapper.readValue(rs, 1, Types.DATE, "DATE", DatabaseType.IOTDB))
+                .isNull();
+    }
+
+    @Test
+    void aRealEpochZeroDateIsKept() throws Exception {
+        ResultSet rs = mock(ResultSet.class);
+        java.sql.Date epoch = java.sql.Date.valueOf("1970-01-01");
+        when(rs.getDate(1)).thenReturn(epoch);
+        when(rs.wasNull()).thenReturn(false);
+
+        assertThat(JdbcRowMapper.readValue(rs, 1, Types.DATE, "DATE", DatabaseType.IOTDB))
+                .isSameAs(epoch);
+    }
+
+    @Test
+    void bindsLocalDateTimeCursorBoundsAsTimestampObjects() throws Exception {
+        PreparedStatement ps = mock(PreparedStatement.class);
+        LocalDateTime wall = LocalDateTime.of(2026, 1, 1, 0, 0, 1);
+
+        JdbcRowMapper.bindParameter(ps, 1, wall, new IotdbDialect());
+
+        verify(ps).setObject(1, Timestamp.valueOf(wall));
+        verify(ps, never()).setObject(1, wall);
+    }
+
+    @Test
+    void etlResumeKeyUsesTheSameTimestampObjectBinding() {
+        assertThat(JdbcRowMapper.bindsWallClockThroughTimestampObject(DatabaseType.IOTDB))
+                .isTrue();
+    }
+}

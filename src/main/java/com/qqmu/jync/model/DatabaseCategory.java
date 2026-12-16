@@ -40,7 +40,8 @@ public enum DatabaseCategory {
 
     ANALYTICS("db.category.analytics",
             DatabaseType.HANA, DatabaseType.DORIS, DatabaseType.CLICKHOUSE,
-            DatabaseType.HIVE, DatabaseType.IMPALA, DatabaseType.TDENGINE),
+            DatabaseType.HIVE, DatabaseType.IMPALA, DatabaseType.TDENGINE,
+            DatabaseType.IOTDB),
 
     NOSQL("db.category.nosql",
             DatabaseType.ELASTICSEARCH, DatabaseType.MONGODB, DatabaseType.MONGODB_NATIVE),

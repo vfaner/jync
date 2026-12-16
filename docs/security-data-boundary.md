@@ -16,7 +16,7 @@ Jync 是自托管单体进程：业务数据只在「源库 → Jync 进程内�
 | 配置包（手工导出） | 管理员选择的下载位置 | 用导出时输入的口令加密；勾选「包含运行状态」时会带出更多配置 |
 | 工作流脚本节点 SQL | 元数据库（明文，与 ETL 取数 SQL 同边界） | 含脚本明文的工作流 JSON 导出要求写权限且仅限自己可编辑的工作流；脚本连接每次运行前复检归属 |
 
-驱动 jar 由使用方自备（GBase、神通、GaussDB、HANA、ClickHouse、Hive、Impala、TDengine、Elasticsearch、MongoDB 等），程序不会自动下载任何构件。
+驱动 jar 由使用方自备（GBase、神通、GaussDB、HANA、ClickHouse、Hive、Impala、TDengine、Apache IoTDB、Elasticsearch、MongoDB 等），程序不会自动下载任何构件。
 
 ## 2. 出网点清单
 

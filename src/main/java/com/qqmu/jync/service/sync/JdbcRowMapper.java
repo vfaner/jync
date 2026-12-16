@@ -215,6 +215,9 @@ public final class JdbcRowMapper {
                 // precision, say) has no safe stream getter; read it as usual.
                 value = readValue(rs, idx, type, typeName, sourceType);
             }
+            if (sourceType == com.qqmu.jync.model.DatabaseType.IOTDB) {
+                plan.validateIotdbKey(i, value);
+            }
             row.put(column, value);
         }
         return row;
@@ -305,6 +308,13 @@ public final class JdbcRowMapper {
                 value = readTemporal(rs, idx, type, typeName, sourceType);
                 break;
             case Types.DATE:
+                if (sourceType == com.qqmu.jync.model.DatabaseType.IOTDB) {
+                    // IoTDB returns a sentinel Date for SQL NULL and only wasNull() tells it
+                    // apart from a real 1970-01-01 value.
+                    java.sql.Date date = rs.getDate(idx);
+                    value = rs.wasNull() ? null : date;
+                    break;
+                }
                 if (isPostgresFamily(sourceType)) {
                     // A PostgreSQL date can be 'infinity'/'-infinity' too; readTemporal's
                     // sentinel-year note applies, and the target placeholder casts ?::date.
@@ -443,6 +453,16 @@ public final class JdbcRowMapper {
             if (isPostgresInfinity(literal)) {
                 return literal.trim();
             }
+        }
+        if (sourceType == com.qqmu.jync.model.DatabaseType.IOTDB) {
+            // IoTDB's JDBC driver implements getTimestamp but rejects
+            // getObject(idx, LocalDateTime.class) with "Method not supported"; getTimestamp
+            // returns the session-zone wall clock, which is how the rest of the source path
+            // reads the time column. Avoid one thrown SQLException per timestamp cell.
+            // SQL NULL comes back as a sentinel Timestamp, so wasNull() is the only reliable
+            // signal; a real 1970-01-01 00:00:00 value stays intact.
+            Timestamp timestamp = rs.getTimestamp(idx);
+            return rs.wasNull() ? null : timestamp;
         }
         if (jdbcType == Types.TIMESTAMP_WITH_TIMEZONE) {
             return rs.getTimestamp(idx);
@@ -1020,7 +1040,11 @@ public final class JdbcRowMapper {
      */
     public static boolean bindsWallClockThroughTimestampObject(
             com.qqmu.jync.model.DatabaseType type) {
-        return type == com.qqmu.jync.model.DatabaseType.CLICKHOUSE;
+        // IoTDB's PreparedStatement rejects setObject(LocalDateTime) ("Can't infer the SQL
+        // type") while setObject(Timestamp) works; the ETL resume key and the sync cursor
+        // bounds therefore travel as Timestamp objects.
+        return type == com.qqmu.jync.model.DatabaseType.CLICKHOUSE
+                || type == com.qqmu.jync.model.DatabaseType.IOTDB;
     }
 
     /**

@@ -1287,6 +1287,10 @@ public class DataSyncService {
                                      TableMeta table, String targetTable,
                                      CursorStrategy strategy,
                                      SyncContext ctx, TableSyncResult result) throws SQLException {
+        // IoTDB TAG columns are nullable but form the composite key. A keyset-sampled load can
+        // skip a NULL key without reading it, so prove no such row exists before any page runs;
+        // the per-row check in RowReadPlan covers incremental windows.
+        ctx.getSourceDialect().validateSourceTableData(sourceConn, ctx.getSourceSchema(), table);
         List<DroppedIndex> dropped = List.of();
         Long activityProjectId = ctx.getProject() == null ? null : ctx.getProject().getId();
         FullLoadActivity.begin(activityProjectId, table.getName());
@@ -3905,7 +3909,7 @@ public class DataSyncService {
 
                 ColumnCleanser cleanser = ColumnCleanser.forTable(
                         ctx.getConfig(), table.getName());
-                LobReadPolicy lobPolicy = buildLobPolicy(table, columns, md,
+                LobReadPolicy lobPolicy = buildLobPolicy(ctx.getSourceDialect(), table, columns, md,
                         pkColumns, pkTrack, cleanser, emulated,
                         !ctx.getSourceDialect().streamsValidAcrossColumns(),
                         ctx.resolveTargetFamily() == DatabaseType.DialectFamily.MYSQL);
@@ -3918,7 +3922,7 @@ public class DataSyncService {
                 // functions of the column, and re-deriving them per row cost ~9% of a
                 // single-worker full load.
                 RowReadPlan readPlan = RowReadPlan.of(
-                        columns, jdbcTypes, typeNames, lobPolicy, skippedReadColumns);
+                        columns, jdbcTypes, typeNames, lobPolicy, skippedReadColumns, table);
                 // Streamed columns no longer disqualify COPY: the writer materializes a
                 // replayable value from its spill file, or a one-shot value from the live
                 // stream up to sync.pg-copy-stream-lob-max-bytes, and spills anything larger
@@ -4586,14 +4590,16 @@ public class DataSyncService {
      * reader may stay open across columns; a native target otherwise keeps them one-shot
      * and the writer executes those rows immediately.
      */
-    private LobReadPolicy buildLobPolicy(TableMeta table, List<String> columns,
-                                         ResultSetMetaData md, List<String> pkColumns,
+    private LobReadPolicy buildLobPolicy(SqlDialect sourceDialect, TableMeta table,
+                                         List<String> columns, ResultSetMetaData md,
+                                         List<String> pkColumns,
                                          List<String> pkTrack, ColumnCleanser cleanser,
                                          boolean emulatedUpsert, boolean drainEagerly,
                                          boolean mysqlTarget)
             throws SQLException {
         SyncProperties.Lob config = properties.getLob();
-        if (config == null || !config.isStreamingEnabled()) {
+        if (config == null || !config.isStreamingEnabled()
+                || (sourceDialect != null && sourceDialect.lobStreamingUnsupported())) {
             return LobReadPolicy.disabled();
         }
         List<String> forceInline = new ArrayList<>();

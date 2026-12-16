@@ -1,8 +1,15 @@
 package com.qqmu.jync.service.sync;
 
+import java.sql.SQLException;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
+import com.qqmu.jync.dto.meta.ColumnMeta;
+import com.qqmu.jync.dto.meta.TableMeta;
+import com.qqmu.jync.service.iotdb.IotdbJdbcSupport;
 import com.qqmu.jync.service.lob.LobReadPolicy;
 
 /**
@@ -28,10 +35,14 @@ final class RowReadPlan {
     /** Columns the target computes itself and the writer will not bind. */
     private final boolean[] skip;
     private final LobReadPolicy policy;
+    private final String tableName;
+    private final boolean[] keyColumns;
+    private final int[] keyMaxChars;
 
     private RowReadPlan(List<String> columns, int[] types, String[] typeNames,
                         LobReadPolicy.Mode[] modes, String[] vendorNames, boolean[] skip,
-                        LobReadPolicy policy) {
+                        LobReadPolicy policy, String tableName, boolean[] keyColumns,
+                        int[] keyMaxChars) {
         this.columns = columns;
         this.types = types;
         this.typeNames = typeNames;
@@ -39,6 +50,9 @@ final class RowReadPlan {
         this.vendorNames = vendorNames;
         this.skip = skip;
         this.policy = policy;
+        this.tableName = tableName;
+        this.keyColumns = keyColumns;
+        this.keyMaxChars = keyMaxChars;
     }
 
     /**
@@ -48,7 +62,7 @@ final class RowReadPlan {
      */
     static RowReadPlan of(List<String> columns, List<Integer> types, List<String> typeNames,
                           LobReadPolicy policy) {
-        return of(columns, types, typeNames, policy, Set.of());
+        return of(columns, types, typeNames, policy, Set.of(), null);
     }
 
     /**
@@ -59,6 +73,17 @@ final class RowReadPlan {
      */
     static RowReadPlan of(List<String> columns, List<Integer> types, List<String> typeNames,
                           LobReadPolicy policy, Set<String> skipColumns) {
+        return of(columns, types, typeNames, policy, skipColumns, null);
+    }
+
+    /**
+     * As the 5-arg form, also recording the table's primary key and any bounded key widths so
+     * the row reader can reject a NULL key (IoTDB TAGs are nullable) and an over-long key
+     * value before it reaches the target. A null table keeps the historical no-validation
+     * plan.
+     */
+    static RowReadPlan of(List<String> columns, List<Integer> types, List<String> typeNames,
+                          LobReadPolicy policy, Set<String> skipColumns, TableMeta table) {
         LobReadPolicy effective = policy == null ? LobReadPolicy.disabled() : policy;
         int size = columns.size();
         int[] jdbcTypes = new int[size];
@@ -66,6 +91,17 @@ final class RowReadPlan {
         LobReadPolicy.Mode[] modes = new LobReadPolicy.Mode[size];
         String[] vendorNames = new String[size];
         boolean[] skip = new boolean[size];
+        Map<String, Integer> keySizes = new HashMap<>();
+        if (table != null) {
+            for (String key : table.getPrimaryKeys()) {
+                ColumnMeta column = table.column(key).orElse(null);
+                Integer max = column != null && column.getSize() != null && column.getSize() > 0
+                        ? column.getSize() : null;
+                keySizes.put(key.toLowerCase(Locale.ROOT), max);
+            }
+        }
+        boolean[] keys = new boolean[size];
+        int[] maxChars = new int[size];
         for (int i = 0; i < size; i++) {
             int type = types.get(i);
             String typeName = typeNames == null ? null : typeNames.get(i);
@@ -76,8 +112,15 @@ final class RowReadPlan {
             String normalized = JdbcValueNormalizer.normalizedTypeName(typeName);
             vendorNames[i] = JdbcValueNormalizer.handlesNormalized(normalized) ? normalized : null;
             skip[i] = isSkipped(columns.get(i), skipColumns);
+            String key = columns.get(i).toLowerCase(Locale.ROOT);
+            if (keySizes.containsKey(key)) {
+                keys[i] = true;
+                Integer max = keySizes.get(key);
+                maxChars[i] = max == null ? 0 : max;
+            }
         }
-        return new RowReadPlan(columns, jdbcTypes, names, modes, vendorNames, skip, effective);
+        return new RowReadPlan(columns, jdbcTypes, names, modes, vendorNames, skip, effective,
+                table == null ? null : table.getName(), keys, maxChars);
     }
 
     private static boolean isSkipped(String column, Set<String> skipColumns) {
@@ -147,5 +190,26 @@ final class RowReadPlan {
     /** Normalized type name when the vendor normalizer applies; null otherwise. */
     String vendorName(int index) {
         return vendorNames[index];
+    }
+
+    /**
+     * Rejects a NULL or over-long value in a primary-key column of an IoTDB source. Called
+     * per cell only when the plan carries a table (the sync row reader built it from metadata).
+     */
+    void validateIotdbKey(int index, Object value) throws SQLException {
+        if (tableName == null || !keyColumns[index]) {
+            return;
+        }
+        if (value == null) {
+            throw new SQLException(IotdbJdbcSupport.nullKeyMessage(tableName, columns.get(index)));
+        }
+        int max = keyMaxChars[index];
+        if (max > 0 && value instanceof CharSequence text) {
+            int actual = Character.codePointCount(text, 0, text.length());
+            if (actual > max) {
+                throw new SQLException(IotdbJdbcSupport.keyLengthMessage(tableName,
+                        columns.get(index), max, actual));
+            }
+        }
     }
 }

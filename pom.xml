@@ -640,6 +640,17 @@
                 </exclusion>
             </exclusions>
         </dependency>
+        <!-- Apache IoTDB's official JDBC driver, test-scoped: the matrix IT connects with it,
+             while the distribution never ships it (users supply the all-in-one
+             iotdb-jdbc-2.0.10-jar-with-dependencies.jar). The plain Maven artifact pulls its
+             Thrift/TsFile dependencies for the test classpath only; iotdbDriverStaysTestScoped
+             guards the scope. -->
+        <dependency>
+            <groupId>org.apache.iotdb</groupId>
+            <artifactId>iotdb-jdbc</artifactId>
+            <version>2.0.10</version>
+            <scope>test</scope>
+        </dependency>
         <!-- clickhouse-jdbc 0.11.0 is built against HttpClient 5.6, while Spring Boot's BOM
              pins 5.1.4 — which lacks ConnectionConfig and fails on the first connect. The
              driver is a test fixture only, so the fix is scoped to test dependencies: a
