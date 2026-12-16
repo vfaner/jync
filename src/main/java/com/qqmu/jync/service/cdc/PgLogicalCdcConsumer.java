@@ -372,8 +372,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     auto = true;
                     initialPlugin = PLUGIN_TEST_DECODING;
                 } else {
-                    log.info("Source type {} does not provide the pgoutput plugin; project {}"
-                            + " uses test_decoding", sourceType, project.getId());
+                    // Expected for openGauss/GaussDB and other PG-family presets: keep
+                    // test_decoding pull without mentioning pgoutput on every normal start.
+                    log.debug("Source type {} uses test_decoding (pgoutput/streaming are native"
+                            + " PostgreSQL only); project {}", sourceType, project.getId());
                     initialPlugin = PLUGIN_TEST_DECODING;
                 }
             } else {

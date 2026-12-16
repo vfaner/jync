@@ -1016,7 +1016,7 @@ public class SyncProperties {
         @Getter
         @Setter
         public static class Pg {
-            /** Rows fetched per pg_logical_slot_get_changes batch. */
+            /** Rows fetched per pg_logical_slot_peek_changes batch (pull), or message batch size when streaming. */
             private long batchSize = 5_000L;
             /**
              * Rows one drain cycle may consume before it stops at the next transaction

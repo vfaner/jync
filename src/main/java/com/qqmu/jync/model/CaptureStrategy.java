@@ -26,7 +26,7 @@ public enum CaptureStrategy {
     LOGMINER_CDC,
     /**
      * PostgreSQL logical replication CDC: polls a {@code test_decoding} slot via JDBC
-     * ({@code pg_logical_slot_get_changes}) and replays row changes. Only offered when
+     * ({@code pg_logical_slot_peek_changes}) and replays row changes. Only offered when
      * the source {@code DatabaseType == POSTGRESQL} and the probe passes (requires
      * {@code wal_level=logical}, a replication user, and a reachable slot).
      */

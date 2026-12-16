@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
 
 /**
  * Parser for the {@code test_decoding} text output emitted by
- * {@code pg_logical_slot_get_changes(..., 'include-xids', '1')} /
+ * {@code pg_logical_slot_peek_changes(..., 'include-xids', '1')} /
  * {@code pg_logical_slot_peek_changes}.
  *
  * <p>Typical stream (a committed transaction on {@code public.orders}; captured verbatim
