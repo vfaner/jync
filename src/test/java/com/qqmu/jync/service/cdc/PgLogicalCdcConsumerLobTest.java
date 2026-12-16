@@ -214,6 +214,36 @@ class PgLogicalCdcConsumerLobTest {
         assertThat(stats.getSkippedMissingLob()).isEqualTo(1);
     }
 
+    @Test
+    void multiplePartialUpdatesInOneTransactionApplyInOneBatch() throws Exception {
+        scriptCall(
+                new String[]{"0/2000", "BEGIN 1"},
+                new String[]{"0/2001", "table public.docs2: INSERT: id[bigint]:1"
+                        + " status[text]:'new' body[text]:'keep-1'"},
+                new String[]{"0/2002", "table public.docs2: INSERT: id[bigint]:2"
+                        + " status[text]:'new' body[text]:'keep-2'"},
+                new String[]{"0/2003", "table public.docs2: UPDATE: id[bigint]:1"
+                        + " status[text]:'done-1' body[text]:unchanged-toast-datum"},
+                new String[]{"0/2004", "table public.docs2: UPDATE: id[bigint]:2"
+                        + " status[text]:'done-2' body[text]:unchanged-toast-datum"},
+                new String[]{"0/2005", "COMMIT 1"});
+
+        docs2Consumer().drain(source, "jync_1");
+
+        try (Connection c = h2conn(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT id, status, body FROM docs2 ORDER BY id")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getLong(1)).isEqualTo(1L);
+            assertThat(rs.getString(2)).isEqualTo("done-1");
+            assertThat(rs.getString(3)).isEqualTo("keep-1");
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getLong(1)).isEqualTo(2L);
+            assertThat(rs.getString(2)).isEqualTo("done-2");
+            assertThat(rs.getString(3)).isEqualTo("keep-2");
+        }
+    }
+
     // --- fixtures -------------------------------------------------------------------
 
     private PgLogicalCdcConsumer pgConsumer() throws SQLException {

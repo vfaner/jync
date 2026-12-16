@@ -257,6 +257,9 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
      */
     private Map<String, String> tableBaselineAnchors = Map.of();
 
+    /** Reused across compressed transaction payloads on this client thread. */
+    private CdcEventDeserializers.ReusableClientDeserializer compressedDeserializer;
+
     /**
      * Seeds the binlog file a DDL is filed under before the first ROTATE arrives. A consumer
      * that restarts mid-file gets no ROTATE for the current file, so without the seed every
@@ -552,8 +555,11 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             throw new IllegalStateException("compressed binlog transaction payload is empty;"
                     + " cannot safely replay it");
         }
-        EventDeserializer deserializer = CdcEventDeserializers.newClientDeserializer(
-                CdcEventDeserializers.tableFilter(config, sourceSchema));
+        if (compressedDeserializer == null) {
+            compressedDeserializer = CdcEventDeserializers.newReusableClientDeserializer(
+                    CdcEventDeserializers.tableFilter(config, sourceSchema));
+        }
+        EventDeserializer deserializer = compressedDeserializer.nextTransaction();
         try (ZstdInputStream zstd = new ZstdInputStream(new java.io.ByteArrayInputStream(payload));
              ByteArrayInputStream in = new ByteArrayInputStream(zstd)) {
             Event event;

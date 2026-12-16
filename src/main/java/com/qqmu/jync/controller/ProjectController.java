@@ -1357,6 +1357,36 @@ public class ProjectController {
      * missing #cdc-card as "reload the page" and lets the full detail route (or the login
      * redirect) show the real state.
      */
+    /** Parsed config cache for polling fragments; keyed by project id + updatedAt. */
+    private record CachedProjectConfig(java.time.Instant updatedAt,
+                                       com.qqmu.jync.dto.SyncConfig config) {
+    }
+
+    private final java.util.Map<Long, CachedProjectConfig> fragmentConfigCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private com.qqmu.jync.dto.SyncConfig loadConfigCached(Project project) {
+        if (project == null) {
+            return null;
+        }
+        Long id = project.getId();
+        java.time.Instant updatedAt = project.getUpdatedAt();
+        if (id != null && updatedAt != null) {
+            CachedProjectConfig cached = fragmentConfigCache.get(id);
+            if (cached != null && updatedAt.equals(cached.updatedAt())) {
+                return cached.config();
+            }
+        }
+        com.qqmu.jync.dto.SyncConfig config = projectService.loadConfig(project);
+        if (id != null && updatedAt != null) {
+            if (fragmentConfigCache.size() >= 256) {
+                fragmentConfigCache.clear();
+            }
+            fragmentConfigCache.put(id, new CachedProjectConfig(updatedAt, config));
+        }
+        return config;
+    }
+
     @GetMapping("/{id}/full-load-card")
     public String fullLoadCardFragment(@PathVariable Long id, Model model) {
         Project project = projectService.findById(id).orElse(null);
@@ -1366,7 +1396,7 @@ public class ProjectController {
             // 500 that the poller keeps retrying.
             return "project-detail/full-load-progress :: missing";
         }
-        SyncConfig config = projectService.loadConfig(project);
+        SyncConfig config = loadConfigCached(project);
         Map<String, ProjectService.FullLoadProgress> fullLoad = filterFullLoadToSelection(
                 projectService.findFullLoadProgress(id), config);
         model.addAttribute("project", project);
@@ -1522,7 +1552,7 @@ public class ProjectController {
         if (project == null) {
             return "project-detail/fanout-card :: rows";
         }
-        SyncConfig config = projectService.loadConfig(project);
+        SyncConfig config = loadConfigCached(project);
         model.addAttribute("fanoutStatuses", buildFanoutStatuses(id, project, config));
         return "project-detail/fanout-card :: rows";
     }
@@ -1765,7 +1795,7 @@ public class ProjectController {
             // The card's data-refresh-url is built from the project id; keep the fragment
             // self-contained so the browser can keep polling after adopting fresh markup.
             model.addAttribute("project", project);
-            SyncConfig pgConfig = projectService.loadConfig(project);
+            SyncConfig pgConfig = loadConfigCached(project);
             CaptureStrategy strategy = pgConfig.getCaptureStrategyOrDefault();
             cdcActive = strategy.isLogCdc();
             if (cdcActive) {
@@ -1816,7 +1846,7 @@ public class ProjectController {
         model.addAttribute("cdcStats", stats == null ? null : stats.snapshot());
         boolean cdcBaselinePending = false;
         if (isKafkaTarget) {
-            SyncConfig mqConfig = projectService.loadConfig(project);
+            SyncConfig mqConfig = loadConfigCached(project);
             if (mqConfig != null && mqConfig.getCaptureStrategyOrDefault().isLogCdc()) {
                 var position = cdcPositionStore.find(id).orElse(null);
                 cdcBaselinePending = position == null

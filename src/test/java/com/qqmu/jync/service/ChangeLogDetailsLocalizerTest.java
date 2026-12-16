@@ -112,6 +112,22 @@ class ChangeLogDetailsLocalizerTest {
     }
 
     @Test
+    void migrationEngineMessagesAreTranslated() {
+        assertThat(localizer.localize(
+                "invalid options: error.migration.options.batchSize.invalid", ZH))
+                .isEqualTo("选项无效：批量大小必须在 1 到 10000 之间。");
+        assertThat(localizer.localize("index discovery failed: connection refused", ZH))
+                .isEqualTo("索引发现失败：connection refused");
+        assertThat(localizer.localize("WARN: 3 indices matched, only the first 2 will be migrated", ZH))
+                .isEqualTo("警告：匹配到 3 个索引，仅迁移前 2 个");
+        assertThat(localizer.localize(
+                "WARN: 2 sampled documents differ between source and target; "
+                        + "WARN: 1 documents already existed and were not overwritten", ZH))
+                .contains("2 条抽样文档")
+                .contains("1 条文档已存在");
+    }
+
+    @Test
     void externalBaselineDetailsAreTranslated() {
         assertThat(localizer.localize("external baseline adopted at PG_LOGICAL_CDC 0/16B6C50", ZH))
                 .isEqualTo("已接管外部基线，起始位点：PostgreSQL 逻辑解码 0/16B6C50");

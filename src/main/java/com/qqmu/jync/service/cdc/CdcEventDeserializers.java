@@ -122,12 +122,47 @@ final class CdcEventDeserializers {
     }
 
     static EventDeserializer newClientDeserializer(TableFilter filter) {
-        EventDeserializer deserializer = newDeserializer(filter);
+        return withClientCompatibility(newDeserializer(filter));
+    }
+
+    private static EventDeserializer withClientCompatibility(EventDeserializer deserializer) {
         deserializer.setCompatibilityMode(
                 EventDeserializer.CompatibilityMode.DATE_AND_TIME_AS_LONG_MICRO,
                 EventDeserializer.CompatibilityMode.INVALID_DATE_AND_TIME_AS_MIN_VALUE,
                 EventDeserializer.CompatibilityMode.CHAR_AND_BINARY_AS_BYTE_ARRAY);
         return deserializer;
+    }
+
+    /**
+     * A reusable client deserializer for compressed transaction payloads. Each payload is a
+     * self-contained transaction event stream (with its own TABLE_MAP events); clearing the
+     * table map before decoding prevents a table id from a previous transaction from being
+     * reused if a malformed payload omits its TABLE_MAP. The deserializer itself carries no
+     * per-transaction state beyond that map (payloads never contain FORMAT_DESCRIPTION).
+     */
+    static ReusableClientDeserializer newReusableClientDeserializer(TableFilter filter) {
+        FilterState filterState = new FilterState();
+        GenerationTableMap tableMap = new GenerationTableMap(filterState);
+        EventDeserializer deserializer =
+                buildDeserializer(filter, filterState, tableMap);
+        return new ReusableClientDeserializer(withClientCompatibility(deserializer), tableMap);
+    }
+
+    static final class ReusableClientDeserializer {
+        private final EventDeserializer deserializer;
+        private final GenerationTableMap tableMap;
+
+        ReusableClientDeserializer(EventDeserializer deserializer,
+                                   GenerationTableMap tableMap) {
+            this.deserializer = deserializer;
+            this.tableMap = tableMap;
+        }
+
+        /** Clears stale table maps and returns the deserializer for the next payload. */
+        EventDeserializer nextTransaction() {
+            tableMap.clear();
+            return deserializer;
+        }
     }
 
     /** Event deserializer with signed TIME2 decoding; compatibility modes set by the caller. */
@@ -143,8 +178,12 @@ final class CdcEventDeserializers {
      */
     static EventDeserializer newDeserializer(TableFilter filter) {
         FilterState filterState = new FilterState();
-        Map<Long, TableMapEventData> tableMapEventByTableId =
-                new GenerationTableMap(filterState);
+        GenerationTableMap tableMapEventByTableId = new GenerationTableMap(filterState);
+        return buildDeserializer(filter, filterState, tableMapEventByTableId);
+    }
+
+    private static EventDeserializer buildDeserializer(TableFilter filter, FilterState filterState,
+                                                       GenerationTableMap tableMapEventByTableId) {
         Map<EventType, EventDataDeserializer> eventDataDeserializers = new IdentityHashMap<>();
         // Mirror of EventDeserializer#registerDefaultEventDataDeserializers (0.41.5),
         // with the six row-event deserializers swapped for signed-TIME-aware, filter-aware

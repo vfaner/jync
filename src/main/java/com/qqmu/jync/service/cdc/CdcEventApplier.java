@@ -266,24 +266,8 @@ public final class CdcEventApplier {
                 bindOrder.addAll(pkColumns);
                 try (PreparedStatement ps = targetConn.prepareStatement(sql)) {
                     JdbcUtil.applyQueryTimeout(ps, queryTimeoutSeconds);
-                    for (Map<String, Object> row : group.getValue()) {
-                        // One tracker per row: a failed row must release what it bound before
-                        // the next row reuses the statement.
-                        LobBinder.Tracker lobTracker = LobBinder.newTracker();
-                        try {
-                            JdbcRowMapper.bind(ps, row, bindOrder, base.types,
-                                    ctx.getTargetDialect(), lobTracker, base.blobColumns);
-                            if (ps.executeUpdate() == 0 && !rowExists(exists, row, pkColumns,
-                                    base)) {
-                                // 0 alone is ambiguous: MySQL reports CHANGED rows, so an
-                                // already-correct row also answers 0. Only a missing key is a
-                                // row the partial update could not reach.
-                                missed++;
-                            }
-                        } finally {
-                            lobTracker.releaseAll();
-                        }
-                    }
+                    missed += applyPartialGroup(ps, exists, group.getValue(), pkColumns, base,
+                            bindOrder);
                 }
             }
         } catch (SQLException e) {
@@ -319,6 +303,104 @@ public final class CdcEventApplier {
         }
         if (countTableMetrics) {
             stats.addTableUpserts(binding.getTable(), rows.size() - missed);
+        }
+        return missed;
+    }
+
+    /**
+     * Applies one column-set group of partial updates. A single row keeps the historical
+     * executeUpdate path; a batch of rows uses addBatch/executeBatch in bounded chunks so a
+     * large transaction does not pay one network round trip per row. LOB trackers stay
+     * alive until the batch executes, then are released before any missing-row check.
+     */
+    private int applyPartialGroup(PreparedStatement ps, PreparedStatement exists,
+                                  List<Map<String, Object>> rows, List<String> pkColumns,
+                                  CdcWritePlanCache.UpsertPlan base, List<String> bindOrder)
+            throws SQLException {
+        if (rows.size() == 1) {
+            Map<String, Object> row = rows.get(0);
+            LobBinder.Tracker lobTracker = LobBinder.newTracker();
+            try {
+                JdbcRowMapper.bind(ps, row, bindOrder, base.types,
+                        ctx.getTargetDialect(), lobTracker, base.blobColumns);
+                if (ps.executeUpdate() == 0 && !rowExists(exists, row, pkColumns, base)) {
+                    return 1;
+                }
+                return 0;
+            } finally {
+                lobTracker.releaseAll();
+            }
+        }
+        int batchLimit = Math.max(1, currentBatchSize());
+        int missed = 0;
+        List<Map<String, Object>> batch = new ArrayList<>(Math.min(batchLimit, rows.size()));
+        List<LobBinder.Tracker> trackers = new ArrayList<>(Math.min(batchLimit, rows.size()));
+        try {
+            for (Map<String, Object> row : rows) {
+                LobBinder.Tracker lobTracker = LobBinder.newTracker();
+                try {
+                    JdbcRowMapper.bind(ps, row, bindOrder, base.types,
+                            ctx.getTargetDialect(), lobTracker, base.blobColumns);
+                    ps.addBatch();
+                } catch (SQLException | RuntimeException e) {
+                    lobTracker.releaseAll();
+                    throw e;
+                }
+                batch.add(row);
+                trackers.add(lobTracker);
+                if (batch.size() >= batchLimit) {
+                    missed += flushPartialBatch(ps, exists, batch, trackers, pkColumns, base);
+                    batch.clear();
+                    trackers.clear();
+                }
+            }
+            if (!batch.isEmpty()) {
+                missed += flushPartialBatch(ps, exists, batch, trackers, pkColumns, base);
+                batch.clear();
+                trackers.clear();
+            }
+            return missed;
+        } finally {
+            for (LobBinder.Tracker tracker : trackers) {
+                tracker.releaseAll();
+            }
+        }
+    }
+
+    private int flushPartialBatch(PreparedStatement ps, PreparedStatement exists,
+                                  List<Map<String, Object>> batch,
+                                  List<LobBinder.Tracker> trackers, List<String> pkColumns,
+                                  CdcWritePlanCache.UpsertPlan base) throws SQLException {
+        int[] counts;
+        try {
+            try {
+                counts = ps.executeBatch();
+            } catch (java.sql.BatchUpdateException e) {
+                SQLException cause = e.getNextException();
+                if (cause == null && e.getCause() instanceof SQLException se) {
+                    cause = se;
+                }
+                if (cause != null) {
+                    throw new SQLException(cause.getMessage(), cause.getSQLState(),
+                            cause.getErrorCode(), cause);
+                }
+                throw e;
+            }
+        } finally {
+            for (LobBinder.Tracker tracker : trackers) {
+                tracker.releaseAll();
+            }
+        }
+        int missed = 0;
+        for (int i = 0; i < counts.length; i++) {
+            int count = counts[i];
+            if ((count == 0 || count == Statement.SUCCESS_NO_INFO)
+                    && !rowExists(exists, batch.get(i), pkColumns, base)) {
+                // 0 is ambiguous (MySQL reports changed rows); only a missing key counts as
+                // a partial update the target could not reach. SUCCESS_NO_INFO drivers do
+                // not report per-row counts, so verify only those rows explicitly.
+                missed++;
+            }
         }
         return missed;
     }

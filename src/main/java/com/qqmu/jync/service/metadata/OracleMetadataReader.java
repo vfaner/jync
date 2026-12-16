@@ -5,6 +5,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -343,6 +344,72 @@ public class OracleMetadataReader extends GenericMetadataReader {
      * Each probe degrades independently: a missing dictionary view (11g, or a look-alike that
      * does not expose it) only disables that probe.
      */
+    /** Schema-wide identity/trigger dictionaries loaded once per readAll pass. */
+    private record IdentityPass(Map<String, Set<String>> identityColumns,
+                                Map<String, List<String>> triggerBodies) {
+    }
+
+    private final ThreadLocal<IdentityPass> identityPass = new ThreadLocal<>();
+
+    @Override
+    protected void beginMetadataPass(Connection conn, String schema) {
+        super.beginMetadataPass(conn, schema);
+        identityPass.set(loadIdentityPass(conn, schema));
+    }
+
+    @Override
+    protected void endMetadataPass() {
+        identityPass.remove();
+        super.endMetadataPass();
+    }
+
+    private IdentityPass loadIdentityPass(Connection conn, String schema) {
+        Map<String, Set<String>> identities = null;
+        String identitySql = "SELECT TABLE_NAME, COLUMN_NAME FROM ALL_TAB_IDENTITY_COLS "
+                + "WHERE OWNER = NVL(?, USER)";
+        try (PreparedStatement ps = conn.prepareStatement(identitySql)) {
+            MetadataTimeouts.apply(ps);
+            ps.setString(1, upperOrNull(schema));
+            identities = new HashMap<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String tableName = rs.getString(1);
+                    String column = rs.getString(2);
+                    if (tableName != null && column != null) {
+                        identities.computeIfAbsent(tableName.toUpperCase(Locale.ROOT),
+                                key -> new LinkedHashSet<>())
+                                .add(column.toUpperCase(Locale.ROOT));
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            log.debug("ALL_TAB_IDENTITY_COLS pass probe failed: {}", e.getMessage());
+        }
+        Map<String, List<String>> triggers = null;
+        String triggerSql = "SELECT TABLE_NAME, TRIGGER_BODY FROM ALL_TRIGGERS "
+                + "WHERE OWNER = NVL(?, USER) AND STATUS = 'ENABLED' "
+                + "AND INSTR(UPPER(TRIGGERING_EVENT), 'INSERT') > 0 "
+                + "AND UPPER(TRIGGER_TYPE) LIKE 'BEFORE%'";
+        try (PreparedStatement ps = conn.prepareStatement(triggerSql)) {
+            MetadataTimeouts.apply(ps);
+            ps.setString(1, upperOrNull(schema));
+            triggers = new HashMap<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String tableName = rs.getString(1);
+                    String body = rs.getString(2);
+                    if (tableName != null && body != null && !body.isBlank()) {
+                        triggers.computeIfAbsent(tableName.toUpperCase(Locale.ROOT),
+                                key -> new ArrayList<>()).add(body);
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            log.debug("ALL_TRIGGERS pass probe failed: {}", e.getMessage());
+        }
+        return new IdentityPass(identities, triggers);
+    }
+
     @Override
     protected void enrichAutoIncrementColumns(Connection conn, String schema, TableMeta table) {
         List<ColumnMeta> columns = table.getColumns();
@@ -374,6 +441,12 @@ public class OracleMetadataReader extends GenericMetadataReader {
 
     /** {@code ALL_TAB_IDENTITY_COLS} (12c+); empty on servers without the view. */
     private Set<String> queryIdentityColumns(Connection conn, String schema, String tableName) {
+        IdentityPass pass = identityPass.get();
+        if (pass != null && pass.identityColumns() != null) {
+            Set<String> cached = pass.identityColumns()
+                    .get(tableName == null ? "" : tableName.toUpperCase(Locale.ROOT));
+            return cached == null ? Set.of() : cached;
+        }
         Set<String> columns = new LinkedHashSet<>();
         String sql = "SELECT COLUMN_NAME FROM ALL_TAB_IDENTITY_COLS "
                 + "WHERE OWNER = NVL(?, USER) AND TABLE_NAME = ?";
@@ -406,6 +479,12 @@ public class OracleMetadataReader extends GenericMetadataReader {
      * ALL_TRIGGERS lacks TRIGGER_TYPE the whole query fails and this probe silently degrades.
      */
     private List<String> queryInsertTriggerBodies(Connection conn, String schema, String tableName) {
+        IdentityPass pass = identityPass.get();
+        if (pass != null && pass.triggerBodies() != null) {
+            List<String> cached = pass.triggerBodies()
+                    .get(tableName == null ? "" : tableName.toUpperCase(Locale.ROOT));
+            return cached == null ? List.of() : cached;
+        }
         List<String> bodies = new ArrayList<>();
         String sql = "SELECT TRIGGER_BODY FROM ALL_TRIGGERS "
                 + "WHERE OWNER = NVL(?, USER) AND TABLE_NAME = ? AND STATUS = 'ENABLED' "

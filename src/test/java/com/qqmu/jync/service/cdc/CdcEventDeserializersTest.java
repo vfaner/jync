@@ -247,6 +247,13 @@ class CdcEventDeserializersTest {
     }
 
     @Test
+    void reusableClientDeserializerPreparesOneInstanceForEachTransaction() {
+        CdcEventDeserializers.ReusableClientDeserializer reusable =
+                CdcEventDeserializers.newReusableClientDeserializer(null);
+        assertThat(reusable.nextTransaction()).isSameAs(reusable.nextTransaction());
+    }
+
+    @Test
     void compressedPayloadEnvelopeIsParsedWithoutEagerDecompression() throws Exception {
         // Field type 1 (payload_size), length 1, value 3; field type 2 (compression type),
         // length 1, value 0; terminator 0; then three (deliberately not-zstd) payload bytes.

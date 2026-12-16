@@ -175,6 +175,23 @@ public class ChangeLogDetailsLocalizer {
             "^CDC baseline skipped keyless table (.+): the target table (.+) (.+) and CDC"
                     + " cannot address rows without a primary key\\. Empty the target or add"
                     + " a primary key to seed it\\.$", Pattern.DOTALL);
+    private static final Pattern MIGRATION_INVALID_OPTIONS = Pattern.compile(
+            "^invalid options: (.*)$", Pattern.DOTALL);
+    private static final Pattern MIGRATION_DISCOVERY_FAILED = Pattern.compile(
+            "^(index|collection) discovery failed: (.*)$", Pattern.DOTALL);
+    private static final Pattern MIGRATION_WARN_NO_MATCH = Pattern.compile(
+            "^WARN: no (indices|collections) matched (.*)$", Pattern.DOTALL);
+    private static final Pattern MIGRATION_WARN_TRUNCATED = Pattern.compile(
+            "^WARN: (\\d+) (indices|collections) matched, only the first (\\d+) will be"
+                    + " migrated$", Pattern.DOTALL);
+    private static final Pattern MIGRATION_WARN_SAMPLE = Pattern.compile(
+            "^WARN: (\\d+) sampled documents differ between source and target$");
+    private static final Pattern MIGRATION_WARN_ALIAS = Pattern.compile(
+            "^WARN: alias (.+?): (.*)$", Pattern.DOTALL);
+    private static final Pattern MIGRATION_WARN_DUPLICATES = Pattern.compile(
+            "^WARN: (\\d+) documents already existed and were not overwritten$");
+    private static final Pattern MIGRATION_WARN_MISSING_IDS = Pattern.compile(
+            "^WARN: (\\d+) sampled _id values are missing from the target$");
 
     private static final Pattern DATA_ROWS = Pattern.compile(
             "^(Initial load|Incremental sync|CDC baseline full load"
@@ -354,6 +371,9 @@ public class ChangeLogDetailsLocalizer {
         if ((text = migration(details, locale)) != null) {
             return text;
         }
+        if ((text = migrationEngineMessage(details, locale)) != null) {
+            return text;
+        }
         if ((text = targetedBaselineFailure(details, locale)) != null) {
             return text;
         }
@@ -525,6 +545,98 @@ public class ChangeLogDetailsLocalizer {
         return null;
     }
 
+    /** Engine-generated migration warnings/errors, including ";"-joined warning lists. */
+    private String migrationEngineMessage(String details, Locale locale) {
+        if (details == null || details.isBlank()) {
+            return null;
+        }
+        String text = details.trim();
+        String direct = migrationEngineSegment(text, locale);
+        if (direct != null) {
+            return direct;
+        }
+        if (!text.contains("; ")) {
+            return null;
+        }
+        String[] parts = text.split("; ");
+        boolean changed = false;
+        for (int i = 0; i < parts.length; i++) {
+            String translated = migrationEngineSegment(parts[i], locale);
+            if (translated != null) {
+                parts[i] = translated;
+                changed = true;
+            }
+        }
+        return changed ? String.join("; ", parts) : null;
+    }
+
+    private String migrationEngineSegment(String text, Locale locale) {
+        Matcher m = MIGRATION_INVALID_OPTIONS.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.migration.invalidOptions",
+                    resolveNested(detailsForNested(m.group(1)), locale));
+        }
+        m = MIGRATION_DISCOVERY_FAILED.matcher(text);
+        if (m.matches()) {
+            String kind = get(locale, "log.detail.migration.kind." + m.group(1));
+            return get(locale, "log.detail.migration.discoveryFailed",
+                    kind == null ? m.group(1) : kind,
+                    resolveNested(m.group(2), locale));
+        }
+        m = MIGRATION_WARN_NO_MATCH.matcher(text);
+        if (m.matches()) {
+            String kind = get(locale, "log.detail.migration.kind." + m.group(1));
+            return get(locale, "log.detail.migration.warnNoMatch",
+                    kind == null ? m.group(1) : kind, m.group(2));
+        }
+        m = MIGRATION_WARN_TRUNCATED.matcher(text);
+        if (m.matches()) {
+            String kind = get(locale, "log.detail.migration.kind." + m.group(2));
+            return get(locale, "log.detail.migration.warnTruncated", m.group(1),
+                    kind == null ? m.group(2) : kind, m.group(3));
+        }
+        m = MIGRATION_WARN_SAMPLE.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.migration.warnSample", m.group(1));
+        }
+        m = MIGRATION_WARN_ALIAS.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.migration.warnAlias", m.group(1),
+                    resolveNested(m.group(2), locale));
+        }
+        m = MIGRATION_WARN_DUPLICATES.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.migration.warnDuplicates", m.group(1));
+        }
+        m = MIGRATION_WARN_MISSING_IDS.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.migration.warnMissingIds", m.group(1));
+        }
+        switch (text) {
+            case "document count mismatch: source and target differ" -> {
+                return get(locale, "log.detail.migration.documentCountMismatch");
+            }
+            case "row count mismatch: source and target differ" -> {
+                return get(locale, "log.detail.migration.rowCountMismatch");
+            }
+            case "target collection name is already used by another source collection" -> {
+                return get(locale, "log.detail.migration.duplicateTargetName");
+            }
+            default -> {
+            }
+        }
+        return null;
+    }
+
+    private static String detailsForNested(String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    private String resolveNested(String text, Locale locale) {
+        String resolved = get(locale, text);
+        return resolved == null ? text : resolved;
+    }
+
     /** Program messages from a targeted baseline (they reach lastError / change logs). */
     private String targetedBaselineFailure(String details, Locale locale) {
         String text = stripOwnExceptionPrefix(details == null ? "" : details.trim());
@@ -599,6 +711,11 @@ public class ChangeLogDetailsLocalizer {
             String resolved = get(locale, rawMessage);
             if (resolved != null) {
                 rawMessage = resolved;
+            } else {
+                String engine = migrationEngineMessage(rawMessage, locale);
+                if (engine != null) {
+                    rawMessage = engine;
+                }
             }
             String message = get(locale, "log.detail.migration.message", rawMessage);
             if (message == null) {
