@@ -376,6 +376,19 @@ class CdcEventStreamHandlerTest {
     }
 
     @Test
+    void filteredRowMarkerSkipsBindingLookupAndEventStats() {
+        CdcEventDeserializers.FilteredWriteRows data =
+                new CdcEventDeserializers.FilteredWriteRows();
+        data.setTableId(99L);
+        data.setRows(List.of());
+
+        handler.onEvent(event(EventType.EXT_WRITE_ROWS, data, 120L));
+
+        assertThat(sink.changes).isEmpty();
+        assertThat(stats.getLastEventAt()).isNull();
+    }
+
+    @Test
     void eventsAtOrBeforeATablesTargetedBaselineFloorAreIgnored() {
         handler.seedCurrentFile("mysql-bin.000001");
         handler.useTableBaselineAnchors(java.util.Map.of("orders", "mysql-bin.000001:150"));

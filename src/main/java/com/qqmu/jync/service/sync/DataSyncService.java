@@ -3939,7 +3939,8 @@ public class DataSyncService {
                 // functions of the column, and re-deriving them per row cost ~9% of a
                 // single-worker full load.
                 RowReadPlan readPlan = RowReadPlan.of(
-                        columns, jdbcTypes, typeNames, lobPolicy, skippedReadColumns, table);
+                        columns, jdbcTypes, typeNames, lobPolicy, skippedReadColumns, table,
+                        ctx.resolveTargetFamily() == DatabaseType.DialectFamily.SQLSERVER);
                 // Streamed columns no longer disqualify COPY: the writer materializes a
                 // replayable value from its spill file, or a one-shot value from the live
                 // stream up to sync.pg-copy-stream-lob-max-bytes, and spills anything larger

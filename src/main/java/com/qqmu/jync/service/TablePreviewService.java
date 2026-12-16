@@ -30,6 +30,7 @@ import com.qqmu.jync.model.Project;
 import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.service.connection.DataSourceManager;
+import com.qqmu.jync.service.iotdb.IotdbJdbcSupport;
 import com.qqmu.jync.service.converter.SqlDialect;
 import com.qqmu.jync.service.converter.SqlDialectFactory;
 import com.qqmu.jync.service.metadata.MetadataReader;
@@ -458,7 +459,18 @@ public class TablePreviewService {
                 sql.append(dialect.quoteIdentifier(primaryKeys.get(i)));
             }
         }
-        try (PreparedStatement ps = conn.prepareStatement(sql.toString())) {
+        // IoTDB's PreparedStatement ignores setMaxRows (2.0.10), so cap on the server with
+        // the dialect's LIMIT form; an unbounded SELECT * would otherwise fetch a full
+        // driver batch (5000 rows) for a 100-row preview.
+        String query = sourceType == DatabaseType.IOTDB
+                ? dialect.getPaginationSql(sql.toString(), 0, ROW_LIMIT + 1)
+                : sql.toString();
+        if (sourceType == DatabaseType.IOTDB) {
+            // The preview reads timestamps directly; reject unsupported precision before
+            // displaying values that would be interpreted as milliseconds.
+            IotdbJdbcSupport.requireMillisecondPrecision(conn);
+        }
+        try (PreparedStatement ps = conn.prepareStatement(query)) {
             // LIMIT is not portable across every supported product; setMaxRows is.
             ps.setMaxRows(ROW_LIMIT + 1);
             JdbcUtil.applyQueryTimeout(ps, PREVIEW_TIMEOUT_SECONDS);

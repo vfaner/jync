@@ -14,15 +14,6 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class IotdbJdbcSupport {
 
     /**
-     * A successful probe is remembered per JDBC URL: metadata listing and ETL probe/query
-     * checks otherwise run {@code SHOW VARIABLES} on every table or query, which an ordinary
-     * source account is denied (falling back to a server-clock query each time). The server
-     * precision only changes in its configuration file and after a restart, so a short TTL
-     * is safe while still picking up a fixed server without restarting Jync. Failures are
-     * never cached: a misconfigured server must keep failing visibly and succeed as soon as
-     * it is corrected.
-     */
-    /**
      * The 2.0.10 driver defaults an untouched Statement to 5000 rows per fetch RPC and maps
      * {@code setFetchSize(0)} to 5000 as well. Jync's generic budgets (1000 incremental / ETL,
      * 2000 full load) are lower than that default, so forcing them on IoTDB would shrink every
@@ -31,7 +22,17 @@ public final class IotdbJdbcSupport {
      */
     public static final int MIN_FETCH_SIZE = 5000;
 
-    private static final long PRECISION_CACHE_TTL_MS = 10 * 60 * 1000L;
+    /**
+     * A successful probe is remembered per JDBC URL: metadata listing and ETL probe/query
+     * checks otherwise run {@code SHOW VARIABLES} on every table or query, which an ordinary
+     * source account is denied (falling back to a server-clock query each time). The server
+     * precision only changes in its configuration file and after a restart, so a short TTL
+     * is safe while still picking up a changed server without restarting Jync; one minute
+     * keeps a ms -&gt; us/ns change from silently passing for long while still removing the
+     * per-table/per-query probe. Failures are never cached: a misconfigured server must keep
+     * failing visibly and succeed as soon as it is corrected.
+     */
+    private static final long PRECISION_CACHE_TTL_MS = 60 * 1000L;
     private static final int PRECISION_CACHE_MAX_ENTRIES = 256;
     private static final ConcurrentHashMap<String, Long> PRECISION_CACHE =
             new ConcurrentHashMap<>();

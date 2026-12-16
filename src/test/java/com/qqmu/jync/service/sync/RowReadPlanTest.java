@@ -220,6 +220,33 @@ class RowReadPlanTest {
                 .hasMessageContaining("120");
     }
 
+    @Test
+    void sqlServerKeyLengthCountsUtf16CodeUnitsForEmojiTags() throws SQLException {
+        String emojiTag = "\uD83D\uDE00".repeat(61); // 61 code points, 122 UTF-16 units
+        RowReadPlan codePointPlan = RowReadPlan.of(
+                List.of("time", "region", "val"),
+                List.of(Types.TIMESTAMP, Types.VARCHAR, Types.DOUBLE),
+                List.of("TIMESTAMP", "STRING", "DOUBLE"),
+                LobReadPolicy.disabled(), java.util.Set.of(), iotdbTable());
+        RowReadPlan utf16Plan = RowReadPlan.of(
+                List.of("time", "region", "val"),
+                List.of(Types.TIMESTAMP, Types.VARCHAR, Types.DOUBLE),
+                List.of("TIMESTAMP", "STRING", "DOUBLE"),
+                LobReadPolicy.disabled(), java.util.Set.of(), iotdbTable(), true);
+        ResultSet okRs = recording(new CopyOnWriteArrayList<>(),
+                java.sql.Timestamp.valueOf("2026-01-01 00:00:00"), emojiTag, 1.0);
+        assertThat(JdbcRowMapper.readRowInto(okRs, codePointPlan, DatabaseType.IOTDB,
+                new LinkedHashMap<>(), null)).containsEntry("region", emojiTag);
+
+        ResultSet overRs = recording(new CopyOnWriteArrayList<>(),
+                java.sql.Timestamp.valueOf("2026-01-01 00:00:00"), emojiTag, 1.0);
+        assertThatThrownBy(() -> JdbcRowMapper.readRowInto(overRs, utf16Plan,
+                DatabaseType.IOTDB, new LinkedHashMap<>(), null))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("122")
+                .hasMessageContaining("120");
+    }
+
     private static TableMeta iotdbTable() {
         TableMeta table = new TableMeta();
         table.setName("events");

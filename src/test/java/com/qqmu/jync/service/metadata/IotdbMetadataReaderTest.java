@@ -245,9 +245,75 @@ class IotdbMetadataReaderTest {
         }
 
         Statement statement = mock(Statement.class);
-        when(statement.executeQuery(anyString())).thenReturn(describe);
+        when(statement.executeQuery(anyString())).thenAnswer(inv -> {
+            String sql = inv.getArgument(0);
+            if (sql.contains("SHOW VARIABLES")) {
+                ResultSet vars = mock(ResultSet.class);
+                when(vars.next()).thenReturn(true, false);
+                when(vars.getString(1)).thenReturn("TimestampPrecision");
+                when(vars.getString(2)).thenReturn("ms");
+                return vars;
+            }
+            return describe;
+        });
         Connection conn = mock(Connection.class);
         when(conn.createStatement()).thenReturn(statement);
         return READER.readTable(conn, "iot", table);
+    }
+
+    @Test
+    void readAllUsesOneSchemaWideColumnQueryInsteadOfDescPerTable() throws Exception {
+        ResultSet vars = mock(ResultSet.class);
+        when(vars.next()).thenReturn(true, false);
+        when(vars.getString(1)).thenReturn("TimestampPrecision");
+        when(vars.getString(2)).thenReturn("ms");
+        ResultSet columns = mock(ResultSet.class);
+        when(columns.next()).thenReturn(true, true, true, false);
+        when(columns.getString(1)).thenReturn("events", "events", "events");
+        when(columns.getString(2)).thenReturn("time", "site", "val");
+        when(columns.getString(3)).thenReturn("TIMESTAMP", "STRING", "DOUBLE");
+        when(columns.getString(4)).thenReturn("TIME", "TAG", "FIELD");
+        Statement statement = mock(Statement.class);
+        when(statement.executeQuery(anyString())).thenAnswer(inv -> {
+            String sql = inv.getArgument(0);
+            if (sql.contains("SHOW VARIABLES")) {
+                return vars;
+            }
+            if (sql.contains("information_schema.columns")) {
+                return columns;
+            }
+            throw new AssertionError("unexpected query: " + sql);
+        });
+        Connection conn = mock(Connection.class);
+        when(conn.createStatement()).thenReturn(statement);
+
+        com.qqmu.jync.dto.meta.DatabaseMeta meta = READER.readAll(conn, "iot",
+                List.of("events"), List.of(), List.of(), false, false);
+
+        assertThat(meta.getTables()).hasSize(1);
+        TableMeta table = meta.getTables().get(0);
+        assertThat(table.getPrimaryKeys()).containsExactly("time", "site");
+        assertThat(table.getColumns()).extracting(ColumnMeta::getName)
+                .containsExactly("time", "site", "val");
+        verify(statement, org.mockito.Mockito.never())
+                .executeQuery(org.mockito.ArgumentMatchers.contains("DESC"));
+    }
+
+    @Test
+    void readTableRejectsMicrosecondPrecisionBeforeDesc() throws Exception {
+        ResultSet vars = mock(ResultSet.class);
+        when(vars.next()).thenReturn(true, false);
+        when(vars.getString(1)).thenReturn("TimestampPrecision");
+        when(vars.getString(2)).thenReturn("us");
+        Statement statement = mock(Statement.class);
+        when(statement.executeQuery("SHOW VARIABLES")).thenReturn(vars);
+        Connection conn = mock(Connection.class);
+        when(conn.createStatement()).thenReturn(statement);
+
+        assertThatThrownBy(() -> READER.readTable(conn, "iot", "events"))
+                .isInstanceOf(java.sql.SQLException.class)
+                .hasMessageContaining("timestamp_precision=us");
+        verify(statement, org.mockito.Mockito.never())
+                .executeQuery(org.mockito.ArgumentMatchers.contains("DESC"));
     }
 }

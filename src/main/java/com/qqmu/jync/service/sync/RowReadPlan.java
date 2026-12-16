@@ -38,11 +38,13 @@ final class RowReadPlan {
     private final String tableName;
     private final boolean[] keyColumns;
     private final int[] keyMaxChars;
+    /** SQL Server NVARCHAR counts UTF-16 code units, not Unicode code points. */
+    private final boolean utf16KeyUnits;
 
     private RowReadPlan(List<String> columns, int[] types, String[] typeNames,
                         LobReadPolicy.Mode[] modes, String[] vendorNames, boolean[] skip,
                         LobReadPolicy policy, String tableName, boolean[] keyColumns,
-                        int[] keyMaxChars) {
+                        int[] keyMaxChars, boolean utf16KeyUnits) {
         this.columns = columns;
         this.types = types;
         this.typeNames = typeNames;
@@ -53,6 +55,7 @@ final class RowReadPlan {
         this.tableName = tableName;
         this.keyColumns = keyColumns;
         this.keyMaxChars = keyMaxChars;
+        this.utf16KeyUnits = utf16KeyUnits;
     }
 
     /**
@@ -84,6 +87,16 @@ final class RowReadPlan {
      */
     static RowReadPlan of(List<String> columns, List<Integer> types, List<String> typeNames,
                           LobReadPolicy policy, Set<String> skipColumns, TableMeta table) {
+        return of(columns, types, typeNames, policy, skipColumns, table, false);
+    }
+
+    /**
+     * As the 6-arg form, with {@code utf16KeyUnits} selecting UTF-16 code-unit length for
+     * the TAG key bound (SQL Server NVARCHAR) instead of Unicode code points.
+     */
+    static RowReadPlan of(List<String> columns, List<Integer> types, List<String> typeNames,
+                          LobReadPolicy policy, Set<String> skipColumns, TableMeta table,
+                          boolean utf16KeyUnits) {
         LobReadPolicy effective = policy == null ? LobReadPolicy.disabled() : policy;
         int size = columns.size();
         int[] jdbcTypes = new int[size];
@@ -120,7 +133,7 @@ final class RowReadPlan {
             }
         }
         return new RowReadPlan(columns, jdbcTypes, names, modes, vendorNames, skip, effective,
-                table == null ? null : table.getName(), keys, maxChars);
+                table == null ? null : table.getName(), keys, maxChars, utf16KeyUnits);
     }
 
     private static boolean isSkipped(String column, Set<String> skipColumns) {
@@ -205,9 +218,12 @@ final class RowReadPlan {
         }
         int max = keyMaxChars[index];
         if (max > 0 && value instanceof CharSequence text && text.length() > max) {
-            // UTF-16 length is an upper bound on code points, so ordinary TAG values skip the
-            // full scan; only a value that is long in code units needs the exact count.
-            int actual = Character.codePointCount(text, 0, text.length());
+            // SQL Server NVARCHAR(n) counts UTF-16 code units; MySQL/PostgreSQL/Oracle
+            // count characters (code points). For code-point targets UTF-16 length is an
+            // upper bound, so ordinary values skip the full scan.
+            int actual = utf16KeyUnits
+                    ? text.length()
+                    : Character.codePointCount(text, 0, text.length());
             if (actual > max) {
                 throw new SQLException(IotdbJdbcSupport.keyLengthMessage(tableName,
                         columns.get(index), max, actual));

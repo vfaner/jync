@@ -366,6 +366,22 @@ final class CdcEventDeserializers {
         }
     }
 
+    /** Marker for row events rejected by the table filter before payload decoding. */
+    interface FilteredRowsMarker {
+    }
+
+    static final class FilteredWriteRows extends WriteRowsEventData
+            implements FilteredRowsMarker {
+    }
+
+    static final class FilteredUpdateRows extends UpdateRowsEventData
+            implements FilteredRowsMarker {
+    }
+
+    static final class FilteredDeleteRows extends DeleteRowsEventData
+            implements FilteredRowsMarker {
+    }
+
     private static final BitSet EMPTY_INCLUDED_COLUMNS = new BitSet(0);
     private static final int DISCARD_BUFFER_SIZE = 8192;
     private static final ThreadLocal<byte[]> DISCARD_BUFFER =
@@ -484,15 +500,17 @@ final class CdcEventDeserializers {
         @Override
         public WriteRowsEventData deserialize(ByteArrayInputStream inputStream)
                 throws IOException {
-            WriteRowsEventData eventData = new WriteRowsEventData();
             long tableId = readTableId(inputStream);
-            eventData.setTableId(tableId);
             if (filteredOut(tableId)) {
                 discard(inputStream, inputStream.available());
-                eventData.setIncludedColumns(EMPTY_INCLUDED_COLUMNS);
-                eventData.setRows(List.of());
-                return eventData;
+                FilteredWriteRows skipped = new FilteredWriteRows();
+                skipped.setTableId(tableId);
+                skipped.setIncludedColumns(EMPTY_INCLUDED_COLUMNS);
+                skipped.setRows(List.of());
+                return skipped;
             }
+            WriteRowsEventData eventData = new WriteRowsEventData();
+            eventData.setTableId(tableId);
             skipExtraInformation(inputStream);
             int includedColumns = inputStream.readPackedInteger();
             BitSet included = inputStream.readBitSet(includedColumns, true);
@@ -520,16 +538,18 @@ final class CdcEventDeserializers {
         @Override
         public UpdateRowsEventData deserialize(ByteArrayInputStream inputStream)
                 throws IOException {
-            UpdateRowsEventData eventData = new UpdateRowsEventData();
             long tableId = readTableId(inputStream);
-            eventData.setTableId(tableId);
             if (filteredOut(tableId)) {
                 discard(inputStream, inputStream.available());
-                eventData.setIncludedColumnsBeforeUpdate(EMPTY_INCLUDED_COLUMNS);
-                eventData.setIncludedColumns(EMPTY_INCLUDED_COLUMNS);
-                eventData.setRows(List.of());
-                return eventData;
+                FilteredUpdateRows skipped = new FilteredUpdateRows();
+                skipped.setTableId(tableId);
+                skipped.setIncludedColumnsBeforeUpdate(EMPTY_INCLUDED_COLUMNS);
+                skipped.setIncludedColumns(EMPTY_INCLUDED_COLUMNS);
+                skipped.setRows(List.of());
+                return skipped;
             }
+            UpdateRowsEventData eventData = new UpdateRowsEventData();
+            eventData.setTableId(tableId);
             skipExtraInformation(inputStream);
             int includedColumns = inputStream.readPackedInteger();
             BitSet before = inputStream.readBitSet(includedColumns, true);
@@ -561,15 +581,17 @@ final class CdcEventDeserializers {
         @Override
         public DeleteRowsEventData deserialize(ByteArrayInputStream inputStream)
                 throws IOException {
-            DeleteRowsEventData eventData = new DeleteRowsEventData();
             long tableId = readTableId(inputStream);
-            eventData.setTableId(tableId);
             if (filteredOut(tableId)) {
                 discard(inputStream, inputStream.available());
-                eventData.setIncludedColumns(EMPTY_INCLUDED_COLUMNS);
-                eventData.setRows(List.of());
-                return eventData;
+                FilteredDeleteRows skipped = new FilteredDeleteRows();
+                skipped.setTableId(tableId);
+                skipped.setIncludedColumns(EMPTY_INCLUDED_COLUMNS);
+                skipped.setRows(List.of());
+                return skipped;
             }
+            DeleteRowsEventData eventData = new DeleteRowsEventData();
+            eventData.setTableId(tableId);
             skipExtraInformation(inputStream);
             int includedColumns = inputStream.readPackedInteger();
             BitSet included = inputStream.readBitSet(includedColumns, true);

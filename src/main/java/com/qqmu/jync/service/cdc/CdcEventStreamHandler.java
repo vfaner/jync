@@ -20,6 +20,7 @@ import com.github.luben.zstd.ZstdInputStream;
 import com.github.shyiko.mysql.binlog.BinaryLogClient;
 import com.github.shyiko.mysql.binlog.event.DeleteRowsEventData;
 import com.github.shyiko.mysql.binlog.event.Event;
+import com.github.shyiko.mysql.binlog.event.EventData;
 import com.github.shyiko.mysql.binlog.event.EventHeaderV4;
 import com.github.shyiko.mysql.binlog.event.QueryEventData;
 import com.github.shyiko.mysql.binlog.event.RotateEventData;
@@ -233,6 +234,24 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
      * would otherwise look like an ordinary filtered table and be dropped silently.
      */
     private final Set<Long> evictedTableIds = new HashSet<>();
+    /** One-entry cache avoiding Long boxing and LRU lookup on consecutive same-table rows. */
+    private long cachedBindingTableId = -1L;
+    private CdcTableBinding cachedBinding;
+
+    private CdcTableBinding bindingFor(long tableId) {
+        if (tableId == cachedBindingTableId) {
+            return cachedBinding;
+        }
+        CdcTableBinding binding = bindings.get(tableId);
+        cachedBindingTableId = tableId;
+        cachedBinding = binding;
+        return binding;
+    }
+
+    private void invalidateBindingCache() {
+        cachedBindingTableId = -1L;
+        cachedBinding = null;
+    }
     /** "database.table" -> current transaction's buffered changes. */
     private final Map<String, TableChange> buffered = new LinkedHashMap<>();
     /**
@@ -468,11 +487,18 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
 
     private void handleEvent(Event event) {
         EventHeaderV4 header = event.getHeader();
-        if (header.getTimestamp() > 0) {
+        EventData eventData = event.getData();
+        boolean filteredRows = eventData instanceof CdcEventDeserializers.FilteredRowsMarker;
+        if (!filteredRows && header.getTimestamp() > 0) {
             stats.touchEvent(header.getTimestamp());
         }
         if (header.getNextPosition() > 0) {
             lastNextPosition = header.getNextPosition();
+        }
+        if (filteredRows) {
+            // Row events of unselected tables are already discarded before decoding; they
+            // must not count as tracked-row activity or pay handler lookup/boxing costs.
+            return;
         }
         switch (header.getEventType()) {
             case TABLE_MAP:
@@ -621,11 +647,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     /** Contract 1: record the map, then filter — schema, selection, applicability (B4). */
     private void onTableMap(TableMapEventData data, EventHeaderV4 header) {
         long tableId = data.getTableId();
-        // Keep every table_id: MySQL emits TABLE_MAP per table INSTANCE, so one statement can
-        // open the same table twice (FK cascade + trigger both touching a child) under two ids.
-        // Evicting by name would drop the first id's binding and silently skip its row events.
-        tableMaps.put(tableId, data);
-        evictedTableIds.remove(tableId);
+        invalidateBindingCache();
         String database = data.getDatabase();
         String table = data.getTable();
         if (database == null || !database.equalsIgnoreCase(sourceSchema)) {
@@ -638,6 +660,11 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             evictedTableIds.remove(tableId);
             return;
         }
+        // Keep every selected table_id: MySQL emits TABLE_MAP per table INSTANCE, so one
+        // statement can open the same table twice (FK cascade + trigger) under two ids.
+        // Evicting by name would drop the first id's binding and silently skip its rows.
+        tableMaps.put(tableId, data);
+        evictedTableIds.remove(tableId);
         if (beforeTableBaseline(table, header)) {
             // History already included in the table's targeted baseline snapshot; do not
             // even build a binding (an older row layout would trip the drift guard).
@@ -699,7 +726,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
 
     /** Contract 2: after-images buffer as upserts; one poison row never stalls the stream. */
     private void onWrite(WriteRowsEventData data) {
-        CdcTableBinding binding = bindings.get(data.getTableId());
+        CdcTableBinding binding = bindingFor(data.getTableId());
         if (binding == null) {
             rejectEvictedBinding(data.getTableId());
             logIgnoredRows(data.getTableId(), data.getRows().size());
@@ -719,7 +746,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
 
     /** Contract 3 / Review Focus #2: after-image upserts; a moved PK also deletes the old row. */
     private void onUpdate(UpdateRowsEventData data) {
-        CdcTableBinding binding = bindings.get(data.getTableId());
+        CdcTableBinding binding = bindingFor(data.getTableId());
         if (binding == null) {
             rejectEvictedBinding(data.getTableId());
             logIgnoredRows(data.getTableId(), data.getRows().size());
@@ -751,7 +778,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     /** Contract 4: PK-only maps (a delete binds primary keys only); decoding every column
      *  would waste the decoder on values that are never applied. */
     private void onDelete(DeleteRowsEventData data) {
-        CdcTableBinding binding = bindings.get(data.getTableId());
+        CdcTableBinding binding = bindingFor(data.getTableId());
         if (binding == null) {
             rejectEvictedBinding(data.getTableId());
             logIgnoredRows(data.getTableId(), data.getRows().size());

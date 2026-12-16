@@ -7,10 +7,14 @@ import java.sql.Statement;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 import org.springframework.stereotype.Component;
+
+import lombok.extern.slf4j.Slf4j;
 
 import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.dto.meta.DatabaseMeta;
@@ -26,10 +30,11 @@ import com.qqmu.jync.service.iotdb.IotdbJdbcSupport;
  * <p>The driver's {@link java.sql.DatabaseMetaData} reports columns but has no primary-key
  * support ({@code getPrimaryKeys} throws "Method not supported"), and its
  * {@code getCatalog()} always returns the product name instead of the database. The facts
- * therefore come from {@code SHOW TABLES}, {@code DESC} and {@code SHOW CURRENT_DATABASE}:
- * the row identity is the TIME column plus every TAG column, and {@code schema} is the
- * database name. Only the table model is covered; the tree model is out of scope.
+ * therefore come from {@code SHOW TABLES}, {@code DESC} / {@code information_schema.columns}
+ * and {@code SHOW CURRENT_DATABASE}: the row identity is the TIME column plus every TAG
+ * column, and {@code schema} is the database name. Only the table model is covered; the tree model is out of scope.
  */
+@Slf4j
 @Component
 public class IotdbMetadataReader extends GenericMetadataReader {
 
@@ -44,6 +49,18 @@ public class IotdbMetadataReader extends GenericMetadataReader {
      */
     static final int TAG_KEY_CHAR_BUDGET = 240;
 
+    /** One row of information_schema.columns, in the shape the table builder needs. */
+    private record ColumnSpec(String name, String type, String category) {
+    }
+
+    /**
+     * Schema-wide columns preloaded for the current readAll pass. One information_schema
+     * query replaces one DESC RPC per table; direct readTable callers and failed preloads
+     * keep the DESC path.
+     */
+    private final ThreadLocal<Map<String, List<ColumnSpec>>> preloadedColumns =
+            new ThreadLocal<>();
+
     @Override
     public boolean supports(DatabaseType type) {
         return type == DatabaseType.IOTDB;
@@ -53,12 +70,14 @@ public class IotdbMetadataReader extends GenericMetadataReader {
     public List<String> listTableNames(Connection conn, String schema) throws SQLException {
         String database = database(conn, schema);
         List<String> names = new ArrayList<>();
-        try (Statement statement = conn.createStatement();
-             ResultSet rs = statement.executeQuery("SHOW TABLES FROM " + quote(database))) {
-            while (rs.next()) {
-                String name = rs.getString(1);
-                if (name != null) {
-                    names.add(name);
+        try (Statement statement = conn.createStatement()) {
+            MetadataTimeouts.apply(statement);
+            try (ResultSet rs = statement.executeQuery("SHOW TABLES FROM " + quote(database))) {
+                while (rs.next()) {
+                    String name = rs.getString(1);
+                    if (name != null) {
+                        names.add(name);
+                    }
                 }
             }
         }
@@ -89,26 +108,95 @@ public class IotdbMetadataReader extends GenericMetadataReader {
     }
 
     @Override
+    protected void beginMetadataPass(Connection conn, String schema) {
+        preloadedColumns.set(loadColumnSpecs(conn, schema));
+    }
+
+    @Override
+    protected void endMetadataPass() {
+        preloadedColumns.remove();
+    }
+
+    /**
+     * One query for every table/column in the database. IoTDB 2.0.10 exposes the same
+     * facts DESC returns in information_schema.columns, without the comment column; a
+     * failure is advisory and falls back to the per-table DESC path.
+     */
+    private Map<String, List<ColumnSpec>> loadColumnSpecs(Connection conn, String schema) {
+        try {
+            String database = database(conn, schema);
+            Map<String, List<ColumnSpec>> byTable = new HashMap<>();
+            try (Statement statement = conn.createStatement()) {
+                MetadataTimeouts.apply(statement);
+                try (ResultSet rs = statement.executeQuery(
+                        "SELECT table_name, column_name, datatype, category"
+                                + " FROM information_schema.columns WHERE database = "
+                                + IotdbJdbcSupport.sqlLiteral(database))) {
+                    while (rs.next()) {
+                        String table = rs.getString(1);
+                        String column = rs.getString(2);
+                        if (table == null || column == null) {
+                            continue;
+                        }
+                        List<ColumnSpec> specs = byTable.computeIfAbsent(
+                                table, k -> new ArrayList<>());
+                        specs.add(new ColumnSpec(column, rs.getString(3), rs.getString(4)));
+                        byTable.putIfAbsent(table.toLowerCase(Locale.ROOT), specs);
+                    }
+                }
+            }
+            return byTable;
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not preload IoTDB columns from information_schema ({});"
+                    + " falling back to DESC per table", e.getMessage());
+            return null;
+        }
+    }
+
+    @Override
     protected TableMeta readTable(Connection conn, String schema, String tableName,
                                   boolean includeDetail, boolean includeForeignKeys)
             throws SQLException {
-        String database = database(conn, schema);
-        List<ColumnMeta> columns = new ArrayList<>();
-        List<String> categories = new ArrayList<>();
-        try (Statement statement = conn.createStatement();
-             ResultSet rs = statement.executeQuery(
-                     "DESC " + qualified(database, tableName))) {
-            int ordinal = 1;
-            while (rs.next()) {
-                String name = rs.getString(1);
-                if (name == null) {
-                    continue;
-                }
-                String type = rs.getString(2);
-                String category = rs.getString(3);
-                columns.add(column(name, type, category, ordinal++));
-                categories.add(category);
+        Map<String, List<ColumnSpec>> batch = preloadedColumns.get();
+        List<ColumnSpec> specs = null;
+        if (batch != null) {
+            specs = batch.get(tableName);
+            if (specs == null) {
+                specs = batch.get(tableName.toLowerCase(Locale.ROOT));
             }
+        }
+        if (specs != null && !specs.isEmpty()) {
+            return buildTable(schema, tableName, specs);
+        }
+        // Direct callers (preview, content audit, column picker, auto-sync probe) do not go
+        // through readAll, so enforce the millisecond contract here as well.
+        IotdbJdbcSupport.requireMillisecondPrecision(conn);
+        String database = database(conn, schema);
+        List<ColumnSpec> described = new ArrayList<>();
+        try (Statement statement = conn.createStatement()) {
+            MetadataTimeouts.apply(statement);
+            try (ResultSet rs = statement.executeQuery(
+                    "DESC " + qualified(database, tableName))) {
+                while (rs.next()) {
+                    String name = rs.getString(1);
+                    if (name == null) {
+                        continue;
+                    }
+                    described.add(new ColumnSpec(name, rs.getString(2), rs.getString(3)));
+                }
+            }
+        }
+        return buildTable(schema, tableName, described);
+    }
+
+    private static TableMeta buildTable(String schema, String tableName,
+                                        List<ColumnSpec> specs) {
+        List<ColumnMeta> columns = new ArrayList<>(specs.size());
+        List<String> categories = new ArrayList<>(specs.size());
+        int ordinal = 1;
+        for (ColumnSpec spec : specs) {
+            columns.add(column(spec.name(), spec.type(), spec.category(), ordinal++));
+            categories.add(spec.category());
         }
         TableMeta table = new TableMeta();
         table.setName(tableName);
@@ -153,12 +241,14 @@ public class IotdbMetadataReader extends GenericMetadataReader {
 
     @Override
     public String resolveDefaultSchema(Connection conn) throws SQLException {
-        try (Statement statement = conn.createStatement();
-             ResultSet rs = statement.executeQuery("SHOW CURRENT_DATABASE")) {
-            if (rs.next()) {
-                String database = rs.getString(1);
-                if (database != null && !database.isBlank()) {
-                    return database;
+        try (Statement statement = conn.createStatement()) {
+            MetadataTimeouts.apply(statement);
+            try (ResultSet rs = statement.executeQuery("SHOW CURRENT_DATABASE")) {
+                if (rs.next()) {
+                    String database = rs.getString(1);
+                    if (database != null && !database.isBlank()) {
+                        return database;
+                    }
                 }
             }
         } catch (SQLException e) {
