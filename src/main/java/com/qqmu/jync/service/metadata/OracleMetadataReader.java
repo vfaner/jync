@@ -35,6 +35,68 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class OracleMetadataReader extends GenericMetadataReader {
 
+    /** Schema-wide comment cache for one readAll pass; thread-local per reader bean. */
+    private static final class PreloadedComments {
+        private final Map<String, String> tableComments = new HashMap<>();
+        private final Map<String, Map<String, String>> columnComments = new HashMap<>();
+    }
+
+    private final ThreadLocal<PreloadedComments> preloadedComments = new ThreadLocal<>();
+
+    @Override
+    protected void preloadTableComments(Connection conn, String schema, List<String> tableNames) {
+        try {
+            PreloadedComments cache = new PreloadedComments();
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT TABLE_NAME, COMMENTS FROM ALL_TAB_COMMENTS "
+                            + "WHERE OWNER = NVL(?, USER)")) {
+                MetadataTimeouts.apply(ps);
+                ps.setString(1, upperOrNull(schema));
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        String name = rs.getString(1);
+                        String comment = rs.getString(2);
+                        if (name != null && comment != null && !comment.isBlank()) {
+                            cache.tableComments.put(name.toUpperCase(Locale.ROOT), comment);
+                        }
+                    }
+                }
+            }
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT TABLE_NAME, COLUMN_NAME, COMMENTS FROM ALL_COL_COMMENTS "
+                            + "WHERE OWNER = NVL(?, USER)")) {
+                MetadataTimeouts.apply(ps);
+                ps.setString(1, upperOrNull(schema));
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        String table = rs.getString(1);
+                        String column = rs.getString(2);
+                        String comment = rs.getString(3);
+                        if (table == null || column == null || comment == null
+                                || comment.isBlank()) {
+                            continue;
+                        }
+                        cache.columnComments
+                                .computeIfAbsent(table.toUpperCase(Locale.ROOT),
+                                        k -> new HashMap<>())
+                                .put(column, comment);
+                    }
+                }
+            }
+            preloadedComments.set(cache);
+        } catch (SQLException | RuntimeException e) {
+            // Keep direct callers and failed preloads on the per-table fallback.
+            preloadedComments.remove();
+            log.debug("Oracle-family comment preload failed for {}: {}",
+                    upperOrNull(schema), e.getMessage());
+        }
+    }
+
+    @Override
+    protected void clearPreloadedTableComments() {
+        preloadedComments.remove();
+    }
+
     @Override
     public boolean supports(DatabaseType type) {
         return type == DatabaseType.ORACLE
@@ -140,6 +202,28 @@ public class OracleMetadataReader extends GenericMetadataReader {
      * and never fails the metadata read.
      */
     void readComments(Connection conn, String schema, String tableName, TableMeta table) {
+        PreloadedComments cache = preloadedComments.get();
+        if (cache != null) {
+            String tableKey = tableName.toUpperCase(Locale.ROOT);
+            String tableComment = cache.tableComments.get(tableKey);
+            if (tableComment != null && !tableComment.isBlank()) {
+                table.setRemarks(tableComment);
+            }
+            if (table.getColumns() != null && !table.getColumns().isEmpty()) {
+                Map<String, String> columnComments = cache.columnComments.get(tableKey);
+                if (columnComments != null) {
+                    for (ColumnMeta column : table.getColumns()) {
+                        String name = column.getName();
+                        String comment = name == null ? null
+                                : columnComments.get(name.toUpperCase(Locale.ROOT));
+                        if (comment != null && !comment.isBlank()) {
+                            column.setRemarks(comment);
+                        }
+                    }
+                }
+            }
+            return;
+        }
         String tableSql = "SELECT COMMENTS FROM ALL_TAB_COMMENTS "
                 + "WHERE OWNER = NVL(?, USER) AND TABLE_NAME = ?";
         try (PreparedStatement ps = conn.prepareStatement(tableSql)) {

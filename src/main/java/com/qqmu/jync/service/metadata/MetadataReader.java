@@ -54,6 +54,16 @@ public interface MetadataReader {
     /** Full definition of one table: columns, primary key, indexes and foreign keys. */
     TableMeta readTable(Connection conn, String schema, String tableName) throws SQLException;
 
+    /**
+     * Just the columns and primary key for callers such as table preview, which use the PK
+     * to order rows and need none of the index/FK/comment dictionaries. The default keeps
+     * custom readers compatible; the generic reader skips those extra dictionaries.
+     */
+    default TableMeta readTableKeys(Connection conn, String schema, String tableName)
+            throws SQLException {
+        return readTable(conn, schema, tableName);
+    }
+
     ViewMeta readView(Connection conn, String schema, String viewName) throws SQLException;
 
     ProcedureMeta readProcedure(Connection conn, String schema, String procedureName) throws SQLException;

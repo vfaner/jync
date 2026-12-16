@@ -674,4 +674,65 @@ class ChangeLogDetailsLocalizerTest {
                 .isEqualTo("Failed: 1 error(s) — boom");
     }
 
+    @Test
+    void binlogProbeFailureDetailsAreLocalized() {
+        assertThat(localizer.localize("binlog_row_image is MINIMAL — CDC applies full"
+                + " after-images and needs FULL", ZH))
+                .isEqualTo("binlog_row_image 为 MINIMAL，CDC 需要 FULL 完整行镜像");
+        assertThat(localizer.localize("missing grant(s): REPLICATION CLIENT", ZH))
+                .isEqualTo("缺少权限：REPLICATION CLIENT");
+        assertThat(localizer.localize(
+                "binlog_expire_logs_seconds=3600 — keep at least 86400s so an outage window"
+                        + " cannot purge the position away", ZH))
+                .contains("保留时间过短")
+                .contains("86400");
+        assertThat(localizer.localize("binlog_format is STATEMENT — row events need ROW",
+                Locale.ENGLISH))
+                .isEqualTo("binlog_format is STATEMENT — row events need ROW");
+    }
+
+    @Test
+    void appendedEnglishRemedyHintsAreLocalized() {
+        String timeout = "ERROR: canceling statement due to statement timeout"
+                + " (the statement ran longer than its timeout: raise sync.copy-timeout-seconds for"
+                + " the row copy, sync.query-timeout-seconds for the writes, or index the cursor"
+                + " column so the read does not scan the whole table)";
+        assertThat(localizer.localize(timeout, ZH))
+                .startsWith("ERROR: canceling statement due to statement timeout（语句执行超过超时限制")
+                .contains("sync.copy-timeout-seconds");
+
+        String gauss = "ERROR: incorrect binary data format in bind parameter 1"
+                + " (if the target is Huawei GaussDB, try batchMode=off — and blobMode=off for"
+                + " bytea — in the connection's extra parameters or custom URL)";
+        assertThat(localizer.localize(gauss, ZH))
+                .startsWith("ERROR: incorrect binary data format in bind parameter 1（如果目标是华为 GaussDB")
+                .contains("batchMode=off");
+
+        String parked = "APPLY_STRIKE_OUT: ERROR: incorrect binary data format in bind parameter 1"
+                + " (if the target is Huawei GaussDB, try batchMode=off — and blobMode=off for"
+                + " bytea — in the connection's extra parameters or custom URL)";
+        assertThat(localizer.localize(parked, ZH))
+                .contains("如果目标是华为 GaussDB")
+                .doesNotContain("if the target is Huawei GaussDB");
+
+        String space = "Batch write failed: Out of space (out of space — not a heap issue: check"
+                + " disk, tablespace and temporary space).";
+        assertThat(localizer.localize(space, ZH))
+                .startsWith("Batch write failed: Out of space（空间不足")
+                .endsWith("。");
+        assertThat(localizer.localize(timeout, Locale.ENGLISH)).isEqualTo(timeout);
+    }
+
+    @Test
+    void uniqueConflictRemedySuffixIsTranslated() {
+        String raw = "ERROR: duplicate key value violates unique constraint \"uq_code\""
+                + com.qqmu.jync.util.ErrorAdviceSuffixes.UNIQUE_CONFLICT_SUFFIX;
+        assertThat(localizer.localize(raw, ZH))
+                .startsWith("ERROR: duplicate key value violates unique constraint \"uq_code\"（")
+                .contains("目标唯一约束冲突")
+                .contains("WHERE 谓词")
+                .doesNotContain("unique-constraint conflict");
+        assertThat(localizer.localize(raw, Locale.ENGLISH)).isEqualTo(raw);
+    }
+
 }

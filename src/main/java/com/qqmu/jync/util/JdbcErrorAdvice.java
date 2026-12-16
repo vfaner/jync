@@ -23,22 +23,6 @@ public final class JdbcErrorAdvice {
     static final String GAUSSDB_BINARY_BIND_MARKER =
             "incorrect binary data format in bind parameter";
 
-    private static final String GAUSSDB_HINT =
-            " (Huawei GaussDB's JDBC driver types each batch column from the first bound row;"
-            + " add batchMode=off to this connection's extra parameters or custom URL — and"
-            + " blobMode=off when the target column is bytea — then retry)";
-
-    // Short on purpose: the CDC card shows only the first 160 characters of the detail.
-    private static final String GAUSSDB_CONDITIONAL_HINT =
-            " (if the target is Huawei GaussDB, try batchMode=off — and blobMode=off for"
-            + " bytea — in the connection's extra parameters or custom URL)";
-
-    private static final String UNIQUE_CONFLICT_HINT =
-            "（目标唯一约束冲突：Jync 按主键 upsert，主键之外的唯一约束/唯一索引不会被吸收；"
-            + "请核对源/目标唯一索引定义——PostgreSQL/金仓重点检查部分 UNIQUE INDEX 的"
-            + " WHERE 谓词——并排查目标主键不同的重复行或源端主键变更；对齐索引或清理"
-            + "冲突行后重试/重建基线）";
-
     private JdbcErrorAdvice() {
     }
 
@@ -59,16 +43,17 @@ public final class JdbcErrorAdvice {
                 return "";
             }
             if (targetType == DatabaseType.GAUSSDB) {
-                return GAUSSDB_HINT;
+                return ErrorAdviceSuffixes.GAUSS_ACTUAL_SUFFIX;
             }
             if (targetType == null) {
-                return GAUSSDB_CONDITIONAL_HINT;
+                return ErrorAdviceSuffixes.GAUSS_CONDITIONAL_SUFFIX;
             }
             return "";
         }
         if (mentionsUniqueViolation(lower)) {
             return lower.contains("目标唯一约束冲突")
-                    || lower.contains("unique-constraint conflict") ? "" : UNIQUE_CONFLICT_HINT;
+                    || lower.contains("unique-constraint conflict")
+                    ? "" : ErrorAdviceSuffixes.UNIQUE_CONFLICT_SUFFIX;
         }
         return "";
     }

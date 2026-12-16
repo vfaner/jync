@@ -149,7 +149,8 @@ public final class PgOutputParser {
                 case 'Y': {
                     int id = buf.getInt();
                     cstring(buf);                        // namespace
-                    customTypes.put(id, cstring(buf));
+                    customTypes.put(id,
+                            cstring(buf).toLowerCase(Locale.ROOT));
                     return null;
                 }
                 case 'O': {
@@ -290,7 +291,7 @@ public final class PgOutputParser {
             schema = relation.keySchema;
         }
         Map<String, Object> values = schema.newRow();
-        Set<String> unchanged = new LinkedHashSet<>();
+        Set<String> unchanged = null;
         for (int i = 0; i < count; i++) {
             Column column = columns.get(i);
             char kind = (char) (buf.get() & 0xFF);
@@ -301,11 +302,14 @@ public final class PgOutputParser {
                 case 'u':
                     // Unchanged TOASTed value: absent from the row; the applier's partial
                     // update keeps the target's current value.
+                    if (unchanged == null) {
+                        unchanged = new LinkedHashSet<>();
+                    }
                     unchanged.add(column.name);
                     break;
                 case 't': {
                     int length = buf.getInt();
-                    String raw = new String(bytes(buf, length), charset);
+                    String raw = text(buf, length);
                     // Arrays arrive as their text literal ({1,2,3}); a String binds back
                     // through stringtype=unspecified on a PG target and lands as text on
                     // every other target, exactly like the baseline read. Dropping the
@@ -330,7 +334,7 @@ public final class PgOutputParser {
                                     "pgoutput 行字段类型未知：'" + kind + "'"));
             }
         }
-        return new Tuple(values, unchanged, null);
+        return new Tuple(values, unchanged == null ? Set.of() : unchanged, null);
     }
 
     private String typeName(int oid) {
@@ -339,7 +343,7 @@ public final class PgOutputParser {
             return builtin;
         }
         String custom = customTypes.get(oid);
-        return custom == null ? "text" : custom.toLowerCase(Locale.ROOT);
+        return custom == null ? "text" : custom;
     }
 
     private static PgTestDecodingParser.SlotLine row(
@@ -356,9 +360,12 @@ public final class PgOutputParser {
         return new String(buf.array(), start, Math.max(0, end - start), charset);
     }
 
-    private static byte[] bytes(ByteBuffer buf, int length) {
-        byte[] value = new byte[length];
-        buf.get(value);
-        return value;
+    private String text(ByteBuffer buf, int length) {
+        if (length < 0 || length > buf.remaining()) {
+            throw new java.nio.BufferUnderflowException();
+        }
+        int start = buf.position();
+        buf.position(start + length);
+        return new String(buf.array(), buf.arrayOffset() + start, length, charset);
     }
 }

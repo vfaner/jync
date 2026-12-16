@@ -621,7 +621,7 @@ class TablePreviewServiceTest {
         com.qqmu.jync.dto.meta.TableMeta orderMeta =
                 new com.qqmu.jync.dto.meta.TableMeta();
         orderMeta.setPrimaryKeys(List.of("ID"));
-        when(mysqlReader.readTable(conn, "shop", "SHOP_ORDER")).thenReturn(orderMeta);
+        when(mysqlReader.readTableKeys(conn, "shop", "SHOP_ORDER")).thenReturn(orderMeta);
         when(dialect.quoteIdentifier("ID")).thenReturn("`ID`");
         when(conn.prepareStatement("SELECT * FROM `shop`.`SHOP_ORDER` ORDER BY `ID`"))
                 .thenReturn(ps);

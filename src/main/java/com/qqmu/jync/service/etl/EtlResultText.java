@@ -12,6 +12,8 @@ import org.springframework.context.MessageSource;
 import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.stereotype.Component;
 
+import com.qqmu.jync.util.ErrorAdviceSuffixes;
+
 /**
  * Renders an ETL task's or batch's stored run summary in the page's language.
  *
@@ -221,11 +223,19 @@ public class EtlResultText {
         String suffix = colon < 0 ? "" : error.substring(colon + 1);
         String text = messageSource.getMessage(key, null, MISSING, locale);
         if (!MISSING.equals(text)) {
-            return suffix.isEmpty() ? text : text + " " + suffix;
+            return localizeAdvice(suffix.isEmpty() ? text : text + " " + suffix, locale);
         }
         // A key-shaped tail is a program failure whose bundle entry is missing. Returning
         // null makes the caller preserve the original line instead of exposing a half merge.
-        return key.startsWith("error.") ? null : error;
+        return key.startsWith("error.") ? null : localizeAdvice(error, locale);
+    }
+
+    /** Translates the remedy sentence appended to a raw driver message, keeping its text. */
+    private String localizeAdvice(String text, Locale locale) {
+        return ErrorAdviceSuffixes.localize(text, locale, (key, loc) -> {
+            String value = messageSource.getMessage(key, null, MISSING, loc);
+            return MISSING.equals(value) ? null : value;
+        });
     }
 
     private static Map<String, String> parsePairs(String text, Set<String> allowed) {
@@ -259,8 +269,10 @@ public class EtlResultText {
         String suffix = colon < 0 ? "" : error.substring(colon + 1);
         String text = messageSource.getMessage(key, null, MISSING, locale);
         if (MISSING.equals(text)) {
-            return raw;
+            return localizeAdvice(raw, locale);
         }
-        return raw.substring(0, start) + (suffix.isEmpty() ? text : text + " " + suffix);
+        return localizeAdvice(
+                raw.substring(0, start) + (suffix.isEmpty() ? text : text + " " + suffix),
+                locale);
     }
 }

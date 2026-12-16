@@ -269,6 +269,12 @@ public class GenericMetadataReader implements MetadataReader {
         return readTable(conn, schema, tableName, true, true);
     }
 
+    @Override
+    public TableMeta readTableKeys(Connection conn, String schema, String tableName)
+            throws SQLException {
+        return readTable(conn, schema, tableName, false, false);
+    }
+
     /**
      * The table definition.
      *

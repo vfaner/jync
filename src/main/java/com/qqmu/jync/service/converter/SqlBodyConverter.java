@@ -1099,6 +1099,14 @@ public class SqlBodyConverter {
 
     private static final Pattern EXCEPT_ALL = Pattern.compile(
             "(?i)\\bEXCEPT\\s+ALL\\b");
+    private static final Pattern EXCEPT_NOT_ALL = Pattern.compile(
+            "(?i)\\bEXCEPT\\b(?!\\s+ALL\\b)");
+    private static final Pattern MINUS_ANY = Pattern.compile("(?i)\\bMINUS\\b");
+    private static final Pattern RAND_EMPTY = Pattern.compile("(?i)\\bRAND\\s*\\(\\s*\\)");
+    // The capture is tempered against a second GROUP BY so an outer query cannot swallow
+    // a nested subquery's WITH ROLLUP. Multi-line, since formatted bodies wrap.
+    private static final Pattern WITH_ROLLUP = Pattern.compile(
+            "(?i)\\bGROUP\\s+BY\\s+((?:(?!\\bGROUP\\s+BY\\b)[\\s\\S])+?)\\s+WITH\\s+ROLLUP\\b");
 
     /**
      * Rewrites MySQL's legacy {@code GROUP BY cols WITH ROLLUP} into the standard
@@ -1111,12 +1119,8 @@ public class SqlBodyConverter {
                 || to == DatabaseType.DialectFamily.MYSQL) {
             return sql;
         }
-        // The capture is tempered against a second GROUP BY so an outer query cannot swallow
-        // a nested subquery's WITH ROLLUP. Multi-line, since formatted bodies wrap.
-        Pattern withRollup = Pattern.compile(
-                "(?i)\\bGROUP\\s+BY\\s+((?:(?!\\bGROUP\\s+BY\\b)[\\s\\S])+?)\\s+WITH\\s+ROLLUP\\b");
         return applyOutsideLiterals(sql, from, to, code -> {
-            Matcher m = withRollup.matcher(code);
+            Matcher m = WITH_ROLLUP.matcher(code);
             StringBuilder sb = new StringBuilder();
             while (m.find()) {
                 m.appendReplacement(sb, Matcher.quoteReplacement(
@@ -1138,13 +1142,13 @@ public class SqlBodyConverter {
         }
         if (to == DatabaseType.DialectFamily.ORACLE) {
             // EXCEPT -> MINUS, but not EXCEPT ALL: convert() reports that as a block.
-            return applyOutsideLiterals(sql, from, to, code -> code.replaceAll(
-                    "(?i)\\bEXCEPT\\b(?!\\s+ALL\\b)", "MINUS"));
+            return applyOutsideLiterals(sql, from, to, code -> EXCEPT_NOT_ALL
+                    .matcher(code).replaceAll("MINUS"));
         }
         if (to != DatabaseType.DialectFamily.HANA
                 && from == DatabaseType.DialectFamily.ORACLE) {
-            return applyOutsideLiterals(sql, from, to, code -> code.replaceAll(
-                    "(?i)\\bMINUS\\b", "EXCEPT"));
+            return applyOutsideLiterals(sql, from, to, code -> MINUS_ANY
+                    .matcher(code).replaceAll("EXCEPT"));
         }
         return sql;
     }
@@ -1521,6 +1525,14 @@ public class SqlBodyConverter {
         if (map == null) {
             return sql;
         }
+        // Word boundary on both sides so SUBSTR does not match SUBSTRING; the optional
+        // group captures an empty call so NOW() can become SYSDATE. Compiled once per call
+        // rather than once per code segment inside the literal splitter.
+        Map<String, Pattern> compiled = new LinkedHashMap<>();
+        for (String name : map.keySet()) {
+            compiled.put(name, Pattern.compile(
+                    "(?i)\\b" + Pattern.quote(name) + "\\b(\\s*\\(\\s*\\))?"));
+        }
         // Only real code is rewritten: a literal or a quoted identifier that happens to spell
         // a function name is left alone.
         return applyOutsideLiterals(sql, from, to, code -> {
@@ -1533,25 +1545,19 @@ public class SqlBodyConverter {
             // Only the empty RAND() call maps to PostgreSQL's RANDOM(); a seeded RAND(seed)
             // would become RANDOM(seed), which PostgreSQL rejects, so leave it for loud failure.
             if (to == DatabaseType.DialectFamily.POSTGRES) {
-                result = result.replaceAll(
-                        "(?i)\\bRAND\\s*\\(\\s*\\)", "RANDOM()");
+                result = RAND_EMPTY.matcher(result).replaceAll("RANDOM()");
             }
             for (Map.Entry<String, String> e : map.entrySet()) {
                 String value = e.getValue();
                 boolean valueIsCompleteCall = value.endsWith(")");
                 boolean valueForbidsParens = PARENLESS_VALUES.contains(value);
-                // Word boundary on both sides so SUBSTR does not match SUBSTRING; the
-                // optional group captures an empty call so NOW() can become SYSDATE.
-                java.util.regex.Pattern p = java.util.regex.Pattern.compile(
-                        "(?i)\\b" + java.util.regex.Pattern.quote(e.getKey())
-                                + "\\b(\\s*\\(\\s*\\))?");
-                java.util.regex.Matcher m = p.matcher(result);
+                Matcher m = compiled.get(e.getKey()).matcher(result);
                 StringBuilder sb = new StringBuilder();
                 while (m.find()) {
                     boolean hadEmptyParens = m.group(1) != null;
                     boolean keepParens = hadEmptyParens
                             && !valueIsCompleteCall && !valueForbidsParens;
-                    m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(
+                    m.appendReplacement(sb, Matcher.quoteReplacement(
                             value + (keepParens ? "()" : "")));
                 }
                 m.appendTail(sb);

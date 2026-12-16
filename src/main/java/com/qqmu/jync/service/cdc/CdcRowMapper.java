@@ -39,7 +39,8 @@ public final class CdcRowMapper {
      * {@link CdcTableBinding#columnPlans()}.
      */
     public record ColumnPlan(ColumnMeta column, String charset, Charset resolvedCharset,
-                             CdcEnumDefinition enumDefinition, boolean json, boolean charLike) {
+                             CdcEnumDefinition enumDefinition, boolean json, boolean charLike,
+                             boolean mysqlYear, boolean mysqlDatetime, boolean mysqlUnsigned) {
 
         String name() {
             return column == null ? null : column.getName();
@@ -97,7 +98,8 @@ public final class CdcRowMapper {
     static Object mapValue(Serializable raw, ColumnPlan plan, CdcRuntimeStats stats)
             throws CdcUnmappableValueException {
         return mapValue(raw, plan.column(), plan.resolvedCharset(), stats, plan.enumDefinition(),
-                plan.json(), plan.charLike());
+                plan.json(), plan.charLike(), plan.mysqlYear(), plan.mysqlDatetime(),
+                plan.mysqlUnsigned());
     }
 
     static Object mapValue(Serializable raw, ColumnMeta column, String charsetName,
@@ -112,12 +114,16 @@ public final class CdcRowMapper {
         // only when a byte[] actually arrives. The charset is resolved once per call here
         // rather than inside the per-cell worker.
         Charset charset = raw instanceof byte[] ? resolveCharset(charsetName, column) : null;
-        return mapValue(raw, column, charset, stats, enumDefinition, null, null);
+        String typeName = column.getTypeName();
+        return mapValue(raw, column, charset, stats, enumDefinition, null, null,
+                isMysqlYear(typeName), isMysqlDatetime(typeName),
+                isMysqlUnsignedInteger(column));
     }
 
     private static Object mapValue(Serializable raw, ColumnMeta column, Charset charset,
                                    CdcRuntimeStats stats, CdcEnumDefinition enumDefinition,
-                                   Boolean json, Boolean charLike)
+                                   Boolean json, Boolean charLike, boolean mysqlYear,
+                                   boolean mysqlDatetime, boolean mysqlUnsigned)
             throws CdcUnmappableValueException {
         if (raw == null) {
             return null;
@@ -136,7 +142,7 @@ public final class CdcRowMapper {
             }
         }
 
-        if (raw instanceof Integer year && isMysqlYear(column.getTypeName())) {
+        if (raw instanceof Integer year && mysqlYear) {
             // mysql-binlog-connector stores YEAR as 1900 + the one-byte value, so a zero
             // year (0000, the only value below 1901 MySQL can hold) arrives as 1900. The
             // baseline path reads getInt = 0; carry 0 on both paths instead of letting CDC
@@ -149,7 +155,7 @@ public final class CdcRowMapper {
             // TIMESTAMP/TIMESTAMP_V2 encode '0000-00-00 00:00:00' as epoch 0 (the valid
             // domain starts at 00:00:01); DATE/DATETIME/TIME use the MIN_VALUE sentinel.
             boolean zeroTimestamp = micros == 0L && jdbcType == Types.TIMESTAMP
-                    && !isMysqlDatetime(column.getTypeName());
+                    && !mysqlDatetime;
             if (micros == ZERO_DATE_SENTINEL || zeroTimestamp) {
                 if (stats != null) {
                     stats.addZeroDateCoerced(1);
@@ -169,7 +175,7 @@ public final class CdcRowMapper {
                     return formatTimeLiteral(micros);
                 case Types.TIMESTAMP:
                 default:
-                    if (isMysqlDatetime(column.getTypeName())) {
+                    if (mysqlDatetime) {
                         // MySQL DATETIME is a zone-less wall clock: the binlog packs its
                         // fields as if they were UTC. Emit the server's literal text, exactly
                         // like the baseline readTemporal getString path, so the binder sees
@@ -229,7 +235,7 @@ public final class CdcRowMapper {
         // complement value (it carries no unsigned flag in the row image). The target DDL
         // is widened for unsigned sources, but a negative primitive would be stored as-is
         // (or move a primary key to a negative value). Reinterpret by the declared width.
-        if (raw instanceof Number number && isMysqlUnsignedInteger(column)) {
+        if (raw instanceof Number number && mysqlUnsigned) {
             return unsignedIntegerValue(number, column.getTypeName());
         }
 
@@ -242,7 +248,7 @@ public final class CdcRowMapper {
         throw new CdcUnmappableValueException(column.getName(), column.getTypeName(), raw);
     }
 
-    private static boolean isMysqlUnsignedInteger(ColumnMeta column) {
+    static boolean isMysqlUnsignedInteger(ColumnMeta column) {
         String name = column.getTypeName();
         if (name == null
                 || !name.toUpperCase(java.util.Locale.ROOT).contains("UNSIGNED")) {
@@ -288,11 +294,11 @@ public final class CdcRowMapper {
     }
 
     /** MySQL's zone-less DATETIME, as opposed to its zone-aware TIMESTAMP. */
-    private static boolean isMysqlDatetime(String typeName) {
+    static boolean isMysqlDatetime(String typeName) {
         return typeName != null && "DATETIME".equalsIgnoreCase(typeName.trim());
     }
 
-    private static boolean isMysqlYear(String typeName) {
+    static boolean isMysqlYear(String typeName) {
         return typeName != null && "YEAR".equalsIgnoreCase(typeName.trim());
     }
 

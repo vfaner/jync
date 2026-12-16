@@ -2,6 +2,7 @@ package com.qqmu.jync.service;
 
 import com.qqmu.jync.util.DatabaseConnectionErrors;
 import com.qqmu.jync.util.DbErrorHints;
+import com.qqmu.jync.util.ErrorAdviceSuffixes;
 
 import java.util.Locale;
 import java.util.regex.Matcher;
@@ -175,6 +176,38 @@ public class ChangeLogDetailsLocalizer {
             "^CDC baseline skipped keyless table (.+): the target table (.+) (.+) and CDC"
                     + " cannot address rows without a primary key\\. Empty the target or add"
                     + " a primary key to seed it\\.$", Pattern.DOTALL);
+    private static final Pattern PROBE_LOG_BIN = Pattern.compile(
+            "^log_bin is (.+?) — binary logging is off$");
+    private static final Pattern PROBE_BINLOG_FORMAT = Pattern.compile(
+            "^binlog_format is (.+?) — row events need ROW$");
+    private static final Pattern PROBE_BINLOG_ROW_IMAGE = Pattern.compile(
+            "^binlog_row_image is (.+?) — CDC applies full after-images and needs FULL$");
+    private static final Pattern PROBE_PARTIAL_JSON = Pattern.compile(
+            "^binlog_row_value_options is (.+?) — partial JSON row events cannot be decoded;"
+                    + " set it to ''$");
+    private static final Pattern PROBE_BINLOG_STATUS = Pattern.compile(
+            "^could not read the binary log position \\(is log_bin enabled\\?\\)$");
+    private static final Pattern PROBE_SERVER_ID_ZERO = Pattern.compile(
+            "^server_id is (.+?) — replication needs a non-zero id$");
+    private static final Pattern PROBE_SERVER_ID_COLLISION = Pattern.compile(
+            "^source server_id (\\d+) collides with the id Jync would present \\((\\d+)\\)"
+                    + " — change sync\\.cdc\\.server-id-offset$");
+    private static final Pattern PROBE_MISSING_GRANTS = Pattern.compile(
+            "^missing grant\\(s\\): (.+)$", Pattern.DOTALL);
+    private static final Pattern PROBE_BINLOG_RETENTION_SHORT = Pattern.compile(
+            "^(binlog_expire_logs_seconds|expire_logs_days)=(\\d+) — keep at least (\\d+)s so"
+                    + " an outage window cannot purge the position away$");
+    private static final Pattern PROBE_BINLOG_RETENTION_UNKNOWN = Pattern.compile(
+            "^could not read binlog_expire_logs_seconds / expire_logs_days$");
+    private static final Pattern PROBE_VERSION_TOO_OLD = Pattern.compile(
+            "^(.+) — MySQL 5\\.7 or newer required$", Pattern.DOTALL);
+    private static final Pattern PROBE_EVENT_FORMAT = Pattern.compile(
+            "^(.+) — this product's binlog event format cannot be decoded by the MySQL CDC"
+                    + " engine$", Pattern.DOTALL);
+    private static final Pattern PROBE_STREAM_UNREADABLE = Pattern.compile(
+            "^(.+) — the probe could not read the binlog stream$", Pattern.DOTALL);
+    private static final String PROBE_POSITION_UNREADABLE =
+            "the binlog position is unreadable, so no stream can be opened";
     private static final Pattern MIGRATION_INVALID_OPTIONS = Pattern.compile(
             "^invalid options: (.*)$", Pattern.DOTALL);
     private static final Pattern MIGRATION_DISCOVERY_FAILED = Pattern.compile(
@@ -333,8 +366,12 @@ public class ChangeLogDetailsLocalizer {
         if (details == null || details.isBlank()) {
             return details;
         }
-        String localized = match(details, locale == null ? Locale.getDefault() : locale);
-        return localized == null ? details : localized;
+        Locale effective = locale == null ? Locale.getDefault() : locale;
+        String localized = match(details, effective);
+        if (localized != null) {
+            return localized;
+        }
+        return localizeAdviceSuffixes(details, effective);
     }
 
     /**
@@ -387,6 +424,9 @@ public class ChangeLogDetailsLocalizer {
             return text;
         }
         if ((text = skipReason(details, locale)) != null) {
+            return text;
+        }
+        if ((text = probeDetail(details, locale)) != null) {
             return text;
         }
         return detector(details, locale);
@@ -903,6 +943,65 @@ public class ChangeLogDetailsLocalizer {
         return null;
     }
 
+    /** CDC capability-probe failure details shown under the strategy card. */
+    private String probeDetail(String details, Locale locale) {
+        Matcher m = PROBE_LOG_BIN.matcher(details);
+        if (m.matches()) {
+            return get(locale, "log.detail.probe.logBin", m.group(1));
+        }
+        m = PROBE_BINLOG_FORMAT.matcher(details);
+        if (m.matches()) {
+            return get(locale, "log.detail.probe.binlogFormat", m.group(1));
+        }
+        m = PROBE_BINLOG_ROW_IMAGE.matcher(details);
+        if (m.matches()) {
+            return get(locale, "log.detail.probe.binlogRowImage", m.group(1));
+        }
+        m = PROBE_PARTIAL_JSON.matcher(details);
+        if (m.matches()) {
+            return get(locale, "log.detail.probe.partialJson", m.group(1));
+        }
+        if (PROBE_BINLOG_STATUS.matcher(details).matches()) {
+            return get(locale, "log.detail.probe.binlogStatus");
+        }
+        m = PROBE_SERVER_ID_ZERO.matcher(details);
+        if (m.matches()) {
+            return get(locale, "log.detail.probe.serverIdZero", m.group(1));
+        }
+        m = PROBE_SERVER_ID_COLLISION.matcher(details);
+        if (m.matches()) {
+            return get(locale, "log.detail.probe.serverIdCollision", m.group(1), m.group(2));
+        }
+        m = PROBE_MISSING_GRANTS.matcher(details);
+        if (m.matches()) {
+            return get(locale, "log.detail.probe.missingGrants", m.group(1));
+        }
+        m = PROBE_BINLOG_RETENTION_SHORT.matcher(details);
+        if (m.matches()) {
+            return get(locale, "log.detail.probe.retentionShort",
+                    m.group(1), m.group(2), m.group(3));
+        }
+        if (PROBE_BINLOG_RETENTION_UNKNOWN.matcher(details).matches()) {
+            return get(locale, "log.detail.probe.retentionUnknown");
+        }
+        m = PROBE_VERSION_TOO_OLD.matcher(details);
+        if (m.matches()) {
+            return get(locale, "log.detail.probe.versionTooOld", m.group(1));
+        }
+        m = PROBE_EVENT_FORMAT.matcher(details);
+        if (m.matches()) {
+            return get(locale, "log.detail.probe.eventFormat", m.group(1));
+        }
+        m = PROBE_STREAM_UNREADABLE.matcher(details);
+        if (m.matches()) {
+            return get(locale, "log.detail.probe.streamUnreadable", m.group(1));
+        }
+        if (PROBE_POSITION_UNREADABLE.equals(details)) {
+            return get(locale, "log.detail.probe.positionUnreadable");
+        }
+        return null;
+    }
+
     private String targetMissing(String text, Locale locale) {
         Matcher m = CDC_TARGET_MISSING.matcher(text);
         if (!m.matches()) {
@@ -923,19 +1022,20 @@ public class ChangeLogDetailsLocalizer {
         String causeText = parkedCause(cause, locale);
         if ("APPLY_STRIKE_OUT".equals(label) && DbErrorHints.isSpaceExhaustionText(cause)) {
             String hint = get(locale, "log.detail.cdc.spaceHint");
-            if (hint != null) {
+            if (hint != null && !causeText.contains(hint)) {
                 causeText = causeText + " " + hint;
             }
         }
         if ("APPLY_STRIKE_OUT".equals(label) && DatabaseConnectionErrors.matches(cause)) {
             // The driver only says "statement closed"; name the likely cause and the remedy.
             String hint = get(locale, "log.detail.cdc.connectionClosedHint");
-            if (hint != null) {
+            if (hint != null && !causeText.contains(hint)) {
                 causeText = causeText + " " + hint;
             }
         }
         if ("APPLY_STRIKE_OUT".equals(label) && isUniqueConstraintText(cause)
-                && !cause.contains("目标唯一约束冲突")) {
+                && !cause.contains("目标唯一约束冲突")
+                && !cause.contains("unique-constraint conflict")) {
             // 目标表的主键之外还有唯一约束时，ON CONFLICT (主键) 管不到它。
             // 这不是程序能安全自动处理的冲突（更新哪一行业务上并不确定），
             // 但至少要把排查方向直接写在用户看得到的地方。
@@ -999,7 +1099,7 @@ public class ChangeLogDetailsLocalizer {
         String sentence = sentence(cause, locale);
         if (sentence == null) {
             String iotdb = iotdbError(cause, locale);
-            return iotdb == null ? cause : iotdb;
+            return localizeAdviceSuffixes(iotdb == null ? cause : iotdb, locale);
         }
         return sentence;
     }
@@ -1518,8 +1618,31 @@ public class ChangeLogDetailsLocalizer {
         };
     }
 
+    /** Translates fixed remedy suffixes appended to raw driver messages. */
+    private String localizeAdviceSuffixes(String text, Locale locale) {
+        return ErrorAdviceSuffixes.localize(text, locale,
+                (key, loc) -> get(loc, key));
+    }
+
     /** One bundle lookup; {@code null} when the bundle does not define the key. */
     private String get(Locale locale, String key, Object... args) {
+        if (args != null && args.length > 0) {
+            Object[] localized = null;
+            for (int i = 0; i < args.length; i++) {
+                if (args[i] instanceof String value) {
+                    String translated = localizeAdviceSuffixes(value, locale);
+                    if (!translated.equals(value)) {
+                        if (localized == null) {
+                            localized = args.clone();
+                        }
+                        localized[i] = translated;
+                    }
+                }
+            }
+            if (localized != null) {
+                args = localized;
+            }
+        }
         String text = messageSource.getMessage(key, args, MISSING, locale);
         return MISSING.equals(text) ? null : text;
     }

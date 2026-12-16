@@ -204,6 +204,12 @@ public class TablePreviewService {
         for (int i = 0; i < target.columns().size(); i++) {
             targetIndexes.put(target.columns().get(i).toUpperCase(Locale.ROOT), i);
         }
+        int[] sourceToTarget = new int[sourceColumns];
+        for (int i = 0; i < sourceColumns; i++) {
+            Integer targetIndex = targetIndexes.get(
+                    source.columns().get(i).toUpperCase(Locale.ROOT));
+            sourceToTarget[i] = targetIndex == null ? -1 : targetIndex;
+        }
         int compared = 0;
         int matched = 0;
         int mismatched = 0;
@@ -225,9 +231,8 @@ public class TablePreviewService {
             List<String> right = targetRows.get(row);
             boolean differs = false;
             for (int column = 0; column < sourceColumns; column++) {
-                Integer targetColumn = targetIndexes.get(
-                        source.columns().get(column).toUpperCase(Locale.ROOT));
-                if (targetColumn == null) {
+                int targetColumn = sourceToTarget[column];
+                if (targetColumn < 0) {
                     continue;                           // covered by the column-count verdict
                 }
                 if (!Objects.equals(comparablePreviewValue(left.get(column)),
@@ -512,7 +517,7 @@ public class TablePreviewService {
     private List<String> primaryKeys(Connection conn, MetadataReader reader, String schema,
                                      String table) {
         try {
-            TableMeta meta = reader.readTable(conn, schema, table);
+            TableMeta meta = reader.readTableKeys(conn, schema, table);
             return meta == null || meta.getPrimaryKeys() == null
                     ? List.of() : meta.getPrimaryKeys();
         } catch (SQLException | RuntimeException e) {
@@ -613,9 +618,14 @@ public class TablePreviewService {
      */
     private String resolveTableName(Connection conn, MetadataReader reader, String schema,
                                     String requested) throws SQLException {
-        List<String> names = new ArrayList<>(reader.listTableNames(conn, schema));
-        names.addAll(reader.listViewNames(conn, schema));
-        for (String name : names) {
+        for (String name : reader.listTableNames(conn, schema)) {
+            if (name.equalsIgnoreCase(requested)) {
+                return name;
+            }
+        }
+        // Only query the view dictionary when no table matched: a preview of a normal
+        // table otherwise pays a second schema-wide listing query on each side.
+        for (String name : reader.listViewNames(conn, schema)) {
             if (name.equalsIgnoreCase(requested)) {
                 return name;
             }

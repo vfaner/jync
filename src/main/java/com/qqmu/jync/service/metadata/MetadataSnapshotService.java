@@ -3,6 +3,7 @@ package com.qqmu.jync.service.metadata;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -207,14 +208,18 @@ public class MetadataSnapshotService {
         log.info("Cleared all metadata snapshots for project {}", projectId);
     }
 
-    static String sha256(String input) {
+    private static final HexFormat HEX = HexFormat.of();
+    private static final ThreadLocal<MessageDigest> SHA256 = ThreadLocal.withInitial(() -> {
         try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] bytes = digest.digest(input.getBytes(StandardCharsets.UTF_8));
-            return java.util.HexFormat.of().formatHex(bytes);
+            return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException e) {
             // SHA-256 is mandated by the platform; treat absence as fatal misconfiguration.
             throw new IllegalStateException("SHA-256 unavailable", e);
         }
+    });
+
+    static String sha256(String input) {
+        byte[] bytes = SHA256.get().digest(input.getBytes(StandardCharsets.UTF_8));
+        return HEX.formatHex(bytes);
     }
 }

@@ -18,8 +18,7 @@ public final class DbErrorHints {
      * half-and-half. The localized, user-facing explanation is produced by the alert layer
      * (which knows the configured alert language); this is just the log/error text.
      */
-    static final String SPACE_SUFFIX =
-            " (out of space — not a heap issue: check disk, tablespace and temporary space).";
+    static final String SPACE_SUFFIX = ErrorAdviceSuffixes.SPACE_SUFFIX;
 
     /** Stable part of {@link #SPACE_SUFFIX}, used to avoid stacking the hint twice. */
     private static final String SPACE_MARKER = "not a heap issue";

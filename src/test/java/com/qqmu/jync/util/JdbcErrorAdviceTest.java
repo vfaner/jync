@@ -44,13 +44,13 @@ class JdbcErrorAdviceTest {
                 + " \"drug_apply_detail_uq_apply_detail$drug_id\" Detail: Key"
                 + " (apply_id, drug_id, lot)=(1, 2, 3) already exists.";
         assertThat(JdbcErrorAdvice.hintFor(pgMessage, DatabaseType.KINGBASE))
-                .contains("目标唯一约束冲突")
-                .contains("WHERE 谓词")
-                .contains("主键不同的重复行");
+                .contains("unique-constraint conflict")
+                .contains("WHERE predicates")
+                .contains("duplicate rows");
         assertThat(JdbcErrorAdvice.hintFor("Duplicate entry '1' for key 'PRIMARY'",
-                DatabaseType.MYSQL)).contains("目标唯一约束冲突");
+                DatabaseType.MYSQL)).contains("unique-constraint conflict");
         assertThat(JdbcErrorAdvice.hintFor("ORA-00001: unique constraint (APP.UQ) violated",
-                DatabaseType.ORACLE)).contains("目标唯一约束冲突");
+                DatabaseType.ORACLE)).contains("unique-constraint conflict");
         String advised = pgMessage + JdbcErrorAdvice.hintFor(pgMessage, DatabaseType.KINGBASE);
         assertThat(JdbcErrorAdvice.hintFor(advised, DatabaseType.KINGBASE)).isEmpty();
     }

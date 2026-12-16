@@ -3324,6 +3324,8 @@ public class ProjectService {
                 continue;
             }
             String key = name.toUpperCase(Locale.ROOT);
+            String externalKey = name.equals(name.trim())
+                    ? key : name.trim().toUpperCase(Locale.ROOT);
             ProgressStatusRow progress = progressByName.get(key);
             FullLoadProgress load = loadsByUpper.get(key);
             // An external dump seeded these tables, so "no progress row" is not "not
@@ -3334,7 +3336,7 @@ public class ProjectService {
             // painting that table as externally seeded and complete while it is rewritten.
             boolean externalBaseline = load == null && !baselinePending && cdcPosition != null
                     && (externalBaselineAll
-                            || externalBaselineUpper.contains(name.trim().toUpperCase(Locale.ROOT)))
+                            || externalBaselineUpper.contains(externalKey))
                     && progress == null;
             // clearCursor deliberately keeps initialLoadDone (it must not re-arm truncate),
             // but nulls the cursor to request a full reload. Without this flag the table

@@ -41,7 +41,7 @@
                     <ul>
                         <li th:each="chk : ${cdcMissingChecks}">✗ <span
                                 th:text="#{'cdc.check.' + ${chk.name}}">check</span> — <span
-                                th:text="${chk.detail}">detail</span></li>
+                                th:text="${@changeLogDetailsLocalizer.localize(chk.detail)}">detail</span></li>
                     </ul>
                     <a th:href="@{/databases}" th:text="#{project.strategy.cdc.missing.link}">Open connection test</a>
                 </span>
@@ -56,6 +56,8 @@
                         th:text="#{project.strategy.cdc.recommended}">recommended</em>
                 </span>
                 <span class="strategy-desc" th:text="#{project.strategy.cdc.desc}">desc</span>
+                <span class="help" style="display:block;margin-top:4px"
+                      th:text="#{project.strategy.cdc.binlogHelp}">binlog is instance-wide</span>
                 <!-- 探测未通过：逐项列出缺失前提（cdc.check.* 键来自 B2），并给出
                      连接测试页入口。探测抛异常时 cdcProbe 为 null，整块不渲染。 -->
                 <span class="strategy-missing" th:if="${cdcProbe != null and !cdcProbePassed and sel == 'BINLOG_CDC'}">
@@ -63,7 +65,7 @@
                     <ul>
                         <li th:each="chk : ${cdcMissingChecks}">✗ <span
                                 th:text="#{'cdc.check.' + ${chk.name}}">check</span> — <span
-                                th:text="${chk.detail}">detail</span></li>
+                                th:text="${@changeLogDetailsLocalizer.localize(chk.detail)}">detail</span></li>
                     </ul>
                     <a th:href="@{/databases}" th:text="#{project.strategy.cdc.missing.link}">Open connection test</a>
                 </span>
@@ -83,7 +85,7 @@
                     <ul>
                         <li th:each="chk : ${cdcMissingChecks}">✗ <span
                                 th:text="#{'cdc.check.' + ${chk.name}}">check</span> — <span
-                                th:text="${chk.detail}">detail</span></li>
+                                th:text="${@changeLogDetailsLocalizer.localize(chk.detail)}">detail</span></li>
                     </ul>
                     <a th:href="@{/databases}" th:text="#{project.strategy.cdc.missing.link}">Open connection test</a>
                 </span>
@@ -104,7 +106,7 @@
                     <ul>
                         <li th:each="chk : ${cdcMissingChecks}">✗ <span
                                 th:text="#{'cdc.check.' + ${chk.name}}">check</span> — <span
-                                th:text="${chk.detail}">detail</span></li>
+                                th:text="${@changeLogDetailsLocalizer.localize(chk.detail)}">detail</span></li>
                     </ul>
                     <a th:href="@{/databases}" th:text="#{project.strategy.cdc.missing.link}">Open connection test</a>
                 </span>
@@ -124,7 +126,7 @@
                     <ul>
                         <li th:each="chk : ${cdcMissingChecks}">✗ <span
                                 th:text="#{'cdc.check.' + ${chk.name}}">check</span> — <span
-                                th:text="${chk.detail}">detail</span></li>
+                                th:text="${@changeLogDetailsLocalizer.localize(chk.detail)}">detail</span></li>
                     </ul>
                     <a th:href="@{/databases}" th:text="#{project.strategy.cdc.missing.link}">Open connection test</a>
                 </span>

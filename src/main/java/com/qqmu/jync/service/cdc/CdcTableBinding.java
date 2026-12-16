@@ -226,7 +226,10 @@ public final class CdcTableBinding {
                         CdcRowMapper.resolveCharset(charsetName, column),
                         enumByUpperColumn.get(upper),
                         CdcRowMapper.isJsonType(column.getTypeName()),
-                        CdcRowMapper.isCharLikeType(column.getJdbcType(), column.getTypeName())));
+                        CdcRowMapper.isCharLikeType(column.getJdbcType(), column.getTypeName()),
+                        CdcRowMapper.isMysqlYear(column.getTypeName()),
+                        CdcRowMapper.isMysqlDatetime(column.getTypeName()),
+                        CdcRowMapper.isMysqlUnsignedInteger(column)));
             }
             plans = List.copyOf(built);
             columnPlans = plans;

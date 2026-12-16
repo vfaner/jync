@@ -31,9 +31,15 @@ public class SystemMetrics {
     private static final String UNKNOWN_TEXT = "—";
     private static final long GIB = 1024L * 1024L * 1024L;
     private static final long MIB = 1024L * 1024L;
+    /** Host probes (vm_stat / /proc/meminfo, FileStore) are reused across dashboard polls. */
+    private static final long HOST_PROBE_TTL_MS = 5_000L;
 
     private final String datasourceUrl;
     private final Path workingDir;
+    private volatile long hostProbeAtMillis = -1L;
+    private volatile long cachedAvailableBytes = -1L;
+    private volatile FileStore cachedFileStore;
+    private volatile boolean hostProbeCached;
 
     // Explicit because the package-private constructor below is the test seam: with two
     // constructors Spring can no longer pick the only public one on its own.
@@ -49,8 +55,26 @@ public class SystemMetrics {
 
     /** One reading, taken while the page is rendered (and every poll of the card). */
     public Snapshot snapshot() {
-        return snapshot(ManagementFactory.getOperatingSystemMXBean(), metadataFileStore(),
-                availableMemory());
+        refreshHostProbes();
+        return snapshot(ManagementFactory.getOperatingSystemMXBean(), cachedFileStore,
+                cachedAvailableBytes);
+    }
+
+    /**
+     * The dashboard polls every 5 seconds per open tab; spawning {@code vm_stat} or
+     * reading the metadata FileStore on every poll is wasted host work for values that
+     * change slowly. A short TTL collapses concurrent tabs into one probe.
+     */
+    private synchronized void refreshHostProbes() {
+        long now = System.currentTimeMillis();
+        if (hostProbeCached && now >= hostProbeAtMillis
+                && now - hostProbeAtMillis < HOST_PROBE_TTL_MS) {
+            return;
+        }
+        cachedAvailableBytes = availableMemory();
+        cachedFileStore = metadataFileStore();
+        hostProbeAtMillis = now;
+        hostProbeCached = true;
     }
 
     Snapshot snapshot(OperatingSystemMXBean os, FileStore store) {

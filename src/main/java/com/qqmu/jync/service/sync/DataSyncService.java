@@ -1229,14 +1229,10 @@ public class DataSyncService {
     static String explainFailure(SQLException e, DatabaseType targetType) {
         String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
         if (ranOutOfTime(e)) {
-            return message + " (the statement ran longer than its timeout: raise"
-                    + " sync.copy-timeout-seconds for the row copy, sync.query-timeout-seconds"
-                    + " for the writes, or index the cursor column so the read does not scan"
-                    + " the whole table)";
+            return message + com.qqmu.jync.util.ErrorAdviceSuffixes.TIMEOUT_SUFFIX;
         }
         if (connectionWasRetired(e, message)) {
-            return message + " (the pooled connection was closed or retired mid-read; this"
-                    + " table is retried on the next cycle)";
+            return message + com.qqmu.jync.util.ErrorAdviceSuffixes.CONNECTION_RETIRED_SUFFIX;
         }
         return message + com.qqmu.jync.util.JdbcErrorAdvice.hintFor(message, targetType);
     }

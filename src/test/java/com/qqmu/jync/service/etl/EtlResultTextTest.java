@@ -70,6 +70,18 @@ class EtlResultTextTest {
     }
 
     @Test
+    void aDriverMessageWithAnAppendedRemedyTranslatesOnlyTheRemedy() {
+        String driver = "FAILED side=TARGET error=ERROR: incorrect binary data format in bind"
+                + " parameter 1 (if the target is Huawei GaussDB, try batchMode=off — and"
+                + " blobMode=off for bytea — in the connection's extra parameters or custom URL)";
+        assertThat(text.display(driver, ZH))
+                .startsWith("失败 · 端：目标端 · 错误：ERROR: incorrect binary data format")
+                .contains("如果目标是华为 GaussDB")
+                .contains("batchMode=off")
+                .doesNotContain("if the target is Huawei GaussDB");
+    }
+
+    @Test
     void aKeyShapedTailTheBundleDoesNotDefineIsNotHalfTranslated() {
         String unknown = "FAILED error=error.etl.someFutureKey:margin";
         assertThat(text.display(unknown, ZH)).isEqualTo(unknown);
