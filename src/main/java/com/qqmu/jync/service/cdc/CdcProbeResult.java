@@ -104,7 +104,7 @@ public final class CdcProbeResult {
     public static final String PG_REPLICATION_ROLE = "PG_REPLICATION_ROLE";
     /** Free max_replication_slots headroom — an exhausted quota blocks slot creation (P1-9/I6). */
     public static final String PG_SLOT_HEADROOM = "PG_SLOT_HEADROOM";
-    /** test_decoding plugin is available (shipped with vanilla PG ≥ 9.4). */
+    /** A usable logical-decoding plugin is available (pgoutput on native PG, syslogical_output on KingbaseES, or test_decoding). */
     public static final String PG_PLUGIN_AVAILABLE = "PG_PLUGIN_AVAILABLE";
     /** Per-table REPLICA IDENTITY — must be DEFAULT/PARTIAL/FULL for UPDATE/DELETE to yield PK. */
     public static final String PG_REPLICA_IDENTITY = "PG_REPLICA_IDENTITY";
