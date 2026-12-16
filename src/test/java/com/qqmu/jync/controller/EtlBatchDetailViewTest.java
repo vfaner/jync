@@ -12,6 +12,7 @@ import java.util.Locale;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
+import com.qqmu.jync.service.ChangeLogDetailsLocalizer;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
@@ -34,7 +35,7 @@ import com.qqmu.jync.service.etl.EtlTaskService;
 
 /** The batch detail is the name-link target from the ETL list and localizes its last summary. */
 @WebMvcTest(EtlBatchController.class)
-@Import({GlobalModelAdvice.class, EtlResultText.class})
+@Import({GlobalModelAdvice.class, EtlResultText.class, ChangeLogDetailsLocalizer.class})
 @TestPropertySource(properties = "app.github-url=https://example.com/repo")
 class EtlBatchDetailViewTest {
 

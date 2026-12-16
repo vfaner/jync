@@ -27,7 +27,7 @@
                           ? @changeLogDetailsLocalizer.localize(stats.lastError) : null},
               lastErrorShort=${lastError != null and #strings.length(lastError) > 160 ? #strings.substring(lastError, 0, 160) + '…' : lastError},
               verifyStatus=${cdcPosition != null ? cdcPosition.externalBaselineVerifyStatus : null},
-              verifyDetails=${cdcPosition != null ? cdcPosition.externalBaselineVerifyDetails : null},
+              verifyDetails=${cdcPosition != null ? @changeLogDetailsLocalizer.localize(cdcPosition.externalBaselineVerifyDetails) : null},
               verifyIssues=${cdcPosition != null ? cdcPosition.externalBaselineVerifyIssues : null}">
     <div class="card-head">
         <div style="display:flex;align-items:center;gap:10px;min-width:0">

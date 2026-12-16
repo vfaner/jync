@@ -94,7 +94,7 @@
                                      ? #messages.msg('etl.run.trigger.' + memberRun.triggerType) : '—'}">—</td>
                         <td>
                             <span class="badge"
-                                  th:title="${memberRun.skipReason}"
+                                  th:title="${@changeLogDetailsLocalizer.localize(memberRun.skipReason)}"
                                   th:classappend="${memberRun.skipped} ? 'badge-mute' : (${memberRun.canceled} ? 'badge-mute' : (${memberRun.success} ? 'badge-ok' : 'badge-danger'))"
                                   th:text="${memberRun.skipped} ? #{etl.result.status.SKIPPED} : (${memberRun.canceled} ? #{etl.result.status.CANCELED} : (${memberRun.success} ? #{etl.result.status.SUCCESS} : #{etl.result.status.FAILED}))">Status</span>
                         </td>

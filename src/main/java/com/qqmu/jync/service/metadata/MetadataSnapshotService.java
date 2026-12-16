@@ -211,11 +211,7 @@ public class MetadataSnapshotService {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] bytes = digest.digest(input.getBytes(StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder(bytes.length * 2);
-            for (byte b : bytes) {
-                sb.append(String.format("%02x", b));
-            }
-            return sb.toString();
+            return java.util.HexFormat.of().formatHex(bytes);
         } catch (NoSuchAlgorithmException e) {
             // SHA-256 is mandated by the platform; treat absence as fatal misconfiguration.
             throw new IllegalStateException("SHA-256 unavailable", e);

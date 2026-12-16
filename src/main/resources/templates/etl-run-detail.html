@@ -100,7 +100,7 @@
                 </tr>
                 <tr th:if="${run.skipReason != null}">
                     <td class="muted" th:text="#{etl.result.status.SKIPPED}">Skipped</td>
-                    <td class="small" th:text="${run.skipReason}">reason</td>
+                    <td class="small" th:text="${@changeLogDetailsLocalizer.localize(run.skipReason)}">reason</td>
                 </tr>
                 <tr th:if="${run.batchRunId != null and batch == null}">
                     <td class="muted">batchRunId</td>

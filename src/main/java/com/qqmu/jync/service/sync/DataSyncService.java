@@ -2575,10 +2575,11 @@ public class DataSyncService {
             try (IotdbReadQuery query = IotdbReadQuery.execute(conn, sql, params,
                     properties.getQueryTimeoutSeconds());
                  ResultSet rs = query.resultSet()) {
+                KeyColumnTypes meta = keyColumnTypes(rs, arity);
                 while (rs.next()) {
                     List<Object> key = new ArrayList<>(arity);
                     for (int i = 1; i <= arity; i++) {
-                        key.add(keyColumn(rs, i, type));
+                        key.add(keyColumn(rs, i, meta, type));
                     }
                     keys.add(key);
                 }
@@ -2591,10 +2592,11 @@ public class DataSyncService {
                 JdbcRowMapper.bindParameter(ps, i + 1, params.get(i), dialect);
             }
             try (ResultSet rs = ps.executeQuery()) {
+                KeyColumnTypes meta = keyColumnTypes(rs, arity);
                 while (rs.next()) {
                     List<Object> key = new ArrayList<>(arity);
                     for (int i = 1; i <= arity; i++) {
-                        key.add(keyColumn(rs, i, type));
+                        key.add(keyColumn(rs, i, meta, type));
                     }
                     keys.add(key);
                 }
@@ -7987,8 +7989,9 @@ public class DataSyncService {
         try (Statement st = sourceConn.createStatement()) {
             JdbcUtil.applyQueryTimeout(st, properties.getQueryTimeoutSeconds());
             try (ResultSet rs = st.executeQuery(sourceSql)) {
+                KeyColumnTypes meta = keyColumnTypes(rs, pk.size());
                 while (rs.next()) {
-                    sourceKeys.add(cleansedKeyOf(cleanser, pk, rs, ctx.effectiveSourceType()));
+                    sourceKeys.add(cleansedKeyOf(cleanser, pk, rs, ctx.effectiveSourceType(), meta));
                 }
             }
         }
@@ -8000,13 +8003,14 @@ public class DataSyncService {
         try (Statement st = targetConn.createStatement()) {
             JdbcUtil.applyQueryTimeout(st, properties.getQueryTimeoutSeconds());
             try (ResultSet rs = st.executeQuery(targetSql)) {
+                KeyColumnTypes meta = keyColumnTypes(rs, pk.size());
                 while (rs.next()) {
-                    if (!sourceKeys.contains(keyOf(rs, pk.size(), ctx.effectiveTargetType()))) {
+                    if (!sourceKeys.contains(keyOf(rs, pk.size(), ctx.effectiveTargetType(), meta))) {
                         List<Object> values = new ArrayList<>(pk.size());
                         for (int i = 1; i <= pk.size(); i++) {
                             // Portable values for the DELETE bind: a vendor-private temporal
                             // object cannot be bound against another product's driver.
-                            values.add(keyColumn(rs, i, ctx.effectiveTargetType()));
+                            values.add(keyColumn(rs, i, meta, ctx.effectiveTargetType()));
                         }
                         toDelete.add(values);
                     }
@@ -8206,10 +8210,11 @@ public class DataSyncService {
             }
             try (ResultSet rs = ps.executeQuery()) {
                 List<Object[]> rows = new ArrayList<>();
+                KeyColumnTypes meta = keyColumnTypes(rs, pk.size());
                 while (rs.next()) {
                     Object[] row = new Object[pk.size()];
                     for (int i = 0; i < row.length; i++) {
-                        row[i] = keyColumn(rs, i + 1, type);
+                        row[i] = keyColumn(rs, i + 1, meta, type);
                     }
                     rows.add(row);
                 }
@@ -8269,8 +8274,9 @@ public class DataSyncService {
             try (IotdbReadQuery query = IotdbReadQuery.execute(conn, sql, params,
                     properties.getQueryTimeoutSeconds());
                  ResultSet rs = query.resultSet()) {
+                KeyColumnTypes meta = keyColumnTypes(rs, pk.size());
                 while (rs.next()) {
-                    keys.add(keyOf(rs, pk.size(), sourceType));
+                    keys.add(keyOf(rs, pk.size(), sourceType, meta));
                 }
             }
             return keys;
@@ -8284,8 +8290,9 @@ public class DataSyncService {
                 }
             }
             try (ResultSet rs = ps.executeQuery()) {
+                KeyColumnTypes meta = keyColumnTypes(rs, pk.size());
                 while (rs.next()) {
-                    keys.add(keyOf(rs, pk.size(), sourceType));
+                    keys.add(keyOf(rs, pk.size(), sourceType, meta));
                 }
             }
         }
@@ -8294,7 +8301,7 @@ public class DataSyncService {
 
     /**
      * The composite-key text a row of raw values renders to — the same format as
-     * {@link #keyOf(ResultSet, int, DatabaseType)} so both paths compare identical strings.
+     * keyOf(...) so both paths compare identical strings.
      */
     private static String renderKey(Object[] values) {
         StringBuilder sb = new StringBuilder();
@@ -8307,10 +8314,11 @@ public class DataSyncService {
 
     /** Source-side key, transformed by the project's column rules before comparison. */
     private String cleansedKeyOf(ColumnCleanser cleanser, List<String> pk, ResultSet rs,
-                                 DatabaseType sourceType) throws SQLException {
+                                 DatabaseType sourceType, KeyColumnTypes meta)
+            throws SQLException {
         Map<String, Object> values = new java.util.LinkedHashMap<>();
         for (int i = 0; i < pk.size(); i++) {
-            values.put(pk.get(i), keyColumn(rs, i + 1, sourceType));
+            values.put(pk.get(i), keyColumn(rs, i + 1, meta, sourceType));
         }
         cleanser.apply(values);
         StringBuilder sb = new StringBuilder();
@@ -8322,12 +8330,12 @@ public class DataSyncService {
     }
 
     /** Builds a comparable composite-key string from the leading columns of a row. */
-    private String keyOf(ResultSet rs, int columnCount, DatabaseType type)
-            throws SQLException {
+    private String keyOf(ResultSet rs, int columnCount, DatabaseType type,
+                         KeyColumnTypes meta) throws SQLException {
         StringBuilder sb = new StringBuilder();
         for (int i = 1; i <= columnCount; i++) {
             // Length-prefix each part so ("a","bc") and ("ab","c") cannot collide.
-            String part = keyPartOf(keyColumn(rs, i, type));
+            String part = keyPartOf(keyColumn(rs, i, meta, type));
             sb.append(part.length()).append(':').append(part).append('\u0001');
         }
         return sb.toString();
@@ -8352,6 +8360,28 @@ public class DataSyncService {
         ResultSetMetaData meta = rs.getMetaData();
         return JdbcRowMapper.readValue(rs, oneBasedIndex, meta.getColumnType(oneBasedIndex),
                 meta.getColumnTypeName(oneBasedIndex), type);
+    }
+
+    /** Result-set metadata snapshots reused across every row of a key scan. */
+    private record KeyColumnTypes(int[] types, String[] typeNames) {
+    }
+
+    private static KeyColumnTypes keyColumnTypes(ResultSet rs, int count) throws SQLException {
+        ResultSetMetaData meta = rs.getMetaData();
+        int[] types = new int[count];
+        String[] names = new String[count];
+        for (int i = 0; i < count; i++) {
+            types[i] = meta.getColumnType(i + 1);
+            names[i] = meta.getColumnTypeName(i + 1);
+        }
+        return new KeyColumnTypes(types, names);
+    }
+
+    private static Object keyColumn(ResultSet rs, int oneBasedIndex, KeyColumnTypes meta,
+                                    DatabaseType type) throws SQLException {
+        int idx = oneBasedIndex - 1;
+        return JdbcRowMapper.readValue(rs, oneBasedIndex, meta.types()[idx],
+                meta.typeNames()[idx], type);
     }
 
     /**

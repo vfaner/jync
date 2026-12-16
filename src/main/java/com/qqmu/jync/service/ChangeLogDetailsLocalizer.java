@@ -126,6 +126,55 @@ public class ChangeLogDetailsLocalizer {
             "^(SUCCESS|FAILED|CANCELLED) indices=(\\d+)/(\\d+) read=(\\d+) written=(\\d+)"
                     + "(?: message=(.*))?$", Pattern.DOTALL);
     private static final String MIGRATION_INTERRUPTED = "INTERRUPTED";
+    private static final Pattern SYNC_SUMMARY_ROWS = Pattern.compile(
+            "^DDL=(\\d+), rows \\+(\\d+) ~(\\d+) -(\\d+), tables=(\\d+), (.+?)(?:, skipped=(\\d+))?$",
+            Pattern.DOTALL);
+    private static final Pattern SYNC_SUMMARY_SKIPPED = Pattern.compile(
+            "^No changes, skipped (\\d+) table\\(s\\)$");
+    private static final Pattern EXTERNAL_VERIFY_CHECKED = Pattern.compile(
+            "^checked (\\d+) table\\(s\\), (\\d+) issue\\(s\\)$");
+    private static final Pattern EXTERNAL_VERIFY_SOURCE_META = Pattern.compile(
+            "^([^:]+): source metadata unavailable \\((.*)\\)$", Pattern.DOTALL);
+    private static final Pattern EXTERNAL_VERIFY_TARGET_META = Pattern.compile(
+            "^([^:]+): target metadata unavailable \\((.*)\\)$", Pattern.DOTALL);
+    private static final Pattern EXTERNAL_VERIFY_MISSING_SOURCE = Pattern.compile(
+            "^([^:]+): source table missing or has no readable columns$");
+    private static final Pattern EXTERNAL_VERIFY_MISSING_TARGET = Pattern.compile(
+            "^([^:]+): target table (.+) is missing$");
+    private static final Pattern EXTERNAL_VERIFY_GENERIC = Pattern.compile(
+            "^([^:]+): (.+)$", Pattern.DOTALL);
+    private static final Pattern EXTERNAL_VERIFY_FAILED = Pattern.compile(
+            "^(?:verification failed|cannot read project configuration"
+                    + "|cannot resolve the external baseline table list"
+                    + "|cannot open the source/target metadata"
+                    + "|metadata verification failed): (.*)$", Pattern.DOTALL);
+    private static final Pattern BASELINE_FAILED_WRAPPER = Pattern.compile(
+            "^CDC baseline of newly selected tables failed: (.*)$", Pattern.DOTALL);
+    private static final Pattern BASELINE_FULL_FAILED = Pattern.compile(
+            "^CDC baseline full load failed: (.*)$", Pattern.DOTALL);
+    private static final Pattern AUTOSYNC_BASELINE_FAILED = Pattern.compile(
+            "^auto-sync baseline did not run for (.+): (.*)$", Pattern.DOTALL);
+    private static final Pattern AUTOSYNC_PREPARE_FAILED = Pattern.compile(
+            "^auto-sync: cannot prepare the new table\\(s\\) (.+) for LogMiner: (.*)$",
+            Pattern.DOTALL);
+    private static final Pattern FANOUT_BASELINE_FAILED = Pattern.compile(
+            "^Fan-out baseline failed: (.*)$", Pattern.DOTALL);
+    private static final Pattern RATIONALE_FULL_COMPARE_ROWS = Pattern.compile(
+            "^No cursor column; table has ~(-?\\d+) rows so it is fully compared$");
+    private static final Pattern RATIONALE_NONE = Pattern.compile(
+            "^No timestamp or numeric key column, and the table is too large \\(~(.+?) rows\\)"
+                    + " for full comparison\\. Specify a cursor column in the project settings"
+                    + " to enable incremental sync\\.$", Pattern.DOTALL);
+    private static final Pattern SKIP_CURSOR_NULL = Pattern.compile(
+            "^Cursor column (.+) has no non-NULL value yet; the one-time full load seeded the"
+                    + " target, and nothing can be delivered until it does$", Pattern.DOTALL);
+    private static final Pattern SKIP_KEYLESS_FULL_LOAD = Pattern.compile(
+            "^Recurring full load skipped for keyless table (.+): add a primary key to keep"
+                    + " it in sync$", Pattern.DOTALL);
+    private static final Pattern SKIP_KEYLESS_CDC_BASELINE = Pattern.compile(
+            "^CDC baseline skipped keyless table (.+): the target table (.+) (.+) and CDC"
+                    + " cannot address rows without a primary key\\. Empty the target or add"
+                    + " a primary key to seed it\\.$", Pattern.DOTALL);
 
     private static final Pattern DATA_ROWS = Pattern.compile(
             "^(Initial load|Incremental sync|CDC baseline full load"
@@ -308,6 +357,18 @@ public class ChangeLogDetailsLocalizer {
         if ((text = targetedBaselineFailure(details, locale)) != null) {
             return text;
         }
+        if ((text = syncSummary(details, locale)) != null) {
+            return text;
+        }
+        if ((text = externalVerification(details, locale)) != null) {
+            return text;
+        }
+        if ((text = strategyRationale(details, locale)) != null) {
+            return text;
+        }
+        if ((text = skipReason(details, locale)) != null) {
+            return text;
+        }
         return detector(details, locale);
     }
 
@@ -485,6 +546,26 @@ public class ChangeLogDetailsLocalizer {
             return get(locale, "log.detail.cdc.newBaselinePrepare", m.group(1),
                     label == null ? m.group(2) : label, m.group(3));
         }
+        m = BASELINE_FAILED_WRAPPER.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.cdc.newBaselineWrapperFailed", m.group(1));
+        }
+        m = BASELINE_FULL_FAILED.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.cdc.baselineFullFailed", m.group(1));
+        }
+        m = AUTOSYNC_BASELINE_FAILED.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.cdc.autoSyncBaselineFailed", m.group(1), m.group(2));
+        }
+        m = AUTOSYNC_PREPARE_FAILED.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.cdc.autoSyncPrepareFailed", m.group(1), m.group(2));
+        }
+        m = FANOUT_BASELINE_FAILED.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.cdc.fanoutBaselineFailed", m.group(1));
+        }
         return null;
     }
 
@@ -514,13 +595,195 @@ public class ChangeLogDetailsLocalizer {
             return null;
         }
         if (m.group(6) != null && !m.group(6).isEmpty()) {
-            String message = get(locale, "log.detail.migration.message", m.group(6));
+            String rawMessage = m.group(6);
+            String resolved = get(locale, rawMessage);
+            if (resolved != null) {
+                rawMessage = resolved;
+            }
+            String message = get(locale, "log.detail.migration.message", rawMessage);
             if (message == null) {
                 return null;
             }
             formatted += message;
         }
         return formatted;
+    }
+
+    /** Polling sync summaries stored in sync_task.last_sync_result and returned by sync-now. */
+    private String syncSummary(String details, Locale locale) {
+        String text = details == null ? "" : details.trim();
+        switch (text) {
+            case "Stopped before finishing" -> {
+                return get(locale, "log.detail.sync.stoppedBeforeFinishing");
+            }
+            case "Deferred: connection is at its concurrency limit, will retry" -> {
+                return get(locale, "log.detail.sync.deferred");
+            }
+            case "No changes" -> {
+                return get(locale, "log.detail.sync.noChanges");
+            }
+            default -> {
+            }
+        }
+        Matcher m = SYNC_SUMMARY_SKIPPED.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.sync.noChangesSkipped", m.group(1));
+        }
+        m = SYNC_SUMMARY_ROWS.matcher(text);
+        if (m.matches()) {
+            String base = get(locale, "log.detail.sync.rows", m.group(1), m.group(2),
+                    m.group(3), m.group(4), m.group(5), m.group(6));
+            if (base == null) {
+                return null;
+            }
+            if (m.group(7) != null) {
+                String skipped = get(locale, "log.detail.sync.rowsSkipped", m.group(7));
+                return skipped == null ? null : base + skipped;
+            }
+            return base;
+        }
+        return null;
+    }
+
+    /** External-baseline structure verification summary and issue lines. */
+    private String externalVerification(String details, Locale locale) {
+        if (details == null || details.isBlank()) {
+            return null;
+        }
+        Matcher m = EXTERNAL_VERIFY_CHECKED.matcher(details.trim());
+        if (m.matches()) {
+            return get(locale, "log.detail.cdc.externalVerify.checked", m.group(1), m.group(2));
+        }
+        if (details.contains("\n")) {
+            String[] lines = details.split("\n", -1);
+            // Only touch a multiline block whose header is our verification summary; an
+            // unrelated driver error with colons must stay verbatim.
+            if (lines.length == 0 || !EXTERNAL_VERIFY_CHECKED.matcher(lines[0].trim()).matches()) {
+                return null;
+            }
+            boolean changed = false;
+            for (int i = 0; i < lines.length; i++) {
+                String localized = externalVerificationLine(lines[i], locale, true);
+                if (localized != null) {
+                    lines[i] = localized;
+                    changed = true;
+                }
+            }
+            return changed ? String.join("\n", lines) : null;
+        }
+        return externalVerificationLine(details, locale, false);
+    }
+
+    private String externalVerificationLine(String line, Locale locale, boolean allowGeneric) {
+        String text = line == null ? "" : line.trim();
+        Matcher m = EXTERNAL_VERIFY_CHECKED.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.cdc.externalVerify.checked", m.group(1), m.group(2));
+        }
+        if ("the external baseline has no table scope".equals(text)) {
+            return get(locale, "log.detail.cdc.externalVerify.noTableScope");
+        }
+        m = EXTERNAL_VERIFY_FAILED.matcher(text);
+        if (m.matches()) {
+            String prefix = text.substring(0, text.indexOf(':') + 1);
+            String tail = m.group(1);
+            String translated = get(locale, "log.detail.cdc.externalVerify.failed", prefix, tail);
+            if (translated != null) {
+                return translated;
+            }
+        }
+        m = EXTERNAL_VERIFY_SOURCE_META.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.cdc.externalVerify.sourceMetadataUnavailable",
+                    m.group(1), m.group(2));
+        }
+        m = EXTERNAL_VERIFY_TARGET_META.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.cdc.externalVerify.targetMetadataUnavailable",
+                    m.group(1), m.group(2));
+        }
+        m = EXTERNAL_VERIFY_MISSING_SOURCE.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.cdc.externalVerify.sourceMissing", m.group(1));
+        }
+        m = EXTERNAL_VERIFY_MISSING_TARGET.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.cdc.externalVerify.targetMissing", m.group(1),
+                    m.group(2));
+        }
+        if (allowGeneric) {
+            m = EXTERNAL_VERIFY_GENERIC.matcher(text);
+            if (m.matches()) {
+                return get(locale, "log.detail.cdc.externalVerify.issue", m.group(1), m.group(2));
+            }
+        }
+        return null;
+    }
+
+    /** Cursor-strategy rationale strings shown in precheck details and skipped tables. */
+    private String strategyRationale(String details, Locale locale) {
+        String text = details == null ? "" : details.trim();
+        String key = switch (text) {
+            case "user-selected capture strategy: full-table compare" -> "userFullCompare";
+            case "Configured by user" -> "userConfigured";
+            case "Configured by user (SQL Server rowversion: bumps on every update)" ->
+                    "userRowversion";
+            case "Configured by user (numeric: inserts only)" -> "userNumeric";
+            case "Configured by project cursor priority" -> "priority";
+            case "Configured by project cursor priority (SQL Server rowversion: bumps on every update)" ->
+                    "priorityRowversion";
+            case "Configured by project cursor priority (numeric: inserts only)" ->
+                    "priorityNumeric";
+            case "Auto-detected last-modified column" -> "autoModified";
+            case "Oracle row-level ORA_ROWSCN (table created WITH ROWDEPENDENCIES): detects"
+                    + " inserts and updates, not deletes" -> "rowScn";
+            case "Auto-detected creation timestamp (updates to existing rows are not detected)" ->
+                    "autoCreated";
+            case "Single numeric primary key (updates to existing rows are not detected)" ->
+                    "numericPk";
+            default -> null;
+        };
+        if (key != null) {
+            return get(locale, "log.detail.cursor.rationale." + key);
+        }
+        Matcher m = RATIONALE_FULL_COMPARE_ROWS.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.cursor.rationale.fullCompareRows", m.group(1));
+        }
+        m = RATIONALE_NONE.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.cursor.rationale.none", m.group(1));
+        }
+        return null;
+    }
+
+    /** ETL skipped-run reasons stored as compact strings plus table skip reasons. */
+    private String skipReason(String details, Locale locale) {
+        String text = details == null ? "" : details.trim();
+        if ("already running".equals(text)) {
+            return get(locale, "log.detail.etl.skip.alreadyRunning");
+        }
+        if ("queue full".equals(text)) {
+            return get(locale, "log.detail.etl.skip.queueFull");
+        }
+        if (("Table has no primary key and its cursor column holds no value; empty the target"
+                + " and reset the cursor to reload it").equals(text)) {
+            return get(locale, "log.detail.sync.skipNoKeyOrCursor");
+        }
+        Matcher m = SKIP_CURSOR_NULL.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.sync.skipCursorNull", m.group(1));
+        }
+        m = SKIP_KEYLESS_FULL_LOAD.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.sync.skipKeylessFullLoad", m.group(1));
+        }
+        m = SKIP_KEYLESS_CDC_BASELINE.matcher(text);
+        if (m.matches()) {
+            return get(locale, "log.detail.sync.skipKeylessCdcBaseline", m.group(1),
+                    m.group(2), m.group(3));
+        }
+        return null;
     }
 
     private String targetMissing(String text, Locale locale) {

@@ -274,7 +274,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 lastFile = position.getBinlogFile();             // NULL-FILE 守卫的种子
             }
             if (position != null && Boolean.TRUE.equals(position.isBaselineDone())) {
-                baselineNewSelectedTables();
+                baselineService.reconcileNewSelectedTablesStrict(ctx);
                 tableBaselineAnchors = positionStore.tableBaselineAnchors(projectId);
                 reconcileAutoSync(projectId);
             }
@@ -684,22 +684,6 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         } catch (Exception e) {
             log.debug("Auto-sync: cannot check {}: {}", table, e.toString());
             return null;
-        }
-    }
-
-    /**
-     * Strict pre-stream baseline for tables the operator added while the project was
-     * stopped. Unlike auto-sync this must not swallow a failure: streaming a new table
-     * without its baseline would silently miss everything written before the stream.
-     */
-    private void baselineNewSelectedTables() {
-        try {
-            baselineService.reconcileNewSelectedTables(ctx);
-        } catch (RuntimeException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new IllegalStateException("CDC baseline of newly selected tables failed: "
-                    + CdcFailureClassifier.describe(e), e);
         }
     }
 

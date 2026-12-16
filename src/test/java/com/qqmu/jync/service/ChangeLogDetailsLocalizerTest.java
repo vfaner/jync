@@ -121,6 +121,52 @@ class ChangeLogDetailsLocalizerTest {
     }
 
     @Test
+    void cursorRationaleAndSkipReasonsAreTranslated() {
+        assertThat(localizer.localize("Auto-detected last-modified column", ZH))
+                .isEqualTo("自动识别为最后修改时间列");
+        assertThat(localizer.localize("No cursor column; table has ~42 rows so it is fully compared", ZH))
+                .isEqualTo("没有可用游标列；表约 42 行，因此每轮全表比对");
+        assertThat(localizer.localize(
+                "Cursor column update_time has no non-NULL value yet; the one-time full load"
+                        + " seeded the target, and nothing can be delivered until it does", ZH))
+                .contains("游标列 update_time")
+                .contains("非 NULL");
+        assertThat(localizer.localize(
+                "Recurring full load skipped for keyless table orders: add a primary key to"
+                        + " keep it in sync", ZH))
+                .contains("orders");
+    }
+
+    @Test
+    void syncSummariesAndExternalVerificationAreTranslated() {
+        assertThat(localizer.localize("Stopped before finishing", ZH))
+                .isEqualTo("已停止，本轮尚未完成");
+        assertThat(localizer.localize(
+                "Deferred: connection is at its concurrency limit, will retry", ZH))
+                .contains("连接并发已达上限");
+        assertThat(localizer.localize("No changes, skipped 2 table(s)", ZH))
+                .isEqualTo("无变化，跳过 2 张表");
+        assertThat(localizer.localize("DDL=1, rows +10 ~2 -3, tables=4, 123ms", ZH))
+                .isEqualTo("DDL=1，新增 10、更新 2、删除 3，表 4 张，耗时 123ms");
+        assertThat(localizer.localize("DDL=1, rows +10 ~2 -3, tables=4, 123ms, skipped=2", ZH))
+                .isEqualTo("DDL=1，新增 10、更新 2、删除 3，表 4 张，耗时 123ms，跳过 2 张表");
+        assertThat(localizer.localize("already running", ZH)).isEqualTo("任务已在运行中");
+        assertThat(localizer.localize("checked 3 table(s), 1 issue(s)", ZH))
+                .isEqualTo("已检查 3 张表，发现 1 个问题");
+        assertThat(localizer.localize("checked 2 table(s), 1 issue(s)\n"
+                + "orders: target table orders_dst is missing", ZH))
+                .contains("已检查 2 张表")
+                .contains("orders：目标表 orders_dst 不存在");
+        assertThat(localizer.localize("orders: source metadata unavailable (denied)", ZH))
+                .isEqualTo("orders：源表元数据不可用（denied）");
+        assertThat(localizer.localize("verification failed: boom", ZH))
+                .isEqualTo("外部基线校验失败：boom");
+        assertThat(localizer.localize(
+                "CDC baseline of newly selected tables failed: boom", ZH))
+                .contains("新增勾选表的 CDC 基线失败");
+    }
+
+    @Test
     void migrationLastRunSummaryIsTranslated() {
         assertThat(localizer.localize("FAILED indices=1/2 read=10 written=7", ZH))
                 .isEqualTo("失败：索引 1/2，读取 10，写入 7");
@@ -128,6 +174,9 @@ class ChangeLogDetailsLocalizerTest {
                 .isEqualTo("成功：索引 1/1，读取 2，写入 2");
         assertThat(localizer.localize("SUCCESS indices=1/1 read=2 written=2 message=done", ZH))
                 .isEqualTo("成功：索引 1/1，读取 2，写入 2，消息：done");
+        assertThat(localizer.localize(
+                "FAILED indices=0/1 read=0 written=0 message=error.migration.mongo.sameDatabase", ZH))
+                .doesNotContain("error.migration.mongo.sameDatabase");
         assertThat(localizer.localize("INTERRUPTED", ZH)).isEqualTo("已中断");
     }
 

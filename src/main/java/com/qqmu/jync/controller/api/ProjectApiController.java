@@ -27,6 +27,10 @@ public class ProjectApiController {
 
     private final ProjectService projectService;
 
+    /** Optional so MVC slice tests without the service component keep the raw summary. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.ChangeLogDetailsLocalizer changeLogDetailsLocalizer;
+
     public ProjectApiController(ProjectService projectService) {
         this.projectService = projectService;
     }
@@ -79,7 +83,11 @@ public class ProjectApiController {
             // round, and "明细见变更日志" points at nothing to fix.
             body.put("toastKind", "warn");
         } else {
-            body.put("summary", result.summary());
+            String summary = result.summary();
+            if (changeLogDetailsLocalizer != null) {
+                summary = changeLogDetailsLocalizer.localize(summary);
+            }
+            body.put("summary", summary);
             body.put("errors", result.getErrors());
         }
         body.put("structureChanges", result.getStructureChanges());
@@ -88,7 +96,14 @@ public class ProjectApiController {
         body.put("rowsDeleted", result.getRowsDeleted());
         body.put("tablesProcessed", result.getTablesProcessed());
         body.put("durationMs", result.getDurationMs());
-        body.put("skippedTables", result.getSkippedTables());
+        if (changeLogDetailsLocalizer != null) {
+            body.put("skippedTables", result.getSkippedTables().stream()
+                    .map(skip -> new SyncResult.SkippedTable(skip.table(),
+                            changeLogDetailsLocalizer.localize(skip.reason())))
+                    .toList());
+        } else {
+            body.put("skippedTables", result.getSkippedTables());
+        }
         body.put("success", result.isSuccess());
         return ResponseEntity.ok(body);
     }

@@ -130,19 +130,8 @@ public class MySQLMetadataReader extends GenericMetadataReader {
      */
     private void applyColumnCollations(Connection conn, String schema, String tableName,
                                        TableMeta table) {
-        boolean hasCharacterColumn = false;
-        for (var column : table.getColumns()) {
-            String type = column.getTypeName() == null ? ""
-                    : column.getTypeName().toUpperCase(java.util.Locale.ROOT);
-            if (type.startsWith("CHAR") || type.startsWith("VARCHAR")
-                    || type.startsWith("NCHAR") || type.startsWith("NVARCHAR")
-                    || type.startsWith("TINYTEXT") || type.startsWith("TEXT")
-                    || type.startsWith("MEDIUMTEXT") || type.startsWith("LONGTEXT")
-                    || type.startsWith("ENUM") || type.startsWith("SET")) {
-                hasCharacterColumn = true;
-                break;
-            }
-        }
+        boolean hasCharacterColumn = table.getColumns().stream()
+                .anyMatch(com.qqmu.jync.dto.meta.ColumnMeta::isCharacterType);
         if (!hasCharacterColumn) {
             return;
         }

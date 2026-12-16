@@ -28,6 +28,10 @@ public class PrecheckApiController {
     private final SyncPrecheckService precheckService;
     private final ProjectService projectService;
 
+    /** Optional so MVC slice tests without the component keep raw detail text. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.ChangeLogDetailsLocalizer changeLogDetailsLocalizer;
+
     public PrecheckApiController(SyncPrecheckService precheckService,
                                  ProjectService projectService) {
         this.precheckService = precheckService;
@@ -38,6 +42,16 @@ public class PrecheckApiController {
     public ResponseEntity<Map<String, Object>> precheck(@PathVariable Long id) {
         projectService.requireEditable(id, AccessGuard.current());
         PrecheckReport report = precheckService.precheck(id);
+        if (changeLogDetailsLocalizer != null && report != null && report.checks() != null) {
+            java.util.List<PrecheckReport.Check> localized = report.checks().stream()
+                    .map(check -> new PrecheckReport.Check(check.code(), check.severity(),
+                            check.objectType(), check.objectName(), check.messageKey(),
+                            check.detail() == null ? null
+                                    : changeLogDetailsLocalizer.localize(check.detail())))
+                    .toList();
+            report = new PrecheckReport(report.projectId(), report.projectName(),
+                    report.checkedAt(), report.elapsedMs(), localized);
+        }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("success", true);
         body.put("precheck", report);

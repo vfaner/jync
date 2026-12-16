@@ -260,6 +260,16 @@ public class TablePreviewService {
                 List.copyOf(mismatchColumns), detail, System.currentTimeMillis() - started);
     }
 
+    private static final java.util.regex.Pattern NUMERIC_PREVIEW =
+            java.util.regex.Pattern.compile("[-+]?\\d+(\\.\\d+)?");
+    private static final java.util.regex.Pattern TEMPORAL_PREVIEW =
+            java.util.regex.Pattern.compile(
+                    "\\d{4}-\\d{2}-\\d{2}([ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?)?");
+    private static final java.util.regex.Pattern TRAILING_ZERO_FRACTION =
+            java.util.regex.Pattern.compile("\\.0+$");
+    private static final java.util.regex.Pattern MIDNIGHT_SUFFIX =
+            java.util.regex.Pattern.compile(" 00:00:00$");
+
     /**
      * The two drivers spell the same value differently: Oracle renders TIMESTAMP fractions
      * as ".0" where MySQL omits them, and a DATE can come back as midnight. A quick check
@@ -273,13 +283,12 @@ public class TablePreviewService {
         // Only normalise values that actually look numeric or temporal. Applying the
         // ".0"/midnight rewrite to arbitrary text would hide a real difference such as
         // "release-1.0" vs "release-1".
-        if (normalized.matches("[-+]?\\d+(\\.\\d+)?")) {
-            return normalized.replaceFirst("\\.0+$", "");
+        if (NUMERIC_PREVIEW.matcher(normalized).matches()) {
+            return TRAILING_ZERO_FRACTION.matcher(normalized).replaceFirst("");
         }
-        if (normalized.matches("\\d{4}-\\d{2}-\\d{2}"
-                + "([ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?)?")) {
-            normalized = normalized.replaceFirst("\\.0+$", "");
-            normalized = normalized.replaceFirst(" 00:00:00$", "");
+        if (TEMPORAL_PREVIEW.matcher(normalized).matches()) {
+            normalized = TRAILING_ZERO_FRACTION.matcher(normalized).replaceFirst("");
+            normalized = MIDNIGHT_SUFFIX.matcher(normalized).replaceFirst("");
         }
         return normalized;
     }
@@ -455,9 +464,14 @@ public class TablePreviewService {
             JdbcUtil.applyQueryTimeout(ps, PREVIEW_TIMEOUT_SECONDS);
             try (ResultSet rs = ps.executeQuery()) {
                 ResultSetMetaData meta = rs.getMetaData();
-                List<String> columns = new ArrayList<>(meta.getColumnCount());
-                for (int i = 1; i <= meta.getColumnCount(); i++) {
+                int columnCount = meta.getColumnCount();
+                List<String> columns = new ArrayList<>(columnCount);
+                int[] columnTypes = new int[columnCount];
+                String[] columnTypeNames = new String[columnCount];
+                for (int i = 1; i <= columnCount; i++) {
                     columns.add(meta.getColumnLabel(i));
+                    columnTypes[i - 1] = meta.getColumnType(i);
+                    columnTypeNames[i - 1] = meta.getColumnTypeName(i);
                 }
 
                 List<List<String>> rows = new ArrayList<>();
@@ -467,7 +481,7 @@ public class TablePreviewService {
                         truncated = true;
                         break;
                     }
-                    rows.add(readRow(rs, meta, sourceType));
+                    rows.add(readRow(rs, columnCount, columnTypes, columnTypeNames, sourceType));
                 }
                 // Measured here, after the rows are read: the modal shows this as how long
                 // the preview took, and computing it before the SELECT reported ~0 ms.
@@ -495,15 +509,16 @@ public class TablePreviewService {
         }
     }
 
-    private List<String> readRow(ResultSet rs, ResultSetMetaData meta, DatabaseType sourceType)
+    private List<String> readRow(ResultSet rs, int columnCount, int[] columnTypes,
+                                  String[] columnTypeNames, DatabaseType sourceType)
             throws SQLException {
-        int columnCount = meta.getColumnCount();
         List<String> row = new ArrayList<>(columnCount);
         for (int i = 1; i <= columnCount; i++) {
             // TDengine's driver reports VARCHAR and BINARY identically and answers getObject
             // with byte[], so a text cell would show as "<binary N bytes>". Text columns are
             // read through getString; every other source keeps getObject.
-            int colType = meta.getColumnType(i);
+            int colType = columnTypes[i - 1];
+            String typeName = columnTypeNames[i - 1];
             Object value;
             if (sourceType == DatabaseType.IOTDB
                     && (colType == java.sql.Types.TIMESTAMP
@@ -511,11 +526,11 @@ public class TablePreviewService {
                 // The IoTDB 2.0.10 driver's getTimestamp(int) / getObject(int) fail on
                 // pre-1970 fractional timestamps; the shared reader reads raw epoch millis.
                 value = com.qqmu.jync.service.sync.JdbcRowMapper.readTemporal(rs, i, colType,
-                        meta.getColumnTypeName(i), sourceType);
+                        typeName, sourceType);
             } else if (sourceType == DatabaseType.IOTDB && colType == java.sql.Types.DATE) {
                 // getDate returns a sentinel for SQL NULL; only wasNull distinguishes it.
                 value = com.qqmu.jync.service.sync.JdbcRowMapper.readValue(rs, i, colType,
-                        meta.getColumnTypeName(i), sourceType);
+                        typeName, sourceType);
             } else if (sourceType == DatabaseType.TDENGINE && colType == java.sql.Types.VARCHAR) {
                 value = rs.getString(i);
             } else if (sourceType != null

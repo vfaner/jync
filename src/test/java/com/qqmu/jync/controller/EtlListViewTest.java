@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
+import com.qqmu.jync.service.ChangeLogDetailsLocalizer;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -49,7 +50,7 @@ import com.qqmu.jync.service.etl.EtlTaskService;
  * tasks that keep their own schedule. A member belongs to exactly one of them.
  */
 @WebMvcTest(EtlController.class)
-@Import({GlobalModelAdvice.class, EtlResultText.class})
+@Import({GlobalModelAdvice.class, EtlResultText.class, ChangeLogDetailsLocalizer.class})
 @TestPropertySource(properties = "app.github-url=https://example.com/repo")
 class EtlListViewTest {
 

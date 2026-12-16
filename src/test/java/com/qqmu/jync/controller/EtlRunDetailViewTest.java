@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
+import com.qqmu.jync.service.ChangeLogDetailsLocalizer;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
@@ -35,7 +36,7 @@ import com.qqmu.jync.service.etl.EtlTaskService;
  * this is the newest run, the stored summary and skipped columns.
  */
 @WebMvcTest(EtlController.class)
-@Import({GlobalModelAdvice.class, EtlResultText.class})
+@Import({GlobalModelAdvice.class, EtlResultText.class, ChangeLogDetailsLocalizer.class})
 @TestPropertySource(properties = "app.github-url=https://example.com/repo")
 class EtlRunDetailViewTest {
 

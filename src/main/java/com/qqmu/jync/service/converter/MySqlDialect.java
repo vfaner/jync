@@ -648,13 +648,7 @@ public class MySqlDialect extends AbstractSqlDialect {
                 || sourceType.getFamily() != DatabaseType.DialectFamily.MYSQL) {
             return null;
         }
-        String typeName = col.getTypeName() == null ? "" : col.getTypeName().toUpperCase(Locale.ROOT);
-        boolean character = typeName.startsWith("CHAR") || typeName.startsWith("VARCHAR")
-                || typeName.startsWith("NCHAR") || typeName.startsWith("NVARCHAR")
-                || typeName.startsWith("TINYTEXT") || typeName.startsWith("TEXT")
-                || typeName.startsWith("MEDIUMTEXT") || typeName.startsWith("LONGTEXT")
-                || typeName.startsWith("ENUM") || typeName.startsWith("SET");
-        if (!character) {
+        if (!col.isCharacterType()) {
             return null;
         }
         String charset = col.getCharset();

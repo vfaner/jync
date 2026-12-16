@@ -1,5 +1,7 @@
 package com.qqmu.jync.service.etl;
 
+import static com.qqmu.jync.util.CollectionUtil.containsIgnoreCase;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -245,12 +247,4 @@ final class EtlUpsertSql {
         return keyColumns.stream().map(c -> c + " = ?").collect(Collectors.joining(" AND "));
     }
 
-    private static boolean containsIgnoreCase(List<String> columns, String name) {
-        for (String column : columns) {
-            if (column.equalsIgnoreCase(name)) {
-                return true;
-            }
-        }
-        return false;
-    }
 }

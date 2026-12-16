@@ -1,5 +1,7 @@
 package com.qqmu.jync.service.cdc;
 
+import static com.qqmu.jync.util.CollectionUtil.containsIgnoreCase;
+
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -292,14 +294,6 @@ public class CdcDdlTaskService {
         }
     }
 
-    private static boolean containsIgnoreCase(List<String> values, String wanted) {
-        for (String value : values) {
-            if (value.equalsIgnoreCase(wanted)) {
-                return true;
-            }
-        }
-        return false;
-    }
 
     /** One table identifier, in any of the quoting styles the supported dialects use. */
     private static final String IDENT =

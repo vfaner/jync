@@ -1,5 +1,7 @@
 package com.qqmu.jync.service.cdc;
 
+import static com.qqmu.jync.util.CollectionUtil.containsIgnoreCase;
+
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
@@ -163,14 +165,6 @@ public class YStreamServiceLifecycle {
         }
     }
 
-    private static boolean containsIgnoreCase(Set<String> set, String wanted) {
-        for (String entry : set) {
-            if (entry != null && entry.equalsIgnoreCase(wanted)) {
-                return true;
-            }
-        }
-        return false;
-    }
 
     /**
      * A {@code RUNNING} service means a client is still attached although no consumer of

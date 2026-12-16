@@ -1,5 +1,7 @@
 package com.qqmu.jync.service.cdc;
 
+import static com.qqmu.jync.util.CollectionUtil.containsIgnoreCase;
+
 import java.time.Instant;
 import java.util.Collection;
 
@@ -66,12 +68,4 @@ public class CdcDdlTaskReconciler {
         return closed;
     }
 
-    private static boolean containsIgnoreCase(Collection<String> values, String wanted) {
-        for (String value : values) {
-            if (value != null && value.equalsIgnoreCase(wanted)) {
-                return true;
-            }
-        }
-        return false;
-    }
 }

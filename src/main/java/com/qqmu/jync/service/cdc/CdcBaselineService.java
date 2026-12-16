@@ -1,5 +1,7 @@
 package com.qqmu.jync.service.cdc;
 
+import static com.qqmu.jync.util.CollectionUtil.containsIgnoreCase;
+
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -627,6 +629,22 @@ public class CdcBaselineService {
         return reconcileNewSelectedTables(ctx, null);
     }
 
+    /**
+     * Startup variant used by every log-CDC consumer: runs the targeted baseline and wraps
+     * checked failures as a fatal start error. Shared so the five engines keep identical
+     * classification and wording instead of carrying five copy-pasted wrappers.
+     */
+    public void reconcileNewSelectedTablesStrict(SyncContext ctx) {
+        try {
+            reconcileNewSelectedTables(ctx);
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("CDC baseline of newly selected tables failed: "
+                    + CdcFailureClassifier.describe(e), e);
+        }
+    }
+
     /** @see #reconcileNewSelectedTables(SyncContext) */
     public boolean reconcileNewSelectedTables(SyncContext ctx,
                                               java.util.function.Consumer<List<String>> beforeLoad)
@@ -897,14 +915,6 @@ public class CdcBaselineService {
         return retained;
     }
 
-    private static boolean containsIgnoreCase(Collection<String> tables, String table) {
-        for (String candidate : tables) {
-            if (candidate != null && candidate.equalsIgnoreCase(table)) {
-                return true;
-            }
-        }
-        return false;
-    }
 
     private static boolean sameTableSet(Set<String> left, Set<String> right) {
         if (left.size() != right.size()) {

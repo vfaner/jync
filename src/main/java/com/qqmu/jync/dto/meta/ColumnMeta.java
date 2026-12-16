@@ -73,6 +73,23 @@ public class ColumnMeta {
                 String.valueOf(autoIncrement));
     }
 
+    /**
+     * Whether {@link #typeName} is a MySQL-family character type that can carry a column
+     * charset/collation override. Shared by metadata reading and DDL generation so the two
+     * sides cannot drift.
+     */
+    public boolean isCharacterType() {
+        if (typeName == null) {
+            return false;
+        }
+        String type = typeName.toUpperCase(java.util.Locale.ROOT);
+        return type.startsWith("CHAR") || type.startsWith("VARCHAR")
+                || type.startsWith("NCHAR") || type.startsWith("NVARCHAR")
+                || type.startsWith("TINYTEXT") || type.startsWith("TEXT")
+                || type.startsWith("MEDIUMTEXT") || type.startsWith("LONGTEXT")
+                || type.startsWith("ENUM") || type.startsWith("SET");
+    }
+
     @Override
     public String toString() {
         return name + " " + typeName + (size != null && size > 0 ? "(" + size + ")" : "");

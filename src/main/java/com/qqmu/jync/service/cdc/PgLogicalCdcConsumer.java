@@ -1,5 +1,7 @@
 package com.qqmu.jync.service.cdc;
 
+import static com.qqmu.jync.util.CollectionUtil.containsIgnoreCase;
+
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -569,7 +571,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 throw new IllegalStateException("PG logical baseline completed without a"
                         + " recorded LSN anchor; refusing to read from an unknown position");
             }
-            baselineNewSelectedTables();
+            baselineService.reconcileNewSelectedTablesStrict(ctx);
             committedLsn = position.getLsn();
             backoff = new CdcReconnectBackoff(
                     properties.getCdc().getReconnectBackoffMs(),
@@ -2010,18 +2012,6 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * boundaries inside the streaming loop; a failure leaves existing tables streaming and
      * is retried on the next scan.
      */
-    /** Strict pre-stream baseline for tables newly added to the selection. */
-    private void baselineNewSelectedTables() {
-        try {
-            baselineService.reconcileNewSelectedTables(ctx);
-        } catch (RuntimeException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new IllegalStateException("CDC baseline of newly selected tables failed: "
-                    + CdcFailureClassifier.describe(e), e);
-        }
-    }
-
     private boolean reconcileAutoSync(long projectId) {
         // Runs on the same tick but is throttled inside the service and gated on the
         // auto-add switch, so it costs nothing when the feature is off.
@@ -3326,15 +3316,6 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         }
     }
 
-    private static boolean containsIgnoreCase(java.util.Collection<String> values,
-                                              String value) {
-        for (String candidate : values) {
-            if (candidate.equalsIgnoreCase(value)) {
-                return true;
-            }
-        }
-        return false;
-    }
 
     private boolean parseStrikeOut() {
         return parseFailures.get() > MAX_PARSE_FAILURES;

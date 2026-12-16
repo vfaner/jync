@@ -158,7 +158,7 @@
                             <td>
                                 <span class="badge"
                                       th:classappend="${run.skipped} ? 'badge-mute' : (${run.canceled} ? 'badge-mute' : (${run.success} ? 'badge-ok' : 'badge-danger'))"
-                                      th:title="${run.skipReason}"
+                                      th:title="${@changeLogDetailsLocalizer.localize(run.skipReason)}"
                                       th:text="${run.skipped} ? #{etl.result.status.SKIPPED} : (${run.canceled} ? #{etl.result.status.CANCELED} : (${run.success} ? #{etl.result.status.SUCCESS} : #{etl.result.status.FAILED}))">Status</span>
                             </td>
                             <td class="num">

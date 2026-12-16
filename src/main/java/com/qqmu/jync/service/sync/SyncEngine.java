@@ -1,5 +1,7 @@
 package com.qqmu.jync.service.sync;
 
+import static com.qqmu.jync.util.CollectionUtil.containsIgnoreCase;
+
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -414,17 +416,6 @@ public class SyncEngine {
      * toggle at all (Oracle and its look-alikes, PostgreSQL), which leaves them on regardless
      * of the switch.
      */
-    private static boolean containsIgnoreCase(Set<String> names, String candidate) {
-        if (candidate == null) {
-            return false;
-        }
-        for (String name : names) {
-            if (candidate.equalsIgnoreCase(name)) {
-                return true;
-            }
-        }
-        return false;
-    }
 
     private static boolean dataPhaseNeedsForeignKeys(SyncContext ctx) {
         if (!ctx.getConfig().isSyncData()) {

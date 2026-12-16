@@ -51,7 +51,7 @@ import com.qqmu.jync.service.projection.redis.RedisTargetService;
  * database, and must not show two different "rebuild" actions for a cache project.
  */
 @WebMvcTest(ProjectController.class)
-@Import(GlobalModelAdvice.class)
+@Import({GlobalModelAdvice.class, com.qqmu.jync.service.ChangeLogDetailsLocalizer.class})
 @TestPropertySource(properties = "app.github-url=https://example.com/repo")
 class ProjectDetailModeGatingViewTest {
 
