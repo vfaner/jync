@@ -1,7 +1,10 @@
 package com.qqmu.jync.service.settings;
 
 import java.time.Instant;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -41,6 +44,24 @@ public class SystemSettingService {
     public Optional<String> findValue(String key) {
         return key == null ? Optional.empty()
                 : repository.findById(key).map(SystemSetting::getValue);
+    }
+
+    /**
+     * Raw values for several keys in one query. Security-policy resolution runs on every
+     * rendered page after its short cache expires; ten sequential findById calls on each
+     * miss are replaced by one IN query.
+     */
+    public Map<String, String> findAllValues(Collection<String> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> out = new HashMap<>();
+        for (SystemSetting row : repository.findAllById(keys)) {
+            if (row != null && row.getKey() != null && row.getValue() != null) {
+                out.put(row.getKey(), row.getValue());
+            }
+        }
+        return out;
     }
 
     /**

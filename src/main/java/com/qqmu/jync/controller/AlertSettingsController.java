@@ -124,10 +124,11 @@ public class AlertSettingsController {
             // redirect, and the hash logic in the page re-opens the panel client-side.
             return backTo(active);
         } catch (IllegalArgumentException | IllegalStateException e) {
-            // Keep what was typed on screen — except the two credentials (webhook URL, SMTP
-            // password), which the page promises never to render back. The template resolves
-            // the i18n key. Nothing was written.
+            // Keep what was typed on screen for correction — except the signing secret and
+            // SMTP password, which the page promises never to render back. The template
+            // resolves the i18n key. Nothing was written.
             form.setClearWebhookUrl(false);
+            form.setWebhookSignSecret(null);
             form.setSmtpPassword(null);
             form.setClearSmtpPassword(false);
             model.addAttribute("formError", e.getMessage());

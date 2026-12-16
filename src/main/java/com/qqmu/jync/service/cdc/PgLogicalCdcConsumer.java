@@ -1392,6 +1392,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                     // transaction that carried rows; advancing again is a
                                     // string compare under the project monitor per commit.
                                     if (!appliedRows) {
+                                        // Empty transactions move the local position too;
+                                        // gate that move on ownership just like the
+                                        // non-empty flushTransaction path.
+                                        ctx.requireLease();
                                         positionStore.advanceLsn(projectId, commitLsn);
                                     }
                                     lastPositionLsn = commitLsn;
@@ -1474,6 +1478,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                             // Empty transactions must still move the local position (parity
                             // with the per-transaction path): the slot confirmation alone
                             // would leave cdc_position stuck behind it.
+                            ctx.requireLease();
                             positionStore.advanceLsn(projectId, groupCommitLsn);
                         }
                         lastPositionLsn = groupCommitLsn;
@@ -2005,6 +2010,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 throw e;
             }
         } else {
+            // An empty streaming batch still advances the local position and feeds the slot
+            // acknowledgement; both must be gated by ownership so a stale node cannot move
+            // confirmed_flush past changes a takeover node has not applied.
+            ctx.requireLease();
             positionStore.advanceLsn(projectId, lsn);
         }
         if (running) {

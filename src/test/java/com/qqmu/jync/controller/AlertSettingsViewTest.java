@@ -369,6 +369,25 @@ class AlertSettingsViewTest {
     }
 
     @Test
+    void aRejectedSaveNeverEchoesTheTypedSigningSecret() throws Exception {
+        when(configService.load()).thenReturn(config(true, null));
+        org.mockito.Mockito.doThrow(new IllegalArgumentException("error.alert.cooldown"))
+                .when(configService).save(any(AlertConfigForm.class));
+
+        String page = mvc.perform(post("/alert-settings").with(asAdmin()).with(csrf())
+                        .header("Accept-Language", "zh-CN")
+                        .param("enabled", "true")
+                        .param("webhookUrl", "https://hooks.example.com/x")
+                        .param("webhookSignSecret", "typed-signing-secret")
+                        .param("categories", "SYNC_FAILURE")
+                        .param("cooldownMinutes", "-1"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).doesNotContain("typed-signing-secret");
+    }
+
+    @Test
     void aFailedTestSendIsReported() throws Exception {
         when(notifier.sendTest(anyString(), any(), any(), anyString())).thenReturn(
                 new com.qqmu.jync.service.alert.AlertNotifier.Delivery(

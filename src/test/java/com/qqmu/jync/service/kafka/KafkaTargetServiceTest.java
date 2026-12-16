@@ -316,7 +316,7 @@ class KafkaTargetServiceTest {
     @Test
     void healthProbesOnceThenServesTheCachedVerdictUntilRefresh() {
         KafkaTarget stored = target();
-        when(targets.findById(TARGET_ID)).thenReturn(Optional.of(stored));
+        when(targets.findAllById(List.of(TARGET_ID))).thenReturn(List.of(stored));
 
         List<KafkaTargetService.Health> first = service.health(List.of(TARGET_ID), actor, false);
         List<KafkaTargetService.Health> second = service.health(List.of(TARGET_ID), actor, false);
@@ -338,8 +338,8 @@ class KafkaTargetServiceTest {
         KafkaTarget healthy = target();
         healthy.setId(8L);
         healthy.setName("healthy");
-        when(targets.findById(TARGET_ID)).thenReturn(Optional.of(broken));
-        when(targets.findById(8L)).thenReturn(Optional.of(healthy));
+        when(targets.findAllById(List.of(TARGET_ID, 8L)))
+                .thenReturn(List.of(broken, healthy));
         when(crypto.decrypt("enc-broken")).thenThrow(new IllegalStateException("bad key"));
 
         List<KafkaTargetService.Health> health =

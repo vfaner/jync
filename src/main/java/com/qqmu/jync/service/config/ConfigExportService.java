@@ -324,11 +324,33 @@ public class ConfigExportService {
 
     /** Workflows travel with their tasks: node task ids are remapped on import. */
     private java.util.List<ConfigPackageDtos.EtlWorkflowDto> workflowDtos() {
+        java.util.List<EtlWorkflow> workflows = etlWorkflows.findAllByOrderByNameAsc();
         java.util.List<ConfigPackageDtos.EtlWorkflowDto> out = new java.util.ArrayList<>();
-        for (EtlWorkflow workflow : etlWorkflows.findAllByOrderByNameAsc()) {
+        if (workflows == null || workflows.isEmpty()) {
+            return out;
+        }
+        java.util.List<Long> workflowIds = new java.util.ArrayList<>(workflows.size());
+        for (EtlWorkflow workflow : workflows) {
+            workflowIds.add(workflow.getId());
+        }
+        java.util.Map<Long, java.util.List<EtlWorkflowNode>> nodesByWorkflow =
+                new java.util.HashMap<>();
+        for (EtlWorkflowNode node : etlWorkflowNodes
+                .findByWorkflowIdInOrderByWorkflowIdAscIdAsc(workflowIds)) {
+            nodesByWorkflow.computeIfAbsent(node.getWorkflowId(),
+                    k -> new java.util.ArrayList<>()).add(node);
+        }
+        java.util.Map<Long, java.util.List<EtlWorkflowEdge>> edgesByWorkflow =
+                new java.util.HashMap<>();
+        for (EtlWorkflowEdge edge : etlWorkflowEdges
+                .findByWorkflowIdInOrderByWorkflowIdAscIdAsc(workflowIds)) {
+            edgesByWorkflow.computeIfAbsent(edge.getWorkflowId(),
+                    k -> new java.util.ArrayList<>()).add(edge);
+        }
+        for (EtlWorkflow workflow : workflows) {
             java.util.List<ConfigPackageDtos.EtlWorkflowNodeDto> nodes = new java.util.ArrayList<>();
-            for (EtlWorkflowNode node : etlWorkflowNodes
-                    .findByWorkflowIdOrderByIdAsc(workflow.getId())) {
+            for (EtlWorkflowNode node : nodesByWorkflow.getOrDefault(workflow.getId(),
+                    java.util.List.of())) {
                 nodes.add(new ConfigPackageDtos.EtlWorkflowNodeDto(node.getId(),
                         node.getTaskId(), node.getPosX(), node.getPosY(),
                         node.getRetryCount() == null ? 0 : node.getRetryCount(),
@@ -337,8 +359,8 @@ public class ConfigExportService {
                         node.getNotifyMessage()));
             }
             java.util.List<ConfigPackageDtos.EtlWorkflowEdgeDto> edges = new java.util.ArrayList<>();
-            for (EtlWorkflowEdge edge : etlWorkflowEdges
-                    .findByWorkflowIdOrderByIdAsc(workflow.getId())) {
+            for (EtlWorkflowEdge edge : edgesByWorkflow.getOrDefault(workflow.getId(),
+                    java.util.List.of())) {
                 edges.add(new ConfigPackageDtos.EtlWorkflowEdgeDto(edge.getFromNodeId(),
                         edge.getToNodeId(), edge.conditionOrDefault()));
             }

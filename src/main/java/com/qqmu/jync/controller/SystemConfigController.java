@@ -392,12 +392,17 @@ public class SystemConfigController {
             return "redirect:/system-config";
         }
         Optional<String> previous = settings.find(SystemSettingKey.SECURITY_CONNECTION_DETAILS);
-        settings.putValue(SystemSettingKey.SECURITY_CONNECTION_DETAILS.key(),
-                normalized.toLowerCase(java.util.Locale.ROOT));
+        String stored = normalized.toLowerCase(java.util.Locale.ROOT);
+        settings.putValue(SystemSettingKey.SECURITY_CONNECTION_DETAILS.key(), stored);
+        // Audit both sides in the same canonical form as the validated input; the stored
+        // value is lower-case, so comparing lower-case old with upper-case new looked like
+        // a format change for the same setting.
         audit.record(AuditAction.SYSTEM_SETTING_SAVE,
                 AuditDetail.of("audit.detail.systemSettingSave", AuditOrigin.of(request),
                         SystemSettingKey.SECURITY_CONNECTION_DETAILS.key(),
-                        previous.orElse(""), normalized));
+                        previous.map(v -> v.trim().toUpperCase(java.util.Locale.ROOT))
+                                .orElse(""),
+                        normalized));
         flash.addFlashAttribute("message", "msg.systemConfig.connectionDetails.saved");
         return "redirect:/system-config";
     }

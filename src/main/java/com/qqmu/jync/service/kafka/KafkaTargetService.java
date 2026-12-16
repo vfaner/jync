@@ -8,11 +8,14 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -338,7 +341,15 @@ public class KafkaTargetService {
         if (ids == null || ids.isEmpty()) {
             candidates = findAll();
         } else {
-            candidates = ids.stream().map(targets::findById).flatMap(Optional::stream).toList();
+            // Up to 40 ids per health request: one IN query instead of one SELECT per id.
+            Map<Long, KafkaTarget> byId = new LinkedHashMap<>();
+            for (KafkaTarget target : targets.findAllById(ids)) {
+                if (target != null && target.getId() != null) {
+                    byId.put(target.getId(), target);
+                }
+            }
+            candidates = ids.stream().map(byId::get)
+                    .filter(java.util.Objects::nonNull).toList();
         }
         Map<Long, Health> results = new LinkedHashMap<>();
         List<KafkaTarget> pending = new ArrayList<>();
@@ -371,12 +382,13 @@ public class KafkaTargetService {
      * tearing down) a thread pool per request wasted threads for work that is mostly
      * waiting on broker sockets.
      */
-    private final ExecutorService probePool = Executors.newFixedThreadPool(
-            HEALTH_PARALLELISM, runnable -> {
+    private final ExecutorService probePool = new ThreadPoolExecutor(
+            HEALTH_PARALLELISM, HEALTH_PARALLELISM, 0L, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(64), runnable -> {
                 Thread thread = new Thread(runnable, "kafka-health");
                 thread.setDaemon(true);
                 return thread;
-            });
+            }, new ThreadPoolExecutor.AbortPolicy());
 
     @jakarta.annotation.PreDestroy
     void shutdownProbePool() {
@@ -391,7 +403,14 @@ public class KafkaTargetService {
         {
             List<Future<Health>> futures = new ArrayList<>(pending.size());
             for (KafkaTarget target : pending) {
-                futures.add(executor.submit(() -> probeOne(target)));
+                try {
+                    futures.add(executor.submit(() -> probeOne(target)));
+                } catch (RejectedExecutionException saturated) {
+                    // Queue full: report this target as timed out for this request instead
+                    // of queueing behind an unbounded backlog of other pages' probes.
+                    futures.add(CompletableFuture.completedFuture(
+                            new Health(target.getId(), false, "error.db.health.timeout", 0L)));
+                }
             }
             long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(HEALTH_BUDGET_MS);
             for (int i = 0; i < pending.size(); i++) {

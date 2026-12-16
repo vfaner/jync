@@ -343,6 +343,18 @@ public class CdcConsumerManager {
      */
     public void ensureStarted(Project project) {
         Long projectId = project.getId();
+        // Cheap early out before any metadata query: supervise/reconcile call this on every
+        // tick for every enabled CDC project, including ones already running on this node.
+        synchronized (this) {
+            if (shuttingDown || drained) {
+                log.debug("CDC project {} start refused: the node is not accepting CDC work",
+                        projectId);
+                return;
+            }
+            if (registry.containsKey(projectId)) {
+                return;
+            }
+        }
         // The lease is a row of sync_task. The config package deliberately carries no
         // runtime state, so an imported project has none: the lease UPDATE would match
         // zero rows and the consumer would silently never start — a restored CDC project

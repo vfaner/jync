@@ -1,6 +1,8 @@
 package com.qqmu.jync.service.settings;
 
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 import org.springframework.stereotype.Component;
 
@@ -76,17 +78,21 @@ public class SecurityPolicyService {
     }
 
     private Policy load() {
+        Map<String, String> values = settings.findAllValues(List.of(
+                KEY_MIN_LENGTH, KEY_COMPLEXITY, KEY_ROTATION_DAYS, KEY_HISTORY,
+                KEY_MAX_SESSIONS, KEY_AUDIT_CHAIN, KEY_FORWARD, KEY_FORWARD_TARGET,
+                KEY_FORWARD_PROTOCOL, KEY_MFA));
         return new Policy(
-                clamp(intValue(KEY_MIN_LENGTH, 6), 6, 64),
-                boolValue(KEY_COMPLEXITY, false),
-                clamp(intValue(KEY_ROTATION_DAYS, 0), 0, 365),
-                clamp(intValue(KEY_HISTORY, 0), 0, 24),
-                clamp(intValue(KEY_MAX_SESSIONS, 0), 0, 100),
-                boolValue(KEY_AUDIT_CHAIN, false),
-                boolValue(KEY_FORWARD, false),
-                value(KEY_FORWARD_TARGET, ""),
-                protocol(value(KEY_FORWARD_PROTOCOL, "udp")),
-                mfa(value(KEY_MFA, "off")));
+                clamp(intValue(values, KEY_MIN_LENGTH, 6), 6, 64),
+                boolValue(values, KEY_COMPLEXITY, false),
+                clamp(intValue(values, KEY_ROTATION_DAYS, 0), 0, 365),
+                clamp(intValue(values, KEY_HISTORY, 0), 0, 24),
+                clamp(intValue(values, KEY_MAX_SESSIONS, 0), 0, 100),
+                boolValue(values, KEY_AUDIT_CHAIN, false),
+                boolValue(values, KEY_FORWARD, false),
+                value(values, KEY_FORWARD_TARGET, ""),
+                protocol(value(values, KEY_FORWARD_PROTOCOL, "udp")),
+                mfa(value(values, KEY_MFA, "off")));
     }
 
     private static String protocol(String raw) {
@@ -97,15 +103,18 @@ public class SecurityPolicyService {
         };
     }
 
-    private String value(String key, String fallback) {
-        return settings.findValue(key).map(String::trim).filter(v -> !v.isEmpty())
-                .orElse(fallback);
+    private static String value(Map<String, String> values, String key, String fallback) {
+        String raw = values == null ? null : values.get(key);
+        return raw == null ? fallback : raw.trim().isEmpty() ? fallback : raw.trim();
     }
 
-    private int intValue(String key, int fallback) {
+    private int intValue(Map<String, String> values, String key, int fallback) {
+        String raw = value(values, key, null);
+        if (raw == null) {
+            return fallback;
+        }
         try {
-            return settings.findValue(key).map(String::trim).filter(v -> !v.isEmpty())
-                    .map(Integer::parseInt).orElse(fallback);
+            return Integer.parseInt(raw);
         } catch (NumberFormatException e) {
             // A hand-edited row must not break login; the default applies and the page shows it.
             log.warn("Unrecognised security setting {}; using {}", key, fallback);
@@ -113,10 +122,12 @@ public class SecurityPolicyService {
         }
     }
 
-    private boolean boolValue(String key, boolean fallback) {
-        return settings.findValue(key).map(String::trim).filter(v -> !v.isEmpty())
-                .flatMap(SystemSettingService::parseBoolean)
-                .orElse(fallback);
+    private static boolean boolValue(Map<String, String> values, String key, boolean fallback) {
+        String raw = value(values, key, null);
+        if (raw == null) {
+            return fallback;
+        }
+        return SystemSettingService.parseBoolean(raw).orElse(fallback);
     }
 
     private static MfaPolicy mfa(String raw) {

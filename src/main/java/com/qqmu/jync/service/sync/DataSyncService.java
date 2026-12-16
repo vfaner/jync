@@ -339,12 +339,19 @@ public class DataSyncService {
     private static CopyLatch latchFor(Map<String, CachedCopyLatch> latches, SyncContext ctx,
                                       String targetTable) {
         long now = System.currentTimeMillis();
-        latches.entrySet().removeIf(e -> now - e.getValue().at() >= COPY_LATCH_TTL_MS);
         String key = cacheProjectId(ctx) + "|" + targetDbId(ctx) + "|" + ctx.getTargetSchema()
                 + "|" + targetTable.toUpperCase(java.util.Locale.ROOT);
         CachedCopyLatch existing = latches.get(key);
-        if (existing != null) {
+        if (existing != null && now - existing.at() < COPY_LATCH_TTL_MS) {
             return existing.latch();
+        }
+        if (existing != null) {
+            latches.remove(key, existing);
+        }
+        // Sweep expired siblings only on a miss, not on every chunk write: the per-call
+        // removeIf scanned every cached latch across all tables on a hot parallel load.
+        if (latches.size() > 64) {
+            latches.entrySet().removeIf(e -> now - e.getValue().at() >= COPY_LATCH_TTL_MS);
         }
         CopyLatch latch = new CopyLatch();
         latches.put(key, new CachedCopyLatch(latch, now));

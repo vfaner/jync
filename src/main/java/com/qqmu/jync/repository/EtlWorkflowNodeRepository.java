@@ -15,6 +15,10 @@ public interface EtlWorkflowNodeRepository extends JpaRepository<EtlWorkflowNode
 
     List<EtlWorkflowNode> findByWorkflowIdOrderByIdAsc(Long workflowId);
 
+    /** All nodes of several workflows in one query, ordered for deterministic export. */
+    List<EtlWorkflowNode> findByWorkflowIdInOrderByWorkflowIdAscIdAsc(
+            Collection<Long> workflowIds);
+
     @Transactional
 
     void deleteByWorkflowId(Long workflowId);

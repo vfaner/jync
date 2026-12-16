@@ -1098,6 +1098,26 @@ class ConfigImportServiceTest {
     }
 
     @Test
+    @DisplayName("an invalid cron in a package is refused before anything is written")
+    void anInvalidCronIsRefused() {
+        seedAdmin();
+        DatabaseConfig source = databaseConfigs.save(database("src"));
+        EtlTask task = etlTask(source);
+        task.setCronExpression("not-a-valid-cron");
+        etlTasks.save(task);
+
+        byte[] pkg = export(false).bytes();
+        wipeConfiguration();
+        users.deleteAll();
+
+        assertThatThrownBy(() -> importService.importPackage(pkg, PASSPHRASE, true))
+                .isInstanceOf(ConfigPackageException.class)
+                .hasFieldOrPropertyWithValue("messageKey", "error.config.import.cronInvalid");
+        assertThat(databaseConfigs.findAll()).isEmpty();
+        assertThat(etlTasks.findAll()).isEmpty();
+    }
+
+    @Test
     @DisplayName("a wrong passphrase and a foreign file are refused by name")
     void badPackagesAreRefused() {
         assertThatThrownBy(() -> importService.importPackage(

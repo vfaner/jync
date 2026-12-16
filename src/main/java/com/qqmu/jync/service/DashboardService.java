@@ -140,8 +140,20 @@ public class DashboardService {
         // Scalars only: the live dashboard used to select every project's sync_config LOB
         // (tens of KB each) on every 10-second poll just to read id/name/description/enabled.
         List<ProjectRepository.ProjectView> views = projectRepository.findAllProjectViews();
-        List<Project> projects = new ArrayList<>(views.size());
-        for (ProjectRepository.ProjectView view : views) {
+        if (views != null) {
+            java.util.Set<Long> liveIds = new java.util.HashSet<>();
+            for (ProjectRepository.ProjectView view : views) {
+                if (view != null && view.getId() != null) {
+                    liveIds.add(view.getId());
+                }
+            }
+            // Deleted projects never revisit selectionInfo(), so prune them here or the
+            // cache grows for the life of the process.
+            selectionCache.keySet().retainAll(liveIds);
+        }
+        List<Project> projects = new ArrayList<>(views == null ? 0 : views.size());
+        for (ProjectRepository.ProjectView view : views == null
+                ? java.util.List.<ProjectRepository.ProjectView>of() : views) {
             Project project = new Project();
             project.setId(view.getId());
             project.setName(view.getName());
@@ -204,8 +216,12 @@ public class DashboardService {
 
         Map<Long, Long> rowsByProject = new HashMap<>();
         if (!overviewIds.isEmpty()) {
-            for (Object[] row : changeLogRepository.sumAffectedRowsGroupedByProject(overviewIds)) {
-                rowsByProject.put((Long) row[0], (Long) row[1]);
+            // sync_progress.rows_synced_total is the running delivered-rows total by table;
+            // grouping this small table avoids scanning the append-only change_log history
+            // on every 10-second live-stats poll.
+            for (Object[] row : progressRepository.sumRowsSyncedByProjectIds(overviewIds)) {
+                rowsByProject.put(((Number) row[0]).longValue(),
+                        ((Number) row[1]).longValue());
             }
         }
 

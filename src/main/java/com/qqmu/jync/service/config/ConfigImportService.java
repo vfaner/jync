@@ -11,10 +11,12 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import org.quartz.CronExpression;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.dto.config.ConfigPackageDtos;
@@ -614,6 +616,7 @@ public class ConfigImportService {
         requireUniqueIds(content.etlWorkflows(), ConfigPackageDtos.EtlWorkflowDto::id);
         requireUniqueIds(content.migrationTasks(), ConfigPackageDtos.MigrationTaskDto::id);
         requireUniqueIds(content.aiProviders(), ConfigPackageDtos.AiProviderDto::id);
+        validateUsers(content);
         Set<Long> databaseIds = ids(content.databaseConfigs(),
                 ConfigPackageDtos.DatabaseConfigDto::id);
         Set<Long> redisIds = ids(content.redisTargets(), ConfigPackageDtos.RedisTargetDto::id);
@@ -629,6 +632,7 @@ public class ConfigImportService {
         Set<Long> taskIds = ids(content.etlTasks(), ConfigPackageDtos.EtlTaskDto::id);
 
         for (ConfigPackageDtos.ProjectDto project : content.projects()) {
+            validateProjectCron(project.syncConfig());
             SyncSourceKind sourceKind = project.sourceKind() == null
                     ? SyncSourceKind.JDBC : project.sourceKind();
             if (sourceKind != SyncSourceKind.JDBC) {
@@ -677,12 +681,14 @@ public class ConfigImportService {
             }
         }
         for (ConfigPackageDtos.EtlBatchDto batch : content.etlBatches()) {
+            requireValidCron(batch.cronExpression());
             requirePresent(batch.sourceDbId());
             require(databaseIds, batch.sourceDbId());
             requirePresent(batch.targetDbId());
             requireTarget(batch.targetKind(), batch.targetDbId(), databaseIds, kafkaIds);
         }
         for (ConfigPackageDtos.EtlTaskDto task : content.etlTasks()) {
+            requireValidCron(task.cronExpression());
             requirePresent(task.sourceDbId());
             require(databaseIds, task.sourceDbId());
             requirePresent(task.targetDbId());
@@ -690,6 +696,7 @@ public class ConfigImportService {
             require(batchIds, task.batchId());
         }
         for (ConfigPackageDtos.MigrationTaskDto task : content.migrationTasks()) {
+            requireValidCron(task.cronExpression());
             requirePresent(task.sourceConnectionId());
             requirePresent(task.targetConnectionId());
             require(migrationIds, task.sourceConnectionId());
@@ -697,6 +704,7 @@ public class ConfigImportService {
         }
         if (content.etlWorkflows() != null) {
             for (ConfigPackageDtos.EtlWorkflowDto workflow : content.etlWorkflows()) {
+                requireValidCron(workflow.cronExpression());
                 Set<Long> nodeIds = new HashSet<>();
                 if (workflow.nodes() != null) {
                     for (ConfigPackageDtos.EtlWorkflowNodeDto node : workflow.nodes()) {
@@ -737,6 +745,59 @@ public class ConfigImportService {
     private static void requireTarget(EtlTargetKind kind, Long id,
                                       Set<Long> databaseIds, Set<Long> kafkaIds) {
         require(kind == EtlTargetKind.KAFKA ? kafkaIds : databaseIds, id);
+    }
+
+    /** Imported accounts bypass the UI/API validators, so the package fields are checked here. */
+    private static void validateUsers(ConfigPackageReader.Content content) {
+        if (content.users() == null) {
+            return;
+        }
+        Set<String> seen = new HashSet<>();
+        for (ConfigPackageDtos.AppUserDto user : content.users()) {
+            if (user == null || user.username() == null || user.username().isBlank()
+                    || user.username().trim().length() > 64
+                    || user.role() == null
+                    || user.passwordHash() == null || user.passwordHash().isBlank()
+                    || !seen.add(user.username().trim().toLowerCase(java.util.Locale.ROOT))) {
+                throw new ConfigPackageException("error.config.import.userInvalid");
+            }
+        }
+    }
+
+    /**
+     * Validates a cron carried by a package row (or project syncConfig) before anything is
+     * written. An enabled row with an invalid expression would otherwise import silently and
+     * be left unscheduled when the runtime re-arms.
+     */
+    private static void requireValidCron(String cron) {
+        if (cron == null || cron.isBlank()) {
+            return;
+        }
+        String trimmed = cron.trim();
+        if (trimmed.length() > 128 || !CronExpression.isValidExpression(trimmed)) {
+            throw new ConfigPackageException("error.config.import.cronInvalid");
+        }
+    }
+
+    private void validateProjectCron(String syncConfig) {
+        if (syncConfig == null || syncConfig.isBlank()) {
+            return;
+        }
+        try {
+            JsonNode root = objectMapper.readTree(syncConfig);
+            JsonNode cron = root == null ? null : root.get("cronExpression");
+            if (cron != null && !cron.isNull()) {
+                if (!cron.isTextual()) {
+                    throw new ConfigPackageException("error.config.import.cronInvalid");
+                }
+                requireValidCron(cron.asText());
+            }
+        } catch (ConfigPackageException e) {
+            throw e;
+        } catch (RuntimeException ignored) {
+            // A malformed syncConfig is not this validation's concern; other checks / the
+            // importer surface it where the config is parsed.
+        }
     }
 
     /**

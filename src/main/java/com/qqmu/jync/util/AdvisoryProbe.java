@@ -1,8 +1,10 @@
 package com.qqmu.jync.util;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
@@ -31,9 +33,9 @@ public final class AdvisoryProbe {
     /**
      * Bounded: every probe may hold a source connection while it runs, and an unbounded
      * cached pool let many tabs/editors multiply those threads without limit (each page opens
-     * up to four probes). When all threads are busy the probe runs on the caller instead of
-     * being dropped — the page then pays the probe's own query timeout, exactly the behavior
-     * before the pool existed.
+     * up to four probes). When all threads are busy the probe is skipped for this render;
+     * it must never run inline on the request thread, which would defeat the timeout budget
+     * and make the page wait for the probe's own JDBC timeout.
      */
     private static final int MAX_THREADS = 8;
 
@@ -45,7 +47,7 @@ public final class AdvisoryProbe {
                 thread.setDaemon(true);
                 return thread;
             },
-            new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
+            new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
 
     private AdvisoryProbe() {
     }
@@ -77,15 +79,22 @@ public final class AdvisoryProbe {
      */
     public static <T> Future<T> submit(Supplier<T> probe) {
         SecurityContext context = SecurityContextHolder.getContext();
-        return POOL.submit(() -> {
-            SecurityContext previous = SecurityContextHolder.getContext();
-            SecurityContextHolder.setContext(context);
-            try {
-                return probe.get();
-            } finally {
-                SecurityContextHolder.setContext(previous);
-            }
-        });
+        try {
+            return POOL.submit(() -> {
+                SecurityContext previous = SecurityContextHolder.getContext();
+                SecurityContextHolder.setContext(context);
+                try {
+                    return probe.get();
+                } finally {
+                    SecurityContextHolder.setContext(previous);
+                }
+            });
+        } catch (RejectedExecutionException saturated) {
+            // The bounded pool is full: skip the hint rather than blocking this render on
+            // the caller thread (which would make await()'s timeout unenforceable).
+            log.debug("Advisory probe pool is saturated; hint skipped");
+            return CompletableFuture.completedFuture(null);
+        }
     }
 
     /** Collects a submitted probe; null on failure, overrun, or interruption. */

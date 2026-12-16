@@ -57,6 +57,16 @@ public interface SyncProgressRepository extends JpaRepository<SyncProgress, Long
             + "group by p.projectId")
     List<Object[]> sumRowsSyncedByAllProjects();
 
+    /**
+     * Delivered rows for the few projects shown on the overview card. Summing the
+     * append-only change_log for the same values grouped millions of rows on every 10s
+     * dashboard poll; sync_progress already carries the running per-table total.
+     */
+    @Query("select p.projectId, coalesce(sum(p.rowsSyncedTotal), 0) from SyncProgress p "
+            + "where p.projectId in :projectIds group by p.projectId")
+    List<Object[]> sumRowsSyncedByProjectIds(@Param("projectIds")
+                                             java.util.Collection<Long> projectIds);
+
     /** Progress rows for one CDC change-window flush, loaded in one transaction for update. */
     @Query("select p from SyncProgress p where p.projectId = :projectId "
             + "and p.objectType = :objectType and p.objectName in :names")
