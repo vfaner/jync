@@ -60,6 +60,7 @@ import com.qqmu.jync.util.CollectionUtil;
 import com.qqmu.jync.util.TargetTableVerifier;
 import com.qqmu.jync.util.DbErrorHints;
 import com.qqmu.jync.util.JdbcUtil;
+import com.qqmu.jync.service.iotdb.IotdbJdbcSupport;
 import com.qqmu.jync.service.iotdb.IotdbReadQuery;
 
 import lombok.Getter;
@@ -3199,9 +3200,17 @@ public class DataSyncService {
         }
         try {
             if (!conn.isClosed() && conn.isValid(2)) {
+                // IoTDB's Connection.isValid only reads the client-side closed flag and
+                // reports a dead server as healthy. Run the real round-trip probe the
+                // connection tests use, so a poisoned IoTDB connection is still closed.
+                DatabaseMetaData meta = conn.getMetaData();
+                String url = meta == null ? null : meta.getURL();
+                if (url != null && url.regionMatches(true, 0, "jdbc:iotdb:", 0, 11)) {
+                    IotdbJdbcSupport.validateConnection(conn, 2);
+                }
                 return;
             }
-        } catch (SQLException probeFailed) {
+        } catch (SQLException | RuntimeException probeFailed) {
             // The probe itself failing (streaming still active, socket half-dead) is the
             // verdict: this connection must not serve the next table.
         }
@@ -4756,8 +4765,12 @@ public class DataSyncService {
                         cleanser.apply(row);
                     }
                     boolean immediate = false;
+                    boolean rowHasLob = false;
                     long rowBytes = 0L;
                     for (Object value : row.values()) {
+                        if (LobValues.isLob(value)) {
+                            rowHasLob = true;
+                        }
                         if (LobValues.requiresImmediateExecution(value)) {
                             immediate = true;
                             if (value instanceof com.qqmu.jync.service.lob.LobValue lob
@@ -4808,7 +4821,9 @@ public class DataSyncService {
                         upsert.addBatch();
                         inBatch++;
                         byteBudget.add(rowBytes);
-                        trackRowLobs(row, pendingLobs);
+                        if (rowHasLob) {
+                            trackRowLobs(row, pendingLobs);
+                        }
                         if (inBatch >= batchSize) {
                             executeBatch(upsert, targetConn, stats, ctx, throughput, commitEachBatch);
                             releaseAll(pendingLobs);
@@ -8124,7 +8139,8 @@ public class DataSyncService {
                     break;
                 }
                 java.util.Set<String> stillInSource = sourceKeysOf(sourceConn, sourceRef,
-                        sourceColumns, pk, sourceDialect, ctx.effectiveSourceType(), chunk);
+                        sourceColumns, pk, sourceDialect, ctx.effectiveSourceType(), chunk,
+                        table);
                 for (Object[] row : chunk) {
                     if (stillInSource.contains(renderKey(row))) {
                         continue;
@@ -8248,7 +8264,7 @@ public class DataSyncService {
     private java.util.Set<String> sourceKeysOf(Connection conn, String sourceRef,
                                                String sourceColumns, List<String> pk,
                                                SqlDialect dialect, DatabaseType sourceType,
-                                               List<Object[]> chunk)
+                                               List<Object[]> chunk, TableMeta sourceTable)
             throws SQLException {
         String predicate;
         if (pk.size() == 1) {
@@ -8266,7 +8282,9 @@ public class DataSyncService {
         if (sourceType == DatabaseType.IOTDB) {
             List<Object> params = new ArrayList<>();
             for (Object[] row : chunk) {
-                params.addAll(java.util.Arrays.asList(row));
+                for (int i = 0; i < row.length; i++) {
+                    params.add(iotdbKeyValue(sourceTable, pk.get(i), row[i]));
+                }
             }
             try (IotdbReadQuery query = IotdbReadQuery.execute(conn, sql, params,
                     properties.getQueryTimeoutSeconds());
@@ -8294,6 +8312,26 @@ public class DataSyncService {
             }
         }
         return keys;
+    }
+
+    /**
+     * The value to inline into an IoTDB key predicate. MySQL-family targets return a
+     * TIMESTAMP/DATETIME key as wall-clock text (see JdbcRowMapper.readTemporal), and IoTDB
+     * rejects a quoted string compared with a TIMESTAMP column ("TIMESTAMP = STRING").
+     * Recovering the temporal value from that text keeps the chunked deletion lookup working
+     * against MySQL targets; string TAG keys are left untouched and stay quoted.
+     */
+    static Object iotdbKeyValue(TableMeta table, String column, Object value) {
+        if (table == null || value == null || !(value instanceof CharSequence text)) {
+            return value;
+        }
+        ColumnMeta meta = table.column(column).orElse(null);
+        if (meta == null || (meta.getJdbcType() != Types.TIMESTAMP
+                && meta.getJdbcType() != Types.TIMESTAMP_WITH_TIMEZONE)) {
+            return value;
+        }
+        LocalDateTime wall = wallClockOf(text.toString().trim());
+        return wall == null ? value : Timestamp.valueOf(wall);
     }
 
     /**

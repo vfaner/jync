@@ -737,9 +737,17 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                 tx.rollbackToSavepoint(event.savepointSsn());
                 return 0;
             case DDL:
+                if (event.table() != null
+                        && !matchesProjectTable(event.schema(), event.table())) {
+                    return 0;
+                }
                 onDdl(event);
                 return 0;
             case CHUNK:
+                if (event.table() != null
+                        && !matchesProjectTable(event.schema(), event.table())) {
+                    return 0;
+                }
                 throw YStreamFatalException.blocked("a chunked LOB row of "
                         + qualifier(event) + " cannot be assembled; the transaction was not"
                         + " applied. Exclude the table from the project or switch it to"
@@ -760,14 +768,14 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
     }
 
     private void onDml(YStreamEvent event) {
+        if (!matchesProjectTable(event.schema(), event.table())) {
+            return;
+        }
         if (event.chunked()) {
             throw YStreamFatalException.blocked("a row of " + qualifier(event)
                     + " carries chunked LOB data that cannot be assembled; the transaction"
                     + " was not applied. Exclude the table from the project or switch it to"
                     + " polling capture");
-        }
-        if (!matchesProjectTable(event.schema(), event.table())) {
-            return;
         }
         CdcTableBinding binding = bindings.binding(event.schema(), event.table());
         if (binding == null) {

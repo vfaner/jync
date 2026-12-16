@@ -605,4 +605,17 @@ class PgTestDecodingParserTest {
                 .isEqualTo(new byte[]{0x01, 0x01, 0x00, 0x00, 0x20, (byte) 0xE6,
                         0x10, 0x00, 0x00});
     }
+
+    @Test
+    void quickTableExtractionHandlesQuotedIdentifiersAndNonRowLines() {
+        assertThat(PgTestDecodingParser.quickQualifiedTable(
+                "table public.\"audit:2026\": INSERT: id[integer]:1"))
+                .isEqualTo("public.audit:2026");
+        assertThat(PgTestDecodingParser.quickQualifiedTable(
+                "table \"My Schema\".\"Orders\": UPDATE: id[integer]:1"))
+                .isEqualTo("My Schema.Orders");
+        assertThat(PgTestDecodingParser.quickQualifiedTable(
+                "BEGIN 123 (at 2026-01-01 00:00:00+00)")).isNull();
+        assertThat(PgTestDecodingParser.quickQualifiedTable("COMMIT 123")).isNull();
+    }
 }

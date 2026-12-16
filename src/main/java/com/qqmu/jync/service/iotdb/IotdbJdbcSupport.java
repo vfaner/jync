@@ -34,6 +34,8 @@ public final class IotdbJdbcSupport {
      */
     private static final long PRECISION_CACHE_TTL_MS = 60 * 1000L;
     private static final int PRECISION_CACHE_MAX_ENTRIES = 256;
+    /** Bounds the two tiny precision probes so a wedged server cannot hang a sync cycle. */
+    static final int PRECISION_PROBE_TIMEOUT_SECONDS = 30;
     private static final ConcurrentHashMap<String, Long> PRECISION_CACHE =
             new ConcurrentHashMap<>();
 
@@ -116,12 +118,14 @@ public final class IotdbJdbcSupport {
      * the unprivileged time-magnitude fallback instead.
      */
     private static String readShowVariablesPrecision(Connection conn) throws SQLException {
-        try (Statement statement = conn.createStatement();
-             ResultSet rs = statement.executeQuery("SHOW VARIABLES")) {
-            while (rs.next()) {
-                if ("TimestampPrecision".equalsIgnoreCase(rs.getString(1))) {
-                    String value = rs.getString(2);
-                    return value == null ? null : value.trim();
+        try (Statement statement = conn.createStatement()) {
+            statement.setQueryTimeout(PRECISION_PROBE_TIMEOUT_SECONDS);
+            try (ResultSet rs = statement.executeQuery("SHOW VARIABLES")) {
+                while (rs.next()) {
+                    if ("TimestampPrecision".equalsIgnoreCase(rs.getString(1))) {
+                        String value = rs.getString(2);
+                        return value == null ? null : value.trim();
+                    }
                 }
             }
         }
@@ -135,26 +139,28 @@ public final class IotdbJdbcSupport {
      * keeps the three cases separated without depending on the client's clock being exact.
      */
     private static String readNowPrecision(Connection conn) throws SQLException {
-        try (Statement statement = conn.createStatement();
-             ResultSet rs = statement.executeQuery(
-                     "SELECT now() FROM information_schema.databases LIMIT 1")) {
-            if (!rs.next()) {
-                throw new SQLException("Apache IoTDB returned no value for now(); Jync requires"
-                        + " millisecond (ms) timestamp precision.");
+        try (Statement statement = conn.createStatement()) {
+            statement.setQueryTimeout(PRECISION_PROBE_TIMEOUT_SECONDS);
+            try (ResultSet rs = statement.executeQuery(
+                    "SELECT now() FROM information_schema.databases LIMIT 1")) {
+                if (!rs.next()) {
+                    throw new SQLException("Apache IoTDB returned no value for now(); Jync requires"
+                            + " millisecond (ms) timestamp precision.");
+                }
+                long value = rs.getLong(1);
+                if (rs.wasNull()) {
+                    throw new SQLException("Apache IoTDB returned a NULL now(); Jync requires"
+                            + " millisecond (ms) timestamp precision.");
+                }
+                long wall = Math.max(1L, Math.abs(System.currentTimeMillis()));
+                long magnitude = Math.abs(value);
+                int shifts = 0;
+                while (magnitude > wall * 100L && shifts < 2) {
+                    magnitude /= 1000L;
+                    shifts++;
+                }
+                return shifts == 0 ? "ms" : shifts == 1 ? "us" : "ns";
             }
-            long value = rs.getLong(1);
-            if (rs.wasNull()) {
-                throw new SQLException("Apache IoTDB returned a NULL now(); Jync requires"
-                        + " millisecond (ms) timestamp precision.");
-            }
-            long wall = Math.max(1L, Math.abs(System.currentTimeMillis()));
-            long magnitude = Math.abs(value);
-            int shifts = 0;
-            while (magnitude > wall * 100L && shifts < 2) {
-                magnitude /= 1000L;
-                shifts++;
-            }
-            return shifts == 0 ? "ms" : shifts == 1 ? "us" : "ns";
         }
     }
 

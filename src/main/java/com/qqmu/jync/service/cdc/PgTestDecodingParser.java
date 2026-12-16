@@ -234,6 +234,26 @@ public final class PgTestDecodingParser {
     }
 
     /**
+     * Extracts just the qualified table from a {@code table ...: ...} line without decoding
+     * its column payload. Lets the caller drop rows of unselected tables before the
+     * expensive value parser runs on test_decoding streams that decode the whole database.
+     */
+    static String quickQualifiedTable(String line) {
+        if (line == null) {
+            return null;
+        }
+        String trimmed = line.trim();
+        if (!trimmed.startsWith("table ")) {
+            return null;
+        }
+        int colonIdx = indexOfOutsideDoubleQuotes(trimmed, ':');
+        if (colonIdx < 0) {
+            return null;
+        }
+        return unquoteQualified(trimmed.substring(6, colonIdx).trim());
+    }
+
+    /**
      * Parse one raw {@code data} string from the slot. Never throws — a malformed line
      * returns a {@link SlotLine} carrying a {@link ParsedChange#unsupportedReason} so the
      * consumer counts it as an unsupported row and moves on.

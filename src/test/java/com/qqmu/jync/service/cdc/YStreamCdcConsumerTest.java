@@ -495,6 +495,20 @@ class YStreamCdcConsumerTest {
                 .hasMessageContaining(YStreamFatalException.MARKER);
     }
 
+    @Test
+    void unselectedTableChunkAndDdlAreIgnoredInsteadOfParking() throws Exception {
+        // A table left in the YStream service by an earlier selection still produces
+        // events; they belong to nobody in this project and must not block its stream.
+        YStreamEvent chunk = YStreamEvent.chunk("APP", "UNSELECTED", pos(1));
+        YStreamEvent chunked = new YStreamEvent(YStreamEvent.Kind.DML, Operation.INSERT,
+                "APP", "UNSELECTED", row(1, "a"), Map.of(), true, pos(2));
+        YStreamEvent ddl = YStreamEvent.ddl("APP", "UNSELECTED", pos(3));
+
+        assertThat(consumer.handle(chunk)).isZero();
+        assertThat(consumer.handle(chunked)).isZero();
+        assertThat(consumer.handle(ddl)).isZero();
+    }
+
     /**
      * A savepoint copies the whole folded buffer, and the copy lives until the commit. A
      * source that sets a savepoint per row therefore grows the heap by everything buffered so

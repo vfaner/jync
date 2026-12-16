@@ -28,9 +28,11 @@ import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.dto.ColumnRule;
 import com.qqmu.jync.dto.ColumnRuleType;
 import com.qqmu.jync.dto.SyncConfig;
+import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.service.converter.GenericSqlDialect;
+import com.qqmu.jync.service.iotdb.IotdbJdbcSupport;
 
 /**
  * Deletion detection compares key sets read from two different databases, so a key value has
@@ -488,6 +490,28 @@ class DataSyncServiceDeletionsTest {
         assertThat(DataSyncService.keyPartOf(LocalTime.of(10, 0)))
                 .as("LocalTime must agree with java.sql.Time")
                 .isEqualTo(DataSyncService.keyPartOf(java.sql.Time.valueOf("10:00:00")));
+    }
+
+    @Test
+    void iotdbChunkedKeyLookupAcceptsMysqlWallClockTimestampText() throws SQLException {
+        TableMeta table = new TableMeta();
+        table.setName("EVENTS");
+        ColumnMeta time = new ColumnMeta();
+        time.setName("time");
+        time.setJdbcType(Types.TIMESTAMP);
+        ColumnMeta site = new ColumnMeta();
+        site.setName("site");
+        site.setJdbcType(Types.VARCHAR);
+        table.setColumns(List.of(time, site));
+
+        Object timeKey = DataSyncService.iotdbKeyValue(table, "time",
+                "2026-01-04 00:00:01.123");
+        Object tagKey = DataSyncService.iotdbKeyValue(table, "site", "2026-01-04");
+
+        // Unquoted timestamp literal so IoTDB accepts TIMESTAMP = <literal>; TAG text stays quoted.
+        assertThat(IotdbJdbcSupport.sqlLiteral(timeKey))
+                .isEqualTo("2026-01-04T00:00:01.123");
+        assertThat(IotdbJdbcSupport.sqlLiteral(tagKey)).isEqualTo("'2026-01-04'");
     }
 
     /** The source is a TDengine connection: key reads must go through the shared reader. */

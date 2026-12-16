@@ -1609,6 +1609,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                 data = "(pgoutput message)";
                             } else {
                                 data = rs.getString(2);
+                                String quickTable = PgTestDecodingParser.quickQualifiedTable(data);
+                                if (quickTable != null && !matchesProjectTable(quickTable)) {
+                                    rowsThisCall++;
+                                    total++;
+                                    continue;
+                                }
                                 line = parser.parse(data);
                             }
                             rowsThisCall++;
