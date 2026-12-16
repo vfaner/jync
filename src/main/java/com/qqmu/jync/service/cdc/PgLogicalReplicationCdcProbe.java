@@ -181,7 +181,7 @@ public class PgLogicalReplicationCdcProbe {
         }
     }
 
-    // —— ⑤ output plugin available (KingbaseES syslogical_output, else test_decoding) ——
+    // —— ⑤ output plugin available (pgoutput first on native PG, syslogical_output on KingbaseES, else test_decoding) ——
 
     private CdcProbeResult.Check checkPluginAvailable(Connection conn,
                                                       PgLogicalDialect dialect) {
@@ -200,7 +200,97 @@ public class PgLogicalReplicationCdcProbe {
                     "KingbaseES: syslogical_output failed (" + sys.getDetail()
                             + "); test_decoding fallback failed (" + text.getDetail() + ")");
         }
+        if (dialect == PgLogicalDialect.POSTGRES) {
+            // Matches the consumer's 'auto' resolution: native PostgreSQL prefers
+            // pgoutput (built in since PG10) and falls back to test_decoding when a
+            // PG-family kernel lacks it or the account cannot create publications. A
+            // minimal install without postgresql-contrib has no test_decoding at all;
+            // probing only test_decoding used to fail such a ready pgoutput source.
+            CdcProbeResult.Check pg = probePgOutput(conn, dialect);
+            if (pg.isPassed()) {
+                return pg;
+            }
+            CdcProbeResult.Check text = probeTextDecoding(conn, dialect);
+            if (text.isPassed()) {
+                return CdcProbeResult.Check.of(CdcProbeResult.PG_PLUGIN_AVAILABLE, true,
+                        "test_decoding reachable (pgoutput unavailable: "
+                                + pg.getDetail() + ")");
+            }
+            return CdcProbeResult.Check.of(CdcProbeResult.PG_PLUGIN_AVAILABLE, false,
+                    "pgoutput failed (" + pg.getDetail() + "); test_decoding fallback"
+                            + " failed (" + text.getDetail() + ")");
+        }
         return probeTextDecoding(conn, dialect);
+    }
+
+    /** Native PostgreSQL's pgoutput: empty probe publication + slot + binary peek + advance. */
+    private CdcProbeResult.Check probePgOutput(Connection conn, PgLogicalDialect dialect) {
+        String suffix = Long.toHexString(System.nanoTime());
+        String slotName = "jync_probe_slot_" + suffix;
+        String pubName = "jync_probe_pub_" + suffix;
+        if (!PgLogicalCdcConsumer.isSafeSlotName(slotName)) {
+            throw new IllegalStateException("probe slot name outside PG whitelist: " + slotName);
+        }
+        boolean slotCreated = false;
+        boolean pubCreated = false;
+        try (Statement st = conn.createStatement()) {
+            st.execute("CREATE PUBLICATION " + pubName);
+            pubCreated = true;
+            st.execute("SELECT pg_create_logical_replication_slot('" + slotName
+                    + "', 'pgoutput')");
+            slotCreated = true;
+            try (PreparedStatement peek = conn.prepareStatement(
+                    PgLogicalCdcConsumer.BINARY_PEEK_SQL)) {
+                peek.setString(1, slotName);
+                peek.setInt(2, 1);
+                peek.setString(3, pubName);
+                try (ResultSet rs = peek.executeQuery()) {
+                    while (rs.next()) {
+                        rs.getBytes(2);
+                    }
+                }
+            } catch (SQLException | RuntimeException e) {
+                throw surfaceFailure("the pgoutput binary peek statement Jync reads"
+                        + " changes with", e);
+            }
+            String position;
+            try (ResultSet rs = st.executeQuery(dialect.currentLsnSql())) {
+                position = rs.next() ? rs.getString(1) : null;
+            } catch (SQLException | RuntimeException e) {
+                throw surfaceFailure("the WAL-position query", e);
+            }
+            if (position == null || position.isBlank()) {
+                throw surfaceFailure("the WAL-position query", null);
+            }
+            try (PreparedStatement advance = conn.prepareStatement(dialect.advanceSlotSql())) {
+                advance.setString(1, slotName);
+                advance.setString(2, position);
+                try (ResultSet rs = advance.executeQuery()) {
+                    if (!rs.next()) {
+                        throw surfaceFailure("the advance statement", null);
+                    }
+                }
+            } catch (SQLException | RuntimeException e) {
+                throw surfaceFailure("the advance statement", e);
+            }
+            st.execute("SELECT pg_drop_replication_slot('" + slotName + "')");
+            slotCreated = false;
+            st.execute("DROP PUBLICATION IF EXISTS " + pubName);
+            pubCreated = false;
+            return CdcProbeResult.Check.of(CdcProbeResult.PG_PLUGIN_AVAILABLE, true,
+                    "pgoutput reachable (probe publication and slot created, binary peek"
+                            + " read, advanced to " + position + " and dropped)");
+        } catch (SQLException e) {
+            cleanupProbeObjectsQuietly(conn, slotCreated ? slotName : null,
+                    pubCreated ? pubName : null);
+            String detail = msg(e);
+            if (!detail.startsWith(SURFACE_FAILURE)) {
+                detail += " — pgoutput is built into PostgreSQL 10+; if this PostgreSQL-"
+                        + "family kernel lacks it or the account cannot create publications,"
+                        + " Jync falls back to test_decoding";
+            }
+            return CdcProbeResult.Check.of(CdcProbeResult.PG_PLUGIN_AVAILABLE, false, detail);
+        }
     }
 
     /** KingbaseES's own binary plugin + publication, verified exactly as the consumer runs it. */

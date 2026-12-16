@@ -270,6 +270,20 @@ class ProjectControllerStrategyTest {
                 .isEqualTo("error.project.cdc.pgStreaming.requiresPgOutput");
     }
 
+    @Test
+    void saveConfigAcceptsStreamingWithInheritedAutoPluginOnNativePostgres() throws Exception {
+        stubDetail(DatabaseType.POSTGRESQL);
+
+        mvc.perform(configPost("PG_LOGICAL_CDC").param("pgStreaming", "true"))
+                .andExpect(status().is3xxRedirection());
+
+        ArgumentCaptor<SyncConfig> captor = ArgumentCaptor.forClass(SyncConfig.class);
+        verify(projectService).saveConfig(eq(1L), captor.capture(),
+                eq("PG_LOGICAL_CDC"), any());
+        assertThat(captor.getValue().getPgPlugin()).isNull();
+        assertThat(captor.getValue().getPgStreaming()).isTrue();
+    }
+
     /** Stubs detail with a stored capture strategy (drives selectedStrategy first paint). */
     private Project stubStrategyDetail(DatabaseType sourceType, CaptureStrategy strategy) {
         Project project = stubDetail(sourceType);

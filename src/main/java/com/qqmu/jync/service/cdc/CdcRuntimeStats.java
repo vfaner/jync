@@ -129,6 +129,9 @@ public final class CdcRuntimeStats {
 
     private volatile boolean connected;
     private volatile String lastError;
+    /** Effective decoding plugin and transport reported by the PG consumer (auto resolution). */
+    private volatile String pgPlugin;
+    private volatile String pgTransport;
 
     private volatile String positionFile;
     private volatile long positionPos;
@@ -579,6 +582,16 @@ public final class CdcRuntimeStats {
 
     // —— connection state ——
 
+    /** Effective decoding plugin chosen for this run (e.g. test_decoding / pgoutput). */
+    public void setPgPlugin(String pgPlugin) {
+        this.pgPlugin = pgPlugin;
+    }
+
+    /** Effective transport chosen for this run: {@code streaming} or {@code polling}. */
+    public void setPgTransport(String pgTransport) {
+        this.pgTransport = pgTransport;
+    }
+
     public void setConnected(boolean connected) {
         if (connected && !this.connected) {
             long now = clockMillis.getAsLong();
@@ -1014,6 +1027,8 @@ public final class CdcRuntimeStats {
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("connected", connected);
         snapshot.put("lastError", lastError);
+        snapshot.put("pgPlugin", pgPlugin);
+        snapshot.put("pgTransport", pgTransport);
         snapshot.put("positionFile", positionFile);
         snapshot.put("positionPos", positionPos);
         snapshot.put("gtidSet", gtidSet);

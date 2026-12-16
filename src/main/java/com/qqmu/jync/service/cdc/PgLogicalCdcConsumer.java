@@ -69,6 +69,15 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     static final String PLUGIN_TEST_DECODING = "test_decoding";
     static final String PLUGIN_PGOUTPUT = "pgoutput";
     static final String PLUGIN_SYSLOGICAL_OUTPUT = "syslogical_output";
+    /** Deployment default meaning "probe the best plugin for a fresh slot, fall back safely". */
+    static final String PLUGIN_AUTO = "auto";
+
+    /**
+     * Re-validate a healthy slot at most every 30s instead of on every 500ms idle poll.
+     * A dropped or invalidated slot still surfaces on the next peek/stream error, and any
+     * failed cycle resets the gate so the very next cycle rechecks immediately.
+     */
+    static final long SLOT_VALIDATE_INTERVAL_NS = 30_000_000_000L;
 
     /**
      * KingbaseES syslogical_output registers a relcache callback on every invocation of
@@ -180,6 +189,15 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     private volatile Connection syslogicalConn;
     private volatile int syslogicalPeeks;
     private volatile boolean syslogicalConnBroken;
+    /**
+     * Pooled source connection reused across idle polling cycles. Borrowing and returning
+     * a connection every 500 ms also triggers Hikari's liveness check once the connection
+     * has been idle past the bypass window; keeping it until an error avoids that round
+     * trip while still discarding a broken connection immediately.
+     */
+    private volatile Connection pollingConn;
+    /** Last time ensureSlot validated the slot on a healthy polling cycle. */
+    private volatile long lastSlotValidationNs;
     /**
      * The source statement currently blocked in the driver. {@code requestStop()} cancels it
      * so a hung poll (a huge transaction being decoded, a network black hole) cannot keep a
@@ -343,18 +361,35 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             boolean pgOutputCapable = sourceType == null
                     || sourceType == DatabaseType.POSTGRESQL
                     || sourceType == DatabaseType.CUSTOM;
-            if (PLUGIN_PGOUTPUT.equals(plugin) && !pgOutputCapable) {
-                log.info("Source type {} does not provide the pgoutput plugin; project {} uses"
-                        + " test_decoding", sourceType, project.getId());
-                plugin = PLUGIN_TEST_DECODING;
+            boolean autoRequested = projectPlugin == null
+                    && (plugin == null || PLUGIN_AUTO.equals(plugin));
+            if (autoRequested) {
+                if (pgOutputCapable) {
+                    // Native/unknown-style PG gets the same upgrade-friendly auto policy as
+                    // KingbaseES: an existing slot's plugin wins; a fresh baseline probes
+                    // pgoutput (publication + table ownership) and falls back to
+                    // test_decoding when unavailable.
+                    auto = true;
+                    initialPlugin = PLUGIN_TEST_DECODING;
+                } else {
+                    log.info("Source type {} does not provide the pgoutput plugin; project {}"
+                            + " uses test_decoding", sourceType, project.getId());
+                    initialPlugin = PLUGIN_TEST_DECODING;
+                }
+            } else {
+                if (PLUGIN_PGOUTPUT.equals(plugin) && !pgOutputCapable) {
+                    log.info("Source type {} does not provide the pgoutput plugin; project {}"
+                            + " uses test_decoding", sourceType, project.getId());
+                    plugin = PLUGIN_TEST_DECODING;
+                }
+                if (PLUGIN_SYSLOGICAL_OUTPUT.equals(plugin)) {
+                    log.info("Source type {} uses PostgreSQL's output plugins; project {} uses"
+                            + " test_decoding", sourceType, project.getId());
+                    plugin = PLUGIN_TEST_DECODING;
+                }
+                initialPlugin = PLUGIN_PGOUTPUT.equals(plugin)
+                        ? PLUGIN_PGOUTPUT : PLUGIN_TEST_DECODING;
             }
-            if (PLUGIN_SYSLOGICAL_OUTPUT.equals(plugin)) {
-                log.info("Source type {} uses PostgreSQL's output plugins; project {} uses"
-                        + " test_decoding", sourceType, project.getId());
-                plugin = PLUGIN_TEST_DECODING;
-            }
-            initialPlugin = PLUGIN_PGOUTPUT.equals(plugin)
-                    ? PLUGIN_PGOUTPUT : PLUGIN_TEST_DECODING;
         }
         this.pluginResolved = !auto;
         this.decodingPlugin = initialPlugin;
@@ -421,6 +456,35 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         }
     }
 
+    /**
+     * Returns the source connection reused across polling cycles, borrowing a new pooled
+     * connection only on the first cycle or after the previous one was discarded.
+     */
+    Connection pollingSourceConnection() throws SQLException {
+        Connection existing = pollingConn;
+        if (existing != null && isClosed(existing)) {
+            closePollingSource();
+            existing = null;
+        }
+        if (existing == null) {
+            existing = dataSourceManager.getConnection(ctx.getSourceConfig());
+            pollingConn = existing;
+        }
+        return existing;
+    }
+
+    /** Discards the reused polling connection so the next cycle borrows a fresh one. */
+    void closePollingSource() {
+        Connection current = pollingConn;
+        pollingConn = null;
+        if (current != null) {
+            if (current == currentSource) {
+                currentSource = null;
+            }
+            closeQuietly(current);
+        }
+    }
+
     private static boolean isClosed(Connection connection) {
         try {
             return connection.isClosed();
@@ -471,6 +535,9 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     if (binaryOutput) {
                         validateBinaryPlugin();
                         ensurePublication(slotConn, publicationName, ctx);
+                        // The first drain cycle calls refreshPublicationIfNeeded; without
+                        // this it would run the same ALTER PUBLICATION once more.
+                        publishedSignature = publicationSignature(ctx);
                     }
                     // A null position is a truly fresh baseline (first run, or rebaseline
                     // deleted the row): a missing or invalid slot can be recreated/dropped.
@@ -544,12 +611,14 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 int rowsDrained;
                 Connection conn = null;
                 boolean dedicatedSource = false;
+                boolean reusedPollingSource = false;
                 try {
                     if (recyclesSyslogicalBackend()) {
                         conn = syslogicalSourceConnection();
                         dedicatedSource = true;
                     } else {
-                        conn = dataSourceManager.getConnection(ctx.getSourceConfig());
+                        conn = pollingSourceConnection();
+                        reusedPollingSource = true;
                     }
                     currentSource = conn;
                     if (!dialectDetected) {
@@ -562,7 +631,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     }
                     resolvePluginIfNeeded(conn, slotName);
                     validateBinaryPlugin();
-                    ensureSlot(conn, slotName, committedLsn, false, decodingPlugin);
+                    long slotNowNs = System.nanoTime();
+                    if (lastSlotValidationNs == 0L
+                            || slotNowNs - lastSlotValidationNs >= SLOT_VALIDATE_INTERVAL_NS) {
+                        ensureSlot(conn, slotName, committedLsn, false, decodingPlugin);
+                        lastSlotValidationNs = System.nanoTime();
+                    }
                     if (!slotAligned) {
                         try {
                             alignSlotToRecordedPosition(conn, slotName, committedLsn);
@@ -598,24 +672,39 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         break;
                     }
                     lastFailure.compareAndSet(null, e);
+                    // A failed cycle may mean the connection or slot is gone; recheck both
+                    // immediately on the next cycle instead of trusting the TTL.
+                    lastSlotValidationNs = 0L;
                     rowsDrained = 0;
                     if (applyFailedThisCycle && !CdcFailureClassifier.isTargetConnectivity(e)) {
                         applyFailures.incrementAndGet();
                     }
-                    // The poll loop opens a connection per cycle, so "connected" cannot be tied
-                    // to the connection's lifetime: between cycles there is none, and the
-                    // panel would show 已断开 for almost the whole run of a healthy consumer.
-                    // The status means "the cycle's read path works", so only a failed cycle
-                    // drops it; a healthy cycle leaves the panel green until the next poll.
+                    // The polling path keeps its connection across idle cycles, but the
+                    // panel must not depend on a connection's lifetime: a healthy cycle
+                    // leaves it green, only a failed cycle drops it.
                     stats.setConnected(false);
                 } finally {
                     if (dedicatedSource) {
-                        // Keep the dedicated backend for the next cycle until its peek
-                        // budget is spent; a failed cycle discards it immediately.
-                        if (lastFailure.get() != null) {
+                        if (!recyclesSyslogicalBackend()) {
+                            // Auto resolution picked test_decoding for this Kingbase source:
+                            // the dedicated syslogical backend is no longer needed; release
+                            // it now and let later cycles use the pooled polling path.
+                            closeSyslogicalSource();
+                        } else if (lastFailure.get() != null) {
+                            // A failed cycle discards the dedicated backend immediately
+                            // instead of holding a possibly half-open session through the
+                            // reconnect backoff sleep.
                             syslogicalConnBroken = true;
+                            closeSyslogicalSource();
+                        } else if (currentSource != conn) {
+                            closeQuietly(conn);
                         }
-                        if (currentSource != conn) {
+                    } else if (reusedPollingSource) {
+                        if (lastFailure.get() != null) {
+                            // Do not reuse a connection that just failed (a half-open
+                            // socket, aborted transaction or dropped backend).
+                            closePollingSource();
+                        } else if (currentSource != conn) {
                             closeQuietly(conn);
                         }
                     } else {
@@ -752,6 +841,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             }
         } finally {
             closeSyslogicalSource();
+            closePollingSource();
             closeQuietly(currentSource);
             activeStatement = null;
             currentSource = null;
@@ -802,46 +892,172 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             log.info("Project {} requested the streaming transport but uses {}; keeping"
                     + " the polling transport", project.getId(), resolved);
         }
+        if (stats != null) {
+            stats.setPgPlugin(resolved);
+            stats.setPgTransport(this.streaming ? "streaming" : "polling");
+        }
     }
 
     /**
-     * Resolves KingbaseES's inherited plugin once per consumer run. An existing slot's
-     * plugin always wins so upgrading an existing test_decoding project does not park it on
-     * a plugin mismatch; a fresh Kingbase baseline probes syslogical_output and falls back
-     * to test_decoding when the kernel does not ship it.
+     * Resolves an inherited plugin once per consumer run. An existing slot's plugin always
+     * wins so upgrading an existing test_decoding project does not park it on a plugin
+     * mismatch; a fresh baseline probes the preferred binary plugin (syslogical_output on
+     * KingbaseES, pgoutput on native PostgreSQL) and falls back to test_decoding when it is
+     * unavailable or the replication user lacks publication permissions.
      */
-    void resolvePluginIfNeeded(Connection conn, String slotName) {
+    void resolvePluginIfNeeded(Connection conn, String slotName) throws SQLException {
         if (pluginResolved) {
             return;
         }
         String plugin;
         try {
             String existing = existingSlotPlugin(conn, slotName);
-            if (PLUGIN_TEST_DECODING.equalsIgnoreCase(existing)
-                    || PLUGIN_SYSLOGICAL_OUTPUT.equalsIgnoreCase(existing)) {
+            boolean supportedExisting = existing != null
+                    && (kingbaseSource
+                            ? PLUGIN_TEST_DECODING.equalsIgnoreCase(existing)
+                                    || PLUGIN_SYSLOGICAL_OUTPUT.equalsIgnoreCase(existing)
+                            : PLUGIN_TEST_DECODING.equalsIgnoreCase(existing)
+                                    || PLUGIN_PGOUTPUT.equalsIgnoreCase(existing));
+            if (supportedExisting) {
                 plugin = existing.toLowerCase(Locale.ROOT);
-                log.info("Kingbase project {} keeps existing slot '{}' plugin '{}'",
+                log.info("{} project {} keeps existing slot '{}' plugin '{}'",
+                        kingbaseSource ? "Kingbase" : "PostgreSQL",
                         project.getId(), slotName, plugin);
-            } else if (dialect != PgLogicalDialect.POSTGRES) {
-                // syslogical_output's binary peek uses the pg_lsn surface; a kernel
-                // without it must stay on the text path.
+            } else if (kingbaseSource) {
+                if (dialect != PgLogicalDialect.POSTGRES) {
+                    // syslogical_output's binary peek uses the pg_lsn surface; a kernel
+                    // without it must stay on the text path.
+                    plugin = PLUGIN_TEST_DECODING;
+                } else if (probeSyslogicalOutput(conn)) {
+                    plugin = PLUGIN_SYSLOGICAL_OUTPUT;
+                    log.info("Kingbase project {} selects decoding plugin '{}'",
+                            project.getId(), plugin);
+                } else {
+                    plugin = PLUGIN_TEST_DECODING;
+                    log.info("Kingbase project {} has no syslogical_output plugin; using {}",
+                            project.getId(), plugin);
+                }
+            } else if (dialect != PgLogicalDialect.POSTGRES || !pgOutputSourceAllowed()
+                    || PgLogicalDialect.isKingbase(conn)) {
                 plugin = PLUGIN_TEST_DECODING;
-            } else if (probeSyslogicalOutput(conn)) {
-                plugin = PLUGIN_SYSLOGICAL_OUTPUT;
-                log.info("Kingbase project {} selects decoding plugin '{}'", project.getId(),
-                        plugin);
+                log.info("PostgreSQL project {} uses test_decoding (pgoutput requires"
+                        + " native PostgreSQL; a KingbaseES server needs the source type"
+                        + " KingbaseES to use syslogical_output)", project.getId());
+            } else if (probePgOutput(conn)) {
+                plugin = PLUGIN_PGOUTPUT;
+                log.info("PostgreSQL project {} selects decoding plugin 'pgoutput'"
+                        + " (publication + probe slot + binary peek succeeded)", project.getId());
             } else {
                 plugin = PLUGIN_TEST_DECODING;
-                log.info("Kingbase project {} has no syslogical_output plugin; using {}",
-                        project.getId(), plugin);
+                log.info("PostgreSQL project {} falls back to test_decoding (pgoutput"
+                        + " unavailable or publication permission denied)", project.getId());
             }
         } catch (SQLException | RuntimeException e) {
-            plugin = PLUGIN_TEST_DECODING;
-            log.warn("Could not resolve the Kingbase decoding plugin for project {} ({});"
-                    + " falling back to test_decoding", project.getId(), e.getMessage());
+            // Do not cache a fallback plugin on a transient resolution failure: a later
+            // cycle may connect fine, and a cached test_decoding choice would then hit a
+            // plugin mismatch against an existing pgoutput/syslogical_output slot and park.
+            log.warn("Could not resolve the PG decoding plugin for project {} ({});"
+                    + " will retry next cycle", project.getId(), e.getMessage());
+            if (e instanceof SQLException sql) {
+                throw sql;
+            }
+            throw new SQLException("Could not resolve the PG decoding plugin: "
+                    + e.getMessage(), e);
         }
         applyResolvedPlugin(plugin);
         pluginResolved = true;
+    }
+
+    /** Whether the configured source type can host PostgreSQL's pgoutput plugin. */
+    private boolean pgOutputSourceAllowed() {
+        if (ctx == null || ctx.getSourceConfig() == null) {
+            return true;
+        }
+        DatabaseType type = ctx.getSourceConfig().getType();
+        return type == null || type == DatabaseType.POSTGRESQL
+                || type == DatabaseType.CUSTOM;
+    }
+
+    /**
+     * Checks that pgoutput + publication will actually work for this project before
+     * choosing it for a fresh baseline: creates and immediately drops a uniquely named
+     * probe publication with the project's real table selection, so both CREATE-on-database
+     * and table-ownership grants are exercised. Any failure falls back to test_decoding.
+     */
+    private boolean probePgOutput(Connection conn) {
+        String suffix = Long.toHexString(System.nanoTime());
+        String pubName = "jync_probe_pgpub_" + suffix;
+        String slotName = "jync_probe_pgslot_" + suffix;
+        if (!isSafeSlotName(slotName)) {
+            slotName = "jync_probe_pgslot_" + System.currentTimeMillis();
+        }
+        boolean restoreAutoCommit = false;
+        boolean pubCreated = false;
+        boolean slotCreated = false;
+        try {
+            boolean originalAutoCommit = conn.getAutoCommit();
+            if (!originalAutoCommit) {
+                // Publication/slot DDL must not run inside an open transaction; probe in
+                // autocommit mode and restore the caller's state below.
+                conn.setAutoCommit(true);
+                restoreAutoCommit = true;
+            }
+            String target = publicationTarget(ctx);
+            try (Statement st = conn.createStatement()) {
+                st.execute("CREATE PUBLICATION " + quotePgIdentifier(pubName)
+                        + " FOR " + target);
+                pubCreated = true;
+                st.execute("SELECT pg_create_logical_replication_slot('" + slotName
+                        + "', '" + PLUGIN_PGOUTPUT + "')");
+                slotCreated = true;
+            }
+            try (PreparedStatement ps = conn.prepareStatement(BINARY_PEEK_SQL)) {
+                ps.setString(1, slotName);
+                ps.setLong(2, 1);
+                ps.setString(3, pubName);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        rs.getBytes(2);
+                    }
+                }
+            }
+            return true;
+        } catch (SQLException | RuntimeException e) {
+            log.info("pgoutput probe for project {} failed ({}); will fall back to"
+                    + " test_decoding", project.getId(), e.getMessage());
+            return false;
+        } finally {
+            try (Statement st = conn.createStatement()) {
+                if (slotCreated) {
+                    try {
+                        st.execute("SELECT pg_drop_replication_slot('" + slotName + "')");
+                    } catch (SQLException e) {
+                        log.warn("pgoutput probe slot {} LEAKED (drop failed: {}) — drop it"
+                                + " manually with: SELECT pg_drop_replication_slot('{}')",
+                                slotName, e.getMessage(), slotName);
+                    }
+                }
+                if (pubCreated) {
+                    try {
+                        st.execute("DROP PUBLICATION IF EXISTS "
+                                + quotePgIdentifier(pubName));
+                    } catch (SQLException e) {
+                        log.warn("Could not drop pgoutput probe publication '{}' for"
+                                + " project {}: {}", pubName, project.getId(), e.getMessage());
+                    }
+                }
+            } catch (SQLException | RuntimeException e) {
+                log.warn("Could not clean up pgoutput probe objects for project {}: {}",
+                        project.getId(), e.getMessage());
+            }
+            if (restoreAutoCommit) {
+                try {
+                    conn.setAutoCommit(false);
+                } catch (SQLException | RuntimeException ignored) {
+                    // The caller discards a broken connection after a failed cycle.
+                }
+            }
+        }
     }
 
     String decodingPlugin() {
@@ -1390,8 +1606,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                         // Empty transactions move the local position too;
                                         // gate that move on ownership just like the
                                         // non-empty flushTransaction path.
-                                        ctx.requireLease();
-                                        positionStore.advanceLsn(projectId, commitLsn);
+                                        noteEmptyCommit(projectId, commitLsn);
                                     }
                                     lastPositionLsn = commitLsn;
                                     if (CdcBudgetEscalation.installed() != null) {
@@ -1473,8 +1688,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                             // Empty transactions must still move the local position (parity
                             // with the per-transaction path): the slot confirmation alone
                             // would leave cdc_position stuck behind it.
-                            ctx.requireLease();
-                            positionStore.advanceLsn(projectId, groupCommitLsn);
+                            noteEmptyCommit(projectId, groupCommitLsn);
                         }
                         lastPositionLsn = groupCommitLsn;
                         if (CdcBudgetEscalation.installed() != null) {
@@ -1889,7 +2103,13 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                 + " lost its lease during streaming");
                     }
                 }
-                if (now - started >= cycleNanos || total >= cycleBudget) {
+                // Never stop mid-transaction: the stream has no resume point inside a
+                // transaction, so cutting at the budget/time cap would discard it and
+                // replay the same prefix forever (livelock for transactions larger than
+                // maxRowsPerCycle). Finish the transaction; the buffer budget still guards
+                // memory and lease renewal keeps running inside the loop.
+                if (!insideTransaction && (now - started >= cycleNanos
+                        || total >= cycleBudget)) {
                     break;
                 }
                 byte[] message;
@@ -1998,8 +2218,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             // An empty streaming batch still advances the local position and feeds the slot
             // acknowledgement; both must be gated by ownership so a stale node cannot move
             // confirmed_flush past changes a takeover node has not applied.
-            ctx.requireLease();
-            positionStore.advanceLsn(projectId, lsn);
+            noteEmptyCommit(projectId, lsn);
         }
         if (running) {
             // A stop may have closed the stream under us; the target commit and the local
@@ -2014,6 +2233,19 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         tx.clear();
         budget.reset();
         resetSpiller();
+    }
+
+    /**
+     * Moves the local position for a committed transaction that carried no tracked rows.
+     * Mirrors flushTransaction's anchor bookkeeping so committedLsn and the status panel
+     * do not stay stuck at an older transaction when the source only emits empty/untracked
+     * transactions.
+     */
+    private void noteEmptyCommit(long projectId, String commitLsn) {
+        ctx.requireLease();
+        positionStore.advanceLsn(projectId, commitLsn);
+        committedLsn = commitLsn;
+        stats.recordPositionLsn(commitLsn);
     }
 
     private void flushTransaction(long projectId, String commitLsn, CdcTransactionBuffer tx)
@@ -2777,14 +3009,28 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * project config; a legacy project with no explicit selection publishes ALL TABLES
      * (which needs a superuser). Permission failures surface with the remedy in the message.
      */
-    private static void ensurePublication(Connection conn, String publication, SyncContext ctx)
-            throws SQLException {
-        List<String> tables = ctx.getConfig() == null ? List.of()
-                : new ArrayList<>(ctx.getConfig().getTables());
+    /** Target clause shared by the real publication and the auto-probe publication. */
+    private static String publicationTarget(SyncContext ctx) throws SQLException {
+        List<String> tables = ctx.getConfig() == null || ctx.getConfig().getTables() == null
+                ? List.of() : new ArrayList<>(ctx.getConfig().getTables());
         if (tables.isEmpty() && ctx.getConfig() != null
                 && ctx.getConfig().isObjectSelectionExplicit()) {
             throw new SQLException("binary logical decoding needs at least one selected table");
         }
+        if (tables.isEmpty()) {
+            return "ALL TABLES";
+        }
+        List<String> qualified = new ArrayList<>(tables.size());
+        for (String table : tables) {
+            qualified.add(quotePgQualified(ctx.getSourceSchema(), table));
+        }
+        return "TABLE " + String.join(", ", qualified);
+    }
+
+    private static void ensurePublication(Connection conn, String publication, SyncContext ctx)
+            throws SQLException {
+        String target = publicationTarget(ctx);
+        boolean tablesSpecified = !"ALL TABLES".equals(target);
         String quotedPub = quotePgIdentifier(publication);
         boolean exists = false;
         boolean allTables = false;
@@ -2798,21 +3044,11 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 }
             }
         }
-        String target;
-        if (tables.isEmpty()) {
-            target = "ALL TABLES";
-        } else {
-            List<String> qualified = new ArrayList<>(tables.size());
-            for (String table : tables) {
-                qualified.add(quotePgQualified(ctx.getSourceSchema(), table));
-            }
-            target = "TABLE " + String.join(", ", qualified);
-        }
         try (Statement st = conn.createStatement()) {
-            if (exists && allTables && tables.isEmpty()) {
+            if (exists && allTables && !tablesSpecified) {
                 return;                  // already publishes exactly what this project needs
             }
-            if (exists && (tables.isEmpty() || allTables)) {
+            if (exists && (!tablesSpecified || allTables)) {
                 // ALTER cannot turn a FOR ALL TABLES publication into an explicit table
                 // list (PostgreSQL rejects SET TABLE on it), nor reliably switch an
                 // existing publication to ALL TABLES on every supported version; recreate.

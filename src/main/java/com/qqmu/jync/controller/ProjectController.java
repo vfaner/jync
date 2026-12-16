@@ -1126,6 +1126,10 @@ public class ProjectController {
                 && (source.getType() == DatabaseType.POSTGRESQL || isKingbaseSource)
                 && current == CaptureStrategy.PG_LOGICAL_CDC);
         String globalPlugin = properties.getCdc().getPg().getPlugin();
+        if (globalPlugin == null || globalPlugin.isBlank()) {
+            globalPlugin = "auto";
+        }
+        globalPlugin = globalPlugin.trim().toLowerCase(java.util.Locale.ROOT);
         if (!isKingbaseSource && "syslogical_output".equalsIgnoreCase(globalPlugin)) {
             globalPlugin = "test_decoding";
         }
@@ -1726,7 +1730,10 @@ public class ProjectController {
         Boolean override = config == null ? null : config.getPgStreaming();
         boolean streaming = override != null
                 ? override : properties.getCdc().getPg().isStreaming();
-        return streaming && "pgoutput".equalsIgnoreCase(plugin) ? "streaming" : "polling";
+        boolean autoPlugin = plugin == null || plugin.isBlank()
+                || "auto".equalsIgnoreCase(plugin);
+        return streaming && (autoPlugin || "pgoutput".equalsIgnoreCase(plugin))
+                ? "streaming" : "polling";
     }
 
     /** Age of the persisted position, including when the consumer lives on another node. */
@@ -1995,7 +2002,10 @@ public class ProjectController {
             if (Boolean.TRUE.equals(form.getPgStreaming())) {
                 String effectivePlugin = pgPlugin == null || pgPlugin.isBlank()
                         ? properties.getCdc().getPg().getPlugin() : pgPlugin.trim();
-                if (kingbasePluginSource || !"pgoutput".equalsIgnoreCase(effectivePlugin)) {
+                boolean autoPlugin = effectivePlugin == null || effectivePlugin.isBlank()
+                        || "auto".equalsIgnoreCase(effectivePlugin);
+                if (kingbasePluginSource
+                        || !(autoPlugin || "pgoutput".equalsIgnoreCase(effectivePlugin))) {
                     return ConfigSaveOutcome.error(
                             "error.project.cdc.pgStreaming.requiresPgOutput");
                 }

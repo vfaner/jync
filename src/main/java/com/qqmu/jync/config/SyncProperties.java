@@ -1050,17 +1050,19 @@ public class SyncProperties {
             /** Prefix for the per-project replication slot name; final name is {@code jync_<projectId>}. */
             private String slotPrefix = "jync_";
             /**
-             * Native PostgreSQL logical decoding output plugin: {@code test_decoding}
-             * (default) or {@code pgoutput}. pgoutput is read through the same peek/advance
-             * SQL function, but produces compact binary messages instead of text; it needs
-             * a publication (Jync creates/updates one named by {@link #publicationPrefix}).
-             * KingbaseES projects use their own source-appropriate choice instead:
-             * {@code syslogical_output} (Kingbase's binary plugin, same protocol v1) or
-             * {@code test_decoding}, auto-selected when the project leaves its plugin
-             * inherited. Existing slots keep their creation plugin — switching requires a
-             * baseline rebuild.
+             * Native PostgreSQL logical decoding output plugin: {@code auto} (default),
+             * {@code test_decoding} or {@code pgoutput}. With {@code auto} an existing
+             * slot keeps its plugin; a fresh baseline probes pgoutput (publication +
+             * table ownership) and falls back to test_decoding when unavailable. pgoutput
+             * is read through the same peek/advance SQL function, but produces compact
+             * binary messages instead of text; it needs a publication (Jync creates/updates
+             * one named by {@link #publicationPrefix}). KingbaseES projects use their own
+             * source-appropriate choice instead: {@code syslogical_output} (Kingbase's
+             * binary plugin, same protocol v1) or {@code test_decoding}, auto-selected when
+             * the project leaves its plugin inherited. Existing slots keep their creation
+             * plugin — switching requires a baseline rebuild.
              */
-            private String plugin = "test_decoding";
+            private String plugin = "auto";
             /** Prefix for the per-project pgoutput publication name. */
             private String publicationPrefix = "jync_pub_";
             /**

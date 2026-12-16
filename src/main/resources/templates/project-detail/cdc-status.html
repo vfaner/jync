@@ -135,14 +135,17 @@
                          th:text="#{cdc.status.position.stopped}">Task stopped; position unchanged</div>
                 </dd>
             </div>
-            <div class="kv wide" th:if="${cdcSlotName != null}">
+            <div class="kv wide" th:if="${cdcSlotName != null}"
+                 th:with="pgTransport=${cdcStats != null and cdcStats.pgTransport != null
+                         ? cdcStats.pgTransport : cdcPgTransport}">
                 <dt th:text="#{cdc.status.slot}">Replication slot</dt>
                 <dd>
                     <span class="chip mono" th:text="${cdcSlotName}">jync_17</span>
-                    <!--/* 实际生效的传输方式：流式需要 pgoutput，否则仍走轮询。 */-->
-                    <span class="chip mono" th:if="${cdcPgTransport == 'streaming'}"
+                    <!--/* 实际生效的传输方式：运行中以消费器解析结果为准（含自动插件回退），
+                           停止时回退到配置推断。流式需要 pgoutput，否则仍走轮询。 */-->
+                    <span class="chip mono" th:if="${pgTransport == 'streaming'}"
                           th:text="#{cdc.status.transport.streaming}">START_REPLICATION</span>
-                    <span class="chip mono" th:if="${cdcPgTransport == 'polling'}"
+                    <span class="chip mono" th:if="${pgTransport == 'polling'}"
                           th:text="#{cdc.status.transport.polling}">peek_changes</span>
                 </dd>
             </div>

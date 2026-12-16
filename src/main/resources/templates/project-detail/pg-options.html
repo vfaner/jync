@@ -29,9 +29,11 @@
             </div>
             <select class="select" id="pgPlugin" name="pgPlugin">
                 <option value="" th:selected="${config.pgPlugin == null}"
-                        th:text="${isKingbaseSource}
-                                ? #{option.pgPluginInheritKingbase}
-                                : #{option.pgPluginInherit(${pgPluginDefault})}">跟随全局</option>
+                        th:text="${isKingbaseSource
+                                ? #messages.msg('option.pgPluginInheritKingbase')
+                                : (pgPluginDefault == 'auto'
+                                    ? #messages.msg('option.pgPluginInheritPgAuto')
+                                    : #messages.msg('option.pgPluginInherit', pgPluginDefault))}">跟随全局</option>
                 <option value="test_decoding"
                         th:selected="${config.pgPlugin == 'test_decoding'}"
                         th:text="#{option.pgPluginTestDecoding}">test_decoding</option>

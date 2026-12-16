@@ -7,6 +7,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -42,8 +43,15 @@ class PgLogicalCdcConsumerPluginTest {
     private static PgLogicalCdcConsumer consumer(DatabaseType sourceType, String projectPlugin,
                                                  SyncProperties properties,
                                                  CdcRuntimeStats stats) {
+        return consumer(sourceType, projectPlugin, null, properties, stats);
+    }
+
+    private static PgLogicalCdcConsumer consumer(DatabaseType sourceType, String projectPlugin,
+                                                 Boolean streaming, SyncProperties properties,
+                                                 CdcRuntimeStats stats) {
         SyncConfig config = new SyncConfig();
         config.setPgPlugin(projectPlugin);
+        config.setPgStreaming(streaming);
         DatabaseConfig source = new DatabaseConfig();
         source.setType(sourceType);
         source.setRole(ConnectionRole.SOURCE);
@@ -81,6 +89,11 @@ class PgLogicalCdcConsumerPluginTest {
             when(st.execute(contains("pg_create_logical_replication_slot")))
                     .thenThrow(new SQLException("could not access file \"syslogical_output\""));
         }
+        PreparedStatement binaryPeek = mock(PreparedStatement.class);
+        ResultSet empty = mock(ResultSet.class);
+        when(empty.next()).thenReturn(false);
+        when(binaryPeek.executeQuery()).thenReturn(empty);
+        when(conn.prepareStatement(contains("peek_binary_changes"))).thenReturn(binaryPeek);
         return conn;
     }
 
@@ -150,11 +163,99 @@ class PgLogicalCdcConsumerPluginTest {
     }
 
     @Test
-    void nativePostgresGlobalDefaultRemainsTestDecoding() {
+    void nativePostgresAutoPrefersPgOutputForAFreshSlot() throws Exception {
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        PgLogicalCdcConsumer consumer =
+                consumer(DatabaseType.POSTGRESQL, null, new SyncProperties(), stats);
+        consumer.resolvePluginIfNeeded(connectionWithSlot(null, false), "jync_1");
+        assertThat(consumer.decodingPlugin()).isEqualTo("pgoutput");
+        assertThat(consumer.binaryOutput()).isTrue();
+        assertThat(stats.snapshot()).containsEntry("pgPlugin", "pgoutput")
+                .containsEntry("pgTransport", "polling");
+    }
+
+    @Test
+    void nativePostgresAutoKeepsAnExistingTestDecodingSlot() throws Exception {
         PgLogicalCdcConsumer consumer =
                 consumer(DatabaseType.POSTGRESQL, null, new SyncProperties());
+        consumer.resolvePluginIfNeeded(connectionWithSlot("test_decoding", false), "jync_1");
         assertThat(consumer.decodingPlugin()).isEqualTo("test_decoding");
         assertThat(consumer.binaryOutput()).isFalse();
+    }
+
+    @Test
+    void nativePostgresAutoKeepsAnExistingPgOutputSlot() throws Exception {
+        PgLogicalCdcConsumer consumer =
+                consumer(DatabaseType.POSTGRESQL, null, new SyncProperties());
+        consumer.resolvePluginIfNeeded(connectionWithSlot("pgoutput", false), "jync_1");
+        assertThat(consumer.decodingPlugin()).isEqualTo("pgoutput");
+        assertThat(consumer.binaryOutput()).isTrue();
+    }
+
+    @Test
+    void nativePostgresAutoFallsBackWhenPublicationProbeIsDenied() throws Exception {
+        Connection conn = connectionWithSlot(null, false);
+        Statement st = conn.createStatement();
+        when(st.execute(contains("CREATE PUBLICATION")))
+                .thenThrow(new SQLException("permission denied to create publication"));
+        PgLogicalCdcConsumer consumer =
+                consumer(DatabaseType.POSTGRESQL, null, new SyncProperties());
+        consumer.resolvePluginIfNeeded(conn, "jync_1");
+        assertThat(consumer.decodingPlugin()).isEqualTo("test_decoding");
+        assertThat(consumer.binaryOutput()).isFalse();
+    }
+
+    @Test
+    void nativePostgresAutoUsesStreamingWhenRequestedAndPgOutputIsChosen() throws Exception {
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        PgLogicalCdcConsumer consumer = consumer(DatabaseType.POSTGRESQL, null, true,
+                new SyncProperties(), stats);
+        consumer.resolvePluginIfNeeded(connectionWithSlot(null, false), "jync_1");
+        assertThat(consumer.decodingPlugin()).isEqualTo("pgoutput");
+        assertThat(consumer.binaryOutput()).isTrue();
+        assertThat(stats.snapshot()).containsEntry("pgTransport", "streaming");
+    }
+
+    @Test
+    void nativePostgresExplicitTestDecodingIsNotOverriddenByAutoProbe() throws Exception {
+        PgLogicalCdcConsumer consumer =
+                consumer(DatabaseType.POSTGRESQL, "test_decoding", new SyncProperties());
+        consumer.resolvePluginIfNeeded(connectionWithSlot(null, false), "jync_1");
+        assertThat(consumer.decodingPlugin()).isEqualTo("test_decoding");
+        assertThat(consumer.binaryOutput()).isFalse();
+    }
+
+    @Test
+    void nativePostgresAutoFallsBackWhenPgOutputBinaryPeekFails() throws Exception {
+        Connection conn = connectionWithSlot(null, false);
+        PreparedStatement binaryPeek = conn.prepareStatement(
+                PgLogicalCdcConsumer.BINARY_PEEK_SQL);
+        when(binaryPeek.executeQuery()).thenThrow(new SQLException(
+                "function pg_logical_slot_peek_binary_changes does not exist"));
+        PgLogicalCdcConsumer consumer =
+                consumer(DatabaseType.POSTGRESQL, null, new SyncProperties());
+        consumer.resolvePluginIfNeeded(conn, "jync_1");
+        assertThat(consumer.decodingPlugin()).isEqualTo("test_decoding");
+        assertThat(consumer.binaryOutput()).isFalse();
+    }
+
+    @Test
+    void transientPluginLookupFailureIsRetriedInsteadOfCachingFallback() throws Exception {
+        Connection broken = mock(Connection.class);
+        Statement brokenSt = mock(Statement.class);
+        when(broken.createStatement()).thenReturn(brokenSt);
+        when(brokenSt.executeQuery(contains("pg_replication_slots")))
+                .thenThrow(new SQLException("connection reset"));
+        PgLogicalCdcConsumer consumer =
+                consumer(DatabaseType.POSTGRESQL, null, new SyncProperties());
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> consumer.resolvePluginIfNeeded(broken, "jync_1"))
+                .isInstanceOf(SQLException.class);
+
+        consumer.resolvePluginIfNeeded(connectionWithSlot("pgoutput", false), "jync_1");
+        assertThat(consumer.decodingPlugin()).isEqualTo("pgoutput");
+        assertThat(consumer.binaryOutput()).isTrue();
     }
 
     @Test

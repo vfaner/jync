@@ -10,6 +10,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -121,6 +122,9 @@ class PgLogicalCdcConsumerFailureEscalationTest {
 
         taskStore = mock(SyncTaskStore.class);
         properties = new SyncProperties();
+        // These tests feed test_decoding text rows through a mocked source; pin the
+        // plugin so the auto default does not probe/misread them as binary pgoutput.
+        properties.getCdc().getPg().setPlugin("test_decoding");
         // 新节奏:失败周期走指数退避(不再走 idle poll),成功且捞到行立即下一轮。
         // 与 LogMiner/SqlServer 两个升级测试同口径:两个旋钮都压到 1ms。
         properties.getCdc().setReconnectBackoffMs(1L);
@@ -525,6 +529,23 @@ class PgLogicalCdcConsumerFailureEscalationTest {
         consumer.run();
 
         assertThat(panelAtCycleStart).containsExactly(false, false, true, true);
+    }
+
+    @Test
+    void idleCyclesReuseTheSourceConnectionAndThrottleSlotValidation() throws Exception {
+        PreparedStatement ps = mock(PreparedStatement.class);
+        when(ps.executeQuery()).thenAnswer(inv -> emptyPeekResultSet());
+        when(source.prepareStatement(anyString())).thenReturn(ps);
+        Statement slotStmt = source.createStatement();
+
+        PgLogicalCdcConsumer consumer = newConsumer(
+                stagedTargetContext(true), boundedLock(4));
+
+        consumer.run();
+
+        verify(dataSourceManager, times(1)).getConnection(any());
+        verify(slotStmt, times(1)).executeQuery(contains("pg_replication_slots"));
+        verify(ps, times(4)).executeQuery();
     }
 
     @Test

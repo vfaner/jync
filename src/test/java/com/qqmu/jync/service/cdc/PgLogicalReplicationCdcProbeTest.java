@@ -177,6 +177,21 @@ class PgLogicalReplicationCdcProbeTest {
         assertThat(check(result, CdcProbeResult.PG_REPLICA_IDENTITY).isPassed()).isTrue();
     }
 
+    @Test
+    void nativePostgresProbePrefersPgOutputWhenAvailable() throws Exception {
+        PreparedStatement binaryPeek = mock(PreparedStatement.class);
+        ResultSet empty = mock(ResultSet.class);
+        when(empty.next()).thenReturn(false);
+        when(binaryPeek.executeQuery()).thenReturn(empty);
+        when(conn.prepareStatement(contains("peek_binary_changes"))).thenReturn(binaryPeek);
+
+        CdcProbeResult result = probeOneTable();
+        CdcProbeResult.Check plugin = check(result, CdcProbeResult.PG_PLUGIN_AVAILABLE);
+        assertThat(plugin.isPassed()).isTrue();
+        assertThat(plugin.getDetail()).contains("pgoutput reachable");
+        verify(peekPs, never()).executeQuery();
+    }
+
     // —— v1.9.0:PG 家族（openGauss）——
 
     /** 重新 stub 产品名:方言判定只看服务器自报的产品名。 */

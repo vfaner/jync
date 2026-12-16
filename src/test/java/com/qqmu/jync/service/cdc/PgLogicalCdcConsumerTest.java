@@ -45,7 +45,13 @@ import com.qqmu.jync.service.task.SyncTaskStore;
  */
 class PgLogicalCdcConsumerTest {
 
-    private final SyncProperties properties = new SyncProperties();
+    private final SyncProperties properties = testDecodingProperties();
+
+    private static SyncProperties testDecodingProperties() {
+        SyncProperties props = new SyncProperties();
+        props.getCdc().getPg().setPlugin("test_decoding");
+        return props;
+    }
 
     @Test
     void slotNameIsPrefixPlusProjectId() {
