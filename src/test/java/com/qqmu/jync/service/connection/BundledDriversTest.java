@@ -55,7 +55,7 @@ class BundledDriversTest {
                     continue;
                 }
                 assertFalse(present,
-                        type + " 未获再分发授权,不应出现在 classpath 上,必须由用户提供 jar");
+                        type + " 未随包内置,不应出现在 classpath 上,必须由用户提供 jar");
             } else {
                 assertTrue(present,
                         type + " 的驱动类不在 classpath 上,检查 pom.xml 是否漏掉驱动依赖");

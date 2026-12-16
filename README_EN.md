@@ -207,7 +207,8 @@ and the separate dedicated-migration chains.
 - **Custom databases**: JDBC URL + driver class + driver jar, loaded at runtime in an isolated
   class loader.
 - **Driver not bundled**: GBase, ShenTong Oscar, GaussDB, SAP HANA, ClickHouse, Hive, Impala,
-  TDengine, Apache IoTDB, Elasticsearch and MongoDB artifacts cannot be redistributed.
+  TDengine, Apache IoTDB, Elasticsearch and MongoDB drivers are not shipped in the
+  distribution (size or version-matching reasons); supply the jar yourself.
 
 ### CDC prerequisites (checked by the task-page self-check)
 

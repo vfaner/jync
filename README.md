@@ -114,7 +114,7 @@ AI 只做**助手**，不参与同步链路：未启用供应商时不产生任�
 - **Redis 是同步目标**：把每一行按 CDC 投影为 JSON / HASH 缓存，支持 TTL、前缀清扫与基线重建。
 - **Kafka / RocketMQ 是事件目标，也可以作为源**：日志 CDC / ETL 按行发布 JSON 事件；MQ 源消费同样的 JSON 事件写入数据库或 Redis，目标提交后才提交消费组位点（at-least-once）。MQ → MQ 会被拒绝。
 - **自定义数据库**：JDBC URL + 驱动类名 + 驱动 jar，运行时独立类加载，可选方言家族。
-- **需自备驱动**：GBase、神通 Oscar、华为 GaussDB、SAP HANA、ClickHouse、Hive、Impala、TDengine、Apache IoTDB、Elasticsearch、MongoDB 的构件不可再分发，需自备 jar。
+- **需自备驱动**：GBase、神通 Oscar、华为 GaussDB、SAP HANA、ClickHouse、Hive、Impala、TDengine、Apache IoTDB、Elasticsearch、MongoDB 的驱动未随包内置（受包体大小或版本适配影响），需自备 jar。
 
 ### CDC 前提（任务页「自检」逐项检查）
 
