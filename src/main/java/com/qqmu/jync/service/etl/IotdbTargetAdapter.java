@@ -143,11 +143,19 @@ final class IotdbTargetAdapter {
     private static void requireRepresentableIntegers(List<String> columns,
                                                      List<Integer> writeTypes,
                                                      List<Object[]> rows) {
+        int[] integralColumns = new int[writeTypes.size()];
+        int integralCount = 0;
+        for (int i = 0; i < writeTypes.size(); i++) {
+            if (isIntegralTarget(writeTypes.get(i))) {
+                integralColumns[integralCount++] = i;
+            }
+        }
+        if (integralCount == 0) {
+            return;
+        }
         for (Object[] row : rows) {
-            for (int i = 0; i < writeTypes.size(); i++) {
-                if (!isIntegralTarget(writeTypes.get(i))) {
-                    continue;
-                }
+            for (int k = 0; k < integralCount; k++) {
+                int i = integralColumns[k];
                 BigInteger value = integralValue(row[i]);
                 if (value != null && (value.compareTo(LONG_MAX) > 0
                         || value.compareTo(LONG_MIN) < 0)) {

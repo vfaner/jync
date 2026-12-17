@@ -98,6 +98,12 @@ public class IotdbDialect extends PollingSourceDialect {
      * signed INT64 so values above 2^53 do not silently round through double; one-bit BIT stays
      * boolean. Values outside the signed 64-bit range are rejected by the target writer. The
      * mapping is only used when IoTDB is the target.
+     *
+     * <p>Unicode and text-LOB source types map to VARCHAR. The shared binder binds an
+     * NVARCHAR/NCHAR/LONGNVARCHAR target with {@code setNString}, and streams a text LOB
+     * through {@code setCharacterStream}/{@code setClob}; the 2.0.10 driver rejects all three
+     * ("Parameter only supports BOOLEAN,INT32,INT64,FLOAT,DOUBLE,TEXT data type") while
+     * accepting the materialized String through {@code setObject} into a STRING/TEXT field.
      */
     @Override
     public int bindJdbcType(ColumnMeta column, DatabaseType sourceType, int effectiveType) {
@@ -116,6 +122,13 @@ public class IotdbDialect extends PollingSourceDialect {
             case Types.BIT:
                 int size = column == null || column.getSize() == null ? 1 : column.getSize();
                 return size > 1 ? Types.BIGINT : Types.BOOLEAN;
+            case Types.NCHAR:
+            case Types.NVARCHAR:
+            case Types.LONGNVARCHAR:
+            case Types.CLOB:
+            case Types.NCLOB:
+            case Types.LONGVARCHAR:
+                return Types.VARCHAR;
             default:
                 return effectiveType;
         }

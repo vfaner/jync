@@ -1125,6 +1125,30 @@ class ConfigImportServiceTest {
     }
 
     @Test
+    @DisplayName("an IoTDB ETL task with a non-APPEND mode is refused")
+    void anIotdbEtlTaskMustUseAppend() {
+        seedAdmin();
+        DatabaseConfig source = databaseConfigs.save(database("src"));
+        DatabaseConfig iotdb = database("iot-target");
+        iotdb.setType(DatabaseType.IOTDB);
+        iotdb.setPort(6667);
+        iotdb = databaseConfigs.save(iotdb);
+        EtlTask task = etlTask(source);
+        task.setTargetDbId(iotdb.getId());
+        task.setWriteMode(com.qqmu.jync.model.EtlWriteMode.OVERWRITE);
+        etlTasks.save(task);
+
+        byte[] pkg = export(false).bytes();
+        wipeConfiguration();
+        users.deleteAll();
+
+        assertThatThrownBy(() -> importService.importPackage(pkg, PASSPHRASE, true))
+                .isInstanceOf(ConfigPackageException.class)
+                .hasFieldOrPropertyWithValue("messageKey", "error.etl.iotdb.writeMode");
+        assertThat(etlTasks.findAll()).isEmpty();
+    }
+
+    @Test
     @DisplayName("a wrong passphrase and a foreign file are refused by name")
     void badPackagesAreRefused() {
         assertThatThrownBy(() -> importService.importPackage(

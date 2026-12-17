@@ -2,11 +2,11 @@
 
 ## 本版概要
 
-本版新增 IoTDB 源库与 ETL 工作流 API 节点，并加固 MySQL / PG / 金仓 / 达梦 CDC。
+本版新增 IoTDB 源库与 ETL 目标、ETL 工作流 API 节点，并加固 MySQL / PG / 金仓 / 达梦 CDC。
 
 ## 新增
 
-- **Apache IoTDB 源库**：支持 2.0 表模型作为实时同步源和 ETL 源。
+- **Apache IoTDB 源与 ETL 目标**：支持 2.0 表模型作为实时同步源、ETL 源和仅 APPEND 的 ETL 目标，目标表须预先创建。
 - **ETL 工作流增强**：新增支持模板变量、加密请求头、超时取消和 URL 校验的 API / HTTP 节点，并支持自定义节点名称。
 - **工作流安全开关**：系统设置可全局关闭 HTTP 请求与 SQL 回写节点。
 - **中文提示完善**：补齐各引擎前置检查失败详情与常见错误排查建议。
@@ -32,7 +32,7 @@
 ## 升级
 
 - 无需改表。
-- IoTDB 需自备 JDBC 驱动并确保服务端 `timestamp_precision` 为 `ms`。
+- IoTDB 需自备 JDBC 驱动并确保服务端 `timestamp_precision` 为 `ms`；ETL 目标表须预先创建且仅支持 APPEND。
 - MySQL 8.0.20+ 可开启 `binlog_transaction_compression=ON` 降低传输量。
 - RDS / Aurora 强制 TLS 时在连接参数或自定义 URL 配置 `useSSL=true` 或 `sslMode=REQUIRED`。
 - jar 备份 `data/` 后替换 `jync.jar` 重启，容器拉取 `vfaner/jync:2.7.5` 或 `latest` 后重建。

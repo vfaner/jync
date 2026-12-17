@@ -102,6 +102,7 @@
                                     <option th:each="db : ${targetConnections}" th:value="${db.id}"
                                             th:selected="${batch.targetKindOrDefault.name() == 'JDBC'
                                                           and batch.targetDbId != null and db.id == batch.targetDbId}"
+                                            th:data-type="${db.type.name()}"
                                             th:text="|${db.name} · #{${'db.type.' + db.type.name()}}|">db</option>
                                 </select>
                                 <div class="help" th:text="#{etl.batch.lockedHint}">Source and target cannot change after the batch is created.</div>
@@ -330,11 +331,13 @@
                                 <label for="bulk-mode" th:text="#{etl.writeMode}">Write mode</label>
                                 <select class="select" id="bulk-mode" name="mode"
                                         style="max-width:320px" data-role="batch-write-mode">
-                                    <option value="OVERWRITE" th:if="${batch.targetKindOrDefault.name() != 'KAFKA'}"
+                                    <option value="OVERWRITE"
+                                            th:if="${batch.targetKindOrDefault.name() != 'KAFKA' and !batchIotdbTarget}"
                                             th:text="#{etl.mode.OVERWRITE}">Overwrite</option>
                                     <option value="APPEND" th:if="${batch.targetKindOrDefault.name() != 'KAFKA'}"
                                             th:text="#{etl.mode.APPEND}">Append</option>
-                                    <option value="UPSERT" th:text="#{etl.mode.UPSERT}">Upsert by key</option>
+                                    <option value="UPSERT" th:if="${!batchIotdbTarget}"
+                                            th:text="#{etl.mode.UPSERT}">Upsert by key</option>
                                 </select>
                             </div>
                             <div class="field" data-role="batch-upsert-group" hidden>
@@ -474,20 +477,27 @@
         kafkaSelect.disabled = !kafkaMode;
         dbSelect.required = !kafkaMode;
         kafkaSelect.required = kafkaMode;
+        var option = dbSelect.options[dbSelect.selectedIndex];
+        var iotdb = !kafkaMode && option && option.getAttribute('data-type') === 'IOTDB';
         var mode = document.getElementById('writeMode');
         if (mode) {
             for (var i = 0; i < mode.options.length; i++) {
-                var option = mode.options[i];
-                option.disabled = kafkaMode && option.value !== 'UPSERT';
+                var item = mode.options[i];
+                item.disabled = kafkaMode ? item.value !== 'UPSERT'
+                        : (iotdb && item.value !== 'APPEND');
             }
             if (kafkaMode && mode.value !== 'UPSERT') {
                 mode.value = 'UPSERT';
+                mode.dispatchEvent(new Event('change', { bubbles: true }));
+            } else if (iotdb && mode.value !== 'APPEND') {
+                mode.value = 'APPEND';
                 mode.dispatchEvent(new Event('change', { bubbles: true }));
             }
         }
     }
     field.querySelectorAll('input[name="targetKind"]').forEach(
             function (radio) { radio.addEventListener('change', apply); });
+    dbSelect.addEventListener('change', apply);
     apply();
 })();
 </script>

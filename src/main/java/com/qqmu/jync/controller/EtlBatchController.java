@@ -529,5 +529,11 @@ public class EtlBatchController {
             names.put(config.getId(), config.getName());
         }
         model.addAttribute("connectionNames", names);
+        boolean batchIotdbTarget = batch != null
+                && batch.getTargetKindOrDefault() == com.qqmu.jync.model.EtlTargetKind.JDBC
+                && batch.getTargetDbId() != null
+                && connections.stream().anyMatch(config -> batch.getTargetDbId().equals(config.getId())
+                        && config.effectiveType() == com.qqmu.jync.model.DatabaseType.IOTDB);
+        model.addAttribute("batchIotdbTarget", batchIotdbTarget);
     }
 }

@@ -311,7 +311,7 @@ public class EtlWorkflowNodeActions {
         } catch (RuntimeException e) {
             throw new IllegalStateException("error.etl.workflow.http.headersUndecryptable");
         }
-        for (String raw : plain.split("\\r?\\n")) {
+        for (String raw : plain.split("\\R")) {
             String line = raw.trim();
             if (line.isEmpty()) {
                 continue;

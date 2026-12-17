@@ -962,7 +962,9 @@ public class EtlWorkflowService {
     }
 
     static void validateHeaderLines(String headers) {
-        for (String raw : headers.split("\\r?\\n")) {
+        // \R also splits CR-only pasted text; runtime parses the same way, so a save never
+        // accepts headers the run would reject as one line containing a carriage return.
+        for (String raw : headers.split("\\R")) {
             String line = raw.trim();
             if (line.isEmpty()) {
                 continue;

@@ -269,6 +269,26 @@ class IotdbEtlTargetIT {
     }
 
     @Test
+    void aReservedTargetTableNameIsQuotedInEveryStatement() throws Exception {
+        String sourceUrl = sourceUrl();
+        seedSimpleSource(sourceUrl);
+        ensureTargetDatabase();
+        executeTarget("DROP TABLE IF EXISTS \"order\"",
+                "CREATE TABLE \"order\" (time TIMESTAMP TIME, tag STRING TAG, v DOUBLE FIELD)");
+
+        EtlRunResult result = run(sourceUrl, "order", EtlWriteMode.APPEND, null, null,
+                "SELECT time, tag, v FROM src ORDER BY time");
+
+        assertThat(result.success()).as(String.valueOf(result.errorMessage())).isTrue();
+        assertThat(result.rowsWritten()).isEqualTo(1);
+        try (Connection conn = targetConnection(); Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT count(*) FROM \"order\"")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getLong(1)).isEqualTo(1L);
+        }
+    }
+
+    @Test
     void aFailedLaterSegmentLeavesEarlierRowsAndARerunCompletes() throws Exception {
         String sourceUrl = sourceUrl();
         try (Connection conn = DriverManager.getConnection(sourceUrl, "sa", "");
@@ -324,10 +344,13 @@ class IotdbEtlTargetIT {
 
         EtlRunResult result = run(sourceUrl, "etl_presql", EtlWriteMode.APPEND,
                 "CREATE TABLE etl_presql (time TIMESTAMP TIME, tag STRING TAG, v DOUBLE FIELD)",
-                null, "SELECT time, tag, v FROM src ORDER BY time");
+                null, "SELECT time, tag, v, CAST('extra' AS VARCHAR) AS extra"
+                        + " FROM src ORDER BY time");
 
         assertThat(result.success()).as(String.valueOf(result.errorMessage())).isTrue();
         assertThat(result.rowsWritten()).isEqualTo(1);
+        assertThat(result.skippedColumns()).hasSize(1);
+        assertThat(result.skippedColumns().get(0)).isEqualToIgnoringCase("extra");
         try (Connection conn = targetConnection(); Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery("SELECT tag, v FROM etl_presql")) {
             assertThat(rs.next()).isTrue();

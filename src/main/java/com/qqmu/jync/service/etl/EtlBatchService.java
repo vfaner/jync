@@ -838,6 +838,7 @@ public class EtlBatchService {
         }
         DatabaseConfig source = databaseConfigService.findById(sourceId)
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.source.missing"));
+        DatabaseConfig target = null;
         if (kind == EtlTargetKind.KAFKA) {
             KafkaTarget kafka = kafkaTargets == null || targetId == null ? null
                     : kafkaTargets.find(targetId).orElse(null);
@@ -851,12 +852,20 @@ public class EtlBatchService {
             // read-only/unsupported target clone would otherwise save an un-runnable batch.
             DatabaseConfig cloneSource = EtlTaskValidation.validateConnections(
                     databaseConfigService, sourceId, targetId);
-            DatabaseConfig target = targetConfig(targetId);
+            target = targetConfig(targetId);
             EtlTaskValidation.rejectSameEndpointForBatch(cloneSource, target);
             // A clone is a standing instruction exactly like the original; the new pair must be
             // referenceable by whoever is making the copy.
             Ownership.requireReferenceable(source.getOwnerUsername(), source.getName(), actor);
             Ownership.requireReferenceable(target.getOwnerUsername(), target.getName(), actor);
+        }
+        List<EtlTask> originalMembers = taskRepository.findByBatchIdOrderByIdAsc(batchId);
+        if (target != null && target.effectiveType() == DatabaseType.IOTDB) {
+            // Member modes are copied verbatim; a non-APPEND member would make an IoTDB copy
+            // that save/import can never run. Refuse before creating the batch row.
+            for (EtlTask member : originalMembers) {
+                IotdbTargetAdapter.requireSupportedWriteMode(member.getWriteModeOrDefault());
+            }
         }
 
         EtlBatch copy = new EtlBatch();
@@ -872,7 +881,7 @@ public class EtlBatchService {
         copy = batchRepository.save(copy);
 
         List<EtlTask> copies = new ArrayList<>();
-        for (EtlTask member : taskRepository.findByBatchIdOrderByIdAsc(batchId)) {
+        for (EtlTask member : originalMembers) {
             EtlTask task = new EtlTask();
             task.setName(member.getName());
             task.setDescription(member.getDescription());

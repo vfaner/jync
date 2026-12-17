@@ -12,6 +12,9 @@ import java.sql.Statement;
 
 import org.junit.jupiter.api.Test;
 
+import com.qqmu.jync.model.DatabaseConfig;
+import com.qqmu.jync.model.DatabaseType;
+
 /**
  * The TDengine dictionary answers a missing table with SQLState "" and vendor code 9731
  * (0x2603), so only the code identifies it as "no such table".
@@ -39,6 +42,18 @@ class EtlSqlSupportTdengineTest {
 
         assertThatThrownBy(() -> EtlSqlSupport.exists(conn, "iot.events"))
                 .isInstanceOf(SQLException.class);
+    }
+
+    @Test
+    void iotdbTargetNamesAreDoubleQuotedLikeItsColumns() {
+        DatabaseConfig config = new DatabaseConfig();
+        config.setType(DatabaseType.IOTDB);
+
+        assertThat(EtlSqlSupport.qualified(config, "order")).isEqualTo("\"order\"");
+        assertThat(EtlSqlSupport.qualified(config, "audit.order"))
+                .isEqualTo("\"audit\".\"order\"");
+        config.setSchemaName("audit");
+        assertThat(EtlSqlSupport.qualified(config, "order")).isEqualTo("\"audit\".\"order\"");
     }
 
     @Test

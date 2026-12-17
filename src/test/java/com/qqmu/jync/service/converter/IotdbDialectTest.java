@@ -1,13 +1,21 @@
 package com.qqmu.jync.service.converter;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
+import java.sql.PreparedStatement;
 import java.sql.Types;
 
 import org.junit.jupiter.api.Test;
 
 import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.service.lob.LobBinder;
+import com.qqmu.jync.service.sync.JdbcRowMapper;
 
 class IotdbDialectTest {
 
@@ -89,6 +97,30 @@ class IotdbDialectTest {
                 .isEqualTo(Types.BIGINT);
         assertThat(dialect.bindJdbcType(column(Types.INTEGER, null), DatabaseType.H2,
                 Types.INTEGER)).isEqualTo(Types.INTEGER);
+        // The 2.0.10 driver rejects setNString / setClob / setCharacterStream, so unicode
+        // text and text LOBs must travel through the String path.
+        assertThat(dialect.bindJdbcType(column(Types.NVARCHAR, null), DatabaseType.SQLSERVER,
+                Types.NVARCHAR)).isEqualTo(Types.VARCHAR);
+        assertThat(dialect.bindJdbcType(column(Types.NCHAR, null), DatabaseType.SQLSERVER,
+                Types.NCHAR)).isEqualTo(Types.VARCHAR);
+        assertThat(dialect.bindJdbcType(column(Types.LONGNVARCHAR, null), DatabaseType.H2,
+                Types.LONGNVARCHAR)).isEqualTo(Types.VARCHAR);
+        assertThat(dialect.bindJdbcType(column(Types.CLOB, null), DatabaseType.ORACLE,
+                Types.CLOB)).isEqualTo(Types.VARCHAR);
+        assertThat(dialect.bindJdbcType(column(Types.NCLOB, null), DatabaseType.ORACLE,
+                Types.NCLOB)).isEqualTo(Types.VARCHAR);
+    }
+
+    @Test
+    void unicodeTextBindsAsStringInsteadOfTheUnsupportedSetNString() throws Exception {
+        PreparedStatement statement = mock(PreparedStatement.class);
+        int bindType = dialect.bindJdbcType(column(Types.NVARCHAR, null),
+                DatabaseType.SQLSERVER, Types.NVARCHAR);
+
+        JdbcRowMapper.bindTargetValue(statement, 1, "你好", bindType, dialect, LobBinder.NOOP);
+
+        verify(statement).setObject(1, "你好");
+        verify(statement, never()).setNString(anyInt(), anyString());
     }
 
     private static ColumnMeta column(int jdbcType, Integer size) {

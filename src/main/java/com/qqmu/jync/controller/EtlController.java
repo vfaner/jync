@@ -534,6 +534,11 @@ public class EtlController {
         }
         model.addAttribute("kafkaTargetNames", kafkaNames);
         model.addAttribute("writeModes", EtlWriteMode.values());
+        boolean targetIotdb = task != null && task.getTargetDbId() != null
+                && task.getTargetKindOrDefault() == EtlTargetKind.JDBC
+                && connections.stream().anyMatch(db -> task.getTargetDbId().equals(db.getId())
+                        && db.effectiveType() == DatabaseType.IOTDB);
+        model.addAttribute("targetIotdb", targetIotdb);
         // The form shows the SQL box or the Mongo fields, never both. Render the half the
         // task actually uses on the first paint rather than letting app.js correct it, which
         // would flash an empty extraction box at a Mongo operator.

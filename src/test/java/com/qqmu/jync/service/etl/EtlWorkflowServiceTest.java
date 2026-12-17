@@ -724,4 +724,13 @@ class EtlWorkflowServiceTest {
         verify(nodes).save(saved.capture());
         assertThat(saved.getValue().getScriptConnectionId()).isEqualTo(77L);
     }
+
+    @Test
+    void headerLinesAcceptCarriageReturnOnlySeparatorsAndRejectBadNames() {
+        EtlWorkflowService.validateHeaderLines("X-A: 1\rX-B: 2");
+
+        assertThatThrownBy(() -> EtlWorkflowService.validateHeaderLines("Bad Header: 1"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.workflow.http.headersInvalid");
+    }
 }

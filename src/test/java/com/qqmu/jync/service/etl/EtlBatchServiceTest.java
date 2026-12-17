@@ -530,6 +530,27 @@ class EtlBatchServiceTest {
     }
 
     @Test
+    void cloningOntoAnIotdbTargetRefusesNonAppendMembers() {
+        EtlBatch original = batch(5L);
+        EtlTask member = member(7L, 5L);
+        member.setTargetTable("t1");
+        member.setWriteMode(EtlWriteMode.OVERWRITE);
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(original));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(member));
+        when(databaseConfigService.findById(1L))
+                .thenReturn(Optional.of(config(1L, DatabaseType.MYSQL)));
+        when(databaseConfigService.findById(2L))
+                .thenReturn(Optional.of(config(2L, DatabaseType.IOTDB)));
+
+        assertThatThrownBy(() -> service.clone(5L, "nightly copy", null, null,
+                AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.iotdb.writeMode");
+        verify(batchRepository, never()).save(any());
+        verify(taskRepository, never()).saveAll(any());
+    }
+
+    @Test
     void cloningRequiresAName() {
         when(batchRepository.findById(5L)).thenReturn(Optional.of(batch(5L)));
 

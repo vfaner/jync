@@ -271,28 +271,30 @@ public class ChangeDetector {
                 event.setDetailName(col.getName());
                 event.setSourceTable(current);
                 events.add(event);
-            } else if (!col.signature().equals(old.signature())
-                    || typeDeclarationChanged(col, old)
-                    || columnCollationChanged(current, col, old)) {
+            } else {
                 boolean collationChanged = columnCollationChanged(current, col, old);
-                String before = old.toString()
-                        + (collationChanged ? " COLLATE "
-                                + (old.getCollation() == null ? "(none)" : old.getCollation()) : "");
-                String after = col.toString()
-                        + (collationChanged ? " COLLATE "
-                                + (col.getCollation() == null ? "(none)" : col.getCollation()) : "");
-                ChangeEvent event = ChangeEvent.of(ObjectType.COLUMN, ChangeType.ALTER,
-                        current.getName(),
-                        "Column " + col.getName() + " changed: " + before + " -> " + after, col);
-                event.setDetailName(col.getName());
-                event.setSourceTable(current);
-                events.add(event);
-            } else if (commentChanged(col.getRemarks(), old.getRemarks())) {
-                ChangeEvent event = ChangeEvent.of(ObjectType.COLUMN, ChangeType.ALTER,
-                        current.getName(), "Column " + col.getName() + " comment changed", col);
-                event.setDetailName(col.getName());
-                event.setSourceTable(current);
-                events.add(event);
+                if (!col.signature().equals(old.signature())
+                        || typeDeclarationChanged(col, old)
+                        || collationChanged) {
+                    String before = old.toString()
+                            + (collationChanged ? " COLLATE "
+                                    + (old.getCollation() == null ? "(none)" : old.getCollation()) : "");
+                    String after = col.toString()
+                            + (collationChanged ? " COLLATE "
+                                    + (col.getCollation() == null ? "(none)" : col.getCollation()) : "");
+                    ChangeEvent event = ChangeEvent.of(ObjectType.COLUMN, ChangeType.ALTER,
+                            current.getName(),
+                            "Column " + col.getName() + " changed: " + before + " -> " + after, col);
+                    event.setDetailName(col.getName());
+                    event.setSourceTable(current);
+                    events.add(event);
+                } else if (commentChanged(col.getRemarks(), old.getRemarks())) {
+                    ChangeEvent event = ChangeEvent.of(ObjectType.COLUMN, ChangeType.ALTER,
+                            current.getName(), "Column " + col.getName() + " comment changed", col);
+                    event.setDetailName(col.getName());
+                    event.setSourceTable(current);
+                    events.add(event);
+                }
             }
         }
 

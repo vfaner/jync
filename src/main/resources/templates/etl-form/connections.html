@@ -44,6 +44,7 @@
             <option th:each="db : ${targetConnections}" th:value="${db.id}"
                     th:selected="${task.targetKindOrDefault.name() == 'JDBC'
                                   and task.targetDbId != null and db.id == task.targetDbId}"
+                    th:data-type="${db.type.name()}"
                     th:text="|${db.name} · #{${'db.type.' + db.type.name()}}|">db</option>
         </select>
     </div>
@@ -64,7 +65,8 @@
 </div>
 
 <!-- 成员：连接由批次锁定，只回传原值（服务端也拒绝改动）。 -->
-<div class="grid-2" th:if="${task.batchId != null}">
+<div class="grid-2" th:if="${task.batchId != null}"
+     th:attr="data-locked-target-type=${targetIotdb ? 'IOTDB' : ''}">
     <input type="hidden" name="sourceDbId" th:value="${task.sourceDbId}">
     <input type="hidden" name="targetDbId" th:value="${task.targetDbId}">
     <input type="hidden" name="targetKind" th:value="${task.targetKindOrDefault.name()}">
@@ -93,52 +95,92 @@
         var field = document.getElementById('etl-target-kind-field');
         var db = document.getElementById('etl-target-db-field');
         var kafka = document.getElementById('etl-target-kafka-field');
-        if (!field || !db || !kafka) { return; }
-        var dbSelect = db.querySelector('select');
-        var kafkaSelect = kafka.querySelector('select');
-        function apply() {
+        var dbSelect = db ? db.querySelector('select') : null;
+        var kafkaSelect = kafka ? kafka.querySelector('select') : null;
+        var locked = document.querySelector('[data-locked-target-type]');
+        var mode = document.getElementById('writeMode');
+
+        function kafkaMode() {
+            if (!field) { return false; }
             var checked = field.querySelector('input[name="targetKind"]:checked');
-            var kafkaMode = checked && checked.value === 'KAFKA';
-            db.classList.toggle('is-hidden', kafkaMode);
-            kafka.classList.toggle('is-hidden', !kafkaMode);
-            dbSelect.disabled = kafkaMode;
-            kafkaSelect.disabled = !kafkaMode;
-            dbSelect.required = !kafkaMode;
-            kafkaSelect.required = kafkaMode;
+            return !!checked && checked.value === 'KAFKA';
+        }
+
+        function iotdbTarget() {
+            if (kafkaMode()) { return false; }
+            var type = null;
+            if (dbSelect) {
+                var option = dbSelect.options[dbSelect.selectedIndex];
+                type = option ? option.getAttribute('data-type') : null;
+            } else if (locked) {
+                var fixedKind = document.querySelector('input[name="targetKind"]');
+                if (fixedKind && fixedKind.value === 'KAFKA') { return false; }
+                type = locked.getAttribute('data-locked-target-type');
+            }
+            return type === 'IOTDB';
+        }
+
+        function applyWriteMode() {
+            if (!mode) { return; }
+            var kafkaModeNow = kafkaMode();
+            var iotdb = iotdbTarget();
+            for (var i = 0; i < mode.options.length; i++) {
+                var option = mode.options[i];
+                var kafkaAllowed = option.getAttribute('data-kafka-allowed') === 'true';
+                option.disabled = kafkaModeNow
+                        ? !kafkaAllowed
+                        : (iotdb && option.value !== 'APPEND');
+            }
+            if (kafkaModeNow) {
+                if (mode.value !== 'APPEND' && mode.value !== 'UPSERT') {
+                    mode.value = 'UPSERT';
+                }
+            } else if (iotdb && mode.value !== 'APPEND') {
+                mode.value = 'APPEND';
+            }
+            // Re-evaluate the mode-dependent fields: target type changes what the mode needs.
+            mode.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+
+        function applyTargetKind() {
+            if (!field || !db || !kafka) { return; }
+            var checked = field.querySelector('input[name="targetKind"]:checked');
+            var kafkaModeNow = checked && checked.value === 'KAFKA';
+            db.classList.toggle('is-hidden', kafkaModeNow);
+            kafka.classList.toggle('is-hidden', !kafkaModeNow);
+            dbSelect.disabled = kafkaModeNow;
+            kafkaSelect.disabled = !kafkaModeNow;
+            dbSelect.required = !kafkaModeNow;
+            kafkaSelect.required = kafkaModeNow;
             var panel = document.getElementById('targetTablePanel');
             var pickerStatus = document.querySelector('[data-role="target-table-status"]');
-            if (kafkaMode && panel) { panel.hidden = true; }
-            if (kafkaMode && pickerStatus) { pickerStatus.hidden = true; }
+            if (kafkaModeNow && panel) { panel.hidden = true; }
+            if (kafkaModeNow && pickerStatus) { pickerStatus.hidden = true; }
             var tableLabel = document.getElementById('target-table-label');
             var tableHint = document.getElementById('target-table-hint');
             if (tableLabel) {
-                tableLabel.textContent = kafkaMode
+                tableLabel.textContent = kafkaModeNow
                         ? tableLabel.getAttribute('data-topic-label')
                         : tableLabel.getAttribute('data-db-label');
             }
             if (tableHint) {
-                tableHint.textContent = kafkaMode
+                tableHint.textContent = kafkaModeNow
                         ? tableHint.getAttribute('data-topic-hint')
                         : tableHint.getAttribute('data-db-hint');
             }
-            var mode = document.getElementById('writeMode');
-            if (mode) {
-                for (var i = 0; i < mode.options.length; i++) {
-                    var option = mode.options[i];
-                    option.disabled = kafkaMode
-                            && option.getAttribute('data-kafka-allowed') !== 'true';
-                }
-                if (kafkaMode && mode.value !== 'APPEND' && mode.value !== 'UPSERT') {
-                    mode.value = 'UPSERT';
-                }
-                // Re-evaluate the mode-dependent fields: Kafka hides resume and shows keys
-                // for append, so a target-kind switch changes what the mode needs.
-                mode.dispatchEvent(new Event('change', { bubbles: true }));
-            }
+            applyWriteMode();
         }
-        field.querySelectorAll('input[name="targetKind"]').forEach(
-                function (radio) { radio.addEventListener('change', apply); });
-        apply();
+
+        if (field) {
+            field.querySelectorAll('input[name="targetKind"]').forEach(
+                    function (radio) { radio.addEventListener('change', applyTargetKind); });
+        }
+        if (dbSelect) { dbSelect.addEventListener('change', applyWriteMode); }
+        if (field) {
+            applyTargetKind();
+        } else {
+            applyWriteMode();
+        }
     }
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', init);

@@ -27,11 +27,13 @@ import com.qqmu.jync.model.AppUser;
 import com.qqmu.jync.model.CaptureStrategy;
 import com.qqmu.jync.model.CdcPosition;
 import com.qqmu.jync.model.DatabaseConfig;
+import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.SyncSourceKind;
 import com.qqmu.jync.model.EtlCheckpoint;
 import com.qqmu.jync.model.EtlTargetKind;
 import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.model.EtlWorkflow;
 import com.qqmu.jync.model.EtlWorkflowEdge;
 import com.qqmu.jync.model.EtlWorkflowNode;
@@ -672,6 +674,12 @@ public class ConfigImportService {
         validateUsers(content);
         Set<Long> databaseIds = ids(content.databaseConfigs(),
                 ConfigPackageDtos.DatabaseConfigDto::id);
+        Map<Long, DatabaseType> databaseTypes = new HashMap<>();
+        for (ConfigPackageDtos.DatabaseConfigDto db : content.databaseConfigs()) {
+            if (db.id() != null) {
+                databaseTypes.put(db.id(), db.type());
+            }
+        }
         Set<Long> redisIds = ids(content.redisTargets(), ConfigPackageDtos.RedisTargetDto::id);
         Set<Long> kafkaIds = ids(content.kafkaTargets(), ConfigPackageDtos.KafkaTargetDto::id);
         java.util.Map<Long, com.qqmu.jync.model.MqType> kafkaTypes = new java.util.HashMap<>();
@@ -747,6 +755,13 @@ public class ConfigImportService {
             requirePresent(task.targetDbId());
             requireTarget(task.targetKind(), task.targetDbId(), databaseIds, kafkaIds);
             require(batchIds, task.batchId());
+            if ((task.targetKind() == null || task.targetKind() == EtlTargetKind.JDBC)
+                    && databaseTypes.get(task.targetDbId()) == DatabaseType.IOTDB
+                    && (task.writeMode() == null || task.writeMode() != EtlWriteMode.APPEND)) {
+                // A package can hand-edit a mode the UI/save path refuses; importing such a
+                // task would only create an IoTDB target that fails on every run.
+                throw new ConfigPackageException("error.etl.iotdb.writeMode");
+            }
         }
         for (ConfigPackageDtos.MigrationTaskDto task : content.migrationTasks()) {
             requireValidCron(task.cronExpression());

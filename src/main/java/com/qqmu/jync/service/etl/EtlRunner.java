@@ -242,33 +242,9 @@ public class EtlRunner {
                 // the run writes the intersection and reports the rest. All of this is decided
                 // before the pre-sql or the write-mode DELETE, so a configuration mistake
                 // cannot empty the target it then fails to refill.
-                int[] keptIndexes = keptColumnIndexes(target, task, targetName, columnNames,
-                        targetExists, targetConfig.effectiveType());
-                List<String> writeColumns = keptIndexes == null
-                        ? columnNames : pick(columnNames, keptIndexes);
-                List<Integer> writeTypes = keptIndexes == null
-                        ? targetTypes : pick(targetTypes, keptIndexes);
-                if (keptIndexes != null) {
-                    skippedColumns = skipped(columnNames, keptIndexes);
-                }
-                if (writeColumns.isEmpty()) {
-                    throw new EtlProgramException("error.etl.target.noColumns");
-                }
-                if (!skippedColumns.isEmpty()) {
-                    log.warn("ETL task {}: target table {} has no column for result column(s) "
-                            + "{}; writing {} of {} result columns",
-                            task.getId(), targetName, String.join(", ", skippedColumns),
-                            writeColumns.size(), columnNames.size());
-                }
-                if (task.getWriteMode() == EtlWriteMode.UPSERT) {
-                    // Pruning a key column would make the upsert insert another copy on every
-                    // run instead of matching the existing row; refuse instead of guessing.
-                    List<String> missingKeys = EtlUpsertSql.unresolved(writeColumns, upsertKeys);
-                    if (!missingKeys.isEmpty()) {
-                        throw new EtlProgramException("error.etl.upsertKey.targetMissing:"
-                                + String.join(", ", missingKeys));
-                    }
-                }
+                ColumnPlan plan = resolveColumnPlan(target, task, targetName, columnNames,
+                        targetTypes, targetExists, targetConfig.effectiveType());
+                validateColumnPlan(plan, task, targetName, columnNames, upsertKeys);
                 boolean targetCreated = ensureTargetTable(target, targetDialect, sourceType,
                         targetConfig, task.getTargetTable(), targetName, columns, upsertKeys,
                         targetExists);
@@ -282,6 +258,7 @@ public class EtlRunner {
                 // checkpoint, so a cleanup DELETE would remove the rows the first run already
                 // committed and the continuation query could never bring them back.
                 stage = Side.TARGET;
+                boolean preSqlExecuted = false;
                 if (task.getPreSql() != null && !task.getPreSql().isBlank()) {
                     if (checkpoint != null) {
                         log.warn("ETL task {} resumes after a checkpoint; skipping pre-sql "
@@ -289,6 +266,7 @@ public class EtlRunner {
                                 task.getId());
                     } else {
                         executePreOrPost(target, task, task.getPreSql());
+                        preSqlExecuted = true;
                     }
                 }
                 if (targetConfig.effectiveType() == DatabaseType.TDENGINE && !targetExists) {
@@ -316,6 +294,19 @@ public class EtlRunner {
                                 "error.etl.iotdb.targetTableMissing:" + targetName);
                     }
                 }
+                if (!targetCreated && preSqlExecuted) {
+                    // The pre-SQL may have created the missing IoTDB/TDengine table or
+                    // changed an existing target's columns; re-read its layout now so extra
+                    // extraction columns are pruned instead of failing the first INSERT.
+                    plan = resolveColumnPlan(target, task, targetName, columnNames,
+                            targetTypes, true, targetConfig.effectiveType());
+                    validateColumnPlan(plan, task, targetName, columnNames, upsertKeys);
+                }
+                int[] keptIndexes = plan.keptIndexes();
+                boolean fullRow = plan.fullRow();
+                List<String> writeColumns = plan.columns();
+                List<Integer> writeTypes = plan.types();
+                skippedColumns = plan.skipped();
                 deleteForWriteMode(target, task, targetName, checkpoint);
 
                 String insertSql = insertSql(targetName, writeColumns);
@@ -949,6 +940,45 @@ public class EtlRunner {
      * folding rules decide how the two names meet, and a driver that reports labels upper-cased
      * must still match a lower-case alias.
      */
+    private record ColumnPlan(int[] keptIndexes, List<String> columns,
+                              List<Integer> types, List<String> skipped, boolean fullRow) {
+    }
+
+    private ColumnPlan resolveColumnPlan(Connection target, EtlTask task, String targetName,
+                                         List<String> columnNames, List<Integer> targetTypes,
+                                         boolean targetExists, DatabaseType targetType) {
+        int[] kept = keptColumnIndexes(target, task, targetName, columnNames, targetExists,
+                targetType);
+        boolean fullRow = kept == null || kept.length == columnNames.size();
+        return new ColumnPlan(kept,
+                kept == null ? columnNames : pick(columnNames, kept),
+                kept == null ? targetTypes : pick(targetTypes, kept),
+                kept == null ? List.of() : skipped(columnNames, kept),
+                fullRow);
+    }
+
+    private void validateColumnPlan(ColumnPlan plan, EtlTask task, String targetName,
+                                    List<String> columnNames, List<String> upsertKeys) {
+        if (plan.columns().isEmpty()) {
+            throw new EtlProgramException("error.etl.target.noColumns");
+        }
+        if (!plan.skipped().isEmpty()) {
+            log.warn("ETL task {}: target table {} has no column for result column(s) {};"
+                            + " writing {} of {} result columns",
+                    task.getId(), targetName, String.join(", ", plan.skipped()),
+                    plan.columns().size(), columnNames.size());
+        }
+        if (task.getWriteMode() == EtlWriteMode.UPSERT) {
+            // Pruning a key column would make the upsert insert another copy on every run
+            // instead of matching the existing row; refuse instead of guessing.
+            List<String> missingKeys = EtlUpsertSql.unresolved(plan.columns(), upsertKeys);
+            if (!missingKeys.isEmpty()) {
+                throw new EtlProgramException("error.etl.upsertKey.targetMissing:"
+                        + String.join(", ", missingKeys));
+            }
+        }
+    }
+
     private int[] keptColumnIndexes(Connection target, EtlTask task, String targetName,
                                     List<String> columnNames, boolean targetExists,
                                     DatabaseType targetType) {

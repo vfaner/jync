@@ -123,11 +123,15 @@ public final class EtlSqlSupport {
      * Quotes configured target identifiers with the target family's syntax. ETL builds every
      * statement from these names; leaving an uppercase schema or a reserved word bare made
      * PostgreSQL fold it, Oracle/DM reject it, and opened a raw-injection surface for names
-     * that bypassed validation. GENERIC/unknown types keep the old bare spelling.
+     * that bypassed validation. GENERIC/unknown types keep the old bare spelling, except
+     * Apache IoTDB: it belongs to GENERIC for dialect dispatch, but its table model rejects
+     * reserved table names unquoted (for example {@code CREATE TABLE order}) and accepts the
+     * same double-quote rules as its columns.
      */
     private static String quoteTargetName(DatabaseConfig targetConfig, String qualified) {
+        boolean iotdb = targetConfig.effectiveType() == DatabaseType.IOTDB;
         DatabaseType.DialectFamily family = targetConfig.resolvedFamily();
-        if (family == null || family == DatabaseType.DialectFamily.GENERIC) {
+        if (!iotdb && (family == null || family == DatabaseType.DialectFamily.GENERIC)) {
             return qualified;
         }
         StringBuilder out = new StringBuilder();
@@ -138,7 +142,12 @@ public final class EtlSqlSupport {
             if (out.length() > 0) {
                 out.append('.');
             }
-            out.append(quotePart(family, part));
+            if (iotdb && !part.startsWith("\"") && !part.startsWith("`")
+                    && !part.startsWith("[")) {
+                out.append('"').append(part.replace("\"", "\"\"")).append('"');
+            } else {
+                out.append(quotePart(family, part));
+            }
         }
         return out.toString();
     }
