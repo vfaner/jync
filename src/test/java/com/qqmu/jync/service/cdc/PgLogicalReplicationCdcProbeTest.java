@@ -60,6 +60,8 @@ class PgLogicalReplicationCdcProbeTest {
     private String defaultReplicaIdentity = "d";
     /** 目录里的表 → 是否有主键;默认都有。 */
     private final Map<String, Boolean> primaryKeyByName = new HashMap<>();
+    /** 目录里的表 → INDEX 身份索引是否与主键列一致;默认一致。 */
+    private final Map<String, Boolean> identityIndexCoversPkByName = new HashMap<>();
 
     @BeforeEach
     void setUp() throws SQLException {
@@ -112,7 +114,8 @@ class PgLogicalReplicationCdcProbeTest {
                         ? replicaIdentityByName.get(name) : defaultReplicaIdentity;
                 if (ident != null) {
                     rows.add(new Object[]{ident, name,
-                            primaryKeyByName.getOrDefault(name, Boolean.TRUE)});
+                            primaryKeyByName.getOrDefault(name, Boolean.TRUE),
+                            identityIndexCoversPkByName.getOrDefault(name, Boolean.TRUE)});
                 }
             }
             identityBindings.clear();
@@ -139,7 +142,7 @@ class PgLogicalReplicationCdcProbeTest {
         replicaIdentityByName.clear();
     }
 
-    /** A one-use ResultSet over {@code [relreplident, relname, has_pk]} rows. */
+    /** A one-use ResultSet over {@code [relreplident, relname, has_pk, index_covers_pk]} rows. */
     private static ResultSet resultSetOf(List<Object[]> rows) throws SQLException {
         ResultSet rs = mock(ResultSet.class);
         Iterator<Object[]> it = rows.iterator();
@@ -152,6 +155,7 @@ class PgLogicalReplicationCdcProbeTest {
         when(rs.getString(1)).thenAnswer(inv -> (String) current[0][0]);
         when(rs.getString(2)).thenAnswer(inv -> (String) current[0][1]);
         when(rs.getBoolean(3)).thenAnswer(inv -> (Boolean) current[0][2]);
+        when(rs.getBoolean(4)).thenAnswer(inv -> (Boolean) current[0][3]);
         return rs;
     }
 
@@ -430,14 +434,24 @@ class PgLogicalReplicationCdcProbeTest {
     }
 
     @Test
-    void indexIdentityMustPassWithACoverageReminder() throws SQLException {
-        // i=INDEX:old key 用该唯一索引列。有主键时放行,但索引是否覆盖全部主键列
-        // 目录里查不出来 —— 至少把这条前提告诉用户。
+    void indexIdentityMatchingPrimaryKeyPasses() throws SQLException {
+        // i=INDEX 且索引列集合与主键列集合一致:old tuple 能带齐主键列,放行。
         replicaIdentity("i");
         CdcProbeResult.Check identity = check(probeOneTable(),
                 CdcProbeResult.PG_REPLICA_IDENTITY);
         assertThat(identity.isPassed()).isTrue();
         assertThat(identity.getDetail()).contains("USING INDEX");
+    }
+
+    @Test
+    void indexIdentityNotCoveringPrimaryKeyMustFail() throws SQLException {
+        // 索引列 != 主键列时,DELETE 的旧镜像不含主键,消费端会静默跳过所有删除。
+        replicaIdentity("i");
+        identityIndexCoversPkByName.put("t1", false);
+        CdcProbeResult.Check identity = check(probeOneTable(),
+                CdcProbeResult.PG_REPLICA_IDENTITY);
+        assertThat(identity.isPassed()).isFalse();
+        assertThat(identity.getDetail()).contains("public.t1");
     }
 
     /**

@@ -755,12 +755,18 @@ public class ConfigImportService {
             requirePresent(task.targetDbId());
             requireTarget(task.targetKind(), task.targetDbId(), databaseIds, kafkaIds);
             require(batchIds, task.batchId());
-            if ((task.targetKind() == null || task.targetKind() == EtlTargetKind.JDBC)
-                    && databaseTypes.get(task.targetDbId()) == DatabaseType.IOTDB
-                    && (task.writeMode() == null || task.writeMode() != EtlWriteMode.APPEND)) {
-                // A package can hand-edit a mode the UI/save path refuses; importing such a
-                // task would only create an IoTDB target that fails on every run.
-                throw new ConfigPackageException("error.etl.iotdb.writeMode");
+            if (task.targetKind() == null || task.targetKind() == EtlTargetKind.JDBC) {
+                DatabaseType targetType = databaseTypes.get(task.targetDbId());
+                EtlWriteMode mode = task.writeMode() == null
+                        ? EtlWriteMode.OVERWRITE : task.writeMode();
+                if (targetType == DatabaseType.IOTDB && mode != EtlWriteMode.APPEND) {
+                    // A package can hand-edit a mode the UI/save path refuses; importing
+                    // such a task would only create one that fails on every run.
+                    throw new ConfigPackageException("error.etl.iotdb.writeMode");
+                }
+                if (targetType == DatabaseType.TDENGINE && mode == EtlWriteMode.UPSERT) {
+                    throw new ConfigPackageException("error.etl.tdengine.upsert");
+                }
             }
         }
         for (ConfigPackageDtos.MigrationTaskDto task : content.migrationTasks()) {

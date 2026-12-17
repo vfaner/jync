@@ -841,6 +841,23 @@ class CdcEventStreamHandlerTest {
     }
 
     @Test
+    void rollbackToSavepointReleasesRolledBackRowsBudget() {
+        handler = new CdcEventStreamHandler(config, "app", supplier, new CdcRowMapper(), stats,
+                () -> "uuid:1-7", sink, null, 0L, new CdcTransactionBudget(4L, 0L));
+        tableMap(11L, "app", "orders");
+        write(11L, row(1L, "a")); // 1
+        query("SAVEPOINT s");     // + snapshot copy = 2
+        write(11L, row(2L, "b")); // 3
+        query("ROLLBACK TO SAVEPOINT s"); // rows 2 released: back to 2
+        write(11L, row(2L, "b2")); // 3
+        write(11L, row(3L, "c"));  // 4
+        xid(507L);
+
+        assertThat(sink.changes).hasSize(1);
+        assertThat(sink.changes.get(0).upserts()).hasSize(3);
+    }
+
+    @Test
     void replacingASavepointNameDoesNotLeakSnapshotBudget() {
         handler = new CdcEventStreamHandler(config, "app", supplier, new CdcRowMapper(), stats,
                 () -> "uuid:1-7", sink, null, 0L, new CdcTransactionBudget(2L, 0L));

@@ -161,6 +161,22 @@ class YstreamLcrAdapterTest {
     }
 
     @Test
+    void aFilteredOutTableSkipsColumnMapConversionButKeepsPosition() {
+        YstreamDmlInterface lcr = dml(DmlType.INSERT, YstreamColumns.EMPTY,
+                YstreamColumns.EMPTY, position(11L));
+        YStreamEvent event = YstreamLcrAdapter.toEvent(lcr,
+                (schema, table) -> false);
+
+        assertThat(event.kind()).isEqualTo(Kind.DML);
+        assertThat(event.schema()).isEqualTo("APP");
+        assertThat(event.table()).isEqualTo("ORDERS");
+        assertThat(event.newValues()).isNull();
+        assertThat(event.oldValues()).isNull();
+        assertThat(event.position()).isEqualTo(expected(11L));
+        org.mockito.Mockito.verify(lcr, org.mockito.Mockito.never()).getNewValues();
+    }
+
+    @Test
     void aDmlEventCarriesTheSourceCommitTimestamp() {
         // YStream 的 DML 带 getCurrentScn();它的 Timestamp 是源库写入该行的时刻,
         // 也是「延迟」唯一可信的来源。少了它,延迟只能拿处理时刻冒充,恒为 0。

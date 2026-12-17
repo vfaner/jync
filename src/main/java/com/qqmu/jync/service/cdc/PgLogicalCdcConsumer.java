@@ -1483,7 +1483,9 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         }
         Resolution resolved =
                 supplier.resolve(change.qualifiedTable);
-        if (resolved.binding != null && !resolved.describes(change)) {
+        boolean fullImageMatchesBinding = resolved.binding != null
+                && resolved.describes(change);
+        if (resolved.binding != null && !fullImageMatchesBinding) {
             // The slot stream carries no DDL (test_decoding emits row
             // changes only), so the row shape is the only signal that the
             // cached metadata went stale — typically a source ADD COLUMN
@@ -1495,6 +1497,17 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     change.qualifiedTable);
             CdcTableBinding stale = resolved.binding;
             resolved = supplier.refresh(change.qualifiedTable);
+            if (resolved.binding != null && !resolved.coversChangeValues(change)) {
+                // refresh() is cooled down to avoid metadata storms; returning the stale
+                // binding must never let the row through, or the new column's value is
+                // silently dropped until the cooldown expires. (Unchanged TOAST columns
+                // absent from the binding are not new columns and keep the partial path.)
+                stats.addSkippedUnsupported(1);
+                log.warn("PG binding for {} still does not match the change row shape after"
+                        + " a metadata refresh (source DDL in progress?); skipping this row",
+                        change.qualifiedTable);
+                return;
+            }
             // The refreshed binding is a NEW object, and the buffer keys
             // by binding identity: a DELETE of this key buffered earlier
             // in the same transaction would sit in its own bucket, the
@@ -1502,13 +1515,23 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             // deletes — that stale delete would run after the upsert and
             // remove a row the source still has. Re-key it first.
             tx.rebind(stale, resolved.binding);
+            // After a refresh only "every row column is known" was verified; the
+            // binding may still carry columns this older row omits.
+            fullImageMatchesBinding = false;
         }
         CdcTableBinding binding = resolved.binding;
         if (binding == null || !binding.isApplicable()) {
             stats.addUnsupportedTable(change.qualifiedTable);
             return;
         }
-        List<String> absent = resolved.absentColumns(change);
+        // A full INSERT/UPDATE image that exactly matched the binding carries every
+        // binding column by definition: skip the per-column containsKey scan on the hot
+        // path. DELETE (key subset) and unchanged-TOAST updates still verify explicitly.
+        List<String> absent = fullImageMatchesBinding
+                && change.op != PgTestDecodingParser.Op.DELETE
+                && change.unchangedColumns.isEmpty()
+                ? List.of()
+                : resolved.absentColumns(change);
         if (!absent.isEmpty()) {
             // The row is narrower than the binding the metadata still
             // describes — a tuple committed BEFORE a source ADD COLUMN
@@ -1531,6 +1554,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             // and fan-out/cache targets need complete rows — both keep
             // the old skip-and-count behaviour.
             boolean keyMoved = change.oldImage != null
+                    && containsAllKeys(change.oldImage, binding.pkNames())
                     && CdcPrimaryKey.changed(change.oldImage, change.row,
                             binding);
             if (!partialLobUpdates || keyMoved) {
@@ -1557,6 +1581,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             tx.upsert(binding, spiller().spill(binding, change.row));
             budget.add(change.row);
             if (change.oldImage != null
+                    && containsAllKeys(change.oldImage, binding.pkNames())
                     && CdcPrimaryKey.changed(change.oldImage, change.row, binding)) {
                 // The key moved: the new image cannot locate the old row,
                 // so delete it explicitly or it stays on the target forever.
@@ -1564,6 +1589,19 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 budget.add(change.oldImage);
             }
         }
+    }
+
+    /** Whether {@code row} carries every named key; avoids a KeySet allocation per row. */
+    private static boolean containsAllKeys(Map<String, Object> row, List<String> names) {
+        if (row instanceof CompactRow compact) {
+            for (String name : names) {
+                if (!compact.containsKey(name)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return row.keySet().containsAll(names);
     }
 
     /**
@@ -1865,6 +1903,18 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 // this line, so nothing is acknowledged and the retry replays the batch.
                 if (pendingSlotLsn != null) {
                     ctx.requireLease();
+                    if (!positionStore.flushDurably(projectId)) {
+                        // Never acknowledge a source position ahead of the durable resume
+                        // point: a crash or metadata-store conflict would leave the slot
+                        // confirmed past what cdc_position records. Leave the slot alone;
+                        // the next cycle replays from confirmed_flush (idempotent).
+                        log.warn("PG slot '{}' of project {} not advanced to {}: the local"
+                                + " position could not be persisted; will replay from the"
+                                + " slot's confirmed position",
+                                slotName, projectId, pendingSlotLsn);
+                        pendingSlotLsn = null;
+                        break;
+                    }
                     advanceSlot(conn, slotName, pendingSlotLsn);
                     pendingSlotLsn = null;
                 }
@@ -1912,8 +1962,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         // drain must not move the shared slot (or the stored position) — the
                         // takeover node may still need the WAL this would release.
                         ctx.requireLease();
-                        advanceSlot(conn, slotName, idleFlushLsn);
                         positionStore.advanceLsn(projectId, idleFlushLsn);
+                        if (!positionStore.flushDurably(projectId)) {
+                            throw new SQLException("the local CDC position could not be"
+                                    + " persisted before idle slot advance");
+                        }
+                        advanceSlot(conn, slotName, idleFlushLsn);
                         committedLsn = idleFlushLsn;
                         lastPositionLsn = idleFlushLsn;
                         stats.recordPositionLsn(idleFlushLsn);
@@ -2421,15 +2475,22 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             noteEmptyCommit(projectId, lsn);
         }
         if (running) {
-            // A stop may have closed the stream under us; the target commit and the local
-            // position above are already durable, and the missing feedback only means the
-            // next start replays from the older confirmed_flush (idempotent).
-            stream.applied(lsn);
-            // pgjdbc sends standby feedback on its status interval and does NOT send one
-            // on close. Each streaming cycle closes its connection, so without forcing a
-            // status update here a short cycle leaves confirmed_flush at the old LSN and
-            // the next connection replays the same batch forever.
-            stream.forceStatus();
+            if (positionStore.flushDurably(projectId)) {
+                // A stop may have closed the stream under us; the target commit and the
+                // local position above are already durable, and the missing feedback only
+                // means the next start replays from the older confirmed_flush (idempotent).
+                stream.applied(lsn);
+                // pgjdbc sends standby feedback on its status interval and does NOT send one
+                // on close. Each streaming cycle closes its connection, so without forcing a
+                // status update here a short cycle leaves confirmed_flush at the old LSN and
+                // the next connection replays the same batch forever.
+                stream.forceStatus();
+            } else {
+                // Keep confirmed_flush behind the durable local position; the next cycle
+                // replays this batch and acknowledges once the store recovers.
+                log.warn("PG streaming batch of project {} at {} not acknowledged: the local"
+                        + " position could not be persisted", projectId, lsn);
+            }
         }
         if (CdcBudgetEscalation.installed() != null) {
             // A batch landed: the retry allowance refills; the raised limit itself stays.
@@ -3633,11 +3694,25 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
          * and a dropped column. A DELETE under REPLICA IDENTITY DEFAULT carries the key
          * columns only, so it only has to be a subset.
          */
+        /** Every value-present column of the change is known to the binding. */
+        boolean coversChangeValues(PgTestDecodingParser.ParsedChange change) {
+            if (binding == null) {
+                return false;
+            }
+            if (change.row instanceof CompactRow compact) {
+                return compact.hasOnlyKeysIn(columns);
+            }
+            return columns.containsAll(change.row.keySet());
+        }
+
         boolean describes(PgTestDecodingParser.ParsedChange change) {
             if (binding == null) {
                 return true;
             }
             if (change.op == PgTestDecodingParser.Op.DELETE) {
+                if (change.row instanceof CompactRow compact) {
+                    return compact.hasOnlyKeysIn(columns);
+                }
                 return columns.containsAll(change.row.keySet());
             }
             if (change.op == PgTestDecodingParser.Op.UPDATE
@@ -3647,6 +3722,9 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 java.util.Set<String> seen = new java.util.HashSet<>(change.row.keySet());
                 seen.addAll(change.unchangedColumns);
                 return columns.equals(seen);
+            }
+            if (change.row instanceof CompactRow compact) {
+                return compact.hasSameKeysAs(columns);
             }
             return columns.equals(change.row.keySet());
         }

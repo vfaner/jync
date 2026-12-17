@@ -184,6 +184,12 @@ final class JdbcEtlSourceCursor implements EtlSourceCursor {
                 // through getObject is what keeps the copy path equal to the sync path.
                 return JdbcRowMapper.readValue(resultSet, oneBasedIndex, column.jdbcType(),
                         column.typeName(), sourceType);
+            case Types.BIT:
+                // PostgreSQL bit(n) arrives as a driver-private PGobject and MySQL
+                // TINYINT(1) is reported as BIT, where getObject collapses 2..127 to
+                // true. The shared reader decodes both the same way the sync path does.
+                return JdbcRowMapper.readValue(resultSet, oneBasedIndex, column.jdbcType(),
+                        column.typeName(), sourceType);
             case Types.TIME:
             case Types.TIME_WITH_TIMEZONE:
                 return timeValue(oneBasedIndex);

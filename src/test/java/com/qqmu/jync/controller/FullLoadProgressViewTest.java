@@ -366,7 +366,7 @@ class FullLoadProgressViewTest {
         assertThat(html).contains("Incremental state");
         assertThat(html).contains("Running");
         assertThat(html).contains("Paused");
-        assertThat(html).contains("Limited");
+        assertThat(html).contains("Partial sync");
         assertThat(html).contains("data-role=\"row-count-row\"");
         assertThat(html).contains("data-object=\"TODO\"");
         // Both lists filter in the browser: the table by name/incremental state, the

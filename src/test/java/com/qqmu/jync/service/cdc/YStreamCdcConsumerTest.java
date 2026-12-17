@@ -539,6 +539,35 @@ class YStreamCdcConsumerTest {
         verify(positionStore, never()).advanceLsn(any(), anyString());
     }
 
+    /**
+     * A source retry loop (SAVEPOINT → failed UPSERT → ROLLBACK TO → retry) must not keep
+     * the discarded rows' budget charge: that would park a healthy transaction once the
+     * loop count crossed maxTransactionRows even though the heap held only the base row
+     * plus one snapshot copy.
+     */
+    @Test
+    void repeatedRollbackToSavepointReleasesDiscardedRowBudget() throws Exception {
+        SyncProperties small = new SyncProperties();
+        small.getCdc().setMaxTransactionRows(4);
+        small.getCdc().getYstream().setGroupCommit(false);
+        YStreamCdcConsumer budgeted = new YStreamCdcConsumer(project(), lock, ctx,
+                positionStore, baselineService, taskStore, mock(SyncStateWriter.class),
+                dataSourceManager, new CdcRuntimeStats(), small, clientFactory, lifecycle,
+                conn -> new FakeOps(serviceAdded));
+
+        budgeted.handle(YStreamEvent.begin(pos(1)));
+        budgeted.handle(insert("ORDERS", row(1, "kept"), pos(1)));       // 1 row
+        budgeted.handle(YStreamEvent.savepoint(100L, pos(2)));           // +1 snapshot = 2
+        for (int i = 0; i < 10; i++) {
+            budgeted.handle(insert("ORDERS", row(2, "retry"), pos(3))); // 3
+            budgeted.handle(YStreamEvent.rollbackToSavepoint(100L, pos(4))); // back to 2
+        }
+        budgeted.handle(YStreamEvent.commit(pos(5)));
+
+        assertThat(count("1=1")).isEqualTo(1);
+        assertThat(count("id=1")).isEqualTo(1);
+    }
+
     @Test
     void groupCommitFoldsTwoSourceTransactionsIntoOneTargetCommit() throws Exception {
         SyncProperties grouped = new SyncProperties();

@@ -397,6 +397,15 @@ class PgTestDecodingParserTest {
         assertThat(line.change.isSkipped()).isFalse();
         assertThat(line.change.unchangedColumns).containsExactly("body");
         assertThat(line.change.oldImage).containsOnlyKeys("id");
+        // Old image carries the placeholder while the new tuple is inline (e.g. FULL
+        // identity UPDATE that materialised the TOASTed column): the sentinel must still
+        // be stripped from the old image, not only from the new row.
+        PgTestDecodingParser.SlotLine inline = parser.parse(
+                "table public.t: UPDATE: old-key: id[bigint]:1"
+                        + " body[text]:unchanged-toast-datum"
+                        + " new-tuple: id[bigint]:1 body[text]:'inline'");
+        assertThat(inline.change.oldImage).containsOnlyKeys("id");
+        assertThat(inline.change.row).containsEntry("body", "inline");
     }
 
     @Test

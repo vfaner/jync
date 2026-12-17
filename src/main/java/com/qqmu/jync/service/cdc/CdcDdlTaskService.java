@@ -894,9 +894,19 @@ public class CdcDdlTaskService {
         return true;
     }
 
+    /** Precompiled word matchers: the hot DDL classifier checked eight words per ADD clause. */
+    private static final Map<String, Pattern> WORD_PATTERNS = java.util.stream.Stream.of(
+                    "NOT", "NULL", "PRIMARY", "UNIQUE", "AUTO_INCREMENT", "GENERATED",
+                    "REFERENCES", "CHECK")
+            .collect(java.util.stream.Collectors.toUnmodifiableMap(word -> word,
+                    word -> Pattern.compile("\\b" + word + "\\b", Pattern.CASE_INSENSITIVE)));
+
     private static boolean containsWord(String text, String word) {
-        return java.util.regex.Pattern.compile("\\b" + word + "\\b",
-                java.util.regex.Pattern.CASE_INSENSITIVE).matcher(text).find();
+        Pattern pattern = WORD_PATTERNS.get(word);
+        if (pattern == null) {
+            pattern = Pattern.compile("\\b" + word + "\\b", Pattern.CASE_INSENSITIVE);
+        }
+        return pattern.matcher(text).find();
     }
 
     /**

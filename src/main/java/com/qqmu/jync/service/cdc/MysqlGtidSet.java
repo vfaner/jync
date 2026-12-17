@@ -45,7 +45,8 @@ final class MysqlGtidSet {
                 // Legacy tag-first spelling accepted by the binlog connector.
                 uuidIndex = 1;
             }
-            if (pieces.length < uuidIndex + 2) {
+            if (pieces.length < uuidIndex + 2
+                    || !UUID_FORMAT.matcher(pieces[uuidIndex]).matches()) {
                 throw new IllegalArgumentException("invalid GTID set");
             }
             String uuid = pieces[uuidIndex].toLowerCase(Locale.ROOT);

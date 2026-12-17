@@ -75,11 +75,14 @@
                 <input type="radio" name="captureStrategy" value="LOGMINER_CDC"
                        th:checked="${sel == 'LOGMINER_CDC'}">
                 <span class="strategy-name">
-                    <span th:text="#{project.strategy.logminer.name}">LogMiner CDC</span>
+                    <span th:text="${isDmSource} ? #{project.strategy.logminer.dm.name}
+                                                   : #{project.strategy.logminer.oracle.name}">LogMiner CDC</span>
                     <em class="badge-recommend" th:if="${cdcProbePassed and sel == 'LOGMINER_CDC'}"
                         th:text="#{project.strategy.cdc.recommended}">recommended</em>
                 </span>
-                <span class="strategy-desc" th:text="#{project.strategy.logminer.desc}">desc</span>
+                <span class="strategy-desc"
+                      th:text="${isDmSource} ? #{project.strategy.logminer.dm.desc}
+                                             : #{project.strategy.logminer.oracle.desc}">desc</span>
                 <span class="strategy-missing" th:if="${cdcProbe != null and !cdcProbePassed and sel == 'LOGMINER_CDC'}">
                     <span th:text="#{project.strategy.cdc.missing}">missing</span>
                     <ul>

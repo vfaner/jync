@@ -860,11 +860,19 @@ public class EtlBatchService {
             Ownership.requireReferenceable(target.getOwnerUsername(), target.getName(), actor);
         }
         List<EtlTask> originalMembers = taskRepository.findByBatchIdOrderByIdAsc(batchId);
-        if (target != null && target.effectiveType() == DatabaseType.IOTDB) {
-            // Member modes are copied verbatim; a non-APPEND member would make an IoTDB copy
-            // that save/import can never run. Refuse before creating the batch row.
+        if (target != null) {
+            // Member modes are copied verbatim; validate them against the new target's
+            // supported modes before creating the batch row (otherwise the clone can be
+            // saved but can never run).
+            boolean iotdb = target.effectiveType() == DatabaseType.IOTDB;
+            boolean tdengine = target.effectiveType() == DatabaseType.TDENGINE;
             for (EtlTask member : originalMembers) {
-                IotdbTargetAdapter.requireSupportedWriteMode(member.getWriteModeOrDefault());
+                EtlWriteMode memberMode = member.getWriteModeOrDefault();
+                if (iotdb) {
+                    IotdbTargetAdapter.requireSupportedWriteMode(memberMode);
+                } else if (tdengine && memberMode == EtlWriteMode.UPSERT) {
+                    throw new IllegalArgumentException("error.etl.tdengine.upsert");
+                }
             }
         }
 

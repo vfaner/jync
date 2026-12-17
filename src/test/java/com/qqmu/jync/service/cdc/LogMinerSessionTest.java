@@ -766,6 +766,26 @@ class LogMinerSessionTest {
     }
 
     @Test
+    void aSelectionLargerThanOracleInListLimitIsSplitIntoOrChunks() {
+        java.util.List<String> tables = new java.util.ArrayList<>();
+        for (int i = 0; i < 1_801; i++) {
+            tables.add("t" + i);
+        }
+        LogMinerSession.ContentsFilter filter =
+                new LogMinerSession.ContentsFilter("app", tables);
+
+        String sql = LogMinerSession.contentsQuery(23, false, filter);
+
+        assertThat(sql)
+                .contains("AND (UPPER(TABLE_NAME) IN (")
+                .contains(" OR UPPER(TABLE_NAME) IN (")
+                .contains("ORDER BY CSCN, RS_ID");
+        long placeholders = sql.chars().filter(c -> c == '?').count();
+        // 1 CSCN start bind + 1 owner bind + 1801 table binds
+        assertThat(placeholders).isEqualTo(1 + 1 + 1_801);
+    }
+
+    @Test
     void theFilterValuesAreBoundInSqlOrder() throws SQLException {
         Connection conn = mock(Connection.class);
         MiningDialect dialect = mock(MiningDialect.class);

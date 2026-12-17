@@ -377,9 +377,11 @@ public class EtlWorkflowRunner {
         // node), so the request has to be shared — a JVM-local set alone would leave that
         // node's waiting branches running and finish the run FAILED instead of CANCELED.
         runs.requestCancel(runId, EtlWorkflowRunStatus.RUNNING, Instant.now());
-        if (active.containsKey(run.getWorkflowId())) {
-            // Only a coordinator on this node will ever consume (and remove) the local set;
-            // a cross-node cancel is carried by the metadata marker above.
+        if (runId.equals(active.get(run.getWorkflowId()))) {
+            // Only a coordinator for this exact run on this node will ever consume (and
+            // remove) the local set; a cross-node cancel is carried by the metadata marker
+            // above. An older orphan RUNNING row must not add an id that no local
+            // coordinator will ever remove.
             cancelRequested.add(runId);
         }
         for (EtlWorkflowNodeRun nodeRun : nodeRuns.findByRunIdOrderByIdAsc(runId)) {

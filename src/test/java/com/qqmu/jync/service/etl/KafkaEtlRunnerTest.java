@@ -125,6 +125,44 @@ class KafkaEtlRunnerTest {
     }
 
     @Test
+    void aCanceledRunDoesNotCountFailedAsyncSendsAsWritten() throws Exception {
+        EtlTask task = task(EtlWriteMode.UPSERT);
+        DatabaseConfig source = source();
+        KafkaTarget target = target("etl.orders");
+        when(kafkaTargets.find(10L)).thenReturn(Optional.of(target));
+
+        EtlSource etlSource = mock(EtlSource.class);
+        EtlSourceCursor cursor = mock(EtlSourceCursor.class);
+        when(sourceFactory.open(eq(source), any())).thenReturn(etlSource);
+        when(etlSource.query(any(), any())).thenReturn(cursor);
+        when(cursor.columns()).thenReturn(List.of(
+                new EtlSourceColumn("id", Types.INTEGER, "INTEGER", null, null, false),
+                new EtlSourceColumn("name", Types.VARCHAR, "VARCHAR", 64, null, true)));
+        when(cursor.next()).thenReturn(true, true, false);
+        when(cursor.getObject(1)).thenReturn(7, 8);
+        when(cursor.getObject(2)).thenReturn("widget", "gadget");
+
+        @SuppressWarnings("unchecked")
+        Producer<String, String> producer = mock(Producer.class);
+        when(kafkaClients.producer(target)).thenReturn(producer);
+        EtlRunControl control = new EtlRunControl(0L);
+        EtlRunControl.Handle handle = control.registerTask(9L, null);
+        when(producer.send(any(), any())).thenAnswer(invocation -> {
+            org.apache.kafka.clients.producer.Callback callback = invocation.getArgument(1);
+            callback.onCompletion(null, new RuntimeException("broker disk full"));
+            control.cancelTask(9L);
+            return null;
+        });
+
+        EtlRunResult result = runner.run(task, source, 10L,
+                mock(EtlConnectionProvider.class), null, handle);
+
+        assertThat(result.canceled()).isTrue();
+        assertThat(result.rowsRead()).isEqualTo(1);
+        assertThat(result.rowsWritten()).isZero();
+    }
+
+    @Test
     void aDatabaseOnlyWriteModeNeverOpensTheSource() throws Exception {
         EtlTask task = task(EtlWriteMode.OVERWRITE);
         when(kafkaTargets.find(10L)).thenReturn(Optional.of(target("etl.orders")));

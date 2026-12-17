@@ -123,6 +123,8 @@ public class KafkaEtlRunner {
                 byte[] taskHeader = String.valueOf(taskId(resolved))
                         .getBytes(StandardCharsets.UTF_8);
                 AtomicReference<Exception> failure = new AtomicReference<>();
+                boolean canceledRun = false;
+                String cancelReason = null;
                 stage = EtlRunResult.Side.TARGET;
                 try {
                 while (cursor.next()) {
@@ -131,8 +133,9 @@ public class KafkaEtlRunner {
                                 "ETL lease lost; another node took this task over");
                     }
                     if (control != null && control.isCancelled()) {
-                        return EtlRunResult.canceled(rowsRead, rowsWritten,
-                                control.cancelReason());
+                        canceledRun = true;
+                        cancelReason = control.cancelReason();
+                        break;
                     }
                     rowsRead++;
                     Map<String, Object> row = new LinkedHashMap<>();
@@ -179,6 +182,10 @@ public class KafkaEtlRunner {
                     } catch (RuntimeException flushFailure) {
                         failure.compareAndSet(null, flushFailure);
                     }
+                }
+                if (canceledRun) {
+                    return EtlRunResult.canceled(rowsRead, landed(rowsWritten, sendFailures),
+                            cancelReason);
                 }
                 Exception error = failure.get();
                 if (error != null) {
@@ -267,8 +274,8 @@ public class KafkaEtlRunner {
                         // Settle in-flight deliveries before reporting: callbacks firing
                         // after the result would mutate counters the caller already read.
                         awaitInFlight(inFlight);
-                        return EtlRunResult.canceled(rowsRead, rowsWritten,
-                                control.cancelReason());
+                        return EtlRunResult.canceled(rowsRead,
+                                landed(rowsWritten, sendFailures), control.cancelReason());
                     }
                     rowsRead++;
                     Map<String, Object> row = new LinkedHashMap<>();

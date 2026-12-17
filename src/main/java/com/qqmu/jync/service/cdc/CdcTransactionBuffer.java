@@ -321,6 +321,45 @@ final class CdcTransactionBuffer {
         }
     }
 
+    /**
+     * Counts rows currently buffered that the target snapshot does not hold (by identity)
+     * and estimates their heap bytes. ROLLBACK TO SAVEPOINT drops them from the buffer;
+     * callers release their transaction-budget charge so a retry loop cannot trip the cap.
+     */
+    long[] discardedAgainst(CdcTransactionBuffer snapshot) {
+        java.util.IdentityHashMap<Map<String, Object>, Boolean> kept =
+                new java.util.IdentityHashMap<>();
+        for (Map<List<Object>, Map<String, Object>> rows : snapshot.upserts.values()) {
+            for (Map<String, Object> row : rows.values()) {
+                kept.put(row, Boolean.TRUE);
+            }
+        }
+        for (Map<List<Object>, Map<String, Object>> rows : snapshot.deletes.values()) {
+            for (Map<String, Object> row : rows.values()) {
+                kept.put(row, Boolean.TRUE);
+            }
+        }
+        long removedRows = 0;
+        long removedBytes = 0;
+        for (Map<List<Object>, Map<String, Object>> rows : upserts.values()) {
+            for (Map<String, Object> row : rows.values()) {
+                if (!kept.containsKey(row)) {
+                    removedRows++;
+                    removedBytes += CdcTransactionBudget.estimateBytes(row);
+                }
+            }
+        }
+        for (Map<List<Object>, Map<String, Object>> rows : deletes.values()) {
+            for (Map<String, Object> row : rows.values()) {
+                if (!kept.containsKey(row)) {
+                    removedRows++;
+                    removedBytes += CdcTransactionBudget.estimateBytes(row);
+                }
+            }
+        }
+        return new long[]{removedRows, removedBytes};
+    }
+
     /** @see #mergeFrom(CdcTransactionBuffer) */
     /** Replaces this buffer's contents with {@code snapshot}'s (which stays untouched). */
     void restoreFrom(CdcTransactionBuffer snapshot) {

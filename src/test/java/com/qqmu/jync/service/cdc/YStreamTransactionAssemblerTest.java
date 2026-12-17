@@ -227,4 +227,61 @@ class YStreamTransactionAssemblerTest {
         assertThat(assembler.take().upserts().get(binding))
                 .extracting(r -> r.get("ID")).containsExactly(1);
     }
+
+    @Test
+    void rollingBackReleasesTheYoungerSavepointSnapshotRows() {
+        assembler.begin();
+        assembler.upsert(binding, row(1, "before"));
+        assembler.savepoint(100L);
+        assembler.upsert(binding, row(2, "after-sp1"));
+        assembler.savepoint(200L);
+        assembler.upsert(binding, row(3, "after-sp2"));
+
+        assertThat(assembler.rollbackToSavepoint(100L)).isEqualTo(2);
+        assertThat(assembler.take().upserts().get(binding))
+                .extracting(r -> r.get("ID")).containsExactly(1);
+    }
+
+    @Test
+    void rollbackToSavepointReportsTheBufferedRowsItDiscarded() {
+        assembler.begin();
+        assembler.upsert(binding, row(1, "kept"));
+        assembler.savepoint(100L);
+        assembler.upsert(binding, row(2, "dropped"));
+        assembler.upsert(binding, row(3, "dropped too"));
+
+        YStreamTransactionAssembler.Rollback rollback = assembler.rollbackToSavepointDetailed(100L);
+
+        assertThat(rollback.snapshotRows()).isZero();
+        assertThat(rollback.bufferedRows()).isEqualTo(2);
+        assertThat(rollback.bufferedBytes()).isGreaterThan(0L);
+        assertThat(assembler.take().upserts().get(binding))
+                .extracting(r -> r.get("ID")).containsExactly(1);
+    }
+
+    @Test
+    void rollbackReportsBothYoungerSnapshotsAndDiscardedBufferedRows() {
+        assembler.begin();
+        assembler.upsert(binding, row(1, "a"));
+        assembler.savepoint(100L);       // snapshot holds 1
+        assembler.upsert(binding, row(2, "b"));
+        assembler.savepoint(200L);       // snapshot holds 2, now unreachable
+        assembler.upsert(binding, row(3, "c"));
+
+        YStreamTransactionAssembler.Rollback rollback = assembler.rollbackToSavepointDetailed(100L);
+
+        assertThat(rollback.snapshotRows()).isEqualTo(2);
+        // current buffer has rows {1,2,3}; target snapshot keeps only row 1 by identity
+        assertThat(rollback.bufferedRows()).isEqualTo(2);
+    }
+
+    @Test
+    void rollingBackToAnUnknownSsnIsFatal() {
+        assembler.begin();
+        assembler.savepoint(100L);
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> assembler.rollbackToSavepoint(999L))
+                .isInstanceOf(YStreamFatalException.class)
+                .hasMessageContaining("ROLLBACK TO SAVEPOINT");
+    }
 }

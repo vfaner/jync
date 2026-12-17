@@ -179,6 +179,57 @@ final class CompactRow extends AbstractMap<String, Object> {
         return overflow;
     }
 
+    /**
+     * Direct array scan for {@link AbstractMap#containsValue(Object)}, which otherwise
+     * iterates {@link #entrySet()} and allocates an entry object per column. Parsers call
+     * this once per decoded row.
+     */
+    @Override
+    public boolean containsValue(Object value) {
+        for (int i = 0; i < values.length; i++) {
+            Object candidate = values[i];
+            if (candidate != ABSENT && java.util.Objects.equals(candidate, value)) {
+                return true;
+            }
+        }
+        if (overflow != null) {
+            for (Object candidate : overflow.values()) {
+                if (java.util.Objects.equals(candidate, value)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** True when every present column name belongs to {@code allowed}. No iterator alloc. */
+    boolean hasOnlyKeysIn(Set<String> allowed) {
+        if (allowed == null) {
+            return size() == 0;
+        }
+        if (size() > allowed.size()) {
+            return false;
+        }
+        for (int i = 0; i < values.length; i++) {
+            if (values[i] != ABSENT && !allowed.contains(schema.names[i])) {
+                return false;
+            }
+        }
+        if (overflow != null) {
+            for (String key : overflow.keySet()) {
+                if (!allowed.contains(key)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** True when this row carries exactly the column names in {@code expected}. */
+    boolean hasSameKeysAs(Set<String> expected) {
+        return expected != null && size() == expected.size() && hasOnlyKeysIn(expected);
+    }
+
     @Override
     public Set<String> keySet() {
         return new KeySet();

@@ -496,6 +496,32 @@ class CdcFailureClassifierTest {
     }
 
     @Test
+    void transientOracleErrorWinsOverTheArchiveWrapper() {
+        // A dropped connection during ADD_LOGFILE is wrapped with the archive wording;
+        // it must retry, not park as PURGED.
+        java.sql.SQLException wrapped = new java.sql.SQLException(
+                "LogMiner cannot add archive file '/arch/1.log' (missing, deleted or not"
+                        + " locally accessible on the source)",
+                new java.sql.SQLException("ORA-03113: end-of-file on communication channel"));
+        assertThat(CdcFailureClassifier.classify(wrapped))
+                .isEqualTo(CdcFailureClassifier.Kind.TRANSIENT);
+        assertThat(CdcFailureClassifier.classify(new java.sql.SQLException(
+                "LogMiner cannot read open transactions before advancing",
+                new java.sql.SQLException("ORA-01555: snapshot too old"))))
+                .isEqualTo(CdcFailureClassifier.Kind.TRANSIENT);
+    }
+
+    @Test
+    void describeKeepsTheOuterWrapperContext() {
+        java.sql.SQLException wrapped = new java.sql.SQLException(
+                "LogMiner cannot add archive file '/arch/1.log'",
+                new java.sql.SQLException("ORA-00308: cannot open archived log"));
+        assertThat(CdcFailureClassifier.describe(wrapped))
+                .contains("LogMiner cannot add archive file '/arch/1.log'")
+                .contains("ORA-00308");
+    }
+
+    @Test
     void aBinaryBindFormatFailureDescribesTheGaussDbRemedy() {
         String described = CdcFailureClassifier.describe(new java.sql.SQLException(
                 "ERROR: incorrect binary data format in bind parameter 1"));

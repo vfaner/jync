@@ -1038,7 +1038,8 @@ public class CdcBaselineService {
 
     private static String existingCdcRole(Connection conn) throws SQLException {
         try (Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery("SELECT TOP 1 role_name FROM cdc.change_tables")) {
+             ResultSet rs = st.executeQuery("SELECT TOP 1 role_name FROM cdc.change_tables"
+                     + " WHERE role_name IS NOT NULL AND role_name <> ''")) {
             return rs.next() ? rs.getString(1) : null;
         }
     }

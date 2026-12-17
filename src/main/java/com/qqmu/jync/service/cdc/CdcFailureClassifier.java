@@ -61,6 +61,12 @@ public final class CdcFailureClassifier {
         if (hasTargetTableMissingCause(t)) {
             return Kind.TARGET_TABLE_MISSING;
         }
+        // Transient connection loss / Oracle snapshot-too-old must win over our own wrapper
+        // wording: a dropped source connection during ADD_LOGFILE or V$TRANSACTION has a
+        // generic "LogMiner cannot ..." wrapper that would otherwise park as PURGED/AUTH.
+        if (isTargetConnectivity(t) || hasTransientOracleFailure(t)) {
+            return Kind.TRANSIENT;
+        }
         // Authentication/permission causes are checked before any outer wrapper. LogMiner's
         // ADD_LOGFILE wrapper says "LogMiner cannot add archive file" for every failure; a
         // missing EXECUTE grant (ORA-01031) would otherwise be parked as an archive purge and
@@ -278,6 +284,22 @@ public final class CdcFailureClassifier {
         return Kind.TRANSIENT;
     }
 
+    /** Oracle codes whose remedy is a reconnect/session retry, never a permanent park. */
+    private static boolean hasTransientOracleFailure(Throwable t) {
+        for (Throwable c = t; c != null; c = c.getCause() == c ? null : c.getCause()) {
+            String message = c.getMessage() == null
+                    ? "" : c.getMessage().toLowerCase(Locale.ROOT);
+            if (message.contains("ora-01555") || message.contains("ora-00060")
+                    || message.contains("ora-01013") || message.contains("ora-03113")
+                    || message.contains("ora-03114") || message.contains("ora-03135")
+                    || message.contains("ora-12541") || message.contains("ora-12571")
+                    || message.contains("ora-12514")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean hasTargetTableMissingCause(Throwable t) {
         String marker = CdcTargetTableMissingException.PREFIX.toLowerCase(Locale.ROOT);
         for (Throwable c = t; c != null; c = c.getCause() == c ? null : c.getCause()) {
@@ -406,13 +428,24 @@ public final class CdcFailureClassifier {
         return false;
     }
 
-    /** Root-cause message, capped for storage in sync_task.last_sync_result and UI display. */
+    /**
+     * Actionable message, capped for storage in sync_task.last_sync_result and UI display.
+     * Keeps an outer wrapper's context (archive path, SCN, YStream remedy) instead of
+     * throwing it away in favour of the deepest driver exception; the root text is appended
+     * only when the wrapper did not already include it.
+     */
     public static String describe(Throwable t) {
         Throwable root = t;
         while (root.getCause() != null && root.getCause() != root) {
             root = root.getCause();
         }
-        String message = root.getMessage() != null ? root.getMessage() : root.getClass().getName();
+        String rootMessage = root.getMessage() != null ? root.getMessage()
+                : root.getClass().getName();
+        String outer = t.getMessage();
+        String message = rootMessage;
+        if (outer != null && !outer.isBlank() && !outer.equals(rootMessage)) {
+            message = outer.contains(rootMessage) ? outer : outer + " — " + rootMessage;
+        }
         String trimmed = message.length() > 500 ? message.substring(0, 500) + "…" : message;
         // The classifier has no target product to hand; the hint names GaussDB conditionally.
         return trimmed + com.qqmu.jync.util.JdbcErrorAdvice.hintFor(trimmed, null);

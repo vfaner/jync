@@ -112,6 +112,7 @@ class PgLogicalCdcConsumerFailureEscalationTest {
         when(source.createStatement()).thenReturn(slotStmt);
 
         positionStore = mock(CdcPositionStore.class);
+        when(positionStore.flushDurably(anyLong())).thenReturn(true);
         CdcPosition anchored = mock(CdcPosition.class);
         when(anchored.getLsn()).thenReturn("0/1000");
         when(anchored.isBaselineDone()).thenReturn(true);

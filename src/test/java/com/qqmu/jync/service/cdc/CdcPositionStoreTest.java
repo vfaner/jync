@@ -633,6 +633,30 @@ class CdcPositionStoreTest {
     }
 
     @Test
+    void aMissingPositionRowIsNotReportedAsDurable() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        CdcPositionStore throttled = new CdcPositionStore(repository, 10_000L, now::get);
+        when(repository.findByProjectId(1L)).thenReturn(Optional.empty());
+
+        throttled.advance(1L, "mysql-bin.000007", 200L, null);
+
+        assertThat(throttled.flushDurably(1L)).isFalse();
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void anUnreadablePositionRowIsNotReportedAsDurable() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        CdcPositionStore throttled = new CdcPositionStore(repository, 10_000L, now::get);
+        when(repository.findByProjectId(1L)).thenThrow(new RuntimeException("metadata store down"));
+
+        throttled.advance(1L, "mysql-bin.000007", 200L, null);
+
+        assertThat(throttled.flushDurably(1L)).isFalse();
+        verify(repository, never()).save(any());
+    }
+
+    @Test
     void aCommitTimeFailureLeavesTheBufferDirtyForTheNextDurableFlush() {
         AtomicLong now = new AtomicLong(1_000_000L);
         // Long throttle: the advance below only buffers; flushDurably drives the write.

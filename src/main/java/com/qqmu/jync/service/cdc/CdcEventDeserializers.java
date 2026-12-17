@@ -21,7 +21,6 @@ import com.github.shyiko.mysql.binlog.event.WriteRowsEventData;
 import com.github.shyiko.mysql.binlog.event.deserialization.AbstractRowsEventDataDeserializer;
 import com.github.shyiko.mysql.binlog.event.deserialization.AnnotateRowsEventDataDeserializer;
 import com.github.shyiko.mysql.binlog.event.deserialization.BinlogCheckpointEventDataDeserializer;
-import com.github.shyiko.mysql.binlog.event.deserialization.DeleteRowsEventDataDeserializer;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDataDeserializer;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDeserializer;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventHeaderV4Deserializer;
@@ -35,11 +34,8 @@ import com.github.shyiko.mysql.binlog.event.deserialization.NullEventDataDeseria
 import com.github.shyiko.mysql.binlog.event.deserialization.PreviousGtidSetDeserializer;
 import com.github.shyiko.mysql.binlog.event.deserialization.QueryEventDataDeserializer;
 import com.github.shyiko.mysql.binlog.event.deserialization.RotateEventDataDeserializer;
-import com.github.shyiko.mysql.binlog.event.deserialization.RowsQueryEventDataDeserializer;
 import com.github.shyiko.mysql.binlog.event.deserialization.TableMapEventDataDeserializer;
 import com.github.shyiko.mysql.binlog.event.deserialization.TransactionPayloadEventDataDeserializer;
-import com.github.shyiko.mysql.binlog.event.deserialization.UpdateRowsEventDataDeserializer;
-import com.github.shyiko.mysql.binlog.event.deserialization.WriteRowsEventDataDeserializer;
 import com.github.shyiko.mysql.binlog.event.deserialization.XAPrepareEventDataDeserializer;
 import com.github.shyiko.mysql.binlog.event.deserialization.XidEventDataDeserializer;
 import com.github.shyiko.mysql.binlog.io.ByteArrayInputStream;
@@ -212,7 +208,12 @@ final class CdcEventDeserializers {
         eventDataDeserializers.put(EventType.EXT_DELETE_ROWS,
                 new SignedTimeV2DeleteRows(tableMapEventByTableId, filter, filterState)
                         .setMayContainExtraInformation(true));
-        eventDataDeserializers.put(EventType.ROWS_QUERY, new RowsQueryEventDataDeserializer());
+        // ROWS_QUERY (binlog_rows_query_log_events=ON) carries the original SQL text
+        // for each row statement. Neither the connector's position logic nor Jync reads it;
+        // decoding it allocated a String per statement and decoded the whole payload. The
+        // default NullEventDataDeserializer leaves EventDeserializer's block skip to
+        // consume the bytes without allocation.
+        eventDataDeserializers.put(EventType.ROWS_QUERY, new NullEventDataDeserializer());
         eventDataDeserializers.put(EventType.GTID, new GtidEventDataDeserializer());
         eventDataDeserializers.put(EventType.GTID_TAGGED, new GtidTaggedEventDataDeserializer());
         eventDataDeserializers.put(EventType.PREVIOUS_GTIDS, new PreviousGtidSetDeserializer());

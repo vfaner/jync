@@ -38,15 +38,21 @@ import lombok.extern.slf4j.Slf4j;
 final class YstreamLcrAdapter implements YStreamClientAdapter {
 
     private final YstreamClientBoot<YstreamLcrInterface> client;
+    /** Optional table gate; false skips the expensive column-map conversion. */
+    private volatile java.util.function.BiPredicate<String, String> tableFilter;
 
     YstreamLcrAdapter(YstreamClientBoot<YstreamLcrInterface> client) {
         this.client = client;
     }
 
+    void setTableFilter(java.util.function.BiPredicate<String, String> filter) {
+        this.tableFilter = filter;
+    }
+
     @Override
     public YStreamEvent next() throws Exception {
         YstreamLcrInterface lcr = client.next();
-        return lcr == null ? null : toEvent(lcr);
+        return lcr == null ? null : toEvent(lcr, tableFilter);
     }
 
     @Override
@@ -73,18 +79,25 @@ final class YstreamLcrAdapter implements YStreamClientAdapter {
      * transient read failure that would retry the same row forever.
      */
     static YStreamEvent toEvent(YstreamLcrInterface lcr) {
+        return toEvent(lcr, null);
+    }
+
+    static YStreamEvent toEvent(YstreamLcrInterface lcr,
+                                java.util.function.BiPredicate<String, String> tableFilter) {
         if (lcr == null) {
             return null;
         }
         try {
-            return translate(lcr);
+            return translate(lcr, tableFilter);
         } catch (YstreamSqlException e) {
             throw YStreamFatalException.blocked(
                     "a column value of the stream could not be decoded", e);
         }
     }
 
-    private static YStreamEvent translate(YstreamLcrInterface lcr) throws YstreamSqlException {
+    private static YStreamEvent translate(YstreamLcrInterface lcr,
+                                          java.util.function.BiPredicate<String, String> tableFilter)
+            throws YstreamSqlException {
         YStreamPosition position = positionOf(lcr);
         LcrType type = lcr.getLcrType();
         if (type == null) {
@@ -108,7 +121,7 @@ final class YstreamLcrAdapter implements YStreamClientAdapter {
                 return YStreamEvent.xact(kind, position);
             }
             case YSTREAM_DML:
-                return dmlEvent((YstreamDmlInterface) lcr, position);
+                return dmlEvent((YstreamDmlInterface) lcr, position, tableFilter);
             case YSTREAM_DDL: {
                 YstreamDdlInterface ddl = (YstreamDdlInterface) lcr;
                 TableId table = ddl.getTableId();
@@ -146,7 +159,8 @@ final class YstreamLcrAdapter implements YStreamClientAdapter {
         }
     }
 
-    private static YStreamEvent dmlEvent(YstreamDmlInterface dml, YStreamPosition position)
+    private static YStreamEvent dmlEvent(YstreamDmlInterface dml, YStreamPosition position,
+                                          java.util.function.BiPredicate<String, String> tableFilter)
             throws YstreamSqlException {
         TableId table = dml.getTableId();
         String schema = table == null ? null : table.getSchema();
@@ -165,6 +179,13 @@ final class YstreamLcrAdapter implements YStreamClientAdapter {
             case DELETE -> Operation.DELETE;
             default -> null;
         };
+        if (tableFilter != null && !tableFilter.test(schema, name)) {
+            // A table left in the source service after it was unselected: the consumer
+            // ignores this event, so do not decode/allocate its column maps. Keep kind and
+            // position so the transaction boundary and last-seen position still advance.
+            return new YStreamEvent(Kind.DML, operation, schema, name, null, null,
+                    dml.hasChunkData(), position, 0L);
+        }
         return new YStreamEvent(Kind.DML, operation, schema, name,
                 values(dml.getNewValues()), values(dml.getOldValues()),
                 dml.hasChunkData(), position, sourceTimeMillis(dml));

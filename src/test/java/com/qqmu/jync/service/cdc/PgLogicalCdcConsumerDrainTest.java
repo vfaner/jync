@@ -166,6 +166,7 @@ class PgLogicalCdcConsumerDrainTest {
                 .build();
 
         positionStore = mock(CdcPositionStore.class);
+        when(positionStore.flushDurably(anyLong())).thenReturn(true);
         dataSourceManager = mock(DataSourceManager.class);
         when(dataSourceManager.getConnection(any())).thenReturn(source);
         properties = new SyncProperties();

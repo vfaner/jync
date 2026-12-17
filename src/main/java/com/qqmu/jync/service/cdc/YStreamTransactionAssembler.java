@@ -22,8 +22,8 @@ final class YStreamTransactionAssembler {
     private final CdcTransactionBuffer buffer = new CdcTransactionBuffer();
     private final Deque<Savepoint> savepoints = new ArrayDeque<>();
 
-    /** 一个 savepoint 快照及其 SSN；回滚按 SSN 匹配具体 savepoint。 */
-    private record Savepoint(long ssn, CdcTransactionBuffer snapshot) {
+    /** 一个 savepoint 快照及其 SSN；heldRows 用于回滚时退还预算。 */
+    private record Savepoint(long ssn, CdcTransactionBuffer snapshot, int heldRows) {
     }
 
     /**
@@ -59,8 +59,13 @@ final class YStreamTransactionAssembler {
 
     int savepoint(long ssn) {
         int heldRows = buffer.size();
-        savepoints.push(new Savepoint(ssn, buffer.copy()));
+        savepoints.push(new Savepoint(ssn, buffer.copy(), heldRows));
         return heldRows;
+    }
+
+    /** Budget released by a ROLLBACK TO SAVEPOINT. */
+    record Rollback(int snapshotRows, long bufferedRows, long bufferedBytes) {
+        static final Rollback NONE = new Rollback(0, 0L, 0L);
     }
 
     /** Restores the innermost savepoint; a stray rollback (no savepoint) is a no-op. */
@@ -69,28 +74,56 @@ final class YStreamTransactionAssembler {
     }
 
     /**
-     * Rolls back to the savepoint with the given SSN, discarding younger savepoints. A stack
-     * with no SSNs could only restore the most recent savepoint — a ROLLBACK TO an older one
-     * would restore the wrong snapshot and resurrect rolled-back rows.
+     * Rolls back to the savepoint with the given SSN, discarding younger savepoints.
+     *
+     * @return total copied-entry count whose snapshots are now unreachable so the caller
+     *         can release their transaction-budget charge
      */
-    void rollbackToSavepoint(long ssn) {
+    int rollbackToSavepoint(long ssn) {
+        return rollbackToSavepointDetailed(ssn).snapshotRows();
+    }
+
+    /**
+     * Rolls back to the savepoint with the given SSN, discarding younger savepoints. A
+     * missing SSN is fatal: silently keeping the buffer would commit rows the source rolled
+     * back. The returned counts cover both the younger snapshots that became unreachable
+     * and the buffered rows discarded by the restore, so the caller can release both
+     * transaction-budget charges.
+     */
+    Rollback rollbackToSavepointDetailed(long ssn) {
         if (ssn <= 0) {
             // No SSN available (runtime class without getSsn): restore the innermost
             // savepoint. Treating 0 as "older than every real SSN" popped the whole stack
             // and restored nothing, letting rolled-back rows commit.
             Savepoint top = savepoints.peekFirst();
-            if (top != null) {
-                buffer.restoreFrom(top.snapshot());
+            if (top == null) {
+                return Rollback.NONE;
             }
-            return;
+            long[] discarded = buffer.discardedAgainst(top.snapshot());
+            buffer.restoreFrom(top.snapshot());
+            return new Rollback(0, discarded[0], discarded[1]);
         }
+        boolean found = false;
+        for (Savepoint sp : savepoints) {
+            if (sp.ssn() == ssn) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            throw YStreamFatalException.blocked("ROLLBACK TO SAVEPOINT " + ssn
+                    + " did not match any savepoint seen in this transaction; refusing to"
+                    + " commit a buffer that may contain rolled-back rows — rebuild the"
+                    + " baseline or switch the project to polling capture");
+        }
+        int releasedRows = 0;
         while (!savepoints.isEmpty() && savepoints.peekFirst().ssn() > ssn) {
-            savepoints.pollFirst();
+            releasedRows += savepoints.pollFirst().heldRows();
         }
         Savepoint target = savepoints.peekFirst();
-        if (target != null) {
-            buffer.restoreFrom(target.snapshot());
-        }
+        long[] discarded = buffer.discardedAgainst(target.snapshot());
+        buffer.restoreFrom(target.snapshot());
+        return new Rollback(releasedRows, discarded[0], discarded[1]);
     }
 
     boolean isEmpty() {

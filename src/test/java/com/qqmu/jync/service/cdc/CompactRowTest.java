@@ -72,4 +72,24 @@ class CompactRowTest {
         row.clear();
         assertThat(row.isEmpty()).isTrue();
     }
+
+    @Test
+    void valuePresenceAndKeySetPredicatesCoverSchemaAndOverflowColumns() {
+        CompactRow row = new CompactRow.RowSchema(List.of("A", "B")).newRow();
+        row.put("A", "a");
+        row.put("EXTRA", null);
+
+        assertThat(row.containsValue(null)).isTrue();
+        assertThat(row.containsValue("a")).isTrue();
+        assertThat(row.containsValue("missing")).isFalse();
+        assertThat(row.hasOnlyKeysIn(java.util.Set.of("A", "EXTRA"))).isTrue();
+        assertThat(row.hasOnlyKeysIn(java.util.Set.of("A"))).isFalse();
+        assertThat(row.hasSameKeysAs(java.util.Set.of("A", "EXTRA"))).isTrue();
+        assertThat(row.hasSameKeysAs(java.util.Set.of("A"))).isFalse();
+        assertThat(row.hasSameKeysAs(java.util.Set.of("A", "B", "EXTRA"))).isFalse();
+
+        row.remove("EXTRA");
+        assertThat(row.containsValue(null)).isFalse();
+        assertThat(row.hasSameKeysAs(java.util.Set.of("A"))).isTrue();
+    }
 }

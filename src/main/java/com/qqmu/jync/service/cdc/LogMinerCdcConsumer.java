@@ -298,7 +298,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     stats.setLastError(null);
                     connectedAtNs.set(System.nanoTime());
                     drained = drain(session);
-                    if (!session.isIdle()
+                    if (session.activeTransactionKnown()
                             && session.activeTransactionFloorScn() == null
                             && resumeFloorScn != null
                             && running && !Thread.currentThread().isInterrupted()) {
@@ -722,7 +722,13 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                 // path and invalidates the cached binding for that table.
                 String rowOwner = row.segOwner;
                 if (rowOwner == null && "DDL".equals(row.operation)) {
-                    rowOwner = ctx.getSourceSchema();
+                    // DM reports SEG_OWNER NULL on DDL rows; take the schema from SQL_REDO's
+                    // qualified table head when present instead of assuming this project's
+                    // schema (another schema's same-named table would file a false task).
+                    String sqlOwner = CdcDdlTaskService.qualifiedSchema(
+                            row.sqlRedo == null ? "" : row.sqlRedo);
+                    rowOwner = sqlOwner == null || sqlOwner.isBlank()
+                            ? ctx.getSourceSchema() : sqlOwner;
                 }
                 if (!matchesProjectTable(rowOwner, row.tableName)) {
                     continue;
@@ -1090,6 +1096,8 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
      * rely on {@link #matchesProjectTable} for the table part instead of failing the query.
      */
     private static final int MAX_SQL_TABLE_FILTER = 900;
+    /** Maximum IN-list chunks OR'd into one predicate (7200 tables at 65 bind cap). */
+    private static final int MAX_SQL_TABLE_CHUNKS = 8;
 
     private volatile LogMinerSession.ContentsFilter cachedContentsFilter;
     private volatile String cachedFilterOwner;
@@ -1124,12 +1132,14 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
             if (selected.isEmpty()) {
                 // Explicit "sync none": drop every row before SQL_REDO is materialised.
                 rowTables = java.util.Set.of();
-            } else if (selected.size() <= MAX_SQL_TABLE_FILTER) {
+            } else if (selected.size() <= MAX_SQL_TABLE_FILTER * MAX_SQL_TABLE_CHUNKS) {
+                // Large selections are OR'd into multiple IN-list chunks by the query
+                // builder, so V$LOGMNR_CONTENTS filters them server-side instead of
+                // shipping every owner table's SQL_REDO across the wire.
                 tables = List.copyOf(selected);
             } else {
-                // Too many for Oracle's IN-list budget: the SQL keeps only the owner
-                // predicate, while the session drops unselected tables before merging or
-                // materialising their SQL_REDO fragments.
+                // Beyond safe SQL/bind limits: the SQL keeps only the owner predicate,
+                // while the session drops unselected tables before materialising SQL_REDO.
                 rowTables = java.util.Set.copyOf(selected);
             }
         }

@@ -140,7 +140,8 @@ public class LogMinerSession implements AutoCloseable {
      * commands, because no mining session was ever started.
      */
     static LogMinerSession idle(Connection source, long startScn, MiningDialect dialect) {
-        return new LogMinerSession(source, startScn, startScn, null, null, dialect);
+        return new LogMinerSession(source, startScn, startScn, null, null, dialect,
+                null, false);
     }
 
     /** Installs the client-side row pre-filter used when the SQL IN-list is capped. */
@@ -161,6 +162,11 @@ public class LogMinerSession implements AutoCloseable {
     /** Oldest open transaction start SCN, or null when there is none. */
     public Long activeTransactionFloorScn() {
         return activeTransactionFloorScn;
+    }
+
+    /** Whether V$TRANSACTION / V$TRX was actually read for this session. */
+    public boolean activeTransactionKnown() {
+        return activeTransactionKnown;
     }
 
     /** True for the DM "nothing archived yet" poll; no cursor was ever opened. */
@@ -227,17 +233,18 @@ public class LogMinerSession implements AutoCloseable {
             return out;                                 // idle session: nothing was mined
         }
         while (out.size() < maxRows && rows.next()) {
-            String rsId = rows.getString(1);
-            long csn = rows.getLong(2);
-            String operation = rows.getString(4);
             String segOwner = rows.getString(5);
             String tableName = rows.getString(6);
             // SRC_CON_ID: only meaningful on a CDB (12c+); NULL/0 on non-CDB.
             int srcConId = rows.getInt(9);
             if (rowFilter != null
                     && !rowFilter.matchesRow(segOwner, tableName, srcConId)) {
+                // Skip materialising SQL_REDO/operation/timestamp of unselected rows.
                 continue;
             }
+            String rsId = rows.getString(1);
+            long csn = rows.getLong(2);
+            String operation = rows.getString(4);
             String sqlRedo = rows.getString(7);
             Timestamp rowTime = rows.getTimestamp(8);
             if (sqlRedo == null) {
@@ -499,6 +506,9 @@ public class LogMinerSession implements AutoCloseable {
     }
 
     /** The cursor query, split solely by whether the server has V$LOGMNR_CONTENTS.SRC_CON_ID. */
+    /** Oracle's per-IN-list expression cap for pushed-down table predicates. */
+    static final int MAX_IN_LIST_CHUNK = 900;
+
     static String contentsQuery(int databaseMajorVersion) {
         return contentsQuery(databaseMajorVersion, false, null);
     }
@@ -539,11 +549,31 @@ public class LogMinerSession implements AutoCloseable {
                         : " AND UPPER(SEG_OWNER) = ?");
             }
             if (!filter.tablesUpper.isEmpty()) {
-                sql.append(" AND UPPER(TABLE_NAME) IN (");
-                for (int i = 0; i < filter.tablesUpper.size(); i++) {
-                    sql.append(i == 0 ? "?" : ",?");
+                // Oracle caps one IN list at 1000 expressions; larger selections are
+                // OR'd into chunks instead of falling back to transferring every
+                // table's SQL_REDO and filtering in Java.
+                sql.append(" AND ");
+                boolean multipleChunks =
+                        filter.tablesUpper.size() > MAX_IN_LIST_CHUNK;
+                if (multipleChunks) {
+                    sql.append('(');
                 }
-                sql.append(')');
+                for (int from = 0; from < filter.tablesUpper.size();
+                     from += MAX_IN_LIST_CHUNK) {
+                    if (from > 0) {
+                        sql.append(" OR ");
+                    }
+                    sql.append("UPPER(TABLE_NAME) IN (");
+                    int to = Math.min(filter.tablesUpper.size(),
+                            from + MAX_IN_LIST_CHUNK);
+                    for (int i = from; i < to; i++) {
+                        sql.append(i == from ? "?" : ",?");
+                    }
+                    sql.append(')');
+                }
+                if (multipleChunks) {
+                    sql.append(')');
+                }
             }
             if (databaseMajorVersion >= 12 && filter.containerId > 0) {
                 // Mirror the Java-side CDB gate: keep rows from this container plus
@@ -616,7 +646,7 @@ public class LogMinerSession implements AutoCloseable {
             // now has START_SCN >= the anchor and is covered without a floor, so skip the
             // V$TRANSACTION catalog scan on this idle poll.
             return new LogMinerSession(source, startScn, startScn, startScn, null, null,
-                    dialect, null, true);
+                    dialect, null, false);
         }
         Long activeFloor = null;
         boolean activeKnown = true;

@@ -619,7 +619,9 @@ public class CdcPositionStore {
      * a source that a position is applied: an acknowledgement must never get ahead of the
      * durable resume point.
      *
-     * @return true when nothing was pending or the write committed
+     * @return true when the buffer is already durable (nothing pending, or the stored
+     *         position has been seeded and matches the buffered one); false when the
+     *         position row is missing/unreadable or the write failed
      */
     public boolean flushDurably(Long projectId) {
         Pending pending = pendingByProject.get(projectId);
@@ -628,7 +630,10 @@ public class CdcPositionStore {
         }
         synchronized (pending) {
             if (!pending.dirty) {
-                return true;
+                // A buffer that never seeded has no proven durable resume point (position
+                // row missing or the store could not be read): acknowledging the source
+                // now could release WAL past a position the next start cannot resume from.
+                return pending.seeded && !pending.discarded;
             }
             try {
                 // Same boundary as flush(): persist() is on this bean, so its REQUIRES_NEW
@@ -636,7 +641,7 @@ public class CdcPositionStore {
                 // writes ride whatever the pool's auto-commit happens to be — fine by
                 // default, a silent loss on a deployment that turned auto-commit off.
                 persistAndAcknowledge(projectId, pending, clock.getAsLong());
-                return true;
+                return pending.seeded && !pending.discarded;
             } catch (RuntimeException e) {
                 log.warn("CDC position for project {} could not be persisted before an"
                         + " acknowledgement ({}); the acknowledgement is deferred",

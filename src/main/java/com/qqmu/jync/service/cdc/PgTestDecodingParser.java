@@ -3,7 +3,6 @@ package com.qqmu.jync.service.cdc;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -351,6 +350,12 @@ public final class PgTestDecodingParser {
         // marker in the new one too — this check catches both. Classifying it as a decode
         // defect instead would let a perfectly healthy project with REPLICA IDENTITY FULL
         // strike out and park over a value the stream simply does not carry.
+        // The old image can carry a placeholder even when the new image does not (FULL
+        // identity UPDATE whose TOASTed column became inline): clean it independently so
+        // the sentinel never reaches key comparison or delete binding.
+        if (op == Op.UPDATE && oldImage != null) {
+            oldImage.values().removeIf(value -> value == UNCHANGED_TOAST_MARKER);
+        }
         Set<String> unchangedColumns = Set.of();
         if (row.containsValue(UNCHANGED_TOAST_MARKER)) {
             if (op == Op.DELETE) {
@@ -370,9 +375,6 @@ public final class PgTestDecodingParser {
                     }
                     return false;
                 });
-                if (oldImage != null) {
-                    oldImage.values().removeIf(value -> value == UNCHANGED_TOAST_MARKER);
-                }
                 unchangedColumns = unchanged;
             } else {
                 // INSERT: a new row cannot be written without the value. Writing the literal

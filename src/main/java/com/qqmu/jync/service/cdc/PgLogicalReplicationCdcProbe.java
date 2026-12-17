@@ -539,6 +539,7 @@ public class PgLogicalReplicationCdcProbe {
         }
         List<String> missing = new ArrayList<>();
         List<String> withoutPk = new ArrayList<>();
+        List<String> indexMismatch = new ArrayList<>();
         List<String> notFound = new ArrayList<>();
         int checked = 0;
         int indexIdentities = 0;
@@ -571,9 +572,14 @@ public class PgLogicalReplicationCdcProbe {
                     } else if ("n".equals(ident.replicaIdentity())) {
                         missing.add(schema + "." + table);
                     } else if ("i".equals(ident.replicaIdentity())) {
-                        // 目录只记录「哪个索引被标为 replident」,不记录它是否覆盖
-                        // 主键列;放行后提醒用户核对,而不是假装已经验证过。
-                        indexIdentities++;
+                        if (ident.identityIndexCoversPk()) {
+                            indexIdentities++;
+                        } else {
+                            // The old tuple carries only the replident index's columns;
+                            // unless that set equals the primary key, DELETE rows miss a
+                            // key column and are silently skipped by the consumer.
+                            indexMismatch.add(schema + "." + table);
+                        }
                     }
                 }
             }
@@ -581,12 +587,12 @@ public class PgLogicalReplicationCdcProbe {
             return CdcProbeResult.Check.of(CdcProbeResult.PG_REPLICA_IDENTITY, false,
                     msg(e));
         }
-        if (missing.isEmpty() && withoutPk.isEmpty() && notFound.isEmpty()) {
+        if (missing.isEmpty() && withoutPk.isEmpty() && indexMismatch.isEmpty()
+                && notFound.isEmpty()) {
             String detail = checked + " table(s) with usable REPLICA IDENTITY";
             if (indexIdentities > 0) {
-                detail += "; " + indexIdentities + " use REPLICA IDENTITY USING INDEX —"
-                        + " verify the index covers every primary-key column, or switch to"
-                        + " REPLICA IDENTITY DEFAULT";
+                detail += "; " + indexIdentities + " use REPLICA IDENTITY USING INDEX"
+                        + " (index columns match the primary key)";
             }
             return CdcProbeResult.Check.of(CdcProbeResult.PG_REPLICA_IDENTITY, true, detail);
         }
@@ -600,6 +606,14 @@ public class PgLogicalReplicationCdcProbe {
         if (!missing.isEmpty()) {
             parts.add("REPLICA IDENTITY is NOTHING on: " + String.join(", ", missing)
                     + " — fix with: ALTER TABLE \"<schema>\".\"<table>\""
+                    + " REPLICA IDENTITY DEFAULT;");
+        }
+        if (!indexMismatch.isEmpty()) {
+            parts.add("REPLICA IDENTITY USING INDEX does not cover the primary key on: "
+                    + String.join(", ", indexMismatch)
+                    + " — the old tuple carries only that index's columns, so Jync cannot"
+                    + " locate rows for UPDATE/DELETE. Use an index on all primary-key"
+                    + " columns or ALTER TABLE \"<schema>\".\"<table>\""
                     + " REPLICA IDENTITY DEFAULT;");
         }
         if (!notFound.isEmpty()) {
@@ -618,8 +632,10 @@ public class PgLogicalReplicationCdcProbe {
         return folded.equals(schema) ? List.of(schema) : List.of(schema, folded);
     }
 
-    /** One catalog row: how the old tuple is built, and whether the table has a PK. */
-    private record TableIdentity(String replicaIdentity, boolean hasPrimaryKey) {
+    /** One catalog row: how the old tuple is built, whether it has a PK, and whether an
+     *  INDEX identity's column set matches the primary key. */
+    private record TableIdentity(String replicaIdentity, boolean hasPrimaryKey,
+                                 boolean identityIndexCoversPk) {
     }
 
     /**
@@ -657,7 +673,18 @@ public class PgLogicalReplicationCdcProbe {
             StringBuilder sql = new StringBuilder(
                     "SELECT c.relreplident, c.relname,"
                             + " EXISTS (SELECT 1 FROM pg_catalog.pg_index i"
-                            + " WHERE i.indrelid = c.oid AND i.indisprimary) AS has_pk"
+                            + " WHERE i.indrelid = c.oid AND i.indisprimary) AS has_pk,"
+                            + " (EXISTS (SELECT 1 FROM pg_catalog.pg_index ri"
+                            + " WHERE ri.indrelid = c.oid AND ri.indisreplident)"
+                            + " AND (SELECT COALESCE(array_agg(k ORDER BY k),"
+                            + " ARRAY[]::smallint[]) FROM pg_catalog.pg_index ri"
+                            + " CROSS JOIN LATERAL unnest(ri.indkey) k"
+                            + " WHERE ri.indrelid = c.oid AND ri.indisreplident)"
+                            + " = (SELECT COALESCE(array_agg(k ORDER BY k),"
+                            + " ARRAY[]::smallint[]) FROM pg_catalog.pg_index pi"
+                            + " CROSS JOIN LATERAL unnest(pi.indkey) k"
+                            + " WHERE pi.indrelid = c.oid AND pi.indisprimary))"
+                            + " AS identity_index_covers_pk"
                             + " FROM pg_catalog.pg_class c"
                             + " JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"
                             + " WHERE n.nspname = ? AND c.relname IN (");
@@ -673,7 +700,8 @@ public class PgLogicalReplicationCdcProbe {
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         identities.put(rs.getString(2),
-                                new TableIdentity(rs.getString(1), rs.getBoolean(3)));
+                                new TableIdentity(rs.getString(1), rs.getBoolean(3),
+                                        rs.getBoolean(4)));
                     }
                 }
             }

@@ -288,6 +288,10 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                 try {
                     adapter = clientFactory.open(ctx.getSourceConfig(),
                             outcome.serviceName(), attachFrom);
+                    if (adapter instanceof YstreamLcrAdapter lcrAdapter) {
+                        // Filter residual unselected tables before column-map conversion.
+                        lcrAdapter.setTableFilter(this::matchesProjectTable);
+                    }
                     currentAdapter = adapter;
                     // The stream opens AT this position: telling it so again is a no-op.
                     acknowledged = attachFrom;
@@ -645,6 +649,10 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                 continue;
             }
             applied += handle(event);
+            // The source checkpoints only a few times a minute. A slow transaction trickle
+            // that does not reach the group's transaction/row bound must still commit within
+            // groupCommitFlushMs, not wait for the next checkpoint pulse.
+            flushGroupIfOverdue();
             acknowledgeApplied(adapter);
         }
         return applied;
@@ -741,9 +749,18 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                 // verdict instead of growing the heap until it OOMs and replays forever.
                 budget.addSavepointSnapshot(tx.savepoint(event.savepointSsn()));
                 return 0;
-            case XACT_ROLLBACK_TO_SAVEPOINT:
-                tx.rollbackToSavepoint(event.savepointSsn());
+            case XACT_ROLLBACK_TO_SAVEPOINT: {
+                YStreamTransactionAssembler.Rollback released =
+                        tx.rollbackToSavepointDetailed(event.savepointSsn());
+                if (released.snapshotRows() > 0) {
+                    budget.releaseSavepointSnapshot(released.snapshotRows());
+                }
+                if (released.bufferedRows() > 0) {
+                    budget.releaseRolledBackRows(released.bufferedRows(),
+                            released.bufferedBytes());
+                }
                 return 0;
+            }
             case DDL:
                 if (untrackedTable) {
                     return 0;
@@ -874,8 +891,12 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         }
         Map<String, Object> stored = row instanceof CompactRow
                 ? row : binding.rowSchema().newRow(row);
-        budget.add(stored);
-        tx.upsert(binding, spiller().spill(binding, stored));
+        // Spill before charging: oversized values become small replay handles, so the
+        // budget estimates the heap actually retained (and a later rollback releases the
+        // same estimate the row was charged).
+        Map<String, Object> spilled = spiller().spill(binding, stored);
+        budget.add(spilled);
+        tx.upsert(binding, spilled);
     }
 
     /** Whether the image carries every primary-key column — without it the row has no identity. */
@@ -984,11 +1005,30 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
             return;
         }
         long flushMs = properties.getCdc().getYstream().getGroupCommitFlushMs();
-        if (flushMs > 0 && groupStartedAtMs > 0
-                && System.currentTimeMillis() - groupStartedAtMs < flushMs) {
+        if (flushMs > 0 && !groupOverdue(flushMs)) {
             return;
         }
         flushGroupNow();
+    }
+
+    /**
+     * Time-only partial-group flush checked on every LCR so a slow stream still commits
+     * within {@code groupCommitFlushMs} without waiting for a checkpoint pulse. A zero
+     * flush interval keeps its documented meaning (only at checkpoints).
+     */
+    private void flushGroupIfOverdue() throws SQLException {
+        if (groupWindow == null || !groupWindow.hasTransactions()) {
+            return;
+        }
+        long flushMs = properties.getCdc().getYstream().getGroupCommitFlushMs();
+        if (flushMs > 0 && groupOverdue(flushMs)) {
+            flushGroupNow();
+        }
+    }
+
+    private boolean groupOverdue(long flushMs) {
+        return groupStartedAtMs > 0
+                && System.currentTimeMillis() - groupStartedAtMs >= flushMs;
     }
 
     /** Commits the open group now (transaction/row bound, checkpoint due, or a DDL). */
@@ -1225,7 +1265,16 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         /** Drop the cached binding so the next DML on this table re-reads source columns. */
         void invalidate(String schema, String table) {
             if (schema == null || table == null) {
+                // Keep every old binding as stale so a later DML in the same transaction
+                // rebinds its buffered rows instead of mixing old/new buckets (which would
+                // apply a stale DELETE after the new UPSERT and remove a live row).
+                for (Map.Entry<String, Object> entry : cache.entrySet()) {
+                    if (entry.getValue() instanceof CdcTableBinding binding) {
+                        stale.put(entry.getKey(), binding);
+                    }
+                }
                 cache.clear();
+                log.info("Invalidated all YStream bindings after DDL event without table");
                 return;
             }
             String key = (schema + "." + table).toUpperCase(Locale.ROOT);

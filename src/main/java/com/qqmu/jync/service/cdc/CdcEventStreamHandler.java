@@ -1378,7 +1378,37 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         return copy;
     }
 
-    private void restoreBuffer(Map<String, TableChange> snapshot) {
+    /**
+     * Replaces the buffer with a savepoint snapshot and returns the rolled-back rows' count
+     * and estimated bytes so their budget charge can be released.
+     */
+    private long[] restoreBuffer(Map<String, TableChange> snapshot) {
+        java.util.IdentityHashMap<Map<String, Object>, Boolean> kept =
+                new java.util.IdentityHashMap<>();
+        for (TableChange change : snapshot.values()) {
+            for (Map<String, Object> row : change.upserts.values()) {
+                kept.put(row, Boolean.TRUE);
+            }
+            for (Map<String, Object> row : change.deletes.values()) {
+                kept.put(row, Boolean.TRUE);
+            }
+        }
+        long removedRows = 0;
+        long removedBytes = 0;
+        for (TableChange change : buffered.values()) {
+            for (Map<String, Object> row : change.upserts.values()) {
+                if (!kept.containsKey(row)) {
+                    removedRows++;
+                    removedBytes += CdcTransactionBudget.estimateBytes(row);
+                }
+            }
+            for (Map<String, Object> row : change.deletes.values()) {
+                if (!kept.containsKey(row)) {
+                    removedRows++;
+                    removedBytes += CdcTransactionBudget.estimateBytes(row);
+                }
+            }
+        }
         buffered.clear();
         for (Map.Entry<String, TableChange> entry : snapshot.entrySet()) {
             TableChange source = entry.getValue();
@@ -1387,6 +1417,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             restored.deletes.putAll(source.deletes);
             buffered.put(entry.getKey(), restored);
         }
+        return new long[]{removedRows, removedBytes};
     }
 
     private void saveSqlSavepoint(String name) {
@@ -1443,7 +1474,8 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         }
         // SQL semantics keep the savepoint itself usable for another rollback; restoring
         // copies keeps the stored snapshot intact.
-        restoreBuffer(target.snapshot());
+        long[] released = restoreBuffer(target.snapshot());
+        budget.releaseRolledBackRows(released[0], released[1]);
     }
 
     /**

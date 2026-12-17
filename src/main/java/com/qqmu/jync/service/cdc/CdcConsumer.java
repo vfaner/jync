@@ -1269,6 +1269,10 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 try {
                     flushGroupLocked();
                 } catch (Exception e) {
+                    // Record the real failure before dropping the stream: without it the run
+                    // loop sees "stream dropped: no failure recorded", skips targeted repair
+                    // and reports a generic strike-out instead of the target error.
+                    lastFailure.compareAndSet(null, e);
                     // The group rolled back; drop the stream so the reconnect replays from
                     // the last persisted position.
                     disconnectQuietly(client);

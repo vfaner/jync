@@ -223,6 +223,7 @@ class PgLogicalCdcConsumerTest {
         when(ctx.getSourceConfig()).thenReturn(sourceConfig);
 
         CdcPositionStore positionStore = mock(CdcPositionStore.class);
+        when(positionStore.flushDurably(org.mockito.ArgumentMatchers.anyLong())).thenReturn(true);
         CdcPosition anchored = mock(CdcPosition.class);
         when(anchored.getLsn()).thenReturn("0/16BC000");
         when(positionStore.find(1L))
@@ -285,6 +286,7 @@ class PgLogicalCdcConsumerTest {
         when(ctx.getConfig()).thenReturn(new com.qqmu.jync.dto.SyncConfig());
 
         CdcPositionStore positionStore = mock(CdcPositionStore.class);
+        when(positionStore.flushDurably(org.mockito.ArgumentMatchers.anyLong())).thenReturn(true);
         CdcPosition anchored = mock(CdcPosition.class);
         when(anchored.getLsn()).thenReturn("0/16BC000");
         when(positionStore.find(77L))
@@ -446,6 +448,7 @@ class PgLogicalCdcConsumerTest {
                 .thenReturn(advance);
 
         CdcPositionStore positionStore = mock(CdcPositionStore.class);
+        when(positionStore.flushDurably(org.mockito.ArgumentMatchers.anyLong())).thenReturn(true);
         CdcRuntimeStats stats = new CdcRuntimeStats();
         PgLogicalCdcConsumer consumer = new PgLogicalCdcConsumer(
                 projectOf(90L), mock(SyncLockService.LockHandle.class),
@@ -490,6 +493,7 @@ class PgLogicalCdcConsumerTest {
                 .thenReturn(peek);
 
         CdcPositionStore positionStore = mock(CdcPositionStore.class);
+        when(positionStore.flushDurably(org.mockito.ArgumentMatchers.anyLong())).thenReturn(true);
         PgLogicalCdcConsumer consumer = new PgLogicalCdcConsumer(
                 projectOf(92L), mock(SyncLockService.LockHandle.class),
                 mock(com.qqmu.jync.service.sync.SyncContext.class), positionStore,
@@ -535,6 +539,7 @@ class PgLogicalCdcConsumerTest {
         when(conn.createStatement()).thenReturn(probe);
 
         CdcPositionStore positionStore = mock(CdcPositionStore.class);
+        when(positionStore.flushDurably(org.mockito.ArgumentMatchers.anyLong())).thenReturn(true);
         CdcRuntimeStats stats = new CdcRuntimeStats();
         PgLogicalCdcConsumer consumer = new PgLogicalCdcConsumer(
                 projectOf(91L), mock(SyncLockService.LockHandle.class),

@@ -128,6 +128,19 @@ final class CdcTransactionBudget {
         bytes = Math.max(0L, bytes - heldRows * SNAPSHOT_BYTES_PER_ROW);
     }
 
+    /**
+     * Releases the charge of rows discarded by ROLLBACK TO SAVEPOINT. Those rows are no
+     * longer buffered; if the source replays them the new rows are charged again, so
+     * keeping the old charge double-counts a retry loop against the limit.
+     */
+    void releaseRolledBackRows(long rolledBackRows, long rolledBackBytes) {
+        if ((maxRows == 0 && maxBytes == 0) || rolledBackRows <= 0) {
+            return;
+        }
+        rows = Math.max(0L, rows - rolledBackRows);
+        bytes = Math.max(0L, bytes - Math.max(0L, rolledBackBytes));
+    }
+
     /** Starts accounting for the next source transaction. */
     void reset() {
         rows = 0;

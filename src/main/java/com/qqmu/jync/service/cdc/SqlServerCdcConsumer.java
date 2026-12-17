@@ -1045,6 +1045,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 CdcTableBinding binding = null;
                 RowReader reader = null;
                 RowReader keysOnlyReader = null;
+                boolean unsupportedRecorded = false;
                 while (running && !Thread.currentThread().isInterrupted() && rs.next()) {
                     if (availableCols == null) {
                         // The binding and the reader are per-window constants: resolving
@@ -1095,7 +1096,17 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                     }
                     int op = rs.getInt(2);
                     if (reader == null) {
-                        stats.addUnsupportedTable(ci.schema + "." + ci.table);
+                        if (!unsupportedRecorded) {
+                            // Stats hold a de-duplicating set; doing this per row built the
+                            // same schema.table string and hashed it for every skipped row.
+                            stats.addUnsupportedTable(ci.schema + "." + ci.table);
+                            unsupportedRecorded = true;
+                        }
+                        // Still account for the scanned row so a backlog of keyless rows
+                        // cannot make one cycle ignore its transaction budget and read the
+                        // entire window.
+                        out.rows++;
+                        budget.consume();
                         continue;
                     }
                     Map<String, Object> row = readerFor(op, reader, keysOnlyReader).read(rs);
