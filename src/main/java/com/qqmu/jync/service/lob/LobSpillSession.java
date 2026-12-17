@@ -63,12 +63,14 @@ public final class LobSpillSession implements AutoCloseable {
     public synchronized LobValue spillBinary(InputStream source) throws IOException {
         ensureOpen();
         Path file = newFile();
+        long written = 0L;
         try (OutputStream out = Files.newOutputStream(file)) {
             byte[] buffer = new byte[8192];
             int n;
             while ((n = source.read(buffer)) != -1) {
                 out.write(buffer, 0, n);
-                checkCap(Files.size(file), file);
+                written += n;
+                checkCap(written, file);
             }
         } catch (IOException | RuntimeException e) {
             deleteQuietly(file);
@@ -76,7 +78,7 @@ public final class LobSpillSession implements AutoCloseable {
         } finally {
             closeQuietly(source);
         }
-        long length = Files.size(file);
+        long length = written;
         spilledBytes += length;
         return track(LobValues.spilled(file, LobValue.Kind.BINARY, length));
     }

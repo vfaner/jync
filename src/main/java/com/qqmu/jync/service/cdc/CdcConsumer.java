@@ -1159,6 +1159,11 @@ public final class CdcConsumer implements ManagedCdcConsumer {
      * transaction returns, because the handler releases its spill file right afterwards.
      */
     private boolean containsLobValue(List<CdcEventStreamHandler.TableChange> changes) {
+        if (properties.getLob().getCdcSpillThresholdBytes() <= 0
+                || !properties.getLob().isStreamingEnabled()
+                || !LazyLobSpillStore.spillSafe(project, ctx)) {
+            return false;          // no value can have been spilled to a LobValue
+        }
         for (CdcEventStreamHandler.TableChange change : changes) {
             for (Map<String, Object> row : change.upserts()) {
                 if (row instanceof CompactRow compact) {
@@ -1380,6 +1385,10 @@ public final class CdcConsumer implements ManagedCdcConsumer {
          * and the TABLE_MAP spelling may differ in case.
          */
         private Map<String, String> persistedLayouts = Collections.emptyMap();
+        /** One-entry cache for consecutive TABLE_MAP events of the same table. */
+        private String lastDatabase;
+        private String lastTable;
+        private CdcTableBinding lastBinding;
 
         /**
          * Set by the first DDL this connection sees. A DDL Query event invalidates every
@@ -1398,13 +1407,23 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             ddlSeen.set(false);
             cache.clear();                       // 连接从位点重放:必须按当前 catalog 重读
             missing.clear();
+            lastBinding = null;
         }
 
         @Override
         public CdcTableBinding binding(String database, String table) {
+            CdcTableBinding last = lastBinding;
+            if (last != null && database != null && table != null
+                    && database.equalsIgnoreCase(lastDatabase)
+                    && table.equalsIgnoreCase(lastTable)) {
+                return last;
+            }
             String key = database + "." + table;
             CdcTableBinding cached = cache.get(key);
             if (cached != null) {
+                lastDatabase = database;
+                lastTable = table;
+                lastBinding = cached;
                 return cached;
             }
             if (missing.contains(key)) {
@@ -1430,6 +1449,9 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                         details.enums);
                 verifyLayoutAgainstPosition(binding);
                 cache.put(key, binding);
+                lastDatabase = database;
+                lastTable = table;
+                lastBinding = binding;
                 return binding;
             } catch (SQLException e) {
                 // Transient metadata failures (pool exhaustion, source failover, query
@@ -1493,6 +1515,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
 
         @Override
         public void invalidate(String database, String table) {
+            lastBinding = null;
             if (database == null) {
                 ddlSeen.set(true);                               // 之后的 catalog 已新于旧镜像
                 cache.clear();                                   // DDL:全清(Review Focus #1)

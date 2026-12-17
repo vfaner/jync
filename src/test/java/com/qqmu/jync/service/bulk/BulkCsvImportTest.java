@@ -20,7 +20,6 @@ import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlWriteMode;
-import com.qqmu.jync.repository.KafkaTargetRepository;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.auth.AccessGuard;
 import com.qqmu.jync.service.etl.EtlTaskService;

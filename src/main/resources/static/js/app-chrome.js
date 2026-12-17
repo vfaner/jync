@@ -1513,7 +1513,8 @@
       fail: cfg.getAttribute('data-fail') || 'Unreachable',
       checking: cfg.getAttribute('data-checking') || 'Checking',
       timeout: cfg.getAttribute('data-timeout') || 'Timed out',
-      invalid: cfg.getAttribute('data-invalid') || 'Connection no longer valid'
+      invalid: cfg.getAttribute('data-invalid') || 'Connection no longer valid',
+      unknown: cfg.getAttribute('data-unknown') || 'Not checked'
     };
 
     // 一个分组 = 一张连接卡片；按钮属于哪张卡就只测哪张卡的可见行。
@@ -1586,7 +1587,11 @@
           card.removeAttribute('data-health-busy');
         })
         .catch(function () {
-          // 网络或会话问题：保持「检测中」比谎报异常诚实，也不影响行上的其他按钮。
+          // 请求失败（会话过期/网络/5xx）：单元格恢复到「未检测」，避免永远停在「检测中」。
+          cells.forEach(function (cell) {
+            paint(cell, 'unknown', labels.unknown, null);
+            cell.removeAttribute('title');
+          });
           card.removeAttribute('data-health-busy');
         });
     }

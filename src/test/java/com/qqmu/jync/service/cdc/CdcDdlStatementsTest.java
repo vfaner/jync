@@ -60,6 +60,15 @@ class CdcDdlStatementsTest {
     }
 
     @Test
+    void transactionAndSessionControlAreNotStructuralDdl() {
+        assertThat(CdcDdlStatements.changesTableStructure("SET time_zone='+08:00'")).isFalse();
+        assertThat(CdcDdlStatements.changesTableStructure("/* hint */ SET NAMES utf8mb4"))
+                .isFalse();
+        assertThat(CdcDdlStatements.changesTableStructure("ROLLBACK WORK")).isFalse();
+        assertThat(CdcDdlStatements.changesTableStructure("COMMIT WORK")).isFalse();
+    }
+
+    @Test
     void tableDdlStillChangesStructure() {
         assertThat(CdcDdlStatements.changesTableStructure(
                 "ALTER TABLE orders ADD COLUMN note VARCHAR(64)")).isTrue();

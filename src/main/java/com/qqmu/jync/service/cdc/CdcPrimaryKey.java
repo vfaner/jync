@@ -28,6 +28,45 @@ final class CdcPrimaryKey {
     /** The row's PK tuple, canonicalized so binary primary keys compare by content. */
     static List<Object> of(Map<String, Object> row, CdcTableBinding binding) {
         List<String> pkNames = binding.pkNames();
+        if (row instanceof CompactRow compact) {
+            if (compact.schema == binding.keyRowSchema()) {
+                // Key-only rows are in pkNames order: read the slots directly.
+                if (pkNames.size() == 1) {
+                    return java.util.Collections.singletonList(
+                            comparable(compact.valueAt(0)));
+                }
+                List<Object> key = new ArrayList<>(pkNames.size());
+                for (int i = 0; i < pkNames.size(); i++) {
+                    key.add(comparable(compact.valueAt(i)));
+                }
+                return key;
+            }
+            if (compact.schema == binding.rowSchema()) {
+                int[] indexes = binding.pkRowSchemaIndexes();
+                if (pkNames.size() == 1 && indexes.length == 1 && indexes[0] >= 0) {
+                    // Most tables have a single-column PK; a singleton list needs no
+                    // ArrayList, and the direct slot read skips hashing the column name.
+                    return java.util.Collections.singletonList(
+                            comparable(compact.valueAt(indexes[0])));
+                }
+                if (indexes.length == pkNames.size()) {
+                    boolean allMapped = true;
+                    for (int index : indexes) {
+                        if (index < 0) {
+                            allMapped = false;
+                            break;
+                        }
+                    }
+                    if (allMapped) {
+                        List<Object> key = new ArrayList<>(indexes.length);
+                        for (int index : indexes) {
+                            key.add(comparable(compact.valueAt(index)));
+                        }
+                        return key;
+                    }
+                }
+            }
+        }
         if (pkNames.size() == 1) {
             // Most tables have a single-column PK; a singleton list keeps the folding key
             // without allocating an ArrayList and its backing array for every buffered row.

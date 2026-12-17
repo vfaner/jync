@@ -26,6 +26,7 @@ import com.qqmu.jync.model.AlertState;
 import com.qqmu.jync.model.AppUser;
 import com.qqmu.jync.model.CaptureStrategy;
 import com.qqmu.jync.model.CdcPosition;
+import com.qqmu.jync.model.ConnectionRole;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlBatch;
@@ -69,6 +70,7 @@ import com.qqmu.jync.repository.KafkaTargetRepository;
 import com.qqmu.jync.repository.RedisTargetRepository;
 import com.qqmu.jync.repository.SyncProgressRepository;
 import com.qqmu.jync.repository.SystemSettingRepository;
+import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.alert.AlertConfigService;
 import com.qqmu.jync.service.auth.oa.OaAuthConfigService;
 
@@ -248,7 +250,7 @@ public class ConfigImportService {
         Map<Long, Long> databaseIds = new HashMap<>();
         for (ConfigPackageDtos.DatabaseConfigDto dto : content.databaseConfigs()) {
             DatabaseConfig db = new DatabaseConfig();
-            db.setName(dto.name());
+            db.setName(dto.name() == null ? null : dto.name().trim());
             db.setType(dto.type());
             db.setDialectFamily(dto.dialectFamily());
             db.setRole(dto.role());
@@ -264,6 +266,9 @@ public class ConfigImportService {
             db.setCustomDriver(dto.customDriver());
             db.setCustomJarPath(dto.customJarPath());
             db.setExtraParams(dto.extraParams());
+            Integer poolSize = dto.poolSize();
+            db.setPoolSize(poolSize == null || poolSize <= 0 ? null
+                    : Math.max(2, Math.min(100, poolSize)));
             db.setOwnerUsername(dto.ownerUsername());
             databaseIds.put(dto.id(), databaseConfigs.save(db).getId());
         }
@@ -655,9 +660,32 @@ public class ConfigImportService {
         requireUniqueIds(content.kafkaTargets(), ConfigPackageDtos.KafkaTargetDto::id);
         requireUniqueIds(content.migrationConnections(),
                 ConfigPackageDtos.MigrationConnectionDto::id);
-        for (ConfigPackageDtos.DatabaseConfigDto db : content.databaseConfigs()) {
-            if (db.port() != null && (db.port() < 1 || db.port() > 65535)) {
+        Set<String> connectionNames = new HashSet<>();
+        for (ConfigPackageDtos.DatabaseConfigDto dto : content.databaseConfigs()) {
+            if (dto.port() != null && (dto.port() < 1 || dto.port() > 65535)) {
                 throw new ConfigPackageException("error.config.import.portInvalid");
+            }
+            DatabaseConfig candidate = new DatabaseConfig();
+            candidate.setName(dto.name());
+            candidate.setType(dto.type());
+            candidate.setDialectFamily(dto.dialectFamily());
+            candidate.setRole(dto.role() == null ? ConnectionRole.SOURCE : dto.role());
+            candidate.setHost(dto.host());
+            candidate.setPort(dto.port());
+            candidate.setDatabaseName(dto.databaseName());
+            candidate.setSchemaName(dto.schemaName());
+            candidate.setUsername(dto.username());
+            candidate.setCustomUrl(dto.customUrl());
+            candidate.setCustomDriver(dto.customDriver());
+            candidate.setCustomJarPath(dto.customJarPath());
+            candidate.setExtraParams(dto.extraParams());
+            try {
+                DatabaseConfigService.validateForImport(candidate);
+            } catch (IllegalArgumentException e) {
+                throw new ConfigPackageException("error.config.import.connectionInvalid");
+            }
+            if (candidate.getName() != null && !connectionNames.add(candidate.getName())) {
+                throw new ConfigPackageException("error.config.import.connectionInvalid");
             }
         }
         for (ConfigPackageDtos.RedisTargetDto redis : content.redisTargets()) {
@@ -807,6 +835,13 @@ public class ConfigImportService {
                     }
                 }
                 if (workflow.edges() != null) {
+                    Set<String> edgeKeys = new HashSet<>();
+                    Map<Long, List<Long>> adjacency = new HashMap<>();
+                    Map<Long, Integer> inDegree = new HashMap<>();
+                    for (Long nodeId : nodeIds) {
+                        adjacency.put(nodeId, new ArrayList<>());
+                        inDegree.put(nodeId, 0);
+                    }
                     for (ConfigPackageDtos.EtlWorkflowEdgeDto edge : workflow.edges()) {
                         if (edge.fromNodeId() == null || edge.toNodeId() == null
                                 || !nodeIds.contains(edge.fromNodeId())
@@ -814,6 +849,32 @@ public class ConfigImportService {
                             throw new ConfigPackageException(
                                     "error.config.import.referenceMissing");
                         }
+                        if (edge.fromNodeId().equals(edge.toNodeId())) {
+                            throw new ConfigPackageException("error.etl.workflow.edge.self");
+                        }
+                        if (!edgeKeys.add(edge.fromNodeId() + "->" + edge.toNodeId())) {
+                            throw new ConfigPackageException("error.etl.workflow.edge.duplicate");
+                        }
+                        adjacency.get(edge.fromNodeId()).add(edge.toNodeId());
+                        inDegree.merge(edge.toNodeId(), 1, Integer::sum);
+                    }
+                    List<Long> ready = new ArrayList<>();
+                    for (Map.Entry<Long, Integer> entry : inDegree.entrySet()) {
+                        if (entry.getValue() == 0) {
+                            ready.add(entry.getKey());
+                        }
+                    }
+                    int visited = 0;
+                    for (int i = 0; i < ready.size(); i++) {
+                        visited++;
+                        for (Long next : adjacency.get(ready.get(i))) {
+                            if (inDegree.merge(next, -1, Integer::sum) == 0) {
+                                ready.add(next);
+                            }
+                        }
+                    }
+                    if (visited != nodeIds.size()) {
+                        throw new ConfigPackageException("error.etl.workflow.cycle");
                     }
                 }
             }

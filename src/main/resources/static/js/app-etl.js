@@ -430,12 +430,12 @@
       } else if (cancelled > 0) {
         badge.textContent = (modal.dataset.badgeCancelled || '').replace('{0}', cancelled);
         badge.className = 'badge badge-mute';
-      } else if (consistent > 0) {
-        badge.textContent = t('rowcount.badgeClean').replace('{0}', consistent);
-        badge.className = 'badge badge-ok';
       } else if (estimated > 0) {
         badge.textContent = (modal.dataset.badgeEstimated || '').replace('{0}', estimated);
         badge.className = 'badge badge-info';
+      } else if (consistent > 0) {
+        badge.textContent = t('rowcount.badgeClean').replace('{0}', consistent);
+        badge.className = 'badge badge-ok';
       } else {
         badge.className = 'badge is-hidden';
       }

@@ -197,5 +197,10 @@
     };
 </script>
 <script th:src="@{/js/app.js(v=${assetVersion})}"></script>
+<script>
+    document.querySelectorAll('[data-role="toggle-password"]').forEach(function (btn) {
+        window.Jync.bindPasswordToggle(btn);
+    });
+</script>
 </body>
 </html>

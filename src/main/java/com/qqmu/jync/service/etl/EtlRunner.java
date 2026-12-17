@@ -303,7 +303,6 @@ public class EtlRunner {
                     validateColumnPlan(plan, task, targetName, columnNames, upsertKeys);
                 }
                 int[] keptIndexes = plan.keptIndexes();
-                boolean fullRow = plan.fullRow();
                 List<String> writeColumns = plan.columns();
                 List<Integer> writeTypes = plan.types();
                 skippedColumns = plan.skipped();
@@ -941,7 +940,7 @@ public class EtlRunner {
      * must still match a lower-case alias.
      */
     private record ColumnPlan(int[] keptIndexes, List<String> columns,
-                              List<Integer> types, List<String> skipped, boolean fullRow) {
+                              List<Integer> types, List<String> skipped) {
     }
 
     private ColumnPlan resolveColumnPlan(Connection target, EtlTask task, String targetName,
@@ -949,12 +948,10 @@ public class EtlRunner {
                                          boolean targetExists, DatabaseType targetType) {
         int[] kept = keptColumnIndexes(target, task, targetName, columnNames, targetExists,
                 targetType);
-        boolean fullRow = kept == null || kept.length == columnNames.size();
         return new ColumnPlan(kept,
                 kept == null ? columnNames : pick(columnNames, kept),
                 kept == null ? targetTypes : pick(targetTypes, kept),
-                kept == null ? List.of() : skipped(columnNames, kept),
-                fullRow);
+                kept == null ? List.of() : skipped(columnNames, kept));
     }
 
     private void validateColumnPlan(ColumnPlan plan, EtlTask task, String targetName,

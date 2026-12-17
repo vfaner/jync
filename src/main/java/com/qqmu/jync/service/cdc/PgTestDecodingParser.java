@@ -258,6 +258,16 @@ public final class PgTestDecodingParser {
      * consumer counts it as an unsupported row and moves on.
      */
     public SlotLine parse(String line) {
+        return parse(line, null);
+    }
+
+    /**
+     * As {@link #parse(String)}, with the already-unquoted qualified table name from
+     * {@link #quickQualifiedTable(String)}. The consumer pre-filters unselected tables with
+     * the quick scan; passing the result through avoids unquoting the table name a second
+     * time for every selected row on the text transport's hot path.
+     */
+    public SlotLine parse(String line, String precomputedQualifiedTable) {
         if (line == null || line.isBlank()) {
             return SlotLine.row(ParsedChange.ignorable("blank line"));
         }
@@ -287,7 +297,8 @@ public final class PgTestDecodingParser {
             return SlotLine.row(ParsedChange.ignorable(
                     "序列/系统对象非数据行（缺少表名分隔符）: " + trimmed));
         }
-        String qualified = trimmed.substring(6, colonIdx).trim();
+        String qualified = precomputedQualifiedTable == null
+                ? trimmed.substring(6, colonIdx).trim() : null;
         int opIdx = trimmed.indexOf(':', colonIdx + 1);
         if (opIdx < 0) {
             // Observed on KingbaseES test_decoding: nextval() emits
@@ -305,11 +316,13 @@ public final class PgTestDecodingParser {
             default: return SlotLine.row(ParsedChange.unsupportedEvent(
                     "不支持的操作类型 " + opToken + "（可能是 TRUNCATE 或序列/系统对象）: " + trimmed));
         }
+        String qualifiedTable = precomputedQualifiedTable != null
+                ? precomputedQualifiedTable : unquoteQualified(qualified);
         if (NO_TUPLE_DATA.equalsIgnoreCase(payload)) {
             // Known gap: test_decoding has no row image to print (most often DELETE on a
             // table without a primary key / with REPLICA IDENTITY NOTHING). It is not a
             // malformed column payload and must not count toward PARSE_STRIKE_OUT.
-            return SlotLine.row(ParsedChange.noTupleData(op, unquoteQualified(qualified),
+            return SlotLine.row(ParsedChange.noTupleData(op, qualifiedTable,
                     noTupleDataReason(op)));
         }
         // For UPDATE, the old image is a separate value part, not noise: when the key moved
@@ -328,7 +341,7 @@ public final class PgTestDecodingParser {
             String newPart = payload.substring(newIdx).trim();
             if (NO_TUPLE_DATA.equalsIgnoreCase(newPart)) {
                 return SlotLine.row(ParsedChange.noTupleData(op,
-                        unquoteQualified(qualified), noTupleDataReason(op)));
+                        qualifiedTable, noTupleDataReason(op)));
             }
             row = parseColumns(newPart);
             if ((!oldNoTuple && oldImage == null) || row == null) {
@@ -382,12 +395,12 @@ public final class PgTestDecodingParser {
                 // The kind keeps it apart from a decode defect: this is test_decoding's known
                 // ceiling on unmodified TOASTed columns, so the consumer counts it per table
                 // and throttles the warning the same way LogMiner reports out-of-line LOBs.
-                return SlotLine.row(ParsedChange.valueUnavailable(unquoteQualified(qualified),
+                return SlotLine.row(ParsedChange.valueUnavailable(qualifiedTable,
                         "unchanged-toast-datum: test_decoding cannot reproduce a TOASTed value"
-                                + " on " + op + " for " + qualified));
+                                + " on " + op + " for " + qualifiedTable));
             }
         }
-        return SlotLine.row(ParsedChange.ok(op, unquoteQualified(qualified), row, oldImage,
+        return SlotLine.row(ParsedChange.ok(op, qualifiedTable, row, oldImage,
                 unchangedColumns));
     }
 

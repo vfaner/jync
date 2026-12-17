@@ -96,6 +96,12 @@ final class CompactRow extends AbstractMap<String, Object> {
         return overflow != null && overflow.containsKey(key);
     }
 
+    /** Value at a schema position without a name lookup; null for an absent slot. */
+    Object valueAt(int index) {
+        Object value = values[index];
+        return value == ABSENT ? null : value;
+    }
+
     /**
      * Stores a value at its known schema position without the per-cell name hash. The
      * caller must have built the value array from the same binding schema (CDC row

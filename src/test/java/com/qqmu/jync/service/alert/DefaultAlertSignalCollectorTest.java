@@ -27,7 +27,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.MessageSource;
 import org.springframework.test.util.ReflectionTestUtils;
 
-import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.AlertCategory;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.repository.EtlBatchRepository;

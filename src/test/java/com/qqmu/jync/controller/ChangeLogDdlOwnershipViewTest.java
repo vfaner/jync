@@ -29,7 +29,6 @@ import com.qqmu.jync.model.AppUser;
 import com.qqmu.jync.model.ChangeLog;
 import com.qqmu.jync.model.ChangeType;
 import com.qqmu.jync.model.ObjectType;
-import com.qqmu.jync.model.Project;
 import com.qqmu.jync.model.UserRole;
 import com.qqmu.jync.service.ChangeLogDetailsLocalizer;
 import com.qqmu.jync.service.ChangeLogService;

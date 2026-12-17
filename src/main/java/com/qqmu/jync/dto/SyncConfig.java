@@ -321,7 +321,21 @@ public class SyncConfig {
                 current = new Snapshot(selection, selection.size(), built);
                 snapshot = current;
             }
-            return current.lower().contains(name.toLowerCase(Locale.ROOT));
+            return current.lower().contains(lowerAsciiOrFold(name));
+        }
+
+        /**
+         * Lower-case for the case-insensitive index without allocating for the common
+         * already-lower-case identifier (MySQL/PostgreSQL unquoted table names).
+         */
+        private static String lowerAsciiOrFold(String name) {
+            for (int i = 0; i < name.length(); i++) {
+                char c = name.charAt(i);
+                if (c >= 128 || (c >= 'A' && c <= 'Z')) {
+                    return name.toLowerCase(Locale.ROOT);
+                }
+            }
+            return name;
         }
     }
 

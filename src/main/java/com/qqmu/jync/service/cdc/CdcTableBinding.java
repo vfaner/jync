@@ -67,6 +67,8 @@ public final class CdcTableBinding {
     private volatile boolean[] pkColumnFlags;
     /** Indices of PK columns in {@link #columnPlans()} order, cached for key-only reads. */
     private volatile int[] pkColumnIndexes;
+    /** PK positions in {@link #rowSchema()} order (same order as {@link #pkNames()}). */
+    private volatile int[] pkRowSchemaIndexes;
     /** Case-insensitive column lookup, cached: the MQ codec canonicalizes every cell. */
     private volatile Map<String, ColumnMeta> columnByUpperName;
     /** Shared deterministic row layout for compact buffered rows. */
@@ -188,6 +190,25 @@ public final class CdcTableBinding {
                 }
             }
             pkColumnIndexes = indexes;
+        }
+        return indexes;
+    }
+
+    /**
+     * Schema positions of the primary-key columns, aligned with {@link #pkNames()}, for
+     * direct array reads on a {@link CompactRow} built from this binding's row schema.
+     */
+    int[] pkRowSchemaIndexes() {
+        int[] indexes = pkRowSchemaIndexes;
+        if (indexes == null) {
+            List<String> pks = pkNames();
+            Map<String, Integer> byName = rowSchema().index;
+            indexes = new int[pks.size()];
+            for (int i = 0; i < indexes.length; i++) {
+                Integer idx = byName.get(pks.get(i));
+                indexes[i] = idx == null ? -1 : idx;
+            }
+            pkRowSchemaIndexes = indexes;
         }
         return indexes;
     }

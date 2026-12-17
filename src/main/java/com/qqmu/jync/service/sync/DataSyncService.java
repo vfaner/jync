@@ -129,6 +129,12 @@ public class DataSyncService {
     private final Set<String> cursorIndexChecked =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
+    /** Short-lived cache of the cursor-index dictionary verdict (DDL can add an index). */
+    private static final long CURSOR_INDEX_VERDICT_TTL_MS = 300_000L;
+    private record CursorIndexVerdict(boolean indexed, long checkedAt) { }
+    private final Map<String, CursorIndexVerdict> cursorIndexVerdicts =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     /** Tables already told that their cursor column only ever holds the minimum sentinel. */
     private final Set<String> sentinelCursorNotices =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -944,6 +950,7 @@ public class DataSyncService {
         String prefix = projectId + ":";
         guardedScanNotices.removeIf(key -> key.startsWith(prefix));
         cursorIndexChecked.removeIf(key -> key.startsWith(prefix));
+        cursorIndexVerdicts.keySet().removeIf(key -> key.startsWith(prefix));
         nullCursorChecked.removeIf(key -> key.startsWith(prefix));
         knownNonEmptyTargets.removeIf(key -> key.startsWith(prefix));
         windowFunctionNotices.remove(projectId);
@@ -2925,8 +2932,18 @@ public class DataSyncService {
      */
     private Boolean cursorColumnIsIndexed(Connection conn, TableMeta table, String column,
                                           SyncContext ctx) {
-        return com.qqmu.jync.service.metadata.CursorIndexProbe.columnLeadsIndex(conn,
+        String key = projectScope(ctx) + ':' + table.getName() + ':' + column;
+        long now = System.currentTimeMillis();
+        CursorIndexVerdict cached = cursorIndexVerdicts.get(key);
+        if (cached != null && now - cached.checkedAt() < CURSOR_INDEX_VERDICT_TTL_MS) {
+            return cached.indexed();
+        }
+        Boolean verdict = com.qqmu.jync.service.metadata.CursorIndexProbe.columnLeadsIndex(conn,
                 ctx.resolveSourceFamily(), ctx.getSourceSchema(), table.getName(), column);
+        if (verdict != null) {
+            cursorIndexVerdicts.put(key, new CursorIndexVerdict(verdict, now));
+        }
+        return verdict;
     }
 
     /** The table's row estimate, fetching one only when the metadata does not carry it. */
@@ -4766,25 +4783,29 @@ public class DataSyncService {
                     }
                     boolean immediate = false;
                     boolean rowHasLob = false;
+                    boolean trackBytes = byteBudget.maxBytes() > 0 || oneShotCommitBytes > 0;
                     long rowBytes = 0L;
                     for (Object value : row.values()) {
-                        if (LobValues.isLob(value)) {
+                        if (value instanceof com.qqmu.jync.service.lob.LobValue lob) {
                             rowHasLob = true;
-                        }
-                        if (LobValues.requiresImmediateExecution(value)) {
-                            immediate = true;
-                            if (value instanceof com.qqmu.jync.service.lob.LobValue lob
-                                    && lob.length() < 0) {
-                                // A one-shot stream whose length is unknown used to be
-                                // charged 0, so a table of large values could accumulate a
-                                // multi-GB transaction. Charge a conservative floor: it
-                                // still batches ordinary values, but bounds the transaction
-                                // to the configured byte budget instead of the row count.
-                                // length() == 0 is a known empty value and is not charged.
-                                rowBytes += 1L << 20;
+                            if (!lob.replayable()) {
+                                immediate = true;
+                                if (lob.length() < 0) {
+                                    // A one-shot stream whose length is unknown used to be
+                                    // charged 0, so a table of large values could accumulate a
+                                    // multi-GB transaction. Charge a conservative floor: it
+                                    // still batches ordinary values, but bounds the transaction
+                                    // to the configured byte budget instead of the row count.
+                                    // length() == 0 is a known empty value and is not charged.
+                                    rowBytes += 1L << 20;
+                                }
                             }
+                            if (trackBytes) {
+                                rowBytes += com.qqmu.jync.service.lob.BatchByteBudget.sizeOf(value);
+                            }
+                        } else if (trackBytes) {
+                            rowBytes += com.qqmu.jync.service.lob.BatchByteBudget.sizeOf(value);
                         }
-                        rowBytes += com.qqmu.jync.service.lob.BatchByteBudget.sizeOf(value);
                     }
                     boolean budgetFlush = !immediate && byteBudget.wouldExceed(rowBytes);
                     if ((immediate || budgetFlush) && inBatch > 0) {
@@ -5795,8 +5816,11 @@ public class DataSyncService {
                     }
                     // The budget is bytes on the wire, but `length` counts UTF-16 units:
                     // 64 Mi chars of CJK is ~192 MiB in the buffer. Count the UTF-8 form
-                    // the writer actually emits (no allocation).
-                    renderedBytes += utf8Length(line, length);
+                    // the writer actually emits (no allocation); a disabled segment
+                    // budget never reads renderedBytes, so skip the second full scan.
+                    if (segmentBytes > 0) {
+                        renderedBytes += utf8Length(line, length);
+                    }
                 } else {
                     // A value the CSV line cannot carry (over the configured cap or not
                     // replayable). Stop rendering for this table: the rows already buffered

@@ -207,29 +207,7 @@ public class DatabaseConfigService {
         requireAdminForCustomDriver(config,
                 existing == null ? null : existing.getCustomDriver(), actor);
         validate(config);
-        // The assembled-URL check below only sees a typed custom URL. A preset connection
-        // stores driver properties in extraParams, and those reach the driver too — refuse an
-        // unsafe key while the operator is still on the form instead of dropping it silently
-        // at the next connection open.
-        if (org.springframework.util.StringUtils.hasText(config.getExtraParams())) {
-            for (String token : config.getExtraParams().trim().split("[&;]")) {
-                if (!org.springframework.util.StringUtils.hasText(token)) {
-                    continue;
-                }
-                int eq = token.indexOf('=');
-                String key = (eq >= 0 ? token.substring(0, eq) : token).trim();
-                String value = eq >= 0 ? token.substring(eq + 1).trim() : "";
-                com.qqmu.jync.service.connection.DataSourceManager
-                        .validatedExtraParam(key, value);
-            }
-        }
-        // A custom URL can carry driver properties the extra-param blacklist never sees
-        // (plaintext credentials above all). Refuse it here, on the form, instead of letting
-        // the connection fail on every open with a runtime-only error.
-        if (org.springframework.util.StringUtils.hasText(config.getCustomUrl())) {
-            com.qqmu.jync.service.connection.DataSourceManager.validateCustomUrl(
-                    config.getCustomUrl().trim(), config.getName());
-        }
+        validateOptions(config);
         // The mining account exists only for an Oracle source: every other type/role hides
         // the two fields (so the username arrives null) and never reads them. Clearing both
         // keeps a hidden ciphertext from surviving a type/role switch and being silently
@@ -367,6 +345,50 @@ public class DatabaseConfigService {
     }
 
     private void validate(DatabaseConfig config) {
+        validateFields(config);
+        repository.findByName(config.getName()).ifPresent(existing -> {
+            if (!existing.getId().equals(config.getId())) {
+                throw new IllegalArgumentException("error.connection.name.duplicate");
+            }
+        });
+    }
+
+    /**
+     * Validation shared by the save form and configuration-package import: package rows
+     * bypass {@link #save}, so they must pass the same column/URL/parameter invariants.
+     */
+    public static void validateForImport(DatabaseConfig config) {
+        validateFields(config);
+        validateOptions(config);
+    }
+
+    private static void validateOptions(DatabaseConfig config) {
+        // The assembled-URL check only sees a typed custom URL. A preset connection stores
+        // driver properties in extraParams, and those reach the driver too — refuse an
+        // unsafe key while the operator is still on the form instead of dropping it
+        // silently at the next connection open.
+        if (org.springframework.util.StringUtils.hasText(config.getExtraParams())) {
+            for (String token : config.getExtraParams().trim().split("[&;]")) {
+                if (!org.springframework.util.StringUtils.hasText(token)) {
+                    continue;
+                }
+                int eq = token.indexOf('=');
+                String key = (eq >= 0 ? token.substring(0, eq) : token).trim();
+                String value = eq >= 0 ? token.substring(eq + 1).trim() : "";
+                com.qqmu.jync.service.connection.DataSourceManager
+                        .validatedExtraParam(key, value);
+            }
+        }
+        // A custom URL can carry driver properties the extra-param blacklist never sees
+        // (plaintext credentials above all). Refuse it here, on the form, instead of
+        // letting the connection fail on every open with a runtime-only error.
+        if (org.springframework.util.StringUtils.hasText(config.getCustomUrl())) {
+            com.qqmu.jync.service.connection.DataSourceManager.validateCustomUrl(
+                    config.getCustomUrl().trim(), config.getName());
+        }
+    }
+
+    private static void validateFields(DatabaseConfig config) {
         if (config.getRole() == null) {
             throw new IllegalArgumentException("error.connection.role.required");
         }
@@ -377,11 +399,6 @@ public class DatabaseConfigService {
         if (config.getName().length() > 128) {
             throw new IllegalArgumentException("error.connection.name.too.long");
         }
-        repository.findByName(config.getName()).ifPresent(existing -> {
-            if (!existing.getId().equals(config.getId())) {
-                throw new IllegalArgumentException("error.connection.name.duplicate");
-            }
-        });
 
         DatabaseType type = config.getType();
         if (type == null) {

@@ -388,7 +388,7 @@ public class ConfigExportService {
                 db.getDatabaseName(), db.getSchemaName(), db.getUsername(), db.getPassword(),
                 db.getMinerUsername(), db.getMinerPassword(), db.getCustomUrl(),
                 db.getCustomDriver(), db.getCustomJarPath(), db.getExtraParams(),
-                db.getOwnerUsername());
+                db.getPoolSize(), db.getOwnerUsername());
     }
 
     private static ConfigPackageDtos.RedisTargetDto toDto(RedisTarget target) {

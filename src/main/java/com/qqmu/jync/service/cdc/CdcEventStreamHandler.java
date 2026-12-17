@@ -826,54 +826,50 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         if (normalized.isEmpty()) {
             return;
         }
-        String upper = normalized.toUpperCase(Locale.ROOT);
-        if ("BEGIN".equals(upper)) {
+        // The binlog keeps comments the client sent; a commented SET/SAVEPOINT/XA must not
+        // fall through to the DDL path (which would clear the open transaction's buffer and
+        // file a false DDL task). Classify the control prefix after stripping leading noise.
+        String control = CdcDdlStatements.stripLeadingNoise(normalized).trim();
+        if (control.isEmpty()) {
+            advancePastAutonomousDdl(header);
+            return;
+        }
+        String upper = control.toUpperCase(Locale.ROOT);
+        if ("BEGIN".equals(upper) || upper.startsWith("BEGIN WORK")
+                || upper.startsWith("START TRANSACTION")) {
             return; // transaction control, not DDL: the buffer stays
         }
-        if ("COMMIT".equals(upper)) {
+        if ("COMMIT".equals(upper) || upper.startsWith("COMMIT WORK")
+                || upper.startsWith("COMMIT AND") || upper.startsWith("COMMIT NO")) {
             // Non-transactional tables (MyISAM/MEMORY) write row events and close the
             // transaction with a Query("COMMIT"), not an XID (measured on MySQL 8.0.46:
             // GTID, BEGIN, TABLE_MAP, WRITE_ROWS, COMMIT). Ignoring it left those rows
             // buffered until an unrelated InnoDB XID, or discarded them at the next DDL;
-            // an idle stream never applied them at all.
+            // an idle stream never applied them at all. COMMIT WORK / AND CHAIN are the
+            // same boundary spelled with optional modifiers.
             onCommitQuery(header);
             return;
         }
         if ("ROLLBACK".equals(upper)) {
-            // MySQL does not log rolled-back InnoDB transactions; if a standalone ROLLBACK
-            // query does appear, its rows are not committed and must not leak into the next
-            // transaction's buffer. Never clear a prepared XA branch's rows.
-            if (xaPrepared) {
-                if (trackedRowsWhilePrepared) {
-                    throw xaOrderingFailure("a transaction rolled back on tracked tables while"
-                            + " branch " + describeBranch() + " was prepared; the buffer can no"
-                            + " longer tell its rows from the branch's");
-                }
-                return;
-            }
-            clearBuffer();
-            if (xaBranchOpen) {
-                xaBranchOpen = false;
-                trackedRowsWhilePrepared = false;
-            }
+            handleRollbackQuery();
             return;
         }
         if (upper.startsWith("XA ROLLBACK")) {
             // 事务已被源端回滚:它的行事件在 XA PREPARE 时刻已写入 binlog 并进了
             // buffer,而回滚后永远不会再来该事务的提交事件。不清空的话,这些已回滚的
             // 行会搭上「下一个正常事务」的提交边界泄漏到目标端(源端没有的行凭空出现)。
-            rollbackXaBranch(normalized);
+            rollbackXaBranch(control);
             return;
         }
         if (upper.startsWith("XA COMMIT")) {
             // 实测 MySQL 8 ROW binlog:两阶段 XA 在 XA COMMIT Query 事件处提交,
             // 其后没有 XID 事件。这就是提交边界,立刻 flush;PREPARE 已落 buffer
             // 的行此刻才在源库可见,此刻才允许进入目标库。
-            commitXaBranch(header, normalized);
+            commitXaBranch(header, control);
             return;
         }
         if (upper.startsWith("XA PREPARE")) {
-            prepareXaBranch(normalized);
+            prepareXaBranch(control);
             return;
         }
         if (upper.startsWith("XA START")) {
@@ -885,7 +881,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             return;
         }
         if (upper.startsWith("SAVEPOINT ")) {
-            saveSqlSavepoint(savepointName(normalized.substring("SAVEPOINT ".length())));
+            saveSqlSavepoint(savepointName(control.substring("SAVEPOINT ".length())));
             return;
         }
         if (upper.startsWith("RELEASE SAVEPOINT ")) {
@@ -898,7 +894,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                 "ROLLBACK TO SAVEPOINT ", "ROLLBACK WORK TO SAVEPOINT ",
                 "ROLLBACK TO ", "ROLLBACK WORK TO "}) {
             if (upper.startsWith(prefix)) {
-                rollbackToName = savepointName(normalized.substring(prefix.length()));
+                rollbackToName = savepointName(control.substring(prefix.length()));
                 break;
             }
         }
@@ -906,7 +902,13 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             rollbackToSqlSavepoint(rollbackToName);
             return;
         }
-        if (upper.startsWith("SET ") || upper.startsWith("SET@@")) {
+        if (upper.startsWith("ROLLBACK WORK") || upper.startsWith("ROLLBACK AND")
+                || upper.startsWith("ROLLBACK NO")) {
+            handleRollbackQuery();
+            return;
+        }
+        if (upper.startsWith("SET") && (upper.length() == 3
+                || Character.isWhitespace(upper.charAt(3)) || upper.charAt(3) == '@')) {
             return; // session variable change: no DDL, no buffer impact
         }
         if (upper.startsWith("CREATE TEMPORARY TABLE")
@@ -1044,6 +1046,26 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         }
         emptyTransactionSink.accept(new CdcPositionMark(currentFile, position,
                 gtidSetSupplier.get()));
+    }
+
+    /** A standalone rollback query: drop the transaction buffer, keep XA safety. */
+    private void handleRollbackQuery() {
+        // MySQL does not log rolled-back InnoDB transactions; if a standalone ROLLBACK
+        // query does appear, its rows are not committed and must not leak into the next
+        // transaction's buffer. Never clear a prepared XA branch's rows.
+        if (xaPrepared) {
+            if (trackedRowsWhilePrepared) {
+                throw xaOrderingFailure("a transaction rolled back on tracked tables while"
+                        + " branch " + describeBranch() + " was prepared; the buffer can no"
+                        + " longer tell its rows from the branch's");
+            }
+            return;
+        }
+        clearBuffer();
+        if (xaBranchOpen) {
+            xaBranchOpen = false;
+            trackedRowsWhilePrepared = false;
+        }
     }
 
     /**

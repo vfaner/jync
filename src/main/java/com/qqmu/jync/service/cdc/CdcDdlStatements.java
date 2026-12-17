@@ -19,6 +19,13 @@ final class CdcDdlStatements {
 
     /** Statement prefixes that never change a tracked table's structure. */
     private static final List<String> NON_STRUCTURAL = List.of(
+            // Transaction/session control can appear as Query events (optionally with a
+            // leading comment); none of it alters a table's columns.
+            "BEGIN",
+            "COMMIT",
+            "ROLLBACK",
+            "START TRANSACTION",
+            "SET",
             "GRANT ",
             "REVOKE ",
             "ANALYZE ",

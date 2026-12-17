@@ -91,6 +91,7 @@ public final class ConfigPackageDtos {
                                     String customDriver,
                                     String customJarPath,
                                     String extraParams,
+                                    Integer poolSize,
                                     String ownerUsername) {
     }
 

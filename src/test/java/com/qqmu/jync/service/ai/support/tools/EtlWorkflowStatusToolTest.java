@@ -6,12 +6,10 @@ import static org.mockito.Mockito.when;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 
 import com.qqmu.jync.model.EtlWorkflow;
-import com.qqmu.jync.model.EtlWorkflowNode;
 import com.qqmu.jync.model.EtlWorkflowRun;
 import com.qqmu.jync.model.EtlWorkflowRunStatus;
 import com.qqmu.jync.service.ai.support.ToolContext;

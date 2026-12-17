@@ -46,7 +46,6 @@ import com.qqmu.jync.model.Project;
 import com.qqmu.jync.model.SyncTargetKind;
 import com.qqmu.jync.dto.ChunkCheckpointTableRow;
 import com.qqmu.jync.dto.ProgressStatusRow;
-import com.qqmu.jync.model.SyncProgress;
 import com.qqmu.jync.model.SyncTask;
 import com.qqmu.jync.model.TaskStatus;
 import com.qqmu.jync.repository.ChangeLogRepository;

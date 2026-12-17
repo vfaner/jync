@@ -1203,6 +1203,88 @@ class ConfigImportServiceTest {
 
     // --- fixtures ------------------------------------------------------------------------
 
+    @Test
+    @DisplayName("a connection pool size survives export and import")
+    void poolSizeSurvivesExportAndImport() {
+        seedAdmin();
+        DatabaseConfig src = database("pooled");
+        src.setPoolSize(12);
+        databaseConfigs.save(src);
+
+        byte[] pkg = export(false).bytes();
+        wipeConfiguration();
+        users.deleteAll();
+        importService.importPackage(pkg, PASSPHRASE, true);
+
+        assertThat(databaseConfigs.findAll()).singleElement()
+                .satisfies(db -> assertThat(db.getPoolSize()).isEqualTo(12));
+    }
+
+    @Test
+    @DisplayName("duplicate connection names in a package are refused")
+    void duplicateConnectionNamesAreRefused() {
+        seedAdmin();
+        databaseConfigs.save(database("dup"));
+        databaseConfigs.save(database("dup"));
+
+        byte[] pkg = export(false).bytes();
+        wipeConfiguration();
+        users.deleteAll();
+
+        assertThatThrownBy(() -> importService.importPackage(pkg, PASSPHRASE, true))
+                .isInstanceOf(ConfigPackageException.class)
+                .hasFieldOrPropertyWithValue("messageKey",
+                        "error.config.import.connectionInvalid");
+        assertThat(databaseConfigs.findAll()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("a workflow cycle in a package is refused")
+    void aWorkflowCycleIsRefused() {
+        seedAdmin();
+        DatabaseConfig source = databaseConfigs.save(database("src"));
+        EtlTask task = etlTask(source);
+        task = etlTasks.save(task);
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setName("cyclic");
+        workflow.setOwnerUsername("admin");
+        workflow.setEnabled(true);
+        workflow = etlWorkflows.save(workflow);
+        EtlWorkflowNode a = new EtlWorkflowNode();
+        a.setWorkflowId(workflow.getId());
+        a.setNodeName("a");
+        a.setKind(EtlWorkflowNodeKind.TASK);
+        a.setTaskId(task.getId());
+        a = etlWorkflowNodes.save(a);
+        EtlWorkflowNode b = new EtlWorkflowNode();
+        b.setWorkflowId(workflow.getId());
+        b.setNodeName("b");
+        b.setKind(EtlWorkflowNodeKind.TASK);
+        b.setTaskId(task.getId());
+        b = etlWorkflowNodes.save(b);
+        EtlWorkflowEdge ab = new EtlWorkflowEdge();
+        ab.setWorkflowId(workflow.getId());
+        ab.setFromNodeId(a.getId());
+        ab.setToNodeId(b.getId());
+        ab.setCondition(EtlWorkflowEdgeCondition.SUCCESS);
+        etlWorkflowEdges.save(ab);
+        EtlWorkflowEdge ba = new EtlWorkflowEdge();
+        ba.setWorkflowId(workflow.getId());
+        ba.setFromNodeId(b.getId());
+        ba.setToNodeId(a.getId());
+        ba.setCondition(EtlWorkflowEdgeCondition.SUCCESS);
+        etlWorkflowEdges.save(ba);
+
+        byte[] pkg = export(false).bytes();
+        wipeConfiguration();
+        users.deleteAll();
+
+        assertThatThrownBy(() -> importService.importPackage(pkg, PASSPHRASE, true))
+                .isInstanceOf(ConfigPackageException.class)
+                .hasFieldOrPropertyWithValue("messageKey", "error.etl.workflow.cycle");
+        assertThat(etlWorkflows.findAll()).isEmpty();
+    }
+
     private DatabaseConfig database(String name) {
         DatabaseConfig db = new DatabaseConfig();
         db.setName(name);

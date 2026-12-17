@@ -62,9 +62,13 @@ public final class CdcLobSpiller implements AutoCloseable {
     private LobSpillSession session;
     private boolean closed;
 
+    /** A shared no-op spiller: hot paths request it per row, so never allocate per call. */
+    private static final CdcLobSpiller DISABLED =
+            new CdcLobSpiller(null, 0L, null, null, false);
+
     /** A spiller that changes nothing; keeps every existing call site on the old path. */
     public static CdcLobSpiller disabled() {
-        return new CdcLobSpiller(null, 0L, null, null);
+        return DISABLED;
     }
 
     public CdcLobSpiller(LobSpillStore store, long thresholdBytes, SyncConfig config) {
@@ -219,7 +223,7 @@ public final class CdcLobSpiller implements AutoCloseable {
     /** Releases every value this transaction spilled; idempotent. */
     @Override
     public void close() {
-        if (closed) {
+        if (!enabled() || closed) {
             return;
         }
         closed = true;

@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import org.junit.jupiter.api.Test;
 import com.qqmu.jync.repository.EtlProgressRepository;
 import com.qqmu.jync.model.EtlProgress;
-import java.util.Optional;
 import java.time.Instant;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.mock;

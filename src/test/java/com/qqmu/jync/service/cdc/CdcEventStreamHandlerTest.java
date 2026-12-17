@@ -750,6 +750,31 @@ class CdcEventStreamHandlerTest {
     }
 
     @Test
+    void commentedSessionAndSavepointQueriesAreNotTreatedAsDdl() {
+        tableMap(11L, "app", "orders");
+        write(11L, row(1L, "a"));
+        query("/* client */ SET @x = 1");
+        query("/* client */ SAVEPOINT s");
+        write(11L, row(2L, "b"));
+        query("/* client */ ROLLBACK TO SAVEPOINT s");
+        xid(500L);
+
+        assertThat(sink.changes).hasSize(1);
+        assertThat(sink.changes.get(0).upserts()).hasSize(1);
+        assertThat(stats.snapshot().get("skippedDdl")).isEqualTo(0L);
+    }
+
+    @Test
+    void commitWorkQueryIsAlsoATransactionBoundary() {
+        tableMap(11L, "app", "orders");
+        write(11L, row(1L, "a"));
+        query("/* client */ COMMIT WORK");
+
+        assertThat(sink.changes).hasSize(1);
+        assertThat(sink.changes.get(0).upserts()).hasSize(1);
+    }
+
+    @Test
     void rollbackToSavepointDiscardsRowsBufferedAfterIt() {
         tableMap(11L, "app", "orders");
         write(11L, row(1L, "kept"));

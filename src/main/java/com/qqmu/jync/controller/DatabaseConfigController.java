@@ -319,7 +319,8 @@ public class DatabaseConfigController {
             // Send the user back to the form rather than losing their input to a list page.
             return form.getId() != null
                     ? "redirect:/databases/" + form.getId() + "/edit"
-                    : "redirect:/databases/new";
+                    : "redirect:/databases/new"
+                            + (form.getRole() == null ? "" : "?role=" + form.getRole().name());
         }
     }
 

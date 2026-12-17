@@ -18,7 +18,7 @@
         </div>
     </div>
 
-    <div th:if="${errorDetail != null}" class="alert alert-danger" th:text="${errorDetail}">Connection failed</div>
+    <div th:if="${errorDetail != null}" class="alert alert-danger" data-flash-keep th:text="${errorDetail}">Connection failed</div>
 
     <div style="max-width:820px">
         <form method="post" id="redis-target-form"

@@ -17,7 +17,6 @@ import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlBatchRun;
 import com.qqmu.jync.model.EtlProgress;
-import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.ai.support.ToolContext;
 import com.qqmu.jync.service.auth.AccessGuard;

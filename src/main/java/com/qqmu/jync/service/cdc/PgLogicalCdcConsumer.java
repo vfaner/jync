@@ -168,6 +168,11 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     private final String publicationName;
     /** Table-selection signature the publication currently reflects; null = not ensured. */
     private volatile String publishedSignature;
+    /** Cached signature inputs: the per-cycle check must not sort/join hundreds of tables. */
+    private java.util.Set<String> signatureTables;
+    private int signatureTableCount = -1;
+    private boolean signatureExplicit;
+    private String cachedPublicationSignature;
 
     /**
      * pgoutput produces binary output, so it must be read through PostgreSQL's
@@ -541,7 +546,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         ensurePublication(slotConn, publicationName, ctx);
                         // The first drain cycle calls refreshPublicationIfNeeded; without
                         // this it would run the same ALTER PUBLICATION once more.
-                        publishedSignature = publicationSignature(ctx);
+                        publishedSignature = currentPublicationSignature();
                     }
                     // A null position is a truly fresh baseline (first run, or rebaseline
                     // deleted the row): a missing or invalid slot can be recreated/dropped.
@@ -1729,7 +1734,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                     total++;
                                     continue;
                                 }
-                                line = parser.parse(data);
+                                line = quickTable == null ? parser.parse(data)
+                                        : parser.parse(data, quickTable);
                             }
                             rowsThisCall++;
                             total++;
@@ -3274,7 +3280,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         if (!binaryOutput) {
             return;
         }
-        String signature = publicationSignature(ctx);
+        String signature = currentPublicationSignature();
         if (signature.equals(publishedSignature)) {
             return;
         }
@@ -3346,6 +3352,29 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     + " failed (the replication user needs CREATE on the database and"
                     + " ownership of the published tables): " + e.getMessage(), e);
         }
+    }
+
+    /** Publication signature with a one-entry cache for unchanged table selections. */
+    private String currentPublicationSignature() {
+        com.qqmu.jync.dto.SyncConfig config = ctx.getConfig();
+        if (config == null) {
+            return "none";
+        }
+        java.util.Set<String> tables = config.getTables();
+        if (tables == null) {
+            return publicationSignature(ctx);
+        }
+        boolean explicit = config.isObjectSelectionExplicit();
+        if (tables == signatureTables && tables.size() == signatureTableCount
+                && explicit == signatureExplicit && cachedPublicationSignature != null) {
+            return cachedPublicationSignature;
+        }
+        String computed = publicationSignature(ctx);
+        signatureTables = tables;
+        signatureTableCount = tables.size();
+        signatureExplicit = explicit;
+        cachedPublicationSignature = computed;
+        return computed;
     }
 
     private static String publicationSignature(SyncContext ctx) {

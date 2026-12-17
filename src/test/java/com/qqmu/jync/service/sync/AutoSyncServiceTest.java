@@ -19,7 +19,6 @@ import org.junit.jupiter.api.Test;
 
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.model.ChangeType;
-import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.repository.ProjectRepository;
 

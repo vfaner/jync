@@ -1363,7 +1363,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
         }
 
         CdcTableBinding binding(String owner, String table) {
-            if (lastCached != null
+            if (lastCached != null && owner != null && table != null
                     && owner.equalsIgnoreCase(lastOwner)
                     && table.equalsIgnoreCase(lastTable)) {
                 return lastCached == unmappable ? null : (CdcTableBinding) lastCached;

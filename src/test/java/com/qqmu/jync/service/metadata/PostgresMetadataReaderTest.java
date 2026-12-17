@@ -15,7 +15,6 @@ import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Types;
 import java.util.List;
 import java.util.Set;
 
@@ -24,7 +23,6 @@ import org.mockito.ArgumentCaptor;
 
 import com.qqmu.jync.dto.meta.IndexMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
-import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.service.converter.PostgresDialect;
 
 /**

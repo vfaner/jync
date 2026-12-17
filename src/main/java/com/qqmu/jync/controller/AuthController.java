@@ -154,7 +154,7 @@ public class AuthController {
         SecurityContextHolder.clearContext();
         if (json) {
             return org.springframework.http.ResponseEntity.ok(java.util.Map.of(
-                    "success", true, "redirect", "/login?changed"));
+                    "success", true, "redirect", request.getContextPath() + "/login?changed"));
         }
         return "redirect:/login?changed";
     }

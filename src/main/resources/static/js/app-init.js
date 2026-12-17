@@ -159,7 +159,7 @@
     // 只替换 #etl-live 时必须把这条提示单独取出来展示。
     function showFlashAlerts(root) {
       root.querySelectorAll(
-          'main.shell > .alert-ok[data-auto-dismiss], main.shell > .alert-danger'
+          'main.shell > .alert-ok[data-auto-dismiss], main.shell > .alert-danger:not([data-flash-keep])'
       ).forEach(function (el) {
         var body = el.querySelector('.alert-body');
         var text = (body ? body.textContent : el.textContent).trim();

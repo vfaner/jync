@@ -233,6 +233,7 @@ public class KafkaEtlRunner {
                 new java.util.concurrent.atomic.AtomicLong();
         java.util.concurrent.atomic.AtomicReference<Exception> failure =
                 new java.util.concurrent.atomic.AtomicReference<>();
+        boolean barrierDone = false;
         EtlRunResult.Side stage = EtlRunResult.Side.PROGRAM;
         if (rocketMqClients == null) {
             return EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM,
@@ -265,6 +266,7 @@ public class KafkaEtlRunner {
                 stage = EtlRunResult.Side.TARGET;
                 while (cursor.next()) {
                     if (leaseAlive != null && !leaseAlive.getAsBoolean()) {
+                        barrierDone = true;
                         awaitInFlight(inFlight);
                         return EtlRunResult.failure(rowsRead,
                                 landed(rowsWritten, sendFailures), stage,
@@ -273,6 +275,7 @@ public class KafkaEtlRunner {
                     if (control != null && control.isCancelled()) {
                         // Settle in-flight deliveries before reporting: callbacks firing
                         // after the result would mutate counters the caller already read.
+                        barrierDone = true;
                         awaitInFlight(inFlight);
                         return EtlRunResult.canceled(rowsRead,
                                 landed(rowsWritten, sendFailures), control.cancelReason());
@@ -301,24 +304,31 @@ public class KafkaEtlRunner {
                     message.putUserProperty("jync-etl-task",
                             String.valueOf(taskId(resolved)));
                     inFlight.incrementAndGet();
-                    producer.send(message,
-                            com.qqmu.jync.service.kafka.RocketMqKeyQueueSelector.BY_KEY,
-                            message.getKeys(),
-                            new org.apache.rocketmq.client.producer.SendCallback() {
-                                @Override
-                                public void onSuccess(
-                                        org.apache.rocketmq.client.producer.SendResult result) {
-                                    settle(inFlight);
-                                }
+                    try {
+                        producer.send(message,
+                                com.qqmu.jync.service.kafka.RocketMqKeyQueueSelector.BY_KEY,
+                                message.getKeys(),
+                                new org.apache.rocketmq.client.producer.SendCallback() {
+                                    @Override
+                                    public void onSuccess(
+                                            org.apache.rocketmq.client.producer.SendResult result) {
+                                        settle(inFlight);
+                                    }
 
-                                @Override
-                                public void onException(Throwable e) {
-                                    sendFailures.incrementAndGet();
-                                    failure.compareAndSet(null, e instanceof Exception ex
-                                            ? ex : new RuntimeException(e));
-                                    settle(inFlight);
-                                }
-                            });
+                                    @Override
+                                    public void onException(Throwable e) {
+                                        sendFailures.incrementAndGet();
+                                        failure.compareAndSet(null, e instanceof Exception ex
+                                                ? ex : new RuntimeException(e));
+                                        settle(inFlight);
+                                    }
+                                });
+                    } catch (Exception sendError) {
+                        // A synchronous send rejection never invokes the callback: release the
+                        // slot here or every later barrier waits out the full timeout.
+                        settle(inFlight);
+                        throw sendError;
+                    }
                     rowsWritten++;
                     if (progress != null && rowsRead % properties.getBatchSize() == 0) {
                         progress.onProgress(rowsRead, rowsWritten);
@@ -326,6 +336,7 @@ public class KafkaEtlRunner {
                 }
                 // The barrier replaces the synchronous send's implicit wait: every callback
                 // must have settled before the run reports success or a failure result.
+                barrierDone = true;
                 awaitInFlight(inFlight);
                 Exception error = failure.get();
                 if (error != null) {
@@ -337,12 +348,29 @@ public class KafkaEtlRunner {
                 return EtlRunResult.success(rowsRead, rowsWritten);
             }
         } catch (EtlProgramException e) {
+            if (!barrierDone) {
+                waitForInFlight(inFlight);
+            }
             return EtlRunResult.failure(rowsRead, landed(rowsWritten, sendFailures),
                     rowsWritten > 0 ? EtlRunResult.Side.TARGET : EtlRunResult.Side.PROGRAM,
                     e.getMessage());
         } catch (Exception e) {
+            if (!barrierDone) {
+                waitForInFlight(inFlight);
+            }
             return EtlRunResult.failure(rowsRead, landed(rowsWritten, sendFailures), stage,
                     e.getMessage() == null ? e.toString() : e.getMessage());
+        }
+    }
+
+    /** Settles async deliveries on an error path without masking the original failure. */
+    private static void waitForInFlight(java.util.concurrent.atomic.AtomicInteger inFlight) {
+        try {
+            awaitInFlight(inFlight);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (RuntimeException ignored) {
+            // The timeout is reported by awaitInFlight on the healthy path already.
         }
     }
 
@@ -368,7 +396,9 @@ public class KafkaEtlRunner {
     /** Releases one slot of the RocketMQ in-flight barrier. */
     private static void settle(java.util.concurrent.atomic.AtomicInteger inFlight) {
         synchronized (inFlight) {
-            inFlight.decrementAndGet();
+            if (inFlight.get() > 0) {
+                inFlight.decrementAndGet();
+            }
             inFlight.notifyAll();
         }
     }
