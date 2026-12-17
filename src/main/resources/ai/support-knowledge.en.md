@@ -1181,11 +1181,15 @@ form; override the driver class on the same card when it differs.
 - ETL targets support APPEND only: the target table must pre-exist (or be created in pre-SQL)
   and Jync generates no IoTDB table DDL; UPSERT, OVERWRITE and RANGE_OVERWRITE are refused.
   IoTDB INSERT overwrites the same `(time, TAG)` rather than rejecting it, and the driver has no
-  transaction rollback; DECIMAL/NUMERIC bind as DOUBLE and may lose precision, and TIME must be
-  CAST in the extraction SQL. The driver reports every target column as `isWritable=false`;
-  Jync ignores that flag for IoTDB targets. APPEND batches merge into parameterized multi-row
-  INSERTs (each segment bounded by the bulk batch size and at most 20,000 bind parameters;
-  wide tables use shorter segments).
+  transaction rollback, so a later segment failure leaves earlier committed segments behind and
+  a rerun converges through the same-key overwrite. Multi-bit BIT binds exactly through INT64
+  and values outside the signed 64-bit range are rejected; DECIMAL/NUMERIC bind as DOUBLE and
+  may round — for exact decimal use CAST to STRING into a STRING/TEXT field, or scale to an
+  integer. TIME must be CAST in the extraction SQL. The driver reports every target column as
+  `isWritable=false`; Jync ignores that flag for IoTDB targets. APPEND batches merge into
+  parameterized multi-row INSERTs whose column names follow IoTDB's double-quote rules (result
+  column labels still follow the existing ETL plain-identifier rule; each segment bounded by
+  the bulk batch size and at most 20,000 bind parameters; wide tables use shorter segments).
 - The row identity is `time` plus every TAG column; changing a TAG identifies another device.
   Specify the cursor column by hand (usually the TIME column). A time cursor cannot see an
   overwritten value at an existing time point; use full comparison or content audit for that.

@@ -71,8 +71,10 @@ public class IotdbDialect extends PollingSourceDialect {
      * <p>IoTDB has no DECIMAL, TINYINT, SMALLINT, TIME or TIMEZONE target type of its own. The
      * table is pre-created, so these are bind-shape choices, not DDL: small integers travel as
      * int, decimals as double, and zone-aware timestamps as a timestamp. A multi-bit BIT value
-     * arrives from JDBC as bytes and is decoded through the numeric branch; one-bit BIT stays
-     * boolean. The mapping is only used when IoTDB is the target.
+     * arrives from JDBC as bytes and is decoded through the numeric branch, then written to a
+     * signed INT64 so values above 2^53 do not silently round through double; one-bit BIT stays
+     * boolean. Values outside the signed 64-bit range are rejected by the target writer. The
+     * mapping is only used when IoTDB is the target.
      */
     @Override
     public int bindJdbcType(ColumnMeta column, DatabaseType sourceType, int effectiveType) {
@@ -90,7 +92,7 @@ public class IotdbDialect extends PollingSourceDialect {
                 return Types.TIMESTAMP;
             case Types.BIT:
                 int size = column == null || column.getSize() == null ? 1 : column.getSize();
-                return size > 1 ? Types.DOUBLE : Types.BOOLEAN;
+                return size > 1 ? Types.BIGINT : Types.BOOLEAN;
             default:
                 return effectiveType;
         }

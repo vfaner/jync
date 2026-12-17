@@ -1,8 +1,10 @@
 package com.qqmu.jync.service.etl;
 
+import java.math.BigInteger;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.util.Collections;
 import java.util.List;
 
@@ -15,8 +17,8 @@ import com.qqmu.jync.service.lob.LobBinder;
 /**
  * Apache IoTDB table-model ETL target rules.
  *
- * <p>The shared ETL writer already supplies batching and the plain INSERT statement. IoTDB's
- * table model still needs target-side boundaries:
+ * <p>The shared ETL writer already supplies the copy loop and typed value binder. IoTDB's table
+ * model still needs target-side boundaries:
  *
  * <ul>
  *   <li>Only APPEND is exposed in this integration. UPSERT and the overwrite modes delete or
@@ -28,12 +30,19 @@ import com.qqmu.jync.service.lob.LobBinder;
  *       accepts INSERTs, so its column probe must ignore {@code isWritable}/{@code isAutoIncrement}.</li>
  *   <li>The driver's PreparedStatement only carries milliseconds in {@code setTimestamp}; a
  *       server with us/ns precision is rejected by the same check the source uses.</li>
+ *   <li>Multi-bit BIT values bind through a signed INT64 rather than DOUBLE; values outside
+ *       the signed 64-bit range are refused before any segment SQL is prepared or executed.</li>
+ *   <li>APPEND segments use one parameterized multi-row INSERT and every column identifier is
+ *       quoted by the target dialect.</li>
  * </ul>
  *
  * <p>Value-binding adaptations live in {@link com.qqmu.jync.service.converter.IotdbDialect}
  * and {@code JdbcRowMapper} because every JDBC writer shares that binder.
  */
 final class IotdbTargetAdapter {
+
+    private static final BigInteger LONG_MAX = BigInteger.valueOf(Long.MAX_VALUE);
+    private static final BigInteger LONG_MIN = BigInteger.valueOf(Long.MIN_VALUE);
 
     /**
      * Parameter ceiling for one multi-row INSERT. The 2.0.10 driver handles 2,000 rows x 13
@@ -91,10 +100,8 @@ final class IotdbTargetAdapter {
         if (rows.isEmpty()) {
             return;
         }
-        String placeholders = "(" + String.join(", ",
-                Collections.nCopies(Math.max(1, columns.size()), "?")) + ")";
-        String sql = "INSERT INTO " + targetName + " (" + String.join(", ", columns)
-                + ") VALUES " + String.join(", ", Collections.nCopies(rows.size(), placeholders));
+        requireRepresentableIntegers(columns, writeTypes, rows);
+        String sql = multiRowInsertSql(dialect, targetName, columns, rows.size());
         try (PreparedStatement statement = target.prepareStatement(sql)) {
             if (timeoutSeconds != null && timeoutSeconds > 0) {
                 statement.setQueryTimeout(timeoutSeconds);
@@ -110,5 +117,59 @@ final class IotdbTargetAdapter {
         } finally {
             rows.clear();
         }
+    }
+
+    /**
+     * One INSERT with one parenthesized placeholder group per row. Column names come from the
+     * extraction result and may be reserved words or otherwise need quoting, so every name is
+     * wrapped by the target dialect (IoTDB uses double quotes and doubles an embedded quote).
+     */
+    static String multiRowInsertSql(SqlDialect dialect, String targetName, List<String> columns,
+                                    int rows) {
+        String placeholders = "(" + String.join(", ",
+                Collections.nCopies(Math.max(1, columns.size()), "?")) + ")";
+        String quotedColumns = String.join(", ",
+                columns.stream().map(dialect::quoteIdentifier).toList());
+        return "INSERT INTO " + targetName + " (" + quotedColumns + ") VALUES "
+                + String.join(", ", Collections.nCopies(rows, placeholders));
+    }
+
+    /**
+     * Multi-bit BIT values map to INT64. Reject an unsigned value that does not fit the signed
+     * range instead of letting a later binder path hand it to the driver as an unsupported
+     * BigInteger/BigDecimal or, worse, round it through DOUBLE. No segment SQL runs until every
+     * buffered row passes this check.
+     */
+    private static void requireRepresentableIntegers(List<String> columns,
+                                                     List<Integer> writeTypes,
+                                                     List<Object[]> rows) {
+        for (Object[] row : rows) {
+            for (int i = 0; i < writeTypes.size(); i++) {
+                if (!isIntegralTarget(writeTypes.get(i))) {
+                    continue;
+                }
+                BigInteger value = integralValue(row[i]);
+                if (value != null && (value.compareTo(LONG_MAX) > 0
+                        || value.compareTo(LONG_MIN) < 0)) {
+                    throw new EtlProgramException(
+                            "error.etl.iotdb.integerOutOfRange:" + columns.get(i));
+                }
+            }
+        }
+    }
+
+    private static boolean isIntegralTarget(Integer jdbcType) {
+        return jdbcType != null && (jdbcType == Types.BIGINT || jdbcType == Types.INTEGER
+                || jdbcType == Types.SMALLINT || jdbcType == Types.TINYINT);
+    }
+
+    private static BigInteger integralValue(Object value) {
+        if (value instanceof BigInteger integer) {
+            return integer;
+        }
+        if (value instanceof byte[] bytes) {
+            return new BigInteger(1, bytes);
+        }
+        return null;
     }
 }

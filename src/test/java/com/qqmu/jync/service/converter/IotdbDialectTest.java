@@ -69,7 +69,9 @@ class IotdbDialectTest {
         assertThat(dialect.bindJdbcType(column(Types.BIT, 1), DatabaseType.MYSQL, Types.BIT))
                 .isEqualTo(Types.BOOLEAN);
         assertThat(dialect.bindJdbcType(column(Types.BIT, 8), DatabaseType.MYSQL, Types.BIT))
-                .isEqualTo(Types.DOUBLE);
+                .isEqualTo(Types.BIGINT);
+        assertThat(dialect.bindJdbcType(column(Types.BIT, 64), DatabaseType.MYSQL, Types.BIT))
+                .isEqualTo(Types.BIGINT);
         assertThat(dialect.bindJdbcType(column(Types.INTEGER, null), DatabaseType.H2,
                 Types.INTEGER)).isEqualTo(Types.INTEGER);
     }

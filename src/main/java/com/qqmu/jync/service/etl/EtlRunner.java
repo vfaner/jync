@@ -467,7 +467,11 @@ public class EtlRunner {
                 // Temporary LOBs bound into a batch stay alive until it executes, then are
                 // freed; the finally below also covers the error paths.
                 LobBinder.Tracker lobTracker = LobBinder.newTracker();
-                try (PreparedStatement insert = target.prepareStatement(writeSql);
+                // The IoTDB APPEND writer binds its own multi-row statement and quotes the
+                // result column names; preparing the generic single-row SQL here would reject
+                // reserved/special column names before the writer ever sees the segment.
+                try (PreparedStatement insert = iotdbMultiRow ? null
+                        : target.prepareStatement(writeSql);
                      PreparedStatement update = updateSql == null ? null
                              : target.prepareStatement(updateSql);
                      PreparedStatement probe = emulatedUpsert
@@ -515,7 +519,9 @@ public class EtlRunner {
                     if (timeout != null && timeout > 0) {
                         // A statement property, not a per-row one: setting it inside the batch
                         // loop repeats the same driver call once per row.
-                        insert.setQueryTimeout(timeout);
+                        if (insert != null) {
+                            insert.setQueryTimeout(timeout);
+                        }
                         if (update != null) {
                             update.setQueryTimeout(timeout);
                         }

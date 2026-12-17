@@ -51,6 +51,8 @@ class IotdbEtlTargetIT {
     private static final int RPC_PORT = 6667;
     private static final String DATABASE = "etl_tgt";
     private static final String CONTAINER_MEMORY = "768M";
+    private static final BigDecimal HIGH_PRECISION_DECIMAL =
+            new BigDecimal("12345678901234567.123456789");
 
     private static String containerStartupCommand() {
         return "set -e; "
@@ -196,6 +198,124 @@ class IotdbEtlTargetIT {
     }
 
     @Test
+    void aHighPrecisionDecimalBindsAsDoubleAsDocumented() throws Exception {
+        String sourceUrl = sourceUrl();
+        seedDecimalSource(sourceUrl);
+        ensureTargetDatabase();
+        executeTarget("DROP TABLE IF EXISTS etl_decimal_double",
+                "CREATE TABLE etl_decimal_double (time TIMESTAMP TIME, tag STRING TAG,"
+                        + " amount DOUBLE FIELD)");
+
+        EtlRunResult result = run(sourceUrl, "etl_decimal_double", EtlWriteMode.APPEND,
+                null, null, "SELECT time, tag, amount FROM src ORDER BY time");
+
+        assertThat(result.success()).as(String.valueOf(result.errorMessage())).isTrue();
+        try (Connection conn = targetConnection(); Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT amount FROM etl_decimal_double")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getDouble(1)).isEqualTo(HIGH_PRECISION_DECIMAL.doubleValue());
+        }
+    }
+
+    @Test
+    void aStringCastKeepsAHighPrecisionDecimalExact() throws Exception {
+        String sourceUrl = sourceUrl();
+        seedDecimalSource(sourceUrl);
+        ensureTargetDatabase();
+        executeTarget("DROP TABLE IF EXISTS etl_decimal_string",
+                "CREATE TABLE etl_decimal_string (time TIMESTAMP TIME, tag STRING TAG,"
+                        + " amount STRING FIELD)");
+
+        EtlRunResult result = run(sourceUrl, "etl_decimal_string", EtlWriteMode.APPEND,
+                null, null, "SELECT time, tag, CAST(amount AS VARCHAR) AS amount"
+                        + " FROM src ORDER BY time");
+
+        assertThat(result.success()).as(String.valueOf(result.errorMessage())).isTrue();
+        try (Connection conn = targetConnection(); Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT amount FROM etl_decimal_string")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1))
+                    .isEqualTo("12345678901234567.123456789");
+        }
+    }
+
+    @Test
+    void appendQuotesReservedAndSpecialColumnNames() throws Exception {
+        String sourceUrl = sourceUrl();
+        try (Connection conn = DriverManager.getConnection(sourceUrl, "sa", "");
+             Statement st = conn.createStatement()) {
+            st.execute("CREATE TABLE src (time TIMESTAMP, tag VARCHAR(20),"
+                    + " \"select\" DOUBLE, \"a$b\" VARCHAR(20))");
+            st.execute("INSERT INTO src (time, tag, \"select\", \"a$b\") VALUES"
+                    + " ('2026-01-02 00:00:01', 'north', 2.5, 'ok')");
+        }
+        ensureTargetDatabase();
+        executeTarget("DROP TABLE IF EXISTS etl_quoted_columns",
+                "CREATE TABLE etl_quoted_columns (time TIMESTAMP TIME, tag STRING TAG,"
+                        + " \"select\" DOUBLE FIELD, \"a$b\" STRING FIELD)");
+
+        EtlRunResult result = run(sourceUrl, "etl_quoted_columns", EtlWriteMode.APPEND,
+                null, null, "SELECT time, tag, \"select\", \"a$b\" FROM src"
+                        + " ORDER BY time");
+
+        assertThat(result.success()).as(String.valueOf(result.errorMessage())).isTrue();
+        try (Connection conn = targetConnection(); Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT \"select\", \"a$b\" FROM etl_quoted_columns")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getDouble(1)).isEqualTo(2.5d);
+            assertThat(rs.getString(2)).isEqualTo("ok");
+        }
+    }
+
+    @Test
+    void aFailedLaterSegmentLeavesEarlierRowsAndARerunCompletes() throws Exception {
+        String sourceUrl = sourceUrl();
+        try (Connection conn = DriverManager.getConnection(sourceUrl, "sa", "");
+             Statement st = conn.createStatement()) {
+            st.execute("CREATE TABLE src (time TIMESTAMP, tag VARCHAR(20), v BIGINT)");
+        }
+        try (Connection conn = DriverManager.getConnection(sourceUrl, "sa", "");
+             PreparedStatement ps = conn.prepareStatement("INSERT INTO src VALUES (?, ?, ?)")) {
+            for (int i = 0; i < 2001; i++) {
+                ps.setTimestamp(1, new Timestamp(1767225600000L + i * 1000L));
+                ps.setString(2, "partial");
+                ps.setLong(3, i == 2000 ? 3_000_000_000L : i);
+                ps.addBatch();
+            }
+            ps.executeBatch();
+        }
+        ensureTargetDatabase();
+        executeTarget("DROP TABLE IF EXISTS etl_partial",
+                "CREATE TABLE etl_partial (time TIMESTAMP TIME, tag STRING TAG,"
+                        + " v INT32 FIELD)");
+
+        EtlRunResult failed = run(sourceUrl, "etl_partial", EtlWriteMode.APPEND, null, null,
+                "SELECT time, tag, v FROM src ORDER BY time");
+        assertThat(failed.success()).isFalse();
+        assertThat(failed.rowsWritten()).isEqualTo(2000);
+        try (Connection conn = targetConnection(); Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT count(*) FROM etl_partial")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getLong(1)).isEqualTo(2000L);
+        }
+
+        try (Connection conn = DriverManager.getConnection(sourceUrl, "sa", "");
+             Statement st = conn.createStatement()) {
+            st.executeUpdate("UPDATE src SET v = 2000 WHERE v = 3000000000");
+        }
+        EtlRunResult rerun = run(sourceUrl, "etl_partial", EtlWriteMode.APPEND, null, null,
+                "SELECT time, tag, v FROM src ORDER BY time");
+        assertThat(rerun.success()).as(String.valueOf(rerun.errorMessage())).isTrue();
+        assertThat(rerun.rowsWritten()).isEqualTo(2001);
+        try (Connection conn = targetConnection(); Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT count(*) FROM etl_partial")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getLong(1)).isEqualTo(2001L);
+        }
+    }
+
+    @Test
     void aPreSqlMayCreateTheMissingTarget() throws Exception {
         String sourceUrl = sourceUrl();
         seedSimpleSource(sourceUrl);
@@ -282,6 +402,21 @@ class IotdbEtlTargetIT {
              Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE src (time TIMESTAMP, tag VARCHAR(20), v DOUBLE)");
             st.execute("INSERT INTO src VALUES ('2026-01-02 00:00:01', 'north', 1.5)");
+        }
+    }
+
+    private static void seedDecimalSource(String url) throws SQLException {
+        try (Connection conn = DriverManager.getConnection(url, "sa", "");
+             Statement st = conn.createStatement()) {
+            st.execute("CREATE TABLE src (time TIMESTAMP, tag VARCHAR(20),"
+                    + " amount DECIMAL(30,9))");
+        }
+        try (Connection conn = DriverManager.getConnection(url, "sa", "");
+             PreparedStatement ps = conn.prepareStatement("INSERT INTO src VALUES (?, ?, ?)")) {
+            ps.setTimestamp(1, Timestamp.valueOf("2026-01-02 00:00:01"));
+            ps.setString(2, "north");
+            ps.setBigDecimal(3, HIGH_PRECISION_DECIMAL);
+            ps.executeUpdate();
         }
     }
 

@@ -116,21 +116,24 @@ class IotdbJdbcQuirksTest {
         verify(shortPs).setInt(1, 7);
         verify(shortPs, never()).setObject(1, (short) 7);
 
+        // DECIMAL/NUMERIC map to DOUBLE by contract; the test values are well past double's
+        // 53-bit precision so the conversion is exercised rather than a small exact decimal.
+        BigDecimal decimal = new BigDecimal("12345678901234567.123456789");
         PreparedStatement decimalPs = mock(PreparedStatement.class);
-        JdbcRowMapper.bindTargetValue(decimalPs, 1, new BigDecimal("1.25"), Types.DOUBLE,
+        JdbcRowMapper.bindTargetValue(decimalPs, 1, decimal, Types.DOUBLE,
                 new IotdbDialect(), null);
-        verify(decimalPs).setDouble(1, 1.25d);
-        verify(decimalPs, never()).setObject(1, new BigDecimal("1.25"));
+        verify(decimalPs).setDouble(1, decimal.doubleValue());
+        verify(decimalPs, never()).setObject(1, decimal);
     }
 
     @Test
-    void etlTargetDecodesMultiBitValuesInsteadOfBindingThemAsBytes() throws Exception {
+    void etlTargetDecodesMultiBitValuesAsExactInt64() throws Exception {
         PreparedStatement ps = mock(PreparedStatement.class);
 
-        JdbcRowMapper.bindTargetValue(ps, 1, new byte[]{0x01, 0x02}, Types.DOUBLE,
+        JdbcRowMapper.bindTargetValue(ps, 1, new byte[]{0x01, 0x02}, Types.BIGINT,
                 new IotdbDialect(), null);
 
-        verify(ps).setDouble(1, 258d);
+        verify(ps).setLong(1, 258L);
         verify(ps, never()).setBytes(1, new byte[]{0x01, 0x02});
     }
 }
