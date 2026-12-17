@@ -694,19 +694,27 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         if (event == null) {
             return 0;
         }
-        if (event.position() != null) {
-            lastSeen = event.position();
-            if (event.sourceTimeMillis() > 0) {
-                // DML 带 SCN 时间戳:那才是「落后源库多久」的真实读数。用到达时刻会恒为 0。
-                stats.touchEvent(event.sourceTimeMillis());
-            } else {
-                // COMMIT / DDL / 元数据没有源时间:算活动,但不覆盖行事件已经测到的延迟。
-                stats.touchActivity();
-            }
-        }
         Kind kind = event.kind();
         if (kind == null) {
             return 0;
+        }
+        // A table left in the YStream service after it was unselected may still emit
+        // DML/CHUNK/DDL events. They are ignored below and must not move the project's
+        // activity/lag reading either (that would make an idle project look caught up).
+        boolean untrackedTable = (kind == Kind.DML || kind == Kind.CHUNK || kind == Kind.DDL)
+                && (kind != Kind.DDL || event.table() != null)
+                && !matchesProjectTable(event.schema(), event.table());
+        if (event.position() != null) {
+            lastSeen = event.position();
+            if (!untrackedTable) {
+                if (event.sourceTimeMillis() > 0) {
+                    // DML 带 SCN 时间戳:那才是「落后源库多久」的真实读数。用到达时刻会恒为 0。
+                    stats.touchEvent(event.sourceTimeMillis());
+                } else {
+                    // COMMIT / DDL / 元数据没有源时间:算活动,但不覆盖行事件已经测到的延迟。
+                    stats.touchActivity();
+                }
+            }
         }
         switch (kind) {
             case XACT_BEGIN:
@@ -737,15 +745,13 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                 tx.rollbackToSavepoint(event.savepointSsn());
                 return 0;
             case DDL:
-                if (event.table() != null
-                        && !matchesProjectTable(event.schema(), event.table())) {
+                if (untrackedTable) {
                     return 0;
                 }
                 onDdl(event);
                 return 0;
             case CHUNK:
-                if (event.table() != null
-                        && !matchesProjectTable(event.schema(), event.table())) {
+                if (untrackedTable) {
                     return 0;
                 }
                 throw YStreamFatalException.blocked("a chunked LOB row of "
@@ -753,6 +759,9 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                         + " applied. Exclude the table from the project or switch it to"
                         + " polling capture");
             case DML:
+                if (untrackedTable) {
+                    return 0;
+                }
                 onDml(event);
                 return 0;
             case IGNORED:
@@ -768,9 +777,6 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
     }
 
     private void onDml(YStreamEvent event) {
-        if (!matchesProjectTable(event.schema(), event.table())) {
-            return;
-        }
         if (event.chunked()) {
             throw YStreamFatalException.blocked("a row of " + qualifier(event)
                     + " carries chunked LOB data that cannot be assembled; the transaction"

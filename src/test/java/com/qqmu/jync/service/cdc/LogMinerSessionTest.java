@@ -374,6 +374,32 @@ class LogMinerSessionTest {
     }
 
     @Test
+    void rowPreFilterDropsUnselectedTablesBeforeSqlRedoIsFetched() throws SQLException {
+        Connection conn = mock(Connection.class);
+        PreparedStatement cursor = mock(PreparedStatement.class);
+        ResultSet rows = mock(ResultSet.class);
+        LogMinerSession session = new LogMinerSession(conn, 500L, 1000L, cursor, rows,
+                OracleLogMinerDialect.INSTANCE, null, true);
+        session.setRowFilter(new LogMinerSession.ContentsFilter("APP",
+                List.of(), 0, List.of("ORDERS")));
+
+        when(rows.next()).thenReturn(true, true, true, false);
+        when(rows.getString(1)).thenReturn("100", "101", "102");
+        when(rows.getLong(2)).thenReturn(501L, 502L, 503L);
+        when(rows.getString(4)).thenReturn("INSERT", "INSERT", "UPDATE");
+        when(rows.getString(5)).thenReturn("APP", "APP", "APP");
+        when(rows.getString(6)).thenReturn("ORDERS", "NOISE", "ORDERS");
+        when(rows.getString(7)).thenReturn("insert into t values (1);",
+                "update t set v = 'x' where id = 1;");
+
+        List<LogMinerSession.Row> batch = session.nextBatch();
+
+        assertThat(batch).extracting(row -> row.tableName).containsExactly("ORDERS", "ORDERS");
+        verify(rows, times(2)).getString(7);
+        session.close();
+    }
+
+    @Test
     void nextBatchMergesContinuationRowsSharingRsId() throws SQLException {
         Fixture fx = new Fixture(1000L,
                 new String[]{"/arch/1.log"}, new String[]{"/redo/cur.log"});

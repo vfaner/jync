@@ -692,6 +692,26 @@ class ChangeLogDetailsLocalizerTest {
     }
 
     @Test
+    void otherCdcProbeFailureDetailsAreLocalized() {
+        assertThat(localizer.localize("wal_level=replica — set wal_level='logical' in"
+                + " postgresql.conf and restart the server", ZH))
+                .isEqualTo("wal_level=replica，请在 postgresql.conf 中设置 wal_level='logical' 并重启服务");
+        assertThat(localizer.localize("is_cdc_enabled=0 — enable with: EXEC sys.sp_cdc_enable_db;",
+                ZH)).contains("数据库未开启 CDC").contains("sp_cdc_enable_db");
+        assertThat(localizer.localize("LOG_MODE=NOARCHIVELOG — enable with: SHUTDOWN IMMEDIATE;"
+                + " STARTUP MOUNT; ALTER DATABASE ARCHIVELOG; ALTER DATABASE OPEN;", ZH))
+                .contains("LOG_MODE=NOARCHIVELOG").contains("请开启归档");
+        assertThat(localizer.localize("cannot read V$YSTREAM_SERVER (denied) — the capture account"
+                + " needs SELECT ANY DICTIONARY, or YStream's admin views look like they do not"
+                + " exist even though the client still connects", ZH))
+                .contains("无法读取 V$YSTREAM_SERVER").contains("SELECT ANY DICTIONARY");
+        assertThat(localizer.localize("wal_level=replica — set wal_level='logical' in"
+                + " postgresql.conf and restart the server", Locale.ENGLISH))
+                .isEqualTo("wal_level=replica — set wal_level='logical' in postgresql.conf and"
+                        + " restart the server");
+    }
+
+    @Test
     void appendedEnglishRemedyHintsAreLocalized() {
         String timeout = "ERROR: canceling statement due to statement timeout"
                 + " (the statement ran longer than its timeout: raise sync.copy-timeout-seconds for"

@@ -208,6 +208,156 @@ public class ChangeLogDetailsLocalizer {
             "^(.+) — the probe could not read the binlog stream$", Pattern.DOTALL);
     private static final String PROBE_POSITION_UNREADABLE =
             "the binlog position is unreadable, so no stream can be opened";
+    /** One localized probe-detail shape: full match, groups map to message arguments. */
+    private record ProbeRule(Pattern pattern, String key) {
+    }
+
+    private static ProbeRule probeRule(String regex, String key) {
+        return new ProbeRule(Pattern.compile(regex, Pattern.DOTALL), key);
+    }
+
+    private static final java.util.List<ProbeRule> OTHER_PROBE_RULES = java.util.List.of(
+            // PostgreSQL family
+            probeRule("^the server did not report a product name — the PostgreSQL-family"
+                    + " gate cannot be decided; check the JDBC URL and driver$",
+                    "log.detail.probe.pgNoProduct"),
+            probeRule("^wal_level=(.+?) — set wal_level='logical' in postgresql\\.conf and"
+                    + " restart the server$", "log.detail.probe.pgWalLevel"),
+            probeRule("^(rolreplication=.+?) — grant with: (ALTER ROLE <user> REPLICATION"
+                    + " LOGIN;)$", "log.detail.probe.pgReplicationRole"),
+            probeRule("^could not read the replication slot quota$",
+                    "log.detail.probe.pgSlotQuotaUnknown"),
+            probeRule("^no free replication slot \\((.+?) used\\) — raise"
+                    + " max_replication_slots in postgresql\\.conf and restart the server, or"
+                    + " drop unused slots: SELECT pg_drop_replication_slot\\('<name>'\\)$",
+                    "log.detail.probe.pgNoSlot"),
+            probeRule("^pgoutput failed \\((.+)\\); test_decoding fallback failed"
+                    + " \\((.+)\\)$", "log.detail.probe.pgOutputFailed"),
+            probeRule("^KingbaseES: syslogical_output failed \\((.+)\\); test_decoding"
+                    + " fallback failed \\((.+)\\)$", "log.detail.probe.kingbaseOutputFailed"),
+            probeRule("^(.+) — pgoutput is built into PostgreSQL 10\\+; if this PostgreSQL-"
+                    + "family kernel lacks it or the account cannot create publications, Jync"
+                    + " falls back to test_decoding$", "log.detail.probe.pgOutputSuffix"),
+            probeRule("^(.+) — KingbaseES syslogical_output was not usable on this server;"
+                    + " Jync will fall back to test_decoding$",
+                    "log.detail.probe.kingbaseOutputSuffix"),
+            probeRule("^(.+) — test_decoding is shipped with vanilla PG ≥ 9\\.4; if it was"
+                    + " disabled, ensure shared_preload_libraries includes 'test_decoding' or"
+                    + " use a custom output plugin$", "log.detail.probe.pgTextDecodingSuffix"),
+            probeRule("^no primary key on: (.+?) — Jync applies UPDATE/DELETE by primary key;"
+                    + " REPLICA IDENTITY FULL does not give the consumer one, so these tables"
+                    + " cannot be applied\\. Add a primary key or exclude them from the"
+                    + " selection$", "log.detail.probe.pgReplicaNoPk"),
+            probeRule("^REPLICA IDENTITY is NOTHING on: (.+?) — fix with:"
+                    + " (ALTER TABLE .+? REPLICA IDENTITY DEFAULT;)$",
+                    "log.detail.probe.pgReplicaNothing"),
+            probeRule("^not found in the source catalog: (.+?) — the table may have been renamed"
+                    + " or dropped, or the selection uses another schema \\(an exact name is"
+                    + " tried first, then its lower-case folding\\)$",
+                    "log.detail.probe.pgReplicaNotFound"),
+            // SQL Server
+            probeRule("^product=(.*?) — SQL Server CDC requires literal Microsoft SQL"
+                    + " Server$", "log.detail.probe.mssqlProduct"),
+            probeRule("^is_cdc_enabled=0 — enable with: (EXEC sys\\.sp_cdc_enable_db;)$",
+                    "log.detail.probe.mssqlCdcDisabled"),
+            probeRule("^EngineEdition=5 — Azure SQL Database does not support SQL Server CDC"
+                    + " \\(no SQL Server Agent to run the capture jobs\\); use Azure SQL"
+                    + " Managed Instance, or switch this project to the polling strategy$",
+                    "log.detail.probe.mssqlAzure"),
+            probeRule("^SQL Server Agent service not found — install/start it \\(capture and"
+                    + " cleanup jobs require the Agent\\)$",
+                    "log.detail.probe.mssqlAgentMissing"),
+            probeRule("^Agent status=(.*?) — start the SQL Server Agent service$",
+                    "log.detail.probe.mssqlAgentStopped"),
+            probeRule("^(cdc_Admin=.*?) — add the login to the capture instance's @role_name"
+                    + " \\(whatever role the instance was created with\\), or make it a"
+                    + " db_owner/sysadmin; @role_name NULL requires db_owner or sysadmin\\.$",
+                    "log.detail.probe.mssqlRole"),
+            probeRule("^missing CDC capture instance on: (.*?) — enable with:"
+                    + " (EXEC sys\\.sp_cdc_enable_table.*?;)$",
+                    "log.detail.probe.mssqlMissingCi"),
+            probeRule("^capture instance name is empty or contains NUL — it cannot be quoted as"
+                    + " an identifier, so its changes can never be synced; recreate it with"
+                    + " sys\\.sp_cdc_enable_table @capture_instance=N'<schema>_<table>'$",
+                    "log.detail.probe.mssqlBadCiName"),
+            probeRule("^capture instance (.*?) exists but is not readable: (.*?) — check"
+                    + " @role_name on sp_cdc_enable_table$",
+                    "log.detail.probe.mssqlCiUnreadable"),
+            // YStream
+            probeRule("^product=(.*?) — YStream exists only on YashanDB; use polling or full"
+                    + " comparison for this source$", "log.detail.probe.ystreamProduct"),
+            probeRule("^cannot read V\\$YSTREAM_SERVER \\((.+?)\\) — the capture account"
+                    + " needs SELECT ANY DICTIONARY, or YStream's admin views look like they do"
+                    + " not exist even though the client still connects$",
+                    "log.detail.probe.ystreamView"),
+            probeRule("^LOG_MODE=(.*?) — switch the database to ARCHIVELOG \\(needs a"
+                    + " restart\\) before creating a YStream service$",
+                    "log.detail.probe.ystreamArchive"),
+            probeRule("^DATABASE_ROLE=(.*?) — a YStream service can only be created on the"
+                    + " primary; capture this replica from its primary or use polling$",
+                    "log.detail.probe.ystreamPrimary"),
+            probeRule("^cannot read the privilege catalogue \\((.+?)\\) — YashanDB has no"
+                    + " SESSION_PRIVS/SESSION_ROLES; the probe needs USER_SYS_PRIVS,"
+                    + " ROLE_SYS_PRIVS and USER_ROLE_PRIVS$",
+                    "log.detail.probe.ystreamPrivCatalog"),
+            probeRule("^missing (.+?) — GRANT (.+?) TO <user>; CREATE SESSION and SELECT ANY"
+                    + " TABLE are required too$", "log.detail.probe.ystreamMissingPriv"),
+            probeRule("^(.+?) — without table-level supplemental logging their DML never enters"
+                    + " the stream \\(the service still reports RUNNING\\)\\. Have a DBA run:"
+                    + "\\n(ALTER TABLE[\\s\\S]*)$",
+                    "log.detail.probe.ystreamTableLogging"),
+            probeRule("^(.+?) — a DELETE/UPDATE row carries no unique identity without a"
+                    + " primary key, so it cannot be applied; add one or exclude the table from"
+                    + " the selection$", "log.detail.probe.ystreamNoPk"),
+            probeRule("^(.+?) — no slot left for this project\\. Release one by deleting"
+                    + " another YStream project, or by switching it to polling$",
+                    "log.detail.probe.ystreamNoSlot"),
+            probeRule("^V\\$DATABASE returned no row$", "log.detail.probe.ystreamDbNoRow"),
+            // Oracle / DM LogMiner
+            probeRule("^product=(.*?) — answered the DM redo probe \\(V\\$RLOGFILE\\) but"
+                    + " is not a product whose redo has been measured for mining; verified"
+                    + " sources: Oracle and DM8$", "log.detail.probe.oracleUnsupportedProductDm"),
+            probeRule("^product=(.*?) — answered the Oracle redo probe, but only Oracle and"
+                    + " DM8.*$", "log.detail.probe.oracleUnsupportedProductOracle"),
+            probeRule("^ARCH_MODE=(.*?) — enable archiving: add an ARCH_TYPE=LOCAL,"
+                    + " ARCH_DEST=<path> stanza to dmarch\\.ini, set ARCH_INI=1 in dm\\.ini,"
+                    + " restart the instance, then run ALTER SYSTEM SWITCH LOGFILE;$",
+                    "log.detail.probe.dmArchMode"),
+            probeRule("^RLOG_APPEND_LOGIC=(.*?) — only 2 writes the full old image; without it"
+                    + " an UPDATE's redo carries just the changed columns and the upsert cannot"
+                    + " apply the row; set it with CALL"
+                    + " SP_SET_PARA_VALUE\\(1,'RLOG_APPEND_LOGIC',2\\); then restart the"
+                    + " instance$", "log.detail.probe.dmLogicRedo"),
+            probeRule("^no archived redo yet — DM can only mine archived files, so nothing is"
+                    + " mineable until a redo file is switched and archived; run ALTER SYSTEM"
+                    + " SWITCH LOGFILE \\(or schedule a job that does\\)$",
+                    "log.detail.probe.dmNoArchive"),
+            probeRule("^missing EXECUTE ON SYS\\.DBMS_LOGMNR — GRANT EXECUTE ON"
+                    + " SYS\\.DBMS_LOGMNR TO <user>;$", "log.detail.probe.oracleMissingLogmnrGrant"),
+            probeRule("^cannot read the redo catalogue \\((.+?)\\) — the mining account needs"
+                    + " SELECT on V\\$ARCHIVED_LOG / V\\$LOGMNR_CONTENTS and EXECUTE ON"
+                    + " SYS\\.DBMS_LOGMNR$", "log.detail.probe.oracleRedoCatalogue"),
+            probeRule("^CDB \\(CON_ID (.*?)\\) — DBMS_LOGMNR may only run in CDB\\$ROOT,"
+                    + " so the first mine raises ORA-65040; configure the miner"
+                    + " username/password \\(a C## common user\\) on this connection$",
+                    "log.detail.probe.oracleCdbPdb"),
+            probeRule("^(major=.*?) — Oracle 11\\.2 or newer required$",
+                    "log.detail.probe.oracleVersion"),
+            probeRule("^could not read product major version$",
+                    "log.detail.probe.oracleVersionUnknown"),
+            probeRule("^LOG_MODE=(.*?) — enable with: (SHUTDOWN IMMEDIATE; STARTUP MOUNT;"
+                    + " ALTER DATABASE ARCHIVELOG; ALTER DATABASE OPEN;)$",
+                    "log.detail.probe.oracleArchivelog"),
+            probeRule("^SUPPLEMENTAL_LOG_DATA_MIN=(.*?) — enable with: (ALTER DATABASE ADD"
+                    + " SUPPLEMENTAL LOG DATA;)$", "log.detail.probe.oracleSuppDb"),
+            probeRule("^missing ALL COLUMN LOGGING on: (.*?) — add with: (ALTER TABLE .*? ADD"
+                    + " SUPPLEMENTAL LOG DATA \\(ALL\\) COLUMNS;)$",
+                    "log.detail.probe.oracleSuppTables"),
+            probeRule("^could not open the CDB\\$ROOT mining session as '(.*?)'"
+                    + " \\((.+?)\\); check the mining username/password$",
+                    "log.detail.probe.oracleMiningSession"),
+            probeRule("^mining account '(.*?)': (.*)$", "log.detail.probe.oracleMiningAccount")
+    );
     private static final Pattern MIGRATION_INVALID_OPTIONS = Pattern.compile(
             "^invalid options: (.*)$", Pattern.DOTALL);
     private static final Pattern MIGRATION_DISCOVERY_FAILED = Pattern.compile(
@@ -998,6 +1148,19 @@ public class ChangeLogDetailsLocalizer {
         }
         if (PROBE_POSITION_UNREADABLE.equals(details)) {
             return get(locale, "log.detail.probe.positionUnreadable");
+        }
+        for (ProbeRule rule : OTHER_PROBE_RULES) {
+            Matcher ruleMatcher = rule.pattern().matcher(details);
+            if (ruleMatcher.matches()) {
+                Object[] args = new Object[ruleMatcher.groupCount()];
+                for (int i = 0; i < args.length; i++) {
+                    args[i] = ruleMatcher.group(i + 1);
+                }
+                String text = get(locale, rule.key(), args);
+                if (text != null) {
+                    return text;
+                }
+            }
         }
         return null;
     }

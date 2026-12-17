@@ -95,6 +95,8 @@ public class LogMinerSession implements AutoCloseable {
     private final boolean activeTransactionKnown;
     /** RS_ID fragments not yet terminated by ';' — RS_ID → accumulated SQL_REDO. */
     private final Map<String, StringBuilder> pending = new LinkedHashMap<>();
+    /** Optional row pre-filter; drops unselected tables before SQL_REDO is materialised. */
+    private ContentsFilter rowFilter;
     private boolean closed;
 
     /** Test-only shape: a hand-built session over mocked JDBC, closing through Oracle. */
@@ -139,6 +141,11 @@ public class LogMinerSession implements AutoCloseable {
      */
     static LogMinerSession idle(Connection source, long startScn, MiningDialect dialect) {
         return new LogMinerSession(source, startScn, startScn, null, null, dialect);
+    }
+
+    /** Installs the client-side row pre-filter used when the SQL IN-list is capped. */
+    void setRowFilter(ContentsFilter filter) {
+        this.rowFilter = filter != null && filter.rowTablesUpper != null ? filter : null;
     }
 
     /** SCN this session anchored to — the consumer resumes the next cycle from here. */
@@ -225,11 +232,14 @@ public class LogMinerSession implements AutoCloseable {
             String operation = rows.getString(4);
             String segOwner = rows.getString(5);
             String tableName = rows.getString(6);
+            // SRC_CON_ID: only meaningful on a CDB (12c+); NULL/0 on non-CDB.
+            int srcConId = rows.getInt(9);
+            if (rowFilter != null
+                    && !rowFilter.matchesRow(segOwner, tableName, srcConId)) {
+                continue;
+            }
             String sqlRedo = rows.getString(7);
             Timestamp rowTime = rows.getTimestamp(8);
-            // SRC_CON_ID: only meaningful on a CDB (12c+); NULL/0 on non-CDB. The consumer
-            // uses it to filter rows belonging to other PDBs when mining from CDB$ROOT.
-            int srcConId = rows.getInt(9);
             if (sqlRedo == null) {
                 continue;
             }
@@ -416,16 +426,27 @@ public class LogMinerSession implements AutoCloseable {
      */
     public static final class ContentsFilter {
         final String ownerUpper;
+        /** Table predicates pushed into V$LOGMNR_CONTENTS (bounded by Oracle's IN limit). */
         final List<String> tablesUpper;
+        /**
+         * Full selected-table set for client-side pre-filtering, used when the selection
+         * exceeds the SQL IN-list budget. Null when the SQL predicate already covers it.
+         */
+        final java.util.Set<String> rowTablesUpper;
         /** Source PDB CON_ID on a CDB (0 = non-CDB / unknown, no container predicate). */
         final int containerId;
 
         public ContentsFilter(String owner, java.util.Collection<String> tables) {
-            this(owner, tables, 0);
+            this(owner, tables, 0, null);
         }
 
         public ContentsFilter(String owner, java.util.Collection<String> tables,
                               int containerId) {
+            this(owner, tables, containerId, null);
+        }
+
+        public ContentsFilter(String owner, java.util.Collection<String> tables, int containerId,
+                              java.util.Collection<String> rowTables) {
             this.ownerUpper = owner == null || owner.isBlank()
                     ? null : owner.toUpperCase(Locale.ROOT);
             if (tables == null || tables.isEmpty()) {
@@ -437,11 +458,40 @@ public class LogMinerSession implements AutoCloseable {
                         .distinct()
                         .toList();
             }
+            if (rowTables == null) {
+                this.rowTablesUpper = null;
+            } else {
+                java.util.Set<String> upper = new java.util.HashSet<>();
+                for (String table : rowTables) {
+                    if (table != null && !table.isBlank()) {
+                        upper.add(table.toUpperCase(Locale.ROOT));
+                    }
+                }
+                this.rowTablesUpper = java.util.Set.copyOf(upper);
+            }
             this.containerId = Math.max(containerId, 0);
         }
 
         boolean isEmpty() {
-            return ownerUpper == null && tablesUpper.isEmpty() && containerId <= 0;
+            return ownerUpper == null && tablesUpper.isEmpty() && containerId <= 0
+                    && rowTablesUpper == null;
+        }
+
+        /** Whether a source row belongs to the project scope, checked before SQL_REDO merge. */
+        boolean matchesRow(String segOwner, String tableName, int srcConId) {
+            if (containerId > 0 && srcConId > 0 && srcConId != containerId) {
+                return false;
+            }
+            if (ownerUpper != null
+                    && (segOwner == null || !ownerUpper.equalsIgnoreCase(segOwner))) {
+                return false;
+            }
+            if (rowTablesUpper != null
+                    && (tableName == null
+                        || !rowTablesUpper.contains(tableName.toUpperCase(Locale.ROOT)))) {
+                return false;
+            }
+            return true;
         }
     }
 
@@ -650,8 +700,10 @@ public class LogMinerSession implements AutoCloseable {
                 cursor.setFetchSize(batchSize);
             }
             ResultSet rows = cursor.executeQuery();
-            return new LogMinerSession(source, startScn, miningStartScn, highWaterScn,
-                    cursor, rows, dialect, activeFloor, activeKnown);
+            LogMinerSession session = new LogMinerSession(source, startScn, miningStartScn,
+                    highWaterScn, cursor, rows, dialect, activeFloor, activeKnown);
+            session.setRowFilter(filter);
+            return session;
         } catch (SQLException | RuntimeException e) {
             if (cursor != null) {
                 try {

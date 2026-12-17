@@ -1098,12 +1098,19 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
             return cached;
         }
         List<String> tables = List.of();
-        if (selected != null && !selected.isEmpty()
-                && selected.size() <= MAX_SQL_TABLE_FILTER) {
-            tables = List.copyOf(selected);
+        java.util.Set<String> rowTables = null;
+        if (selected != null && !selected.isEmpty()) {
+            if (selected.size() <= MAX_SQL_TABLE_FILTER) {
+                tables = List.copyOf(selected);
+            } else {
+                // Too many for Oracle's IN-list budget: the SQL keeps only the owner
+                // predicate, while the session drops unselected tables before merging or
+                // materialising their SQL_REDO fragments.
+                rowTables = java.util.Set.copyOf(selected);
+            }
         }
         LogMinerSession.ContentsFilter filter =
-                new LogMinerSession.ContentsFilter(owner, tables, ownConId);
+                new LogMinerSession.ContentsFilter(owner, tables, ownConId, rowTables);
         cachedFilterOwner = owner;
         cachedFilterContainer = ownConId;
         cachedFilterTables = selected == null ? null : java.util.Set.copyOf(selected);

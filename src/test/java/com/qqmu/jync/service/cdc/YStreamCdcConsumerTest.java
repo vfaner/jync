@@ -507,6 +507,7 @@ class YStreamCdcConsumerTest {
         assertThat(consumer.handle(chunk)).isZero();
         assertThat(consumer.handle(chunked)).isZero();
         assertThat(consumer.handle(ddl)).isZero();
+        assertThat(stats.getLastEventAt()).isNull();
     }
 
     /**
