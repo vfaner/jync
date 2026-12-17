@@ -1217,27 +1217,43 @@
     render();
   });
 
-  document.getElementById('wf-save').addEventListener('click', function () {
-    var name = document.getElementById('wf-name').value.trim();
-    if (!name) {
-      if (window.JyncUI && window.JyncUI.toast) {
-        window.JyncUI.toast(document.getElementById('wf-name')
-          .getAttribute('data-required-message') || 'name', 'warn');
-      }
-      return;
+  var saveBtn = document.getElementById('wf-save');
+  var saveInFlight = false;
+
+  function uiText(key) {
+    if (window.JyncUI && window.JyncUI.t) {
+      var translated = window.JyncUI.t(key);
+      if (translated && translated !== key) { return translated; }
     }
-    var clearSchedules = document.getElementById('wf-clear-schedules').checked;
-    var scheduledCount = nodes.filter(function (node) {
-      return (!node.kind || node.kind === 'TASK') && taskScheduled[node.taskId];
-    }).length;
-    if (scheduledCount > 0 && !clearSchedules) {
-      var warnEl = document.getElementById('wf-sched-warn');
-      var warn = warnEl ? warnEl.textContent.replace('__COUNT__', String(scheduledCount)) : '';
-      if (!window.confirm(warn)) return;
+    return key;
+  }
+
+  function showSaveError(message) {
+    if (window.JyncUI && window.JyncUI.dialog && window.JyncUI.dialog.alert) {
+      window.JyncUI.dialog.alert(message, 'danger');
+    } else {
+      toast(message, 'danger');
     }
+  }
+
+  function submitWorkflowSave(clearSchedules) {
+    if (saveInFlight) { return; }
+    saveInFlight = true;
+    var originalHtml = saveBtn.innerHTML;
+    saveBtn.disabled = true;
+    saveBtn.setAttribute('aria-busy', 'true');
+    saveBtn.textContent = uiText('common.loading');
+
+    function restore() {
+      saveInFlight = false;
+      saveBtn.disabled = false;
+      saveBtn.removeAttribute('aria-busy');
+      saveBtn.innerHTML = originalHtml;
+    }
+
     var payload = {
       id: workflowId ? Number(workflowId) : null,
-      name: name,
+      name: document.getElementById('wf-name').value.trim(),
       description: document.getElementById('wf-description').value,
       cronExpression: document.getElementById('wf-cron').value,
       enabled: document.getElementById('wf-enabled').checked,
@@ -1284,16 +1300,59 @@
       headers: headers,
       body: JSON.stringify(payload)
     }).then(function (response) {
-      return response.json().then(function (body) {
+      return response.text().then(function (text) {
+        var body = null;
+        try { body = text ? JSON.parse(text) : null; } catch (e) { body = null; }
         if (!response.ok) {
-          var message = body && body.error ? body.error : ('HTTP ' + response.status);
-          if (window.JyncUI && window.JyncUI.toast) window.JyncUI.toast(message, 'warn');
+          restore();
+          showSaveError((body && body.error) ? body.error : uiText('error.unexpected'));
+          return;
+        }
+        if (!body || body.id == null) {
+          // 会话过期时 fetch 会跟到登录页（HTML），空 body 不是成功。
+          restore();
+          showSaveError(uiText('error.unexpected'));
           return;
         }
         window.location.href = saveUrl.substring(0, saveUrl.length - '/save'.length)
           + '/' + body.id + '/edit';
       });
+    }).catch(function (err) {
+      restore();
+      var message = err instanceof TypeError ? uiText('error.network')
+          : uiText('error.unexpected');
+      showSaveError(message);
     });
+  }
+
+  saveBtn.addEventListener('click', function () {
+    var name = document.getElementById('wf-name').value.trim();
+    if (!name) {
+      toast(document.getElementById('wf-name')
+        .getAttribute('data-required-message') || 'name', 'warn');
+      return;
+    }
+    var clearSchedules = document.getElementById('wf-clear-schedules').checked;
+    var scheduledCount = nodes.filter(function (node) {
+      return (!node.kind || node.kind === 'TASK') && taskScheduled[node.taskId];
+    }).length;
+    if (scheduledCount > 0 && !clearSchedules) {
+      var warnEl = document.getElementById('wf-sched-warn');
+      var warn = warnEl ? warnEl.textContent.replace('__COUNT__', String(scheduledCount)) : '';
+      if (!warn) {
+        submitWorkflowSave(clearSchedules);
+        return;
+      }
+      if (window.JyncUI && window.JyncUI.dialog && window.JyncUI.dialog.confirm) {
+        window.JyncUI.dialog.confirm(warn, function () {
+          submitWorkflowSave(clearSchedules);
+        });
+      } else if (window.confirm(warn)) {
+        submitWorkflowSave(clearSchedules);
+      }
+      return;
+    }
+    submitWorkflowSave(clearSchedules);
   });
 
   scriptConnPicker = enhanceScriptConnPicker(scriptConn);

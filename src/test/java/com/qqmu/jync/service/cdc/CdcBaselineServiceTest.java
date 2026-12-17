@@ -716,13 +716,31 @@ class CdcBaselineServiceTest {
     }
 
     /**
-     * Nothing archived = nothing mineable, and the anchor would be meaningless: DM only
-     * mines archived files, so the project cannot start until a file has been switched.
-     * The message has to name the fix, because no amount of retrying changes it.
+     * Archiving is enabled but no redo file has been switched yet: V$ARCHIVED_LOG is empty
+     * while the online redo already has an LSN. The baseline must anchor instead of failing,
+     * so the full load can run while LogMiner waits for the first archive file.
      */
     @Test
-    void readCurrentScnOnDmWithoutArchivedRedoSaysWhatToDo() throws SQLException {
-        dmConnection(0L, true);
+    void readCurrentScnOnDmWithoutArchivedRedoAnchorsAtTheCurrentOnlineRedoLsn()
+            throws SQLException {
+        Statement st = dmConnection(0L, true);
+        ResultSet fileLsn = mock(ResultSet.class);
+        when(fileLsn.next()).thenReturn(true);
+        when(fileLsn.getLong(1)).thenReturn(50_000L);
+        when(fileLsn.wasNull()).thenReturn(false);
+        when(st.executeQuery(DmLogMinerDialect.Q_FILE_LSN)).thenReturn(fileLsn);
+
+        assertThat(service.readCurrentScn(source())).isEqualTo(50_000L);
+    }
+
+    @Test
+    void readCurrentScnOnDmWithoutArchiveOrOnlineLsnSaysWhatToDo() throws SQLException {
+        Statement st = dmConnection(0L, true);
+        ResultSet fileLsn = mock(ResultSet.class);
+        when(fileLsn.next()).thenReturn(true);
+        when(fileLsn.getLong(1)).thenReturn(0L);
+        when(fileLsn.wasNull()).thenReturn(true);
+        when(st.executeQuery(DmLogMinerDialect.Q_FILE_LSN)).thenReturn(fileLsn);
 
         assertThatThrownBy(() -> service.readCurrentScn(source()))
                 .isInstanceOf(IllegalStateException.class)

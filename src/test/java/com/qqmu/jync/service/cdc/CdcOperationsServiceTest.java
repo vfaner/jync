@@ -11,6 +11,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -88,6 +89,8 @@ class CdcOperationsServiceTest {
 
     @BeforeEach
     void setUp() {
+        lenient().when(lockService.tryAcquireForDaemon(anyLong(), anyLong()))
+                .thenReturn(org.mockito.Mockito.mock(SyncLockService.LockHandle.class));
         service = new CdcOperationsService(projectRepository, databaseConfigRepository,
                 dataSourceManager, contextFactory, probe, logMinerProbe, pgProbe, mssqlProbe,
                 yStreamProbe, clientFactory, cdcManager, positionStore, baselineVerification,
@@ -860,5 +863,18 @@ class CdcOperationsServiceTest {
 
         verify(positionStore).adoptExternalBaseline(1L, null, null, null, null,
                 "0x0000002a43d7e1a50030", null, Set.of(CdcPosition.EXTERNAL_ALL_TABLES));
+    }
+
+    @Test
+    void rebaselineRefusesWhenAnotherNodeGrabsTheLeaseBeforeTheReset() {
+        Project stale = cdcProject("stale");
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(stale));
+        when(lockService.tryAcquireForDaemon(eq(1L), anyLong())).thenReturn(null);
+
+        assertThatThrownBy(() -> service.rebaseline(1L))
+                .isInstanceOf(CdcNotHolderException.class)
+                .hasMessage("cdc.rebaseline.not.holder");
+        verify(positionStore, never()).delete(anyLong());
+        verify(cdcManager, never()).ensureStarted(any());
     }
 }

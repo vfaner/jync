@@ -861,6 +861,19 @@ class CdcEventStreamHandlerTest {
     }
 
     @Test
+    void xaCommitForABranchPreparedBeforeTheStreamStartIsFatalNotSilentlyEmpty() {
+        // The baseline was taken while the branch was prepared: its rows are not in the
+        // snapshot and its PREPARE is before the resume position. Treating the COMMIT as an
+        // empty transaction and advancing would drop those rows forever.
+        tableMap(11L, "app", "orders");
+
+        assertThatThrownBy(() -> query("XA COMMIT 'branchOld'"))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining(CdcEventStreamHandler.XA_ORDERING_MARKER);
+        assertThat(sink.marks).isEmpty();
+    }
+
+    @Test
     void xaCommitForAnotherBranchWhileOneIsPendingIsFatal() {
         // 分支身份对不上:这个 COMMIT 属于另一个(可能本连接开始前就准备好的)分支,
         // 拿它当提交点会把 branchA 的行提前落库。

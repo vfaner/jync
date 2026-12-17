@@ -171,8 +171,83 @@ final class CdcDdlStatements {
                 statement = statement.substring(use.end());
                 continue;
             }
-            return statement;
+            return stripComments(statement);
         }
+    }
+
+    /**
+     * Removes SQL comments anywhere in a statement while leaving quoted text untouched.
+     * Versioned comments ({@code /*!NNNNN ...}) are unwrapped because the server executed
+     * their content. Inline comments before a clause head used to hide ADD/MODIFY/RENAME
+     * from the clause classifier, so the DDL task closed without replaying the gap.
+     */
+    static String stripComments(String sql) {
+        if (sql == null || sql.isEmpty()) {
+            return sql == null ? "" : sql;
+        }
+        StringBuilder out = new StringBuilder(sql.length());
+        char quote = 0;
+        for (int i = 0; i < sql.length(); i++) {
+            char c = sql.charAt(i);
+            if (quote != 0) {
+                out.append(c);
+                if (c == '\\' && quote != '`' && i + 1 < sql.length()) {
+                    out.append(sql.charAt(++i));
+                    continue;
+                }
+                if (c == quote) {
+                    if (quote != '`' && i + 1 < sql.length() && sql.charAt(i + 1) == quote) {
+                        out.append(sql.charAt(++i));
+                        continue;
+                    }
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '\'' || c == '"' || c == '`') {
+                quote = c;
+                out.append(c);
+                continue;
+            }
+            if (c == '/' && i + 1 < sql.length() && sql.charAt(i + 1) == '*') {
+                boolean executable = i + 2 < sql.length() && sql.charAt(i + 2) == '!'
+                        || sql.regionMatches(true, i + 2, "M!", 0, 2);
+                int contentStart = executable
+                        ? (sql.charAt(i + 2) == '!' ? i + 3 : i + 4) : i + 2;
+                int end = sql.indexOf("*/", contentStart);
+                if (end < 0) {
+                    out.append(sql.substring(i));
+                    break;
+                }
+                if (executable) {
+                    String body = sql.substring(contentStart, end);
+                    int content = 0;
+                    while (content < body.length()
+                            && (Character.isWhitespace(body.charAt(content))
+                                || Character.isDigit(body.charAt(content)))) {
+                        content++;
+                    }
+                    out.append(' ').append(stripComments(body.substring(content))).append(' ');
+                } else {
+                    out.append(' ');
+                }
+                i = end + 1;
+                continue;
+            }
+            if (c == '#' || (c == '-' && i + 1 < sql.length() && sql.charAt(i + 1) == '-'
+                    && (i + 2 >= sql.length()
+                        || Character.isWhitespace(sql.charAt(i + 2))))) {
+                int end = sql.indexOf('\n', i);
+                if (end < 0) {
+                    break;
+                }
+                out.append(' ');
+                i = end;
+                continue;
+            }
+            out.append(c);
+        }
+        return out.toString();
     }
 
     static boolean changesTableStructure(String sql) {

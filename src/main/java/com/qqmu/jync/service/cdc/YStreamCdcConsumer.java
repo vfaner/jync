@@ -920,6 +920,15 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         spillers.reset();
     }
 
+    /** Flush a group before its shared LOB spiller gets close to the configured cap. */
+    private boolean groupSpillPressure() {
+        long cap = properties.getLob() == null ? 0L : properties.getLob().getSpillMaxBytes();
+        if (cap <= 0) {
+            return false;
+        }
+        return spiller().spilledBytes() >= cap - cap / 4L;
+    }
+
     private LobSpillStore spillStore() {
         return lobSpillStore.get(properties, LazyLobSpillStore.spillSafe(project, ctx));
     }
@@ -963,7 +972,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         if (position != null) {
             groupPosition = position;
         }
-        if (!groupWindow.shouldFlush()) {
+        if (!groupWindow.shouldFlush() && !groupSpillPressure()) {
             return 0;
         }
         return flushGroupNow();
@@ -1103,6 +1112,11 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
 
     private void fatalStop(long projectId, Throwable failure,
                            CdcFailureClassifier.Kind kind) {
+        if (!running || Thread.currentThread().isInterrupted()) {
+            log.info("YStream consumer for project {} is stopping; not parking it in ERROR",
+                    projectId);
+            return;
+        }
         String label = kind != CdcFailureClassifier.Kind.TRANSIENT
                 ? kind.name() : "APPLY_STRIKE_OUT";
         String detail = label + ": " + (failure == null

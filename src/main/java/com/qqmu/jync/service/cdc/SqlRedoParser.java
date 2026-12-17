@@ -215,6 +215,9 @@ public class SqlRedoParser {
                 return ParsedChange.unsupported("update: set column " + a.column + " not in binding");
             }
             if (isOutOfLineLobMarker(a.value)) {
+                // The WHERE old image already put the previous value in row; leaving it
+                // there would pass the missing-column check and write the stale value.
+                row.remove(a.column);
                 continue;                       // left out of the row → reported as missing
             }
             row.put(a.column, OracleLiteralConverters.convert(a.value, sqlType));
@@ -402,20 +405,101 @@ public class SqlRedoParser {
      * binding keys on the same exact name.
      */
     static List<String> parseColumnList(String sql) {
-        int open = sql.indexOf('(');
-        int close = sql.lastIndexOf(')');
+        int open = indexOfOpenParen(sql);
+        int close = open < 0 ? -1 : matchingParen(sql, open);
         List<String> out = new ArrayList<>();
         if (open < 0 || close < 0 || close <= open) {
             return out;
         }
         String body = sql.substring(open + 1, close);
         for (String token : splitTopLevel(body, ',')) {
-            String t = token.trim();
-            if (t.startsWith("\"") && t.endsWith("\"")) {
-                out.add(t.substring(1, t.length() - 1));
+            String name = unquoteIdentifier(token);
+            if (name != null) {
+                out.add(name);
             }
         }
         return out;
+    }
+
+    /** First top-level '(' — skips quoted identifiers and literals (a table may be "T(X)"). */
+    private static int indexOfOpenParen(String sql) {
+        char quote = 0;
+        for (int i = 0; i < sql.length(); i++) {
+            char c = sql.charAt(i);
+            if (quote != 0) {
+                if (c == quote) {
+                    if (quote != '\'' && i + 1 < sql.length() && sql.charAt(i + 1) == quote) {
+                        i++;
+                        continue;
+                    }
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == 'q' || c == 'Q') {
+                int end = qQuoteEnd(sql, i);
+                if (end > 0) {
+                    i = end - 1;
+                    continue;
+                }
+            }
+            if (c == '\'' || c == '"') {
+                quote = c;
+                continue;
+            }
+            if (c == '(') {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** Index of the ')' matching the '(' at {@code open}, ignoring quoted text; -1 otherwise. */
+    private static int matchingParen(String sql, int open) {
+        int depth = 0;
+        char quote = 0;
+        for (int i = open; i < sql.length(); i++) {
+            char c = sql.charAt(i);
+            if (quote != 0) {
+                if (c == quote) {
+                    if (quote != '\'' && i + 1 < sql.length() && sql.charAt(i + 1) == quote) {
+                        i++;
+                        continue;
+                    }
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == 'q' || c == 'Q') {
+                int end = qQuoteEnd(sql, i);
+                if (end > 0) {
+                    i = end - 1;
+                    continue;
+                }
+            }
+            if (c == '\'' || c == '"') {
+                quote = c;
+                continue;
+            }
+            if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    /** Double-quoted identifier with "" unescaping, or null when the token is not quoted. */
+    static String unquoteIdentifier(String token) {
+        String t = token.trim();
+        if (t.length() >= 2 && t.startsWith("\"") && t.endsWith("\"")) {
+            return t.substring(1, t.length() - 1).replace("\"\"", "\"");
+        }
+        return null;
     }
 
     /**
@@ -423,8 +507,8 @@ public class SqlRedoParser {
      * raw literal fragments (quoted strings kept quoted, function calls kept whole).
      */
     static List<String> parseValueList(String sql) {
-        int open = sql.indexOf('(');
-        int close = sql.lastIndexOf(')');
+        int open = indexOfOpenParen(sql);
+        int close = open < 0 ? -1 : matchingParen(sql, open);
         List<String> out = new ArrayList<>();
         if (open < 0 || close < 0 || close <= open) {
             return out;
@@ -456,8 +540,9 @@ public class SqlRedoParser {
             }
             String col = token.substring(0, eq).trim();
             String val = token.substring(eq + 1).trim();
-            if (col.startsWith("\"") && col.endsWith("\"")) {
-                out.add(new Assignment(col.substring(1, col.length() - 1), val));
+            String name = unquoteIdentifier(col);
+            if (name != null) {
+                out.add(new Assignment(name, val));
             }
         }
         return out;
@@ -498,8 +583,9 @@ public class SqlRedoParser {
             while (val.endsWith(";")) {
                 val = val.substring(0, val.length() - 1).trim();
             }
-            if (col.startsWith("\"") && col.endsWith("\"")) {
-                out.put(col.substring(1, col.length() - 1), val);
+            String name = unquoteIdentifier(col);
+            if (name != null) {
+                out.put(name, val);
             } else if (col.toUpperCase(Locale.ROOT).equals("ROWID")) {
                 out.put("ROWID", val);
             }
@@ -520,29 +606,33 @@ public class SqlRedoParser {
         while (text.endsWith(";")) {
             text = text.substring(0, text.length() - 1).trim();
         }
-
-        // Find "IS NULL" in place, case-insensitively. Never through an uppercased
-        // copy: Java's case mapping can change a string's length ("ß" → "SS"), and
-        // an index found in the copy then addresses the wrong character of the
-        // original — a column whose name holds such a letter silently drops out of
-        // the old image, and refuseIfColumnsAreMissing refuses the whole UPDATE as
-        // an out-of-line-LOB-style missing column. indexOfWord and splitOnAnd
-        // compare in place for exactly this reason.
-        int isIndex = indexOfIgnoreCase(text, "IS NULL");
-        if (isIndex < 0) {
+        if (!text.startsWith("\"")) {
             return null;
         }
-
-        // Extract everything before "IS NULL", trim any whitespace
-        String colPart = text.substring(0, isIndex).trim();
-
-        // The column must be quoted with double quotes
-        if (colPart.length() < 2 || !colPart.startsWith("\"") || !colPart.endsWith("\"")) {
+        // Read the identifier up to its closing quote ("" is an escaped quote), then
+        // require exactly IS NULL after it. Searching for "IS NULL" first matched text
+        // inside a quoted column name and broke on "" escapes.
+        StringBuilder name = new StringBuilder();
+        int i = 1;
+        boolean closed = false;
+        while (i < text.length()) {
+            char c = text.charAt(i);
+            if (c == '"') {
+                if (i + 1 < text.length() && text.charAt(i + 1) == '"') {
+                    name.append('"');
+                    i += 2;
+                    continue;
+                }
+                closed = true;
+                break;
+            }
+            name.append(c);
+            i++;
+        }
+        if (!closed) {
             return null;
         }
-
-        // Remove the surrounding quotes; the identifier's case is meaningful.
-        return colPart.substring(1, colPart.length() - 1);
+        return text.substring(i + 1).trim().equalsIgnoreCase("IS NULL") ? name.toString() : null;
     }
 
     /** Case-insensitive {@link String#indexOf(String)} that never builds a copy, so a

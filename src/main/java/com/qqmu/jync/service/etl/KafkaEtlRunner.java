@@ -61,6 +61,18 @@ public class KafkaEtlRunner {
                             EtlConnectionProvider connections,
                             EtlRunner.ProgressListener progress,
                             EtlRunControl.Handle control) {
+        return run(task, sourceConfig, kafkaTargetId, connections, progress, control, null);
+    }
+
+    /**
+     * As the 6-arg form, with a lease check before every row so a node that lost the task
+     * lease stops publishing instead of duplicating a batch with the new owner.
+     */
+    public EtlRunResult run(EtlTask task, DatabaseConfig sourceConfig, Long kafkaTargetId,
+                            EtlConnectionProvider connections,
+                            EtlRunner.ProgressListener progress,
+                            EtlRunControl.Handle control,
+                            java.util.function.BooleanSupplier leaseAlive) {
         long rowsRead = 0;
         long rowsWritten = 0;
         // Async send callbacks that failed mean the row never reached the broker; a failed
@@ -76,7 +88,8 @@ public class KafkaEtlRunner {
             }
             validate(task, target, sourceConfig.getSchemaName());
             if (target.getMqTypeOrDefault() == com.qqmu.jync.model.MqType.ROCKETMQ) {
-                return runRocketMq(task, sourceConfig, target, connections, progress, control);
+                return runRocketMq(task, sourceConfig, target, connections, progress, control,
+                        leaseAlive);
             }
             // Variables are resolved before opening the source, exactly like the JDBC runner.
             EtlTask resolved = EtlSqlVariables.resolve(task,
@@ -113,6 +126,10 @@ public class KafkaEtlRunner {
                 stage = EtlRunResult.Side.TARGET;
                 try {
                 while (cursor.next()) {
+                    if (leaseAlive != null && !leaseAlive.getAsBoolean()) {
+                        throw new EtlProgramException(
+                                "ETL lease lost; another node took this task over");
+                    }
                     if (control != null && control.isCancelled()) {
                         return EtlRunResult.canceled(rowsRead, rowsWritten,
                                 control.cancelReason());
@@ -196,7 +213,8 @@ public class KafkaEtlRunner {
     private EtlRunResult runRocketMq(EtlTask task, DatabaseConfig sourceConfig, KafkaTarget target,
                                      EtlConnectionProvider connections,
                                      EtlRunner.ProgressListener progress,
-                                     EtlRunControl.Handle control) {
+                                     EtlRunControl.Handle control,
+                                     java.util.function.BooleanSupplier leaseAlive) {
         long rowsRead = 0;
         long rowsWritten = 0;
         // Async deliveries with an in-flight barrier, mirroring the CDC and fan-out RocketMQ
@@ -239,6 +257,12 @@ public class KafkaEtlRunner {
                 CdcTableBinding binding = binding(sourceConfig, resolved, columns, resolvedKeys);
                 stage = EtlRunResult.Side.TARGET;
                 while (cursor.next()) {
+                    if (leaseAlive != null && !leaseAlive.getAsBoolean()) {
+                        awaitInFlight(inFlight);
+                        return EtlRunResult.failure(rowsRead,
+                                landed(rowsWritten, sendFailures), stage,
+                                "ETL lease lost; another node took this task over");
+                    }
                     if (control != null && control.isCancelled()) {
                         // Settle in-flight deliveries before reporting: callbacks firing
                         // after the result would mutate counters the caller already read.

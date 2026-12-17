@@ -51,6 +51,7 @@ class LogMinerCdcProbeDmTest {
     private long maxChange = 44_776;
     private Timestamp newestArchive = new Timestamp(System.currentTimeMillis());
     private boolean archiveTableReadable = true;
+    private boolean redoViewsReadable = true;
 
     @BeforeEach
     void setUp() throws SQLException {
@@ -88,6 +89,13 @@ class LogMinerCdcProbeDmTest {
                 }
                 when(rs.next()).thenReturn(true);
                 when(rs.getLong(1)).thenReturn(archiveCount);
+            } else if (sql.equals("SELECT COUNT(*) FROM V$RLOG")
+                    || sql.equals("SELECT COUNT(*) FROM V$TRX")) {
+                if (!redoViewsReadable) {
+                    throw new SQLException("[-5504] No privilege to read redo views");
+                }
+                when(rs.next()).thenReturn(true);
+                when(rs.getLong(1)).thenReturn(1L);
             } else {
                 // V$RLOGFILE (the DM dialect probe) and anything else: one row is enough.
                 when(rs.next()).thenReturn(true);
@@ -223,6 +231,17 @@ class LogMinerCdcProbeDmTest {
      * licence to mine: 崖山 is measured in a later step, so it must be refused by name until
      * then rather than inherit DM's results.
      */
+    @Test
+    void missingRedoOrTransactionViewGrantFailsThePrivilegeCheck() {
+        redoViewsReadable = false;
+
+        CdcProbeResult result = probe.probe(conn, List.of());
+
+        CdcProbeResult.Check check = byName(result, CdcProbeResult.MINING_PRIVILEGES);
+        assertThat(check.isPassed()).isFalse();
+        assertThat(check.getDetail()).contains("V$RLOG").contains("V$TRX");
+    }
+
     @Test
     void aLookAlikeThatAnswersTheOracleProbeIsStillRefusedUntilMeasured() throws SQLException {
         product = "YashanDB";

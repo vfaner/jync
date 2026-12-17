@@ -591,7 +591,7 @@ public class EtlTaskService {
                                 connections,
                                 (rowsRead, rowsWritten) ->
                                         progressStore.updateTask(id, task.getBatchId(), rowsRead, rowsWritten),
-                                control);
+                                control, () -> !guard.isTaskLeaseLost(id));
                     } else {
                         DatabaseConfig target = databaseConfigService.findById(
                                         task.getTargetDbId())

@@ -167,6 +167,17 @@ class OracleLiteralConvertersTest {
     }
 
     @Test
+    void dmBitColumnRedoNumbersConvertForBooleanTargets() {
+        // DM's boolean type is BIT; its SQL_REDO renders the value as bare 1 / 0 (probed on
+        // DM8). Treating it as a non-numeric literal skipped every DML on the table.
+        assertThat(OracleLiteralConverters.convert("1", Types.BIT))
+                .isEqualTo(new java.math.BigDecimal("1"));
+        assertThat(OracleLiteralConverters.convert("0", Types.BIT))
+                .isEqualTo(new java.math.BigDecimal("0"));
+        assertThat(OracleLiteralConverters.convert("TRUE", Types.BOOLEAN)).isEqualTo(true);
+    }
+
+    @Test
     void dmEmptyHexIsAnEmptyByteArray() {
         // 空 BLOB 实测渲染成裸 `0x`。
         assertThat(OracleLiteralConverters.convert("0x", Types.VARBINARY))

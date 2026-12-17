@@ -72,7 +72,6 @@
                         th:attr="data-task-id=${task.id}, data-task-name=${task.name},
                                  data-task-kind=${task.kind},
                                  data-source-id=${task.sourceDbId},
-                                 data-target-id=${task.targetDbId},
                                  data-scheduled=${task.scheduled} ? 'true' : null"
                         th:title="${task.name}">
                         <span class="badge badge-brand" th:text="${#messages.msg('etl.targetKind.' + #strings.toLowerCase(task.kind))}">JDBC</span>

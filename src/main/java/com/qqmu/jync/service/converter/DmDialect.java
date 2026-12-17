@@ -10,10 +10,12 @@ import com.qqmu.jync.model.DatabaseType;
  * 而不是 {@code NUMBER(10)}/{@code NUMBER(19)}，{@code VARCHAR} 而不是 {@code VARCHAR2}。
  * 值域与 Oracle 写法完全一致，切换只影响新建 / 新增列的 DDL，不改写入与同步逻辑。
  *
- * <p>其余语义沿用 Oracle 家族实现，它们本就是 DM 支持的：{@code CHAR} 按字符计长、
- * 超过 1000 字符的变长文本转 {@code CLOB}、整数主键列使用 DM 的 {@code AUTO_INCREMENT}、
- * 标识符大小写规则。{@code DECIMAL(p,s)}、{@code DATE}、{@code TIMESTAMP}、{@code CLOB}/
- * {@code BLOB} 已是达梦原生写法，无需覆盖。
+ * <p>其余语义沿用 Oracle 家族实现，它们本就是 DM 支持的：超过 1000 字符的变长文本转
+ * {@code CLOB}、整数主键列使用 DM 的 {@code AUTO_INCREMENT}、标识符大小写规则。
+ * 但 DM 的 {@code CHAR}/{@code NCHAR} 按字节计长并忽略 {@code CHAR} 修饰（实测 DM8 的
+ * {@code CHAR(10 CHAR)} 仍只能放 10 字节），所以跨族字符列落到按字符计长的
+ * {@code VARCHAR(n CHAR)} / {@code NVARCHAR(n)}。{@code DECIMAL(p,s)}、{@code DATE}、
+ * {@code TIMESTAMP}、{@code CLOB}/{@code BLOB} 已是达梦原生写法，无需覆盖。
  *
  * <p>浮点仍保留 {@code BINARY_FLOAT}/{@code BINARY_DOUBLE}（DM 支持该 Oracle 兼容类型），
  * 避免改变既有同步的数值精度与绑定路径；二进制仍走 {@code RAW}/{@code BLOB}。

@@ -1316,4 +1316,19 @@ class CdcDdlTaskServiceTest {
         assertThat(CdcDdlTaskService.isAutoAddNullableColumn(
                 "ALTER TABLE t ADD (a INT, b INT)", true)).isFalse();
     }
+
+    @Test
+    void inlineCommentsDoNotHideAColumnGapOrTheTable() {
+        String sql = "ALTER TABLE `app`.`orders` /* hotfix */ ADD COLUMN note VARCHAR(20)"
+                + " DEFAULT '/* keep */'";
+        assertThat(CdcDdlTaskService.hasColumnGap(sql)).isTrue();
+        assertThat(CdcDdlTaskService.alteredTable(sql)).isEqualTo("orders");
+        assertThat(CdcDdlTaskService.namedTables(sql)).containsExactly("orders");
+
+        String between = "ALTER /* c */ TABLE `app`.`orders` ADD COLUMN note INT";
+        assertThat(CdcDdlStatements.changesTableStructure(between)).isTrue();
+        assertThat(CdcDdlTaskService.namedTables(between)).containsExactly("orders");
+        assertThat(CdcDdlTaskService.targetize(between, "target_db", "`"))
+                .isEqualTo("ALTER   TABLE `target_db`.`orders` ADD COLUMN note INT");
+    }
 }

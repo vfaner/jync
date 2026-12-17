@@ -495,7 +495,7 @@ public class EtlWorkflowController {
                             kindCountsOf(service.nodesOf(saved.getId()))));
             flash.addFlashAttribute("message", "msg.etl.workflow.imported");
             return "redirect:/etl/workflows/" + saved.getId() + "/edit";
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (IOException | IllegalArgumentException | IllegalStateException e) {
             flash.addFlashAttribute("error", e.getMessage() == null
                     ? "error.etl.workflow.json.invalid" : e.getMessage());
             return "redirect:/etl/workflows";
@@ -796,7 +796,6 @@ public class EtlWorkflowController {
             entry.put("kind", task.getTargetKindOrDefault().name());
             entry.put("scheduled", hasOwnSchedule(task));
             entry.put("sourceDbId", task.getSourceDbId());
-            entry.put("targetDbId", task.getTargetDbId());
             palette.add(entry);
         }
         model.addAttribute("palette", palette);

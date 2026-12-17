@@ -276,8 +276,18 @@
     function defaultSubmitter(form) {
       // Enter-submits carry no submitter; prefer the page's save button over a
       // formaction test/auxiliary button (those must not run on an Enter in a field).
-      return form.querySelector('button[type="submit"]:not([formaction])')
-          || form.querySelector('button[type="submit"]');
+      // The save button may live outside the form and associate via form="id".
+      var own = form.querySelector('button[type="submit"]:not([formaction])');
+      if (own) { return own; }
+      if (form.id) {
+        var external = Array.prototype.slice.call(
+            document.querySelectorAll('button[type="submit"]')).filter(function (btn) {
+          return btn.getAttribute('form') === form.id
+              && !btn.hasAttribute('formaction');
+        })[0];
+        if (external) { return external; }
+      }
+      return null;
     }
 
     function submitAjax(form, submitter) {

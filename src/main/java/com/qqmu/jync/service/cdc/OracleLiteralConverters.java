@@ -44,6 +44,13 @@ final class OracleLiteralConverters {
             return null;
         }
 
+        // Unquoted boolean literal: DM renders BIT as bare 1/0, but another dialect may
+        // spell it TRUE/FALSE. Convert for boolean-like target columns only.
+        if ((sqlType == Types.BIT || sqlType == Types.BOOLEAN)
+                && ("TRUE".equalsIgnoreCase(trimmed) || "FALSE".equalsIgnoreCase(trimmed))) {
+            return Boolean.parseBoolean(trimmed);
+        }
+
         // N'...' national character string — strip the N prefix and parse as a quoted string.
         if (trimmed.startsWith("N'") && trimmed.endsWith("'")) {
             return unquote(trimmed.substring(1));
@@ -217,9 +224,14 @@ final class OracleLiteralConverters {
     }
 
     private static boolean isNumericType(int sqlType) {
+        // BIT/BOOLEAN included: DM's boolean type is BIT and its redo carries bare 1/0
+        // (measured on DM8); without them every INSERT/UPDATE touching a BIT column was
+        // rejected as an unsupported literal. The target binder turns the number into the
+        // flag its column expects (JdbcRowMapper.bindValue).
         return sqlType == Types.BIGINT || sqlType == Types.INTEGER || sqlType == Types.SMALLINT
                 || sqlType == Types.TINYINT || sqlType == Types.DECIMAL || sqlType == Types.NUMERIC
-                || sqlType == Types.DOUBLE || sqlType == Types.FLOAT || sqlType == Types.REAL;
+                || sqlType == Types.DOUBLE || sqlType == Types.FLOAT || sqlType == Types.REAL
+                || sqlType == Types.BIT || sqlType == Types.BOOLEAN;
     }
 
     /**

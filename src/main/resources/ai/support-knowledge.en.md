@@ -475,7 +475,7 @@ multi-instance startups are deduplicated by the execution lease).
 ## Dameng CDC prerequisites
 
 - DM8; ARCH_MODE=Y archive mode; RLOG_APPEND_LOGIC=2 (redo carries full before-images).
-- The account can read V$ARCHIVED_LOG and execute DBMS_LOGMNR.
+- The account can read V$ARCHIVED_LOG, V$RLOG and V$TRX and execute DBMS_LOGMNR (V$RLOG serves the no-archive baseline anchor and on-demand switching; V$TRX detects open transactions).
 - Only archived files can be mined (adding the online redo fails with `-4546`). On DM8 8.1.2.128
   the archiver keeps up with redo: over 20 idle seconds `V$RLOG.FILE_LSN` and the archive
   high-water advanced together, and a newly inserted row was mined from the existing archive
@@ -489,6 +489,11 @@ multi-instance startups are deduplicated by the execution lease).
   mining cycle checks whether `FILE_LSN` is above the high-water and only then runs
   `ALTER SYSTEM SWITCH LOGFILE` (at most once every 5 s). The mining account needs ALTER SYSTEM;
   without it Jync warns once and keeps waiting for the source's own switches.
+- Right after archiving is enabled with no archive file yet: older builds failed the baseline
+  with "no archived redo yet"; the baseline now anchors at the current online
+  `MAX(V$RLOG.FILE_LSN)` and runs the full load, then CDC waits for the archive file (or
+  switches it on the first cycle when on-demand switching is enabled). It only fails when
+  `V$RLOG.FILE_LSN` itself cannot be read.
 - The position is the SCN from MAX(NEXT_CHANGE#).
 
 ## PostgreSQL logical decoding prerequisites

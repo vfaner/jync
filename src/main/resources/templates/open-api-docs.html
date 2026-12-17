@@ -422,8 +422,23 @@
             refreshBodyHighlight();
         });
 
-        document.getElementById('dbg-run').addEventListener('click', function () {
-            if (!current) return;
+        var dbgRunBtn = document.getElementById('dbg-run');
+        var dbgRunning = false;
+        var dbgRunHtml = dbgRunBtn ? dbgRunBtn.innerHTML : '';
+        function setDbgRunning(running) {
+            dbgRunning = running;
+            if (!dbgRunBtn) return;
+            dbgRunBtn.disabled = running;
+            if (running) {
+                dbgRunBtn.setAttribute('aria-busy', 'true');
+                dbgRunBtn.textContent = window.JyncUI ? JyncUI.t('common.loading') : '…';
+            } else {
+                dbgRunBtn.removeAttribute('aria-busy');
+                dbgRunBtn.innerHTML = dbgRunHtml;
+            }
+        }
+        dbgRunBtn.addEventListener('click', function () {
+            if (!current || dbgRunning) return;
             var token = tokenInput.value.trim();
             var url = current.path;
             pathVars.querySelectorAll('[data-param]').forEach(function (input) {
@@ -450,6 +465,7 @@
             resultCard.hidden = false;
             statusBar.textContent = '…';
             resultBox.textContent = '…';
+            setDbgRunning(true);
             fetch(url, options).then(function (response) {
                 return response.text().then(function (text) {
                     statusBar.textContent = response.status + ' ' + response.statusText;
@@ -466,11 +482,15 @@
                     } else {
                         resultBox.textContent = pretty;
                     }
+                    setDbgRunning(false);
                 });
-            }).catch(function (e) {
-                statusBar.textContent = 'network error';
+            }).catch(function () {
+                statusBar.textContent = window.JyncUI
+                        ? JyncUI.t('error.network') : '网络错误';
                 statusBar.className = 'badge badge-danger';
-                resultBox.textContent = String(e);
+                resultBox.textContent = window.JyncUI
+                        ? JyncUI.t('error.network') : '网络错误';
+                setDbgRunning(false);
             });
         });
 

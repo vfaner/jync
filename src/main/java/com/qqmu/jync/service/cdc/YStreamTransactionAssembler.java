@@ -74,6 +74,16 @@ final class YStreamTransactionAssembler {
      * would restore the wrong snapshot and resurrect rolled-back rows.
      */
     void rollbackToSavepoint(long ssn) {
+        if (ssn <= 0) {
+            // No SSN available (runtime class without getSsn): restore the innermost
+            // savepoint. Treating 0 as "older than every real SSN" popped the whole stack
+            // and restored nothing, letting rolled-back rows commit.
+            Savepoint top = savepoints.peekFirst();
+            if (top != null) {
+                buffer.restoreFrom(top.snapshot());
+            }
+            return;
+        }
         while (!savepoints.isEmpty() && savepoints.peekFirst().ssn() > ssn) {
             savepoints.pollFirst();
         }

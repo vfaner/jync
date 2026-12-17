@@ -214,4 +214,17 @@ class YStreamTransactionAssemblerTest {
 
         assertThat(assembler.take().upserts().get(binding)).hasSize(1);
     }
+
+    @Test
+    void anUnnamedRollbackRestoresTheInnermostSavepointInsteadOfDiscardingTheStack() {
+        assembler.begin();
+        assembler.upsert(binding, row(1, "before"));
+        assembler.savepoint(100L);
+        assembler.upsert(binding, row(2, "after"));
+
+        assembler.rollbackToSavepoint(0L);
+
+        assertThat(assembler.take().upserts().get(binding))
+                .extracting(r -> r.get("ID")).containsExactly(1);
+    }
 }

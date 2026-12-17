@@ -55,9 +55,14 @@ public class OracleMetadataReader extends GenericMetadataReader {
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         String name = rs.getString(1);
-                        String comment = rs.getString(2);
-                        if (name != null && comment != null && !comment.isBlank()) {
-                            cache.tableComments.put(name.toUpperCase(Locale.ROOT), comment);
+                        if (name != null) {
+                            // Store the exact dictionary spelling plus an empty marker for
+                            // commentless objects: a case-sensitive DM schema can hold both
+                            // `orders` and `ORDERS`, and the marker stops a missing comment on
+                            // one from falling back to the other's comment.
+                            String comment = rs.getString(2);
+                            cache.tableComments.put(name,
+                                    comment == null || comment.isBlank() ? "" : comment);
                         }
                     }
                 }
@@ -71,15 +76,13 @@ public class OracleMetadataReader extends GenericMetadataReader {
                     while (rs.next()) {
                         String table = rs.getString(1);
                         String column = rs.getString(2);
-                        String comment = rs.getString(3);
-                        if (table == null || column == null || comment == null
-                                || comment.isBlank()) {
+                        if (table == null || column == null) {
                             continue;
                         }
+                        String comment = rs.getString(3);
                         cache.columnComments
-                                .computeIfAbsent(table.toUpperCase(Locale.ROOT),
-                                        k -> new HashMap<>())
-                                .put(column, comment);
+                                .computeIfAbsent(table, k -> new HashMap<>())
+                                .put(column, comment == null || comment.isBlank() ? "" : comment);
                     }
                 }
             }
@@ -204,20 +207,26 @@ public class OracleMetadataReader extends GenericMetadataReader {
     void readComments(Connection conn, String schema, String tableName, TableMeta table) {
         PreloadedComments cache = preloadedComments.get();
         if (cache != null) {
-            String tableKey = tableName.toUpperCase(Locale.ROOT);
-            String tableComment = cache.tableComments.get(tableKey);
+            String fallbackTable = tableName.toUpperCase(Locale.ROOT);
+            String tableComment = cache.tableComments.containsKey(tableName)
+                    ? cache.tableComments.get(tableName)
+                    : cache.tableComments.get(fallbackTable);
             if (tableComment != null && !tableComment.isBlank()) {
                 table.setRemarks(tableComment);
             }
             if (table.getColumns() != null && !table.getColumns().isEmpty()) {
-                Map<String, String> columnComments = cache.columnComments.get(tableKey);
+                Map<String, String> columnComments = cache.columnComments.containsKey(tableName)
+                        ? cache.columnComments.get(tableName)
+                        : cache.columnComments.get(fallbackTable);
                 if (columnComments != null) {
                     for (ColumnMeta column : table.getColumns()) {
                         String name = column.getName();
-                        String comment = name == null ? null : columnComments.get(name);
-                        if (comment == null && name != null) {
-                            comment = columnComments.get(name.toUpperCase(Locale.ROOT));
+                        if (name == null) {
+                            continue;
                         }
+                        String comment = columnComments.containsKey(name)
+                                ? columnComments.get(name)
+                                : columnComments.get(name.toUpperCase(Locale.ROOT));
                         if (comment != null && !comment.isBlank()) {
                             column.setRemarks(comment);
                         }
@@ -238,8 +247,10 @@ public class OracleMetadataReader extends GenericMetadataReader {
                         String comment = rs.getString(1);
                         if (comment != null && !comment.isBlank()) {
                             table.setRemarks(comment);
-                            break;
                         }
+                        // The row proves this exact spelling exists; do not fall back to a
+                        // differently-cased sibling just because its comment is empty.
+                        break;
                     }
                 }
             } catch (SQLException e) {
@@ -261,12 +272,12 @@ public class OracleMetadataReader extends GenericMetadataReader {
                 boolean found = false;
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
+                        found = true;
                         String name = rs.getString(1);
                         String comment = rs.getString(2);
                         if (name == null || comment == null || comment.isBlank()) {
                             continue;
                         }
-                        found = true;
                         table.column(name).ifPresent(col -> col.setRemarks(comment));
                     }
                 }

@@ -245,7 +245,9 @@ public class LogMinerCdcProbe {
     private CdcProbeResult.Check checkDmArchivePeriod(Connection conn) {
         try (Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery("SELECT COUNT(*), MIN(FIRST_CHANGE#),"
-                     + " MAX(NEXT_CHANGE#), MAX(NEXT_TIME) FROM V$ARCHIVED_LOG")) {
+                     + " MAX(NEXT_CHANGE#), MAX(NEXT_TIME) FROM V$ARCHIVED_LOG"
+                     + " WHERE NAME IS NOT NULL AND NVL(DELETED, 'NO') = 'NO'"
+                     + " AND NVL(STATUS, 'A') = 'A'")) {
             if (!rs.next() || rs.getLong(1) == 0L) {
                 return CdcProbeResult.Check.of(CdcProbeResult.DM_ARCHIVE_PERIOD, false,
                         "no archived redo yet — DM can only mine archived files, so nothing is"
@@ -282,13 +284,19 @@ public class LogMinerCdcProbe {
             // Reading the archived-file catalogue is the permission every mining cycle
             // leans on; on the measured instance it is granted to PUBLIC by default.
             count(conn, "SELECT COUNT(*) FROM V$ARCHIVED_LOG");
+            // Needed by the on-demand archive switch and by a baseline that has to anchor
+            // on the online redo LSN before the first archive exists.
+            count(conn, "SELECT COUNT(*) FROM V$RLOG");
+            // Needed by every mining session to detect open transactions before advancing
+            // the resume SCN (LogMinerSession.readActiveFloor).
+            count(conn, "SELECT COUNT(*) FROM V$TRX");
             long grants = count(conn, "SELECT COUNT(*) FROM ALL_TAB_PRIVS"
                     + " WHERE TABLE_NAME='DBMS_LOGMNR' AND PRIVILEGE='EXECUTE'"
                     + " AND (GRANTEE = USER OR GRANTEE='PUBLIC'"
                     + " OR GRANTEE IN (SELECT ROLE FROM SESSION_ROLES))");
             if (grants > 0) {
                 return CdcProbeResult.Check.of(CdcProbeResult.MINING_PRIVILEGES, true,
-                        "V$ARCHIVED_LOG readable and EXECUTE ON SYS.DBMS_LOGMNR granted");
+                        "V$ARCHIVED_LOG / V$RLOG / V$TRX readable and EXECUTE ON SYS.DBMS_LOGMNR granted");
             }
             return CdcProbeResult.Check.of(CdcProbeResult.MINING_PRIVILEGES, false,
                     "missing EXECUTE ON SYS.DBMS_LOGMNR — GRANT EXECUTE ON"
@@ -296,7 +304,7 @@ public class LogMinerCdcProbe {
         } catch (SQLException e) {
             return CdcProbeResult.Check.of(CdcProbeResult.MINING_PRIVILEGES, false,
                     "cannot read the redo catalogue (" + msg(e) + ") — the mining account needs"
-                            + " SELECT on V$ARCHIVED_LOG / V$LOGMNR_CONTENTS and EXECUTE ON"
+                            + " SELECT on V$ARCHIVED_LOG / V$RLOG / V$TRX / V$LOGMNR_CONTENTS and EXECUTE ON"
                             + " SYS.DBMS_LOGMNR");
         }
     }

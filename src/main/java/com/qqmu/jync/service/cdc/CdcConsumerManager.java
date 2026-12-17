@@ -790,6 +790,14 @@ public class CdcConsumerManager {
             // watchdog kept renewing the DB lease so no other node could take over either.
             // Idempotent: a clean exit already closed it.
             entry.getValue().lock.close();
+            Long projectId = entry.getKey();
+            driftSubjects.remove(projectId);
+            if (targetRepair != null) {
+                targetRepair.clearAttempts(projectId);
+            }
+            if (budgetEscalation != null) {
+                budgetEscalation.clear(projectId);
+            }
             return true;
         });
 

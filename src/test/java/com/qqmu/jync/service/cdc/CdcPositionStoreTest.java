@@ -21,6 +21,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.UnexpectedRollbackException;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import com.qqmu.jync.model.CdcPosition;
 import com.qqmu.jync.repository.CdcPositionRepository;
@@ -625,5 +630,54 @@ class CdcPositionStoreTest {
         assertThat(resetDone).isTrue();
         assertThat(position.getBinlogFile()).isNull();
         assertThat(position.getBinlogPos()).isNull();
+    }
+
+    @Test
+    void aCommitTimeFailureLeavesTheBufferDirtyForTheNextDurableFlush() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        // Long throttle: the advance below only buffers; flushDurably drives the write.
+        CdcPositionStore throttled = new CdcPositionStore(repository, 10_000L, now::get);
+        AtomicBoolean failCommit = new AtomicBoolean(true);
+        PlatformTransactionManager tx = new PlatformTransactionManager() {
+            @Override
+            public org.springframework.transaction.TransactionStatus getTransaction(
+                    TransactionDefinition definition) {
+                return new SimpleTransactionStatus();
+            }
+
+            @Override
+            public void commit(org.springframework.transaction.TransactionStatus status) {
+                if (failCommit.get()) {
+                    throw new UnexpectedRollbackException("commit failed");
+                }
+            }
+
+            @Override
+            public void rollback(org.springframework.transaction.TransactionStatus status) {
+            }
+        };
+        ReflectionTestUtils.setField(throttled, "transactionManager", tx);
+        java.util.concurrent.atomic.AtomicReference<CdcPosition> staged =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        when(repository.findByProjectId(1L)).thenAnswer(inv -> {
+            CdcPosition fresh = new CdcPosition();
+            fresh.setProjectId(1L);
+            fresh.setBinlogFile("mysql-bin.000007");
+            fresh.setBinlogPos(100L);
+            return Optional.of(fresh);
+        });
+        when(repository.save(any())).thenAnswer(inv -> {
+            CdcPosition saved = inv.getArgument(0);
+            staged.set(saved);
+            return saved;
+        });
+
+        throttled.advance(1L, "mysql-bin.000007", 200L, null);
+
+        assertThat(throttled.flushDurably(1L)).isFalse();
+        failCommit.set(false);
+        assertThat(throttled.flushDurably(1L)).isTrue();
+        verify(repository, times(2)).save(any());
+        assertThat(staged.get().getBinlogPos()).isEqualTo(200L);
     }
 }

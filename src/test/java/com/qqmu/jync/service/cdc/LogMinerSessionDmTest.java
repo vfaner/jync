@@ -199,6 +199,23 @@ class LogMinerSessionDmTest {
     }
 
     @Test
+    void dmContentsFilterKeepsNullOwnerRowsForDdl() {
+        LogMinerSession.ContentsFilter filter = new LogMinerSession.ContentsFilter(
+                "SYSDBA", List.of("ORDERS"));
+        String dmSql = DmLogMinerDialect.INSTANCE.contentsQuery(mock(Connection.class), filter);
+
+        assertThat(dmSql)
+                .contains("AND (UPPER(SEG_OWNER) = ? OR SEG_OWNER IS NULL)")
+                .contains("AND UPPER(TABLE_NAME) IN (?)");
+        // Oracle keeps the strict owner predicate.
+        assertThat(LogMinerSession.contentsQuery(23, false, filter))
+                .contains("AND UPPER(SEG_OWNER) = ?")
+                .doesNotContain("SEG_OWNER IS NULL");
+        assertThat(filter.matchesRow(null, "ORDERS", 0)).isTrue();
+        assertThat(filter.matchesRow("OTHER", "ORDERS", 0)).isFalse();
+    }
+
+    @Test
     void dmDiscoveryKeepsInsertionOrderAndDedupesByThreadAndSequence() throws SQLException {
         // LogMiner rejects the same (thread, sequence) twice; DM's V$ARCHIVED_LOG can list
         // the same sequence under two paths after a manual copy.

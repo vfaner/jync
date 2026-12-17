@@ -38,13 +38,11 @@
   function bindActionButton(btn) {
     btn.addEventListener('click', function (e) {
       e.preventDefault();
-      if (/\/(start|sync-now|cdc-rebaseline)(\?|$)/.test(btn.dataset.action || '')) {
-        document.dispatchEvent(new Event('jync:full-load-poll'));
-      }
-
-      // 这里不用 withBusy：下方 reload 分支刻意「不恢复」按钮 ——
-      // 保持加载态直到页面刷新，避免重载前按钮文案闪回原样
+      // 启动全量进度轮询要等用户确认之后再开始；否则点「取消」仍会白白轮询一分钟。
       var run = function () {
+        if (/\/(start|sync-now|cdc-rebaseline)(\?|$)/.test(btn.dataset.action || '')) {
+          document.dispatchEvent(new Event('jync:full-load-poll'));
+        }
         var original = btn.innerHTML;
         btn.disabled = true;
         btn.innerHTML = busyLabel(btn);

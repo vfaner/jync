@@ -1839,6 +1839,11 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
     }
 
     private void fatalStop(long projectId, Throwable failure, CdcFailureClassifier.Kind kind) {
+        if (!running || Thread.currentThread().isInterrupted()) {
+            log.info("SQLServer CDC consumer for project {} is stopping; not parking it in"
+                    + " ERROR", projectId);
+            return;
+        }
         // F-13: SQL Server has no parse stage, so a TRANSIENT park is always the
         // apply-side strike-out (repeated target-flush failures); anything else keeps
         // its classifier kind (PURGED / AUTH_FAILURE / SCHEMA_CONFLICT / …).

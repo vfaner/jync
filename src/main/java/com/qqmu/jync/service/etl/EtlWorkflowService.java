@@ -703,6 +703,10 @@ public class EtlWorkflowService {
         Set<String> keys = new HashSet<>();
         Set<String> nodeNames = new HashSet<>();
         Set<Long> taskIds = new HashSet<>();
+        // Resolve the global switches once per save instead of once per node: a 200-node
+        // workflow previously issued 200 identical setting reads for the same answer.
+        boolean scriptAllowed = featureSwitches == null || featureSwitches.scriptEnabled();
+        boolean httpAllowed = featureSwitches == null || featureSwitches.httpEnabled();
         for (EtlWorkflowForm.Node node : form.getNodes()) {
             if (node.getKey() == null || node.getKey().isBlank()
                     || !keys.add(node.getKey())) {
@@ -715,7 +719,7 @@ public class EtlWorkflowService {
             }
             EtlWorkflowNodeKind kind = EtlWorkflowNodeKind.parse(node.getKind());
             if (kind != EtlWorkflowNodeKind.TASK) {
-                validateBuiltInNode(node, kind, actor, owner);
+                validateBuiltInNode(node, kind, actor, owner, scriptAllowed, httpAllowed);
                 continue;
             }
             if (node.getTaskId() == null || !taskIds.add(node.getTaskId())) {
@@ -730,7 +734,11 @@ public class EtlWorkflowService {
                 throw new IllegalArgumentException(
                         "error.etl.workflow.memberTask:" + task.getName());
             }
-            Ownership.requireReferenceable(task.getOwnerUsername(), task.getName(), actor);
+            // The runner re-checks TASK references as the workflow OWNER, not the person
+            // saving the graph; use the same guard here so an admin cannot save a DAG that
+            // fails on every scheduled or manual run.
+            Ownership.requireReferenceable(task.getOwnerUsername(), task.getName(),
+                    referenceGuard(owner, actor));
         }
         Set<String> edgeKeys = new HashSet<>();
         Map<String, List<String>> adjacency = new HashMap<>();
@@ -780,7 +788,8 @@ public class EtlWorkflowService {
 
     /** Kind-specific validation for CONDITION / SCRIPT / NOTIFY nodes. */
     private void validateBuiltInNode(EtlWorkflowForm.Node node, EtlWorkflowNodeKind kind,
-                                     AccessGuard actor, String owner) {
+                                     AccessGuard actor, String owner,
+                                     boolean scriptAllowed, boolean httpAllowed) {
         switch (kind) {
             case CONDITION -> {
                 WorkflowCondition.validate(node.getConditionExpr());
@@ -793,7 +802,7 @@ public class EtlWorkflowService {
                 }
             }
             case SCRIPT -> {
-                if (featureSwitches != null && !featureSwitches.scriptEnabled()) {
+                if (!scriptAllowed) {
                     throw new IllegalArgumentException("error.etl.workflow.script.disabled");
                 }
                 if (node.getScriptConnectionId() == null) {
@@ -822,7 +831,7 @@ public class EtlWorkflowService {
                 }
             }
             case HTTP -> {
-                if (featureSwitches != null && !featureSwitches.httpEnabled()) {
+                if (!httpAllowed) {
                     throw new IllegalArgumentException("error.etl.workflow.http.disabled");
                 }
                 String method = normalizeHttpMethod(node.getHttpMethod());
@@ -842,8 +851,7 @@ public class EtlWorkflowService {
                     throw new IllegalArgumentException("error.etl.workflow.http.headersTooLong");
                 }
                 String url = node.getHttpUrl().trim();
-                String urlForValidation = url.replace("${workflow}", "workflow")
-                        .replace("${run}", "1").replace("${status}", "SUCCESS");
+                String urlForValidation = sampleUrlForValidation(url);
                 if (alertConfigs != null) {
                     alertConfigs.validateWebhookUrl(urlForValidation);
                 } else {
@@ -921,6 +929,12 @@ public class EtlWorkflowService {
 
     private static final java.util.Set<String> ALLOWED_HTTP_METHODS =
             java.util.Set.of("POST", "PUT", "PATCH", "DELETE", "GET");
+
+    /** Replaces template variables with benign sample values for save/import validation. */
+    public static String sampleUrlForValidation(String url) {
+        return url == null ? "" : url.replace("${workflow}", "workflow")
+                .replace("${run}", "1").replace("${status}", "SUCCESS");
+    }
 
     public static String normalizeHttpMethod(String method) {
         return method == null || method.isBlank()

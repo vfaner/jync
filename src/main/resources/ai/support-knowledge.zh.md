@@ -344,10 +344,11 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 ## 达梦 CDC 前提
 
 - DM8；ARCH_MODE=Y 归档模式；RLOG_APPEND_LOGIC=2（redo 含完整旧镜像）。
-- 账号可读 V$ARCHIVED_LOG 并可执行 DBMS_LOGMNR。
+- 账号可读 V$ARCHIVED_LOG、V$RLOG、V$TRX 并可执行 DBMS_LOGMNR（V$RLOG 用于无归档时的基线起点和按需切换，V$TRX 用于检测开放事务）。
 - 只能挖已归档文件（在线 redo 加入 `DBMS_LOGMNR` 报 -4546）。DM8 8.1.2.128 实测归档进程会持续追赶 redo：空闲 20 秒 `V$RLOG.FILE_LSN` 与归档高水位同步前进，新增行无需切换归档即可被挖掘；不要盲目定时执行 SWITCH LOGFILE。
 - 症状「达梦源改了一个值，目标一直没更新」：先对比 `MAX(V$RLOG.FILE_LSN)` 与 `MAX(V$ARCHIVED_LOG.NEXT_CHANGE#)`。高水位落后时才考虑切换归档；两者基本相等仍不更新，继续查位点、消费者与权限，不要归因于归档。
 - 高水位落后时：在项目详情**只对达梦源显示**的「达梦日志归档」卡开启「有未归档变更时自动切换归档日志」（`SyncConfig.dmSwitchArchiveOnDemand`，不在「CDC 空闲轮询」卡）。Jync 每个挖掘周期检测 `FILE_LSN` 是否超过高水位，超过才执行 `ALTER SYSTEM SWITCH LOGFILE`（最多每 5 秒一次）；挖掘账号需 `ALTER SYSTEM` 权限，缺权限只告警一次并继续等待归档。
+- 刚开启归档、还没有任何归档文件时：旧版本基线会报「no archived redo yet」；现在基线改用当前在线 redo 的 `MAX(V$RLOG.FILE_LSN)` 作为起点继续全量，CDC 启动后等待归档文件出现（开启按需切换则首个挖掘周期自动切换）。只有连 `V$RLOG.FILE_LSN` 也读不到时才会报错。
 - 位点取 MAX(NEXT_CHANGE#) 的 SCN。
 
 ## PostgreSQL 逻辑解码前提

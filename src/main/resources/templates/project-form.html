@@ -432,9 +432,11 @@
         var sourceKafkaSelect = document.getElementById('sourceKafkaId');
         var sourceKindHidden = document.querySelector(
                 '#project-form input[type="hidden"][name="sourceKind"]');
-        var fanoutInputs = document.querySelectorAll(
+        function fanoutInputs() {
+            return document.querySelectorAll(
                 '#project-form input[name="fanoutTargetIds"],' +
                 '#project-form input[name="fanoutKafkaTargetIds"]');
+        }
         var topologyLocked = form
                 && form.getAttribute('data-topology-locked') === 'true';
         function applySourceKind() {
@@ -478,7 +480,7 @@
             // Fan-out is fed by a log-CDC source transaction; a Kafka source has none. Disable
             // the hidden target ids so Save clears them instead of bouncing with a generic
             // "fanout requires binlog" error.
-            fanoutInputs.forEach(function (input) {
+            fanoutInputs().forEach(function (input) {
                 input.disabled = kafkaSource || topologyLocked;
             });
             var kafkaTargetRadio = document.querySelector(
@@ -505,7 +507,12 @@
             transportRedisSelect.addEventListener('change', applyTransport);
         }
         if (picker) {
-            picker.addEventListener('jync:targets-changed', applyTransport);
+            picker.addEventListener('jync:targets-changed', function () {
+                // The picker rebuilds hidden fanoutTargetIds on every change; re-apply the
+                // source-kind disabling so a Kafka/RocketMQ source cannot submit stale ids.
+                applySourceKind();
+                applyTransport();
+            });
         }
         kafkaFanoutBoxes.forEach(function (box) {
             box.addEventListener('change', applyTransport);

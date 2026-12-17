@@ -324,6 +324,12 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 } catch (Exception e) {
                     lastFailure.compareAndSet(null, e);
                 } finally {
+                    // An open group belongs to this connection's replay window. Commit it
+                    // now if the target accepts it (data-first), or roll it back; never let
+                    // it survive into the next connection, where reloaded bindings would
+                    // split its PK folds and a stale target transaction could still commit
+                    // interleaved rows.
+                    closeOpenGroup();
                     // A failed flush keeps its buffer (and spilled files) for the replay
                     // story, but this handler dies with the connection: release now.
                     handler.releaseSpill();
@@ -628,6 +634,11 @@ public final class CdcConsumer implements ManagedCdcConsumer {
 
     /** ERROR 帽子 + 审计日志,线程随后结束(B7:等人处置,不自动重启)。 */
     private void fatalStop(long projectId, Throwable failure, String label) {
+        if (!running || Thread.currentThread().isInterrupted()) {
+            log.info("CDC consumer for project {} is stopping; not parking it in ERROR",
+                    projectId);
+            return;
+        }
         String fallback = "SCHEMA_MISMATCH_STRIKE_OUT".equals(label)
                 ? "the target kept rejecting rows for a column the source has"
                 : "APPLY_STRIKE_OUT".equals(label)
@@ -776,6 +787,13 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                     // the CREATE and permanently skip those committed source rows.
                     if (mysqlGroupCommit) {
                         synchronized (groupLock) {
+                            if (groupPoisoned) {
+                                // The open group was already rolled back; advancing past
+                                // this DDL would skip the transactions it still has to
+                                // replay. Drop the stream so the reconnect re-reads them.
+                                disconnectQuietly(client);
+                                return;
+                            }
                             if (groupTarget != null) {
                                 try {
                                     flushGroupLocked();
@@ -786,6 +804,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                                             + " ({}); keeping the stored position so they are"
                                             + " replayed on the next connection",
                                             project.getId(), db, table, e.toString());
+                                    disconnectQuietly(client);
                                     return;
                                 }
                             }
@@ -1004,6 +1023,18 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             return;
         }
         groupTarget = null;
+        // Snapshot and clear the DDL flag once, before the target commit: the reader
+        // thread sets it without groupLock, and checking it at one point while consuming
+        // it later let a DDL landing in between persist pre-DDL layouts with replace=true.
+        boolean ddlSeen = supplier.consumeDdlSeen();
+        if (ddlSeen) {
+            // A DDL ran inside this group. Earlier transactions' signatures predate it and
+            // must not be written back with replaceLayouts=true: the restart check would
+            // compare them with the new catalog and park as "layout changed". Clearing the
+            // accumulator (and thus the persisted set) makes the next transaction re-record
+            // its current signature.
+            groupLayouts.clear();
+        }
         try {
             applyFolded(target);
             target.commit();
@@ -1019,16 +1050,8 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             throw e;
         }
         target.close();
-        if (supplier.peekDdlSeen()) {
-            // A DDL ran inside this group. Earlier transactions' signatures predate it and
-            // must not be written back with replaceLayouts=true: the restart check would
-            // compare them with the new catalog and park as "layout changed". Clearing the
-            // accumulator (and thus the persisted set) makes the next transaction re-record
-            // its current signature.
-            groupLayouts.clear();
-        }
         try {
-            commitSuccess(project.getId(), groupLayouts, groupMark);
+            commitSuccess(project.getId(), groupLayouts, groupMark, ddlSeen);
         } catch (RuntimeException e) {
             // The target committed but the position/bookkeeping did not: the group state is
             // stale either way. Force a reconnect/replay instead of accumulating on top.
@@ -1059,6 +1082,31 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             }
         }
         resetGroup();
+    }
+
+    /**
+     * Settles an open group when its source connection ends: tries the target commit (so a
+     * failed target is classified and counted), otherwise rolls it back. Either way the
+     * next connection starts with an empty group and fresh bindings; the persisted position
+     * or the replay covers whatever was rolled back.
+     */
+    private void closeOpenGroup() {
+        synchronized (groupLock) {
+            try {
+                if (groupTarget != null) {
+                    flushGroupLocked();
+                }
+            } catch (SQLException | RuntimeException e) {
+                // flushGroupLocked already rolled back and classified; surface the real
+                // cause to the run loop and clear the poison so the reconnect may accumulate
+                // the replayed transactions again.
+                lastFailure.compareAndSet(null, e);
+                rollbackGroupQuietly();
+            } finally {
+                groupPoisoned = false;
+                resetGroup();
+            }
+        }
     }
 
     /** Folds one source transaction into the group's net-by-primary-key buffer. */
@@ -1154,11 +1202,16 @@ public final class CdcConsumer implements ManagedCdcConsumer {
     /** Data-first position/stats after a landed commit (one transaction or one group). */
     private void commitSuccess(long projectId, Map<String, String> layouts,
                                CdcPositionMark mark) {
+        commitSuccess(projectId, layouts, mark, supplier.consumeDdlSeen());
+    }
+
+    private void commitSuccess(long projectId, Map<String, String> layouts,
+                               CdcPositionMark mark, boolean replaceLayouts) {
         ctx.requireLease();                                  // 丢租约 → 位点不动,接管方重放
         String file = mark.getFile() != null ? mark.getFile() : lastFile;
         if (file != null) {
             positionStore.advance(projectId, file, mark.getPos(), mark.getGtidSet(),
-                    layouts, supplier.consumeDdlSeen());
+                    layouts, replaceLayouts);
             stats.recordPosition(file, mark.getPos(), mark.getGtidSet());
             lastFile = file;
         } else {

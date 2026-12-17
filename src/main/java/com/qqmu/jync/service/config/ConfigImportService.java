@@ -461,6 +461,12 @@ public class ConfigImportService {
                 Map<Long, Long> nodeIds = new HashMap<>();
                 if (dto.nodes() != null) {
                     Set<String> nodeNames = new HashSet<>();
+                    boolean workflowScriptEnabled = importedWorkflowSwitch(
+                            content.systemSettings(), "etl.workflow.script-enabled",
+                            workflowSwitches == null || workflowSwitches.scriptEnabled());
+                    boolean workflowHttpEnabled = importedWorkflowSwitch(
+                            content.systemSettings(), "etl.workflow.http-enabled",
+                            workflowSwitches == null || workflowSwitches.httpEnabled());
                     for (ConfigPackageDtos.EtlWorkflowNodeDto node : dto.nodes()) {
                         com.qqmu.jync.model.EtlWorkflowNodeKind kind = node.kindOrDefault();
                         EtlWorkflowNode entity = new EtlWorkflowNode();
@@ -484,20 +490,30 @@ public class ConfigImportService {
                         } else {
                             // Built-in nodes have no task; the sentinel keeps the legacy
                             // NOT NULL column satisfiable.
-                            if (workflowSwitches != null
-                                    && kind == com.qqmu.jync.model.EtlWorkflowNodeKind.SCRIPT
-                                    && !workflowSwitches.scriptEnabled()) {
+                            if (kind == com.qqmu.jync.model.EtlWorkflowNodeKind.SCRIPT
+                                    && !workflowScriptEnabled) {
                                 throw new ConfigPackageException(
                                         "error.etl.workflow.script.disabled");
                             }
-                            if (workflowSwitches != null
-                                    && kind == com.qqmu.jync.model.EtlWorkflowNodeKind.HTTP
-                                    && !workflowSwitches.httpEnabled()) {
+                            if (kind == com.qqmu.jync.model.EtlWorkflowNodeKind.HTTP
+                                    && !workflowHttpEnabled) {
                                 throw new ConfigPackageException(
                                         "error.etl.workflow.http.disabled");
                             }
                             entity.setTaskId(EtlWorkflowNode.NO_TASK);
                             validateBuiltInNode(kind, node);
+                            if (kind == com.qqmu.jync.model.EtlWorkflowNodeKind.HTTP
+                                    && alertConfigService != null) {
+                                try {
+                                    alertConfigService.validateWebhookUrl(
+                                            com.qqmu.jync.service.etl.EtlWorkflowService
+                                                    .sampleUrlForValidation(
+                                                            node.httpUrl().trim()));
+                                } catch (IllegalArgumentException e) {
+                                    throw new ConfigPackageException(
+                                            "error.config.import.workflowNodeInvalid");
+                                }
+                            }
                             entity.setConditionExpr(node.conditionExpr());
                             Long scriptConnection = map(databaseIds, node.scriptConnectionId());
                             if (kind == com.qqmu.jync.model.EtlWorkflowNodeKind.SCRIPT
@@ -886,7 +902,9 @@ public class ConfigImportService {
             return false;
         }
         try {
-            java.net.URI uri = java.net.URI.create(trimmed);
+            java.net.URI uri = java.net.URI.create(
+                    com.qqmu.jync.service.etl.EtlWorkflowService
+                            .sampleUrlForValidation(trimmed));
             String scheme = uri.getScheme() == null ? ""
                     : uri.getScheme().toLowerCase(java.util.Locale.ROOT);
             return ("http".equals(scheme) || "https".equals(scheme))
@@ -1379,6 +1397,34 @@ public class ConfigImportService {
         private String alertWebhookSignSecret;
         private String alertSmtpPassword;
         private String oaSecret;
+    }
+
+    /**
+     * The value of an ETL workflow switch after this package is applied: a setting carried
+     * by the package wins over the target's current value, matching saveSystemSettings'
+     * later write. Without this, importing a package that enables HTTP/SCRIPT nodes while
+     * the target instance currently has them off would reject the package halfway through.
+     */
+    private static boolean importedWorkflowSwitch(
+            List<ConfigPackageDtos.SystemSettingDto> settings, String key,
+            boolean fallback) {
+        if (settings == null) {
+            return fallback;
+        }
+        for (ConfigPackageDtos.SystemSettingDto dto : settings) {
+            if (dto != null && key.equals(dto.key())) {
+                String value = dto.value();
+                if (value == null || value.isBlank()) {
+                    return fallback;
+                }
+                String normalized = value.trim().toLowerCase(java.util.Locale.ROOT);
+                if (normalized.equals("true") || normalized.equals("false")) {
+                    return Boolean.parseBoolean(normalized);
+                }
+                return fallback;
+            }
+        }
+        return fallback;
     }
 
     private static boolean truthy(String value) {

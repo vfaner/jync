@@ -277,9 +277,14 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     LogMinerSession session = sessionFactory.open(miningConn, conn, lastScn,
                             batchSize, resumeFloorScn, contentsFilter());
                     currentSession = session;
-                    advanceCeilingScn = session.safeResumeScn();
+                    long safeResumeScn = session.safeResumeScn();
+                    advanceCeilingScn = safeResumeScn;
                     Long activeFloor = session.activeTransactionFloorScn();
-                    if (activeFloor != null && activeFloor > 0 && activeFloor < lastScn) {
+                    // Compare with the position this session is about to persist, not the
+                    // anchor it opened at: a transaction that started between the anchor and
+                    // the high-water still has pre-advance DML in files the new anchor alone
+                    // would exclude once it commits later.
+                    if (activeFloor != null && activeFloor > 0 && activeFloor < safeResumeScn) {
                         // Persist the file floor before applying: if this process dies, the
                         // next session must still include the open transaction's DML files.
                         resumeFloorScn = resumeFloorScn == null
@@ -711,7 +716,15 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                         && !"DELETE".equals(row.operation)) {
                     continue;
                 }
-                if (!matchesProjectTable(row.segOwner, row.tableName)) {
+                // DM's V$LOGMNR_CONTENTS reports SEG_OWNER=NULL on DDL rows (only
+                // TABLE_NAME is populated). Treat a DDL row without an owner as the
+                // project's configured schema so structural DDL still reaches the skip
+                // path and invalidates the cached binding for that table.
+                String rowOwner = row.segOwner;
+                if (rowOwner == null && "DDL".equals(row.operation)) {
+                    rowOwner = ctx.getSourceSchema();
+                }
+                if (!matchesProjectTable(rowOwner, row.tableName)) {
                     continue;
                 }
                 if ("DDL".equals(row.operation)) {
@@ -724,16 +737,16 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                         // the target's columns did not change, so neither a pending task nor
                         // a skipped-DDL alert is warranted.
                         log.info("Ignoring storage-only DDL in LogMiner stream ({}): {}",
-                                row.segOwner, sql);
+                                rowOwner, sql);
                         continue;
                     }
                     stats.addSkippedDdl(1);
-                    log.error("Skipping DDL in LogMiner stream ({}): {}", row.segOwner, sql);
+                    log.error("Skipping DDL in LogMiner stream ({}): {}", rowOwner, sql);
                     try {
                         // The change log's object column names the table. The schema alone
                         // ("APP") says nothing: several tables live in it.
                         String objectName = row.tableName == null || row.tableName.isBlank()
-                                ? row.segOwner : row.tableName;
+                                ? rowOwner : row.tableName;
                         // The commit SCN identifies the event exactly, like the binlog file/pos
                         // does for MySQL: dedup then stays status-blind (a replayed, already
                         // PROCESSED statement is not re-filed) while a genuinely repeated
@@ -762,7 +775,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                         }
                         groupCsn = -1L;
                     }
-                    supplier.invalidate(row.segOwner, row.tableName);
+                    supplier.invalidate(rowOwner, row.tableName);
                     continue;
                 }
                 CdcTableBinding binding = supplier.binding(row.segOwner, row.tableName);
@@ -1211,6 +1224,11 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
 
     private void fatalStop(long projectId, Throwable failure,
                            CdcFailureClassifier.Kind kind, long anchorScn) {
+        if (!running || Thread.currentThread().isInterrupted()) {
+            log.info("LogMiner consumer for project {} is stopping; not parking it in ERROR",
+                    projectId);
+            return;
+        }
         String label;
         if (kind != CdcFailureClassifier.Kind.TRANSIENT) {
             label = kind.name();

@@ -104,6 +104,25 @@ class DmLogMinerDialectTest {
     }
 
     @Test
+    void currentFileLsnReadsTheOnlineRedoPositionBeforeAnyArchiveExists() throws SQLException {
+        Fixture fx = fixture();
+        ResultSet lsn = mock(ResultSet.class);
+        when(fx.st.executeQuery(DmLogMinerDialect.Q_FILE_LSN)).thenReturn(lsn);
+        when(lsn.next()).thenReturn(true);
+        when(lsn.getLong(1)).thenReturn(147753L);
+
+        assertThat(DmLogMinerDialect.INSTANCE.currentFileLsn(fx.conn)).isEqualTo(147753L);
+
+        ResultSet empty = mock(ResultSet.class);
+        when(fx.st.executeQuery(DmLogMinerDialect.Q_FILE_LSN)).thenReturn(empty);
+        when(empty.next()).thenReturn(true);
+        when(empty.getLong(1)).thenReturn(0L);
+        when(empty.wasNull()).thenReturn(true);
+        assertThat(DmLogMinerDialect.INSTANCE.currentFileLsn(fx.conn))
+                .isEqualTo(DmLogMinerDialect.NO_FILE_LSN);
+    }
+
+    @Test
     void logfilesCoveringSkipsTheOracleOnlyDestIdPredicate() throws SQLException {
         // V$ARCHIVED_LOG.DEST_ID is NULL on every DM row (spike §2.3); Oracle's
         // "DEST_ID = 1" filter would silently return nothing forever.

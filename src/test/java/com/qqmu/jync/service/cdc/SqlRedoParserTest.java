@@ -614,4 +614,61 @@ class SqlRedoParserTest {
         assertThat(parsed).as("all 5 fixture changes parse").isEqualTo(5);
         assertThat(unsupported).isZero();
     }
+
+    @Test
+    void aOutOfLineLobMarkerInSetDoesNotKeepTheOldImageValue() {
+        // The WHERE old image carries the previous inline CLOB; the SET marks the new value
+        // out-of-line. Leaving the old image in row made the change look complete and wrote
+        // the stale value instead of taking the missing-LOB path.
+        String sql = "UPDATE \"SRC\".\"OG_LOB\" SET \"CLOB_IN\" = OUT_CLOB,"
+                + " \"BLOB_IN\" = 'new' WHERE \"ID\" = 1 AND \"CLOB_IN\" = 'old';";
+
+        SqlRedoParser.ParsedChange c =
+                parser.parse(SqlRedoParser.Op.UPDATE, sql, lobBinding());
+
+        assertThat(c.op).isNull();
+        assertThat(c.missingColumns).containsExactly("CLOB_IN");
+    }
+
+    @Test
+    void quotedIdentifiersWithEscapedQuotesAndParensParse() {
+        TableMeta meta = new TableMeta();
+        meta.setName("T(X)");
+        meta.setSchema("SRC");
+        meta.getColumns().add(col("ID", Types.BIGINT, true));
+        meta.getColumns().add(col("A\"B", Types.VARCHAR, false));
+        meta.getPrimaryKeys().add("ID");
+        CdcTableBinding binding = CdcTableBinding.of("SRC", "T(X)", meta, "T(X)",
+                Collections.emptyMap());
+
+        SqlRedoParser.ParsedChange insert = parser.parse(SqlRedoParser.Op.INSERT,
+                "insert into \"SRC\".\"T(X)\"(\"ID\",\"A\"\"B\") values ('1','x)y');",
+                binding);
+        assertThat(insert.op).isEqualTo(SqlRedoParser.Op.INSERT);
+        assertThat(insert.row).containsEntry("A\"B", "x)y");
+
+        SqlRedoParser.ParsedChange update = parser.parse(SqlRedoParser.Op.UPDATE,
+                "update \"SRC\".\"T(X)\" set \"A\"\"B\" = 'new'"
+                        + " where \"ID\" = '1' and \"A\"\"B\" = 'x)y';", binding);
+        assertThat(update.op).isEqualTo(SqlRedoParser.Op.UPDATE);
+        assertThat(update.row).containsEntry("A\"B", "new");
+    }
+
+    @Test
+    void aNullOldImageColumnWhoseNameContainsIsNullIsRecognised() {
+        TableMeta meta = new TableMeta();
+        meta.setName("T");
+        meta.setSchema("SRC");
+        meta.getColumns().add(col("ID", Types.BIGINT, true));
+        meta.getColumns().add(col("IS NULL", Types.VARCHAR, false));
+        meta.getPrimaryKeys().add("ID");
+        CdcTableBinding binding = CdcTableBinding.of("SRC", "T", meta, "T",
+                Collections.emptyMap());
+
+        SqlRedoParser.ParsedChange c = parser.parse(SqlRedoParser.Op.UPDATE,
+                "update \"SRC\".\"T\" set \"IS NULL\" = 'x'"
+                        + " where \"ID\" = '1' and \"IS NULL\" IS NULL;", binding);
+        assertThat(c.op).isEqualTo(SqlRedoParser.Op.UPDATE);
+        assertThat(c.row).containsEntry("IS NULL", "x");
+    }
 }

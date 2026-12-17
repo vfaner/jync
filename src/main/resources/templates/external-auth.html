@@ -423,22 +423,97 @@
   var token = document.querySelector('meta[name="_csrf"]');
   var tokenHeader = document.querySelector('meta[name="_csrf_header"]');
   var out = document.getElementById('external-auth-test-result');
+  var labels = {
+    mode: /*[[#{oa.test.mode}]]*/ 'Mode: {0}',
+    trusted: /*[[#{oa.test.trusted}]]*/ 'Trusted source: {0}',
+    user: /*[[#{oa.test.user}]]*/ 'User: {0}',
+    role: /*[[#{oa.test.role}]]*/ 'Role: {0}',
+    secret: /*[[#{oa.test.secret}]]*/ 'Secret configured: {0}',
+    success: /*[[#{oa.test.success}]]*/ 'Result: {0}',
+    yes: /*[[#{oa.test.yes}]]*/ 'Yes',
+    no: /*[[#{oa.test.no}]]*/ 'No',
+    none: /*[[#{oa.test.none}]]*/ '(none)',
+    network: /*[[#{error.network}]]*/ 'Network error',
+    unexpected: /*[[#{error.unexpected}]]*/ 'Unexpected error'
+  };
+  var modes = {
+    PASSWORD: /*[[#{oa.mode.PASSWORD}]]*/ 'Password',
+    HEADER: /*[[#{oa.mode.HEADER}]]*/ 'Header',
+    TICKET: /*[[#{oa.mode.TICKET}]]*/ 'Ticket'
+  };
+  var errors = {
+    'error.oa.ticket.required': /*[[#{error.oa.ticket.required}]]*/ 'Enter a ticket',
+    'error.oa.rejected': /*[[#{error.oa.rejected}]]*/ 'Rejected',
+    'error.oa.user.missing': /*[[#{error.oa.user.missing}]]*/ 'User missing',
+    'error.oa.badResponse': /*[[#{error.oa.badResponse}]]*/ 'Bad response',
+    'error.oa.responseTooLarge': /*[[#{error.oa.responseTooLarge}]]*/ 'Response too large',
+    'error.oa.unreachable': /*[[#{error.oa.unreachable}]]*/ 'Unreachable'
+  };
 
   function show(text) { if (out) { out.textContent = text; } }
 
-  function probe(url, body) {
+  function value(v) {
+    return v === null || v === undefined || v === '' ? labels.none : String(v);
+  }
+
+  function translateError(key) {
+    if (!key) { return labels.unexpected; }
+    if (errors[key]) { return errors[key]; }
+    if (window.JyncUI && window.JyncUI.t) {
+      var translated = window.JyncUI.t(key);
+      if (translated && translated !== key) { return translated; }
+    }
+    return key;
+  }
+
+  function displayResult(json) {
+    if (!json || typeof json !== 'object') { show(labels.unexpected); return; }
+    if (json.error) { show(translateError(json.error)); return; }
+    var lines = [];
+    if (json.mode !== undefined) {
+      var mode = modes[json.mode] || json.mode;
+      lines.push(labels.mode.replace('{0}', mode));
+    }
+    if (json.trusted !== undefined) {
+      lines.push(labels.trusted.replace('{0}', json.trusted ? labels.yes : labels.no));
+    }
+    if (json.user !== undefined) { lines.push(labels.user.replace('{0}', value(json.user))); }
+    if (json.role !== undefined) { lines.push(labels.role.replace('{0}', value(json.role))); }
+    if (json.secretConfigured !== undefined) {
+      lines.push(labels.secret.replace('{0}',
+          json.secretConfigured ? labels.yes : labels.no));
+    }
+    if (json.success !== undefined) {
+      lines.push(labels.success.replace('{0}', json.success ? labels.yes : labels.no));
+    }
+    show(lines.length ? lines.join('\n') : labels.unexpected);
+  }
+
+  function probe(url, body, btn) {
     var headers = {'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'};
     if (token && tokenHeader) { headers[tokenHeader.content] = token.content; }
+    if (btn) { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); }
+    show('…');
     fetch(url, {method: 'POST', credentials: 'same-origin', headers: headers, body: body})
-      .then(function (res) { return res.json(); })
-      .then(function (json) { show(JSON.stringify(json, null, 2)); })
-      .catch(function () { show('HTTP error'); });
+      .then(function (res) {
+        var type = res.headers.get('content-type') || '';
+        if (type.indexOf('json') < 0) { throw new TypeError('non-json'); }
+        return res.json();
+      })
+      .then(function (json) { displayResult(json); })
+      .catch(function (err) {
+        show(err instanceof TypeError ? labels.network : labels.unexpected);
+      })
+      .then(function () {
+        if (btn) { btn.disabled = false; btn.removeAttribute('aria-busy'); }
+      });
   }
 
   var headerBtn = document.querySelector('[data-test-header]');
   if (headerBtn) {
     headerBtn.addEventListener('click', function () {
-      probe(/*[[@{/external-auth/test/header}]]*/ '/external-auth/test/header', '');
+      probe(/*[[@{/external-auth/test/header}]]*/ '/external-auth/test/header', '',
+            headerBtn);
     });
   }
 
@@ -448,7 +523,7 @@
       var input = document.getElementById('ticket-probe');
       var ticket = input ? input.value : '';
       probe(/*[[@{/external-auth/test/ticket}]]*/ '/external-auth/test/ticket',
-            'ticket=' + encodeURIComponent(ticket));
+            'ticket=' + encodeURIComponent(ticket), ticketBtn);
     });
   }
 
@@ -459,9 +534,16 @@
   if (form && localBox) {
     var localWasOn = localBox.checked;
     form.addEventListener('submit', function (event) {
-      if (localWasOn && !localBox.checked
-          && !window.confirm(/*[[#{oa.localOff.confirm}]]*/ 'Turn off local sign-in?')) {
-        event.preventDefault();
+      if (localWasOn && !localBox.checked) {
+        var message = /*[[#{oa.localOff.confirm}]]*/ 'Turn off local sign-in?';
+        if (window.JyncUI && window.JyncUI.dialog && window.JyncUI.dialog.confirm) {
+          event.preventDefault();
+          window.JyncUI.dialog.confirm(message, function () {
+            form.submit();
+          });
+        } else if (!window.confirm(message)) {
+          event.preventDefault();
+        }
       }
     });
   }

@@ -419,14 +419,14 @@ public class EtlRunner {
                 // If a fallback rolls back the transaction, a DELETE issued for OVERWRITE /
                 // RANGE_OVERWRITE in the same transaction must be replayed before inserting
                 // the buffered rows, or old rows would survive alongside the new ones.
-                boolean mysqlReDeleteOnFallback = task.getWriteMode() == EtlWriteMode.OVERWRITE
+                boolean reDeleteOnFallback = task.getWriteMode() == EtlWriteMode.OVERWRITE
                         || (task.getWriteMode() == EtlWriteMode.RANGE_OVERWRITE
                                 && checkpoint == null);
                 // Once the first segment commits, the DELETE is durable and a later segment's
                 // rollback no longer undoes it: re-running DELETE then would wipe the rows
                 // earlier segments already loaded. Only true while the DELETE is still in
                 // the uncommitted first segment.
-                boolean mysqlDeleteCommitted = false;
+                boolean deleteCommitted = false;
                 boolean mysqlUpsertStaging = mysqlBulkAvailable
                         && task.getWriteMode() == EtlWriteMode.UPSERT
                         && nativeUpsertSql != null;
@@ -613,9 +613,10 @@ public class EtlRunner {
                                         writeBlobFlags, keyBlobFlags);
                             } else if (pgCopyEtl) {
                                 boolean attempted = !etlCopyBroken;
-                                boolean ok = flushEtlCopySegment(target, etlCopySql, insert,
-                                        writeTypes, writeBlobFlags, targetDialect, lobTracker,
-                                        copyLines, copyBuffered, task, etlCopyBroken);
+                                boolean ok = flushEtlCopySegment(target, etlCopySql, targetName,
+                                        insert, writeTypes, writeBlobFlags, targetDialect,
+                                        lobTracker, copyLines, copyBuffered, task, etlCopyBroken,
+                                        reDeleteOnFallback && !deleteCommitted);
                                 if (attempted) {
                                     if (ok) {
                                         etlCopyFailures = 0;
@@ -630,7 +631,8 @@ public class EtlRunner {
                                 flushEtlBulkSegment(target, targetName, writeColumns,
                                         bulkTypeByColumn, bulkPrecisionScale, insert, writeTypes,
                                         writeBlobFlags, targetDialect, lobTracker,
-                                        bulkBuffered, task);
+                                        bulkBuffered, task,
+                                        reDeleteOnFallback && !deleteCommitted);
                             } else if (mysqlLoadDirect || mysqlUpsertStaging) {
                                 boolean attempted = !mysqlLoadBroken;
                                 boolean ok = flushEtlMySqlSegment(target, task, targetName,
@@ -638,7 +640,7 @@ public class EtlRunner {
                                         lobTracker, mysqlBuffered, insert,
                                         mysqlUpsertStaging ? mysqlStagingTable : null,
                                         upsertKeys, mysqlLoadBroken,
-                                        mysqlReDeleteOnFallback && !mysqlDeleteCommitted);
+                                        reDeleteOnFallback && !deleteCommitted);
                                 if (attempted) {
                                     if (ok) {
                                         mysqlLoadFailures = 0;
@@ -653,7 +655,7 @@ public class EtlRunner {
                                 insert.executeBatch();
                             }
                             target.commit();
-                            mysqlDeleteCommitted = true;
+                            deleteCommitted = true;
                             lobTracker.releaseAll();
                             rowsWritten += pending;
                             pending = 0;
@@ -677,26 +679,28 @@ public class EtlRunner {
                                     keyIndexes, pendingUpsertRows, targetDialect, lobTracker,
                                     writeBlobFlags, keyBlobFlags);
                         } else if (pgCopyEtl) {
-                            flushEtlCopySegment(target, etlCopySql, insert, writeTypes,
-                                    writeBlobFlags, targetDialect, lobTracker,
-                                    copyLines, copyBuffered, task, etlCopyBroken);
+                            flushEtlCopySegment(target, etlCopySql, targetName, insert,
+                                    writeTypes, writeBlobFlags, targetDialect, lobTracker,
+                                    copyLines, copyBuffered, task, etlCopyBroken,
+                                    reDeleteOnFallback && !deleteCommitted);
                         } else if (mssqlBulkEtl) {
                             flushEtlBulkSegment(target, targetName, writeColumns,
                                     bulkTypeByColumn, bulkPrecisionScale, insert, writeTypes,
                                     writeBlobFlags, targetDialect, lobTracker,
-                                    bulkBuffered, task);
+                                    bulkBuffered, task,
+                                    reDeleteOnFallback && !deleteCommitted);
                         } else if (mysqlLoadDirect || mysqlUpsertStaging) {
                             flushEtlMySqlSegment(target, task, targetName, writeColumns,
                                     writeTypes, writeBlobFlags, targetDialect, lobTracker,
                                     mysqlBuffered, insert,
                                     mysqlUpsertStaging ? mysqlStagingTable : null,
                                     upsertKeys, mysqlLoadBroken,
-                                    mysqlReDeleteOnFallback && !mysqlDeleteCommitted);
+                                    reDeleteOnFallback && !deleteCommitted);
                         } else {
                             insert.executeBatch();
                         }
                         target.commit();
-                        mysqlDeleteCommitted = true;
+                        deleteCommitted = true;
                         lobTracker.releaseAll();
                         rowsWritten += pending;
                         progress.onProgress(rowsRead, rowsWritten);
@@ -758,9 +762,13 @@ public class EtlRunner {
             if (control != null && control.isCancelled()) {
                 return EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason());
             }
-            log.warn("ETL task {} failed on the source side: {}", task.getId(), e.getMessage());
+            String sourceError = e.messageKey() == null || e.messageKey().isBlank()
+                    ? String.valueOf(e.getMessage())
+                    : (e.detail() == null || e.detail().isBlank()
+                            ? e.messageKey() : e.messageKey() + ":" + e.detail());
+            log.warn("ETL task {} failed on the source side: {}", task.getId(), sourceError);
             safeRollback(target);
-            return EtlRunResult.failure(rowsRead, rowsWritten, Side.SOURCE, e.getMessage(),
+            return EtlRunResult.failure(rowsRead, rowsWritten, Side.SOURCE, sourceError,
                     skippedColumns);
         } catch (SQLException e) {
             if (control != null && control.isCancelled()) {
@@ -781,10 +789,12 @@ public class EtlRunner {
             if (control != null && control.isCancelled()) {
                 return EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason());
             }
-            log.warn("ETL task {} failed in the program: {}", task.getId(), e.getMessage());
+            String programError = e.getMessage() == null || e.getMessage().isBlank()
+                    ? "error.unexpected" : e.getMessage();
+            log.warn("ETL task {} failed in the program: {}", task.getId(), programError);
             safeRollback(target);
             return EtlRunResult.failure(rowsRead, rowsWritten, Side.PROGRAM,
-                    String.valueOf(e.getMessage()), skippedColumns);
+                    programError, skippedColumns);
         } finally {
             // A driver that fails while closing must not replace the result the caller is
             // about to record; the run already happened.
@@ -1344,12 +1354,13 @@ public class EtlRunner {
      *     attempt and replay the buffered rows through the prepared insert
      * @return true when the segment was copied; false when it fell back (or COPY was skipped)
      */
-    private boolean flushEtlCopySegment(Connection target, String copySql,
+    private boolean flushEtlCopySegment(Connection target, String copySql, String targetName,
                                         PreparedStatement insert,
                                         List<Integer> writeTypes, boolean[] writeBlobFlags,
                                         SqlDialect targetDialect, LobBinder.Tracker lobTracker,
                                         List<byte[]> lines, List<Object[]> buffered,
-                                        com.qqmu.jync.model.EtlTask task, boolean copyBroken)
+                                        com.qqmu.jync.model.EtlTask task, boolean copyBroken,
+                                        boolean reDeleteOnFallback)
             throws SQLException {
         // The clears must cover BOTH exits: a successful COPY that kept its segment would
         // make the next flush re-copy the previous segment on top of the new one (duplicate
@@ -1368,6 +1379,12 @@ public class EtlRunner {
                     // would then throw from inside this catch and mask the batched replay's
                     // own failure.
                     safeRollback(target);
+                    if (reDeleteOnFallback) {
+                        // The initial OVERWRITE/RANGE_OVERWRITE DELETE shared this
+                        // transaction and was rolled back with the failed COPY; replay it
+                        // before the batched insert or old rows survive beside the new ones.
+                        deleteForWriteMode(target, task, targetName, null);
+                    }
                 }
             }
             for (Object[] row : buffered) {
@@ -1392,7 +1409,8 @@ public class EtlRunner {
                                      List<Integer> writeTypes, boolean[] writeBlobFlags,
                                      SqlDialect targetDialect, LobBinder.Tracker lobTracker,
                                      List<Object[]> buffered,
-                                     com.qqmu.jync.model.EtlTask task) throws SQLException {
+                                     com.qqmu.jync.model.EtlTask task,
+                                     boolean reDeleteOnFallback) throws SQLException {
         if (buffered.isEmpty()) {
             return;
         }
@@ -1412,6 +1430,9 @@ public class EtlRunner {
                     + "row(s) through the batched insert: {}", task.getId(), buffered.size(),
                     e.toString());
             safeRollback(target);
+            if (reDeleteOnFallback) {
+                deleteForWriteMode(target, task, qualifiedTable, null);
+            }
             for (Object[] row : buffered) {
                 bindRow(insert, writeTypes, row, targetDialect, lobTracker, writeBlobFlags);
                 insert.addBatch();

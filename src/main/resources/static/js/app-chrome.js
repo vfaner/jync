@@ -302,7 +302,9 @@
       inFlight = true;
       getJson(source.dataset.url).then(function (payload) {
         inFlight = false;
-        if (!payload) { markChecked(); return; }
+        // checked=false means offline/mirror failure (or no result): keep any cached
+        // release badge instead of overwriting it with an empty "up to date" answer.
+        if (!payload || payload.checked === false) { markChecked(); return; }
         markChecked();
         var entry = patchNavUpdateCache({
           updateAvailable: !!payload.updateAvailable,

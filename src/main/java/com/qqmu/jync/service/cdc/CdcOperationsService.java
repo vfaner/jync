@@ -390,6 +390,7 @@ public class CdcOperationsService {
         auditService.record(AuditAction.PROJECT_CDC_REBASELINE,
                 AuditDetail.of("audit.detail.cdcRebaseline", String.valueOf(projectId),
                         "@adoptExternalBaseline:" + adopted));
+        adoptionEvidence.remove(projectId);
         log.info("Project {} adopted an external baseline at {} (strategy {})",
                 projectId, adopted, strategy);
         baselineVerification.verifyAsync(projectId);
@@ -918,48 +919,77 @@ public class CdcOperationsService {
         if (lockService.isDraining() || cdcManager.isDraining()) {
             throw new CdcNotHolderException("error.cdc.rebaseline.draining");
         }
-        positionStore.delete(projectId);
-        // A rebuild starts from a fresh anchor. Old chunk checkpoints describe ranges
-        // copied under the previous anchor; leaving them would let a resume skip rows that
-        // changed in between. Clear progress and checkpoints together, before the new
-        // anchor is written (recordBaselineAnchor writes first and resets second).
-        stateWriter.resetProject(projectId);
-        if (fanoutProgressStore != null) {
-            try {
-                // Fan-out keeps its per-target rows in a separate table; resetProject does
-                // not see them. Otherwise the status page stays COMPLETED while the targets
-                // are being rewritten.
-                fanoutProgressStore.deleteByProjectId(projectId);
-            } catch (RuntimeException e) {
-                log.warn("Could not clear fan-out progress for project {} during rebaseline:"
-                        + " {}", projectId, e.toString());
-            }
+        // Fence the destructive reset with the lease itself: after ensureStopped released
+        // this node's handle, another node's supervise tick (or the local one) could grab
+        // the free lease and start a consumer while the position row is being deleted and
+        // the PG slot dropped. Holding a daemon lease here blocks every ensureStarted until
+        // the reset is complete; the post-reset start below takes over after releasing it.
+        long fenceTtlMs = properties == null ? 30_000L : properties.getCdc().getLockTtlMs();
+        SyncLockService.LockHandle fence = lockService.tryAcquireForDaemon(projectId, fenceTtlMs);
+        if (fence == null) {
+            throw new CdcNotHolderException("cdc.rebaseline.not.holder");
         }
-        if (fanoutPositionStore != null) {
-            try {
-                // The shared anchor was just dropped. Old per-target positions describe the
-                // previous baseline and would otherwise stay visible until each target's
-                // next commit.
-                fanoutPositionStore.deleteByProjectId(projectId);
-            } catch (RuntimeException e) {
-                log.warn("Could not clear fan-out positions for project {} during rebaseline:"
-                        + " {}", projectId, e.toString());
+        Project fresh = null;
+        boolean restarted = false;
+        try {
+            if (lockService.isDraining() || cdcManager.isDraining()) {
+                throw new CdcNotHolderException("error.cdc.rebaseline.draining");
             }
+            positionStore.delete(projectId);
+            // A rebuild starts from a fresh anchor. Old chunk checkpoints describe ranges
+            // copied under the previous anchor; leaving them would let a resume skip rows
+            // that changed in between. Clear progress and checkpoints together, before the
+            // new anchor is written (recordBaselineAnchor writes first and resets second).
+            stateWriter.resetProject(projectId);
+            if (fanoutProgressStore != null) {
+                try {
+                    // Fan-out keeps its per-target rows in a separate table; resetProject
+                    // does not see them. Otherwise the status page stays COMPLETED while
+                    // the targets are being rewritten.
+                    fanoutProgressStore.deleteByProjectId(projectId);
+                } catch (RuntimeException e) {
+                    log.warn("Could not clear fan-out progress for project {} during"
+                            + " rebaseline: {}", projectId, e.toString());
+                }
+            }
+            if (fanoutPositionStore != null) {
+                try {
+                    // The shared anchor was just dropped. Old per-target positions describe
+                    // the previous baseline and would otherwise stay visible until each
+                    // target's next commit.
+                    fanoutPositionStore.deleteByProjectId(projectId);
+                } catch (RuntimeException e) {
+                    log.warn("Could not clear fan-out positions for project {} during"
+                            + " rebaseline: {}", projectId, e.toString());
+                }
+            }
+            // Re-read AFTER the stop: the row may have been disabled while the join waited.
+            fresh = projectRepository.findById(projectId)
+                    .orElseThrow(() -> new IllegalArgumentException("error.project.not.found"));
+            // A rebuild starts from a brand-new anchor. Every other engine records its
+            // anchor in CdcPosition, so deleting the row makes the next stream start after
+            // the new snapshot; the PostgreSQL slot lives on the source and must be dropped
+            // explicitly. Left in place it kept the stream at the OLD confirmed position:
+            // the rebuilt snapshot's overlap was replayed (a parked stream met its poison
+            // transaction after every rebuild) and WAL stayed pinned. The consumer's
+            // ensureSlot recreates a missing slot at the new anchor. After the local reset,
+            // before any restart.
+            releasePgSlotForRebaseline(fresh);
+            restarted = Boolean.TRUE.equals(fresh.getEnabled());
+            if (restarted) {
+                taskStore.markCdcRunning(projectId);             // ERROR 帽子必须先摘
+            } else {
+                // Disabled: reset only. markStoppedClearingResult lifts the ERROR hat
+                // (hasErrorHat reads status) AND drops the old failure text, so the page
+                // does not keep showing a stale error next to a task the user just reset.
+                // Enabling the task later starts the consumer — with no position row, that
+                // start runs the full baseline.
+                taskStore.markStoppedClearingResult(projectId);
+            }
+        } finally {
+            fence.close();
         }
-        // Re-read AFTER the stop: the row may have been disabled while the join waited.
-        Project fresh = projectRepository.findById(projectId)
-                .orElseThrow(() -> new IllegalArgumentException("error.project.not.found"));
-        // A rebuild starts from a brand-new anchor. Every other engine records its anchor in
-        // CdcPosition, so deleting the row makes the next stream start after the new
-        // snapshot; the PostgreSQL slot lives on the source and must be dropped explicitly.
-        // Left in place it kept the stream at the OLD confirmed position: the rebuilt
-        // snapshot's overlap was replayed (a parked stream met its poison transaction after
-        // every rebuild) and WAL stayed pinned. The consumer's ensureSlot recreates a
-        // missing slot at the new anchor. After the local reset, before any restart.
-        releasePgSlotForRebaseline(fresh);
-        boolean restarted = Boolean.TRUE.equals(fresh.getEnabled());
         if (restarted) {
-            taskStore.markCdcRunning(projectId);                 // ERROR 帽子必须先摘
             try {
                 cdcManager.ensureStarted(fresh);
             } catch (RuntimeException e) {
@@ -979,12 +1009,6 @@ public class CdcOperationsService {
                 throw new CdcRestartFailedException(e);
             }
         } else {
-            // Disabled: reset only. markStoppedClearingResult lifts the ERROR hat
-            // (hasErrorHat reads status) AND drops the old failure text, so the page does
-            // not keep showing a stale error next to a task the user just reset. Enabling
-            // the task later starts the consumer — with no position row, that start runs
-            // the full baseline.
-            taskStore.markStoppedClearingResult(projectId);
             log.info("CDC baseline of disabled project {} reset; it will be rebuilt when"
                     + " the task is started", projectId);
         }
@@ -994,6 +1018,7 @@ public class CdcOperationsService {
         auditService.record(AuditAction.PROJECT_CDC_REBASELINE,
                 AuditDetail.of("audit.detail.cdcRebaseline", String.valueOf(projectId),
                         "@rebaseline:" + (restarted ? "rebuilt" : "reset")));
+        adoptionEvidence.remove(projectId);
         return restarted;
     }
 

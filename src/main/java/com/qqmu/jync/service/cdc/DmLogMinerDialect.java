@@ -70,6 +70,9 @@ public final class DmLogMinerDialect implements MiningDialect {
     /** {@code MAX(NEXT_CHANGE#)} is NULL — nothing is archived, so there is no ceiling yet. */
     static final long NO_HIGH_WATER = -1L;
 
+    /** No current redo position could be read from {@code V$RLOG}. */
+    static final long NO_FILE_LSN = -1L;
+
     /** The LSN last flushed to the current online redo file; anything above the archive
      *  high-water is not mineable yet. */
     // One row per online redo group; the newest LSN is what the archive must catch up to.
@@ -81,19 +84,30 @@ public final class DmLogMinerDialect implements MiningDialect {
     }
 
     /**
+     * The newest online redo LSN ({@code MAX(V$RLOG.FILE_LSN)}), or {@link #NO_FILE_LSN}
+     * when the view has no value. It exists as soon as the instance has written redo, so a
+     * baseline can anchor here before the first archive file is switched; mining then waits
+     * for an archive covering that SCN (see {@link #waitsForArchives()}).
+     */
+    public long currentFileLsn(Connection source) throws SQLException {
+        try (Statement st = source.createStatement();
+             ResultSet rs = st.executeQuery(Q_FILE_LSN)) {
+            if (!rs.next()) {
+                return NO_FILE_LSN;
+            }
+            long lsn = rs.getLong(1);
+            return rs.wasNull() || lsn <= 0L ? NO_FILE_LSN : lsn;
+        }
+    }
+
+    /**
      * True when the source has changes that are written but not archived yet — exactly the
      * window in which a DM LogMiner consumer can only wait. {@code FILE_LSN} and the archive
      * {@code NEXT_CHANGE#} share the same LSN space (measured: equal right after a switch).
      */
     public boolean hasUnarchivedChanges(Connection source) throws SQLException {
-        long fileLsn = -1L;
-        try (Statement st = source.createStatement();
-             ResultSet rs = st.executeQuery(Q_FILE_LSN)) {
-            if (rs.next()) {
-                fileLsn = rs.getLong(1);
-            }
-        }
-        if (fileLsn <= 0) {
+        long fileLsn = currentFileLsn(source);
+        if (fileLsn == NO_FILE_LSN) {
             return false;
         }
         long archiveHighWater = NO_HIGH_WATER;
@@ -230,7 +244,10 @@ public final class DmLogMinerDialect implements MiningDialect {
 
     @Override
     public String contentsQuery(Connection source, LogMinerSession.ContentsFilter filter) {
-        return LogMinerSession.contentsQuery(0, true, filter);
+        // DM DDL rows carry SEG_OWNER=NULL (TABLE_NAME is populated), so keep them past the
+        // pushed-down owner predicate; the consumer resolves their owner and files the
+        // skipped DDL / invalidates the table binding.
+        return LogMinerSession.contentsQuery(0, true, filter, true);
     }
 
     @Override

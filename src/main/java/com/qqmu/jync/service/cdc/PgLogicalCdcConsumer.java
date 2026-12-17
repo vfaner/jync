@@ -1706,6 +1706,11 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                 } else {
                                     stats.touchActivity();
                                 }
+                                if (groupCommit && groupSpillPressure()) {
+                                    // Flush the completed group before the shared spiller
+                                    // trips its cap on the next transaction's LOB.
+                                    break;
+                                }
                                 continue;
                             }
                             handleChange(line.change, data, tx, budget);
@@ -1898,6 +1903,15 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         spillers.reset();
     }
 
+    /** Flush a group before its shared LOB spiller gets close to the configured cap. */
+    private boolean groupSpillPressure() {
+        long cap = properties.getLob() == null ? 0L : properties.getLob().getSpillMaxBytes();
+        if (cap <= 0) {
+            return false;
+        }
+        return spiller().spilledBytes() >= cap - cap / 4L;
+    }
+
     /** The LOB spill store, or {@code null} when streaming is switched off. */
     private LobSpillStore spillStore() {
         return lobSpillStore.get(properties, LazyLobSpillStore.spillSafe(project, ctx));
@@ -2073,11 +2087,13 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             if (rs.next()) {
                 pgOutputParser.setCharset(pgCharset(rs.getString(1)));
             }
+            // Only a completed query resolves the encoding; a transient failure retries on
+            // the next connection instead of freezing a non-UTF8 database on UTF-8 forever.
+            pgEncodingResolved = true;
         } catch (SQLException | RuntimeException e) {
-            log.debug("Could not read the PostgreSQL server encoding ({}); pgoutput text"
-                    + " stays UTF-8", e.toString());
+            log.debug("Could not read the PostgreSQL server encoding ({}); will retry on the"
+                    + " next connection", e.toString());
         }
-        pgEncodingResolved = true;
     }
 
     static java.nio.charset.Charset pgCharset(String encoding) {
@@ -2278,7 +2294,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     } else {
                         stats.touchActivity();
                     }
-                    if (!groupCommit || rowsSinceFlush >= Math.max(1, batchSize)) {
+                    if (!groupCommit || rowsSinceFlush >= Math.max(1, batchSize)
+                            || groupSpillPressure()) {
                         flushStreamingBatch(stream, projectId, pendingLsn, tx, budget);
                         pendingLsn = null;
                         rowsSinceFlush = 0;
@@ -2332,6 +2349,11 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             // position above are already durable, and the missing feedback only means the
             // next start replays from the older confirmed_flush (idempotent).
             stream.applied(lsn);
+            // pgjdbc sends standby feedback on its status interval and does NOT send one
+            // on close. Each streaming cycle closes its connection, so without forcing a
+            // status update here a short cycle leaves confirmed_flush at the old LSN and
+            // the next connection replays the same batch forever.
+            stream.forceStatus();
         }
         if (CdcBudgetEscalation.installed() != null) {
             // A batch landed: the retry allowance refills; the raised limit itself stays.
@@ -3333,6 +3355,11 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     }
 
     private void fatalStop(long projectId, Throwable failure, CdcFailureClassifier.Kind kind) {
+        if (!running || Thread.currentThread().isInterrupted()) {
+            log.info("PG consumer for project {} is stopping; not parking it in ERROR",
+                    projectId);
+            return;
+        }
         String label;
         if (kind != CdcFailureClassifier.Kind.TRANSIENT) {
             label = kind.name();

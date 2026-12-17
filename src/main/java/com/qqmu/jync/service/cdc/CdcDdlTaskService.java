@@ -1092,7 +1092,7 @@ public class CdcDdlTaskService {
             // The running counters live only as long as the consumer process. A restart
             // between the DDL and the administrator's action would leave the task with
             // nothing to replay, so fall back to comparing the columns directly.
-            gaps = diffMissingColumns(entry.getProjectId());
+            gaps = diffMissingColumns(entry.getProjectId(), ownTable);
         }
         if (gaps == null) {
             // After the target was aligned the column diff finds nothing, so it cannot name
@@ -1170,7 +1170,7 @@ public class CdcDdlTaskService {
      * tables whose target is still missing a column. This does not depend on the consumer
      * still running, so the task always ends up with something replayable.
      */
-    private String diffMissingColumns(Long projectId) {
+    private String diffMissingColumns(Long projectId, String onlyTable) {
         if (projectId == null || contextFactory == null || projectRepository == null) {
             return null;
         }
@@ -1191,6 +1191,9 @@ public class CdcDdlTaskService {
                 return null;
             }
             for (TableMeta sourceTable : meta.getTables()) {
+                if (onlyTable != null && !onlyTable.equalsIgnoreCase(sourceTable.getName())) {
+                    continue;   // another table's gap belongs to its own DDL task
+                }
                 String targetTable = ctx.getConfig().targetTableName(sourceTable.getName());
                 Map<String, String> targetColumns = TargetTableVerifier.columnNamesByUpperName(
                         targetConn, ctx.getTargetSchema(), targetTable, ctx.getTargetType(),

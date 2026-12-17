@@ -325,27 +325,36 @@
       // Exact COUNT(*) runs out of band: a very large table can take minutes, so the browser
       // must not hold the request open. The job is polled until it finishes or fails.
       var jobBase = btn.dataset.action.replace(/\/row-count$/, '/row-count-job');
+      var token = runId;
       return postJson(jobBase + '?table=' + encodeURIComponent(table)).then(function (payload) {
         if (!payload.success || !payload.jobId) {
           fail(row, payload.message || 'error.unexpected');
           return;
         }
         var jobUrl = jobBase + '/' + payload.jobId;
+        if (token !== runId) {
+          // Stopped/closed while the start request was in flight: cancel the server job
+          // instead of polling and overwriting the row's cancelled state.
+          postJson(jobUrl + '/cancel').catch(function () {});
+          return;
+        }
         activeJobUrl = jobUrl;
         activeJobRow = row;
-        return pollJob(row, jobUrl).then(function () {
-          if (activeJobUrl === jobUrl) {
+        return pollJob(row, jobUrl, token).then(function () {
+          if (activeJobUrl === jobUrl && token === runId) {
             activeJobUrl = null;
             activeJobRow = null;
           }
         });
       }).catch(function () {
-        fail(row, 'error.unexpected');
+        if (token === runId) { fail(row, 'error.unexpected'); }
       });
     }
 
-    function pollJob(row, url) {
+    function pollJob(row, url, token) {
+      if (token !== runId || activeJobUrl !== url) { return Promise.resolve(); }
       return getJson(url).then(function (payload) {
+        if (token !== runId || activeJobUrl !== url) { return; }
         if (!payload.success) {
           fail(row, payload.message || 'rowcount.error');
           return;
@@ -371,9 +380,10 @@
         return new Promise(function (resolve) {
           setTimeout(resolve, 1500);
         }).then(function () {
-          return pollJob(row, url);
+          return pollJob(row, url, token);
         });
       }).catch(function () {
+        if (token !== runId || activeJobUrl !== url) { return; }
         fail(row, 'error.unexpected');
       });
     }
@@ -432,6 +442,9 @@
     }
 
     function stop() {
+      // Invalidate every in-flight poll/start first: a single-row recheck has no visible
+      // stop button, but closing the modal must still stop its background polling.
+      runId++;
       // Background exact COUNT cannot be stopped by the browser request: cancel the job,
       // then mark the row. Do this even for a single-row recheck (no stop button visible).
       if (activeJobUrl) {
@@ -449,7 +462,6 @@
       }
       // 没在跑时关弹窗不该把摘要改成「已停止」。
       if (stopBtn && stopBtn.classList.contains('is-hidden')) { return; }
-      runId++;
       setRunning(false);
       hideProgress();
       if (summary) { summary.textContent = modal.dataset.stopped || ''; }
@@ -1124,8 +1136,11 @@
 
     function step() {
       if (!running) { return; }
-      if (stopRequested || modal.getAttribute('aria-hidden') === 'true'
-          || index >= runRows.length) {
+      if (modal.getAttribute('aria-hidden') === 'true') {
+        // Closing the dialog mid-run is a stop, not a successful completion.
+        stopRequested = true;
+      }
+      if (stopRequested || index >= runRows.length) {
         finish();
         return;
       }

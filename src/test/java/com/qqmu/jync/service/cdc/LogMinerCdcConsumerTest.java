@@ -350,6 +350,46 @@ class LogMinerCdcConsumerTest {
     }
 
     @Test
+    void aDmDdlWithNullSegOwnerIsStillFiledUnderTheTable() throws Exception {
+        Project project = project(12L);
+        SyncLockService.LockHandle lock = boundedLock(3);
+        SyncConfig cfg = new SyncConfig();
+        cfg.getTables().add("ORDERS");
+        SyncContext ctx = SyncContext.builder().project(project).config(cfg)
+                .sourceConfig(new DatabaseConfig()).sourceSchema("SRC").build();
+        CdcPositionStore positionStore = mock(CdcPositionStore.class);
+        when(positionStore.find(12L)).thenReturn(Optional.of(scnPosition(12L, 100L)));
+        SyncStateWriter stateWriter = mock(SyncStateWriter.class);
+        DataSourceManager dataSourceManager = mock(DataSourceManager.class);
+        Connection sourceConn = mock(Connection.class);
+        Statement probeStmt = mock(Statement.class);
+        ResultSet emptyRs = mock(ResultSet.class);
+        when(emptyRs.next()).thenReturn(false);
+        when(probeStmt.executeQuery(anyString())).thenReturn(emptyRs);
+        when(sourceConn.createStatement()).thenReturn(probeStmt);
+        when(dataSourceManager.getConnection(any())).thenReturn(sourceConn);
+        Timestamp now = new Timestamp(System.currentTimeMillis());
+        String ddl = "ALTER TABLE \"ORDERS\" ADD (\"NOTE\" VARCHAR(64));";
+        FakeSession session = new FakeSession(List.of(
+                new LogMinerSession.Row("rs1", 101L, "DDL", null, "ORDERS", ddl, now, 0)));
+        SyncProperties properties = new SyncProperties();
+        properties.getCdc().setReconnectBackoffMs(1L);
+        properties.getCdc().setReconnectBackoffMaxMs(1L);
+        properties.getCdc().getLogminer().setIdlePollMs(1);
+
+        LogMinerCdcConsumer consumer = new LogMinerCdcConsumer(project, lock, ctx,
+                positionStore, mock(CdcBaselineService.class), mock(SyncTaskStore.class),
+                stateWriter, dataSourceManager, new CdcRuntimeStats(), properties,
+                (c, s, b) -> session);
+        Thread t = new Thread(consumer);
+        t.start();
+        t.join(5_000);
+
+        verify(stateWriter).recordSkippedDdl(eq(12L), eq("ORDERS"), eq(ddl),
+                eq("SCN"), org.mockito.ArgumentMatchers.anyLong());
+    }
+
+    @Test
     void aStorageOnlyDdlDoesNotOpenAPendingTaskOrRaiseTheSkippedCounter() throws Exception {
         Project project = project(11L);
         SyncLockService.LockHandle lock = boundedLock(20);

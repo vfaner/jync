@@ -117,13 +117,7 @@ public class CdcPositionStore {
                 return;
             }
             try {
-                if (transactionManager != null) {
-                    new org.springframework.transaction.support.TransactionTemplate(transactionManager)
-                            .executeWithoutResult(status -> persist(projectId, pending,
-                                    clock.getAsLong()));
-                } else {
-                    persist(projectId, pending, clock.getAsLong());
-                }
+                persistAndAcknowledge(projectId, pending, clock.getAsLong());
             } catch (RuntimeException e) {
                 // The source transaction is already committed on the target and the buffer
                 // survives, so a failed flush must not fail the cycle: it retries at the
@@ -641,13 +635,7 @@ public class CdcPositionStore {
                 // annotation never proxies through a self-call. Without the template the
                 // writes ride whatever the pool's auto-commit happens to be — fine by
                 // default, a silent loss on a deployment that turned auto-commit off.
-                if (transactionManager != null) {
-                    new org.springframework.transaction.support.TransactionTemplate(transactionManager)
-                            .executeWithoutResult(status -> persist(projectId, pending,
-                                    clock.getAsLong()));
-                } else {
-                    persist(projectId, pending, clock.getAsLong());
-                }
+                persistAndAcknowledge(projectId, pending, clock.getAsLong());
                 return true;
             } catch (RuntimeException e) {
                 log.warn("CDC position for project {} could not be persisted before an"
@@ -662,7 +650,7 @@ public class CdcPositionStore {
         long now = clock.getAsLong();
         if (pending.dirty && now - pending.persistedAt >= advancePersistIntervalMs) {
             try {
-                persist(projectId, pending, now);
+                persistAndAcknowledge(projectId, pending, now);
             } catch (RuntimeException e) {
                 // Same policy as flush(): the source transaction is already committed on the
                 // target and the buffer keeps the newest position, so the write is retried at
@@ -691,17 +679,16 @@ public class CdcPositionStore {
      * it is NOW — the buffer only spares the round trips, it never mutes the "a competing
      * writer moved ahead" protection.
      */
-    private void persist(Long projectId, Pending pending, long now) {
+    private PersistOutcome persist(Long projectId, Pending pending, long now) {
         if (pending.discarded) {
-            return; // a reset/baseline/delete superseded this buffer — never resurrect it
+            return PersistOutcome.DISCARDED; // a reset/baseline/delete superseded this buffer
         }
         Optional<CdcPosition> existing = repository.findByProjectId(projectId);
         if (!existing.isPresent()) {
             log.warn("CDC position for project {} not advanced to {}: no position row"
                     + " (deleted underneath the consumer?); the transaction replays after"
                     + " the next reconnect", projectId, pending.describeTarget());
-            pending.afterPersist(null, now);
-            return;
+            return new PersistOutcome(true, null);
         }
         CdcPosition position = existing.get();
         boolean changed = false;
@@ -785,7 +772,30 @@ public class CdcPositionStore {
             position.setUpdatedAt(Instant.now());
             repository.save(position);
         }
-        pending.afterPersist(position, now);
+        return new PersistOutcome(true, position);
+    }
+
+    /** Whether {@link #persist} ran, and the row it wrote values into (null when absent). */
+    private record PersistOutcome(boolean applied, CdcPosition position) {
+        static final PersistOutcome DISCARDED = new PersistOutcome(false, null);
+    }
+
+    /**
+     * Runs {@link #persist} and acknowledges the buffer only AFTER the write is committed.
+     * With the TransactionTemplate the commit happens after the callback returns, so an
+     * optimistic-lock or commit-time failure must leave the buffer dirty for the next retry.
+     */
+    private void persistAndAcknowledge(Long projectId, Pending pending, long now) {
+        PersistOutcome outcome;
+        if (transactionManager != null) {
+            outcome = new org.springframework.transaction.support.TransactionTemplate(transactionManager)
+                    .execute(status -> persist(projectId, pending, now));
+        } else {
+            outcome = persist(projectId, pending, now);
+        }
+        if (outcome != null && outcome.applied()) {
+            pending.afterPersist(outcome.position(), now);
+        }
     }
 
     private static void mergeLayoutSignatures(CdcPosition position,

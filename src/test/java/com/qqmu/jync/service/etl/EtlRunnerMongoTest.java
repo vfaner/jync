@@ -121,7 +121,8 @@ class EtlRunnerMongoTest {
 
         assertThat(result.success()).isFalse();
         assertThat(result.failureSide()).isEqualTo(EtlRunResult.Side.SOURCE);
-        assertThat(result.errorMessage()).isEqualTo("connection refused");
+        assertThat(result.errorMessage())
+                .isEqualTo("etl.precheck.mongo.connection.error:connection refused");
         assertThat(source.closed).isTrue();
     }
 

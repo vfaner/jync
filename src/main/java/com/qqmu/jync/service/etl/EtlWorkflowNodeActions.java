@@ -219,7 +219,16 @@ public class EtlWorkflowNodeActions {
             builder.method(method, publisher);
             request = builder.build();
         } catch (IllegalArgumentException e) {
-            throw new IllegalStateException("error.etl.workflow.http.headersInvalid");
+            String detail = e.getMessage() == null ? "" : e.getMessage();
+            log.debug("Could not build workflow HTTP request: {}", detail);
+            String lower = detail.toLowerCase(java.util.Locale.ROOT);
+            if (lower.contains("restricted header name")) {
+                throw new IllegalStateException("error.etl.workflow.http.restrictedHeader");
+            }
+            throw new IllegalStateException(detail.isBlank()
+                    ? "error.etl.workflow.http.requestInvalid"
+                    : "error.etl.workflow.http.requestInvalid:"
+                            + detail.replaceAll("[\\r\\n]+", " ").trim());
         }
         // The response body is never consumed, so discard it instead of buffering an
         // arbitrarily large reply in memory.
@@ -259,6 +268,26 @@ public class EtlWorkflowNodeActions {
                     ? cause.getClass().getSimpleName() : cause.getMessage();
             if (detail.startsWith("error.")) {
                 throw new IllegalStateException(detail.split(":", 2)[0]);
+            }
+            String lower = detail.toLowerCase(java.util.Locale.ROOT);
+            log.debug("Workflow HTTP call failed: {}", cause.toString());
+            if (cause instanceof java.net.http.HttpTimeoutException
+                    || cause instanceof java.net.SocketTimeoutException) {
+                throw new IllegalStateException("error.etl.workflow.http.timeout");
+            }
+            if (cause instanceof java.net.UnknownHostException) {
+                throw new IllegalStateException("error.etl.workflow.http.dnsFailed");
+            }
+            if (cause instanceof javax.net.ssl.SSLException) {
+                throw new IllegalStateException("error.etl.workflow.http.tlsFailed");
+            }
+            if (cause instanceof java.net.ConnectException) {
+                throw new IllegalStateException("error.etl.workflow.http.connectFailed");
+            }
+            if (cause instanceof java.io.IOException
+                    && (lower.contains("eof") || lower.contains("closed")
+                        || lower.contains("unexpected end") || lower.contains("reset"))) {
+                throw new IllegalStateException("error.etl.workflow.http.disconnected");
             }
             throw new IllegalStateException("error.etl.workflow.http.failed:"
                     + detail.replaceAll("[\\r\\n]+", " ").trim());
@@ -447,10 +476,13 @@ public class EtlWorkflowNodeActions {
             format = config.getFormat();
         }
         String text = message(node.getNotifyMessage(), workflowName, runId, runStatus);
-        if (!alertNotifier.sendNow(url, format, text)) {
+        // Use the per-call verdict: lastDelivery() is a JVM-wide slot shared with ordinary
+        // alerts and other concurrent workflow nodes, so a concurrent delivery could
+        // attribute its result (or a missing reason) to this node.
+        AlertNotifier.Delivery delivery = alertNotifier.deliverQuiet(url, format, null, text);
+        if (delivery == null || !delivery.ok()) {
             // Carry the platform's own reason into the node's error line — the operator
             // reading the run detail is exactly who can fix a keyword/sign/webhook problem.
-            AlertNotifier.Delivery delivery = alertNotifier.lastDelivery();
             String detail = delivery == null ? null : delivery.detail();
             throw new IllegalStateException(detail == null || detail.isBlank()
                     ? "error.etl.workflow.notify.failed"

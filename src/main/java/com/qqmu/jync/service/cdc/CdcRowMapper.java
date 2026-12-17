@@ -29,6 +29,13 @@ public final class CdcRowMapper {
     /** Zero dates arrive as Long.MIN_VALUE under INVALID_DATE_AND_TIME_AS_MIN_VALUE. */
     static final long ZERO_DATE_SENTINEL = Long.MIN_VALUE;
 
+    /** One warning per column per five minutes; the stats counter carries the volume. */
+    private static final long ZERO_DATE_LOG_INTERVAL_MS = 300_000L;
+    /** Bounded: a flood of distinct column names must not grow the map without limit. */
+    private static final int ZERO_DATE_LOG_MAX_KEYS = 1024;
+    private static final java.util.Map<String, Long> zeroDateLoggedAt =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     public Map<String, Object> mapRow(Serializable[] binlogRow, CdcTableBinding binding,
                                       CdcRuntimeStats stats) throws CdcUnmappableValueException {
         return mapRow(binlogRow, binding, stats, CdcLobSpiller.disabled());
@@ -160,7 +167,18 @@ public final class CdcRowMapper {
                 if (stats != null) {
                     stats.addZeroDateCoerced(1);
                 }
-                log.warn("Zero date in column '{}' coerced to NULL (counted)", column.getName());
+                String zeroKey = column.getName() + "\u0000" + jdbcType;
+                long nowMs = System.currentTimeMillis();
+                Long lastLogged = zeroDateLoggedAt.get(zeroKey);
+                if (lastLogged == null || nowMs - lastLogged >= ZERO_DATE_LOG_INTERVAL_MS) {
+                    if (zeroDateLoggedAt.size() >= ZERO_DATE_LOG_MAX_KEYS) {
+                        zeroDateLoggedAt.clear();
+                    }
+                    zeroDateLoggedAt.put(zeroKey, nowMs);
+                    log.warn("Zero date in column '{}' coerced to NULL (counted; further "
+                            + "occurrences in this column are silent for 5 minutes)",
+                            column.getName());
+                }
                 return null;
             }
             switch (jdbcType) {

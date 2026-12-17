@@ -511,5 +511,23 @@ class CdcFailureClassifierTest {
                 "LogMiner cannot add archive file 'D:/APP/ADMIN/ARC_1_1042222.ARC'"
                         + " (missing, deleted or not locally accessible on the source)")))
                 .isEqualTo(CdcFailureClassifier.Kind.PURGED);
+        assertThat(CdcFailureClassifier.classify(new java.sql.SQLException(
+                "DM LogMiner cannot start mining at SCN 100 (archive chain gap between the"
+                        + " resume point and SCN 200; check V$ARCHIVED_LOG continuity, thread"
+                        + " and archive destination): [-2801] error")))
+                .as("DM errors are numeric/Chinese; classify our archive-gap wrapper")
+                .isEqualTo(CdcFailureClassifier.Kind.PURGED);
+    }
+
+    @Test
+    void sqlStateClass08CountsAsTargetConnectivity() {
+        java.sql.SQLException pg = new java.sql.SQLException(
+                "An I/O error occurred while sending to the backend.", "08006");
+        java.sql.SQLException mssql = new java.sql.SQLException(
+                "TCP Provider: An existing connection was forcibly closed", "08S01");
+        assertThat(CdcFailureClassifier.isTargetConnectivity(pg)).isTrue();
+        assertThat(CdcFailureClassifier.isTargetConnectivity(mssql)).isTrue();
+        assertThat(CdcFailureClassifier.isTargetConnectivity(
+                new java.sql.SQLException("Data too long for column", "22001"))).isFalse();
     }
 }

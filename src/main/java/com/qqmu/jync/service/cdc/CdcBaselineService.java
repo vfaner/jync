@@ -202,13 +202,44 @@ public class CdcBaselineService {
                         + e.getMessage(), e);
             }
             if (scn == DmLogMinerDialect.NO_HIGH_WATER) {
-                // Nothing archived = nothing mineable, and no anchor to start from. Retrying
-                // never helps; the message names the one command that does.
-                throw new IllegalStateException("The source has no archived redo yet, so the"
-                        + " baseline has no start SCN: DM can only mine archived files."
-                        + " Run ALTER SYSTEM SWITCH LOGFILE (or schedule a job that does it"
-                        + " every minute) and retry; also confirm RLOG_APPEND_LOGIC=2 so the"
-                        + " redo carries full old images.");
+                // First baseline on a DM instance whose archiving is enabled but which has
+                // not switched a redo file yet: V$ARCHIVED_LOG is empty, while the online
+                // redo LSN already exists. Anchor there and let the consumer wait for the
+                // covering archive file (or switch it on demand when the project opted in),
+                // instead of failing the baseline before the full load can even begin.
+                SQLException lsnFailure = null;
+                if (dialect instanceof DmLogMinerDialect dm) {
+                    try {
+                        long fileLsn = dm.currentFileLsn(conn);
+                        if (fileLsn != DmLogMinerDialect.NO_FILE_LSN) {
+                            scn = fileLsn;
+                            log.info("DM source has no archived redo yet; CDC baseline anchors"
+                                    + " at current online redo LSN {} and mining will wait for"
+                                    + " the archive file covering it", scn);
+                        }
+                    } catch (SQLException e) {
+                        lsnFailure = e;
+                    }
+                }
+                if (scn == DmLogMinerDialect.NO_HIGH_WATER) {
+                    // No archive and no readable online LSN: no anchor to start from. Retrying
+                    // never helps; the message names the one command that does.
+                    IllegalStateException failure = new IllegalStateException(
+                            "The source has no archived redo yet, so the baseline has no start"
+                            + " SCN: DM can only mine archived files. Run ALTER SYSTEM SWITCH"
+                            + " LOGFILE (or schedule a job that does it every minute) and retry;"
+                            + " also confirm RLOG_APPEND_LOGIC=2 so the redo carries full old"
+                            + " images."
+                            + (lsnFailure == null ? ""
+                                    : " Reading V$RLOG.FILE_LSN also failed ("
+                                            + lsnFailure.getMessage()
+                                            + "); grant SELECT ON V$RLOG to the source account"
+                                            + " if it is not a DBA."));
+                    if (lsnFailure != null) {
+                        failure.addSuppressed(lsnFailure);
+                    }
+                    throw failure;
+                }
             }
             Long activeFloor = null;
             try {
@@ -605,6 +636,13 @@ public class CdcBaselineService {
             autoSync.rollback(ctx.getProject(), ctx.getConfig(), added);
             throw new IllegalStateException("auto-sync: cannot prepare the new table(s) "
                     + added + " for LogMiner: " + e.getMessage(), e);
+        } catch (InterruptedException e) {
+            autoSync.rollback(ctx.getProject(), ctx.getConfig(), added);
+            Thread.currentThread().interrupt();
+            throw e;
+        } catch (Exception e) {
+            autoSync.rollback(ctx.getProject(), ctx.getConfig(), added);
+            throw e;
         }
     }
 

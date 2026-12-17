@@ -109,7 +109,7 @@
               window.location.reload();
               return;
             }
-            if (current) {
+            if (current && current.outerHTML !== freshRow.outerHTML) {
               current.outerHTML = freshRow.outerHTML;
             }
           }
@@ -145,7 +145,7 @@
     document.addEventListener('visibilitychange', function () {
       var wasOn = timer !== null;
       apply();
-      if (!document.hidden && !wasOn) refresh();
+      if (!document.hidden && !wasOn && !stopped) refresh();
     });
 
     apply();
@@ -293,8 +293,11 @@
           var target = row.querySelector(
             '[data-status-cell="' + cell.getAttribute('data-status-cell') + '"]');
           // 没变的单元格不重写：轮询每 2 秒一次，几万张表时每次全量 innerHTML
-          // 都会触发解析与重排，而多数行的状态本来就不变。
-          if (target && !target.isEqualNode(cell)) {
+          // 都会触发解析与重排，而多数行的状态本来就不变。Compare innerHTML, not
+          // isEqualNode: the live and polled wrappers intentionally differ in tag/class
+          // (strategy span vs td, hidden-column classes), which made isEqualNode false
+          // on every poll.
+          if (target && target.innerHTML !== cell.innerHTML) {
             target.innerHTML = cell.innerHTML;
           }
         });

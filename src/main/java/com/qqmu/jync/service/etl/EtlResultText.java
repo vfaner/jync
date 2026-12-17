@@ -223,6 +223,13 @@ public class EtlResultText {
         String suffix = colon < 0 ? "" : error.substring(colon + 1);
         String text = messageSource.getMessage(key, null, MISSING, locale);
         if (!MISSING.equals(text)) {
+            if (!suffix.isEmpty() && text.contains("{0}")) {
+                String formatted = messageSource.getMessage(key, new Object[]{suffix},
+                        MISSING, locale);
+                if (!MISSING.equals(formatted)) {
+                    return localizeAdvice(formatted, locale);
+                }
+            }
             return localizeAdvice(suffix.isEmpty() ? text : text + " " + suffix, locale);
         }
         // A key-shaped tail is a program failure whose bundle entry is missing. Returning
@@ -271,8 +278,14 @@ public class EtlResultText {
         if (MISSING.equals(text)) {
             return localizeAdvice(raw, locale);
         }
-        return localizeAdvice(
-                raw.substring(0, start) + (suffix.isEmpty() ? text : text + " " + suffix),
-                locale);
+        String rendered = suffix.isEmpty() ? text : text + " " + suffix;
+        if (!suffix.isEmpty() && text.contains("{0}")) {
+            String formatted = messageSource.getMessage(key, new Object[]{suffix},
+                    MISSING, locale);
+            if (!MISSING.equals(formatted)) {
+                rendered = formatted;
+            }
+        }
+        return localizeAdvice(raw.substring(0, start) + rendered, locale);
     }
 }

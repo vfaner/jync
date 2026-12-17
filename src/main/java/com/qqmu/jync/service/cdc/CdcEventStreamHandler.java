@@ -933,12 +933,20 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             return;
         }
         String singleTable = CdcDdlTaskService.exclusivelyNamedTable(normalized);
-        if (singleTable != null && !config.includesTable(singleTable)) {
+        if (namedTables.isEmpty()) {
+            // Views, triggers and other shapes that do not name a trackable table cannot be
+            // safely rewritten onto the target; filing them only opens an unresolvable task
+            // and invalidates every binding for nothing.
+            log.debug("Ignoring unsupported DDL shape in CDC stream (database {}): {}",
+                    data.getDatabase(), normalized);
+            return;
+        }
+        if (!anySelectedNamedTable) {
             // A newly created table is the one DDL an auto-sync project must not ignore.
             // The consumer disconnects and reconciles; a failure in this side channel must
-            // never stop the stream.
-            if (normalized.stripLeading().toUpperCase(java.util.Locale.ROOT)
-                    .startsWith("CREATE TABLE")) {
+            // never stop the stream. DROP/RENAME of unsynced tables stay ignored.
+            if (singleTable != null && normalized.stripLeading()
+                    .toUpperCase(java.util.Locale.ROOT).startsWith("CREATE TABLE")) {
                 try {
                     long createdPosition = header.getNextPosition() > 0
                             ? header.getNextPosition() : lastNextPosition;
@@ -951,7 +959,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                             singleTable, e.toString());
                 }
             }
-            log.debug("Ignoring DDL for unsynced table {}: {}", singleTable, normalized);
+            log.debug("Ignoring DDL for unsynced tables {}: {}", namedTables, normalized);
             return;
         }
         if (xaPrepared) {
@@ -969,7 +977,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         log.error("Skipping DDL in CDC stream (database {}): {}", data.getDatabase(), normalized);
         try {
             long position = header.getNextPosition() > 0 ? header.getNextPosition() : lastNextPosition;
-            ddlSink.accept(data.getDatabase(), normalized, currentFile, position);
+            ddlSink.accept(owningSchema, normalized, currentFile, position);
         } catch (RuntimeException e) {
             // An audit write is never allowed to choke the binlog listener.
             log.debug("Could not file the skipped DDL in the change log: {}", e.toString());
@@ -993,6 +1001,13 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             return;
         }
         flushTransaction(pos);
+        if (xaBranchOpen) {
+            // One-phase XA ends at this XID (the ONE PHASE prepare was a no-op above).
+            // Leaving xaBranchOpen armed made the next legitimate XA START park the
+            // project as an XA ordering failure.
+            xaBranchOpen = false;
+            trackedRowsWhilePrepared = false;
+        }
     }
 
     /**
@@ -1038,6 +1053,16 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
 
     /** XA COMMIT: the branch's rows become visible now — this is the flush boundary. */
     private void commitXaBranch(EventHeaderV4 header, String sql) {
+        if (!xaPrepared && !xaBranchOpen) {
+            // Two-phase XA logs its rows at PREPARE. A COMMIT whose PREPARE is before this
+            // stream's resume position (e.g. a baseline taken while the branch was
+            // prepared) has no buffered rows to flush; advancing past it would silently
+            // drop the branch's committed rows. Park instead of guessing.
+            throw xaOrderingFailure("XA COMMIT arrived without an observed XA START/PREPARE;"
+                    + " the branch was prepared before the resume position and its rows were"
+                    + " not captured. Rebaseline while no branch is prepared, or switch this"
+                    + " project to polling capture.");
+        }
         requirePreparedBranch("XA COMMIT", sql);
         long pos = header.getNextPosition() > 0 ? header.getNextPosition() : lastNextPosition;
         // A failing flush throws with the buffer (and the pending state) retained: the

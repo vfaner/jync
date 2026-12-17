@@ -482,8 +482,11 @@ public class LogMinerSession implements AutoCloseable {
             if (containerId > 0 && srcConId > 0 && srcConId != containerId) {
                 return false;
             }
-            if (ownerUpper != null
-                    && (segOwner == null || !ownerUpper.equalsIgnoreCase(segOwner))) {
+            // DM reports SEG_OWNER NULL on DDL rows while TABLE_NAME is populated; the
+            // consumer treats those as the project's configured schema, so the pre-filter
+            // must not drop them before that decision.
+            if (ownerUpper != null && segOwner != null
+                    && !ownerUpper.equalsIgnoreCase(segOwner)) {
                 return false;
             }
             if (rowTablesUpper != null
@@ -514,13 +517,26 @@ public class LogMinerSession implements AutoCloseable {
      */
     static String contentsQuery(int databaseMajorVersion, boolean inclusiveStartScn,
                                 ContentsFilter filter) {
+        return contentsQuery(databaseMajorVersion, inclusiveStartScn, filter, false);
+    }
+
+    /**
+     * As the 3-argument form, optionally also selecting rows whose SEG_OWNER is NULL. DM's
+     * LogMiner leaves SEG_OWNER NULL on DDL rows (TABLE_NAME is populated), so its dialect
+     * passes {@code true} to let the DDL reach the consumer's skipped-DDL path instead of
+     * being filtered out by the pushed-down owner predicate.
+     */
+    static String contentsQuery(int databaseMajorVersion, boolean inclusiveStartScn,
+                                ContentsFilter filter, boolean allowNullOwner) {
         String container = databaseMajorVersion >= 12 ? "SRC_CON_ID" : "0 AS SRC_CON_ID";
         StringBuilder sql = new StringBuilder();
         sql.append(Q_CONTENTS_HEAD).append(container).append(Q_CONTENTS_FROM)
                 .append(inclusiveStartScn ? " >= ?" : " > ?");
         if (filter != null) {
             if (filter.ownerUpper != null) {
-                sql.append(" AND UPPER(SEG_OWNER) = ?");
+                sql.append(allowNullOwner
+                        ? " AND (UPPER(SEG_OWNER) = ? OR SEG_OWNER IS NULL)"
+                        : " AND UPPER(SEG_OWNER) = ?");
             }
             if (!filter.tablesUpper.isEmpty()) {
                 sql.append(" AND UPPER(TABLE_NAME) IN (");

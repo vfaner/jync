@@ -87,9 +87,15 @@ public final class CdcFailureClassifier {
                 // name, so park instead of backing off forever.
                 return Kind.SCHEMA_CONFLICT;
             }
-            if (message.contains("logminer cannot add archive file")) {
-                // Our ADD_LOGFILE wrapper names the exact path the source refused; no retry
-                // can make that file appear. Park with the source-archive verdict.
+            if (message.contains("logminer cannot add archive file")
+                    // DM START_LOGMNR wrapper: the archived files accepted by ADD_LOGFILE do
+                    // not cover the requested SCN chain (purged/missing/gap). DM's own error
+                    // is numeric/Chinese, so match our wrapper explicitly instead of relying
+                    // on Oracle's ORA-01291 text.
+                    || message.contains("dm logminer cannot start mining at scn")
+                    || message.contains("archive chain gap between the resume point")) {
+                // Our ADD_LOGFILE/START_LOGMNR wrapper names the exact path/SCN; no retry
+                // can make a missing archive appear. Park with the source-archive verdict.
                 return Kind.PURGED;
             }
             if (message.contains("could not find first log file name in binary log index file")
@@ -366,8 +372,20 @@ public final class CdcFailureClassifier {
             if (c instanceof java.net.ConnectException
                     || c instanceof java.sql.SQLTransientConnectionException
                     || c instanceof java.sql.SQLNonTransientConnectionException
+                    || c instanceof java.sql.SQLRecoverableException
                     || c.getClass().getName().endsWith("CommunicationsException")) {
                 return true;
+            }
+            if (c instanceof java.sql.SQLException sql) {
+                // SQLState class 08 is "connection exception" in every JDBC driver
+                // (PostgreSQL 08006, SQL Server 08S01, ...). Drivers report a mid-write
+                // socket drop this way without wrapping it in a connection exception
+                // subclass; letting it count as an apply strike parked the project
+                // through an outage that would have healed on reconnect.
+                String state = sql.getSQLState();
+                if (state != null && state.startsWith("08")) {
+                    return true;
+                }
             }
             String message = c.getMessage();
             if (message != null) {
