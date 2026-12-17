@@ -259,7 +259,7 @@ class PostgresMetadataReaderTest {
         when(views.next()).thenReturn(true, true, false);
         when(views.getString("TABLE_NAME")).thenReturn("sys_stat_statements", "orders_v");
         when(views.getString("TABLE_SCHEM")).thenReturn("public", "public");
-        when(views.getString("TABLE_CAT")).thenReturn(null, null);
+        when(views.getString("TABLE_CAT")).thenReturn((String) null);
         when(md.getTables(any(), any(), eq("%"), any(String[].class))).thenReturn(views);
 
         PreparedStatement relations = mock(PreparedStatement.class);
