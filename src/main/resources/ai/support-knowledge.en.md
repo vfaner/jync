@@ -1193,15 +1193,27 @@ form; override the driver class on the same card when it differs.
   rerun may leave partial data.
 - Baseline: server 3.3.6 community with driver 3.10.0; other combinations are unverified.
 
-## Apache IoTDB (table-model polling source)
+## Apache IoTDB (table-model polling source and ETL target)
 
 - Table model 2.0 only: the JDBC URL must carry `sql_dialect=table`, and the default RPC port
   is 6667. Tree-model and 1.x deployments are unsupported. Supply
   `iotdb-jdbc-2.0.10-jar-with-dependencies.jar` (the plain jar misses Thrift / TsFile
   dependencies); the connection must name a database.
-- A real-time sync SOURCE only (also usable as an ETL source); this version cannot be an ETL
-  target and has no log CDC — polling or full comparison only. With sync-deletes enabled and a
-  table inside the row limits, the primary-key comparison still cleans extra target rows.
+- A real-time sync SOURCE only and no log CDC — polling or full comparison only; ETL can use it
+  as a source or an **APPEND target**. With sync-deletes enabled and a table inside the row
+  limits, the primary-key comparison still cleans extra target rows.
+- ETL targets support APPEND only: the target table must pre-exist (or be created in pre-SQL)
+  and Jync generates no IoTDB table DDL; UPSERT, OVERWRITE and RANGE_OVERWRITE are refused.
+  IoTDB INSERT overwrites the same `(time, TAG)` rather than rejecting it, and the driver has no
+  transaction rollback, so a later segment failure leaves earlier committed segments behind and
+  a rerun converges through the same-key overwrite. Multi-bit BIT binds exactly through INT64
+  and values outside the signed 64-bit range are rejected; DECIMAL/NUMERIC bind as DOUBLE and
+  may round — for exact decimal use CAST to STRING into a STRING/TEXT field, or scale to an
+  integer. TIME must be CAST in the extraction SQL. The driver reports every target column as
+  `isWritable=false`; Jync ignores that flag for IoTDB targets. APPEND batches merge into
+  parameterized multi-row INSERTs whose column names follow IoTDB's double-quote rules (result
+  column labels still follow the existing ETL plain-identifier rule; each segment bounded by
+  the bulk batch size and at most 20,000 bind parameters; wide tables use shorter segments).
 - The row identity is `time` plus every TAG column; changing a TAG identifies another device.
   Specify the cursor column by hand (usually the TIME column). A time cursor cannot see an
   overwritten value at an existing time point; use full comparison or content audit for that.
@@ -1223,9 +1235,9 @@ form; override the driver class on the same card when it differs.
   the database: the default database comes from `SHOW CURRENT_DATABASE`, and the primary key
   comes from the DESC / information_schema.columns Category column (batch metadata prefers one
   information_schema.columns query and falls back to per-table DESC).
-- Millisecond precision only: sync and ETL check the server's `timestamp_precision` before
-  reading (`SHOW VARIABLES`, falling back to the `now()` epoch magnitude when the account lacks
-  SYSTEM privilege) and reject `us` or `ns`, asking the operator to set `ms`.
+- Millisecond precision only: sync reads, ETL sources and ETL targets check the server's
+  `timestamp_precision` (`SHOW VARIABLES`, falling back to the `now()` epoch magnitude when the
+  account lacks SYSTEM privilege) and reject `us` or `ns`, asking the operator to set `ms`.
 - Baseline: server and driver 2.0.10.
 
 ## Users, roles and permissions

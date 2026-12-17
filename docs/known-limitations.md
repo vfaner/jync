@@ -571,15 +571,17 @@ Redis 是**实时同步的目标端**，不是数据库连接的一种：它只�
 - 对齐是显式的切换前操作，不进入 CDC 热路径、没有后台轮询，对同步吞吐没有影响；切换前执行一次即可，或按运维需要低频执行。
 - 金仓 `test_decoding` 会把 `nextval()` 输出为 `table public.xxx_id_seq:` 这类无操作类型行，Jync 会按非数据行静默忽略（仅 DEBUG），不代表数据丢失或解析失败。
 
-## 26. Apache IoTDB（表模型轮询源）
+## 26. Apache IoTDB（表模型轮询源与 ETL 目标）
 
 - 只支持 **2.0 表模型**：JDBC URL 必须带 `sql_dialect=table`（预设已带），默认 RPC 端口 6667；树模型、1.x 不在支持范围。驱动需自备官方 `iotdb-jdbc-2.0.10-jar-with-dependencies.jar`（约 23 MB，含 Thrift / TsFile 依赖，普通 jar 会缺类）。
-- 只作实时同步的源（ETL 源也可用）；本版不能作为 ETL 目标，也没有日志级 CDC：只有轮询与全表比对。开启「同步删除」且表在 `sync.full-compare-max-rows` / `sync.delete-compare-max-rows` 上限内时，按主键比对可删掉目标端多余的行。
+- 实时同步只作源（ETL 可作为源或目标）；没有日志级 CDC，只有轮询与全表比对。开启「同步删除」且表在 `sync.full-compare-max-rows` / `sync.delete-compare-max-rows` 上限内时，按主键比对可删掉目标端多余的行。
 - 行身份是 `time` + 全部 TAG 列：每张表有且只有一个 TIME 列（默认 `time`，2.0.8 起可自定义名称）。目标端按这个复合主键建表；TAG 值参与主键，修改 TAG 等于换了一台设备。
 - TAG 不能为空：IoTDB 允许 TAG 为 NULL，但目标关系型主键无法表达空 TAG。首次/全量装载前会先按 TAG 检查 `IS NULL`，增量读取也会逐行检查；发现空 TAG 时任务失败并报出表名和列名，不再静默漏行。可空的 `TIMESTAMP` / `DATE` FIELD 仍是合法的空值，Jync 通过 `wasNull()` 区分 SQL NULL 与真实的 1970-01-01 纪元零点。
 - STRING 没有长度：TAG 作为复合主键时按有界 VARCHAR 映射，所有 TAG 共享 **240 字符**预算（单 TAG 240，两个各 120，依此类推；SQL Server NVARCHAR 按 UTF-16 码元计数；按 utf8mb4 4 字节/字符计算仍能落入常见目标的主键索引预算）。TAG 值超过该预算时读取失败并报告表、列和字符数，不会截断或用前缀代替完整设备身份；非主键 STRING/TEXT 仍按无界文本读取。
 - 游标列必须手工指定（通常是 TIME 列），自动发现不识别该列名。时间游标只看得到新时间点：同一个 (time, TAG) 的值被覆盖、或旧时间点被改写时，轮询看不到，需要全表比对或内容校验（`sync.content-audit-*`）。`MAX(time)` 与窗口函数分桶在 2.0.10 可用。
 - 类型映射：`STRING` / `TEXT` → VARCHAR，`INT32` → INTEGER，`INT64` → BIGINT，`FLOAT` → REAL，`DOUBLE` → DOUBLE，`BOOLEAN` → BOOLEAN，`DATE` → DATE，`TIMESTAMP` → TIMESTAMP，`BLOB` → BLOB；未知类型按文本读取。驱动不支持 `getCharacterStream` / `getBinaryStream`（报 `Method not supported`），Jync 的 LOB 流式读取对 IoTDB 关闭，大文本与 `BLOB` 按整值读取，超大值需注意内存。驱动不支持 `getPrimaryKeys`（报 `Method not supported`），读取器用 `DESC` / `information_schema.columns` 的 Category 生成主键；批量元数据读取优先一次查询 `information_schema.columns`（失败时回退逐表 `DESC`），`getCatalog()` 返回产品名而不是库名，默认库来自 `SHOW CURRENT_DATABASE`。
 - 驱动绑定差异：PreparedStatement 不支持 `setObject(LocalDateTime)`（报 `Can't infer the SQL type`），时间参数要按 `Timestamp` 绑定；`getObject(idx, LocalDateTime.class)` 也不支持，按 `getTimestamp` 读取。TIMESTAMP 列与字符串字面量比较会报 `TIMESTAMP < STRING`，时间条件应始终使用参数绑定。
-- 只支持毫秒精度：Jync 用 `java.sql.Timestamp` 绑定时间边界，驱动 2.0.10 的 PreparedStatement 也只发送毫秒值。同步/ETL 在读取元数据前检查 `TimestampPrecision`（优先 `SHOW VARIABLES`；普通只读账号没有 SYSTEM 权限时，用 `information_schema.databases` 上 `now()` 的时间量级识别毫秒/微秒/纳秒，不额外要求系统权限），发现 `us` 或 `ns` 会拒绝并报 `timestamp_precision=...`；需在 IoTDB 服务端把 `timestamp_precision` 设为 `ms` 后再同步。
+- 只支持毫秒精度：Jync 用 `java.sql.Timestamp` 绑定时间边界，驱动 2.0.10 的 PreparedStatement 也只发送毫秒值。同步读取、ETL 源和 ETL 目标都会检查 `TimestampPrecision`（优先 `SHOW VARIABLES`；普通只读账号没有 SYSTEM 权限时，用 `information_schema.databases` 上 `now()` 的时间量级识别毫秒/微秒/纳秒，不额外要求系统权限），发现 `us` 或 `ns` 会拒绝并报 `timestamp_precision=...`；需在 IoTDB 服务端把 `timestamp_precision` 设为 `ms` 后再同步。
+- **ETL 目标只支持 APPEND**（按批合并为参数化多行 `INSERT`，列名按 IoTDB 双引号规则引用并转义内嵌引号；每段受 `sync.etl.bulk-batch-size` 与最多 20,000 个绑定参数约束，宽表自动缩短段；取数结果列标签仍须符合 ETL 既有普通标识符规则，保留字及 `$`/`#` 等可写，空格/引号仍会在取数阶段被拒绝）：目标表必须预先存在（可在「前置 SQL」中由用户自行建表），Jync 不生成 IoTDB 的 TIME/TAG/FIELD DDL；`UPSERT`、`OVERWRITE`、`RANGE_OVERWRITE` 在保存、预检和运行时明确拒绝。应用 `APPEND` 也不会执行 DELETE/UPSERT；IoTDB 的表模型写入对同一 `(time, TAG)` 是覆盖语义，驱动没有事务回滚能力（`commit`/`rollback` 不起实际作用），后续段失败会留下前面已提交段的数据，失败重跑（或续跑）依赖同一 `(time, TAG)` 覆盖语义收敛。
+- ETL 目标值绑定：源端整数类型（TINYINT/SMALLINT/INT/INT64）按整数写入；多比特 BIT 解码后按 INT64 精确写入，超过有符号 64 位范围的值（例如 BIT(64) 高位置位、或无符号 BIGINT 大于 9223372036854775807）会在段执行前被拒绝（`error.etl.iotdb.integerOutOfRange`），不会转 DOUBLE 舍入。DECIMAL/NUMERIC 转为 DOUBLE（可能舍入）；需要无损十进制时，在取数 SQL 中 CAST 成 STRING 并写入 STRING/TEXT 字段，或按比例缩放成整数写入 INT64。FLOAT/REAL 按浮点写入，BOOLEAN、DATE、TIMESTAMP、字符串和 BLOB 直接绑定；TIME 没有对应的 IoTDB 目标类型，应在取数 SQL 中先 CAST 成目标列支持的类型。源查询需包含目标表要求的 TIME 和 TAG 列。驱动把目标表所有列报告为 `isWritable=false`，Jync 对 IoTDB 目标不按该标志过滤列（IoTDB 没有生成列）。目标端同样要求 `timestamp_precision=ms`，并在预检和写入前检查。
 - 版本基线：服务端与驱动 2.0.10（测试镜像 `apache/iotdb:2.0.10-standalone`）；其他版本未验证。

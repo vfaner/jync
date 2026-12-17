@@ -558,6 +558,25 @@ class EtlBatchServiceTest {
     }
 
     @Test
+    void createAppliesAppendToAnIotdbTarget() {
+        when(databaseConfigService.findById(1L))
+                .thenReturn(Optional.of(config(1L, DatabaseType.MYSQL)));
+        when(databaseConfigService.findById(2L))
+                .thenReturn(Optional.of(config(2L, DatabaseType.IOTDB)));
+        stubCatalog("t1");
+        stubSaveReturnsTheBatch();
+
+        service.createWithTables(form(), List.of("t1"), EtlWriteMode.APPEND, null,
+                AccessGuard.system());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<EtlTask>> saved = ArgumentCaptor.forClass(List.class);
+        verify(taskRepository).saveAll(saved.capture());
+        assertThat(saved.getValue()).singleElement().satisfies(
+                task -> assertThat(task.getWriteMode()).isEqualTo(EtlWriteMode.APPEND));
+    }
+
+    @Test
     void createWithUpsertAndNoKeysUsesEachTablesPrimaryKey() {
         stubConnections();
         stubCatalog("t1", "t2");
@@ -973,6 +992,34 @@ class EtlBatchServiceTest {
                 AccessGuard.system()))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("error.etl.kafka.batchMode");
+        verify(taskRepository, never()).saveAll(any());
+    }
+
+    @Test
+    void anIotdbBatchOnlyAcceptsAppend() {
+        when(databaseConfigService.findById(1L))
+                .thenReturn(Optional.of(config(1L, DatabaseType.MYSQL)));
+        when(databaseConfigService.findById(2L))
+                .thenReturn(Optional.of(config(2L, DatabaseType.IOTDB)));
+
+        assertThatThrownBy(() -> service.createWithTables(form(), List.of("t1"),
+                EtlWriteMode.OVERWRITE, null, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.iotdb.writeMode");
+        verify(batchRepository, never()).save(any());
+    }
+
+    @Test
+    void anIotdbBatchRefusesChangingMembersToANonAppendMode() {
+        EtlBatch batch = batch(5L);
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        when(databaseConfigService.findById(2L))
+                .thenReturn(Optional.of(config(2L, DatabaseType.IOTDB)));
+
+        assertThatThrownBy(() -> service.setMembersWriteMode(5L, EtlWriteMode.UPSERT, null,
+                AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.iotdb.writeMode");
         verify(taskRepository, never()).saveAll(any());
     }
 

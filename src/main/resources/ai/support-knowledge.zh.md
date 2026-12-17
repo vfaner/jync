@@ -716,12 +716,19 @@ Elasticsearch、MongoDB 外，驱动随包内置。这些厂商需要自备 JDBC
   没有事务，失败重跑可能留下部分数据。
 - 版本基线：服务端 3.3.6 社区版 + 驱动 3.10.0，其他组合未验证。
 
-## Apache IoTDB（表模型轮询源）
+## Apache IoTDB（表模型轮询源与 ETL 目标）
 
 - 仅 2.0 表模型：JDBC URL 必须带 `sql_dialect=table`，默认 RPC 端口 6667；树模型与 1.x 不支持。
   需自备 `iotdb-jdbc-2.0.10-jar-with-dependencies.jar`（普通 jar 缺 Thrift / TsFile 依赖），连接必须写明数据库名。
-- 只作实时同步的源（ETL 源也可用），本版不能作 ETL 目标，没有日志 CDC；只有轮询与全表比对。
+- 实时同步只作源，没有日志 CDC，只有轮询与全表比对；ETL 可作源或 **APPEND 目标**。
   开启同步删除且表在行数上限内时，可按主键清理目标端多余的行。
+- ETL 目标只支持 APPEND：目标表须预先存在（或在「前置 SQL」中自行建表），Jync 不生成 IoTDB 表 DDL；
+  UPSERT、OVERWRITE、RANGE_OVERWRITE 会被明确拒绝。IoTDB 对同一 `(time, TAG)` 的 INSERT 是覆盖而非报错，
+  也没有事务回滚，后续段失败会留下已提交段的数据，重跑依赖同 `(time, TAG)` 覆盖收敛。
+  多比特 BIT 按 INT64 精确写入，超出有符号 64 位范围会被拒绝；DECIMAL/NUMERIC 转为 DOUBLE 可能舍入，
+  需要无损十进制时在取数 SQL 中 CAST 成 STRING 写入 STRING/TEXT 字段，或缩放成整数；TIME 需 CAST 为支持的类型。
+  驱动把目标列都报成 `isWritable=false`，Jync 对 IoTDB 目标不按该标志过滤列。APPEND 批会合并成参数化
+  多行 `INSERT`，列名按 IoTDB 双引号规则引用（取数列标签仍须是 ETL 普通标识符）；每段受批量大小和最多 20,000 个绑定参数约束，宽表自动缩短段。
 - 行身份是 `time` + 全部 TAG 列；修改 TAG 等于换一台设备。游标列要手工指定（通常是 TIME 列），
   时间游标看不到旧时间点被覆盖或改写，需要全表比对 / 内容校验。`MAX(time)` 与窗口函数在 2.0.10 可用。
 - TAG 不能为空：空 TAG 无法写入关系型主键，全量装载前会检查和增量逐行检查，失败时报告表名和列名，不会静默漏行。TIMESTAMP / DATE 字段的 SQL NULL 会保留为 NULL，真实的 1970-01-01 零点不会被误清空。
@@ -731,7 +738,7 @@ Elasticsearch、MongoDB 外，驱动随包内置。这些厂商需要自备 JDBC
   未知类型按文本读取。驱动不支持 `getCharacterStream` / `getBinaryStream`，大文本与 `BLOB` 整值读取，超大值注意内存。
 - 驱动拒绝 `setObject(LocalDateTime)` 与 `getObject(idx, LocalDateTime.class)`，时间值按 `Timestamp` 读写；
   `getCatalog()` 返回产品名而不是库名，默认库来自 `SHOW CURRENT_DATABASE`，主键来自 `DESC` / `information_schema.columns` 的 Category（批量读取优先一次查询 `information_schema.columns`，失败回退逐表 `DESC`）。
-- 只支持毫秒精度：同步 / ETL 会在读取前检查服务端的 `timestamp_precision`（`SHOW VARIABLES`，无 SYSTEM 权限时回退到 `now()` 的时间量级），`us` 或 `ns` 会被拒绝并提示改为 `ms`。
+- 只支持毫秒精度：同步读取、ETL 源和 ETL 目标都会检查服务端的 `timestamp_precision`（`SHOW VARIABLES`，无 SYSTEM 权限时回退到 `now()` 的时间量级），`us` 或 `ns` 会被拒绝并提示改为 `ms`。
 - 版本基线：服务端与驱动 2.0.10。
 
 ## 用户角色与权限

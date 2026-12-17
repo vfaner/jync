@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.util.List;
 import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -114,6 +115,34 @@ class EtlTaskValidationVariablesTest {
 
         assertThatCode(() -> EtlTaskValidation.validateExtraction(
                 task("SELECT id FROM src"), configs))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void anIotdbTargetRefusesEveryModeExceptAppend() {
+        when(configs.findById(2L)).thenReturn(Optional.of(config(2L, DatabaseType.IOTDB)));
+
+        for (EtlWriteMode mode : List.of(EtlWriteMode.UPSERT, EtlWriteMode.OVERWRITE,
+                EtlWriteMode.RANGE_OVERWRITE)) {
+            EtlTask task = task("SELECT id FROM src");
+            task.setWriteMode(mode);
+            if (mode == EtlWriteMode.RANGE_OVERWRITE) {
+                task.setRangeCondition("id > 0");
+            }
+            assertThatThrownBy(() -> EtlTaskValidation.validateExtraction(task, configs))
+                    .as(mode.name())
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("error.etl.iotdb.writeMode");
+        }
+    }
+
+    @Test
+    void anIotdbTargetAcceptsAppend() {
+        when(configs.findById(2L)).thenReturn(Optional.of(config(2L, DatabaseType.IOTDB)));
+        EtlTask task = task("SELECT id FROM src");
+        task.setWriteMode(EtlWriteMode.APPEND);
+
+        assertThatCode(() -> EtlTaskValidation.validateExtraction(task, configs))
                 .doesNotThrowAnyException();
     }
 

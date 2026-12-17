@@ -237,6 +237,9 @@ public class EtlBatchService {
                 form.getSourceDbId(), form.getTargetDbId());
         DatabaseConfig target = targetConfig(form.getTargetDbId());
         EtlTaskValidation.rejectSameEndpointForBatch(source, target);
+        if (target.effectiveType() == DatabaseType.IOTDB) {
+            IotdbTargetAdapter.requireSupportedWriteMode(writeMode);
+        }
         if (writeMode == EtlWriteMode.UPSERT
                 && target.effectiveType() == DatabaseType.TDENGINE) {
             throw new IllegalArgumentException("error.etl.tdengine.upsert");
@@ -387,6 +390,13 @@ public class EtlBatchService {
             // mode; overwriting is the only mode that never needs per-table input, so mixed
             // batches and range-overwrite batches keep it.
             EtlWriteMode mode = inheritedWriteMode(existing);
+            if (target.effectiveType() == DatabaseType.IOTDB) {
+                if (existing.isEmpty()) {
+                    mode = EtlWriteMode.APPEND;
+                } else {
+                    IotdbTargetAdapter.requireSupportedWriteMode(mode);
+                }
+            }
             List<String> sharedKeys = mode == EtlWriteMode.UPSERT ? sharedUpsertKeys(existing) : List.of();
             Map<String, List<String>> derivedKeys = Map.of();
             List<String> overwriteTables = List.of();
@@ -616,6 +626,9 @@ public class EtlBatchService {
             return setKafkaMembersWriteMode(batch, mode, upsertKeyColumns);
         }
         DatabaseConfig target = targetConfig(batch.getTargetDbId());
+        if (target.effectiveType() == DatabaseType.IOTDB) {
+            IotdbTargetAdapter.requireSupportedWriteMode(mode);
+        }
         if (mode == EtlWriteMode.UPSERT && target.effectiveType() == DatabaseType.TDENGINE) {
             throw new IllegalArgumentException("error.etl.tdengine.upsert");
         }

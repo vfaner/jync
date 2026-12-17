@@ -343,8 +343,9 @@ public enum DatabaseType {
     /**
      * Apache IoTDB 2.0 through its official JDBC driver on the RPC port (6667). GENERIC: the
      * table model's (time, TAG) identity, INSERT-as-upsert and absence of transactions belong
-     * to no relational family, so the preset takes part in real-time sync as a polling source
-     * only and is not an ETL target yet. The JDBC URL pins {@code sql_dialect=table}; the
+     * to no relational family, so real-time sync uses it as a polling source only. ETL can
+     * write APPEND into a pre-created table (Jync emits no table DDL and does not offer
+     * UPSERT/OVERWRITE yet). The JDBC URL pins {@code sql_dialect=table}; the
      * tree model is not covered. The all-in-one {@code iotdb-jdbc-2.0.10-jar-with-dependencies.jar}
      * (about 22.8 MB, bundling Thrift and friends) is supplied by the user and never shipped
      * in the distribution.
@@ -550,14 +551,12 @@ public enum DatabaseType {
      * and refuse every DML statement. The native MongoDB preset is likewise source-only — the
      * ETL engine writes through JDBC and it has no JDBC endpoint at all. A task pointed at one
      * of them as its target would save cleanly and then fail on its first write, so all three
-     * are refused up front. Apache IoTDB is refused for now as well: its table model has no
-     * relational CREATE TABLE / UPDATE / UPSERT forms that Jync's ETL target path emits, and
-     * the write path is deliberately out of the first read-only integration. Every other
-     * preset — including the analytic engines that are ETL-only — can at least receive writes.
+     * are refused up front. Apache IoTDB's table model is an ETL target for APPEND writes
+     * only; Jync does not generate its TIME/TAG/FIELD DDL and the first increment does not
+     * offer UPDATE/UPSERT/DELETE, so it remains source-only for real-time sync.
      */
     public boolean supportsEtlTarget() {
-        return this != ELASTICSEARCH && this != MONGODB && this != MONGODB_NATIVE
-                && this != IOTDB;
+        return this != ELASTICSEARCH && this != MONGODB && this != MONGODB_NATIVE;
     }
 
     /**

@@ -10,10 +10,10 @@ import org.junit.jupiter.api.Test;
 import com.qqmu.jync.model.DatabaseType;
 
 /**
- * The eight analytic / search / time-series engines are sync sources only, so their dialects
- * exist solely for the read path: identifier quoting and the pagination tail. They inherit
- * every write-side statement from {@link GenericSqlDialect}, which is exactly why they must
- * never be a target.
+ * The eight analytic / search / time-series engines are real-time sync sources only, so their
+ * dialects are read dialects: identifier quoting and the pagination tail. They inherit every
+ * write-side statement from {@link GenericSqlDialect}; TDengine and IoTDB additionally use
+ * their dialects for the separately constrained ETL target path, never as a sync target.
  *
  * <p>OFFSET is only offered where the product's own grammar makes it safe. Hive and Impala both
  * document an offset form, but only from server releases this build cannot verify; Elasticsearch

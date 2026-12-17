@@ -197,8 +197,10 @@ and the separate dedicated-migration chains.
 
 - **Six log CDC engines**: MySQL binlog, Oracle LogMiner, DM LogMiner, PostgreSQL logical
   decoding, SQL Server CDC, YashanDB YStream.
-- **Source-only engines**: Doris, ClickHouse, Hive, Impala, TDengine, Apache IoTDB (2.0 table
-  model), Elasticsearch and MongoDB have no log CDC — polling or full comparison only.
+- **Source-only for real-time sync**: Doris, ClickHouse, Hive, Impala, TDengine, Apache IoTDB
+  (2.0 table model), Elasticsearch and MongoDB have no log CDC — polling or full comparison only.
+  TDengine and Apache IoTDB can also be ETL targets (IoTDB is APPEND-only in this version and
+  its target table must pre-exist).
 - **Redis is a target**: each row is projected to a JSON / HASH entry via CDC, with TTL, prefix
   sweep and baseline rebuild.
 - **Kafka / RocketMQ can be an event target or a source**: log CDC changes are published as

@@ -18,8 +18,10 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
+import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.service.converter.MySqlDialect;
 import com.qqmu.jync.service.converter.OracleDialect;
+import com.qqmu.jync.service.converter.PollingSourceDialect;
 import com.qqmu.jync.service.converter.PostgresDialect;
 import com.qqmu.jync.service.lob.LobBinder;
 
@@ -68,6 +70,17 @@ class EtlRunnerTemporalBindTest {
 
         verify(insert).setObject(1, wall);
         verify(insert, never()).setTimestamp(anyInt(), any(), any());
+    }
+
+    @Test
+    void aWallClockToAClickHouseTargetUsesTheTimestampObjectBind() throws SQLException {
+        LocalDateTime wall = LocalDateTime.of(1948, 5, 1, 0, 0);
+
+        EtlRunner.bindRow(insert, List.of(Types.TIMESTAMP), new Object[] {wall},
+                new PollingSourceDialect(DatabaseType.CLICKHOUSE, '`', true), LobBinder.NOOP);
+
+        verify(insert).setObject(1, Timestamp.valueOf(wall));
+        verify(insert, never()).setObject(1, wall);
     }
 
     @Test
