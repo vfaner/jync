@@ -244,6 +244,78 @@ public final class PgCopyBridge {
         }
     }
 
+
+    /**
+     * An open CSV COPY session that streams chunks straight into the target. Lets a caller
+     * render rows lazily at flush time instead of retaining a rendered byte[] per row beside
+     * the fallback row buffer.
+     */
+    public static final class CopyStream implements AutoCloseable {
+        private final Handles handles;
+        private final Object copyIn;
+        private final byte[] chunk = new byte[64 * 1024];
+        private int used;
+        private boolean ended;
+
+        private CopyStream(Handles handles, Object copyIn) {
+            this.handles = handles;
+            this.copyIn = copyIn;
+        }
+
+        public void write(byte[] data, int offset, int length) throws Exception {
+            if (length >= chunk.length) {
+                flushChunk();
+                handles.writeToCopy.invoke(copyIn, data, offset, length);
+                return;
+            }
+            if (used + length > chunk.length) {
+                flushChunk();
+            }
+            System.arraycopy(data, offset, chunk, used, length);
+            used += length;
+        }
+
+        private void flushChunk() throws Exception {
+            if (used > 0) {
+                handles.writeToCopy.invoke(copyIn, chunk, 0, used);
+                used = 0;
+            }
+        }
+
+        /** Finishes the COPY and returns the server-reported row count. */
+        public long end() throws Exception {
+            flushChunk();
+            long rows = (Long) handles.endCopy.invoke(copyIn);
+            ended = true;
+            return rows;
+        }
+
+        @Override
+        public void close() {
+            if (ended) {
+                return;
+            }
+            try {
+                if (Boolean.TRUE.equals(handles.isActive.invoke(copyIn))) {
+                    handles.cancelCopy.invoke(copyIn);
+                }
+            } catch (Exception ignored) {
+                // The connection is already failed or copying is not active.
+            }
+        }
+    }
+
+    /** Opens a CSV COPY stream for incremental writes; always finish with end() or close(). */
+    public static CopyStream openCsv(Connection conn, String sql) throws Exception {
+        Handles h = handlesFor(conn);
+        if (h == null) {
+            throw new SQLException("COPY is not supported by this target driver");
+        }
+        Object pgConn = conn.unwrap(h.baseConnection);
+        Object manager = h.newManager.newInstance(pgConn);
+        Object copyIn = h.copyIn.invoke(manager, sql);
+        return new CopyStream(h, copyIn);
+    }
     /** Streams CSV lines through {@code COPY ... FROM STDIN CSV}; returns the row count. */
     public static long copyInCsv(Connection conn, String sql, Iterable<byte[]> lines) throws Exception {
         Handles h = handlesFor(conn);

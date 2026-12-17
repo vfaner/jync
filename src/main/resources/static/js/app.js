@@ -300,7 +300,24 @@
    * json=true 时补上 Content-Type，否则 Spring 的 @RequestBody 会以 415 拒收 ——
    * 表单式调用不带 body，不能无条件加这个头。
    */
-  function postJson(url, body, json) {
+  function fetchWithTimeout(url, options, timeoutMs) {
+    if (!timeoutMs || timeoutMs <= 0 || typeof AbortController === 'undefined') {
+      return fetch(url, options);
+    }
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(); }, timeoutMs);
+    var opts = options || {};
+    opts.signal = controller.signal;
+    return fetch(url, opts).then(function (response) {
+      clearTimeout(timer);
+      return response;
+    }, function (err) {
+      clearTimeout(timer);
+      throw err;
+    });
+  }
+
+  function postJson(url, body, json, timeoutMs) {
     var headers = { 'Accept': 'application/json' };
     if (json) headers['Content-Type'] = 'application/json';
     // CSRF：表单由 Thymeleaf 自动注入隐藏域，fetch 得自己带头。
@@ -310,11 +327,11 @@
     if (token && header && token.content && header.content) {
       headers[header.content] = token.content;
     }
-    return fetch(url, {
+    return fetchWithTimeout(url, {
       method: 'POST',
       headers: headers,
       body: body
-    }).then(function (response) {
+    }, timeoutMs).then(function (response) {
       // 会话过期会被安全层拦成 401 JSON。此时页面上的一切操作都已无效，
       // 停在原地只会让用户对着「未授权」反复重试。这里重载而不是跳转到
       // 拼出来的 /login：重载走的是当前 URL，由安全层自己重定向，
@@ -337,11 +354,11 @@
    * 非 JSON 响应兜底成 { success:false, message:'HTTP 状态码' }，调用方永远不会拿到 rejection。
    * GET 不改状态，CSRF 防护不拦它，所以不像 postJson 那样带令牌。
    */
-  function getJson(url) {
-    return fetch(url, {
+  function getJson(url, timeoutMs) {
+    return fetchWithTimeout(url, {
       method: 'GET',
       headers: { 'Accept': 'application/json' }
-    }).then(function (response) {
+    }, timeoutMs).then(function (response) {
       if (response.status === 401) {
         window.location.reload();
         return { success: false, message: 'error.sessionExpired' };

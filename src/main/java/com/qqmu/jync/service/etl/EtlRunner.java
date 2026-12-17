@@ -397,8 +397,9 @@ public class EtlRunner {
                         bulkTypeByColumn.put(writeColumns.get(i), writeTypes.get(i));
                     }
                 }
-                List<byte[]> copyLines = new ArrayList<>();
                 List<Object[]> copyBuffered = new ArrayList<>();
+                long copySegmentBytes = properties.getPgCopySegmentBytes();
+                long copyBytes = 0L;
                 // Same protection as the sync path: a PG fork may expose the COPY API and
                 // reject the CSV form. After two consecutive failures the rest of the run
                 // uses the batched insert instead of retrying COPY for every segment.
@@ -605,10 +606,8 @@ public class EtlRunner {
                                     row, targetDialect, lobTracker, pendingUpsertRows,
                                     updateBlobFlags);
                         } else if (pgCopyEtl) {
-                            if (!etlCopyBroken) {
-                                copyLines.add(PgCopyRenderer.renderRow(row, writeTypes));
-                            }
                             copyBuffered.add(row);
+                            copyBytes += etlCopyRowBytes(row);
                         } else if (mssqlBulkEtl) {
                             bulkBuffered.add(row);
                         } else if (mysqlLoadDirect || mysqlUpsertStaging) {
@@ -622,7 +621,9 @@ public class EtlRunner {
                         }
                         pending++;
 
-                        if (pending >= flushLimit) {
+                        if (pending >= flushLimit
+                                || (pgCopyEtl && copySegmentBytes > 0 && pending > 0
+                                    && copyBytes >= copySegmentBytes)) {
                             stage = Side.TARGET;
                             if (emulatedUpsert) {
                                 // One round trip for the transaction's UPDATEs, then the
@@ -634,7 +635,7 @@ public class EtlRunner {
                                 boolean attempted = !etlCopyBroken;
                                 boolean ok = flushEtlCopySegment(target, etlCopySql, targetName,
                                         insert, writeTypes, writeBlobFlags, targetDialect,
-                                        lobTracker, copyLines, copyBuffered, task, etlCopyBroken,
+                                        lobTracker, copyBuffered, task, etlCopyBroken,
                                         reDeleteOnFallback && !deleteCommitted);
                                 if (attempted) {
                                     if (ok) {
@@ -682,6 +683,7 @@ public class EtlRunner {
                             lobTracker.releaseAll();
                             rowsWritten += pending;
                             pending = 0;
+                            copyBytes = 0L;
                             long nowMs = System.currentTimeMillis();
                             if (nowMs - lastProgressAt >= 1000L) {
                                 lastProgressAt = nowMs;
@@ -704,7 +706,7 @@ public class EtlRunner {
                         } else if (pgCopyEtl) {
                             flushEtlCopySegment(target, etlCopySql, targetName, insert,
                                     writeTypes, writeBlobFlags, targetDialect, lobTracker,
-                                    copyLines, copyBuffered, task, etlCopyBroken,
+                                    copyBuffered, task, etlCopyBroken,
                                     reDeleteOnFallback && !deleteCommitted);
                         } else if (mssqlBulkEtl) {
                             flushEtlBulkSegment(target, targetName, writeColumns,
@@ -1444,7 +1446,7 @@ public class EtlRunner {
                                         PreparedStatement insert,
                                         List<Integer> writeTypes, boolean[] writeBlobFlags,
                                         SqlDialect targetDialect, LobBinder.Tracker lobTracker,
-                                        List<byte[]> lines, List<Object[]> buffered,
+                                        List<Object[]> buffered,
                                         com.qqmu.jync.model.EtlTask task, boolean copyBroken,
                                         boolean reDeleteOnFallback)
             throws SQLException {
@@ -1454,8 +1456,12 @@ public class EtlRunner {
         // re-insert already-copied rows.
         try {
             if (!copyBroken) {
-                try {
-                    PgCopyBridge.copyInCsv(target, copySql, lines);
+                try (PgCopyBridge.CopyStream copy = PgCopyBridge.openCsv(target, copySql)) {
+                    for (Object[] row : buffered) {
+                        byte[] line = PgCopyRenderer.renderRow(row, writeTypes);
+                        copy.write(line, 0, line.length);
+                    }
+                    copy.end();
                     return true;
                 } catch (Exception e) {
                     log.warn("ETL task {} PG COPY segment failed; replaying {} buffered row(s) "
@@ -1480,9 +1486,23 @@ public class EtlRunner {
             insert.executeBatch();
             return false;
         } finally {
-            lines.clear();
             buffered.clear();
         }
+    }
+
+    /** Rough heap estimate of one buffered ETL row, used only to bound a COPY segment. */
+    private static long etlCopyRowBytes(Object[] row) {
+        long bytes = 16L;
+        for (Object value : row) {
+            if (value instanceof byte[] binary) {
+                bytes += binary.length;
+            } else if (value instanceof CharSequence text) {
+                bytes += 2L * text.length();
+            } else if (value != null) {
+                bytes += 8L;
+            }
+        }
+        return bytes;
     }
 
     /**

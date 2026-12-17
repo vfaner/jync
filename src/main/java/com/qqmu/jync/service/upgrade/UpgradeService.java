@@ -6,6 +6,10 @@ import java.io.OutputStream;
 import java.lang.management.ManagementFactory;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
+import java.net.http.HttpTimeoutException;
 import java.net.URL;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -91,7 +95,7 @@ public class UpgradeService {
     /** Delay before the JVM exits after the helper script was launched. */
     static final long EXIT_DELAY_MS = 3_000L;
 
-    public enum Phase { IDLE, DOWNLOADING, READY, FAILED, RESTARTING }
+    public enum Phase { IDLE, CHECKING, DOWNLOADING, READY, FAILED, RESTARTING }
 
     /**
      * A message that has not been resolved yet: the key plus the arguments to substitute.
@@ -350,6 +354,7 @@ public class UpgradeService {
             throw new IllegalStateException(text("error.upgrade.busy"));
         }
         boolean handedOff = false;
+        Status previousStatus = status;
         try {
             // One upgrade at a time includes the installed-but-not-yet-restarted window: the
             // JVM is still running the previous jar from memory while jync.jar on disk is the
@@ -367,9 +372,17 @@ public class UpgradeService {
                 throw new IllegalStateException(text("error.upgrade.unknownSource", sourceName));
             }
             Path jar = requireJarFile();
-
+            // Publish the checking phase before the synchronous feed request so a poller
+            // opened during the click can show progress instead of an apparently frozen page.
+            status = new Status(Phase.CHECKING, new Localized("upgrade.checking",
+                    source.displayName()), null, source.name(), 0, 0);
             Release release;
             try {
+                if (source == Source.SITE && officialManifest != null) {
+                    // Explicit upgrade click: bypass a short-lived negative cache left by a
+                    // background update check that happened while the network was down.
+                    officialManifest.refreshChecked();
+                }
                 release = feed.latestFrom(source);
             } catch (ReleaseFeed.RateLimitedException e) {
                 // The mirror is fine; it is refusing anonymous calls. Quoting "403" would send
@@ -381,7 +394,7 @@ public class UpgradeService {
                 return;
             } catch (Exception e) {
                 log.warn("Upgrade: release lookup on {} failed", source, e);
-                status = failed(new Localized("upgrade.lookupFailed.detail", describe(e)));
+                status = failed(lookupFailure(source, e));
                 return;
             }
             if (release == null) {
@@ -419,6 +432,11 @@ public class UpgradeService {
             handedOff = true; // the worker's finally block now owns the busy flag
         } finally {
             if (!handedOff) {
+                // Synchronous refusals (already latest, no asset, unknown source) must not
+                // leave the status stuck in CHECKING: the 409 response carries the reason.
+                if (status.phase() == Phase.CHECKING) {
+                    status = previousStatus;
+                }
                 busy.set(false);
             }
         }
@@ -638,7 +656,7 @@ public class UpgradeService {
         } catch (Exception e) {
             log.warn("Upgrade to {} failed", target, e);
             deleteQuietly(part);
-            status = failed(failureText(e));
+            status = failed(failureText(source, e));
         } finally {
             busy.set(false);
         }
@@ -852,10 +870,70 @@ public class UpgradeService {
      * A failed check already says what went wrong; anything else is an exception from somewhere
      * else, so its own detail becomes the argument rather than the whole set of wording.
      */
-    private static Localized failureText(Exception e) {
-        return e instanceof LocalizedFailure f
-                ? f.message()
-                : new Localized("upgrade.failed.detail", describe(e));
+    private static Localized failureText(Source source, Exception e) {
+        if (e instanceof LocalizedFailure f) {
+            return f.message();
+        }
+        String who = source == null ? "download source" : source.displayName();
+        if (isTimeout(e)) {
+            return new Localized("upgrade.failed.timeout", who);
+        }
+        if (isNetworkFailure(e)) {
+            return new Localized("upgrade.failed.network", who, describe(e));
+        }
+        return new Localized("upgrade.failed.detail", describe(e));
+    }
+
+    private static Localized lookupFailure(Source source, Exception e) {
+        if (isTimeout(e)) {
+            return new Localized("upgrade.lookupFailed.timeout", source.displayName());
+        }
+        if (isNetworkFailure(e)) {
+            return new Localized("upgrade.lookupFailed.network", source.displayName(),
+                    describe(e));
+        }
+        return new Localized("upgrade.lookupFailed.detail",
+                source.displayName() + ": " + describe(e));
+    }
+
+    private static boolean isTimeout(Throwable failure) {
+        for (Throwable c = failure; c != null; c = c.getCause() == c ? null : c.getCause()) {
+            if (c instanceof HttpTimeoutException || c instanceof SocketTimeoutException) {
+                return true;
+            }
+            String message = c.getMessage();
+            if (message != null) {
+                String lower = message.toLowerCase(java.util.Locale.ROOT);
+                if (lower.contains("timed out") || lower.contains("timeout")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isNetworkFailure(Throwable failure) {
+        for (Throwable c = failure; c != null; c = c.getCause() == c ? null : c.getCause()) {
+            if (c instanceof UnknownHostException || c instanceof ConnectException
+                    || c instanceof javax.net.ssl.SSLHandshakeException) {
+                return true;
+            }
+            String name = c.getClass().getName();
+            if (name.endsWith("UnknownHostException") || name.endsWith("ConnectException")
+                    || name.endsWith("SSLHandshakeException")) {
+                return true;
+            }
+            String message = c.getMessage();
+            if (message != null) {
+                String lower = message.toLowerCase(java.util.Locale.ROOT);
+                if (lower.contains("connection refused") || lower.contains("failed to connect")
+                        || lower.contains("network is unreachable")
+                        || lower.contains("no route to host")) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static String describe(Exception e) {

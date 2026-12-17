@@ -533,7 +533,38 @@ public class EtlTaskService {
         return execute(id, trigger, null);
     }
 
+    /** Workflow-run scoped pools; null outside a workflow node execution. */
+    private static final ThreadLocal<EtlConnectionProvider> SCOPED_CONNECTIONS =
+            new ThreadLocal<>();
+
+    static void runWithScopedConnections(EtlConnectionProvider connections, Runnable action) {
+        EtlConnectionProvider previous = SCOPED_CONNECTIONS.get();
+        SCOPED_CONNECTIONS.set(connections);
+        try {
+            action.run();
+        } finally {
+            if (previous == null) {
+                SCOPED_CONNECTIONS.remove();
+            } else {
+                SCOPED_CONNECTIONS.set(previous);
+            }
+        }
+    }
+
+    /** Opens a run-scoped connection provider; the workflow coordinator closes it at run end. */
+    EtlConnections openConnections() {
+        return new EtlConnections(dataSourceManager);
+    }
+
+    EtlConnections openConnections(int maxPoolSize) {
+        return new EtlConnections(dataSourceManager, maxPoolSize);
+    }
+
     private EtlRunResult execute(Long id, EtlRunTrigger trigger, EtlRunControl.Handle control) {
+        EtlConnectionProvider scoped = SCOPED_CONNECTIONS.get();
+        if (scoped != null) {
+            return executeWithin(id, scoped, trigger, null, control);
+        }
         try (EtlConnections connections = new EtlConnections(dataSourceManager)) {
             return executeWithin(id, connections, trigger, null, control);
         }

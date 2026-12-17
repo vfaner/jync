@@ -110,14 +110,24 @@ public class EtlWorkflowNodeActions {
      */
     public ScriptResult runScript(EtlWorkflowNode node, Long nodeRunId,
                                   com.qqmu.jync.model.EtlWorkflow workflow) throws SQLException {
+        return runScript(node, nodeRunId, workflow, null);
+    }
+
+    /** Uses {@code sharedConnections} when supplied by the workflow run; null opens its own. */
+    public ScriptResult runScript(EtlWorkflowNode node, Long nodeRunId,
+                                  com.qqmu.jync.model.EtlWorkflow workflow,
+                                  EtlConnectionProvider sharedConnections) throws SQLException {
         if (featureSwitches != null && !featureSwitches.scriptEnabled()) {
             throw new IllegalStateException("error.etl.workflow.script.disabled");
         }
         DatabaseConfig config = scriptConnection(node);
         requireOwnerMayUse(config, workflow);
         long startedAt = System.nanoTime();
-        try (EtlConnections connections = new EtlConnections(dataSourceManager);
-             Connection connection = connections.open(config);
+        EtlConnections owned = sharedConnections == null
+                ? new EtlConnections(dataSourceManager) : null;
+        EtlConnectionProvider provider = sharedConnections != null
+                ? sharedConnections : owned;
+        try (Connection connection = provider.open(config);
              Statement statement = connection.createStatement()) {
             if (scriptTimeoutSeconds > 0) {
                 statement.setQueryTimeout(scriptTimeoutSeconds);
@@ -168,6 +178,10 @@ public class EtlWorkflowNodeActions {
                 if (nodeRunId != null) {
                     running.remove(nodeRunId);
                 }
+            }
+        } finally {
+            if (owned != null) {
+                owned.close();
             }
         }
     }

@@ -205,9 +205,17 @@ public class DataSourceManager {
      * try-with-resources.
      */
     public HikariDataSource createTransientDataSource(DatabaseConfig config) {
+        return createTransientDataSource(config, 2);
+    }
+
+    /**
+     * Short-lived pool with an explicit ceiling for callers that run several operations
+     * concurrently on one connection (workflow nodes, ETL batch members).
+     */
+    public HikariDataSource createTransientDataSource(DatabaseConfig config, int poolSize) {
         Objects.requireNonNull(config, "config");
         rejectNativeMongo(config);
-        return createDataSource(config, 2);
+        return createDataSource(config, Math.max(2, poolSize));
     }
 
     /**

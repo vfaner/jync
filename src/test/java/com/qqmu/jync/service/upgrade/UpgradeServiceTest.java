@@ -640,6 +640,54 @@ class UpgradeServiceTest {
     }
 
     @Test
+    void checkingPhaseIsVisibleWhileTheReleaseLookupIsInFlight() throws Exception {
+        ScriptedDownloader downloader = new ScriptedDownloader();
+        downloader.blob = makeFatJar("new");
+        feed.release = release(Source.SITE, "v1.8.0", (long) downloader.blob.length);
+        feed.entered = new CountDownLatch(1);
+        feed.releaseLatch = new CountDownLatch(1);
+        UpgradeService svc = service("1.7.2", downloader);
+
+        Thread starter = new Thread(() -> {
+            try {
+                svc.start("SITE");
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+        starter.start();
+        assertThat(feed.entered.await(5, TimeUnit.SECONDS)).isTrue();
+        Status checking = svc.status();
+        assertThat(checking.phase()).isEqualTo(UpgradeService.Phase.CHECKING);
+        assertThat(checking.message().key()).isEqualTo("upgrade.checking");
+        assertThat(checking.message().args()).containsExactly("Official Site");
+        assertThat(checking.source()).isEqualTo("SITE");
+
+        feed.releaseLatch.countDown();
+        starter.join(5_000);
+        assertThat(starter.isAlive()).isFalse();
+        awaitPhase(svc, UpgradeService.Phase.READY);
+    }
+
+    @Test
+    void lookupTimeoutAndNetworkFailuresAreClassifiedForTheOperator() throws Exception {
+        ScriptedDownloader downloader = new ScriptedDownloader();
+        feed.failure = new java.net.http.HttpTimeoutException("request timed out");
+        UpgradeService svc = service("1.7.2", downloader);
+        svc.start("GITHUB");
+        awaitPhase(svc, UpgradeService.Phase.FAILED);
+        assertThat(svc.status().message().key()).isEqualTo("upgrade.lookupFailed.timeout");
+        assertThat(svc.status().message().args()).containsExactly("GitHub");
+
+        feed.failure = new java.net.UnknownHostException("api.github.com");
+        UpgradeService network = service("1.7.2", downloader);
+        network.start("GITHUB");
+        awaitPhase(network, UpgradeService.Phase.FAILED);
+        assertThat(network.status().message().key()).isEqualTo("upgrade.lookupFailed.network");
+        assertThat(network.status().message().args()[0]).isEqualTo("GitHub");
+    }
+
+    @Test
     void explicitSourceFailureIsReportedNotRerouted() throws Exception {
         ScriptedDownloader downloader = new ScriptedDownloader();
         feed.failure = new RuntimeException("gitee blocked");
@@ -1294,9 +1342,15 @@ class UpgradeServiceTest {
         /** Answers byTagFrom: the OTHER mirror's release for cross-checking a digest. */
         Release otherByTag;
         Exception otherByTagFailure;
+        CountDownLatch entered;
+        CountDownLatch releaseLatch;
 
         @Override
         public Release latestFrom(Source source) throws Exception {
+            if (entered != null) {
+                entered.countDown();
+                releaseLatch.await(10, TimeUnit.SECONDS);
+            }
             if (failure != null) {
                 throw failure;
             }

@@ -609,21 +609,21 @@ docker compose up -d</pre>
                     <input type="radio" name="upgrade-source" value="SITE" checked>
                     <span class="role-text">
                         <strong th:text="#{settings.upgradeSourceSite}">Official site</strong>
-                        <span class="help" th:text="#{settings.upgradeSourceSiteHelp}">Direct from jync.qqmu.com</span>
+                        <span class="help" th:text="#{settings.upgradeSourceSiteHelp}">Direct from jync.qqmu.com · SHA-256 and size verified</span>
                     </span>
                 </label>
                 <label class="role-pick">
                     <input type="radio" name="upgrade-source" value="GITEE">
                     <span class="role-text">
                         <strong th:text="#{settings.upgradeSourceGitee}">Gitee</strong>
-                        <span class="help" th:text="#{settings.upgradeSourceGiteeHelp}">China mirror (API may rate-limit)</span>
+                        <span class="help" th:text="#{settings.upgradeSourceGiteeHelp}">Gitee release (anonymous API may rate-limit)</span>
                     </span>
                 </label>
                 <label class="role-pick">
                     <input type="radio" name="upgrade-source" value="GITHUB">
                     <span class="role-text">
                         <strong th:text="#{settings.upgradeSourceGithub}">GitHub</strong>
-                        <span class="help" th:text="#{settings.upgradeSourceGithubHelp}">Faster elsewhere</span>
+                        <span class="help" th:text="#{settings.upgradeSourceGithubHelp}">Official GitHub release</span>
                     </span>
                 </label>
             </div>

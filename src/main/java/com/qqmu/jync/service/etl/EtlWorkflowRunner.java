@@ -561,6 +561,8 @@ public class EtlWorkflowRunner {
         boolean leaseLost = false;
         List<EtlWorkflowNodeRun> state = null;
         Map<Long, CompletableFuture<Void>> futures = new LinkedHashMap<>();
+        EtlConnections workflowConnections = taskService == null ? null
+                : taskService.openConnections(MAX_IN_FLIGHT_NODES);
         try {
             EtlWorkflowRun run = runs.findById(runId).orElse(null);
             if (run == null) {
@@ -676,9 +678,9 @@ public class EtlWorkflowRunner {
                                 }
                                 futures.put(nodeRun.getNodeId(),
                                         CompletableFuture.runAsync(
-                                                () -> executeNode(nodeRun, definition,
+                                                () -> executeWorkflowNode(nodeRun, definition,
                                                         workflowId, retries, byNode,
-                                                        predecessorIds),
+                                                        predecessorIds, workflowConnections),
                                                 nodeExecutor));
                                 submitted = true;
                             } catch (java.util.concurrent.RejectedExecutionException e) {
@@ -841,6 +843,9 @@ public class EtlWorkflowRunner {
             }
             finish(runId, canceled, true);
         } finally {
+            if (workflowConnections != null) {
+                workflowConnections.close();
+            }
             // Releasing must not depend on the run row still being readable: a concurrent
             // delete or a metadata hiccup would otherwise leak the lease forever.
             active.remove(workflowId, runId);
@@ -865,10 +870,26 @@ public class EtlWorkflowRunner {
         };
     }
 
+    private void executeWorkflowNode(EtlWorkflowNodeRun nodeRun, EtlWorkflowNode definition,
+                                     Long workflowId, int retryLimit,
+                                     Map<Long, EtlWorkflowNodeRun> byNode,
+                                     Map<Long, List<Long>> predecessorIds,
+                                     EtlConnectionProvider connections) {
+        if (connections == null) {
+            executeNode(nodeRun, definition, workflowId, retryLimit, byNode, predecessorIds,
+                    null);
+        } else {
+            EtlTaskService.runWithScopedConnections(connections,
+                    () -> executeNode(nodeRun, definition, workflowId, retryLimit, byNode,
+                            predecessorIds, connections));
+        }
+    }
+
     private void executeNode(EtlWorkflowNodeRun nodeRun, EtlWorkflowNode definition,
                              Long workflowId, int retryLimit,
                              Map<Long, EtlWorkflowNodeRun> byNode,
-                             Map<Long, List<Long>> predecessorIds) {
+                             Map<Long, List<Long>> predecessorIds,
+                             EtlConnectionProvider connections) {
         // A node already queued on the executor must not start after the workflow lease was
         // taken over by another node, nor after a cancel.
         if (guard.isLeaseLost(workflowKey(workflowId))) {
@@ -974,9 +995,11 @@ public class EtlWorkflowRunner {
                         // The ownership re-check inside runScript needs the current owner
                         // and role, so the row is re-read rather than trusted from start().
                         EtlWorkflow scriptWorkflow = workflows.findById(workflowId).orElse(null);
-                        EtlWorkflowNodeActions.ScriptResult result =
-                                requireActions().runScript(definition, nodeRun.getId(),
-                                        scriptWorkflow);
+                        EtlWorkflowNodeActions.ScriptResult result = connections == null
+                                ? requireActions().runScript(definition, nodeRun.getId(),
+                                        scriptWorkflow)
+                                : requireActions().runScript(definition, nodeRun.getId(),
+                                        scriptWorkflow, connections);
                         // The monitor localizes this; a negative count means the driver
                         // reported none (DDL), and the view then shows the time alone.
                         nodeRun.setDetail("wf.node.script.result:" + result.updateCount()

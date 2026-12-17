@@ -479,10 +479,16 @@
     var actionsReady = modal.querySelector('[data-role="upgrade-actions-ready"]');
     var actionsRestarting = modal.querySelector('[data-role="upgrade-actions-restarting"]');
     var startBtn = modal.querySelector('[data-role="upgrade-start"]');
+    var startLabel = startBtn ? startBtn.querySelector('span') : null;
+    var startLabelIdle = startLabel ? startLabel.textContent : '';
     var restartBtn = modal.querySelector('[data-role="upgrade-restart"]');
     var readyBadge = document.getElementById('upgrade-ready-badge');
 
     var pollTimer = null;
+    // The POST /start call performs a remote release lookup synchronously, so polling
+    // starts immediately and this flag keeps the button/message in a visible busy state
+    // until the request settles (including when the very first status is still IDLE).
+    var startPending = false;
     // 最近一次服务端阶段：弹窗被关/标签页隐藏时停轮询，重新打开或回到前台时
     // 只有仍在 DOWNLOADING 才恢复。
     var lastPhase = null;
@@ -542,16 +548,22 @@
       var phase = s.phase;
       lastPhase = phase;
       var downloading = phase === 'DOWNLOADING';
+      var checking = phase === 'CHECKING'
+          || (startPending && (phase === 'IDLE' || phase === 'FAILED'));
+      var busy = downloading || checking || startPending;
       show(progressBox, downloading);
-      show(sourceGroup, !downloading && phase !== 'READY' && phase !== 'RESTARTING');
+      show(sourceGroup, !downloading && phase !== 'READY' && phase !== 'RESTARTING'
+          && !checking);
       show(actionsIdle, phase === 'IDLE' || phase === 'FAILED');
       show(actionsReady, phase === 'READY');
       show(actionsRestarting, phase === 'RESTARTING');
       show(restartWarn, phase === 'READY');
       // 下载中进度条自己说话；其余阶段有 message 就展示（失败原因/就绪提示/重启中）
-      var showMsg = !!s.message && !downloading;
+      var msg = s.message;
+      if (!msg && checking) msg = t('msg.upgrade.checking');
+      var showMsg = !!msg && !downloading;
       show(messageBox, showMsg);
-      if (showMsg) messageText.textContent = s.message;
+      if (showMsg) messageText.textContent = msg;
 
       if (downloading) {
         var total = s.bytesTotal || 0;
@@ -570,9 +582,11 @@
             ? mb(read) + ' / ' + mb(total) + ' · ' + Math.min(100, Math.floor(read * 100 / total)) + '%'
             : mb(read);
         }
-        if (startBtn) startBtn.disabled = true;
-      } else {
-        if (startBtn) startBtn.disabled = false;
+      }
+      if (startBtn) startBtn.disabled = busy;
+      if (startLabel) {
+        startLabel.textContent = downloading ? t('msg.upgrade.downloading')
+            : (checking || startPending) ? t('msg.upgrade.checking') : startLabelIdle;
       }
       if (readyBadge) readyBadge.hidden = phase !== 'READY';
     }
@@ -581,10 +595,12 @@
     function pollOnce() {
       if (pollInFlight) { return; }
       pollInFlight = true;
-      getJson(statusUrl).then(function (s) {
+      getJson(statusUrl, 8000).then(function (s) {
         if (!s || s.success === false) { stopPolling(); return; } // 会话过期等兜底载荷
         render(s);
-        if (s.phase !== 'DOWNLOADING') stopPolling();
+        var keep = s.phase === 'DOWNLOADING' || s.phase === 'CHECKING'
+            || (startPending && s.phase === 'IDLE');
+        if (!keep) stopPolling();
       }).catch(function () {
         // A transient status failure must not leave the guard stuck forever.
       }).then(function () { pollInFlight = false; });
@@ -603,7 +619,7 @@
     });
     document.querySelectorAll('[data-open-modal="' + modal.id + '"]').forEach(function (el) {
       el.addEventListener('click', function () {
-        if (lastPhase === 'DOWNLOADING') { startPolling(); }
+        if (lastPhase === 'DOWNLOADING' || lastPhase === 'CHECKING') { startPolling(); }
       });
     });
     document.addEventListener('keydown', function (e) {
@@ -612,17 +628,20 @@
     document.addEventListener('visibilitychange', function () {
       if (document.hidden) {
         stopPolling();
-      } else if (lastPhase === 'DOWNLOADING' && modal.classList.contains('open')) {
+      } else if ((lastPhase === 'DOWNLOADING' || lastPhase === 'CHECKING')
+          && modal.classList.contains('open')) {
         startPolling();
       }
     });
 
     function fail(text) {
+      startPending = false;
       if (messageText) messageText.textContent = text;
       show(messageBox, true);
       show(actionsIdle, true);
       show(progressBox, false);
       if (startBtn) startBtn.disabled = false;
+      if (startLabel) startLabel.textContent = startLabelIdle;
     }
 
     /**
@@ -699,18 +718,32 @@
     }
 
     if (startBtn) startBtn.addEventListener('click', function () {
+      var source = selectedSource();
+      startPending = true;
       startBtn.disabled = true;
-      postJson(startUrl + '?source=' + encodeURIComponent(selectedSource()))
+      if (startLabel) startLabel.textContent = t('msg.upgrade.checking');
+      show(messageBox, true);
+      if (messageText) messageText.textContent = t('msg.upgrade.checking');
+      // The server publishes CHECKING before its synchronous feed request; poll right
+      // away so the wait is visible even before the POST response arrives.
+      startPolling();
+      postJson(startUrl + '?source=' + encodeURIComponent(source), undefined, false, 15000)
         .then(function (p) {
           if (p && p.success) {
+            startPending = false;
             show(messageBox, false);
             startPolling();
           } else {
             // 409 拒绝（已有任务进行中/已是最新/非 jar 运行…）：message 是原文，t() 原样兜底
+            stopPolling();
             fail(t(p && p.message ? p.message : 'error.unexpected'));
           }
         })
-        .catch(function (err) { fail(describeError(err)); });
+        .catch(function (err) {
+          stopPolling();
+          var timedOut = err && (err.name === 'AbortError' || err.name === 'TimeoutError');
+          fail(timedOut ? t('msg.upgrade.requestTimeout') : describeError(err));
+        });
     });
 
     if (restartBtn) restartBtn.addEventListener('click', function () {
@@ -730,12 +763,12 @@
 
     // 进页面先对一次表：READY（marker 恢复）或 DOWNLOADING（刷新前就在下）直接把弹窗
     // 拉到用户面前 —— 这两种状态都需要用户做一个决定，不该藏在按钮后面。
-    getJson(statusUrl).then(function (s) {
+    getJson(statusUrl, 8000).then(function (s) {
       if (!s || s.success === false) return;
       render(s);
-      if (s.phase === 'DOWNLOADING') startPolling();
+      if (s.phase === 'DOWNLOADING' || s.phase === 'CHECKING') startPolling();
       if (s.phase === 'RESTARTING') watchForRestart(); // 重启途中手动刷新了页面
-      if (s.phase === 'READY' || s.phase === 'DOWNLOADING') {
+      if (s.phase === 'READY' || s.phase === 'DOWNLOADING' || s.phase === 'CHECKING') {
         // 两个弹窗不叠：升级状态更急，收掉可能已经打开的「发现新版本」
         setModalOpen('update-available-modal', false);
         updatePromptVersion = null;

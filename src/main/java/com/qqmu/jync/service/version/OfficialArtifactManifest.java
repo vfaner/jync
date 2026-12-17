@@ -84,6 +84,27 @@ public class OfficialArtifactManifest {
         return fetched;
     }
 
+    /**
+     * Ignores both positive and negative cache entries. Used when an administrator explicitly
+     * clicks upgrade: a recent failed background check must not turn the retry into an
+     * instant stale failure.
+     */
+    public Manifest refresh() {
+        Manifest fetched = fetch();
+        cached = new CachedManifest(fetched, System.currentTimeMillis());
+        return fetched;
+    }
+
+    /**
+     * Like {@link #refresh()} but lets the caller tell a timeout/network failure from a
+     * malformed manifest, so an explicit in-app upgrade can report the real reason.
+     */
+    public Manifest refreshChecked() throws Exception {
+        Manifest fetched = fetchChecked();
+        cached = new CachedManifest(fetched, System.currentTimeMillis());
+        return fetched;
+    }
+
     /** SHA-256 for the published jar of {@code version}, or null when unavailable. */
     public String sha256(String version) {
         String wanted = normalizeVersion(version);
@@ -97,30 +118,40 @@ public class OfficialArtifactManifest {
 
     private Manifest fetch() {
         try {
-            HttpRequest request = HttpRequest.newBuilder(URI.create(OFFICIAL_ARTIFACT_URL))
-                    .timeout(timeout)
-                    .header("User-Agent", "jync-update-check")
-                    .GET()
-                    .build();
-            HttpResponse<InputStream> response =
-                    http.send(request, HttpResponse.BodyHandlers.ofInputStream());
-            if (response.statusCode() != 200) {
-                closeQuietly(response.body());
-                return null;
-            }
-            String body;
-            try (InputStream in = response.body()) {
-                byte[] bytes = in.readNBytes(MAX_BODY_BYTES + 1);
-                if (bytes.length > MAX_BODY_BYTES) {
-                    return null;
-                }
-                body = new String(bytes, StandardCharsets.UTF_8);
-            }
-            return parseManifest(body);
+            return fetchChecked();
         } catch (Exception e) {
             log.debug("Official artifact manifest fetch failed: {}", e.toString());
             return null;
         }
+    }
+
+    private Manifest fetchChecked() throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(OFFICIAL_ARTIFACT_URL))
+                .timeout(timeout)
+                .header("User-Agent", "jync-update-check")
+                .GET()
+                .build();
+        HttpResponse<InputStream> response =
+                http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+        if (response.statusCode() != 200) {
+            closeQuietly(response.body());
+            throw new java.io.IOException("Official site manifest HTTP "
+                    + response.statusCode());
+        }
+        String body;
+        try (InputStream in = response.body()) {
+            byte[] bytes = in.readNBytes(MAX_BODY_BYTES + 1);
+            if (bytes.length > MAX_BODY_BYTES) {
+                throw new java.io.IOException("Official site manifest is larger than "
+                        + MAX_BODY_BYTES + " bytes");
+            }
+            body = new String(bytes, StandardCharsets.UTF_8);
+        }
+        Manifest manifest = parseManifest(body);
+        if (manifest == null) {
+            throw new java.io.IOException("Official site manifest is malformed");
+        }
+        return manifest;
     }
 
     private static void closeQuietly(InputStream in) {

@@ -253,7 +253,7 @@ public class ConfigImportService {
             db.setName(dto.name() == null ? null : dto.name().trim());
             db.setType(dto.type());
             db.setDialectFamily(dto.dialectFamily());
-            db.setRole(dto.role());
+            db.setRole(dto.role() == null ? ConnectionRole.SOURCE : dto.role());
             db.setHost(dto.host());
             db.setPort(dto.port());
             db.setDatabaseName(dto.databaseName());
@@ -266,6 +266,13 @@ public class ConfigImportService {
             db.setCustomDriver(dto.customDriver());
             db.setCustomJarPath(dto.customJarPath());
             db.setExtraParams(dto.extraParams());
+            if (db.getType() != DatabaseType.CUSTOM) {
+                db.setDialectFamily(null);
+            }
+            if (db.getType() == DatabaseType.MONGODB_NATIVE) {
+                db.setCustomDriver(null);
+                db.setCustomJarPath(null);
+            }
             Integer poolSize = dto.poolSize();
             db.setPoolSize(poolSize == null || poolSize <= 0 ? null
                     : Math.max(2, Math.min(100, poolSize)));

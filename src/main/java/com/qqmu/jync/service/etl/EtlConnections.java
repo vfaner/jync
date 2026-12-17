@@ -2,8 +2,8 @@ package com.qqmu.jync.service.etl;
 
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.service.connection.DataSourceManager;
@@ -18,21 +18,25 @@ import com.zaxxer.hikari.HikariDataSource;
 public final class EtlConnections implements EtlConnectionProvider, AutoCloseable {
 
     private final DataSourceManager dataSourceManager;
-    private final Map<Long, HikariDataSource> pools = new HashMap<>();
+    private final int maxPoolSize;
+    private final Map<Long, HikariDataSource> pools = new ConcurrentHashMap<>();
 
     public EtlConnections(DataSourceManager dataSourceManager) {
+        this(dataSourceManager, 2);
+    }
+
+    EtlConnections(DataSourceManager dataSourceManager, int maxPoolSize) {
         this.dataSourceManager = dataSourceManager;
+        this.maxPoolSize = Math.max(2, maxPoolSize);
     }
 
     @Override
     public Connection open(DatabaseConfig config) throws SQLException {
         Long key = config.getId() != null
                 ? config.getId() : (long) System.identityHashCode(config);
-        HikariDataSource pool = pools.get(key);
-        if (pool == null) {
-            pool = dataSourceManager.createTransientDataSource(config);
-            pools.put(key, pool);
-        }
+        HikariDataSource pool = pools.computeIfAbsent(key, ignored -> maxPoolSize == 2
+                ? dataSourceManager.createTransientDataSource(config)
+                : dataSourceManager.createTransientDataSource(config, maxPoolSize));
         return pool.getConnection();
     }
 
