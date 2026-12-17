@@ -17,6 +17,20 @@ class SupportKnowledgeBaseTest {
     }
 
     @Test
+    void partialTableSelectionKnowledgeIsRetrievableInBothLanguages() {
+        assertThat(kb.search("zh", "只同步部分表 MySQL binlog 未勾选表 实例级", 3))
+                .anySatisfy(hit -> {
+                    assertThat(hit.title()).isEqualTo("MySQL CDC 前提");
+                    assertThat(hit.body()).contains("未勾选表").contains("binlog_transaction_compression");
+                });
+        assertThat(kb.search("en", "partial table selection MySQL binlog unselected tables", 3))
+                .anySatisfy(hit -> {
+                    assertThat(hit.title()).isEqualTo("MySQL CDC prerequisites");
+                    assertThat(hit.body()).contains("Partial table selection");
+                });
+    }
+
+    @Test
     void englishQueryFindsTheEtlSection() {
         var hits = kb.search("en", "ETL variables month", 3);
         assertThat(hits).isNotEmpty();

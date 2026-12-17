@@ -226,7 +226,7 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 - sync.batch-size：默认 500，增量轮询与 CDC 回放的 JDBC 批次行数。
 - sync.fetch-size：默认 1000，增量读取的结果集批量。
 - sync.cdc.logminer.batch-size：默认 10000，LogMiner 单批行数。
-- Oracle/达梦 LogMiner 慢：查询已按项目 schema（及显式选表，最多 900 张）下推 `SEG_OWNER`/`TABLE_NAME` 过滤，不再把整库/整个 CDB 的无关变更拉到 JVM 再丢弃；`CURRENT_SCN` 未超过位点时不启动 LogMiner 会话（只做轻量查询）。仍慢先查：共享库无关表/PDB（显式选表或直连该 PDB 服务）、超长未提交事务把文件发现下界拉回很早、归档文件过多。LogMiner 单线程解析 redo，源库 CPU 高时任务侧无法绕过；可改轮询（需游标列，不捕获 DELETE）或拆任务。Oracle 无免许可原生逻辑复制替代：GoldenGate/XStream 需 License，Debezium/Flink CDC 底层仍是 LogMiner/XStream。
+- Oracle/达梦 LogMiner 慢：查询已按项目 schema（及显式选表，最多 900 张）下推 `SEG_OWNER`/`TABLE_NAME` 过滤，超过 900 张时由会话在读取 `SQL_REDO`/合并续片前跳过未选表，不再把整库/整个 CDB 的无关变更拉到 JVM 再丢弃；`CURRENT_SCN` 未超过位点时不启动 LogMiner 会话（只做轻量查询）。仍慢先查：共享库无关表/PDB（显式选表或直连该 PDB 服务）、超长未提交事务把文件发现下界拉回很早、归档文件过多。LogMiner 单线程解析 redo，源库 CPU 高时任务侧无法绕过；可改轮询（需游标列，不捕获 DELETE）或拆任务。Oracle 无免许可原生逻辑复制替代：GoldenGate/XStream 需 License，Debezium/Flink CDC 底层仍是 LogMiner/XStream。
 - 真空闲休眠：LogMiner 与 SQL Server 默认 1000ms，PostgreSQL 500ms，最低 50ms；MySQL binlog 由服务端推送。
 - sync.cdc.change-window-ms：默认 10000，CDC 变更日志按表聚合窗口，0 关闭。
 - 单个源事务缓冲上限：100 万行 / 512MiB。超限先自动抬升（上限翻倍，最多两次，不超过 min(配置×4, 堆的 25%)，且要求空闲堆覆盖新增缓冲）并从同一位点重放——事务未提交、位点未推进，重放安全；抬升到硬顶或堆不足才按非瞬态失败停车。`sync.cdc.auto-escalate-too-large`（默认 true）可关闭；重启项目回到配置值。CDC 状态卡显示当前生效上限与抬升次数，AI 的 `cdc_status` 工具同样返回 transactionBuffer（配置值/生效值/抬升次数/开关状态）。
@@ -333,6 +333,7 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 ## MySQL CDC 前提
 
 - MySQL 5.7+；log_bin=ON、binlog_format=ROW、binlog_row_image=FULL。若运行中改成 MINIMAL/NOBLOB，Jync 会在行事件处停车并提示改回 FULL，而不是跳过；MySQL 8.0.20+ 的 binlog_transaction_compression（zstd）已支持。
+- 只同步部分表：binlog 是实例级的，未勾选表的事件仍会发送，但 Jync 在反序列化阶段直接跳过（不解码行值、不建行对象）；开启 binlog_transaction_compression=ON 可进一步降低传输量。
 - 账号需 REPLICATION SLAVE 与 REPLICATION CLIENT（MariaDB 10.5 起该权限名为 BINLOG MONITOR）。
 - 任何 MySQL 线协议内核（MariaDB、TiDB、OceanBase、GBase，或声明为 MySQL 的自定义连接）都能
   通过 MySQL 系列校验，但连接测试必须真的解出一条 binlog 事件才算通过。
@@ -358,7 +359,9 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 - 位点是 LSN；复制槽滞留 WAL 超过 4GiB 会在面板告警。
 - 复制槽可能被 PostgreSQL 失效（`wal_status=lost`、`restart_lsn` 为空）：常见于消费者长时间停摆、`max_slot_wal_keep_size` 或磁盘压力、备库提升/恢复。报错 `can no longer get changes from replication slot ... has been invalidated` 表示槽里需要的 WAL 已不可恢复，不能续传；删除旧槽并「重建基线」。新版会在重建时自动删除失效槽，旧版需先手工 `pg_drop_replication_slot('槽名')`。
 - 默认每 `sync.cdc.pg.idle-flush-ms`（30 秒，0 关闭）在空 peek 时把槽推进到捕获的 flush LSN，避免低写入源库的槽无限保留 WAL；槽失效后需重建基线。
-- 原生 PostgreSQL 解码插件默认 `sync.cdc.pg.plugin=auto`：已有复制槽保持原插件（升级不切槽），全新基线优先探测并使用内置 `pgoutput`（临时 publication + pgoutput 槽 + 二进制 peek，校验 CREATE 权限和表所有权），不满足时回退 `test_decoding`；切换插件必须重建基线。`sync.cdc.pg.streaming` 默认开启：仅 pgoutput + 原生 PostgreSQL 走 `START_REPLICATION` 推送，金仓 syslogical_output、openGauss 与 test_decoding 回退自动保持拉取；代理/驱动不支持 replication 协议（如 PgBouncer 启动参数拒绝、pg_hba 拒绝、max_wal_senders 满）时本次运行自动降级为拉取并在状态面板提示。流式空闲上限由 `sync.cdc.pg.streaming-idle-ms`（默认 5 分钟）控制，兼容超大事务提交前源端解码期间无消息推送；自动补列/自动同步新表检查在流式循环内周期执行。
+- 原生 PostgreSQL 解码插件默认 `sync.cdc.pg.plugin=auto`：已有复制槽保持原插件（升级不切槽），全新基线优先探测并使用内置 `pgoutput`（临时 publication + pgoutput 槽 + 二进制 peek，校验 CREATE 权限和表所有权），不满足时回退 `test_decoding`；切换插件必须重建基线。
+- 只同步部分表：`pgoutput` 与金仓 `syslogical_output` 通过 publication 只发布勾选表，由服务端过滤；回退 `test_decoding` 时服务端会解码整库，Jync 在解析列值前按表名跳过未选表。优先给复制账号 publication 权限以使用服务端过滤。
+- `sync.cdc.pg.streaming` 默认开启：仅 pgoutput + 原生 PostgreSQL 走 `START_REPLICATION` 推送，金仓 syslogical_output、openGauss 与 test_decoding 回退自动保持拉取；代理/驱动不支持 replication 协议（如 PgBouncer 启动参数拒绝、pg_hba 拒绝、max_wal_senders 满）时本次运行自动降级为拉取并在状态面板提示。流式空闲上限由 `sync.cdc.pg.streaming-idle-ms`（默认 5 分钟）控制，兼容超大事务提交前源端解码期间无消息推送；自动补列/自动同步新表检查在流式循环内周期执行。
 - PG 系内置扩展对象（例如金仓 `sys_stat_statements`、原生 PG `pg_stat_statements` 的视图/函数）通过 `pg_depend` 扩展归属自动识别，不会出现在可选对象列表，也不会进入结构同步/基线（旧配置里若已勾选会被跳过并标记为不可读，不会触发 DROP）；这些系统对象无需、通常也无法同步到其他数据库。
 - 人大金仓 KingbaseES 自带二进制输出插件 `syslogical_output`（协议等价 pgoutput v1，支持 publication 与 `pg_logical_slot_peek_binary_changes`）。源库为金仓时捕获策略卡显示为「人大金仓逻辑 CDC」，但底层仍复用 PG 逻辑解码引擎；解码插件可选 test_decoding 或 syslogical_output，跟随默认时首次建槽优先探测 syslogical_output，不支持/旧版本回退 test_decoding，已有复制槽保持原插件不会自动切换（切换需重建基线）。金仓目前为拉取读取，不使用 START_REPLICATION 流式；CDC 自检也会按金仓自己的插件验证。金仓 syslogical_output 存在内核缺陷：同一后端连接重复调用 peek 约 9 次会报 `out of relcacheCallbackList slots`；Jync 对金仓 syslogical 使用独立非池化源连接，每 6 次 peek 自动换新后端，避免周期性断开。
 - 大字段（TOAST，通常 >2KB 的 text/bytea/json）在 UPDATE 未变化时，test_decoding 只输出 `unchanged-toast-datum` 占位，逻辑流里没有真实值。Jync 默认（`sync.cdc.pg.partial-lob-update=true`）对直连 JDBC 目标执行「部分列更新」：只写流里有值的列，未变化的大字段保留目标原值；目标没有这一行（UPDATE 影响 0 行）时无法补值，按表计入面板「跳过缺失 LOB 变更」和「含无法还原 LOB 变更的表（跳过数）」，也计入「跳过不支持事件」总数（两个数字不要相加）。INSERT 复用已有 TOAST 值、主键发生变更、fan-out / Redis 目标仍整行跳过并计数；关闭该开关可回到整行跳过。计数从本次 CDC 消费启动开始累计；缺口用单表重载或全量补齐，经常出现可把大字段拆到附表，或该表改用轮询 / 定时全量。
@@ -373,6 +376,7 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 - 账号加入 cdc_Admin / cdc_reader；缺少 VIEW SERVER STATE 时连接自检只能给警告，不阻断。
 - 位点是 LSN；真空闲时默认每 1 秒轮询一次。
 - 捕获实例创建后新增的列不在 `@captured_column_list` 里；Jync 发现变更表缺绑定的列时会停车并提示重建捕获实例，不会静默跳过这张表的全部变更。
+- 只读取勾选表的 capture instance，其他表的捕获实例不会扫描；其他表若被自行开启 CDC 仍会占用 SQL Server 捕获作业资源。
 
 ## 崖山 YStream 前提
 
@@ -385,6 +389,7 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
   位点是权威：服务端 checkpoint 只反映它最近一次周期落盘，不能用来决定从哪继续。
 - 回滚到 savepoint 的行不会出现在流里（服务端解析 redo 时已过滤，23.4.7 实测不发 savepoint 事件）；
   带 chunked LOB 的行无法拼装，会让任务进入停车状态，需排除该表或改用轮询。
+- 服务只对勾选表 `ADD_TABLES` 捕获；取消勾选后残留表由客户端过滤，未选表的 DML/CHUNK/DDL 事件不会阻塞任务，也不更新延迟/活动统计。
 
 ## CDC 位点、租约与多实例
 
@@ -717,12 +722,12 @@ Elasticsearch、MongoDB 外，驱动随包内置。这些厂商需要自备 JDBC
 - 行身份是 `time` + 全部 TAG 列；修改 TAG 等于换一台设备。游标列要手工指定（通常是 TIME 列），
   时间游标看不到旧时间点被覆盖或改写，需要全表比对 / 内容校验。`MAX(time)` 与窗口函数在 2.0.10 可用。
 - TAG 不能为空：空 TAG 无法写入关系型主键，全量装载前会检查和增量逐行检查，失败时报告表名和列名，不会静默漏行。TIMESTAMP / DATE 字段的 SQL NULL 会保留为 NULL，真实的 1970-01-01 零点不会被误清空。
-- STRING 没有长度：TAG 主键列按有界 VARCHAR 映射，所有 TAG 共享 240 字符预算（单 TAG 240，两个各 120）。TAG 超长时读取失败并报告列名和字符数，不截断；非主键 STRING / TEXT 按无界文本读取。
+- STRING 没有长度：TAG 主键列按有界 VARCHAR 映射，所有 TAG 共享 240 字符预算（单 TAG 240，两个各 120；SQL Server NVARCHAR 按 UTF-16 码元计数）。TAG 超长时读取失败并报告列名和字符数，不截断；非主键 STRING / TEXT 按无界文本读取。
 - 类型映射：`STRING` / `TEXT` 为文本，`INT32` → INTEGER，`INT64` → BIGINT，`FLOAT` → REAL，
   `DOUBLE` → DOUBLE，`BOOLEAN` → BOOLEAN，`DATE` → DATE，`TIMESTAMP` → TIMESTAMP，`BLOB` → BLOB；
   未知类型按文本读取。驱动不支持 `getCharacterStream` / `getBinaryStream`，大文本与 `BLOB` 整值读取，超大值注意内存。
 - 驱动拒绝 `setObject(LocalDateTime)` 与 `getObject(idx, LocalDateTime.class)`，时间值按 `Timestamp` 读写；
-  `getCatalog()` 返回产品名而不是库名，默认库来自 `SHOW CURRENT_DATABASE`，主键来自 `DESC` 的 Category。
+  `getCatalog()` 返回产品名而不是库名，默认库来自 `SHOW CURRENT_DATABASE`，主键来自 `DESC` / `information_schema.columns` 的 Category（批量读取优先一次查询 `information_schema.columns`，失败回退逐表 `DESC`）。
 - 只支持毫秒精度：同步 / ETL 会在读取前检查服务端的 `timestamp_precision`（`SHOW VARIABLES`，无 SYSTEM 权限时回退到 `now()` 的时间量级），`us` 或 `ns` 会被拒绝并提示改为 `ms`。
 - 版本基线：服务端与驱动 2.0.10。
 

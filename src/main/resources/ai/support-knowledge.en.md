@@ -303,7 +303,8 @@ multi-instance startups are deduplicated by the execution lease).
 - Slow Oracle/Dameng LogMiner: the V$LOGMNR_CONTENTS query now pushes the project schema
   and explicit table selection (up to 900 tables) down as `SEG_OWNER`/`TABLE_NAME`
   filters instead of fetching every change in the database/CDB and discarding it in Java;
-  a poll whose CURRENT_SCN has not advanced past the anchor skips starting a LogMiner
+  when the selection exceeds 900 tables, the session drops unselected rows before reading or
+  merging SQL_REDO. A poll whose CURRENT_SCN has not advanced past the anchor skips starting a LogMiner
   session entirely (only the light checks run). If still slow, check unrelated tables/PDBs
   on a shared source (select tables explicitly or connect directly to that PDB service),
   very long uncommitted transactions (they pull the file-discovery floor far back), and
@@ -461,6 +462,7 @@ multi-instance startups are deduplicated by the execution lease).
 ## MySQL CDC prerequisites
 
 - MySQL 5.7+; log_bin=ON, binlog_format=ROW, binlog_row_image=FULL. If the source is switched to MINIMAL/NOBLOB while running, Jync parks at the row event and asks for FULL instead of skipping; zstd binlog_transaction_compression (MySQL 8.0.20+) is supported.
+- Partial table selection: binlog is instance-wide, so events for unselected tables are still sent, but Jync discards them during deserialization without decoding row values or allocating row objects; enabling binlog_transaction_compression=ON (MySQL 8.0.20+) reduces traffic further.
 - The account needs REPLICATION SLAVE and REPLICATION CLIENT (named BINLOG MONITOR from MariaDB
   10.5 on).
 - Any MySQL-wire kernel (MariaDB, TiDB, OceanBase, GBase, or a CUSTOM connection declared as MySQL)
@@ -499,7 +501,9 @@ multi-instance startups are deduplicated by the execution lease).
 - The position is the LSN; a replication slot retaining more than 4GiB of WAL raises a panel alert.
 - PostgreSQL can invalidate a slot (`wal_status=lost`, `restart_lsn` NULL) when the consumer is down too long, `max_slot_wal_keep_size` or disk pressure discards its WAL, or a standby promotion/restore loses it. `can no longer get changes from replication slot ... has been invalidated` means the WAL is unrecoverable and the slot cannot resume: drop it and rebuild the baseline. New builds drop the invalid slot during the rebuild; older builds need `pg_drop_replication_slot('<name>')` first.
 - By default every `sync.cdc.pg.idle-flush-ms` (30 s, 0 disables) an empty peek advances the slot to the flush LSN captured just before it, so a low-write source does not retain WAL forever; an invalidated slot still needs a fresh baseline.
-- Native PostgreSQL decoding uses `sync.cdc.pg.plugin=auto` by default: an existing slot keeps its plugin (upgrade never switches it); a fresh baseline probes and prefers built-in `pgoutput` (temporary publication + pgoutput slot + binary peek, checking CREATE and table ownership) and falls back to `test_decoding` when unavailable; switching the plugin requires rebuilding the baseline. `sync.cdc.pg.streaming` is on by default: only pgoutput + native PostgreSQL uses START_REPLICATION push; KingbaseES syslogical_output, openGauss and test_decoding fallbacks stay on pull polling automatically. When the driver/proxy cannot carry the replication protocol (for example PgBouncer rejecting the replication startup parameter, pg_hba refusal, or max_wal_senders exhaustion), the run degrades to pull polling and shows a note on the status panel. `sync.cdc.pg.streaming-idle-ms` (default 5 minutes) bounds an idle stream so a large transaction still being decoded at commit is not mistaken for an idle stream; column auto-add and auto-sync new-table checks run periodically inside the streaming loop.
+- Native PostgreSQL decoding uses `sync.cdc.pg.plugin=auto` by default: an existing slot keeps its plugin (upgrade never switches it); a fresh baseline probes and prefers built-in `pgoutput` (temporary publication + pgoutput slot + binary peek, checking CREATE and table ownership) and falls back to `test_decoding` when unavailable; switching the plugin requires rebuilding the baseline.
+- Partial table selection: `pgoutput` and KingbaseES `syslogical_output` publish only selected tables through a publication (server-side filtering); the `test_decoding` fallback still decodes the whole database, but Jync skips unselected tables by name before parsing column values. Grant the replication account publication permissions to use server-side filtering.
+- `sync.cdc.pg.streaming` is on by default: only pgoutput + native PostgreSQL uses START_REPLICATION push; KingbaseES syslogical_output, openGauss and test_decoding fallbacks stay on pull polling automatically. When the driver/proxy cannot carry the replication protocol (for example PgBouncer rejecting the replication startup parameter, pg_hba refusal, or max_wal_senders exhaustion), the run degrades to pull polling and shows a note on the status panel. `sync.cdc.pg.streaming-idle-ms` (default 5 minutes) bounds an idle stream so a large transaction still being decoded at commit is not mistaken for an idle stream; column auto-add and auto-sync new-table checks run periodically inside the streaming loop.
 - PG-family built-in extension objects (for example KingbaseES `sys_stat_statements` or native PostgreSQL `pg_stat_statements` views/functions) are recognized via `pg_depend` extension membership and excluded from object listings and structure/baseline sync; a legacy selection that still lists them is skipped and marked unreadable (never treated as a source DROP). These system objects cannot normally be recreated on other databases and do not need syncing.
 - KingbaseES ships its own binary output plugin `syslogical_output` (protocol v1 equivalent to pgoutput, supporting publications and `pg_logical_slot_peek_binary_changes`). A KingbaseES source shows the capture strategy as "KingbaseES logical CDC" while reusing the PG logical decoding engine underneath; its decoding plugin can be test_decoding or syslogical_output. With the inherited default, first slot creation probes syslogical_output and falls back to test_decoding when unavailable/older; an existing slot keeps its plugin (switching requires a baseline rebuild). KingbaseES currently uses pull polling and does not use START_REPLICATION streaming; the CDC probe verifies Kingbase's own plugin as well. A KingbaseES syslogical_output kernel defect exhausts relcache callbacks after about nine peek calls on one backend (`out of relcacheCallbackList slots`); Jync uses a dedicated non-pooled source connection for syslogical_output and recycles it every six peeks.
 - A large column (TOASTed, typically text/bytea/json over 2 KB) that an UPDATE did not change is
@@ -527,6 +531,7 @@ multi-instance startups are deduplicated by the execution lease).
 - The account must be in cdc_Admin / cdc_reader; without VIEW SERVER STATE the connection probe
   degrades to a warning instead of failing.
 - The position is the LSN; the consumer polls every 1 second when idle.
+- Only capture instances of selected tables are read; capture instances of other tables are ignored (though tables independently CDC-enabled still consume SQL Server capture job resources).
 
 ## YashanDB YStream prerequisites
 
@@ -542,6 +547,9 @@ multi-instance startups are deduplicated by the execution lease).
 - Rows rolled back to a savepoint never appear in the stream (the server filters them while
   parsing redo; 23.4.7 was measured not to emit savepoint LCRs). A row carrying a chunked LOB
   cannot be assembled and parks the project: exclude that table or switch it to polling.
+- The service captures only selected tables via `ADD_TABLES`; tables left in the service after
+  unselection are filtered client-side, and their DML/CHUNK/DDL events neither block the project
+  nor update activity/lag statistics.
 
 ## CDC positions, leases and multi
 
@@ -1187,7 +1195,7 @@ form; override the driver class on the same card when it differs.
   and column name rather than silently skipping rows. SQL NULL in nullable TIMESTAMP / DATE
   fields is preserved as NULL, while a real 1970-01-01 epoch value is kept.
 - STRING has no declared length: TAG key columns map to a bounded VARCHAR, with all TAGs
-  sharing a 240-character budget (one TAG gets 240, two get 120 each). An over-long TAG fails
+  sharing a 240-character budget (one TAG gets 240, two get 120 each; SQL Server NVARCHAR counts UTF-16 code units). An over-long TAG fails
   on read with its column and character count instead of being truncated; non-key STRING /
   TEXT stays unbounded.
 - Type mapping: `STRING` / `TEXT` become text, `INT32` → INTEGER, `INT64` → BIGINT, `FLOAT`
@@ -1197,7 +1205,8 @@ form; override the driver class on the same card when it differs.
 - The driver rejects `setObject(LocalDateTime)` and `getObject(idx, LocalDateTime.class)`;
   temporal values travel as `Timestamp`. `getCatalog()` returns the product name instead of
   the database: the default database comes from `SHOW CURRENT_DATABASE`, and the primary key
-  comes from the DESC Category column.
+  comes from the DESC / information_schema.columns Category column (batch metadata prefers one
+  information_schema.columns query and falls back to per-table DESC).
 - Millisecond precision only: sync and ETL check the server's `timestamp_precision` before
   reading (`SHOW VARIABLES`, falling back to the `now()` epoch magnitude when the account lacks
   SYSTEM privilege) and reject `us` or `ns`, asking the operator to set `ms`.

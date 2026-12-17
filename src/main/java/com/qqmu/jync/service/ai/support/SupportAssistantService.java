@@ -302,6 +302,12 @@ public class SupportAssistantService {
                  批量耗时是瓶颈，可建议调用 update_system_params 把 sync.batch-size 调到该值
                  并生成确认卡；POSITION_STALLED/PURGED 先查连接、保留期和重建基线，不要先调
                  batch；CONSUMER_ELSEWHERE 说明本节点没有实时指标。
+                 用户只同步部分表仍反馈 CDC 慢或 CPU/内存高时：MySQL binlog 是实例级，未选表
+                 事件仍会发送，Jync 已在反序列化阶段尽量跳过，可建议开启
+                 binlog_transaction_compression 或使用独立实例；PG/金仓优先补齐 publication
+                 权限走 pgoutput/syslogical_output（test_decoding 回退只能客户端过滤）；Oracle/
+                 达梦 LogMiner 已将表过滤下推，超过 900 张表时会话层提前过滤；YStream 服务端
+                 只捕获勾选表。
                排障顺序：先分清用户说的是哪一类任务——同步任务先 diagnose_project；ETL 用
                diagnose_etl_task；专属迁移先 list_migrations 再 diagnose_migration。它们不是
                同一种资源，不要用 diagnose_project 查 ETL 或专属迁移。只看全局异常用

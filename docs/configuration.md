@@ -204,7 +204,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.ystream.group-commit-transactions` | `16` | 一组最多合并的源事务数 |
 | `sync.cdc.ystream.group-commit-max-rows` | `20000` | 一组最多净行数；`0` 关闭行数上限 |
 | `sync.cdc.ystream.group-commit-flush-ms` | `1000` | 部分组在流检查点上的最长等待；`0` 表示每个检查点都提交。源库静默时靠它把已提交事务落地 |
-| `sync.cdc.pg.plugin` | `auto` | PG 逻辑解码输出插件：`auto`、`test_decoding`、`pgoutput`（原生 PostgreSQL）或 `syslogical_output`（KingbaseES）。`auto` 下已有复制槽保持原插件不自动切换；全新基线在原生 PostgreSQL 上先探测 pgoutput（创建并删除临时 publication、pgoutput 槽并跑一次二进制 peek，同时校验 CREATE 权限与表所有权），不可用时回退 `test_decoding`；金仓优先探测 `syslogical_output`，旧版本不支持则回退 `test_decoding`。pgoutput / syslogical_output 通过 `pg_logical_slot_peek_binary_changes` 读取紧凑的二进制协议消息，需要 publication（Jync 按 `publication-prefix + 项目 ID` 自动创建/更新，复制账号需有 CREATE 权限和表所有权）。金仓 `syslogical_output` 存在同一后端重复 peek 约 9 次后报 `out of relcacheCallbackList slots` 的内核缺陷，Jync 会使用独立非池化源连接并每 6 次 peek 轮换后端。项目详情按源库只显示可选插件；槽在创建时固定插件，切换后必须重建基线 |
+| `sync.cdc.pg.plugin` | `auto` | PG 逻辑解码输出插件：`auto`、`test_decoding`、`pgoutput`（原生 PostgreSQL）或 `syslogical_output`（KingbaseES）。`auto` 下已有复制槽保持原插件不自动切换；全新基线在原生 PostgreSQL 上先探测 pgoutput（创建并删除临时 publication、pgoutput 槽并跑一次二进制 peek，同时校验 CREATE 权限与表所有权），不可用时回退 `test_decoding`；金仓优先探测 `syslogical_output`，旧版本不支持则回退 `test_decoding`。pgoutput / syslogical_output 通过 `pg_logical_slot_peek_binary_changes` 读取紧凑的二进制协议消息，需要 publication（Jync 按 `publication-prefix + 项目 ID` 自动创建/更新，且只发布勾选表，复制账号需有 CREATE 权限和表所有权）。金仓 `syslogical_output` 存在同一后端重复 peek 约 9 次后报 `out of relcacheCallbackList slots` 的内核缺陷，Jync 会使用独立非池化源连接并每 6 次 peek 轮换后端。项目详情按源库只显示可选插件；槽在创建时固定插件，切换后必须重建基线 |
 | `sync.cdc.pg.publication-prefix` | `jync_pub_` | pgoutput 的每项目 publication 名称前缀 |
 | `sync.cdc.pg.batch-size` | `5000` | 拉取模式下 `pg_logical_slot_peek_changes` 单批行数；流式模式下作为分组提交的消息批大小 |
 | `sync.cdc.pg.group-commit` | `true` | 把一个 peek 批次内解码出的多个源事务合并成**一次目标提交**（默认开启）：繁忙流里大量小事务原本每个都要付一次目标 commit 的 WAL flush/fsync，目标只需要最终状态。本地位点只写批次最后一个 COMMIT 的 LSN，槽仍按批次推进；目标读者看到的是批次最终状态而不是每个源事务的中间状态；失败时整批回滚并从原 `confirmed_flush` 幂等重放。批大小受 `batch-size` 限制，一个目标事务持有的行数与现有 peek 批次一致。基准（2 万行、单行事务，PostgreSQL 目标）：每行一提交 2805 ms → 每 16 行一提交 287 ms（9.8×），每 200 行 79 ms（35×）。流式传输下同样生效（按已读消息数达到 batch-size 或空闲时提交）。项目详情 →「PostgreSQL 高级设置」可按任务覆盖（留空跟随此处默认） |
@@ -475,6 +475,7 @@ app:
 - **崖山（YashanDB）走 YStream，不走 LogMiner**：23.4.7.100 实测没有 `DBMS_LOGMNR`，它自带的逻辑日志引擎是 YStream（`DBMS_YSTREAM_ADM`），由「YStream 实时日志」策略接入，不建触发器、不改表结构。缺补充日志的表 DML 会**静默不进流**，所以探测与启动都会逐表检查并给出可复制的 ALTER 语句。
 - **统一流程**：先记位点 → 分块全量基线 → 长驻线程连续回放。达梦与 Oracle 共用同一套 LogMiner 流水线，只有取位点、可挖文件与调用方式走各自的方言适配层。
 - **低空闲延迟**：有数据时本轮捞完立即开下一轮；只有真空闲才休眠（LogMiner / SQL Server 默认 1s、PostgreSQL 500ms，最低 50ms）。MySQL binlog 是服务端推送，不做轮询。
+- **只同步部分表时的过滤**：MySQL binlog 为实例级，服务端仍会发送未勾选表的事件，Jync 在反序列化阶段直接跳过（不解码行值）；PostgreSQL / 金仓使用 `pgoutput` / `syslogical_output` 时通过 publication 只发布勾选表，回退 `test_decoding` 时在解析列值前按表名跳过；Oracle / 达梦 LogMiner 将 `SEG_OWNER` + `TABLE_NAME` 条件下推（超过 900 张表时会话层提前过滤未选表）；SQL Server 只读取勾选表的 capture instance；YStream 服务只捕获勾选表，取消勾选后的残留表由客户端过滤且不影响任务统计。
 
 ## 登录、权限与统一认证
 
