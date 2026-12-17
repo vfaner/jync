@@ -218,8 +218,9 @@ above that it is skipped.
   lower the target sequence below the largest key already synced while CDC is still
   writing. The task detail action bar also has an "Align sequences" button (shown when the
   source and target are both PostgreSQL-family): it advances every auto-increment column of
-  the selected tables to the source's current value, only forwards and never lowers, and
-  does not modify table data — run it manually before cutover or at low frequency. The
+  the selected tables to the source's current value (discovering both owned SERIAL/IDENTITY
+  sequences and sequences referenced by a column default `nextval(...)`, including ones in
+  a different schema), only forwards and never lowers, and does not modify table data — run it manually before cutover or at low frequency. The
   source account needs permission to read sequences and the target account needs `setval`
   permission; fan-out only aligns the primary target, and other database families need
   manual alignment with their own sequence SQL.
@@ -962,7 +963,7 @@ consume the JDBC pool.
 
 ## ETL workflows (DAG orchestration)
 
-- ETL tasks -> Workflows composes existing standalone tasks and built-in condition/script/notify
+- ETL tasks -> Workflows composes existing standalone tasks and built-in condition/script/API/notify
   nodes into a DAG: an edge means the successor starts after the predecessor succeeded;
   independent branches run in parallel (bounded by the global two-thread ETL pool). The editor is
   a drag canvas (task palette plus a built-in-node palette on the left, output-port to input-port
@@ -990,6 +991,7 @@ consume the JDBC pool.
   landed on another instance); a NOTIFY node has a 3-second HTTP timeout.
 - CDC prerequisite drift (CDC_PREREQ_DRIFT): every sync.cdc.prereq-drift-ms (default 10 min, 0 off) each running CDC project's source is re-probed with the same readiness checks as the connection page ; the live-stream proof (BINLOG_EVENT_READABLE) still runs as a capability check but never counts as drift; any prerequisite that turned failing raises an alert naming the checks. A probe that throws is not drift; reachability stays with the unhealthy-connection alert.
 - Resume: a failed or canceled run can be continued from the run history ("resume from here"): a new manual run reuses the succeeded nodes' original results (their tasks are not re-executed) and re-runs the rest over the same graph; it shares the ordinary run lease, so still one run per workflow. Like retries, the re-run part may double-write APPEND tasks and non-idempotent scripts.
+- API / HTTP request node: calls a business HTTP API (POST/PUT/PATCH/DELETE/GET), with `${workflow}`/`${run}`/`${status}` in URL, headers and body; headers are encrypted and never displayed, 2xx succeeds, URL/private-address policy applies, redirects are not followed, default 30 s timeout (`sync.etl.http-timeout-seconds`). Administrators can globally disable "API / HTTP request nodes" and "SQL / write-back nodes" under Settings -> System settings -> ETL workflow (both default on); when off, nodes are hidden from the palette, saving/JSON import/config-package import is rejected, and existing nodes fail clearly instead of being skipped.
 - Built-in nodes: a **condition** evaluates "metric operator number" atoms over its direct
   predecessors (rowsRead / rowsWritten / durationMs / nodesSucceeded / nodesFailed /
   nodesTotal, summed), combinable with AND / OR (&& / ||; AND binds tighter, no parentheses),
@@ -1057,7 +1059,7 @@ consume the JDBC pool.
   - Oracle: NUMBER precision, NCHAR/NVARCHAR2, TIMESTAMP precision, XMLTYPE and float types.
   - DB2: fractional-second precision for TIMESTAMP/TIME and DECFLOAT.
   - Oracle -> DM: DATE becomes TIMESTAMP so the time of day survives.
-- DM/Yashan targets use their own names (TINYINT/INT/BIGINT, VARCHAR, DECIMAL, CLOB/BLOB). Same-family keeps a native VARCHAR(n)'s length and CHAR/BYTE semantics; only cross-family or past 1000 characters becomes CLOB. DM integer primary keys use AUTO_INCREMENT; Yashan keeps sequence+trigger.
+- DM/Yashan targets use their own names (TINYINT/INT/BIGINT, VARCHAR, DECIMAL, CLOB/BLOB). Same-family keeps a native VARCHAR(n)'s length and CHAR/BYTE semantics; DM-to-DM also preserves native BIT, TIME and NVARCHAR(n). Only cross-family or past 1000 characters becomes CLOB. DM CHAR/NCHAR and bare VARCHAR(n) count bytes (even CHAR(10 CHAR) is treated as 10 bytes), so non-DM CHAR/NCHAR lands as VARCHAR(n CHAR)/NVARCHAR(n); existing target columns are not altered automatically. DM integer primary keys use AUTO_INCREMENT; Yashan keeps sequence+trigger.
 - Yashan -> Yashan keeps NUMBER/DATE/FLOAT/TIMESTAMP/floats. NCHAR, NVARCHAR2 and XMLTYPE fall back to CHAR/VARCHAR text because real-instance binds failed.
 - Types with no target equivalent land portably: user-defined enums/extension types, special PG arrays, Oracle INTERVAL/ROWID/LONG, SQL Server XML/SQL_VARIANT/ROWVERSION.
 - Preservation is decided by "same dialect family"; it applies to new tables/columns only, never alters existing target columns.
@@ -1882,7 +1884,7 @@ Within one family the target keeps the source column's native type instead of fa
 ## Target identifier case and type precision
 
 - On Vastbase and other PG-family targets with `lower_case_column_names`, quoted columns may be stored lower-case. 2.4.5 reads the target catalog's actual spelling before writing.
-- A lower-case Dameng table previously could be read with a forced upper-case name, appearing to have no columns or primary key. 2.4.5 reads the event's spelling first and falls back to upper case.
+- For quoted lower-case Dameng tables/views/procedures, metadata lookups now try the reported spelling first and then fall back to upper case, so comments, view/procedure definitions and trigger-based auto-increment detection (DM ALL_TRIGGERS uses STATUS=Y and has no TRIGGER_TYPE) are not lost.
 - MySQL-to-MySQL keeps `DATETIME`/`TIME` precision and the original `TEXT`/`BLOB`/`JSON`/`BINARY` types; cross-family sources still widen to avoid truncation.
 - These rules apply to newly created targets only; existing columns are not altered automatically.
 

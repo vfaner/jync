@@ -1,10 +1,21 @@
 package com.qqmu.jync.service.etl;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import org.springframework.stereotype.Service;
 
@@ -45,12 +56,26 @@ public class EtlWorkflowNodeActions {
     private final CryptoUtil crypto;
     private final com.qqmu.jync.repository.AppUserRepository users;
     private final int scriptTimeoutSeconds;
+    private final int httpTimeoutSeconds;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private WorkflowFeatureSwitches featureSwitches;
 
     /** Node run id -> statement currently executing, for the workflow cancel path. */
     private final Map<Long, Statement> running = new ConcurrentHashMap<>();
+    private final Map<Long, CompletableFuture<?>> runningHttp = new ConcurrentHashMap<>();
+
+    private static final HttpClient HTTP = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(10))
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .build();
 
     /** What one SCRIPT execution did, for the monitor's per-node detail. */
     public record ScriptResult(int updateCount, long elapsedMs) {
+    }
+
+    /** What one HTTP execution did, for the monitor's per-node detail. */
+    public record HttpResult(int statusCode, long elapsedMs) {
     }
 
     public EtlWorkflowNodeActions(DatabaseConfigService databaseConfigs,
@@ -67,6 +92,7 @@ public class EtlWorkflowNodeActions {
         this.crypto = crypto;
         this.users = users;
         this.scriptTimeoutSeconds = properties.getEtl().getScriptTimeoutSeconds();
+        this.httpTimeoutSeconds = properties.getEtl().getHttpTimeoutSeconds();
     }
 
     /**
@@ -82,6 +108,9 @@ public class EtlWorkflowNodeActions {
      */
     public ScriptResult runScript(EtlWorkflowNode node, Long nodeRunId,
                                   com.qqmu.jync.model.EtlWorkflow workflow) throws SQLException {
+        if (featureSwitches != null && !featureSwitches.scriptEnabled()) {
+            throw new IllegalStateException("error.etl.workflow.script.disabled");
+        }
         DatabaseConfig config = scriptConnection(node);
         requireOwnerMayUse(config, workflow);
         long startedAt = System.nanoTime();
@@ -105,8 +134,16 @@ public class EtlWorkflowNodeActions {
                 statement.execute(node.getScriptSql());
                 int updateCount = sumUpdateCounts(statement);
                 connection.commit();
-                return new ScriptResult(updateCount,
+                ScriptResult result = new ScriptResult(updateCount,
                         (System.nanoTime() - startedAt) / 1_000_000L);
+                // The SQL itself stays in the workflow node configuration; log the execution
+                // facts so modifying a source database through a SCRIPT node is auditable.
+                log.info("Workflow script committed: workflow={} nodeRun={} node={} "
+                        + "connection={} updateCount={} elapsedMs={}",
+                        workflow == null ? null : workflow.getId(), nodeRunId,
+                        node.getNodeName(), config.getName(), result.updateCount(),
+                        result.elapsedMs());
+                return result;
             } catch (SQLException | RuntimeException e) {
                 // Roll back the statements already executed by this script; without this a
                 // failed/retried node would apply the prefix twice.
@@ -129,6 +166,159 @@ public class EtlWorkflowNodeActions {
                 }
             }
         }
+    }
+
+    /**
+     * Calls the configured HTTP/API endpoint and waits for a 2xx response. Redirects are
+     * never followed and the URL goes through the same private-address policy as webhooks.
+     */
+    public HttpResult runHttp(EtlWorkflowNode node, Long nodeRunId,
+                              com.qqmu.jync.model.EtlWorkflow workflow,
+                              String workflowName, Long runId, String runStatus) {
+        if (featureSwitches != null && !featureSwitches.httpEnabled()) {
+            throw new IllegalStateException("error.etl.workflow.http.disabled");
+        }
+        String method = EtlWorkflowService.normalizeHttpMethod(node.getHttpMethod());
+        if (!EtlWorkflowService.isAllowedHttpMethod(method)) {
+            throw new IllegalStateException("error.etl.workflow.http.method");
+        }
+        String rawUrl = node.getHttpUrl() == null ? "" : node.getHttpUrl().trim();
+        if (rawUrl.isEmpty()) {
+            throw new IllegalStateException("error.etl.workflow.http.url");
+        }
+        String url = expand(rawUrl, workflowName, runId, runStatus);
+        try {
+            URI uri = URI.create(url);
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
+            if (!("http".equals(scheme) || "https".equals(scheme)) || uri.getHost() == null) {
+                throw new IllegalArgumentException();
+            }
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("error.etl.workflow.http.url");
+        }
+        if (alertConfig != null) {
+            alertConfig.validateWebhookUrl(url);
+        }
+        List<String[]> headers = parseHeaders(node, workflowName, runId, runStatus);
+        String rawBody = node.getHttpBody() == null ? ""
+                : expand(node.getHttpBody(), workflowName, runId, runStatus);
+        long startedAt = System.nanoTime();
+        HttpRequest request;
+        try {
+            HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url));
+            for (String[] header : headers) {
+                builder.header(header[0], header[1]);
+            }
+            if (httpTimeoutSeconds > 0) {
+                builder.timeout(Duration.ofSeconds(httpTimeoutSeconds));
+            }
+            HttpRequest.BodyPublisher publisher =
+                    rawBody.isEmpty() || "GET".equals(method)
+                            ? HttpRequest.BodyPublishers.noBody()
+                            : HttpRequest.BodyPublishers.ofString(rawBody);
+            builder.method(method, publisher);
+            request = builder.build();
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("error.etl.workflow.http.headersInvalid");
+        }
+        // The response body is never consumed, so discard it instead of buffering an
+        // arbitrarily large reply in memory.
+        CompletableFuture<HttpResponse<Void>> future =
+                HTTP.sendAsync(request, HttpResponse.BodyHandlers.discarding());
+        if (nodeRunId != null) {
+            runningHttp.put(nodeRunId, future);
+        }
+        try {
+            HttpResponse<Void> response = future.get(
+                    httpTimeoutSeconds > 0 ? httpTimeoutSeconds + 5L : 60L,
+                    TimeUnit.SECONDS);
+            long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                throw new IllegalStateException("error.etl.workflow.http.failed:HTTP "
+                        + response.statusCode());
+            }
+            log.info("Workflow HTTP call succeeded: workflow={} nodeRun={} node={} method={} "
+                    + "status={} elapsedMs={}", workflow == null ? null : workflow.getId(),
+                    nodeRunId, node.getNodeName(), method, response.statusCode(), elapsedMs);
+            return new HttpResult(response.statusCode(), elapsedMs);
+        } catch (TimeoutException e) {
+            future.cancel(true);
+            throw new IllegalStateException("error.etl.workflow.http.timeout");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            future.cancel(true);
+            throw new IllegalStateException("error.etl.workflow.http.failed:interrupted");
+        } catch (java.util.concurrent.CancellationException e) {
+            throw new IllegalStateException("error.etl.workflow.canceled");
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            if (cause instanceof java.util.concurrent.CancellationException) {
+                throw new IllegalStateException("error.etl.workflow.canceled");
+            }
+            String detail = cause.getMessage() == null
+                    ? cause.getClass().getSimpleName() : cause.getMessage();
+            if (detail.startsWith("error.")) {
+                throw new IllegalStateException(detail.split(":", 2)[0]);
+            }
+            throw new IllegalStateException("error.etl.workflow.http.failed:"
+                    + detail.replaceAll("[\\r\\n]+", " ").trim());
+        } finally {
+            if (nodeRunId != null) {
+                runningHttp.remove(nodeRunId);
+            }
+        }
+    }
+
+    private List<String[]> parseHeaders(EtlWorkflowNode node, String workflowName,
+                                        Long runId, String runStatus) {
+        List<String[]> out = new ArrayList<>();
+        String enc = node.getHttpHeadersEnc();
+        if (enc == null || enc.isBlank()) {
+            return out;
+        }
+        String plain;
+        try {
+            plain = crypto.decrypt(enc);
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("error.etl.workflow.http.headersUndecryptable");
+        }
+        for (String raw : plain.split("\\r?\\n")) {
+            String line = raw.trim();
+            if (line.isEmpty()) {
+                continue;
+            }
+            int colon = line.indexOf(':');
+            if (colon <= 0 || colon == line.length() - 1) {
+                throw new IllegalStateException("error.etl.workflow.http.headersInvalid");
+            }
+            // Expand each part separately and reject line breaks afterwards: a workflow
+            // name containing a newline must not be able to inject extra header lines.
+            String name = expand(line.substring(0, colon).trim(),
+                    workflowName, runId, runStatus);
+            String value = expand(line.substring(colon + 1).trim(),
+                    workflowName, runId, runStatus);
+            if (!name.matches("[A-Za-z0-9!#$%&'*+.^_`|~-]+")
+                    || value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0) {
+                throw new IllegalStateException("error.etl.workflow.http.headersInvalid");
+            }
+            out.add(new String[] {name, value});
+        }
+        return out;
+    }
+
+    /** Cancels a running HTTP node future. */
+    public boolean cancelHttp(Long nodeRunId) {
+        CompletableFuture<?> future = nodeRunId == null ? null : runningHttp.get(nodeRunId);
+        if (future == null) {
+            return false;
+        }
+        future.cancel(true);
+        return true;
+    }
+
+    private static String expand(String template, String workflowName, Long runId,
+                                 String runStatus) {
+        return message(template, workflowName, runId, runStatus);
     }
 
     /**

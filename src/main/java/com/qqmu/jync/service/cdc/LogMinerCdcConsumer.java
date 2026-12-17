@@ -1086,8 +1086,16 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
     private LogMinerSession.ContentsFilter contentsFilter() {
         String owner = ctx.getSourceSchema();
         java.util.Set<String> selected = null;
-        if (ctx.getConfig() != null && ctx.getConfig().isObjectSelectionExplicit()) {
-            selected = ctx.getConfig().getTables();
+        if (ctx.getConfig() != null) {
+            java.util.Set<String> configured = ctx.getConfig().getTables();
+            if (configured != null && !configured.isEmpty()) {
+                // includesTable() filters a non-empty set regardless of the legacy explicit
+                // flag, so the SQL predicate must follow it too; otherwise old projects with
+                // a saved subset would fetch every table of the owner.
+                selected = configured;
+            } else if (ctx.getConfig().isObjectSelectionExplicit()) {
+                selected = java.util.Set.of();
+            }
         }
         LogMinerSession.ContentsFilter cached = cachedContentsFilter;
         if (cached != null
@@ -1099,8 +1107,11 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
         }
         List<String> tables = List.of();
         java.util.Set<String> rowTables = null;
-        if (selected != null && !selected.isEmpty()) {
-            if (selected.size() <= MAX_SQL_TABLE_FILTER) {
+        if (selected != null) {
+            if (selected.isEmpty()) {
+                // Explicit "sync none": drop every row before SQL_REDO is materialised.
+                rowTables = java.util.Set.of();
+            } else if (selected.size() <= MAX_SQL_TABLE_FILTER) {
                 tables = List.copyOf(selected);
             } else {
                 // Too many for Oracle's IN-list budget: the SQL keeps only the owner

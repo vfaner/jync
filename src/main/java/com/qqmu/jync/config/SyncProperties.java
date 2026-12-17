@@ -37,6 +37,7 @@ public class SyncProperties {
         etl.historyRetentionDays = Math.max(0, etl.historyRetentionDays);
         etl.workflowRetentionDays = Math.max(0, etl.workflowRetentionDays);
         etl.scriptTimeoutSeconds = Math.max(0, Math.min(86_400, etl.scriptTimeoutSeconds));
+        etl.httpTimeoutSeconds = Math.max(0, Math.min(86_400, etl.httpTimeoutSeconds));
         migration.historyRetentionDays = Math.max(0, migration.historyRetentionDays);
         cryptoSuite = "gm".equalsIgnoreCase(cryptoSuite) ? "gm" : "default";
     }
@@ -93,6 +94,11 @@ public class SyncProperties {
          * blocks every later node in that DAG.
          */
         private volatile int scriptTimeoutSeconds = 300;
+        /**
+         * Timeout for an HTTP workflow node, in seconds; 0 skips the request timeout but
+         * the coordinator still waits at most the 60-second safety limit.
+         */
+        private volatile int httpTimeoutSeconds = 30;
 
         /**
          * Rows per commit on the APPEND fast paths (PostgreSQL COPY, SQL Server bulk). Those

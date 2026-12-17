@@ -38,10 +38,21 @@ public final class ErrorAdviceSuffixes {
                     + " WHERE predicates — and look for duplicate rows with different primary"
                     + " keys or source primary-key changes; align the indexes or clean the"
                     + " conflicting rows, then retry or rebuild the baseline)";
+    public static final String DM_TRUNCATION_SUFFIX =
+            " (Dameng CHAR/NCHAR and bare VARCHAR(n) count bytes, not characters: the source"
+                    + " value fits the same character length but exceeds the target's byte"
+                    + " budget. Recreate or alter the target column as VARCHAR(n CHAR), or"
+                    + " rebuild the target table with the current Jync; existing target columns"
+                    + " are not altered automatically)";
+    public static final String DM_TRUNCATION_CONDITIONAL_SUFFIX =
+            " (if the target is Dameng, its CHAR/NCHAR and bare VARCHAR(n) count bytes, not"
+                    + " characters: recreate or alter the target column as VARCHAR(n CHAR), or"
+                    + " rebuild the target table with the current Jync)";
 
     private static final String[] ENGLISH_SUFFIXES = {
             TIMEOUT_SUFFIX, CONNECTION_RETIRED_SUFFIX, GAUSS_CONDITIONAL_SUFFIX,
-            GAUSS_ACTUAL_SUFFIX, SPACE_SUFFIX, UNIQUE_CONFLICT_SUFFIX
+            GAUSS_ACTUAL_SUFFIX, SPACE_SUFFIX, UNIQUE_CONFLICT_SUFFIX, DM_TRUNCATION_SUFFIX,
+            DM_TRUNCATION_CONDITIONAL_SUFFIX
     };
     private static final String[] MESSAGE_KEYS = {
             "log.detail.advice.timeout",
@@ -49,7 +60,9 @@ public final class ErrorAdviceSuffixes {
             "log.detail.advice.gaussConditional",
             "log.detail.advice.gaussActual",
             "log.detail.advice.space",
-            "log.detail.advice.uniqueConflict"
+            "log.detail.advice.uniqueConflict",
+            "log.detail.advice.dmTruncation",
+            "log.detail.advice.dmTruncationConditional"
     };
 
     private ErrorAdviceSuffixes() {

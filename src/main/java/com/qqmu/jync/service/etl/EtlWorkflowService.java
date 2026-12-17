@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -54,6 +55,28 @@ public class EtlWorkflowService {
 
     public static final int MAX_NODES = 200;
 
+    /** Maximum length of a node's optional custom display name (matches node_name). */
+    public static final int MAX_NODE_NAME = 64;
+
+    /**
+     * Normalizes an optional node display name: trims, collapses runs of whitespace into
+     * one space, treats blank as "not set" (canvas falls back to the task/kind label).
+     * Throws the localized-to-be error key when longer than {@link #MAX_NODE_NAME}.
+     */
+    public static String normalizeNodeName(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String name = raw.trim().replaceAll("\\s+", " ");
+        if (name.isEmpty()) {
+            return null;
+        }
+        if (name.length() > MAX_NODE_NAME) {
+            throw new IllegalArgumentException("error.etl.workflow.nodeName.tooLong");
+        }
+        return name;
+    }
+
     private final EtlWorkflowRepository workflows;
     private final EtlWorkflowNodeRepository nodes;
     private final EtlWorkflowEdgeRepository edges;
@@ -73,6 +96,10 @@ public class EtlWorkflowService {
      *  deletes page by page without wrapping each page in a transaction. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private org.springframework.transaction.PlatformTransactionManager transactionManager;
+
+    /** Optional for unit tests; production wires the global ETL workflow switches. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private WorkflowFeatureSwitches featureSwitches;
 
     /** Optional for unit tests; production wires both for the NOTIFY webhook override. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -330,9 +357,13 @@ public class EtlWorkflowService {
         // editor answers null ("keep") for untouched fields. Snapshot what the replaced rows
         // held, keyed by the editor's "n<id>" node key, before deleting them.
         Map<String, String> keptWebhooks = new HashMap<>();
+        Map<String, String> keptHttpHeaders = new HashMap<>();
         for (EtlWorkflowNode old : nodes.findByWorkflowIdOrderByIdAsc(saved.getId())) {
             if (old.getNotifyWebhookUrlEnc() != null) {
                 keptWebhooks.put("n" + old.getId(), old.getNotifyWebhookUrlEnc());
+            }
+            if (old.getHttpHeadersEnc() != null) {
+                keptHttpHeaders.put("n" + old.getId(), old.getHttpHeadersEnc());
             }
         }
         nodes.deleteByWorkflowId(saved.getId());
@@ -343,6 +374,7 @@ public class EtlWorkflowService {
             EtlWorkflowNode entity = new EtlWorkflowNode();
             entity.setWorkflowId(saved.getId());
             entity.setKind(kind);
+            entity.setNodeName(normalizeNodeName(node.getName()));
             // task_id predates node kinds and stays NOT NULL, so built-in nodes store the
             // documented sentinel; every read path branches on kind before touching it.
             entity.setTaskId(kind == EtlWorkflowNodeKind.TASK
@@ -360,6 +392,14 @@ public class EtlWorkflowService {
                     ? blankToNull(node.getNotifyMessage()) : null);
             entity.setNotifyWebhookUrlEnc(kind == EtlWorkflowNodeKind.NOTIFY
                     ? notifyWebhookEnc(node, keptWebhooks) : null);
+            entity.setHttpMethod(kind == EtlWorkflowNodeKind.HTTP
+                    ? normalizeHttpMethod(node.getHttpMethod()) : null);
+            entity.setHttpUrl(kind == EtlWorkflowNodeKind.HTTP
+                    ? blankToNull(node.getHttpUrl()) : null);
+            entity.setHttpHeadersEnc(kind == EtlWorkflowNodeKind.HTTP
+                    ? httpHeadersEnc(node, keptHttpHeaders) : null);
+            entity.setHttpBody(kind == EtlWorkflowNodeKind.HTTP
+                    ? blankToNull(node.getHttpBody()) : null);
             nodeIds.put(node.getKey(), nodes.save(entity).getId());
         }
         for (EtlWorkflowForm.Edge edge : form.getEdges()) {
@@ -457,6 +497,9 @@ public class EtlWorkflowService {
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("key", key);
             entry.put("kind", kind.name());
+            if (node.getNodeName() != null && !node.getNodeName().isBlank()) {
+                entry.put("name", node.getNodeName());
+            }
             if (kind == EtlWorkflowNodeKind.TASK) {
                 entry.put("task", taskNames.getOrDefault(node.getTaskId(),
                         "task-" + node.getTaskId()));
@@ -473,6 +516,10 @@ public class EtlWorkflowService {
                                     config.getName()));
                 }
                 entry.put("scriptSql", node.getScriptSql());
+            } else if (kind == EtlWorkflowNodeKind.HTTP) {
+                entry.put("httpMethod", normalizeHttpMethod(node.getHttpMethod()));
+                entry.put("httpUrl", node.getHttpUrl());
+                entry.put("httpBody", node.getHttpBody());
             } else {
                 entry.put("notifyMessage", node.getNotifyMessage());
             }
@@ -526,6 +573,7 @@ public class EtlWorkflowService {
             EtlWorkflowForm.Node node = new EtlWorkflowForm.Node();
             node.setKind(kind.name());
             node.setKey(text(nodeMap.get("key")));
+            node.setName(text(nodeMap.get("name")));
             node.setX(integer(nodeMap.get("x")));
             node.setY(integer(nodeMap.get("y")));
             node.setRetry(integer(nodeMap.get("retry")));
@@ -559,6 +607,9 @@ public class EtlWorkflowService {
                 }
             }
             node.setScriptSql(text(nodeMap.get("scriptSql")));
+            node.setHttpMethod(text(nodeMap.get("httpMethod")));
+            node.setHttpUrl(text(nodeMap.get("httpUrl")));
+            node.setHttpBody(text(nodeMap.get("httpBody")));
             node.setNotifyMessage(text(nodeMap.get("notifyMessage")));
             if (kind == EtlWorkflowNodeKind.TASK) {
                 String taskName = text(nodeMap.get("task"));
@@ -650,11 +701,17 @@ public class EtlWorkflowService {
             throw new IllegalArgumentException("error.etl.workflow.tooManyNodes");
         }
         Set<String> keys = new HashSet<>();
+        Set<String> nodeNames = new HashSet<>();
         Set<Long> taskIds = new HashSet<>();
         for (EtlWorkflowForm.Node node : form.getNodes()) {
             if (node.getKey() == null || node.getKey().isBlank()
                     || !keys.add(node.getKey())) {
                 throw new IllegalArgumentException("error.etl.workflow.node.key");
+            }
+            String nodeName = normalizeNodeName(node.getName());
+            if (nodeName != null && !nodeNames.add(nodeName.toLowerCase(Locale.ROOT))) {
+                throw new IllegalArgumentException(
+                        "error.etl.workflow.nodeName.duplicate:" + nodeName);
             }
             EtlWorkflowNodeKind kind = EtlWorkflowNodeKind.parse(node.getKind());
             if (kind != EtlWorkflowNodeKind.TASK) {
@@ -736,6 +793,9 @@ public class EtlWorkflowService {
                 }
             }
             case SCRIPT -> {
+                if (featureSwitches != null && !featureSwitches.scriptEnabled()) {
+                    throw new IllegalArgumentException("error.etl.workflow.script.disabled");
+                }
                 if (node.getScriptConnectionId() == null) {
                     throw new IllegalArgumentException(
                             "error.etl.workflow.script.connection");
@@ -758,6 +818,44 @@ public class EtlWorkflowService {
                         // No JDBC connection exists behind a native Mongo source.
                         throw new IllegalArgumentException(
                                 "error.etl.workflow.script.connectionType");
+                    }
+                }
+            }
+            case HTTP -> {
+                if (featureSwitches != null && !featureSwitches.httpEnabled()) {
+                    throw new IllegalArgumentException("error.etl.workflow.http.disabled");
+                }
+                String method = normalizeHttpMethod(node.getHttpMethod());
+                if (!isAllowedHttpMethod(method)) {
+                    throw new IllegalArgumentException("error.etl.workflow.http.method");
+                }
+                if (node.getHttpUrl() == null || node.getHttpUrl().isBlank()) {
+                    throw new IllegalArgumentException("error.etl.workflow.http.url");
+                }
+                if (node.getHttpUrl().trim().length() > 2048) {
+                    throw new IllegalArgumentException("error.etl.workflow.http.urlTooLong");
+                }
+                if (node.getHttpBody() != null && node.getHttpBody().length() > 100_000) {
+                    throw new IllegalArgumentException("error.etl.workflow.http.bodyTooLong");
+                }
+                if (node.getHttpHeaders() != null && node.getHttpHeaders().length() > 10_000) {
+                    throw new IllegalArgumentException("error.etl.workflow.http.headersTooLong");
+                }
+                String url = node.getHttpUrl().trim();
+                String urlForValidation = url.replace("${workflow}", "workflow")
+                        .replace("${run}", "1").replace("${status}", "SUCCESS");
+                if (alertConfigs != null) {
+                    alertConfigs.validateWebhookUrl(urlForValidation);
+                } else {
+                    try {
+                        java.net.URI uri = java.net.URI.create(urlForValidation);
+                        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
+                        if (!("http".equals(scheme) || "https".equals(scheme))
+                                || uri.getHost() == null) {
+                            throw new IllegalArgumentException("error.etl.workflow.http.url");
+                        }
+                    } catch (IllegalArgumentException e) {
+                        throw new IllegalArgumentException("error.etl.workflow.http.url");
                     }
                 }
             }
@@ -819,6 +917,48 @@ public class EtlWorkflowService {
         // rule all apply, so a node webhook cannot reach where the alert webhook may not.
         alertConfigs.validateWebhookUrl(url.trim());
         return crypto.encrypt(url.trim());
+    }
+
+    private static final java.util.Set<String> ALLOWED_HTTP_METHODS =
+            java.util.Set.of("POST", "PUT", "PATCH", "DELETE", "GET");
+
+    public static String normalizeHttpMethod(String method) {
+        return method == null || method.isBlank()
+                ? "POST" : method.trim().toUpperCase(java.util.Locale.ROOT);
+    }
+
+    public static boolean isAllowedHttpMethod(String method) {
+        return ALLOWED_HTTP_METHODS.contains(normalizeHttpMethod(method));
+    }
+
+    /** Tri-state encrypted headers, matching {@link #notifyWebhookEnc}. */
+    private String httpHeadersEnc(EtlWorkflowForm.Node node, Map<String, String> kept) {
+        String headers = node.getHttpHeaders();
+        if (headers == null) {
+            return kept.get(node.getKey());
+        }
+        if (headers.isBlank()) {
+            return null;
+        }
+        if (crypto == null) {
+            throw new IllegalStateException("error.etl.workflow.http.headersUnavailable");
+        }
+        validateHeaderLines(headers);
+        return crypto.encrypt(headers.trim());
+    }
+
+    static void validateHeaderLines(String headers) {
+        for (String raw : headers.split("\\r?\\n")) {
+            String line = raw.trim();
+            if (line.isEmpty()) {
+                continue;
+            }
+            int colon = line.indexOf(':');
+            if (colon <= 0 || colon == line.length() - 1
+                    || !line.substring(0, colon).trim().matches("[A-Za-z0-9!#$%&'*+.^_`|~-]+")) {
+                throw new IllegalArgumentException("error.etl.workflow.http.headersInvalid");
+            }
+        }
     }
 
     private static String text(Object value) {

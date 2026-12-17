@@ -237,6 +237,8 @@ sync:
     workflow-retry-delay-ms: 1000
     # SCRIPT node statement timeout (seconds); 0 leaves it to the driver.
     script-timeout-seconds: 300
+    # HTTP node request timeout (seconds); 0 skips the request timeout (60s safety wait).
+    http-timeout-seconds: 30
     # Rows per commit on the APPEND fast paths (PG COPY / SQL Server bulk). These runs are
     # not resumable, so a larger segment only enlarges the crash replay unit while cutting
     # commits, COPY calls and progress writes proportionally. 0 falls back to sync.batch-size.

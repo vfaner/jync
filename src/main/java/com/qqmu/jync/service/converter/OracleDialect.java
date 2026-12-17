@@ -271,8 +271,47 @@ public class OracleDialect extends AbstractSqlDialect {
         // characters or CLOB" rewrite, which widened byte-semantics columns and turned long
         // ones into CLOBs the structure compare then reported as drift (and a CLOB cannot
         // carry a primary or unique key).
-        if ("VARCHAR".equals(type.replaceAll("\\(\\d+\\)", "").trim())) {
+        String key = type.replaceAll("\\(\\d+\\)", "").trim();
+        int size = column.getSize() == null ? 0 : column.getSize();
+        if ("VARCHAR".equals(key)) {
+            // A non-DM Oracle-family source (YashanDB native VARCHAR) may carry character
+            // semantics; DM's bare VARCHAR counts bytes, so widen to CHAR semantics. A DM
+            // source keeps its own declared semantics (detected via CHAR_OCTET_LENGTH).
+            if (sourceType != DatabaseType.DM) {
+                return "VARCHAR(" + (size > 0 ? size : 4000) + " CHAR)";
+            }
             return preservedNativeVarchar(column);
+        }
+        if ("CHAR".equals(key)) {
+            // DM CHAR(n) always counts bytes and ignores the CHAR qualifier. Only a DM
+            // source's own byte semantics can be copied safely as CHAR; character-semantics
+            // sources must land as VARCHAR(n CHAR) or CJK values are truncated.
+            if (sourceType != DatabaseType.DM
+                    || "CHAR".equalsIgnoreCase(column.getLengthSemantics())) {
+                return varcharType(Math.max(size, 1));
+            }
+            return "CHAR(" + Math.max(size, 1) + ")";
+        }
+        if ("NCHAR".equals(key)) {
+            // Same byte-counting quirk for NCHAR; NVARCHAR is DM's character-semantics
+            // national text type (probed: NVARCHAR(10) accepts ten CJK characters).
+            if (sourceType != DatabaseType.DM) {
+                return "NVARCHAR(" + Math.max(size, 1) + ")";
+            }
+            return "NCHAR(" + Math.max(size, 1) + ")";
+        }
+        if ("NVARCHAR".equals(key)) {
+            return "NVARCHAR(" + (size > 0 ? size : 2000) + ")";
+        }
+        if ("TIME".equals(key)) {
+            // DM has a native TIME type (probed on DM8); the portable landing turned it
+            // into TIMESTAMP, changing the target column type on DM→DM structure sync.
+            return "TIME";
+        }
+        if ("BIT".equals(key)) {
+            // DM's BIT is its boolean type (BOOLEAN itself is not a valid column type on
+            // DM8). Keep it instead of degrading to NUMBER(1) on DM→DM sync.
+            return "BIT";
         }
         if ("DATE".equals(type) && sourceType != DatabaseType.DM) {
             // Oracle DATE carries a time of day, DM DATE only the calendar day: widen so the

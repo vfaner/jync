@@ -8,7 +8,8 @@ import java.util.Locale;
  * <p>{@link #TASK} is the original kind: a reference to an ETL task. The other three are
  * built-in actions that make the DAG usable without creating throw-away ETL tasks: a numeric
  * condition routes the failure/success branches, a script runs one SQL statement on a chosen
- * connection, and a notify posts a message to the configured alert webhook.
+ * connection, an HTTP node calls a configured API, and a notify posts a message to the
+ * configured alert webhook.
  *
  * <p>Rows written before node kinds existed carry null, read as {@link #TASK}. Imported JSON
  * with an unknown spelling also falls back to TASK rather than failing the whole workflow.
@@ -18,6 +19,7 @@ public enum EtlWorkflowNodeKind {
     TASK,
     CONDITION,
     SCRIPT,
+    HTTP,
     NOTIFY;
 
     public static EtlWorkflowNodeKind parse(String value) {

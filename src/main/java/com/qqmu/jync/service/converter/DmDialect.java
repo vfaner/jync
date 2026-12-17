@@ -66,6 +66,15 @@ final class DmDialect extends OracleDialect {
     }
 
     @Override
+    protected String charType(int size) {
+        // DM's CHAR/NCHAR count BYTES and ignore the CHAR qualifier (probed on DM8:
+        // CHAR(10 CHAR) still rejects ten CJK characters). A cross-family CHAR(n) source
+        // therefore lands as character-semantics VARCHAR(n CHAR); otherwise values that
+        // fit the source column fail on the target with "String truncated".
+        return varcharType(size);
+    }
+
+    @Override
     protected String varcharType(int size) {
         // Same width policy as the Oracle family: CHAR semantics keep CJK values inside the
         // declared width, and anything past 1000 characters (or unknown) becomes CLOB so the

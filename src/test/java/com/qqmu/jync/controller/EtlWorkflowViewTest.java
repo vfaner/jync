@@ -64,6 +64,9 @@ class EtlWorkflowViewTest {
     @MockitoBean
     private EtlWorkflowRunner workflowRunner;
 
+    @MockitoBean
+    private com.qqmu.jync.service.DatabaseConfigService databaseConfigService;
+
     @org.springframework.beans.factory.annotation.Autowired
     private com.qqmu.jync.repository.EtlTaskRepository etlTasks;
 
@@ -115,6 +118,7 @@ class EtlWorkflowViewTest {
                 .contains("id=\"wf-node-config\"")
                 .contains("id=\"wf-node-expr\"")
                 .contains("id=\"wf-node-script-conn\"")
+                .contains("id=\"wf-node-name\"")
                 .contains("id=\"wf-node-notify-msg\"")
                 .contains("/js/etl-workflow.js")
                 .doesNotContain("??wf.");
@@ -128,6 +132,7 @@ class EtlWorkflowViewTest {
         workflow.setOwnerUsername("admin");
         EtlWorkflowNode condition = node(80L, 8L, 0L, 10, 20);
         condition.setKind(EtlWorkflowNodeKind.CONDITION);
+        condition.setNodeName("检查结果");
         condition.setConditionExpr("nodesFailed == 0");
         when(workflowService.findById(8L)).thenReturn(Optional.of(workflow));
         when(workflowService.nodesOf(8L)).thenReturn(List.of(condition));
@@ -137,9 +142,27 @@ class EtlWorkflowViewTest {
 
         // The initial graph is inlined as a JS string, so its quotes are backslash-escaped.
         assertThat(html).contains("\\\"kind\\\":\\\"CONDITION\\\"")
+                .contains("\\\"name\\\":\\\"\\u68C0\\u67E5\\u7ED3\\u679C\\\"")
                 .contains("nodesFailed == 0")
                 .contains("id=\"wf-auto-layout\"")
                 .contains("id=\"wf-duplicate-selected\"");
+    }
+
+    @Test
+    void theEditorRendersItsScriptConnectionsWithoutTemplateErrors() throws Exception {
+        com.qqmu.jync.model.DatabaseConfig connection =
+                new com.qqmu.jync.model.DatabaseConfig();
+        connection.setId(1L);
+        connection.setName("mysql-src");
+        connection.setType(com.qqmu.jync.model.DatabaseType.MYSQL);
+        connection.setRole(com.qqmu.jync.model.ConnectionRole.SOURCE);
+        when(databaseConfigService.findAll()).thenReturn(List.of(connection));
+
+        String html = page("/etl/workflows/new");
+
+        assertThat(html).contains("mysql-src (MySQL)")
+                .contains("id=\"wf-canvas\"")
+                .doesNotContain("??wf.");
     }
 
     @Test

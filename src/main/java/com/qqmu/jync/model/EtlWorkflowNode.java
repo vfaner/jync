@@ -36,7 +36,7 @@ import com.qqmu.jync.model.type.LongTextJdbcType;
 @Setter
 public class EtlWorkflowNode {
 
-    /** Sentinel stored in {@code task_id} for CONDITION/SCRIPT/NOTIFY nodes. */
+    /** Sentinel stored in {@code task_id} for built-in nodes. */
     public static final long NO_TASK = 0L;
 
     @Id
@@ -55,6 +55,10 @@ public class EtlWorkflowNode {
     @Column(name = "task_id", nullable = false)
     private Long taskId;
 
+    /** Optional per-node display name; null falls back to the task name / kind label. */
+    @Column(name = "node_name", length = 64)
+    private String nodeName;
+
     /** CONDITION: a numeric predicate such as {@code rowsWritten > 0}. */
     @Column(name = "condition_expr", length = 500)
     private String conditionExpr;
@@ -67,6 +71,27 @@ public class EtlWorkflowNode {
     @JdbcType(LongTextJdbcType.class)
     @Column(name = "script_sql", length = Integer.MAX_VALUE)
     private String scriptSql;
+
+    /** HTTP: request method (POST/PUT/PATCH/DELETE/GET). */
+    @Column(name = "http_method", length = 10)
+    private String httpMethod;
+
+    /** HTTP: target URL; {@code ${workflow}}, {@code ${run}} and {@code ${status}} expand. */
+    @Column(name = "http_url", length = 2048)
+    private String httpUrl;
+
+    /**
+     * HTTP: optional request headers (ciphertext, e.g. Authorization tokens). Never rendered
+     * back into the editor and never exported.
+     */
+    @JdbcType(LongTextJdbcType.class)
+    @Column(name = "http_headers_enc", length = Integer.MAX_VALUE)
+    private String httpHeadersEnc;
+
+    /** HTTP: request body (JSON/text); template variables expand like notify messages. */
+    @JdbcType(LongTextJdbcType.class)
+    @Column(name = "http_body", length = Integer.MAX_VALUE)
+    private String httpBody;
 
     /** NOTIFY: message text; {@code ${workflow}}, {@code ${run}} and {@code ${status}} expand. */
     @JdbcType(LongTextJdbcType.class)

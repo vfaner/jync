@@ -81,8 +81,10 @@ class SameFamilyTypePreservationTest {
                 .isEqualTo("NUMBER(10,2)");
         assertThat(dm.mapType(col("NUMBER", NUMERIC, null, -127), DatabaseType.ORACLE))
                 .isEqualTo("NUMBER");
+        // DM NCHAR counts BYTES (a 10-CJK string failed in a real DM8 probe), so Oracle's
+        // character-semantics NCHAR lands on NVARCHAR, which DM measures in characters.
         assertThat(dm.mapType(col("NCHAR", NCHAR, 10, null), DatabaseType.ORACLE))
-                .isEqualTo("NCHAR(10)");
+                .isEqualTo("NVARCHAR(10)");
         assertThat(dm.mapType(col("NVARCHAR2", NVARCHAR, 50, null), DatabaseType.ORACLE))
                 .isEqualTo("NVARCHAR2(50)");
         assertThat(dm.mapType(col("FLOAT", FLOAT, 0, null), DatabaseType.ORACLE))
@@ -112,6 +114,35 @@ class SameFamilyTypePreservationTest {
         dmCharSemantics.setLengthSemantics("CHAR");
         assertThat(dm.mapType(dmCharSemantics, DatabaseType.DM))
                 .isEqualTo("VARCHAR(100 CHAR)");
+        // DM's native TIME / BIT / NVARCHAR are valid DM column types and were probed on DM8;
+        // a DM→DM sync must keep them instead of landing on TIMESTAMP / NUMBER(1) / VARCHAR.
+        assertThat(dm.mapType(col("TIME", TIME, 15, 0), DatabaseType.DM))
+                .isEqualTo("TIME");
+        assertThat(dm.mapType(col("BIT", BIT, 1, 0), DatabaseType.DM))
+                .isEqualTo("BIT");
+        assertThat(dm.mapType(col("NVARCHAR", VARCHAR, 50, null), DatabaseType.DM))
+                .isEqualTo("NVARCHAR(50)");
+        assertThat(dm.mapType(col("NVARCHAR", VARCHAR, null, null), DatabaseType.DM))
+                .isEqualTo("NVARCHAR(2000)");
+        // DM CHAR/NCHAR count BYTES and ignore a CHAR qualifier (probed: CHAR(10 CHAR)
+        // still rejects ten CJK chars). Character-semantics sources must land as
+        // VARCHAR(n CHAR) / NVARCHAR(n); only a DM source keeps native CHAR/NCHAR.
+        ColumnMeta oracleChar = col("CHAR", CHAR, 10, null);
+        oracleChar.setLengthSemantics("CHAR");
+        assertThat(dm.mapType(oracleChar, DatabaseType.ORACLE))
+                .isEqualTo("VARCHAR(10 CHAR)");
+        assertThat(dm.mapType(col("CHAR", CHAR, 10, null), DatabaseType.ORACLE))
+                .isEqualTo("VARCHAR(10 CHAR)");
+        assertThat(dm.mapType(col("NCHAR", NCHAR, 10, null), DatabaseType.ORACLE))
+                .isEqualTo("NVARCHAR(10)");
+        assertThat(dm.mapType(col("CHAR", CHAR, 10, null), DatabaseType.DM))
+                .isEqualTo("CHAR(10)");
+        assertThat(dm.mapType(col("NCHAR", NCHAR, 10, null), DatabaseType.DM))
+                .isEqualTo("NCHAR(10)");
+        assertThat(dm.mapType(col("CHAR", CHAR, 10, null), DatabaseType.MYSQL))
+                .isEqualTo("VARCHAR(10 CHAR)");
+        assertThat(dm.mapType(col("NCHAR", NCHAR, 10, null), DatabaseType.MYSQL))
+                .isEqualTo("VARCHAR(10 CHAR)");
         // INTERVAL stays portable (DM rejects a String bound to it); XMLTYPE is preserved
         // because the reader supplies text and DM accepts it on the write path. The
         // portable string rendering uses DM's own type name: VARCHAR2 would be accepted,

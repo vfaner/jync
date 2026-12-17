@@ -34,13 +34,18 @@ public class EtlWorkflowForm {
     @Setter
     public static class Node {
         private String key;
+        /**
+         * Optional per-node display name (max 64 chars); blank falls back to the linked
+         * task name for TASK nodes or the localized kind label for built-in nodes.
+         */
+        private String name;
         /** TASK only; built-in nodes leave it null and the service stores the sentinel. */
         private Long taskId;
         private Integer x;
         private Integer y;
         /** Retries after the first failure (0..10); clamped by the service on save. */
         private Integer retry;
-        /** TASK (default), CONDITION, SCRIPT or NOTIFY. */
+        /** TASK (default), CONDITION, SCRIPT, HTTP or NOTIFY. */
         private String kind;
         /** CONDITION expression, e.g. {@code rowsWritten > 0}. */
         private String conditionExpr;
@@ -48,6 +53,14 @@ public class EtlWorkflowForm {
         private Long scriptConnectionId;
         /** SCRIPT statement. */
         private String scriptSql;
+        /** HTTP node: request method. */
+        private String httpMethod;
+        /** HTTP node: target URL. */
+        private String httpUrl;
+        /** HTTP node: request headers text; null keeps stored, blank clears. */
+        private String httpHeaders;
+        /** HTTP node: request body template. */
+        private String httpBody;
         /** NOTIFY message; supports ${workflow}, ${run}, ${status}. */
         private String notifyMessage;
         /**

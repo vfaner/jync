@@ -32,6 +32,12 @@ public enum SystemSettingKey {
      */
     CLUSTER_ENABLED("cluster.enabled"),
 
+    /** Whether ETL workflows may call external HTTP/API nodes. */
+    ETL_WORKFLOW_HTTP_ENABLED("etl.workflow.http-enabled"),
+
+    /** Whether ETL workflows may run SQL write-back nodes. */
+    ETL_WORKFLOW_SCRIPT_ENABLED("etl.workflow.script-enabled"),
+
     /**
      * Local one-time marker: the {@code ops} account has already been seeded or deliberately
      * skipped. Excluded from configuration packages — it is machine state, not configuration.

@@ -8,9 +8,12 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.sql.Statement;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -86,6 +89,56 @@ class EtlWorkflowNodeActionsTest {
                 .thenThrow(new java.sql.SQLException("single result only"));
 
         assertThat(EtlWorkflowNodeActions.sumUpdateCounts(statement)).isEqualTo(4);
+    }
+
+    @Test
+    void httpNodeExpandsTemplatesAndAccepts2xx() throws Exception {
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
+        AtomicReference<String> seen = new AtomicReference<>();
+        server.createContext("/callback", exchange -> {
+            seen.set(new String(exchange.getRequestBody().readAllBytes(),
+                    StandardCharsets.UTF_8));
+            byte[] response = "ok".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            EtlWorkflowNodeActions actions = new EtlWorkflowNodeActions(
+                    null, null, null, null, null, null, new SyncProperties());
+            EtlWorkflowNode node = new EtlWorkflowNode();
+            node.setHttpMethod("POST");
+            node.setHttpUrl("http://127.0.0.1:" + server.getAddress().getPort() + "/callback");
+            node.setHttpBody("{\"workflow\":\"${workflow}\",\"run\":\"${run}\","
+                    + "\"status\":\"${status}\"}");
+
+            EtlWorkflowNodeActions.HttpResult result = actions.runHttp(
+                    node, 1L, workflow(null), "wf", 9L, "SUCCESS");
+
+            assertThat(result.statusCode()).isEqualTo(200);
+            assertThat(seen.get()).contains("\"workflow\":\"wf\"")
+                    .contains("\"run\":\"9\"").contains("\"status\":\"SUCCESS\"");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void httpNodeHonorsTheGlobalSwitch() {
+        EtlWorkflowNodeActions actions = new EtlWorkflowNodeActions(
+                null, null, null, null, null, null, new SyncProperties());
+        WorkflowFeatureSwitches disabled = mock(WorkflowFeatureSwitches.class);
+        when(disabled.httpEnabled()).thenReturn(false);
+        ReflectionTestUtils.setField(actions, "featureSwitches", disabled);
+        EtlWorkflowNode node = new EtlWorkflowNode();
+        node.setHttpMethod("POST");
+        node.setHttpUrl("http://127.0.0.1:1/callback");
+
+        assertThatThrownBy(() -> actions.runHttp(node, 1L, workflow(null), "wf", 1L, "SUCCESS"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("error.etl.workflow.http.disabled");
     }
 
     @Test

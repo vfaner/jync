@@ -19,6 +19,8 @@
                 th:text="#{systemConfig.tab.hardening}">Hardening</button>
         <button type="button" class="seg-btn" data-sc-tab="package"
                 th:text="#{systemConfig.tab.package}">Configuration package</button>
+        <button type="button" class="seg-btn" data-sc-tab="workflow"
+                th:text="#{systemConfig.tab.workflow}">ETL workflow</button>
         <button type="button" class="seg-btn" data-sc-tab="ops"
                 th:text="#{systemConfig.tab.ops}">Diagnostics &amp; switches</button>
     </div>
@@ -727,6 +729,47 @@
 
             <!-- 诊断与开关：三个短卡片桌面一行三列（窄屏两列/单列）；AI 聊天机器人的表单
                  内容较长，保持整行在网格下方。 -->
+            <!-- ETL 工作流副作用节点开关：管理员可关闭 API 调用与 SQL 回写节点。 -->
+            <div class="card" data-sc-group="workflow">
+                <div class="card-head">
+                    <h2><svg class="ico"><use href="#diagram-3"/></svg>
+                        <span th:text="#{systemConfig.etlWorkflow}">ETL workflow actions</span></h2>
+                </div>
+                <div class="card-body">
+                    <p class="help" style="margin:0 0 14px" th:text="#{systemConfig.etlWorkflowHelp}">
+                        Control optional side-effecting nodes in ETL workflows. Off disables saving and running that node type.
+                    </p>
+                    <form method="post" data-ajax-save th:action="@{/system-config/etl-workflow}">
+                        <label class="switch">
+                            <input type="checkbox" name="httpEnabled" value="true"
+                                   th:checked="${workflowHttpEnabled}">
+                            <span class="track"></span>
+                            <span class="switch-text">
+                                <strong th:text="#{systemConfig.etlWorkflowHttp}">Allow API / HTTP request nodes</strong>
+                                <span class="help" th:text="#{systemConfig.etlWorkflowHttpHelp}">
+                                    Allows workflows to call business HTTP APIs, with timeout, retry, audit and URL safety checks.
+                                </span>
+                            </span>
+                        </label>
+                        <label class="switch" style="margin-top:10px">
+                            <input type="checkbox" name="scriptEnabled" value="true"
+                                   th:checked="${workflowScriptEnabled}">
+                            <span class="track"></span>
+                            <span class="switch-text">
+                                <strong th:text="#{systemConfig.etlWorkflowScript}">Allow SQL / write-back nodes</strong>
+                                <span class="help" th:text="#{systemConfig.etlWorkflowScriptHelp}">
+                                    Allows workflows to execute SQL on a chosen connection (for example to write status back to a source database). Keep SQL idempotent and use a least-privilege account.
+                                </span>
+                            </span>
+                        </label>
+                        <div class="btn-row" style="margin-top:16px">
+                            <button type="submit" class="btn btn-primary btn-sm"
+                                    th:text="#{systemConfig.etlWorkflowSave}">Save</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
             <div class="ops-grid">
             <!-- 诊断包：POST 下载 zip，CSRF 由 Thymeleaf 表单自动注入。整页仅管理员可访问，
                  所以不需要再按角色判断。 -->

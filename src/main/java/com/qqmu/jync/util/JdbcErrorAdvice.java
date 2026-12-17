@@ -55,7 +55,26 @@ public final class JdbcErrorAdvice {
                     || lower.contains("unique-constraint conflict")
                     ? "" : ErrorAdviceSuffixes.UNIQUE_CONFLICT_SUFFIX;
         }
+        if (mentionsDmTruncation(lower, message)) {
+            if (lower.contains("dameng char/nchar") || message.contains("达梦 CHAR/NCHAR")
+                    || message.contains("达梦的 CHAR/NCHAR")) {
+                return "";
+            }
+            if (targetType == DatabaseType.DM) {
+                return ErrorAdviceSuffixes.DM_TRUNCATION_SUFFIX;
+            }
+            if (targetType == null) {
+                return ErrorAdviceSuffixes.DM_TRUNCATION_CONDITIONAL_SUFFIX;
+            }
+        }
         return "";
+    }
+
+    private static boolean mentionsDmTruncation(String lower, String original) {
+        return lower.contains("string truncated")
+                || lower.contains("string data right truncation")
+                || original.contains("字符串截断")
+                || original.contains("字符串被截断");
     }
 
     private static boolean mentionsUniqueViolation(String lower) {

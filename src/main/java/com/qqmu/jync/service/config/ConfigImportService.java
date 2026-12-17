@@ -85,6 +85,9 @@ import com.qqmu.jync.service.auth.oa.OaAuthConfigService;
 @Service
 public class ConfigImportService {
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.etl.WorkflowFeatureSwitches workflowSwitches;
+
     private static final org.slf4j.Logger log =
             org.slf4j.LoggerFactory.getLogger(ConfigImportService.class);
 
@@ -457,17 +460,42 @@ public class ConfigImportService {
                 EtlWorkflow saved = etlWorkflows.save(workflow);
                 Map<Long, Long> nodeIds = new HashMap<>();
                 if (dto.nodes() != null) {
+                    Set<String> nodeNames = new HashSet<>();
                     for (ConfigPackageDtos.EtlWorkflowNodeDto node : dto.nodes()) {
                         com.qqmu.jync.model.EtlWorkflowNodeKind kind = node.kindOrDefault();
                         EtlWorkflowNode entity = new EtlWorkflowNode();
                         entity.setWorkflowId(saved.getId());
                         entity.setKind(kind);
+                        String nodeName = node.name() == null ? null
+                                : node.name().trim().replaceAll("\\s+", " ");
+                        if (nodeName != null && nodeName.isEmpty()) {
+                            nodeName = null;
+                        }
+                        if (nodeName != null && (nodeName.length()
+                                > com.qqmu.jync.service.etl.EtlWorkflowService.MAX_NODE_NAME
+                                || !nodeNames.add(nodeName.toLowerCase(java.util.Locale.ROOT)))) {
+                            throw new ConfigPackageException(
+                                    "error.config.import.workflowNodeInvalid");
+                        }
+                        entity.setNodeName(nodeName);
                         if (kind == com.qqmu.jync.model.EtlWorkflowNodeKind.TASK) {
                             require(taskIds.keySet(), node.taskId());
                             entity.setTaskId(map(taskIds, node.taskId()));
                         } else {
                             // Built-in nodes have no task; the sentinel keeps the legacy
                             // NOT NULL column satisfiable.
+                            if (workflowSwitches != null
+                                    && kind == com.qqmu.jync.model.EtlWorkflowNodeKind.SCRIPT
+                                    && !workflowSwitches.scriptEnabled()) {
+                                throw new ConfigPackageException(
+                                        "error.etl.workflow.script.disabled");
+                            }
+                            if (workflowSwitches != null
+                                    && kind == com.qqmu.jync.model.EtlWorkflowNodeKind.HTTP
+                                    && !workflowSwitches.httpEnabled()) {
+                                throw new ConfigPackageException(
+                                        "error.etl.workflow.http.disabled");
+                            }
                             entity.setTaskId(EtlWorkflowNode.NO_TASK);
                             validateBuiltInNode(kind, node);
                             entity.setConditionExpr(node.conditionExpr());
@@ -487,6 +515,15 @@ public class ConfigImportService {
                             }
                             entity.setScriptConnectionId(scriptConnection);
                             entity.setScriptSql(node.scriptSql());
+                            entity.setHttpMethod(kind
+                                    == com.qqmu.jync.model.EtlWorkflowNodeKind.HTTP
+                                    ? com.qqmu.jync.service.etl.EtlWorkflowService
+                                            .normalizeHttpMethod(node.httpMethod())
+                                    : null);
+                            entity.setHttpUrl(kind == com.qqmu.jync.model.EtlWorkflowNodeKind.HTTP
+                                    ? node.httpUrl().trim() : null);
+                            entity.setHttpBody(kind == com.qqmu.jync.model.EtlWorkflowNodeKind.HTTP
+                                    ? node.httpBody() : null);
                             entity.setNotifyMessage(node.notifyMessage());
                         }
                         entity.setPosX(node.x());
@@ -706,10 +743,20 @@ public class ConfigImportService {
             for (ConfigPackageDtos.EtlWorkflowDto workflow : content.etlWorkflows()) {
                 requireValidCron(workflow.cronExpression());
                 Set<Long> nodeIds = new HashSet<>();
+                Set<String> nodeNames = new HashSet<>();
                 if (workflow.nodes() != null) {
                     for (ConfigPackageDtos.EtlWorkflowNodeDto node : workflow.nodes()) {
                         if (node.id() == null || !nodeIds.add(node.id())) {
                             throw new ConfigPackageException("error.config.import.badFormat");
+                        }
+                        String nodeName = node.name() == null ? null
+                                : node.name().trim().replaceAll("\\s+", " ");
+                        if (nodeName != null && (nodeName.length()
+                                > com.qqmu.jync.service.etl.EtlWorkflowService.MAX_NODE_NAME
+                                || (!nodeName.isEmpty() && !nodeNames.add(
+                                        nodeName.toLowerCase(java.util.Locale.ROOT))))) {
+                            throw new ConfigPackageException(
+                                    "error.config.import.workflowNodeInvalid");
                         }
                         if (node.kindOrDefault()
                                 == com.qqmu.jync.model.EtlWorkflowNodeKind.TASK) {
@@ -817,12 +864,35 @@ public class ConfigImportService {
             case SCRIPT -> node.scriptConnectionId() == null
                     || blank(node.scriptSql())
                     || node.scriptSql().length() > 100_000;
+            case HTTP -> !validHttpUrl(node.httpUrl())
+                    || !com.qqmu.jync.service.etl.EtlWorkflowService
+                            .isAllowedHttpMethod(node.httpMethod())
+                    || node.httpBody() != null && node.httpBody().length() > 100_000;
             case NOTIFY -> blank(node.notifyMessage())
                     || node.notifyMessage().length() > 4_000;
             default -> false;
         };
         if (invalid) {
             throw new ConfigPackageException("error.config.import.workflowNodeInvalid");
+        }
+    }
+
+    private static boolean validHttpUrl(String url) {
+        if (blank(url)) {
+            return false;
+        }
+        String trimmed = url.trim();
+        if (trimmed.length() > 2048) {
+            return false;
+        }
+        try {
+            java.net.URI uri = java.net.URI.create(trimmed);
+            String scheme = uri.getScheme() == null ? ""
+                    : uri.getScheme().toLowerCase(java.util.Locale.ROOT);
+            return ("http".equals(scheme) || "https".equals(scheme))
+                    && uri.getHost() != null && !uri.getHost().isBlank();
+        } catch (IllegalArgumentException e) {
+            return false;
         }
     }
 

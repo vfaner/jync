@@ -75,7 +75,7 @@
                      th:classappend="${'status-' + node.status}"
                      th:style="${'left:' + node.x + 'px;top:' + node.y + 'px'}">
                     <span class="wf-view-name" th:text="${node.name}"
-                          th:attr="title=${node.name}">task</span>
+                          th:attr="title=${node.title}">task</span>
                     <span class="wf-view-status" th:text="#{${node.statusKey}}">—</span>
                 </div>
             </div>
@@ -95,9 +95,10 @@
                 <tbody>
                 <tr th:each="nr : ${nodeRuns}">
                     <td style="font-weight:600"
-                        th:text="${nr.taskId != null and nr.taskId > 0
+                        th:text="${nodeRunNames.get(nr.id)
+                                 ?: (nr.taskId != null and nr.taskId > 0
                                  ? (taskNames.get(nr.taskId) ?: ('#' + nr.taskId))
-                                 : (nodeRunNames.get(nr.id) ?: '—')}">task</td>
+                                 : '—')}">task</td>
                     <td>
                         <span class="badge"
                               th:classappend="${nr.statusOrDefault.name() == 'SUCCESS'} ? 'badge-ok'

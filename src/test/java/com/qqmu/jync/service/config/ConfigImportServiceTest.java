@@ -244,6 +244,7 @@ class ConfigImportServiceTest {
         condition.setWorkflowId(workflow.getId());
         condition.setKind(EtlWorkflowNodeKind.CONDITION);
         condition.setTaskId(EtlWorkflowNode.NO_TASK);
+        condition.setNodeName("检查写入");
         condition.setConditionExpr("rowsWritten > 0");
         condition = etlWorkflowNodes.save(condition);
         EtlWorkflowNode script = new EtlWorkflowNode();
@@ -306,6 +307,7 @@ class ConfigImportServiceTest {
                 .filteredOn(node -> node.kindOrDefault() == EtlWorkflowNodeKind.CONDITION)
                 .singleElement().satisfies(node -> {
                     assertThat(node.getTaskId()).isEqualTo(EtlWorkflowNode.NO_TASK);
+                    assertThat(node.getNodeName()).isEqualTo("检查写入");
                     assertThat(node.getConditionExpr()).isEqualTo("rowsWritten > 0");
                 });
         assertThat(etlWorkflowEdges.findAll()).extracting(EtlWorkflowEdge::getCondition)

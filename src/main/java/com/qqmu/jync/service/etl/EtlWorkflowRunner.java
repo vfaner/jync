@@ -407,7 +407,8 @@ public class EtlWorkflowRunner {
             // not lost — the caller retries next round once the lease is on the books.
             return false;
         } else if (nodeActions != null) {
-            return nodeActions.cancelScript(nodeRun.getId());
+            return nodeActions.cancelScript(nodeRun.getId())
+                    || nodeActions.cancelHttp(nodeRun.getId());
         }
         return false;
     }
@@ -977,6 +978,18 @@ public class EtlWorkflowRunner {
                         // The monitor localizes this; a negative count means the driver
                         // reported none (DDL), and the view then shows the time alone.
                         nodeRun.setDetail("wf.node.script.result:" + result.updateCount()
+                                + "," + result.elapsedMs());
+                        success = true;
+                    } else if (kind == EtlWorkflowNodeKind.HTTP) {
+                        EtlWorkflow httpWorkflow = workflows.findById(workflowId).orElse(null);
+                        EtlWorkflowRun run = runs.findById(nodeRun.getRunId()).orElse(null);
+                        String workflowName = httpWorkflow == null ? null : httpWorkflow.getName();
+                        EtlWorkflowNodeActions.HttpResult result =
+                                requireActions().runHttp(definition, nodeRun.getId(),
+                                        httpWorkflow, workflowName, nodeRun.getRunId(),
+                                        run == null || run.getStatus() == null
+                                                ? null : run.getStatus().name());
+                        nodeRun.setDetail("wf.node.http.result:" + result.statusCode()
                                 + "," + result.elapsedMs());
                         success = true;
                     } else {

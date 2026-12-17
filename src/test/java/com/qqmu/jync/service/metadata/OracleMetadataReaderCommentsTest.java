@@ -101,9 +101,13 @@ class OracleMetadataReaderCommentsTest {
             java.util.Locale.setDefault(previous);
         }
 
-        verify(tablePs).setString(1, "INVENTORY");
+        // A table name that is not upper-case is queried verbatim first and then folded, so
+        // a quoted lower-case DM/Oracle table is found while the Oracle dictionary fallback
+        // still receives the ROOT-uppercased name.
+        verify(tablePs, org.mockito.Mockito.atLeastOnce()).setString(1, "INVENTORY");
         verify(tablePs).setString(2, "INVOICES");
-        verify(columnPs).setString(1, "INVENTORY");
+        verify(tablePs).setString(2, "invoices");
+        verify(columnPs, org.mockito.Mockito.atLeastOnce()).setString(1, "INVENTORY");
     }
 
     @Test

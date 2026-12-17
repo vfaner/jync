@@ -84,6 +84,17 @@
   /* 玻璃拟态底色：与 --bg 混色，深浅主题不同 */
   --fb-bg-82: rgba(255, 255, 255, .82);
   --fb-bg-88: rgba(255, 255, 255, .88);
+
+  /* 工作流画布：编辑器工作区式下沉底色，节点比画布亮一档，亮/暗主题各一套 */
+  --wf-canvas-bg: #f4f6f9;
+  --wf-canvas-dot: #d5dce6;
+  --wf-node-bg: #ffffff;
+  --wf-node-line: #dce3ed;
+  --wf-edge: #7e8aa0;
+  --wf-label-halo: #f4f6f9;
+  --wf-port-bg: #ffffff;
+  --wf-accent: var(--brand);
+  --wf-canvas-empty: #64748b;
 }
 
 /* 深色模式：只改变量。跟随系统，也可用导航栏按钮手动切换。 */
@@ -106,6 +117,15 @@
   /* Without this, every link hover and the selected picker entry used the light
      theme's #4338ca on #0b1120 (about 2.4:1, effectively unreadable). */
   --brand-dark: #a5b4fc;
+  --wf-canvas-bg: #0d1424;
+  --wf-canvas-dot: #243047;
+  --wf-node-bg: #172033;
+  --wf-node-line: #2b3a55;
+  --wf-edge: #8a97ae;
+  --wf-label-halo: #0d1424;
+  --wf-port-bg: #172033;
+  --wf-accent: #818cf8;
+  --wf-canvas-empty: #94a3b8;
 }
 
 * { box-sizing: border-box; }
@@ -393,7 +413,9 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 .wf-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .wf-top { display: flex; gap: 14px; flex-wrap: wrap; align-items: stretch; }
 .wf-builtin-card { flex: 1 1 340px; }
-.wf-config-card { flex: 2 1 420px; }
+.wf-config-card { flex: 2 1 420px; overflow: visible; }
+/* .card + .card adds a top margin for stacked cards; these two are side by side. */
+.wf-top > .card + .card { margin-top: 0; }
 /* 内置节点选项桌面端一行并排；窄屏由 flex-wrap 自动换行。 */
 #wf-kind-palette { flex-direction: row; flex-wrap: wrap; max-height: none; }
 #wf-kind-palette li { flex: 1 1 110px; }
@@ -410,30 +432,36 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
   cursor: grab; font-size: 13px; }
 .wf-palette li:hover { border-color: var(--brand); }
 .wf-palette-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-palette-desc { min-width: 0; font-size: 12px; color: var(--ink-mute);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wf-canvas { position: relative; height: 560px; overflow: hidden;
   border-top: 1px solid var(--line);
-  background: radial-gradient(var(--line) 1px, transparent 1px);
-  background-size: 22px 22px; }
+  background-color: var(--wf-canvas-bg);
+  background-image: radial-gradient(var(--wf-canvas-dot) 1px, transparent 1px);
+  background-size: var(--wf-dot-size, 22px) var(--wf-dot-size, 22px);
+  background-position: var(--wf-dot-x, 0px) var(--wf-dot-y, 0px); }
+.wf-canvas.wf-dots-off { background-image: none; }
 .wf-world { position: absolute; inset: 0; transform-origin: 0 0; }
 .wf-edges { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-.wf-edge { fill: none; stroke: var(--ink-mute); stroke-width: 1.6; }
+.wf-edge { fill: none; stroke: var(--wf-edge); stroke-width: 1.6; }
 .wf-edge-hit { fill: none; stroke: transparent; stroke-width: 12; cursor: pointer; }
 /* 连线预览：从输出点按下后立刻跟随指针，松手前就能看清将连到哪。 */
-.wf-edge-preview { stroke: var(--brand); stroke-width: 2.2; stroke-dasharray: 6 4;
+.wf-edge-preview { stroke: var(--wf-accent); stroke-width: 2.2; stroke-dasharray: 6 4;
   opacity: .9; pointer-events: none; }
-.wf-port.in.is-target { background: var(--brand);
-  box-shadow: 0 0 0 5px color-mix(in srgb, var(--brand) 20%, transparent); }
+.wf-port.in.is-target { background: var(--wf-accent);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--wf-accent) 20%, transparent); }
 /* 箭头颜色跟边一致：成功灰、失败红、始终灰、预览品牌色。 */
-.wf-arrow-success { fill: var(--ink-mute); }
+.wf-arrow-success { fill: var(--wf-edge); }
 .wf-arrow-failure { fill: #dc5a6c; }
-.wf-arrow-always { fill: #8b95ab; }
-.wf-arrow-preview { fill: var(--brand); }
-.wf-edge-g.is-selected .wf-edge { stroke: var(--brand); stroke-width: 2.4; }
+.wf-arrow-always { fill: var(--wf-edge); }
+.wf-arrow-preview { fill: var(--wf-accent); }
+.wf-edge-g.is-selected .wf-edge { stroke: var(--wf-accent); stroke-width: 2.4; }
 /* 条件边：失败分支红色虚线，始终分支灰色点线；成功边保持默认样式。 */
 .wf-edge.cond-FAILURE { stroke: #dc5a6c; stroke-dasharray: 7 4; }
-.wf-edge.cond-ALWAYS { stroke: #8b95ab; stroke-dasharray: 3 4; }
-.wf-edge-label { font-size: 11px; fill: #c74b5e; paint-order: stroke; stroke: #fff; stroke-width: 3px; pointer-events: none; }
-.wf-edge-label.always { fill: #6f7a90; }
+.wf-edge.cond-ALWAYS { stroke: var(--wf-edge); stroke-dasharray: 3 4; }
+.wf-edge-label { font-size: 11px; fill: #c74b5e; paint-order: stroke;
+  stroke: var(--wf-label-halo); stroke-width: 3px; pointer-events: none; }
+.wf-edge-label.always { fill: var(--wf-edge); }
 .wf-edge-toolbar {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   padding: 9px 16px; border-bottom: 1px solid var(--line);
@@ -446,21 +474,22 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
   color: var(--ink-mute); cursor: pointer; font-family: inherit;
 }
 .wf-edge-toolbar .seg-btn.is-active { background: var(--brand); color: #fff; }
-.wf-node { position: absolute; width: 190px; background: var(--bg); border: 1px solid var(--line);
+.wf-node { position: absolute; width: 190px; background: var(--wf-node-bg);
+  border: 1px solid var(--wf-node-line);
   border-radius: 10px; box-shadow: var(--shadow-sm); padding: 8px 12px;
   cursor: grab; user-select: none; }
-.wf-node.is-selected { border-color: var(--brand);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 18%, transparent); }
+.wf-node.is-selected { border-color: var(--wf-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--wf-accent) 18%, transparent); }
 .wf-node-title { font-size: 12.5px; font-weight: 600; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
 .wf-port { position: absolute; width: 12px; height: 12px; border-radius: 50%;
-  background: var(--bg); border: 2px solid var(--brand); top: 50%; margin-top: -6px;
+  background: var(--wf-port-bg); border: 2px solid var(--wf-accent); top: 50%; margin-top: -6px;
   cursor: crosshair; }
 .wf-port.in { left: -7px; }
 .wf-port.out { right: -7px; }
-.wf-port.is-armed { background: var(--brand); }
+.wf-port.is-armed { background: var(--wf-accent); }
 .wf-canvas-empty { position: absolute; inset: 0; display: flex; align-items: center;
-  justify-content: center; color: var(--ink-mute); margin: 0; pointer-events: none; }
+  justify-content: center; color: var(--wf-canvas-empty); margin: 0; pointer-events: none; }
 
 /* 运行监控的只读 DAG：节点边框颜色即状态，和下方明细表共用一份 5 秒刷新片段。 */
 .wf-monitor-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 9px 16px 0; }
@@ -475,7 +504,7 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 .wf-legend-dot.status-CONDITION_FALSE { border-color: var(--warn); border-style: dashed; }
 .wf-legend-dot.status-NONE { background: var(--bg-tint); opacity: .72; }
 .wf-monitor-canvas { margin: 12px 16px 4px; border: 1px solid var(--line);
-  border-radius: 10px; background: var(--bg-soft); overflow: auto; max-height: 420px; }
+  border-radius: 10px; background: var(--wf-canvas-bg); overflow: auto; max-height: 420px; }
 /* 卡内滚动条用中性色：全站彩虹滚动条在白色卡片里像一条误放的装饰条。 */
 .wf-monitor-canvas::-webkit-scrollbar-thumb,
 .wf-monitor-canvas::-webkit-scrollbar-thumb:horizontal { background: var(--ink-mute); }
@@ -484,8 +513,8 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 .wf-monitor-edges { position: absolute; inset: 0; width: 100%; height: 100%;
   overflow: visible; pointer-events: none; }
 .wf-view-node { position: absolute; width: 190px; height: 58px; box-sizing: border-box;
-  padding: 7px 12px; border: 2px solid var(--line); border-radius: 10px;
-  background: var(--bg); box-shadow: var(--shadow-sm); display: flex;
+  padding: 7px 12px; border: 2px solid var(--wf-node-line); border-radius: 10px;
+  background: var(--wf-node-bg); box-shadow: var(--shadow-sm); display: flex;
   flex-direction: column; justify-content: center; gap: 3px; }
 .wf-view-name { font-size: 12.5px; font-weight: 600; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
@@ -496,11 +525,11 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 .wf-view-node.status-FAILED { border-color: var(--danger);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 12%, transparent); }
 .wf-view-node.status-FAILED .wf-view-status { color: var(--danger); }
-.wf-view-node.status-RUNNING { border-color: var(--brand);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 14%, transparent); }
-.wf-view-node.status-RUNNING .wf-view-status { color: var(--brand); }
+.wf-view-node.status-RUNNING { border-color: var(--wf-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--wf-accent) 14%, transparent); }
+.wf-view-node.status-RUNNING .wf-view-status { color: var(--wf-accent); }
 .wf-view-node.status-WAITING, .wf-view-node.status-SKIPPED,
-.wf-view-node.status-BLOCKED, .wf-view-node.status-NONE { border-color: var(--line); background: var(--bg-tint); }
+.wf-view-node.status-BLOCKED, .wf-view-node.status-NONE { border-color: var(--wf-node-line); background: var(--wf-node-bg); }
 .wf-view-node.status-NONE { opacity: .72; }
 .wf-view-node.status-BLOCKED { border-style: dashed; }
 /* A false condition is a taken else-branch, not a fault: amber, like skipped/blocked. */

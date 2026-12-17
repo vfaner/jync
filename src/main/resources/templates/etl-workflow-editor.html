@@ -71,6 +71,8 @@
                     <li th:each="task : ${palette}" draggable="true"
                         th:attr="data-task-id=${task.id}, data-task-name=${task.name},
                                  data-task-kind=${task.kind},
+                                 data-source-id=${task.sourceDbId},
+                                 data-target-id=${task.targetDbId},
                                  data-scheduled=${task.scheduled} ? 'true' : null"
                         th:title="${task.name}">
                         <span class="badge badge-brand" th:text="${#messages.msg('etl.targetKind.' + #strings.toLowerCase(task.kind))}">JDBC</span>
@@ -97,15 +99,21 @@
                 <ul class="wf-palette" id="wf-kind-palette">
                     <li draggable="true" data-kind="CONDITION" th:title="#{wf.kind.conditionHint}">
                         <span class="badge badge-warn" th:text="#{wf.kind.CONDITION}">Condition</span>
-                        <span class="wf-palette-name" th:text="#{wf.kind.CONDITION}">Condition</span>
+                        <span class="wf-palette-desc" th:text="#{wf.kind.CONDITION.desc}">Branch on upstream metrics</span>
                     </li>
-                    <li draggable="true" data-kind="SCRIPT" th:title="#{wf.kind.scriptHint}">
+                    <li draggable="true" data-kind="SCRIPT" th:if="${workflowScriptEnabled}"
+                        th:title="#{wf.kind.scriptHint}">
                         <span class="badge badge-mute" th:text="#{wf.kind.SCRIPT}">Script</span>
-                        <span class="wf-palette-name" th:text="#{wf.kind.SCRIPT}">Script</span>
+                        <span class="wf-palette-desc" th:text="#{wf.kind.SCRIPT.desc}">Run SQL on a connection</span>
+                    </li>
+                    <li draggable="true" data-kind="HTTP" th:if="${workflowHttpEnabled}"
+                        th:title="#{wf.kind.httpHint}">
+                        <span class="badge badge-info" th:text="#{wf.kind.HTTP}">HTTP</span>
+                        <span class="wf-palette-desc" th:text="#{wf.kind.HTTP.desc}">Call a business HTTP API</span>
                     </li>
                     <li draggable="true" data-kind="NOTIFY" th:title="#{wf.kind.notifyHint}">
                         <span class="badge badge-info" th:text="#{wf.kind.NOTIFY}">Notify</span>
-                        <span class="wf-palette-name" th:text="#{wf.kind.NOTIFY}">Notify</span>
+                        <span class="wf-palette-desc" th:text="#{wf.kind.NOTIFY.desc}">Send an alert notification</span>
                     </li>
                 </ul>
                 <p class="help" th:text="#{wf.palette.builtinHint}">Drop one, select it, then edit its settings.</p>
@@ -116,6 +124,12 @@
             <div class="card-head"><h2><svg class="ico"><use href="#pencil"/></svg>
                 <span th:text="#{wf.node.config}">Node settings</span></h2></div>
             <div class="card-body">
+                <div class="field" id="wf-config-name">
+                    <label for="wf-node-name" th:text="#{wf.node.name}">Node name</label>
+                    <input class="input" id="wf-node-name" maxlength="64"
+                           th:placeholder="#{wf.node.namePlaceholder}">
+                    <div class="help" th:text="#{wf.node.nameHint}">Leave blank to show the task or node type.</div>
+                </div>
                 <div class="field" id="wf-config-condition" hidden>
                     <label for="wf-node-expr" th:text="#{wf.condition.expr}">Expression</label>
                     <input class="input mono" id="wf-node-expr" maxlength="500"
@@ -137,16 +151,56 @@
                 </div>
                 <div class="field" id="wf-config-script" hidden>
                     <label for="wf-node-script-conn" th:text="#{wf.script.connection}">Connection</label>
-                    <select class="input" id="wf-node-script-conn">
+                    <select class="input" id="wf-node-script-conn"
+                            th:attr="data-search-placeholder=#{wf.script.search},data-search-empty=#{wf.script.searchEmpty}">
                         <option value="" th:text="#{wf.script.connectionPlaceholder}">Choose…</option>
-                        <option th:each="connection : ${scriptConnections}"
-                                th:value="${connection.id}"
-                                th:text="${connection.name} + ' (' + #messages.msg('db.type.' + connection.type) + ')'">conn</option>
+                        <optgroup th:if="${!#lists.isEmpty(scriptSourceConnections)}"
+                                  th:label="#{wf.script.sourceGroup}">
+                            <option th:each="connection : ${scriptSourceConnections}"
+                                    th:value="${connection.id}"
+                                    th:text="|${connection.name} (${#messages.msg('db.type.' + connection.type)})|">conn</option>
+                        </optgroup>
+                        <optgroup th:if="${!#lists.isEmpty(scriptTargetConnections)}"
+                                  th:label="#{wf.script.targetGroup}">
+                            <option th:each="connection : ${scriptTargetConnections}"
+                                    th:value="${connection.id}"
+                                    th:text="|${connection.name} (${#messages.msg('db.type.' + connection.type)})|">conn</option>
+                        </optgroup>
                     </select>
                     <label for="wf-node-script-sql" style="margin-top:10px"
                            th:text="#{wf.script.sql}">SQL</label>
                     <textarea class="input mono" id="wf-node-script-sql" rows="6"
                               th:placeholder="#{wf.script.sqlPlaceholder}"></textarea>
+                    <div class="help" style="margin-top:6px" th:text="#{wf.script.hint}">Script nodes modify the selected connection's data.</div>
+                    <div class="help" id="wf-script-source-warning" hidden
+                         style="margin-top:6px;color:var(--warn);font-weight:600"
+                         th:text="#{wf.script.sourceWarning}">This connection is a source database of an ETL task in this workflow; running it modifies source data.</div>
+                </div>
+                <div class="field" id="wf-config-http" hidden>
+                    <label for="wf-node-http-method" th:text="#{wf.http.method}">Method</label>
+                    <select class="input" id="wf-node-http-method">
+                        <option value="POST">POST</option>
+                        <option value="PUT">PUT</option>
+                        <option value="PATCH">PATCH</option>
+                        <option value="DELETE">DELETE</option>
+                        <option value="GET">GET</option>
+                    </select>
+                    <label for="wf-node-http-url" style="margin-top:10px"
+                           th:text="#{wf.http.url}">URL</label>
+                    <input class="input mono" id="wf-node-http-url" maxlength="2048"
+                           th:placeholder="#{wf.http.urlPlaceholder}">
+                    <label for="wf-node-http-headers" style="margin-top:10px"
+                           th:text="#{wf.http.headers}">Headers</label>
+                    <textarea class="input mono" id="wf-node-http-headers" rows="3"
+                              th:placeholder="#{wf.http.headersPlaceholder}"></textarea>
+                    <button type="button" class="btn btn-ghost btn-sm" id="wf-node-http-headers-clear"
+                            hidden style="margin-top:4px" th:text="#{wf.http.headersClear}">Clear headers</button>
+                    <div class="help" th:text="#{wf.http.headersHint}">Headers are encrypted and never shown again.</div>
+                    <label for="wf-node-http-body" style="margin-top:10px"
+                           th:text="#{wf.http.body}">Body</label>
+                    <textarea class="input mono" id="wf-node-http-body" rows="6"
+                              th:placeholder="#{wf.http.bodyPlaceholder}"></textarea>
+                    <div class="help" th:text="#{wf.http.hint}">Supports ${workflow}, ${run}, ${status} placeholders; 2xx is success.</div>
                 </div>
                 <div class="field" id="wf-config-notify" hidden>
                     <label for="wf-node-notify-msg" th:text="#{wf.notify.message}">Message</label>
@@ -253,13 +307,18 @@
         retryHint: /*[[#{wf.node.retryHint}]]*/ 'Retries after a failure',
         task: /*[[#{wf.kind.TASK}]]*/ 'ETL',
         condition: /*[[#{wf.kind.CONDITION}]]*/ 'Condition',
-        script: /*[[#{wf.kind.SCRIPT}]]*/ 'Script',
+        script: /*[[#{wf.kind.SCRIPT}]]*/ 'SQL / write-back',
+        http: /*[[#{wf.kind.HTTP}]]*/ 'API / HTTP',
         notify: /*[[#{wf.kind.NOTIFY}]]*/ 'Notify',
         duplicateTaskRefused: /*[[#{wf.duplicate.taskRefused}]]*/ 'Tasks cannot be duplicated',
         duplicateWebhookNotCopied: /*[[#{wf.duplicate.webhookNotCopied}]]*/ 'Copy uses the global alert channel',
         noSelection: /*[[#{wf.noSelection}]]*/ 'Select a node or an edge first',
         noSelectionNode: /*[[#{wf.noSelectionNode}]]*/ 'Select a node first',
-        webhookSetPlaceholder: /*[[#{wf.notify.webhookSetPlaceholder}]]*/ 'A webhook is stored'
+        webhookSetPlaceholder: /*[[#{wf.notify.webhookSetPlaceholder}]]*/ 'A webhook is stored',
+        httpHeadersPlaceholder: /*[[#{wf.http.headersPlaceholder}]]*/ 'One per line',
+        httpHeadersSetPlaceholder: /*[[#{wf.http.headersSetPlaceholder}]]*/ 'Headers are configured',
+        duplicateHttpHeadersNotCopied: /*[[#{wf.duplicate.httpHeadersNotCopied}]]*/ 'Copy does not include stored headers',
+        copySuffix: /*[[#{wf.node.copySuffix}]]*/ ' copy'
     };
 </script>
 <script th:src="@{/js/etl-workflow.js(v=${assetVersion})}"></script>

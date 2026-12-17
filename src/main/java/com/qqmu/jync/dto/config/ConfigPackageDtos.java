@@ -350,6 +350,7 @@ public final class ConfigPackageDtos {
     }
 
     public record EtlWorkflowNodeDto(Long id,
+                                     String name,
                                      Long taskId,
                                      Integer x,
                                      Integer y,
@@ -358,6 +359,9 @@ public final class ConfigPackageDtos {
                                      String conditionExpr,
                                      Long scriptConnectionId,
                                      String scriptSql,
+                                     String httpMethod,
+                                     String httpUrl,
+                                     String httpBody,
                                      String notifyMessage) {
 
         /** Pre-kind packages carry a null kind, which is a TASK node. */

@@ -98,6 +98,10 @@ public class SystemConfigController {
         model.addAttribute("updateCheckConfigControlled", updateCheck.isConfigControlled());
         model.addAttribute("aiEnabled", aiAvailability.isEnabled());
         model.addAttribute("aiHardDisabled", aiAvailability.isHardDisabled());
+        model.addAttribute("workflowHttpEnabled",
+                settings.getBoolean(SystemSettingKey.ETL_WORKFLOW_HTTP_ENABLED, true));
+        model.addAttribute("workflowScriptEnabled",
+                settings.getBoolean(SystemSettingKey.ETL_WORKFLOW_SCRIPT_ENABLED, true));
         if (aiBridgeSettings != null) {
             model.addAttribute("bridgeEnabled", aiBridgeSettings.enabled());
             model.addAttribute("bridgeAppKey", aiBridgeSettings.appKey());
@@ -438,6 +442,31 @@ public class SystemConfigController {
         flash.addFlashAttribute("message", enabled
                 ? "msg.systemConfig.updateCheck.enabled"
                 : "msg.systemConfig.updateCheck.disabled");
+        return "redirect:/system-config";
+    }
+
+    /** Global switches for workflow HTTP/API nodes and SQL write-back nodes. */
+    @PostMapping("/system-config/etl-workflow")
+    public String saveWorkflowSwitches(
+            @RequestParam(defaultValue = "false") boolean httpEnabled,
+            @RequestParam(defaultValue = "false") boolean scriptEnabled,
+            HttpServletRequest request,
+            RedirectAttributes flash) {
+        Optional<Boolean> previousHttp = settings.putBoolean(
+                SystemSettingKey.ETL_WORKFLOW_HTTP_ENABLED, httpEnabled);
+        audit.record(AuditAction.SYSTEM_SETTING_SAVE,
+                AuditDetail.of("audit.detail.systemSettingSave", AuditOrigin.of(request),
+                        SystemSettingKey.ETL_WORKFLOW_HTTP_ENABLED.key(),
+                        previousHttp.map(String::valueOf).orElse(""),
+                        String.valueOf(httpEnabled)));
+        Optional<Boolean> previousScript = settings.putBoolean(
+                SystemSettingKey.ETL_WORKFLOW_SCRIPT_ENABLED, scriptEnabled);
+        audit.record(AuditAction.SYSTEM_SETTING_SAVE,
+                AuditDetail.of("audit.detail.systemSettingSave", AuditOrigin.of(request),
+                        SystemSettingKey.ETL_WORKFLOW_SCRIPT_ENABLED.key(),
+                        previousScript.map(String::valueOf).orElse(""),
+                        String.valueOf(scriptEnabled)));
+        flash.addFlashAttribute("message", "msg.systemConfig.etlWorkflowSaved");
         return "redirect:/system-config";
     }
 

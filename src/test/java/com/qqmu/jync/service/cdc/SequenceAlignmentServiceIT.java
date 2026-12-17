@@ -96,6 +96,46 @@ class SequenceAlignmentServiceIT {
         }
     }
 
+    @Test
+    void alignsDefaultReferencedSequencesInAnotherSchemaWithoutOwnership() throws Exception {
+        try (Connection conn = DriverManager.getConnection(POSTGRES.getJdbcUrl(),
+                POSTGRES.getUsername(), POSTGRES.getPassword())) {
+            try (Statement st = conn.createStatement()) {
+                st.execute("DROP SCHEMA IF EXISTS src2 CASCADE");
+                st.execute("DROP SCHEMA IF EXISTS dst2 CASCADE");
+                st.execute("DROP SCHEMA IF EXISTS src_seq CASCADE");
+                st.execute("DROP SCHEMA IF EXISTS dst_seq CASCADE");
+                st.execute("CREATE SCHEMA src2");
+                st.execute("CREATE SCHEMA dst2");
+                st.execute("CREATE SCHEMA src_seq");
+                st.execute("CREATE SCHEMA dst_seq");
+                // Sequences live in schemas different from their tables and are NOT owned
+                // by the columns: PG does not allow cross-schema OWNED BY, so the link is
+                // the column default nextval(...) only.
+                st.execute("CREATE SEQUENCE src_seq.s_orders_id_seq");
+                st.execute("CREATE SEQUENCE dst_seq.t_orders_id_seq");
+                st.execute("CREATE TABLE src2.s_orders (id BIGINT PRIMARY KEY DEFAULT"
+                        + " nextval('src_seq.s_orders_id_seq'), name TEXT)");
+                st.execute("CREATE TABLE dst2.t_orders (id BIGINT PRIMARY KEY DEFAULT"
+                        + " nextval('dst_seq.t_orders_id_seq'), name TEXT)");
+                st.execute("SELECT setval('src_seq.s_orders_id_seq', 700, true)");
+                st.execute("SELECT setval('dst_seq.t_orders_id_seq', 50, true)");
+            }
+            SequenceAlignmentService service =
+                    new SequenceAlignmentService(null, null, null, null, null);
+            SyncContext ctx = context("src2", "dst2", "s_orders", "t_orders");
+
+            SequenceAlignmentService.Result result =
+                    service.alignConnections(ctx, conn, conn);
+
+            assertThat(result.tablesChecked()).isEqualTo(1);
+            assertThat(result.aligned()).isEqualTo(1);
+            assertThat(result.failed()).isZero();
+            assertThat(result.problems()).isEmpty();
+            assertThat(sequenceValue(conn, "dst_seq.t_orders_id_seq")).isEqualTo(700L);
+        }
+    }
+
     private static long sequenceValue(Connection conn, String sequence) throws Exception {
         try (Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery("SELECT last_value FROM " + sequence)) {
@@ -105,6 +145,28 @@ class SequenceAlignmentServiceIT {
     }
 
     private static SyncContext context() {
+        return context("src", "dst", "orders", "items", "kept");
+    }
+
+    private static SyncContext context(String sourceSchema, String targetSchema,
+                                       String sourceTable, String targetTable) {
+        SyncConfig config = new SyncConfig();
+        config.setTables(new LinkedHashSet<>(List.of(sourceTable)));
+        if (!sourceTable.equals(targetTable)) {
+            config.getTableNameMapping().put(sourceTable, targetTable);
+        }
+        return context(sourceSchema, targetSchema, config);
+    }
+
+    private static SyncContext context(String sourceSchema, String targetSchema,
+                                       String... tables) {
+        SyncConfig config = new SyncConfig();
+        config.setTables(new LinkedHashSet<>(List.of(tables)));
+        return context(sourceSchema, targetSchema, config);
+    }
+
+    private static SyncContext context(String sourceSchema, String targetSchema,
+                                       SyncConfig config) {
         Project project = new Project();
         project.setId(1L);
         project.setName("align");
@@ -112,8 +174,6 @@ class SequenceAlignmentServiceIT {
         source.setType(DatabaseType.POSTGRESQL);
         DatabaseConfig target = new DatabaseConfig();
         target.setType(DatabaseType.POSTGRESQL);
-        SyncConfig config = new SyncConfig();
-        config.setTables(new LinkedHashSet<>(List.of("orders", "items", "kept")));
         return SyncContext.builder()
                 .project(project)
                 .config(config)
@@ -123,8 +183,8 @@ class SequenceAlignmentServiceIT {
                 .targetType(DatabaseType.POSTGRESQL)
                 .sourceFamily(DatabaseType.DialectFamily.POSTGRES)
                 .targetFamily(DatabaseType.DialectFamily.POSTGRES)
-                .sourceSchema("src")
-                .targetSchema("dst")
+                .sourceSchema(sourceSchema)
+                .targetSchema(targetSchema)
                 .sourceReader(new PostgresMetadataReader())
                 .targetReader(new PostgresMetadataReader())
                 .sourceDialect(new PostgresqlDialect())

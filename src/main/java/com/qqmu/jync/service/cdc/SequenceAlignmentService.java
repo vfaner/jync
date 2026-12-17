@@ -53,15 +53,40 @@ import lombok.extern.slf4j.Slf4j;
 public class SequenceAlignmentService {
 
     /**
-     * One catalog query per schema finds every serial/identity column and the sequence it
-     * owns ({@code pg_depend.deptype 'a'/'i'}). This replaces one metadata read per table
-     * plus one pg_get_serial_sequence call per column, which matters when a project has
-     * hundreds of tables. Quote the sequence name so mixed-case identifiers survive both
-     * the state query and the regclass cast used by setval.
+     * One catalog query per schema finds every auto-increment column and its sequence.
+     * Two discovery paths are combined:
+     * <ul>
+     *   <li>Column defaults referencing a sequence ({@code nextval(...)}): the sequence
+     *       may live in another schema (PG/Kingbase forbid cross-schema {@code OWNED BY}),
+     *       and is the generator actually used by inserts.</li>
+     *   <li>Owned serial/identity sequences ({@code pg_depend.deptype 'a'/'i'}) — kept as a
+     *       fallback for columns whose default was cleared or whose dependency shape is
+     *       older than {@code pg_attrdef}.</li>
+     * </ul>
+     * Default-referenced sequences come first, so when both paths resolve the same column
+     * the generator named by the default wins. Rows are de-duplicated per column while
+     * reading. Quote the sequence name so mixed-case identifiers survive both the state
+     * query and the regclass cast used by setval.
      */
     static final String SEQUENCE_CATALOG_SQL =
-            "SELECT c.relname AS table_name, a.attname AS column_name,"
-            + " quote_ident(sn.nspname) || '.' || quote_ident(s.relname) AS sequence_name"
+            "SELECT table_name, column_name, sequence_name, column_position, source_priority"
+            + " FROM ("
+            + " SELECT c.relname AS table_name, a.attname AS column_name,"
+            + " quote_ident(sn.nspname) || '.' || quote_ident(s.relname) AS sequence_name,"
+            + " a.attnum AS column_position, 0 AS source_priority"
+            + " FROM pg_attrdef ad"
+            + " JOIN pg_class c ON c.oid = ad.adrelid"
+            + " JOIN pg_namespace cn ON cn.oid = c.relnamespace"
+            + " JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ad.adnum"
+            + " JOIN pg_depend d ON d.classid = 'pg_attrdef'::regclass AND d.objid = ad.oid"
+            + " JOIN pg_class s ON s.oid = d.refobjid AND s.relkind = 'S'"
+            + " JOIN pg_namespace sn ON sn.oid = s.relnamespace"
+            + " WHERE cn.nspname = ? AND c.relkind IN ('r', 'p')"
+            + " AND a.attnum > 0 AND NOT a.attisdropped"
+            + " AND d.refclassid = 'pg_class'::regclass"
+            + " UNION ALL"
+            + " SELECT c.relname, a.attname,"
+            + " quote_ident(sn.nspname) || '.' || quote_ident(s.relname), a.attnum, 1"
             + " FROM pg_class c"
             + " JOIN pg_namespace cn ON cn.oid = c.relnamespace"
             + " JOIN pg_attribute a ON a.attrelid = c.oid"
@@ -73,7 +98,23 @@ public class SequenceAlignmentService {
             + " AND d.classid = 'pg_class'::regclass"
             + " AND d.refclassid = 'pg_class'::regclass"
             + " AND d.deptype IN ('a', 'i')"
-            + " ORDER BY c.relname, a.attnum";
+            + ") seqs"
+            + " ORDER BY table_name, column_position, source_priority";
+
+    /** One table column's default-referenced sequence (may live in another schema). */
+    static final String COLUMN_DEFAULT_SEQUENCE_SQL =
+            "SELECT quote_ident(sn.nspname) || '.' || quote_ident(s.relname)"
+            + " FROM pg_attrdef ad"
+            + " JOIN pg_class c ON c.oid = ad.adrelid"
+            + " JOIN pg_namespace cn ON cn.oid = c.relnamespace"
+            + " JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ad.adnum"
+            + " JOIN pg_depend d ON d.classid = 'pg_attrdef'::regclass AND d.objid = ad.oid"
+            + " JOIN pg_class s ON s.oid = d.refobjid AND s.relkind = 'S'"
+            + " JOIN pg_namespace sn ON sn.oid = s.relnamespace"
+            + " WHERE cn.nspname = ? AND c.relname = ? AND a.attname = ?"
+            + " AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped"
+            + " AND d.refclassid = 'pg_class'::regclass"
+            + " ORDER BY s.relname LIMIT 1";
 
     private final ProjectRepository projectRepository;
     private final DatabaseConfigRepository databaseConfigRepository;
@@ -413,6 +454,7 @@ public class SequenceAlignmentService {
                     continue;
                 }
                 ps.setString(1, schema);
+                ps.setString(2, schema);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         String table = rs.getString(1);
@@ -425,7 +467,11 @@ public class SequenceAlignmentService {
                         String key = catalogKey(schema, table);
                         TableSequences entry = byTable.computeIfAbsent(key,
                                 ignored -> new TableSequences(table, new ArrayList<>()));
-                        entry.columns().add(new SequenceColumn(column, sequence));
+                        // The query orders default-referenced sequences first; keep the
+                        // first candidate per column so a column is aligned once.
+                        if (entry.sequenceFor(column) == null) {
+                            entry.columns().add(new SequenceColumn(column, sequence));
+                        }
                     }
                 }
             }
@@ -443,8 +489,10 @@ public class SequenceAlignmentService {
         String sourceSeq;
         String targetSeq;
         try {
-            sourceSeq = lookupSequence(sourceConn, sourceQualified, column);
-            targetSeq = lookupSequence(targetConn, targetQualified, column);
+            sourceSeq = lookupSequence(sourceConn, sourceQualified, column,
+                    ref.schema(), sourceName);
+            targetSeq = lookupSequence(targetConn, targetQualified, column,
+                    ctx.getTargetSchema(), targetTable);
         } catch (SQLException e) {
             failedProblem(problems, ref, column, e);
             return ColumnOutcome.FAILED;
@@ -539,6 +587,44 @@ public class SequenceAlignmentService {
                 "SELECT pg_get_serial_sequence(?, ?)")) {
             ps.setString(1, qualifiedTable);
             ps.setString(2, column);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                String sequence = rs.getString(1);
+                return rs.wasNull() || sequence == null || sequence.isBlank() ? null : sequence;
+            }
+        }
+    }
+
+    /**
+     * Resolves a column's sequence: first the standard {@code pg_get_serial_sequence}
+     * (SERIAL/IDENTITY owned sequence), then a {@code DEFAULT nextval(...)} reference.
+     * The second path matters when the target sequence lives in a different schema than
+     * its table: PG/Kingbase forbid cross-schema {@code OWNED BY}, so the sequence can
+     * only be linked through the column default.
+     */
+    static String lookupSequence(Connection conn, String qualifiedTable, String column,
+                                 String schema, String table) throws SQLException {
+        String sequence = lookupSequence(conn, qualifiedTable, column);
+        if (sequence != null || schema == null || schema.isBlank()
+                || table == null || table.isBlank()) {
+            return sequence;
+        }
+        return lookupDefaultSequence(conn, schema, table, column);
+    }
+
+    /** Finds the sequence a column default ({@code nextval(...)}) references. */
+    static String lookupDefaultSequence(Connection conn, String schema, String table,
+                                        String column) throws SQLException {
+        if (schema == null || schema.isBlank() || table == null || table.isBlank()
+                || column == null || column.isBlank()) {
+            return null;
+        }
+        try (PreparedStatement ps = conn.prepareStatement(COLUMN_DEFAULT_SEQUENCE_SQL)) {
+            ps.setString(1, schema);
+            ps.setString(2, table);
+            ps.setString(3, column);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return null;

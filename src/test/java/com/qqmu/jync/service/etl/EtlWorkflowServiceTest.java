@@ -210,6 +210,122 @@ class EtlWorkflowServiceTest {
     }
 
     @Test
+    void httpNodeIsSavedAndTheGlobalSwitchesRejectDisabledKinds() {
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setName("http-wf");
+        EtlWorkflowForm.Node http = new EtlWorkflowForm.Node();
+        http.setKey("h");
+        http.setKind("HTTP");
+        http.setHttpMethod("post");
+        http.setHttpUrl("https://api.example.com/callback");
+        http.setHttpBody("{\"workflow\":\"${workflow}\"}");
+        form.getNodes().add(http);
+
+        EtlWorkflow saved = service.save(form, AccessGuard.system());
+        ArgumentCaptor<EtlWorkflowNode> captor = ArgumentCaptor.forClass(EtlWorkflowNode.class);
+        verify(nodes).save(captor.capture());
+        assertThat(captor.getValue().getKind()).isEqualTo(EtlWorkflowNodeKind.HTTP);
+        assertThat(captor.getValue().getHttpMethod()).isEqualTo("POST");
+        assertThat(captor.getValue().getHttpUrl()).isEqualTo("https://api.example.com/callback");
+        assertThat(saved.getId()).isEqualTo(1L);
+
+        WorkflowFeatureSwitches disabled = mock(WorkflowFeatureSwitches.class);
+        when(disabled.httpEnabled()).thenReturn(false);
+        when(disabled.scriptEnabled()).thenReturn(false);
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                service, "featureSwitches", disabled);
+        EtlWorkflowForm disabledForm = new EtlWorkflowForm();
+        disabledForm.setName("blocked");
+        EtlWorkflowForm.Node script = new EtlWorkflowForm.Node();
+        script.setKey("s");
+        script.setKind("SCRIPT");
+        script.setScriptConnectionId(5L);
+        script.setScriptSql("UPDATE t SET x = 1");
+        disabledForm.getNodes().add(script);
+        assertThatThrownBy(() -> service.save(disabledForm, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.workflow.script.disabled");
+        disabledForm.getNodes().clear();
+        disabledForm.getNodes().add(http);
+        assertThatThrownBy(() -> service.save(disabledForm, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.workflow.http.disabled");
+    }
+
+    @Test
+    void nodeNamesAreNormalizedExportedAndRejectedWhenInvalid() {
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setName("named");
+        EtlWorkflowForm.Node condition = new EtlWorkflowForm.Node();
+        condition.setKey("c");
+        condition.setKind("CONDITION");
+        condition.setName("  回写   订单状态 ");
+        condition.setConditionExpr("rowsWritten > 0");
+        EtlWorkflowForm.Node notify = new EtlWorkflowForm.Node();
+        notify.setKey("n");
+        notify.setKind("NOTIFY");
+        notify.setName("通知结果");
+        notify.setNotifyMessage("done");
+        form.getNodes().addAll(List.of(condition, notify));
+
+        EtlWorkflow saved = service.save(form, AccessGuard.system());
+
+        ArgumentCaptor<EtlWorkflowNode> captor = ArgumentCaptor.forClass(EtlWorkflowNode.class);
+        verify(nodes, times(2)).save(captor.capture());
+        assertThat(captor.getAllValues()).extracting(EtlWorkflowNode::getNodeName)
+                .containsExactly("回写 订单状态", "通知结果");
+        when(workflows.findById(saved.getId())).thenReturn(Optional.of(saved));
+        when(nodes.findByWorkflowIdOrderByIdAsc(saved.getId()))
+                .thenReturn(captor.getAllValues());
+        when(edges.findByWorkflowIdOrderByIdAsc(saved.getId())).thenReturn(List.of());
+        assertThat(service.exportJson(saved.getId()))
+                .contains("\"name\":\"回写 订单状态\"")
+                .contains("\"name\":\"通知结果\"");
+
+        EtlWorkflowForm duplicate = new EtlWorkflowForm();
+        duplicate.setName("dup");
+        EtlWorkflowForm.Node first = new EtlWorkflowForm.Node();
+        first.setKey("a");
+        first.setKind("CONDITION");
+        first.setName("同名");
+        first.setConditionExpr("rowsWritten > 0");
+        EtlWorkflowForm.Node second = new EtlWorkflowForm.Node();
+        second.setKey("b");
+        second.setKind("NOTIFY");
+        second.setName(" 同名 ");
+        second.setNotifyMessage("x");
+        duplicate.getNodes().addAll(List.of(first, second));
+        assertThatThrownBy(() -> service.save(duplicate, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.workflow.nodeName.duplicate:同名");
+
+        EtlWorkflowForm tooLong = new EtlWorkflowForm();
+        tooLong.setName("long");
+        EtlWorkflowForm.Node longNode = new EtlWorkflowForm.Node();
+        longNode.setKey("c");
+        longNode.setKind("CONDITION");
+        longNode.setName("x".repeat(65));
+        longNode.setConditionExpr("rowsWritten > 0");
+        tooLong.getNodes().add(longNode);
+        assertThatThrownBy(() -> service.save(tooLong, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.workflow.nodeName.tooLong");
+    }
+
+    @Test
+    void importedNodeNamesAreKept() {
+        String json = "{\"name\":\"wf\",\"nodes\":[{\"key\":\"c\",\"kind\":\"CONDITION\","
+                + "\"name\":\"检查写入\",\"conditionExpr\":\"rowsWritten > 0\"}],\"edges\":[]}";
+
+        service.importJson(json, AccessGuard.system());
+
+        ArgumentCaptor<EtlWorkflowNode> savedNode =
+                ArgumentCaptor.forClass(EtlWorkflowNode.class);
+        verify(nodes).save(savedNode.capture());
+        assertThat(savedNode.getValue().getNodeName()).isEqualTo("检查写入");
+    }
+
+    @Test
     void aMalformedConditionIsRefusedBeforeSaving() {
         EtlWorkflowForm form = new EtlWorkflowForm();
         form.setName("wf");

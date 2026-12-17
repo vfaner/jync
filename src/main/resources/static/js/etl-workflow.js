@@ -35,22 +35,33 @@
   var linkUp = null;
   var taskNames = {};
   var taskKinds = {};
+  var taskSourceIds = {};
 
   var taskScheduled = {};
   var retryInput = document.getElementById('wf-node-retry');
   var configCard = document.getElementById('wf-node-config');
   var configCondition = document.getElementById('wf-config-condition');
   var configScript = document.getElementById('wf-config-script');
+  var configHttp = document.getElementById('wf-config-http');
   var configNotify = document.getElementById('wf-config-notify');
   var exprInput = document.getElementById('wf-node-expr');
+  var nodeNameInput = document.getElementById('wf-node-name');
   var scriptConn = document.getElementById('wf-node-script-conn');
   var scriptSql = document.getElementById('wf-node-script-sql');
+  var scriptSourceWarning = document.getElementById('wf-script-source-warning');
+  var scriptConnPicker = null;
+  var httpMethod = document.getElementById('wf-node-http-method');
+  var httpUrl = document.getElementById('wf-node-http-url');
+  var httpHeaders = document.getElementById('wf-node-http-headers');
+  var httpHeadersClear = document.getElementById('wf-node-http-headers-clear');
+  var httpBody = document.getElementById('wf-node-http-body');
   var notifyMsg = document.getElementById('wf-node-notify-msg');
   var notifyUrl = document.getElementById('wf-node-notify-url');
   var notifyUrlClear = document.getElementById('wf-node-notify-url-clear');
   document.querySelectorAll('#wf-palette li').forEach(function (li) {
     taskNames[li.getAttribute('data-task-id')] = li.getAttribute('data-task-name');
     taskKinds[li.getAttribute('data-task-id')] = li.getAttribute('data-task-kind');
+    taskSourceIds[li.getAttribute('data-task-id')] = li.getAttribute('data-source-id') || '';
     taskScheduled[li.getAttribute('data-task-id')] =
       li.getAttribute('data-scheduled') === 'true';
   });
@@ -60,6 +71,7 @@
     nodes.push({
       key: node.key || ('n' + (++seq)),
       kind: node.kind || 'TASK',
+      name: node.name || '',
       taskId: node.taskId != null ? String(node.taskId) : '',
       x: Number(node.x) || 0,
       y: Number(node.y) || 0,
@@ -68,6 +80,10 @@
       scriptConnectionId: node.scriptConnectionId != null
         ? String(node.scriptConnectionId) : '',
       scriptSql: node.scriptSql || '',
+      httpMethod: node.httpMethod || 'POST',
+      httpUrl: node.httpUrl || '',
+      httpBody: node.httpBody || '',
+      httpHeadersSet: node.httpHeadersSet === true,
       notifyMessage: node.notifyMessage || '',
       // 服务端只说「有没有」，不给密文；undefined 的 notifyWebhookUrl 保存时原样保留。
       notifyWebhookSet: node.notifyWebhookSet === true
@@ -99,19 +115,54 @@
     var labels = window.wfLabels || {};
     if (kind === 'CONDITION') return labels.condition || 'Condition';
     if (kind === 'SCRIPT') return labels.script || 'Script';
+    if (kind === 'HTTP') return labels.http || 'API / HTTP';
     if (kind === 'NOTIFY') return labels.notify || 'Notify';
     return labels.task || 'ETL';
   }
 
-  function nameOf(node) {
+  function defaultNameOf(node) {
     if (node.kind && node.kind !== 'TASK') {
       return kindLabel(node.kind);
     }
     return taskNames[node.taskId] || ('#' + node.taskId);
   }
 
+  function nameOf(node) {
+    var custom = node.name && String(node.name).trim();
+    return custom || defaultNameOf(node);
+  }
+
+  function nodeTitle(node) {
+    var custom = node.name && String(node.name).trim();
+    return custom ? custom + ' · ' + defaultNameOf(node) : nameOf(node);
+  }
+
+  function updateNodeTitle(node) {
+    var el = nodeEl(node.key);
+    if (!el) return;
+    var title = el.querySelector('.wf-node-title');
+    if (!title) return;
+    title.textContent = nameOf(node);
+    title.title = nodeTitle(node);
+  }
+
+  function applyCanvasGrid() {
+    var size = 22 * view.z;
+    if (size < 10) {
+      canvas.classList.add('wf-dots-off');
+      return;
+    }
+    canvas.classList.remove('wf-dots-off');
+    canvas.style.setProperty('--wf-dot-size', size.toFixed(2) + 'px');
+    canvas.style.setProperty('--wf-dot-x',
+      (((view.x % size) + size) % size).toFixed(2) + 'px');
+    canvas.style.setProperty('--wf-dot-y',
+      (((view.y % size) + size) % size).toFixed(2) + 'px');
+  }
+
   function applyView() {
     world.style.transform = 'translate(' + view.x + 'px,' + view.y + 'px) scale(' + view.z + ')';
+    applyCanvasGrid();
     // Zooming while a link is armed changes the world-to-screen mapping; recompute the
     // preview from the last pointer position so it stays anchored to the output port.
     if (pendingFrom && linkLast) updatePreview(linkLast.x, linkLast.y);
@@ -238,7 +289,7 @@
       var title = document.createElement('div');
       title.className = 'wf-node-title';
       title.textContent = nameOf(node);
-      title.title = nameOf(node);
+      title.title = nodeTitle(node);
       var inPort = document.createElement('span');
       inPort.className = 'wf-port in';
       var outPort = document.createElement('span');
@@ -256,6 +307,10 @@
   function render() {
     renderNodes();
     drawEdges();
+    var current = selectedNode();
+    if (current && current.kind === 'SCRIPT') {
+      updateScriptWarning(current);
+    }
   }
 
   function selectedNode() {
@@ -263,24 +318,247 @@
       ? nodes.filter(function (n) { return n.key === selected.key; })[0] : null;
   }
 
-  /** Show only the settings block of the selected built-in node. */
+  /** Upgrade the script connection select into the same searchable grouped picker as
+   *  the database-type chooser. Source and target connections become collapsible groups. */
+  function enhanceScriptConnPicker(select) {
+    if (!select) return null;
+    var optgroups = select.querySelectorAll('optgroup');
+    if (!optgroups.length) return null;
+
+    var wrap = document.createElement('div');
+    wrap.className = 'type-picker';
+    var trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'input type-picker-trigger';
+    trigger.setAttribute('aria-haspopup', 'listbox');
+    trigger.setAttribute('aria-expanded', 'false');
+    var valueSpan = document.createElement('span');
+    valueSpan.className = 'type-picker-value';
+    var caret = document.createElement('span');
+    caret.className = 'type-picker-caret';
+    caret.setAttribute('aria-hidden', 'true');
+    caret.textContent = '▾';
+    trigger.appendChild(valueSpan);
+    trigger.appendChild(caret);
+
+    var panel = document.createElement('div');
+    panel.className = 'type-picker-panel';
+    panel.hidden = true;
+    var search = document.createElement('input');
+    search.type = 'search';
+    search.className = 'input type-picker-search';
+    search.placeholder = select.dataset.searchPlaceholder || '';
+    search.setAttribute('aria-label', select.dataset.searchPlaceholder || '');
+    panel.appendChild(search);
+
+    var list = document.createElement('div');
+    list.className = 'type-picker-list';
+    list.setAttribute('role', 'listbox');
+    panel.appendChild(list);
+    var empty = document.createElement('div');
+    empty.className = 'type-picker-empty small muted';
+    empty.textContent = select.dataset.searchEmpty || '';
+    empty.hidden = true;
+    panel.appendChild(empty);
+
+    var groups = [];
+    var entries = [];
+    var placeholderOption = null;
+    Array.prototype.forEach.call(select.options, function (option) {
+      if (!option.parentNode || option.parentNode.tagName !== 'OPTGROUP') {
+        if (option.value === '') placeholderOption = option;
+      }
+    });
+
+    function addOption(parent, option, group) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'type-picker-option';
+      button.setAttribute('role', 'option');
+      button.textContent = option.text;
+      var entry = { button: button, option: option, text: option.text, group: group };
+      button.addEventListener('click', function () { choose(entry); });
+      parent.appendChild(button);
+      group.entries.push(entry);
+      entries.push(entry);
+    }
+
+    var clearGroup = { entries: [], open: true };
+    if (placeholderOption) {
+      var clear = document.createElement('button');
+      clear.type = 'button';
+      clear.className = 'type-picker-option';
+      clear.setAttribute('role', 'option');
+      clear.textContent = placeholderOption.text;
+      var clearEntry = { button: clear, option: placeholderOption, text: placeholderOption.text,
+        group: clearGroup };
+      clear.addEventListener('click', function () { choose(clearEntry); });
+      list.appendChild(clear);
+      clearGroup.entries.push(clearEntry);
+      entries.push(clearEntry);
+    }
+
+    optgroups.forEach(function (optgroup) {
+      var root = document.createElement('div');
+      root.className = 'type-picker-group';
+      var head = document.createElement('button');
+      head.type = 'button';
+      head.className = 'type-picker-group-head';
+      head.setAttribute('aria-expanded', 'true');
+      head.textContent = optgroup.label;
+      var items = document.createElement('div');
+      items.className = 'type-picker-items';
+      items.hidden = false;
+      var group = { root: root, head: head, items: items, open: true,
+        label: optgroup.label, entries: [] };
+      Array.prototype.forEach.call(optgroup.querySelectorAll('option'), function (option) {
+        addOption(items, option, group);
+      });
+      head.addEventListener('click', function () {
+        group.open = !group.open;
+        items.hidden = !group.open;
+        head.setAttribute('aria-expanded', group.open ? 'true' : 'false');
+      });
+      root.appendChild(head);
+      root.appendChild(items);
+      list.appendChild(root);
+      groups.push(group);
+    });
+
+    if (!entries.length) return null;
+
+    function currentEntry() {
+      for (var i = 0; i < entries.length; i++) {
+        if (entries[i].option.value === select.value) return entries[i];
+      }
+      return null;
+    }
+
+    function paint() {
+      var current = currentEntry();
+      valueSpan.textContent = current ? current.text
+        : (placeholderOption ? placeholderOption.text : '');
+      entries.forEach(function (entry) {
+        entry.button.setAttribute('aria-selected', entry === current ? 'true' : 'false');
+      });
+    }
+
+    function filter() {
+      var raw = search.value.trim().toLowerCase();
+      var terms = raw ? raw.split(/\s+/) : [];
+      var visible = 0;
+      function matches(entry, group) {
+        if (!terms.length) return true;
+        var hay = (entry.text + ' ' + (group && group.label ? group.label : '')).toLowerCase();
+        return terms.every(function (term) { return hay.indexOf(term) >= 0; });
+      }
+      clearGroup.entries.forEach(function (entry) {
+        var hit = matches(entry, null);
+        entry.button.hidden = !hit;
+        if (hit) visible++;
+      });
+      groups.forEach(function (group) {
+        var matched = 0;
+        group.entries.forEach(function (entry) {
+          var hit = matches(entry, group);
+          entry.button.hidden = !hit;
+          if (hit) matched++;
+        });
+        group.root.hidden = matched === 0;
+        group.items.hidden = terms.length ? matched === 0 : !group.open;
+        group.head.setAttribute('aria-expanded',
+          (terms.length ? matched > 0 : group.open) ? 'true' : 'false');
+        visible += matched;
+      });
+      empty.hidden = visible > 0;
+    }
+
+    function setOpen(open) {
+      panel.hidden = !open;
+      trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (open) {
+        search.value = '';
+        groups.forEach(function (group) {
+          group.open = true;
+          group.items.hidden = false;
+          group.head.setAttribute('aria-expanded', 'true');
+        });
+        filter();
+        search.focus();
+      }
+    }
+
+    function choose(entry) {
+      select.value = entry.option.value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      paint();
+      setOpen(false);
+      trigger.focus();
+    }
+
+    trigger.addEventListener('click', function () { setOpen(panel.hidden); });
+    search.addEventListener('input', filter);
+    panel.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape') {
+        setOpen(false);
+        trigger.focus();
+      }
+    });
+    document.addEventListener('click', function (ev) {
+      if (!panel.hidden && !wrap.contains(ev.target)) setOpen(false);
+    });
+
+    wrap.appendChild(trigger);
+    wrap.appendChild(panel);
+    select.parentNode.insertBefore(wrap, select);
+    wrap.appendChild(select);
+    select.hidden = true;
+    select.setAttribute('aria-hidden', 'true');
+    paint();
+    return { refresh: paint };
+  }
+
+  /** True when the selected script connection is used as a source by any ETL node. */
+  function scriptTargetsWorkflowSource(connectionId) {
+    if (!connectionId) return false;
+    return nodes.some(function (n) {
+      return n.kind === 'TASK' && taskSourceIds[String(n.taskId)] === String(connectionId);
+    });
+  }
+
+  function updateScriptWarning(node) {
+    if (!scriptSourceWarning) return;
+    scriptSourceWarning.hidden = !(node && node.kind === 'SCRIPT'
+      && scriptTargetsWorkflowSource(scriptConn ? scriptConn.value : node.scriptConnectionId));
+  }
+
+  /** Show the settings block of the selected node (all nodes can be renamed). */
   function showNodeConfig(node) {
     if (!configCard) return;
-    var builtin = node && node.kind && node.kind !== 'TASK';
+    var picked = !!node;
     var wasHidden = configCard.hidden;
-    configCard.hidden = !builtin;
-    if (!builtin) return;
+    configCard.hidden = !picked;
+    if (!picked) return;
     if (wasHidden) {
       // The settings card sits at the bottom of the left column; with a long task palette
       // it can be below the fold when it appears, which reads as "nothing happened".
       configCard.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }
+    if (nodeNameInput) nodeNameInput.value = node.name || '';
     configCondition.hidden = node.kind !== 'CONDITION';
     configScript.hidden = node.kind !== 'SCRIPT';
+    configHttp.hidden = node.kind !== 'HTTP';
     configNotify.hidden = node.kind !== 'NOTIFY';
     exprInput.value = node.conditionExpr || '';
     scriptConn.value = node.scriptConnectionId || '';
+    if (scriptConnPicker) scriptConnPicker.refresh();
     scriptSql.value = node.scriptSql || '';
+    updateScriptWarning(node);
+    if (httpMethod) httpMethod.value = node.httpMethod || 'POST';
+    if (httpUrl) httpUrl.value = node.httpUrl || '';
+    if (httpHeaders) httpHeaders.value = node.httpHeaders !== undefined ? node.httpHeaders : '';
+    if (httpBody) httpBody.value = node.httpBody || '';
+    syncHttpHeaders(node);
     notifyMsg.value = node.notifyMessage || '';
     syncNotifyUrl(node);
   }
@@ -290,6 +568,14 @@
    * null), typing replaces it, and ✕ clears it. The placeholder tells the two states apart.
    */
   var notifyUrlBlankPlaceholder = notifyUrl ? notifyUrl.placeholder : '';
+
+  function syncHttpHeaders(node) {
+    if (!httpHeaders) return;
+    var stored = !!(node && node.httpHeadersSet && node.httpHeaders === undefined);
+    httpHeaders.placeholder = stored
+      ? label('httpHeadersSetPlaceholder') : label('httpHeadersPlaceholder');
+    if (httpHeadersClear) httpHeadersClear.hidden = !stored;
+  }
 
   function syncNotifyUrl(node) {
     if (!notifyUrl) return;
@@ -589,7 +875,15 @@
     });
   }
 
-  // 内置节点的设置写回当前选中的节点对象；保存时随整图 JSON 提交。
+  // 节点设置写回当前选中的节点对象；保存时随整图 JSON 提交。
+  if (nodeNameInput) {
+    nodeNameInput.addEventListener('input', function () {
+      var node = selectedNode();
+      if (!node) return;
+      node.name = nodeNameInput.value;
+      updateNodeTitle(node);
+    });
+  }
   if (exprInput) {
     exprInput.addEventListener('input', function () {
       var node = selectedNode();
@@ -597,12 +891,44 @@
     });
     scriptConn.addEventListener('change', function () {
       var node = selectedNode();
-      if (node && node.kind === 'SCRIPT') node.scriptConnectionId = scriptConn.value;
+      if (node && node.kind === 'SCRIPT') {
+        node.scriptConnectionId = scriptConn.value;
+        updateScriptWarning(node);
+      }
     });
     scriptSql.addEventListener('input', function () {
       var node = selectedNode();
       if (node && node.kind === 'SCRIPT') node.scriptSql = scriptSql.value;
     });
+    if (httpMethod) {
+      httpMethod.addEventListener('change', function () {
+        var node = selectedNode();
+        if (node && node.kind === 'HTTP') node.httpMethod = httpMethod.value;
+      });
+      httpUrl.addEventListener('input', function () {
+        var node = selectedNode();
+        if (node && node.kind === 'HTTP') node.httpUrl = httpUrl.value;
+      });
+      httpBody.addEventListener('input', function () {
+        var node = selectedNode();
+        if (node && node.kind === 'HTTP') node.httpBody = httpBody.value;
+      });
+      httpHeaders.addEventListener('input', function () {
+        var node = selectedNode();
+        if (node && node.kind === 'HTTP') {
+          node.httpHeaders = httpHeaders.value;
+          syncHttpHeaders(node);
+        }
+      });
+      httpHeadersClear.addEventListener('click', function () {
+        var node = selectedNode();
+        if (node && node.kind === 'HTTP') {
+          node.httpHeaders = '';
+          node.httpHeadersSet = false;
+          syncHttpHeaders(node);
+        }
+      });
+    }
     notifyMsg.addEventListener('input', function () {
       var node = selectedNode();
       if (node && node.kind === 'NOTIFY') node.notifyMessage = notifyMsg.value;
@@ -717,6 +1043,26 @@
     return (window.wfLabels && window.wfLabels[name]) || '';
   }
 
+  /** Copy the custom name with a unique suffix (server rejects duplicate names). */
+  function copyNodeName(src) {
+    var base = (src.name || '').trim();
+    if (!base) return '';
+    var max = 64;
+    var suffix = ' ' + (label('copySuffix') || 'copy');
+    var candidate = (base + suffix).slice(0, max);
+    var used = {};
+    nodes.forEach(function (n) {
+      if (n.name && String(n.name).trim()) used[String(n.name).trim().toLowerCase()] = true;
+    });
+    if (!used[candidate.toLowerCase()]) return candidate;
+    for (var i = 2; i < 1000; i++) {
+      var tail = ' ' + i;
+      var trimmed = base.slice(0, Math.max(0, max - tail.length)) + tail;
+      if (!used[trimmed.toLowerCase()]) return trimmed;
+    }
+    return candidate;
+  }
+
   function duplicateSelected() {
     // 静默无反应会让用户以为按钮坏了：没选中节点（或选中的是连线）都说一声。
     if (!selected || selected.type !== 'node') {
@@ -734,6 +1080,7 @@
     var copy = {
       key: 'n' + Date.now() + '_' + seq,
       kind: src.kind,
+      name: copyNodeName(src),
       taskId: '',
       x: src.x + 40,
       y: src.y + 40,
@@ -741,14 +1088,21 @@
       conditionExpr: src.conditionExpr || '',
       scriptConnectionId: src.scriptConnectionId || '',
       scriptSql: src.scriptSql || '',
+      httpMethod: src.httpMethod || 'POST',
+      httpUrl: src.httpUrl || '',
+      httpBody: src.httpBody || '',
+      httpHeadersSet: false,
       notifyMessage: src.notifyMessage || ''
     };
     nodes.push(copy);
     render();
     select({ type: 'node', key: copy.key });
-    // 密文不下发浏览器，副本拿不到自定义 Webhook：不说一声用户会以为带过来了。
+    // 密文不下发浏览器，副本拿不到自定义 Webhook/请求头：不说一声用户会以为带过来了。
     if (src.notifyWebhookSet) {
       toast(label('duplicateWebhookNotCopied'));
+    }
+    if (src.httpHeadersSet) {
+      toast(label('duplicateHttpHeadersNotCopied'));
     }
   }
 
@@ -826,6 +1180,7 @@
       nodes.push({
         key: 'n' + Date.now() + '_' + seq,
         kind: builtinKind,
+        name: '',
         taskId: '',
         x: x,
         y: y,
@@ -834,12 +1189,17 @@
         conditionExpr: builtinKind === 'CONDITION' ? 'rowsWritten > 0' : '',
         scriptConnectionId: '',
         scriptSql: '',
+        httpMethod: 'POST',
+        httpUrl: '',
+        httpBody: '',
+        httpHeadersSet: false,
         notifyMessage: ''
       });
     } else {
       nodes.push({
         key: 'n' + Date.now() + '_' + seq,
         kind: 'TASK',
+        name: '',
         taskId: taskId,
         x: x,
         y: y,
@@ -847,6 +1207,10 @@
         conditionExpr: '',
         scriptConnectionId: '',
         scriptSql: '',
+        httpMethod: 'POST',
+        httpUrl: '',
+        httpBody: '',
+        httpHeadersSet: false,
         notifyMessage: ''
       });
     }
@@ -880,7 +1244,8 @@
       clearNodeSchedules: clearSchedules,
       nodes: nodes.map(function (node) {
         var kind = node.kind || 'TASK';
-        var out = { key: node.key, kind: kind, x: node.x, y: node.y, retry: node.retry || 0 };
+        var out = { key: node.key, kind: kind, name: (node.name || '').trim(),
+          x: node.x, y: node.y, retry: node.retry || 0 };
         if (kind === 'TASK') {
           out.taskId = Number(node.taskId);
         } else if (kind === 'CONDITION') {
@@ -889,6 +1254,11 @@
           out.scriptConnectionId = node.scriptConnectionId
             ? Number(node.scriptConnectionId) : null;
           out.scriptSql = node.scriptSql || '';
+        } else if (kind === 'HTTP') {
+          out.httpMethod = node.httpMethod || 'POST';
+          out.httpUrl = node.httpUrl || '';
+          out.httpBody = node.httpBody || '';
+          out.httpHeaders = node.httpHeaders === undefined ? null : node.httpHeaders;
         } else if (kind === 'NOTIFY') {
           out.notifyMessage = node.notifyMessage || '';
           // null = 保留服务端已存密文；'' = 清除；文本 = 重新设置。
@@ -926,6 +1296,7 @@
     });
   });
 
+  scriptConnPicker = enhanceScriptConnPicker(scriptConn);
   applyView();
   syncEdgeToolbar();
   render();

@@ -81,6 +81,9 @@ public class EtlWorkflowController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.DatabaseConfigService databaseConfigs;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.etl.WorkflowFeatureSwitches featureSwitches;
+
     public EtlWorkflowController(EtlWorkflowService service, EtlWorkflowRunner runner,
                                  EtlTaskRepository tasks, ObjectMapper objectMapper,
                                  MessageSource messages,
@@ -152,6 +155,7 @@ public class EtlWorkflowController {
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("key", key);
             entry.put("kind", node.kindOrDefault().name());
+            entry.put("name", node.getNodeName());
             entry.put("taskId", node.getTaskId());
             entry.put("x", node.getPosX());
             entry.put("y", node.getPosY());
@@ -161,6 +165,10 @@ public class EtlWorkflowController {
             entry.put("conditionExpr", node.getConditionExpr());
             entry.put("scriptConnectionId", node.getScriptConnectionId());
             entry.put("scriptSql", node.getScriptSql());
+            entry.put("httpMethod", node.getHttpMethod());
+            entry.put("httpUrl", node.getHttpUrl());
+            entry.put("httpBody", node.getHttpBody());
+            entry.put("httpHeadersSet", node.getHttpHeadersEnc() != null);
             entry.put("notifyMessage", node.getNotifyMessage());
             // The URL itself is a credential and stays server-side; the editor only learns
             // that one exists, so it can offer "clear" instead of an editable value.
@@ -213,21 +221,23 @@ public class EtlWorkflowController {
         return com.qqmu.jync.service.audit.AuditDetail.of("audit.detail.etlWorkflowSave", args);
     }
 
-    /** "total,task,condition,script,notify" for the save audit detail. */
+    /** "total,task,condition,script,http,notify" for the save audit detail. */
     private static String[] kindCounts(List<EtlWorkflowForm.Node> nodes) {
         int task = 0;
         int condition = 0;
         int script = 0;
+        int http = 0;
         int notify = 0;
         for (EtlWorkflowForm.Node node : nodes == null ? List.<EtlWorkflowForm.Node>of() : nodes) {
             switch (com.qqmu.jync.model.EtlWorkflowNodeKind.parse(node.getKind())) {
                 case TASK -> task++;
                 case CONDITION -> condition++;
                 case SCRIPT -> script++;
+                case HTTP -> http++;
                 case NOTIFY -> notify++;
             }
         }
-        return counts(task, condition, script, notify);
+        return counts(task, condition, script, http, notify);
     }
 
     /** Same shape as {@link #kindCounts} for the import path, which saves entities. */
@@ -235,22 +245,25 @@ public class EtlWorkflowController {
         int task = 0;
         int condition = 0;
         int script = 0;
+        int http = 0;
         int notify = 0;
         for (EtlWorkflowNode node : nodes == null ? List.<EtlWorkflowNode>of() : nodes) {
             switch (node.kindOrDefault()) {
                 case TASK -> task++;
                 case CONDITION -> condition++;
                 case SCRIPT -> script++;
+                case HTTP -> http++;
                 case NOTIFY -> notify++;
             }
         }
-        return counts(task, condition, script, notify);
+        return counts(task, condition, script, http, notify);
     }
 
-    private static String[] counts(int task, int condition, int script, int notify) {
-        int total = task + condition + script + notify;
+    private static String[] counts(int task, int condition, int script, int http, int notify) {
+        int total = task + condition + script + http + notify;
         return new String[]{String.valueOf(total), String.valueOf(task),
-                String.valueOf(condition), String.valueOf(script), String.valueOf(notify)};
+                String.valueOf(condition), String.valueOf(script), String.valueOf(http),
+                String.valueOf(notify)};
     }
 
     @PostMapping("/{id}/delete")
@@ -531,7 +544,12 @@ public class EtlWorkflowController {
             }
             for (EtlWorkflowNodeRun nodeRun : nodeRuns) {
                 EtlWorkflowNode node = byId.get(nodeRun.getNodeId());
-                if (node != null && !node.isTask()) {
+                if (node == null) {
+                    continue;
+                }
+                if (node.getNodeName() != null && !node.getNodeName().isBlank()) {
+                    nodeRunNames.put(nodeRun.getId(), node.getNodeName());
+                } else if (!node.isTask()) {
                     nodeRunNames.put(nodeRun.getId(), messages.getMessage("wf.kind."
                                     + node.kindOrDefault().name(),
                             null, LocaleContextHolder.getLocale()));
@@ -703,15 +721,19 @@ public class EtlWorkflowController {
             if (status == null) {
                 status = ran ? EtlWorkflowNodeStatus.WAITING : EtlWorkflowNodeStatus.NONE;
             }
-            Map<String, Object> view = new LinkedHashMap<>();
-            view.put("key", "n" + node.getId());
-            view.put("name", node.isTask()
+            String fallbackName = node.isTask()
                     ? names.getOrDefault(node.getTaskId(),
                             taskNames.getOrDefault(node.getTaskId(),
                                     "#" + node.getTaskId()))
-                    : messages.getMessage("wf.kind."
-                            + node.kindOrDefault().name(),
-                            null, LocaleContextHolder.getLocale()));
+                    : messages.getMessage("wf.kind." + node.kindOrDefault().name(),
+                            null, LocaleContextHolder.getLocale());
+            String customName = node.getNodeName() != null && !node.getNodeName().isBlank()
+                    ? node.getNodeName() : null;
+            Map<String, Object> view = new LinkedHashMap<>();
+            view.put("key", "n" + node.getId());
+            view.put("name", customName != null ? customName : fallbackName);
+            view.put("title", customName != null
+                    ? customName + " · " + fallbackName : fallbackName);
             view.put("x", position[0]);
             view.put("y", position[1]);
             view.put("status", status.name());
@@ -773,15 +795,24 @@ public class EtlWorkflowController {
             entry.put("name", task.getName());
             entry.put("kind", task.getTargetKindOrDefault().name());
             entry.put("scheduled", hasOwnSchedule(task));
+            entry.put("sourceDbId", task.getSourceDbId());
+            entry.put("targetDbId", task.getTargetDbId());
             palette.add(entry);
         }
         model.addAttribute("palette", palette);
 
         // SCRIPT nodes run on a saved connection; the editor offers the ones the caller can
-        // edit, with the same ownership rule as task references.
-        List<Map<String, Object>> connections = new ArrayList<>();
+        // edit, with the same ownership rule as task references. Grouped by role so the
+        // searchable picker can show source and target connections separately.
+        List<Map<String, Object>> sourceConnections = new ArrayList<>();
+        List<Map<String, Object>> targetConnections = new ArrayList<>();
         if (databaseConfigs != null) {
-            for (com.qqmu.jync.model.DatabaseConfig config : databaseConfigs.findAll()) {
+            List<com.qqmu.jync.model.DatabaseConfig> configs = new ArrayList<>(
+                    databaseConfigs.findAll());
+            configs.sort(java.util.Comparator.comparing(
+                    com.qqmu.jync.model.DatabaseConfig::getName,
+                    java.util.Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)));
+            for (com.qqmu.jync.model.DatabaseConfig config : configs) {
                 if (!AccessGuard.current().canEdit(config.getOwnerUsername())) {
                     continue;
                 }
@@ -794,10 +825,23 @@ public class EtlWorkflowController {
                 entry.put("id", config.getId());
                 entry.put("name", config.getName());
                 entry.put("type", config.effectiveType().name());
-                connections.add(entry);
+                if (config.getRole() == com.qqmu.jync.model.ConnectionRole.SOURCE) {
+                    sourceConnections.add(entry);
+                } else {
+                    targetConnections.add(entry);
+                }
             }
         }
-        model.addAttribute("scriptConnections", connections);
+        model.addAttribute("scriptSourceConnections", sourceConnections);
+        model.addAttribute("scriptTargetConnections", targetConnections);
+        boolean httpEnabled = featureSwitches == null || featureSwitches.httpEnabled();
+        boolean scriptEnabled = featureSwitches == null || featureSwitches.scriptEnabled();
+        model.addAttribute("workflowHttpEnabled", httpEnabled);
+        model.addAttribute("workflowScriptEnabled", scriptEnabled);
+        if (!scriptEnabled) {
+            model.addAttribute("scriptSourceConnections", List.of());
+            model.addAttribute("scriptTargetConnections", List.of());
+        }
     }
 
     /** Validation messages travel as i18n keys with an optional ":detail" suffix. */
@@ -830,6 +874,18 @@ public class EtlWorkflowController {
                         ? new Object[]{elapsed} : new Object[]{count, elapsed};
                 return messages.getMessage(messageKey, args,
                         LocaleContextHolder.getLocale());
+            } catch (RuntimeException ignored) {
+                // Fall through to the generic rendering below.
+            }
+        }
+        String httpPrefix = "wf.node.http.result:";
+        if (detail.startsWith(httpPrefix)) {
+            String[] parts = detail.substring(httpPrefix.length()).split(",", 2);
+            try {
+                long status = Long.parseLong(parts[0]);
+                long elapsed = Long.parseLong(parts[1]);
+                return messages.getMessage("wf.node.http.result",
+                        new Object[]{status, elapsed}, LocaleContextHolder.getLocale());
             } catch (RuntimeException ignored) {
                 // Fall through to the generic rendering below.
             }

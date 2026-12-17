@@ -214,8 +214,10 @@ public class OracleMetadataReader extends GenericMetadataReader {
                 if (columnComments != null) {
                     for (ColumnMeta column : table.getColumns()) {
                         String name = column.getName();
-                        String comment = name == null ? null
-                                : columnComments.get(name.toUpperCase(Locale.ROOT));
+                        String comment = name == null ? null : columnComments.get(name);
+                        if (comment == null && name != null) {
+                            comment = columnComments.get(name.toUpperCase(Locale.ROOT));
+                        }
                         if (comment != null && !comment.isBlank()) {
                             column.setRemarks(comment);
                         }
@@ -226,20 +228,24 @@ public class OracleMetadataReader extends GenericMetadataReader {
         }
         String tableSql = "SELECT COMMENTS FROM ALL_TAB_COMMENTS "
                 + "WHERE OWNER = NVL(?, USER) AND TABLE_NAME = ?";
-        try (PreparedStatement ps = conn.prepareStatement(tableSql)) {
-            MetadataTimeouts.apply(ps);
-            ps.setString(1, upperOrNull(schema));
-            ps.setString(2, tableName.toUpperCase(Locale.ROOT));
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    String comment = rs.getString(1);
-                    if (comment != null && !comment.isBlank()) {
-                        table.setRemarks(comment);
+        for (String candidate : nameCandidates(tableName)) {
+            try (PreparedStatement ps = conn.prepareStatement(tableSql)) {
+                MetadataTimeouts.apply(ps);
+                ps.setString(1, upperOrNull(schema));
+                ps.setString(2, candidate);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        String comment = rs.getString(1);
+                        if (comment != null && !comment.isBlank()) {
+                            table.setRemarks(comment);
+                            break;
+                        }
                     }
                 }
+            } catch (SQLException e) {
+                log.debug("ALL_TAB_COMMENTS read failed for {}: {}", tableName, e.getMessage());
+                break;
             }
-        } catch (SQLException e) {
-            log.debug("ALL_TAB_COMMENTS read failed for {}: {}", tableName, e.getMessage());
         }
 
         if (table.getColumns() == null || table.getColumns().isEmpty()) {
@@ -247,22 +253,30 @@ public class OracleMetadataReader extends GenericMetadataReader {
         }
         String columnSql = "SELECT COLUMN_NAME, COMMENTS FROM ALL_COL_COMMENTS "
                 + "WHERE OWNER = NVL(?, USER) AND TABLE_NAME = ?";
-        try (PreparedStatement ps = conn.prepareStatement(columnSql)) {
-            MetadataTimeouts.apply(ps);
-            ps.setString(1, upperOrNull(schema));
-            ps.setString(2, tableName.toUpperCase(Locale.ROOT));
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    String name = rs.getString(1);
-                    String comment = rs.getString(2);
-                    if (name == null || comment == null || comment.isBlank()) {
-                        continue;
+        for (String candidate : nameCandidates(tableName)) {
+            try (PreparedStatement ps = conn.prepareStatement(columnSql)) {
+                MetadataTimeouts.apply(ps);
+                ps.setString(1, upperOrNull(schema));
+                ps.setString(2, candidate);
+                boolean found = false;
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        String name = rs.getString(1);
+                        String comment = rs.getString(2);
+                        if (name == null || comment == null || comment.isBlank()) {
+                            continue;
+                        }
+                        found = true;
+                        table.column(name).ifPresent(col -> col.setRemarks(comment));
                     }
-                    table.column(name).ifPresent(col -> col.setRemarks(comment));
                 }
+                if (found) {
+                    break;
+                }
+            } catch (SQLException e) {
+                log.debug("ALL_COL_COMMENTS read failed for {}: {}", tableName, e.getMessage());
+                break;
             }
-        } catch (SQLException e) {
-            log.debug("ALL_COL_COMMENTS read failed for {}: {}", tableName, e.getMessage());
         }
     }
 
@@ -301,18 +315,25 @@ public class OracleMetadataReader extends GenericMetadataReader {
         view.setName(viewName);
         view.setSchema(schema);
         String sql = "SELECT TEXT FROM ALL_VIEWS WHERE OWNER = NVL(?, USER) AND VIEW_NAME = ?";
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            MetadataTimeouts.apply(ps);
-            ps.setString(1, upperOrNull(schema));
-            ps.setString(2, viewName.toUpperCase(Locale.ROOT));
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    // TEXT is LONG; the driver surfaces it as a string here.
-                    view.setDefinition(rs.getString(1));
+        for (String candidate : nameCandidates(viewName)) {
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                MetadataTimeouts.apply(ps);
+                ps.setString(1, upperOrNull(schema));
+                ps.setString(2, candidate);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        // TEXT is LONG; the driver surfaces it as a string here.
+                        String text = rs.getString(1);
+                        if (text != null && !text.isBlank()) {
+                            view.setDefinition(text);
+                            break;
+                        }
+                    }
                 }
+            } catch (SQLException e) {
+                log.warn("Could not read Oracle view text for {}: {}", viewName, e.getMessage());
+                break;
             }
-        } catch (SQLException e) {
-            log.warn("Could not read Oracle view text for {}: {}", viewName, e.getMessage());
         }
         return view;
     }
@@ -324,26 +345,37 @@ public class OracleMetadataReader extends GenericMetadataReader {
         String typeSql = "SELECT OBJECT_TYPE FROM ALL_OBJECTS "
                 + "WHERE OWNER = NVL(?, USER) AND OBJECT_NAME = ? "
                 + "AND OBJECT_TYPE IN ('PROCEDURE','FUNCTION')";
-        try (PreparedStatement ps = conn.prepareStatement(typeSql)) {
-            MetadataTimeouts.apply(ps);
-            ps.setString(1, upperOrNull(schema));
-            ps.setString(2, procedureName.toUpperCase(Locale.ROOT));
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    proc.setRoutineType(rs.getString(1));
+        String resolvedName = procedureName;
+        for (String candidate : nameCandidates(procedureName)) {
+            try (PreparedStatement ps = conn.prepareStatement(typeSql)) {
+                MetadataTimeouts.apply(ps);
+                ps.setString(1, upperOrNull(schema));
+                ps.setString(2, candidate);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        proc.setRoutineType(rs.getString(1));
+                        resolvedName = candidate;
+                        break;
+                    }
                 }
+            } catch (SQLException e) {
+                log.debug("ALL_OBJECTS routine lookup failed for {}: {}", procedureName,
+                        e.getMessage());
+                break;
             }
         }
 
         // ALL_SOURCE holds one row per source line; LINE ordering must be preserved.
+        // DM stores both procedures and functions under TYPE='PROC' (measured on DM8), while
+        // Oracle uses PROCEDURE/FUNCTION; accept all four spellings.
         String srcSql = "SELECT TEXT FROM ALL_SOURCE WHERE OWNER = NVL(?, USER) "
-                + "AND NAME = ? AND TYPE = ? ORDER BY LINE";
+                + "AND NAME = ? AND TYPE IN ('PROCEDURE','FUNCTION','PROC','FUNC') "
+                + "ORDER BY LINE";
         StringBuilder body = new StringBuilder();
         try (PreparedStatement ps = conn.prepareStatement(srcSql)) {
             MetadataTimeouts.apply(ps);
             ps.setString(1, upperOrNull(schema));
-            ps.setString(2, procedureName.toUpperCase(Locale.ROOT));
-            ps.setString(3, proc.getRoutineType() == null ? "PROCEDURE" : proc.getRoutineType());
+            ps.setString(2, resolvedName);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     String line = rs.getString(1);
@@ -364,21 +396,24 @@ public class OracleMetadataReader extends GenericMetadataReader {
     @Override
     public long estimateRowCount(Connection conn, String schema, String tableName) throws SQLException {
         String sql = "SELECT NUM_ROWS FROM ALL_TABLES WHERE OWNER = NVL(?, USER) AND TABLE_NAME = ?";
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            MetadataTimeouts.apply(ps);
-            ps.setString(1, upperOrNull(schema));
-            ps.setString(2, tableName.toUpperCase(Locale.ROOT));
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    long rows = rs.getLong(1);
-                    // NUM_ROWS is null until statistics have been gathered.
-                    if (!rs.wasNull() && rows > 0) {
-                        return rows;
+        for (String candidate : nameCandidates(tableName)) {
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                MetadataTimeouts.apply(ps);
+                ps.setString(1, upperOrNull(schema));
+                ps.setString(2, candidate);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        long rows = rs.getLong(1);
+                        // NUM_ROWS is null until statistics have been gathered.
+                        if (!rs.wasNull() && rows > 0) {
+                            return rows;
+                        }
                     }
                 }
+            } catch (SQLException e) {
+                log.debug("ALL_TABLES estimate failed for {}: {}", tableName, e.getMessage());
+                break;
             }
-        } catch (SQLException e) {
-            log.debug("ALL_TABLES estimate failed for {}: {}", tableName, e.getMessage());
         }
         return super.estimateRowCount(conn, schema, tableName);
     }
@@ -414,6 +449,19 @@ public class OracleMetadataReader extends GenericMetadataReader {
 
     private String upperOrNull(String s) {
         return s == null || s.isBlank() ? null : s.toUpperCase(Locale.ROOT);
+    }
+
+    /**
+     * Oracle stores unquoted identifiers upper-cased, while DM (with CASE_SENSITIVE=1) and
+     * quoted Oracle objects keep the exact spelling. Query the reported spelling first, then
+     * the upper-case form as the Oracle fallback; identical names are not queried twice.
+     */
+    private static List<String> nameCandidates(String name) {
+        if (name == null || name.isBlank()) {
+            return List.of();
+        }
+        String upper = name.toUpperCase(Locale.ROOT);
+        return upper.equals(name) ? List.of(name) : List.of(name, upper);
     }
 
     /**
@@ -470,10 +518,13 @@ public class OracleMetadataReader extends GenericMetadataReader {
             log.debug("ALL_TAB_IDENTITY_COLS pass probe failed: {}", e.getMessage());
         }
         Map<String, List<String>> triggers = null;
+        // No TRIGGER_TYPE here: Oracle stores BEFORE/EACH ROW in it, DM8's ALL_TRIGGERS
+        // has TRIGGERING_TYPE instead, and DM reports STATUS='Y' rather than 'ENABLED'.
+        // The body heuristic below only accepts a :NEW assignment from NEXTVAL, which a
+        // statement-level or AFTER trigger cannot provide.
         String triggerSql = "SELECT TABLE_NAME, TRIGGER_BODY FROM ALL_TRIGGERS "
-                + "WHERE OWNER = NVL(?, USER) AND STATUS = 'ENABLED' "
-                + "AND INSTR(UPPER(TRIGGERING_EVENT), 'INSERT') > 0 "
-                + "AND UPPER(TRIGGER_TYPE) LIKE 'BEFORE%'";
+                + "WHERE OWNER = NVL(?, USER) AND STATUS IN ('ENABLED', 'Y') "
+                + "AND INSTR(UPPER(TRIGGERING_EVENT), 'INSERT') > 0";
         try (PreparedStatement ps = conn.prepareStatement(triggerSql)) {
             MetadataTimeouts.apply(ps);
             ps.setString(1, upperOrNull(schema));
@@ -534,21 +585,28 @@ public class OracleMetadataReader extends GenericMetadataReader {
         Set<String> columns = new LinkedHashSet<>();
         String sql = "SELECT COLUMN_NAME FROM ALL_TAB_IDENTITY_COLS "
                 + "WHERE OWNER = NVL(?, USER) AND TABLE_NAME = ?";
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            MetadataTimeouts.apply(ps);
-            ps.setString(1, upperOrNull(schema));
-            ps.setString(2, tableName.toUpperCase(Locale.ROOT));
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    String name = rs.getString(1);
-                    if (name != null) {
-                        columns.add(name.toUpperCase(Locale.ROOT));
+        for (String candidate : nameCandidates(tableName)) {
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                MetadataTimeouts.apply(ps);
+                ps.setString(1, upperOrNull(schema));
+                ps.setString(2, candidate);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        String name = rs.getString(1);
+                        if (name != null) {
+                            columns.add(name.toUpperCase(Locale.ROOT));
+                        }
                     }
                 }
+                if (!columns.isEmpty()) {
+                    break;
+                }
+            } catch (SQLException e) {
+                // ORA-00942: view absent on 11g or on look-alikes that do not provide it.
+                log.debug("ALL_TAB_IDENTITY_COLS probe failed for {}: {}", tableName,
+                        e.getMessage());
+                break;
             }
-        } catch (SQLException e) {
-            // ORA-00942: view absent on 11g or on look-alikes that do not provide it.
-            log.debug("ALL_TAB_IDENTITY_COLS probe failed for {}: {}", tableName, e.getMessage());
         }
         return columns;
     }
@@ -571,24 +629,31 @@ public class OracleMetadataReader extends GenericMetadataReader {
         }
         List<String> bodies = new ArrayList<>();
         String sql = "SELECT TRIGGER_BODY FROM ALL_TRIGGERS "
-                + "WHERE OWNER = NVL(?, USER) AND TABLE_NAME = ? AND STATUS = 'ENABLED' "
-                + "AND INSTR(UPPER(TRIGGERING_EVENT), 'INSERT') > 0 "
-                + "AND UPPER(TRIGGER_TYPE) LIKE 'BEFORE%'";
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            MetadataTimeouts.apply(ps);
-            ps.setString(1, upperOrNull(schema));
-            ps.setString(2, tableName.toUpperCase(Locale.ROOT));
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    // TRIGGER_BODY is LONG; the driver surfaces it as a string here.
-                    String body = rs.getString(1);
-                    if (body != null && !body.isBlank()) {
-                        bodies.add(body);
+                + "WHERE OWNER = NVL(?, USER) AND TABLE_NAME = ? "
+                + "AND STATUS IN ('ENABLED', 'Y') "
+                + "AND INSTR(UPPER(TRIGGERING_EVENT), 'INSERT') > 0";
+        for (String candidate : nameCandidates(tableName)) {
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                MetadataTimeouts.apply(ps);
+                ps.setString(1, upperOrNull(schema));
+                ps.setString(2, candidate);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        // TRIGGER_BODY is LONG; the driver surfaces it as a string here.
+                        String body = rs.getString(1);
+                        if (body != null && !body.isBlank()) {
+                            bodies.add(body);
+                        }
                     }
                 }
+                if (!bodies.isEmpty()) {
+                    break;
+                }
+            } catch (SQLException e) {
+                log.debug("ALL_TRIGGERS identity probe failed for {}: {}", tableName,
+                        e.getMessage());
+                break;
             }
-        } catch (SQLException e) {
-            log.debug("ALL_TRIGGERS identity probe failed for {}: {}", tableName, e.getMessage());
         }
         return bodies;
     }
