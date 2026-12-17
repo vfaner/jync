@@ -201,7 +201,7 @@ public class EtlWorkflowService {
         List<EtlWorkflowEdge> edgeList = edgesOf(workflowId);
         Set<Long> taskIds = new HashSet<>();
         for (EtlWorkflowNode node : nodeList) {
-            if (node.getTaskId() != null) {
+            if (node.getTaskId() != null && node.getTaskId() > 0) {
                 taskIds.add(node.getTaskId());
             }
         }

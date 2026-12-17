@@ -126,6 +126,13 @@ class EtlWorkflowNodeActionsTest {
     }
 
     @Test
+    void templateExpansionDoesNotRescanValues() {
+        assertThat(EtlWorkflowNodeActions.expandTemplate(
+                "x/${workflow}/${run}/${status}", "wf-${run}", 9L, "SUCCESS"))
+                .isEqualTo("x/wf-${run}/9/SUCCESS");
+    }
+
+    @Test
     void httpNodeHonorsTheGlobalSwitch() {
         EtlWorkflowNodeActions actions = new EtlWorkflowNodeActions(
                 null, null, null, null, null, null, new SyncProperties());

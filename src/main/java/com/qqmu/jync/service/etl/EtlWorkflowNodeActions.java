@@ -16,6 +16,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.springframework.stereotype.Service;
 
@@ -120,15 +122,17 @@ public class EtlWorkflowNodeActions {
             if (scriptTimeoutSeconds > 0) {
                 statement.setQueryTimeout(scriptTimeoutSeconds);
             }
-            if (nodeRunId != null) {
-                running.put(nodeRunId, statement);
-            }
             // The pooled connection is auto-commit=true by default; a multi-statement script
             // would then commit each statement and a later failure (or a retry) leaves half
             // the side effects behind. Take an explicit transaction for the whole script.
             boolean autoCommit = connection.getAutoCommit();
             if (autoCommit) {
                 connection.setAutoCommit(false);
+            }
+            // Register only after connection setup succeeded: a throwing setAutoCommit/statement
+            // setup would otherwise leave a stale statement in the cancel map forever.
+            if (nodeRunId != null) {
+                running.put(nodeRunId, statement);
             }
             try {
                 statement.execute(node.getScriptSql());
@@ -347,8 +351,34 @@ public class EtlWorkflowNodeActions {
 
     private static String expand(String template, String workflowName, Long runId,
                                  String runStatus) {
-        return message(template, workflowName, runId, runStatus);
+        return expandTemplate(template, workflowName, runId, runStatus);
     }
+
+    /**
+     * Replaces the three workflow placeholders in one pass. Sequential {@code replace}
+     * calls would re-scan a substituted workflow name, so a name containing literal
+     * {@code ${run}} would silently turn into the run id in URLs/headers/messages.
+     */
+    static String expandTemplate(String template, String workflowName, Long runId,
+                                 String runStatus) {
+        String text = template == null ? "" : template;
+        Matcher matcher = TEMPLATE_VARIABLE.matcher(text);
+        StringBuilder out = new StringBuilder(text.length());
+        while (matcher.find()) {
+            String value = switch (matcher.group(1)) {
+                case "workflow" -> workflowName == null ? "" : workflowName;
+                case "run" -> runId == null ? "" : String.valueOf(runId);
+                case "status" -> runStatus == null ? "" : runStatus;
+                default -> matcher.group();
+            };
+            matcher.appendReplacement(out, Matcher.quoteReplacement(value));
+        }
+        matcher.appendTail(out);
+        return out.toString();
+    }
+
+    private static final Pattern TEMPLATE_VARIABLE =
+            Pattern.compile("\\$\\{(workflow|run|status)\\}");
 
     /**
      * Asks a running SCRIPT statement to stop. The workflow coordinator owns the executor
@@ -492,9 +522,6 @@ public class EtlWorkflowNodeActions {
 
     private static String message(String template, String workflowName, Long runId,
                                   String runStatus) {
-        String text = template == null ? "" : template;
-        return text.replace("${workflow}", workflowName == null ? "" : workflowName)
-                .replace("${run}", runId == null ? "" : String.valueOf(runId))
-                .replace("${status}", runStatus == null ? "" : runStatus);
+        return expandTemplate(template, workflowName, runId, runStatus);
     }
 }

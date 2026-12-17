@@ -1094,14 +1094,22 @@
       httpHeadersSet: false,
       notifyMessage: src.notifyMessage || ''
     };
+    // Text the user just typed (not stored ciphertext) is part of the visible node
+    // settings and belongs on the copy too; only server-held secrets stay behind.
+    if (src.httpHeaders !== undefined) {
+      copy.httpHeaders = src.httpHeaders;
+    }
+    if (src.notifyWebhookUrl !== undefined) {
+      copy.notifyWebhookUrl = src.notifyWebhookUrl;
+    }
     nodes.push(copy);
     render();
     select({ type: 'node', key: copy.key });
     // 密文不下发浏览器，副本拿不到自定义 Webhook/请求头：不说一声用户会以为带过来了。
-    if (src.notifyWebhookSet) {
+    if (src.notifyWebhookSet && src.notifyWebhookUrl === undefined) {
       toast(label('duplicateWebhookNotCopied'));
     }
-    if (src.httpHeadersSet) {
+    if (src.httpHeadersSet && src.httpHeaders === undefined) {
       toast(label('duplicateHttpHeadersNotCopied'));
     }
   }
