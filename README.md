@@ -110,7 +110,7 @@ AI 只做**助手**，不参与同步链路：未启用供应商时不产生任�
 [![数据库能力地图与专属迁移链路](docs/images/jync_dbmaps.png)](https://jync.qqmu.com/database.html)
 
 - **六类日志 CDC**：MySQL binlog、Oracle LogMiner、达梦 LogMiner、PostgreSQL 系逻辑解码、SQL Server CDC、崖山 YStream。
-- **只作源的引擎**：Doris、ClickHouse、Hive、Impala、TDengine、Apache IoTDB（2.0 表模型）、Elasticsearch、MongoDB 没有日志 CDC，走轮询或全表比对。
+- **实时同步只作源的引擎**：Doris、ClickHouse、Hive、Impala、TDengine、Apache IoTDB（2.0 表模型）、Elasticsearch、MongoDB 没有日志 CDC，走轮询或全表比对；其中 TDengine、Apache IoTDB 可在 ETL 中作为目标（Apache IoTDB 本版仅 APPEND，目标表须预先存在）。
 - **Redis 是同步目标**：把每一行按 CDC 投影为 JSON / HASH 缓存，支持 TTL、前缀清扫与基线重建。
 - **Kafka / RocketMQ 是事件目标，也可以作为源**：日志 CDC / ETL 按行发布 JSON 事件；MQ 源消费同样的 JSON 事件写入数据库或 Redis，目标提交后才提交消费组位点（at-least-once）。MQ → MQ 会被拒绝。
 - **自定义数据库**：JDBC URL + 驱动类名 + 驱动 jar，运行时独立类加载，可选方言家族。

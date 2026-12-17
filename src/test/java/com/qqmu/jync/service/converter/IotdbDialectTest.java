@@ -6,6 +6,7 @@ import java.sql.Types;
 
 import org.junit.jupiter.api.Test;
 
+import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.model.DatabaseType;
 
 class IotdbDialectTest {
@@ -44,5 +45,39 @@ class IotdbDialectTest {
         assertThat(dialect.supportsWindowFunctions()).isTrue();
         assertThat(dialect.highWatermarkMaxExpression("\"time\"", Types.TIMESTAMP))
                 .isEqualTo("MAX(\"time\")");
+    }
+
+    @Test
+    void mapsTargetBindingsToTypesTheDriverCanSet() {
+        // 2.0.10 throws from setObject(Short), setObject(BigDecimal), setObject(ZonedDateTime),
+        // and setBigDecimal; the ETL binder therefore needs types that select its typed
+        // setters, and the driver converts them into IoTDB's numeric/string field types.
+        assertThat(dialect.bindsNumbersWithTargetType()).isTrue();
+        assertThat(dialect.bindJdbcType(column(Types.TINYINT, null), DatabaseType.MYSQL,
+                Types.TINYINT)).isEqualTo(Types.INTEGER);
+        assertThat(dialect.bindJdbcType(column(Types.SMALLINT, null), DatabaseType.MYSQL,
+                Types.SMALLINT)).isEqualTo(Types.INTEGER);
+        assertThat(dialect.bindJdbcType(column(Types.DECIMAL, null), DatabaseType.POSTGRESQL,
+                Types.DECIMAL)).isEqualTo(Types.DOUBLE);
+        assertThat(dialect.bindJdbcType(column(Types.NUMERIC, null), DatabaseType.ORACLE,
+                Types.NUMERIC)).isEqualTo(Types.DOUBLE);
+        assertThat(dialect.bindJdbcType(column(Types.FLOAT, null), DatabaseType.MYSQL,
+                Types.FLOAT)).isEqualTo(Types.REAL);
+        assertThat(dialect.bindJdbcType(column(Types.TIMESTAMP_WITH_TIMEZONE, null),
+                DatabaseType.POSTGRESQL, Types.TIMESTAMP_WITH_TIMEZONE))
+                .isEqualTo(Types.TIMESTAMP);
+        assertThat(dialect.bindJdbcType(column(Types.BIT, 1), DatabaseType.MYSQL, Types.BIT))
+                .isEqualTo(Types.BOOLEAN);
+        assertThat(dialect.bindJdbcType(column(Types.BIT, 8), DatabaseType.MYSQL, Types.BIT))
+                .isEqualTo(Types.DOUBLE);
+        assertThat(dialect.bindJdbcType(column(Types.INTEGER, null), DatabaseType.H2,
+                Types.INTEGER)).isEqualTo(Types.INTEGER);
+    }
+
+    private static ColumnMeta column(int jdbcType, Integer size) {
+        ColumnMeta column = new ColumnMeta();
+        column.setJdbcType(jdbcType);
+        column.setSize(size);
+        return column;
     }
 }

@@ -738,7 +738,11 @@ public final class JdbcRowMapper {
         if (value instanceof Instant) {
             ps.setTimestamp(idx, Timestamp.from((Instant) value));
         } else if (value instanceof LocalDateTime) {
-            bindWallClock(ps, idx, (LocalDateTime) value, usesUtcCalendar(targetDialect));
+            if (targetDialect != null && targetDialect.bindsWallClockAsTimestampObject()) {
+                ps.setObject(idx, Timestamp.valueOf((LocalDateTime) value));
+            } else {
+                bindWallClock(ps, idx, (LocalDateTime) value, usesUtcCalendar(targetDialect));
+            }
         } else if (value instanceof java.time.OffsetDateTime offset) {
             // A TIMESTAMP WITH TIME ZONE target (SQL Server DATETIMEOFFSET, PostgreSQL
             // timestamptz, Oracle TSTZ) must receive the value with its offset. Converting
@@ -768,7 +772,10 @@ public final class JdbcRowMapper {
             // binary columns (BINARY/VARBINARY/BLOB) keep the raw bytes.
             Object decoded = decodeBitBytes(bytes, targetType);
             if (decoded instanceof java.math.BigInteger integer) {
-                ps.setObject(idx, integer);
+                if (targetDialect == null || !targetDialect.bindsNumbersWithTargetType()
+                        || !bindNumberWithTargetType(ps, idx, integer, targetType)) {
+                    ps.setObject(idx, integer);
+                }
             } else if (decoded instanceof Boolean flag) {
                 ps.setBoolean(idx, flag);
             } else if (blobTarget) {
@@ -869,6 +876,9 @@ public final class JdbcRowMapper {
                 ps.setObject(idx, offsetValue);
             } else if (parsed == null) {
                 ps.setObject(idx, value);
+            } else if (targetDialect != null
+                    && targetDialect.bindsWallClockAsTimestampObject()) {
+                ps.setObject(idx, Timestamp.valueOf(parsed));
             } else {
                 bindWallClock(ps, idx, parsed, usesUtcCalendar(targetDialect));
             }

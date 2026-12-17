@@ -1219,6 +1219,89 @@ class EtlRunnerTest {
         verify(targetConn, never()).prepareStatement(anyString());
     }
 
+    @Test
+    void anIotdbTargetRefusesNonAppendModesBeforeOpeningEitherConnection() {
+        DatabaseConfig iotdb = new DatabaseConfig();
+        iotdb.setId(2L);
+        iotdb.setType(DatabaseType.IOTDB);
+        AtomicInteger opens = new AtomicInteger();
+        EtlConnectionProvider none = config -> {
+            opens.incrementAndGet();
+            throw new SQLException("no connection expected");
+        };
+
+        for (EtlWriteMode mode : List.of(EtlWriteMode.UPSERT, EtlWriteMode.OVERWRITE,
+                EtlWriteMode.RANGE_OVERWRITE)) {
+            EtlTask task = task("SELECT 1", "dst", mode);
+            if (mode == EtlWriteMode.RANGE_OVERWRITE) {
+                task.setRangeCondition("id > 0");
+            }
+
+            EtlRunResult result = runner.run(task, source, iotdb, none);
+
+            assertThat(result.success()).as(mode.name()).isFalse();
+            assertThat(result.errorMessage()).as(mode.name())
+                    .contains("error.etl.iotdb.writeMode");
+        }
+        assertThat(opens).hasValue(0);
+    }
+
+    @Test
+    void anIotdbTargetWithMicrosecondPrecisionFailsBeforeWriting() throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT)", "INSERT INTO src VALUES (1)");
+        Connection targetConn = mock(Connection.class);
+        Statement statement = mock(Statement.class);
+        ResultSet vars = mock(ResultSet.class);
+        when(vars.next()).thenReturn(true, false);
+        when(vars.getString(1)).thenReturn("TimestampPrecision");
+        when(vars.getString(2)).thenReturn("us");
+        when(targetConn.createStatement()).thenReturn(statement);
+        when(statement.executeQuery("SHOW VARIABLES")).thenReturn(vars);
+        EtlConnectionProvider mocked = config -> config.getId() != null && config.getId() == 1L
+                ? DriverManager.getConnection(SOURCE_URL, "sa", "") : targetConn;
+        DatabaseConfig iotdb = new DatabaseConfig();
+        iotdb.setId(2L);
+        iotdb.setType(DatabaseType.IOTDB);
+
+        EtlRunResult result = runner.run(task("SELECT id FROM src", "dst", EtlWriteMode.APPEND),
+                source, iotdb, mocked);
+
+        assertThat(result.success()).isFalse();
+        assertThat(String.valueOf(result.errorMessage())).contains("timestamp_precision=us");
+    }
+
+    @Test
+    void aMissingIotdbTargetFailsInsteadOfBeingCreated() throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT)", "INSERT INTO src VALUES (1)");
+        Connection targetConn = mock(Connection.class);
+        Statement statement = mock(Statement.class);
+        ResultSet vars = mock(ResultSet.class);
+        when(vars.next()).thenReturn(true, false);
+        when(vars.getString(1)).thenReturn("TimestampPrecision");
+        when(vars.getString(2)).thenReturn("ms");
+        when(targetConn.createStatement()).thenReturn(statement);
+        when(statement.executeQuery(anyString())).thenAnswer(inv -> {
+            if ("SHOW VARIABLES".equals(inv.getArgument(0).toString())) {
+                return vars;
+            }
+            throw new SQLException("550: Table 'dst' does not exist.", null, 550);
+        });
+        EtlConnectionProvider mocked = config -> config.getId() != null && config.getId() == 1L
+                ? DriverManager.getConnection(SOURCE_URL, "sa", "") : targetConn;
+        DatabaseConfig iotdb = new DatabaseConfig();
+        iotdb.setId(2L);
+        iotdb.setType(DatabaseType.IOTDB);
+
+        EtlRunResult result = runner.run(
+                task("SELECT id FROM src", "dst", EtlWriteMode.APPEND),
+                source, iotdb, mocked);
+
+        assertThat(result.success()).isFalse();
+        assertThat(String.valueOf(result.errorMessage()))
+                .contains("error.etl.iotdb.targetTableMissing");
+        verify(targetConn, never()).prepareStatement(anyString());
+    }
+
     // --- helpers ------------------------------------------------------------------------
 
     private static EtlTask task(String sql, String table, EtlWriteMode mode) {

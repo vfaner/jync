@@ -221,6 +221,9 @@ final class EtlTaskValidation {
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.target.missing"));
         // Same endpoint is fine as long as the query does not read the target table.
         rejectSelfRead(task, source, target);
+        if (target.effectiveType() == DatabaseType.IOTDB) {
+            IotdbTargetAdapter.requireSupportedWriteMode(task.getWriteModeOrDefault());
+        }
         // The target schema is concatenated raw into every statement; an operator-supplied
         // quote/comment/semicolon there would be SQL injection, not just a naming error.
         String schema = target.getSchemaName();

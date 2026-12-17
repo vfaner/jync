@@ -111,17 +111,15 @@ class DatabaseTypePresetTest {
     }
 
     /**
-     * Elasticsearch's and MongoDB's SQL interfaces can only read, the native MongoDB preset has
-     * no JDBC endpoint at all, and Apache IoTDB is deliberately source-only until its table
-     * model gets a Jync-managed write path. Every other preset — even the ETL-only analytic
-     * engines — can at least receive writes.
+     * Elasticsearch's and MongoDB's SQL interfaces can only read, and the native MongoDB preset
+     * has no JDBC endpoint at all. Apache IoTDB's table model is an ETL APPEND target, but it
+     * remains a polling source only in real-time sync; see its own preset test below.
      */
     @Test
     void sourceOnlyProductsCannotBeEtlTargets() {
         assertThat(DatabaseType.ELASTICSEARCH.supportsEtlTarget()).isFalse();
         assertThat(DatabaseType.MONGODB.supportsEtlTarget()).isFalse();
         assertThat(DatabaseType.MONGODB_NATIVE.supportsEtlTarget()).isFalse();
-        assertThat(DatabaseType.IOTDB.supportsEtlTarget()).isFalse();
 
         for (DatabaseType type : new DatabaseType[] {
                 DatabaseType.MYSQL, DatabaseType.HANA, DatabaseType.DORIS,
@@ -180,7 +178,7 @@ class DatabaseTypePresetTest {
         assertThat(type.supportsSyncSource()).isTrue();
         assertThat(type.supportsSyncTarget()).isFalse();
         assertThat(type.pollingOnlySource()).isTrue();
-        assertThat(type.supportsEtlTarget()).isFalse();
+        assertThat(type.supportsEtlTarget()).isTrue();
         assertThat(DatabaseCategory.of(type)).isEqualTo(DatabaseCategory.ANALYTICS);
     }
 

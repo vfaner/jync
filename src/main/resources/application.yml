@@ -237,9 +237,9 @@ sync:
     workflow-retry-delay-ms: 1000
     # SCRIPT node statement timeout (seconds); 0 leaves it to the driver.
     script-timeout-seconds: 300
-    # Rows per commit on the APPEND fast paths (PG COPY / SQL Server bulk). These runs are
-    # not resumable, so a larger segment only enlarges the crash replay unit while cutting
-    # commits, COPY calls and progress writes proportionally. 0 falls back to sync.batch-size.
+    # Rows per commit on the ETL APPEND fast paths (PG COPY / SQL Server bulk / MySQL LOAD DATA /
+    # IoTDB multi-row INSERT). A larger segment cuts commits, COPY calls and progress writes;
+    # resumable runs checkpoint after each committed segment. 0 falls back to sync.batch-size.
     bulk-batch-size: 2000
   migration:
     history-retention-days: 180

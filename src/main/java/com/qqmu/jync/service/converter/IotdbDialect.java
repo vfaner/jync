@@ -14,7 +14,8 @@ import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.service.iotdb.IotdbJdbcSupport;
 
 /**
- * Apache IoTDB 2.0 table-model read dialect.
+ * Apache IoTDB 2.0 table-model read dialect, also used as the ETL target's value-binding
+ * dialect.
  *
  * <p>Identifiers are quoted with double quotes. The documented pagination grammar puts
  * {@code OFFSET} before {@code LIMIT} (2.0.10 also accepts the reverse order, but the preset
@@ -27,6 +28,13 @@ import com.qqmu.jync.service.iotdb.IotdbJdbcSupport;
  * type for an instance of java.time.LocalDateTime") while {@code setObject(Timestamp)} works.
  * The inherited flag makes cursor and window bounds that arrive as {@code LocalDateTime}
  * travel as a {@code Timestamp} object on the source connection.
+ *
+ * <p>For ETL targets the table is always pre-created (Jync emits no DDL for the table model),
+ * and the same driver constraints shape the parameter types: it has no {@code setObject}
+ * support for {@code LocalDateTime}, {@code BigDecimal}/{@code BigInteger}, {@code Short} or
+ * {@code OffsetDateTime}. {@code bindJdbcType} maps those source types onto the small set of
+ * target types the driver can bind, and the shared writer binds numbers through the target
+ * typed setters.
  */
 public class IotdbDialect extends PollingSourceDialect {
 
@@ -44,6 +52,48 @@ public class IotdbDialect extends PollingSourceDialect {
         // ResultSet.getCharacterStream / getBinaryStream throw "Method not supported" in the
         // 2.0.10 driver; the shared sync reader reads getString / getBytes inline instead.
         return true;
+    }
+
+    /**
+     * The shared ETL binder uses this to call {@code setInt}/{@code setLong}/{@code setFloat}/
+     * {@code setDouble} instead of {@code setObject}. The 2.0.10 driver rejects
+     * {@code setObject(Short)}, {@code setObject(BigDecimal)} and {@code setBigDecimal}
+     * outright, so the target binding types below must reach typed setters.
+     */
+    @Override
+    public boolean bindsNumbersWithTargetType() {
+        return true;
+    }
+
+    /**
+     * Maps a source's JDBC type to a bind type the IoTDB table-model PreparedStatement accepts.
+     *
+     * <p>IoTDB has no DECIMAL, TINYINT, SMALLINT, TIME or TIMEZONE target type of its own. The
+     * table is pre-created, so these are bind-shape choices, not DDL: small integers travel as
+     * int, decimals as double, and zone-aware timestamps as a timestamp. A multi-bit BIT value
+     * arrives from JDBC as bytes and is decoded through the numeric branch; one-bit BIT stays
+     * boolean. The mapping is only used when IoTDB is the target.
+     */
+    @Override
+    public int bindJdbcType(ColumnMeta column, DatabaseType sourceType, int effectiveType) {
+        switch (effectiveType) {
+            case Types.TINYINT:
+            case Types.SMALLINT:
+                return Types.INTEGER;
+            case Types.FLOAT:
+            case Types.REAL:
+                return Types.REAL;
+            case Types.NUMERIC:
+            case Types.DECIMAL:
+                return Types.DOUBLE;
+            case Types.TIMESTAMP_WITH_TIMEZONE:
+                return Types.TIMESTAMP;
+            case Types.BIT:
+                int size = column == null || column.getSize() == null ? 1 : column.getSize();
+                return size > 1 ? Types.DOUBLE : Types.BOOLEAN;
+            default:
+                return effectiveType;
+        }
     }
 
     @Override

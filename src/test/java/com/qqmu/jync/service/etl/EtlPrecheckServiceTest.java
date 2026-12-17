@@ -399,6 +399,92 @@ class EtlPrecheckServiceTest {
     }
 
     @Test
+    void aMissingIotdbTargetIsAnErrorNotAnAutoCreatedOne() throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT)");
+        Connection targetConn = mock(Connection.class);
+        Statement statement = mock(Statement.class);
+        ResultSet vars = mock(ResultSet.class);
+        when(vars.next()).thenReturn(true, false);
+        when(vars.getString(1)).thenReturn("TimestampPrecision");
+        when(vars.getString(2)).thenReturn("ms");
+        when(targetConn.createStatement()).thenReturn(statement);
+        when(statement.executeQuery(anyString())).thenAnswer(inv -> {
+            if (inv.getArgument(0).toString().equals("SHOW VARIABLES")) {
+                return vars;
+            }
+            throw new SQLException("Table 'etl.dst' does not exist.", null, 550);
+        });
+        EtlConnectionProvider mocked = config -> config.getId() != null && config.getId() == 1L
+                ? DriverManager.getConnection(SOURCE_URL, "sa", "") : targetConn;
+        DatabaseConfig iotdb = new DatabaseConfig();
+        iotdb.setId(2L);
+        iotdb.setType(DatabaseType.IOTDB);
+
+        EtlPrecheckResult result = service.check(
+                form("SELECT id FROM src", "dst", EtlWriteMode.APPEND), source, iotdb, mocked);
+
+        assertThat(result.passed()).isFalse();
+        assertThat(check(result, "etl.precheck.target.missing.iotdb").level())
+                .isEqualTo(EtlPrecheckResult.Level.ERROR);
+    }
+
+    @Test
+    void aMissingIotdbTargetWithPreSqlIsOnlyAWarning() throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT)");
+        Connection targetConn = mock(Connection.class);
+        Statement statement = mock(Statement.class);
+        ResultSet vars = mock(ResultSet.class);
+        when(vars.next()).thenReturn(true, false);
+        when(vars.getString(1)).thenReturn("TimestampPrecision");
+        when(vars.getString(2)).thenReturn("ms");
+        when(targetConn.createStatement()).thenReturn(statement);
+        when(statement.executeQuery(anyString())).thenAnswer(inv -> {
+            if (inv.getArgument(0).toString().equals("SHOW VARIABLES")) {
+                return vars;
+            }
+            throw new SQLException("Table 'etl.dst' does not exist.", null, 550);
+        });
+        EtlConnectionProvider mocked = config -> config.getId() != null && config.getId() == 1L
+                ? DriverManager.getConnection(SOURCE_URL, "sa", "") : targetConn;
+        DatabaseConfig iotdb = new DatabaseConfig();
+        iotdb.setId(2L);
+        iotdb.setType(DatabaseType.IOTDB);
+        EtlTask task = form("SELECT id FROM src", "dst", EtlWriteMode.APPEND);
+        task.setPreSql("CREATE TABLE dst (id INT)");
+
+        EtlPrecheckResult result = service.check(task, source, iotdb, mocked);
+
+        assertThat(result.passed()).isTrue();
+        assertThat(check(result, "etl.precheck.target.missing.iotdb.presql").level())
+                .isEqualTo(EtlPrecheckResult.Level.WARN);
+    }
+
+    @Test
+    void aNonMillisecondIotdbTargetIsAnError() throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT)");
+        Connection targetConn = mock(Connection.class);
+        Statement statement = mock(Statement.class);
+        ResultSet vars = mock(ResultSet.class);
+        when(vars.next()).thenReturn(true, false);
+        when(vars.getString(1)).thenReturn("TimestampPrecision");
+        when(vars.getString(2)).thenReturn("us");
+        when(targetConn.createStatement()).thenReturn(statement);
+        when(statement.executeQuery(anyString())).thenReturn(vars);
+        EtlConnectionProvider mocked = config -> config.getId() != null && config.getId() == 1L
+                ? DriverManager.getConnection(SOURCE_URL, "sa", "") : targetConn;
+        DatabaseConfig iotdb = new DatabaseConfig();
+        iotdb.setId(2L);
+        iotdb.setType(DatabaseType.IOTDB);
+
+        EtlPrecheckResult result = service.check(
+                form("SELECT id FROM src", "dst", EtlWriteMode.APPEND), source, iotdb, mocked);
+
+        assertThat(result.passed()).isFalse();
+        assertThat(check(result, "etl.precheck.iotdb.precision").level())
+                .isEqualTo(EtlPrecheckResult.Level.ERROR);
+    }
+
+    @Test
     void aTdengineSuperTableTargetIsAnError() throws SQLException {
         execute(SOURCE_URL, "CREATE TABLE src (id INT)");
         Connection targetConn = mock(Connection.class);

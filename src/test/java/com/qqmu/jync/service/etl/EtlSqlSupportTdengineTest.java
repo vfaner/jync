@@ -40,4 +40,17 @@ class EtlSqlSupportTdengineTest {
         assertThatThrownBy(() -> EtlSqlSupport.exists(conn, "iot.events"))
                 .isInstanceOf(SQLException.class);
     }
+
+    @Test
+    void theIotdbMissingTableAnswerMeansMissing() throws Exception {
+        // IoTDB 2.0.10 reports error code 550 and a message such as
+        // "Table 'db.events' does not exist."; the message pattern identifies it.
+        Connection conn = mock(Connection.class);
+        Statement statement = mock(Statement.class);
+        when(conn.createStatement()).thenReturn(statement);
+        when(statement.executeQuery(anyString())).thenThrow(
+                new SQLException("550: Table 'iot.events' does not exist.", null, 550));
+
+        assertThat(EtlSqlSupport.exists(conn, "iot.events")).isFalse();
+    }
 }
