@@ -2557,19 +2557,36 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         }
     }
 
+    /** One-entry membership cache: consecutive rows usually target the same table. */
+    private String lastMatchedQualified;
+    private int lastMatchSelectionSize = -1;
+    private boolean lastMatchExplicit;
+    private boolean lastMatchResult;
+
     private boolean matchesProjectTable(String qualified) {
         if (qualified == null) {
             return false;
+        }
+        com.qqmu.jync.dto.SyncConfig config = ctx.getConfig();
+        int selectionSize = config.getTables().size();
+        boolean explicit = config.isObjectSelectionExplicit();
+        if (qualified.equals(lastMatchedQualified)
+                && selectionSize == lastMatchSelectionSize
+                && explicit == lastMatchExplicit) {
+            return lastMatchResult;
         }
         int dot = qualified.indexOf('.');
         String schema = dot < 0 ? null : qualified.substring(0, dot);
         String table = dot < 0 ? qualified : qualified.substring(dot + 1);
         String expected = ctx.getSourceSchema();
-        if (expected != null && !expected.isBlank()
-                && schema != null && !schema.equalsIgnoreCase(expected)) {
-            return false;
-        }
-        return ctx.getConfig().includesTable(table);
+        boolean match = !(expected != null && !expected.isBlank()
+                && schema != null && !schema.equalsIgnoreCase(expected))
+                && config.includesTable(table);
+        lastMatchedQualified = qualified;
+        lastMatchSelectionSize = selectionSize;
+        lastMatchExplicit = explicit;
+        lastMatchResult = match;
+        return match;
     }
 
     /**

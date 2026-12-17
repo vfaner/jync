@@ -670,43 +670,85 @@ public class PgLogicalReplicationCdcProbe {
         for (int from = 0; from < names.size(); from += IDENTITY_QUERY_BATCH) {
             List<String> batch = names.subList(from,
                     Math.min(names.size(), from + IDENTITY_QUERY_BATCH));
-            StringBuilder sql = new StringBuilder(
-                    "SELECT c.relreplident, c.relname,"
-                            + " EXISTS (SELECT 1 FROM pg_catalog.pg_index i"
-                            + " WHERE i.indrelid = c.oid AND i.indisprimary) AS has_pk,"
-                            + " (EXISTS (SELECT 1 FROM pg_catalog.pg_index ri"
-                            + " WHERE ri.indrelid = c.oid AND ri.indisreplident)"
-                            + " AND (SELECT COALESCE(array_agg(k ORDER BY k),"
-                            + " ARRAY[]::smallint[]) FROM pg_catalog.pg_index ri"
-                            + " CROSS JOIN LATERAL unnest(ri.indkey) k"
-                            + " WHERE ri.indrelid = c.oid AND ri.indisreplident)"
-                            + " = (SELECT COALESCE(array_agg(k ORDER BY k),"
-                            + " ARRAY[]::smallint[]) FROM pg_catalog.pg_index pi"
-                            + " CROSS JOIN LATERAL unnest(pi.indkey) k"
-                            + " WHERE pi.indrelid = c.oid AND pi.indisprimary))"
-                            + " AS identity_index_covers_pk"
-                            + " FROM pg_catalog.pg_class c"
-                            + " JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"
-                            + " WHERE n.nspname = ? AND c.relname IN (");
-            for (int i = 0; i < batch.size(); i++) {
-                sql.append(i == 0 ? "?" : ", ?");
-            }
-            sql.append(')');
-            try (java.sql.PreparedStatement ps = conn.prepareStatement(sql.toString())) {
-                ps.setString(1, schema);
-                for (int i = 0; i < batch.size(); i++) {
-                    ps.setString(i + 2, batch.get(i));
+            try {
+                queryIdentities(conn, schema, batch, identities, true);
+            } catch (SQLException e) {
+                String message = e.getMessage() == null ? ""
+                        : e.getMessage().toLowerCase(Locale.ROOT);
+                if (!message.contains("indnkeyatts")
+                        && !message.contains("lateral")
+                        && !message.contains("ordinality")) {
+                    throw e;
                 }
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        identities.put(rs.getString(2),
-                                new TableIdentity(rs.getString(1), rs.getBoolean(3),
-                                        rs.getBoolean(4)));
+                // PG 11+ / KingbaseES have indnkeyatts (key columns before INCLUDE
+                // columns). Older PG-family forks (openGauss 9.2 lineage) lack the column
+                // and also have no INCLUDE columns, so fall back to comparing every indkey
+                // entry with the pre-9.3 implicit-lateral FROM syntax. A failed statement
+                // aborts a non-auto-commit transaction; the probe is read-only, so clear
+                // it before retrying.
+                if (!conn.getAutoCommit()) {
+                    try {
+                        conn.rollback();
+                    } catch (SQLException ignored) {
+                        // The retry below reports whatever the connection can still do.
                     }
                 }
+                queryIdentities(conn, schema, batch, identities, false);
             }
         }
         return identities;
+    }
+
+    /** Runs one batched relreplident query; {@code keyedOnly} filters out INCLUDE columns. */
+    private static void queryIdentities(Connection conn, String schema, List<String> batch,
+                                        Map<String, TableIdentity> identities,
+                                        boolean keyedOnly) throws SQLException {
+        boolean keyOnly = keyedOnly;
+        StringBuilder sql = new StringBuilder(
+                "SELECT c.relreplident, c.relname,"
+                        + " EXISTS (SELECT 1 FROM pg_catalog.pg_index i"
+                        + " WHERE i.indrelid = c.oid AND i.indisprimary) AS has_pk,"
+                        + " (EXISTS (SELECT 1 FROM pg_catalog.pg_index ri"
+                        + " WHERE ri.indrelid = c.oid AND ri.indisreplident)"
+                        + " AND (SELECT COALESCE(array_agg(k ORDER BY k),"
+                        + " ARRAY[]::smallint[]) FROM pg_catalog.pg_index ri"
+                        + (keyOnly
+                                ? " CROSS JOIN LATERAL unnest(ri.indkey)"
+                                        + " WITH ORDINALITY AS u(k, ord)"
+                                : ", unnest(ri.indkey) k")
+                        + " WHERE ri.indrelid = c.oid AND ri.indisreplident"
+                        + (keyOnly ? " AND ord <= ri.indnkeyatts" : "")
+                        + ")"
+                        + " = (SELECT COALESCE(array_agg(k ORDER BY k),"
+                        + " ARRAY[]::smallint[]) FROM pg_catalog.pg_index pi"
+                        + (keyOnly
+                                ? " CROSS JOIN LATERAL unnest(pi.indkey)"
+                                        + " WITH ORDINALITY AS u(k, ord)"
+                                : ", unnest(pi.indkey) k")
+                        + " WHERE pi.indrelid = c.oid AND pi.indisprimary"
+                        + (keyOnly ? " AND ord <= pi.indnkeyatts" : "")
+                        + "))"
+                        + " AS identity_index_covers_pk"
+                        + " FROM pg_catalog.pg_class c"
+                        + " JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"
+                        + " WHERE n.nspname = ? AND c.relname IN (");
+        for (int i = 0; i < batch.size(); i++) {
+            sql.append(i == 0 ? "?" : ", ?");
+        }
+        sql.append(')');
+        try (java.sql.PreparedStatement ps = conn.prepareStatement(sql.toString())) {
+            ps.setString(1, schema);
+            for (int i = 0; i < batch.size(); i++) {
+                ps.setString(i + 2, batch.get(i));
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    identities.put(rs.getString(2),
+                            new TableIdentity(rs.getString(1), rs.getBoolean(3),
+                                    rs.getBoolean(4)));
+                }
+            }
+        }
     }
 
     private static String msg(SQLException e) {

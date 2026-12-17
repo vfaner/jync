@@ -676,6 +676,10 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         if (now - lastAckAtMs < 1_000L) {
             return;
         }
+        // Throttle failed attempts too: without this a metadata-store outage or a refused
+        // acknowledgement retried synchronously on every single LCR, hammering the store
+        // and flooding the WARN log at stream rate.
+        lastAckAtMs = now;
         // Tell the source only what is durable in the metadata DB: a hard kill after an ack
         // but before the throttled position write would let the source release redo for a
         // range the restarted consumer no longer knows it applied.
@@ -685,7 +689,6 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         try {
             adapter.setAppliedPosition(position);
             acknowledged = position;
-            lastAckAtMs = now;
         } catch (RuntimeException e) {
             log.debug("Project {}: the stream refused applied position {}: {}", project.getId(),
                     position.text(), e.toString());
@@ -1133,17 +1136,38 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         }
     }
 
+    /** One-entry membership cache: consecutive rows usually target the same table. */
+    private String lastMatchedSchema;
+    private String lastMatchedTable;
+    private int lastMatchSelectionSize = -1;
+    private boolean lastMatchExplicit;
+    private boolean lastMatchResult;
+
     private boolean matchesProjectTable(String schema, String table) {
         if (table == null) {
             return false;
         }
+        com.qqmu.jync.dto.SyncConfig config = ctx.getConfig();
+        int selectionSize = config.getTables().size();
+        boolean explicit = config.isObjectSelectionExplicit();
+        if (table.equalsIgnoreCase(lastMatchedTable)
+                && (schema == null ? lastMatchedSchema == null
+                        : schema.equalsIgnoreCase(lastMatchedSchema))
+                && selectionSize == lastMatchSelectionSize
+                && explicit == lastMatchExplicit) {
+            return lastMatchResult;
+        }
         // Schema gate: two schemas with same-named tables must not both flow into CDC.
         String expected = ctx.getSourceSchema();
-        if (expected != null && !expected.isBlank() && schema != null
-                && !schema.equalsIgnoreCase(expected)) {
-            return false;
-        }
-        return ctx.getConfig().includesTable(table);
+        boolean match = !(expected != null && !expected.isBlank() && schema != null
+                && !schema.equalsIgnoreCase(expected))
+                && config.includesTable(table);
+        lastMatchedSchema = schema;
+        lastMatchedTable = table;
+        lastMatchSelectionSize = selectionSize;
+        lastMatchExplicit = explicit;
+        lastMatchResult = match;
+        return match;
     }
 
     private boolean applyStrikeOut() {
@@ -1199,14 +1223,30 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         /** Bindings removed by a DDL, so in-flight deletes/partials can be rebound. */
         private final Map<String, CdcTableBinding> stale =
                 Collections.synchronizedMap(new LinkedHashMap<>());
+        /** One-entry cache for consecutive rows of the same table: no key allocation. */
+        private String lastSchema;
+        private String lastTable;
+        private Object lastCached;
+
+        private void remember(String schema, String table, Object cached) {
+            lastSchema = schema;
+            lastTable = table;
+            lastCached = cached;
+        }
 
         CdcTableBinding binding(String schema, String table) {
             if (schema == null || table == null) {
                 return null;
             }
+            if (lastCached != null
+                    && schema.equalsIgnoreCase(lastSchema)
+                    && table.equalsIgnoreCase(lastTable)) {
+                return lastCached == unmappable ? null : (CdcTableBinding) lastCached;
+            }
             String key = (schema + "." + table).toUpperCase(Locale.ROOT);
             Object cached = cache.get(key);
             if (cached != null) {
+                remember(schema, table, cached);
                 return cached == unmappable ? null : (CdcTableBinding) cached;
             }
             try (Connection conn = dataSourceManager.getConnection(ctx.getSourceConfig())) {
@@ -1237,6 +1277,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                     log.warn("YStream cannot map source table {}.{} (missing or no PK);"
                             + " skipping its row events", schema, table);
                     cache.put(key, unmappable);
+                    remember(schema, table, unmappable);
                     return null;
                 }
                 CdcTableBinding binding = CdcTableBinding.of(metadataSchema, metadataTable, meta,
@@ -1255,6 +1296,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                     tx.rebind(old, binding);
                 }
                 cache.put(key, binding);
+                remember(schema, table, binding);
                 return binding;
             } catch (SQLException e) {
                 throw new IllegalStateException("YStream metadata read failed for "
@@ -1264,6 +1306,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
 
         /** Drop the cached binding so the next DML on this table re-reads source columns. */
         void invalidate(String schema, String table) {
+            lastCached = null;
             if (schema == null || table == null) {
                 // Keep every old binding as stale so a later DML in the same transaction
                 // rebinds its buffered rows instead of mixing old/new buckets (which would

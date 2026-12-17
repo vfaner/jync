@@ -1035,6 +1035,10 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, fromBind);
             ps.setString(2, toLsn);
+            // Stream a large capture-table window instead of letting the driver materialise
+            // every row up to the cycle budget before the first fold row is read. Matches
+            // the configured cursor fetch size, capped to keep adaptive buffering bounded.
+            ps.setFetchSize(Math.max(1, Math.min(5_000, properties.getFetchSize())));
             activeStatement = ps;
             try (ResultSet rs = ps.executeQuery()) {
                 // Cache the real column set of the CT row ONCE per ci, on the first row

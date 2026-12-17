@@ -1152,19 +1152,39 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
         return filter;
     }
 
+    /** One-entry membership cache: consecutive rows usually target the same table. */
+    private String lastMatchedOwner;
+    private String lastMatchedTable;
+    private int lastMatchSelectionSize = -1;
+    private boolean lastMatchExplicit;
+    private boolean lastMatchResult;
+
     private boolean matchesProjectTable(String owner, String table) {
         if (owner == null || table == null) {
             return false;
+        }
+        com.qqmu.jync.dto.SyncConfig config = ctx.getConfig();
+        int selectionSize = config.getTables().size();
+        boolean explicit = config.isObjectSelectionExplicit();
+        if (table.equalsIgnoreCase(lastMatchedTable)
+                && owner.equalsIgnoreCase(lastMatchedOwner)
+                && selectionSize == lastMatchSelectionSize
+                && explicit == lastMatchExplicit) {
+            return lastMatchResult;
         }
         // Schema gate: two schemas with same-named tables must not both flow into CDC.
         // Oracle delivers SEG_OWNER in uppercase; the connection's source schema is
         // configured by the user and may have been entered in any case.
         String expected = ctx.getSourceSchema();
-        if (expected != null && !expected.isBlank()
-                && !owner.equalsIgnoreCase(expected)) {
-            return false;
-        }
-        return ctx.getConfig().includesTable(table);
+        boolean match = !(expected != null && !expected.isBlank()
+                && !owner.equalsIgnoreCase(expected))
+                && config.includesTable(table);
+        lastMatchedOwner = owner;
+        lastMatchedTable = table;
+        lastMatchSelectionSize = selectionSize;
+        lastMatchExplicit = explicit;
+        lastMatchResult = match;
+        return match;
     }
 
     /** Configured policy; anything unrecognised is read as the default, {@code skip}. */
@@ -1331,11 +1351,27 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
         private final Object unmappable = new Object();
         private final Map<String, Object> cache =
                 Collections.synchronizedMap(new LinkedHashMap<>());
+        /** One-entry cache for consecutive rows of the same table: no key allocation. */
+        private String lastOwner;
+        private String lastTable;
+        private Object lastCached;
+
+        private void remember(String owner, String table, Object cached) {
+            lastOwner = owner;
+            lastTable = table;
+            lastCached = cached;
+        }
 
         CdcTableBinding binding(String owner, String table) {
+            if (lastCached != null
+                    && owner.equalsIgnoreCase(lastOwner)
+                    && table.equalsIgnoreCase(lastTable)) {
+                return lastCached == unmappable ? null : (CdcTableBinding) lastCached;
+            }
             String key = (owner + "." + table).toUpperCase(Locale.ROOT);
             Object cached = cache.get(key);
             if (cached != null) {
+                remember(owner, table, cached);
                 return cached == unmappable ? null : (CdcTableBinding) cached;
             }
             try (Connection conn = dataSourceManager.getConnection(ctx.getSourceConfig())) {
@@ -1364,12 +1400,14 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     log.warn("LogMiner cannot map source table {}.{} (missing or no PK);"
                             + " skipping its row events", owner, table);
                     cache.put(key, unmappable);
+                    remember(owner, table, unmappable);
                     return null;
                 }
                 CdcTableBinding b = CdcTableBinding.of(metadataOwner, metadataTable, meta,
                         ctx.getConfig().targetTableName(meta.getName()),
                         Collections.emptyMap());
                 cache.put(key, b);
+                remember(owner, table, b);
                 return b;
             } catch (java.sql.SQLException e) {
                 throw new IllegalStateException("LogMiner metadata read failed for "
@@ -1379,6 +1417,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
 
         /** Drop the cached binding so the next DML on this table re-reads source columns. */
         void invalidate(String owner, String table) {
+            lastCached = null;
             String key = (owner + "." + table).toUpperCase(Locale.ROOT);
             Object removed = cache.remove(key);
             if (removed != null) {

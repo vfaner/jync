@@ -120,7 +120,7 @@ class CdcEventDeserializersTest {
                 // decode the zstd payload with its signed-TIME / table-filtered deserializer.
                 assertThat(ours.get(type))
                         .isInstanceOf(CdcEventDeserializers.DeferredTransactionPayloadEventDataDeserializer.class);
-            } else if (type == EventType.ROWS_QUERY) {
+            } else if (type == EventType.ROWS_QUERY || type == EventType.ANNOTATE_ROWS) {
                 // Deliberately not parsed: the SQL text is unused; skip the payload bytes.
                 assertThat(ours.get(type))
                         .isInstanceOf(com.github.shyiko.mysql.binlog.event.deserialization.NullEventDataDeserializer.class);
