@@ -41,6 +41,7 @@ class MysqlCdcGroupCommitIT extends CdcMySqlContainerHarnessIT {
         }
         boolean previous = properties.getCdc().isMysqlGroupCommit();
         int previousSize = properties.getCdc().getMysqlGroupCommitTransactions();
+        long previousFlushMs = properties.getCdc().getMysqlGroupCommitFlushMs();
         properties.getCdc().setMysqlGroupCommit(true);
         // The empty transaction no longer forces a commit, so the group fills on the 3rd
         // tracked transaction; the long timer keeps the flush attributable to the cap.
@@ -72,6 +73,7 @@ class MysqlCdcGroupCommitIT extends CdcMySqlContainerHarnessIT {
             disableProject(project);
             properties.getCdc().setMysqlGroupCommit(previous);
             properties.getCdc().setMysqlGroupCommitTransactions(previousSize);
+            properties.getCdc().setMysqlGroupCommitFlushMs(previousFlushMs);
         }
     }
 
