@@ -522,7 +522,8 @@ public class ConfigExportService {
                 position.getBinlogFile(), position.getBinlogPos(), position.getGtidSet(),
                 position.getServerId(), position.getScn(), position.getLsn(),
                 position.getSchemaSignatures(), position.getProjectionSignature(),
-                position.isBaselineDone(), position.getExternalBaselineTables());
+                position.isBaselineDone(), position.getExternalBaselineTables(),
+                position.getBaselineTables(), position.getBaselineTableAnchors());
     }
 
     private static ConfigPackageDtos.MetadataSnapshotDto toDto(MetadataSnapshot snapshot) {

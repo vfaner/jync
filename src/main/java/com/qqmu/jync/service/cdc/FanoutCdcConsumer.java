@@ -174,6 +174,11 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
         positionStore.recordBaselineStart(projectId, mark.getFile(), mark.getPos(),
                 mark.getGtidSet(), clientFactory.serverIdFor(projectId));
         runtime.baseline();
+        // Same post-load check as the single-target MySQL baseline: if the full load
+        // outlasted the source's local binlog retention, the anchor was purged and the
+        // first stream connect would park with a generic PURGED error. Fail here with the
+        // retention verdict instead of marking the snapshot complete.
+        baselineService.assertBinlogStillCovers(ctx, projectId);
         positionStore.markBaselineDone(projectId);
         runtime.clearRebaselineMarks();
         log.info("Fan-out baseline for project {} finished", projectId);

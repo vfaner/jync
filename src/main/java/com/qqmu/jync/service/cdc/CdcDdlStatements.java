@@ -64,6 +64,19 @@ final class CdcDdlStatements {
     private CdcDdlStatements() {
     }
 
+    /**
+     * Whether the statement is a CREATE TABLE (any whitespace/comments before it allowed).
+     * The binlog keeps the client's statement text, so the head may start on a new line or
+     * with a leading comment; the auto-sync new-table hook must still recognise it.
+     */
+    static boolean isCreateTable(String sql) {
+        String statement = stripLeadingNoise(sql).trim();
+        return statement.length() >= 12
+                && statement.regionMatches(true, 0, "CREATE", 0, 6)
+                && java.util.regex.Pattern.compile("(?is)^CREATE\\s+TABLE\\b")
+                        .matcher(statement).find();
+    }
+
     /** One identifier, quoted or plain, as the parser of a statement head needs it. */
     private static final String IDENT =
             "(?:`[^`]+`|\"[^\"]+\"|\\[[^\\]]+\\]|[A-Za-z0-9_$]+)";

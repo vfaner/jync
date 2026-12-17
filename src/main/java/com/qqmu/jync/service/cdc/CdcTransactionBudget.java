@@ -114,6 +114,20 @@ final class CdcTransactionBudget {
         }
     }
 
+    /**
+     * Releases the copy charge of a savepoint snapshot that was replaced, released or
+     * rolled back past. Original buffered rows stay charged (streamed rows are monotonic
+     * over the transaction); only the duplicate map entries that no longer exist on the
+     * heap are returned, so repeated SAVEPOINT/RELEASE cycles cannot trip the cap falsely.
+     */
+    void releaseSavepointSnapshot(long heldRows) {
+        if ((maxRows == 0 && maxBytes == 0) || heldRows <= 0) {
+            return;
+        }
+        rows = Math.max(0L, rows - heldRows);
+        bytes = Math.max(0L, bytes - heldRows * SNAPSHOT_BYTES_PER_ROW);
+    }
+
     /** Starts accounting for the next source transaction. */
     void reset() {
         rows = 0;

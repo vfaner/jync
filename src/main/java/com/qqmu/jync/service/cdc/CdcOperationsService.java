@@ -314,68 +314,84 @@ public class CdcOperationsService {
             throw new IllegalArgumentException("error.cdc.external.notCdc");
         }
         cdcManager.ensureStopped(projectId);
-        // Resolve the table scope now, while the source is known reachable. An all-tables
-        // config has no stored names; listing them from the source means the detail page can
-        // still show the externally seeded tables after progress is cleared.
-        Set<String> externalTables = resolveExternalTableScope(project, config);
-        // Validate everything before clearing resume state or replacing the existing
-        // position: a typo must not destroy the anchor/state of a project the operator can
-        // still resume.
-        switch (strategy) {
-            case BINLOG_CDC -> {
-                String file = binlogFile == null ? "" : binlogFile.trim();
-                // SHOW BINARY LOGS returns a name, not a path. Accept a pasted absolute path
-                // for convenience but validate the basename the source actually lists.
-                int slash = Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\'));
-                if (slash >= 0) {
-                    file = file.substring(slash + 1);
-                }
-                if (file.isEmpty() || binlogPos == null) {
-                    throw new IllegalArgumentException("error.cdc.external.positionRequired");
-                }
-                long fileSize = binlogFileSize(source, file);
-                if (binlogPos < 4L || binlogPos > fileSize) {
-                    throw new IllegalArgumentException("error.cdc.external.positionInvalid");
-                }
-                String gtid = blankToNull(gtidSet);
-                if (gtid != null) {
-                    assertGtidExecutedOnSource(source, gtid);
-                }
-                String adoptedFile = file;
-                String adoptedGtid = gtid;
-                resetAndAdopt(projectId, () -> positionStore.adoptExternalBaseline(
-                        projectId, adoptedFile, binlogPos, adoptedGtid,
-                        clientFactory.serverIdFor(projectId), null, null, externalTables));
-            }
-            case PG_LOGICAL_CDC -> {
-                String value = normalizedLsn(strategy, lsn);
-                assertPgSlotCovers(projectId, source, value);
-                resetAndAdopt(projectId, () -> positionStore.adoptExternalBaseline(
-                        projectId, null, null, null, null, value, null, externalTables));
-            }
-            case SQLSERVER_CDC -> {
-                String value = normalizedLsn(strategy, lsn);
-                assertSqlServerCapture(source, config);
-                assertSqlServerLsnNotFuture(source, value);
-                resetAndAdopt(projectId, () -> positionStore.adoptExternalBaseline(
-                        projectId, null, null, null, null, value, null, externalTables));
-            }
-            case LOGMINER_CDC -> {
-                if (scn == null || scn <= 0L) {
-                    throw new IllegalArgumentException("error.cdc.external.positionRequired");
-                }
-                assertScnStillMineable(source, scn);
-                resetAndAdopt(projectId, () -> positionStore.adoptExternalBaseline(
-                        projectId, null, null, null, null, null, scn, externalTables));
-            }
-            case YSTREAM_CDC -> {
-                String packed = yStreamPosition(projectId, source, lsn);
-                resetAndAdopt(projectId, () -> positionStore.adoptExternalBaseline(
-                        projectId, null, null, null, null, packed, null, externalTables));
-            }
-            default -> throw new IllegalArgumentException("error.cdc.external.notCdc");
+        if (lockService.isDraining() || cdcManager.isDraining()) {
+            throw new IllegalArgumentException("error.cdc.external.stopFirst");
         }
-        taskStore.markStoppedClearingResult(projectId); // lift an old ERROR hat
+        // Fence the reset/adoption with the daemon lease, exactly like rebaseline: another
+        // node's supervision tick or a concurrent start must not launch a consumer while
+        // the old position is being replaced with the externally adopted anchor.
+        long fenceTtlMs = properties == null ? 30_000L : properties.getCdc().getLockTtlMs();
+        SyncLockService.LockHandle fence = lockService.tryAcquireForDaemon(projectId, fenceTtlMs);
+        if (fence == null) {
+            throw new IllegalArgumentException("error.cdc.external.stopFirst");
+        }
+        try {
+            // Resolve the table scope now, while the source is known reachable. An all-tables
+            // config has no stored names; listing them from the source means the detail page
+            // can still show the externally seeded tables after progress is cleared.
+            Set<String> externalTables = resolveExternalTableScope(project, config);
+            // Validate everything before clearing resume state or replacing the existing
+            // position: a typo must not destroy the anchor/state of a project the operator
+            // can still resume.
+            switch (strategy) {
+                case BINLOG_CDC -> {
+                    String file = binlogFile == null ? "" : binlogFile.trim();
+                    // SHOW BINARY LOGS returns a name, not a path. Accept a pasted absolute
+                    // path for convenience but validate the basename the source lists.
+                    int slash = Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\'));
+                    if (slash >= 0) {
+                        file = file.substring(slash + 1);
+                    }
+                    if (file.isEmpty() || binlogPos == null) {
+                        throw new IllegalArgumentException("error.cdc.external.positionRequired");
+                    }
+                    long fileSize = binlogFileSize(source, file);
+                    if (binlogPos < 4L || binlogPos > fileSize) {
+                        throw new IllegalArgumentException("error.cdc.external.positionInvalid");
+                    }
+                    String gtid = blankToNull(gtidSet);
+                    if (gtid != null) {
+                        assertGtidExecutedOnSource(source, gtid);
+                    }
+                    String adoptedFile = file;
+                    String adoptedGtid = gtid;
+                    resetAndAdopt(projectId, () -> positionStore.adoptExternalBaseline(
+                            projectId, adoptedFile, binlogPos, adoptedGtid,
+                            clientFactory.serverIdFor(projectId), null, null, externalTables));
+                }
+                case PG_LOGICAL_CDC -> {
+                    String value = normalizedLsn(strategy, lsn);
+                    assertPgSlotCovers(projectId, source, value);
+                    assertPgLsnNotFuture(source, value);
+                    resetAndAdopt(projectId, () -> positionStore.adoptExternalBaseline(
+                            projectId, null, null, null, null, value, null, externalTables));
+                }
+                case SQLSERVER_CDC -> {
+                    String value = normalizedLsn(strategy, lsn);
+                    assertSqlServerCapture(source, config, value);
+                    assertSqlServerLsnNotFuture(source, value);
+                    resetAndAdopt(projectId, () -> positionStore.adoptExternalBaseline(
+                            projectId, null, null, null, null, value, null, externalTables));
+                }
+                case LOGMINER_CDC -> {
+                    if (scn == null || scn <= 0L) {
+                        throw new IllegalArgumentException("error.cdc.external.positionRequired");
+                    }
+                    assertScnStillMineable(source, scn);
+                    resetAndAdopt(projectId, () -> positionStore.adoptExternalBaseline(
+                            projectId, null, null, null, null, null, scn, externalTables));
+                }
+                case YSTREAM_CDC -> {
+                    String packed = yStreamPosition(projectId, source, lsn);
+                    resetAndAdopt(projectId, () -> positionStore.adoptExternalBaseline(
+                            projectId, null, null, null, null, packed, null, externalTables));
+                }
+                default -> throw new IllegalArgumentException("error.cdc.external.notCdc");
+            }
+            taskStore.markStoppedClearingResult(projectId); // lift an old ERROR hat
+        } finally {
+            fence.close();
+        }
         String adopted = switch (strategy) {
             case BINLOG_CDC -> binlogFile.trim() + ":" + binlogPos;
             case LOGMINER_CDC -> "SCN " + scn;
@@ -461,6 +477,11 @@ public class CdcOperationsService {
         }
         if (position.hasExternalBaseline()) {
             throw new IllegalStateException("error.cdc.external.scopeAlreadySet");
+        }
+        if (auditEvents != null && !hasLegacyExternalBaselineEvidence(projectId)) {
+            // The UI hides the button without adoption evidence; enforce it here so a
+            // direct API call cannot relabel an ordinary Jync baseline as externally seeded.
+            throw new IllegalStateException("error.cdc.external.scopeNotEligible");
         }
         SyncConfig config = contextFactory.parseConfig(project);
         Set<String> tables = resolveExternalTableScope(project, config);
@@ -553,69 +574,44 @@ public class CdcOperationsService {
 
     /**
      * GTID is used verbatim by the binlog client when present, so it must describe transactions
-     * the source actually executed. A typo or a set copied from another server would silently
-     * skip rows even though the file/position pair was validated.
+     * the source actually executed. It must also cover the source's {@code gtid_purged}: a dump
+     * older than the source's local binlog retention passes the subset check (the GTIDs are in
+     * gtid_executed forever) but the first stream connect then asks for purged transactions and
+     * dies with PURGED immediately. Rejecting here names the real cause before the task starts.
      */
     private void assertGtidExecutedOnSource(DatabaseConfig source, String gtid) {
         Map<String, List<long[]>> requested;
+        try {
+            requested = MysqlGtidSet.parse(gtid);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("error.cdc.external.gtidInvalid", e);
+        }
         Map<String, List<long[]>> executed;
+        Map<String, List<long[]>> purged;
         try (Connection conn = dataSourceManager.getConnection(source);
-             java.sql.Statement st = conn.createStatement();
-             java.sql.ResultSet rs = st.executeQuery(
-                     "SELECT @@GLOBAL.gtid_executed")) {
-            requested = parseGtid(gtid);
-            String current = rs.next() ? rs.getString(1) : null;
-            executed = current == null ? Map.of() : parseGtid(current);
+             java.sql.Statement st = conn.createStatement()) {
+            executed = readGtidSet(st, "SELECT @@GLOBAL.gtid_executed");
+            purged = readGtidSet(st, "SELECT @@GLOBAL.gtid_purged");
         } catch (SQLException | IllegalArgumentException e) {
-            if (e instanceof IllegalArgumentException invalid) {
-                throw invalid;
-            }
             log.warn("Could not validate the GTID set for the external baseline: {}",
                     e.getMessage());
             throw new IllegalArgumentException("error.cdc.external.probeFailed", e);
         }
-        for (Map.Entry<String, List<long[]>> entry : requested.entrySet()) {
-            List<long[]> available = executed.get(entry.getKey());
-            if (available == null) {
-                throw new IllegalArgumentException("error.cdc.external.gtidInvalid");
-            }
-            for (long[] wanted : entry.getValue()) {
-                if (available.stream().noneMatch(range -> range[0] <= wanted[0]
-                        && range[1] >= wanted[1])) {
-                    throw new IllegalArgumentException("error.cdc.external.gtidInvalid");
-                }
-            }
+        if (!MysqlGtidSet.containsAll(executed, requested)) {
+            throw new IllegalArgumentException("error.cdc.external.gtidInvalid");
+        }
+        if (!MysqlGtidSet.containsAll(requested, purged)) {
+            throw new IllegalArgumentException("error.cdc.external.gtidPurged");
         }
     }
 
-    /** Parses MySQL's {@code uuid:1-5:7,uuid2:...} GTID set; malformed input is rejected. */
-    private static Map<String, List<long[]>> parseGtid(String text) {
-        Map<String, List<long[]>> out = new java.util.LinkedHashMap<>();
-        if (text == null || text.isBlank()) {
-            return out;
+    private static Map<String, List<long[]>> readGtidSet(java.sql.Statement st, String sql)
+            throws SQLException {
+        try (java.sql.ResultSet rs = st.executeQuery(sql)) {
+            String value = rs.next() ? rs.getString(1) : null;
+            return value == null || value.isBlank()
+                    ? Map.of() : MysqlGtidSet.parse(value);
         }
-        for (String part : text.split(",")) {
-            String[] pieces = part.trim().split(":");
-            if (pieces.length < 2 || !pieces[0].matches("[0-9a-fA-F-]{36}")) {
-                throw new IllegalArgumentException("error.cdc.external.gtidInvalid");
-            }
-            List<long[]> intervals = out.computeIfAbsent(pieces[0].toLowerCase(
-                    java.util.Locale.ROOT), ignored -> new ArrayList<>());
-            for (int i = 1; i < pieces.length; i++) {
-                String[] range = pieces[i].split("-", 2);
-                try {
-                    long low = Long.parseLong(range[0]);
-                    long high = range.length == 1 ? low : Long.parseLong(range[1]);
-                    if (low < 1 || high < low) {
-                        throw new NumberFormatException();
-                    }
-                    intervals.add(new long[] {low, high});
-                } catch (NumberFormatException e) {
-                    throw new IllegalArgumentException("error.cdc.external.gtidInvalid");
-                }
-            }
-        }
-        return out;
     }
 
     /** SQL Server: an LSN above the source's max change LSN cannot be resumed from yet. */
@@ -641,10 +637,14 @@ public class CdcOperationsService {
 
     /**
      * SQL Server: with a recorded LSN and no capture instance, the consumer has nothing to
-     * poll and would look healthy forever. Require the selected tables to have a capture
-     * instance before adopting a position.
+     * poll and would look healthy forever. Require every selected table to have a capture
+     * instance, require at least one of its instances to have existed at the dump LSN
+     * (an instance created afterwards never captured the interval from the dump to its
+     * creation), and reject an LSN that CDC cleanup has already purged (below the
+     * capture instance's {@code fn_cdc_get_min_lsn}): adopting it would pass here and park
+     * with a 22054/PURGED error on the very first drain.
      */
-    private void assertSqlServerCapture(DatabaseConfig source, SyncConfig config) {
+    private void assertSqlServerCapture(DatabaseConfig source, SyncConfig config, String lsn) {
         java.util.Set<String> selected = new java.util.HashSet<>();
         if (config != null && config.getTables() != null) {
             for (String table : config.getTables()) {
@@ -653,25 +653,85 @@ public class CdcOperationsService {
                 }
             }
         }
+        String targetLsn = SqlServerCdcConsumer.canonicalLsn(lsn);
         try (Connection conn = dataSourceManager.getConnection(source);
              java.sql.Statement st = conn.createStatement();
              java.sql.ResultSet rs = st.executeQuery(
-                     "SELECT OBJECT_NAME(source_object_id) FROM cdc.change_tables")) {
+                     "SELECT OBJECT_NAME(source_object_id), capture_instance,"
+                             + " CONVERT(varchar(32), start_lsn, 1) FROM cdc.change_tables")) {
             java.util.Set<String> captured = new java.util.HashSet<>();
+            java.util.Map<String, java.util.List<String[]>> byTable =
+                    new java.util.LinkedHashMap<>();
             while (rs.next()) {
                 String name = rs.getString(1);
-                if (name != null) {
-                    captured.add(name.toUpperCase(java.util.Locale.ROOT));
+                if (name == null) {
+                    continue;
+                }
+                String upper = name.trim().toUpperCase(java.util.Locale.ROOT);
+                captured.add(upper);
+                if (!selected.isEmpty() && !selected.contains(upper)) {
+                    continue;
+                }
+                String captureInstance = rs.getString(2);
+                if (captureInstance != null && !captureInstance.isBlank()) {
+                    byTable.computeIfAbsent(upper, ignored -> new java.util.ArrayList<>())
+                            .add(new String[] {captureInstance.trim(),
+                                    SqlServerCdcConsumer.canonicalLsn(rs.getString(3))});
                 }
             }
             if (captured.isEmpty()
                     || (!selected.isEmpty() && !captured.containsAll(selected))) {
                 throw new IllegalArgumentException("error.cdc.external.sqlserverCapture");
             }
+            java.util.Set<String> tablesToCheck = selected.isEmpty() ? captured : selected;
+            for (String table : tablesToCheck) {
+                boolean existedAtDump = false;
+                for (String[] instance : byTable.getOrDefault(table, java.util.List.of())) {
+                    String startLsn = instance[1];
+                    if (startLsn == null || targetLsn == null
+                            || startLsn.compareTo(targetLsn) <= 0) {
+                        existedAtDump = true;
+                        break;
+                    }
+                }
+                if (!existedAtDump) {
+                    throw new IllegalArgumentException(
+                            "error.cdc.external.sqlserverCaptureNotAtPosition");
+                }
+            }
+            for (java.util.List<String[]> tableInstances : byTable.values()) {
+                for (String[] instance : tableInstances) {
+                    String minLsn = readSqlServerMinLsn(conn, instance[0]);
+                    String minCanonical = SqlServerCdcConsumer.canonicalLsn(minLsn);
+                    if (minCanonical == null || targetLsn == null
+                            || minCanonical.compareTo(targetLsn) <= 0) {
+                        continue;
+                    }
+                    String startLsn = instance[1];
+                    if (startLsn != null && startLsn.compareTo(targetLsn) > 0) {
+                        // This capture instance was created after the dump position; the
+                        // per-table coverage check above already required another instance
+                        // that existed at the dump.
+                        continue;
+                    }
+                    throw new IllegalArgumentException("error.cdc.external.sqlserverLsnPurged");
+                }
+            }
         } catch (SQLException e) {
             log.warn("Could not read SQL Server CDC capture tables for the external baseline:"
                     + " {}", e.getMessage());
             throw new IllegalArgumentException("error.cdc.external.probeFailed", e);
+        }
+    }
+
+    private String readSqlServerMinLsn(Connection conn, String captureInstance)
+            throws SQLException {
+        try (java.sql.PreparedStatement ps = conn.prepareStatement(
+                "SELECT CONVERT(varchar(32), sys.fn_cdc_get_min_lsn(?), 1)")) {
+            ps.setString(1, captureInstance);
+            try (java.sql.ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
         }
     }
 
@@ -717,6 +777,32 @@ public class CdcOperationsService {
         }
     }
 
+    /**
+     * PostgreSQL/Kingbase: an LSN above the source's current WAL is a typo or copied from
+     * another instance. It would pass the slot check (slots are older) and leave the
+     * project parked on a future position; reject it at adoption like SQL Server does.
+     */
+    private void assertPgLsnNotFuture(DatabaseConfig source, String lsn) {
+        String current = null;
+        try (Connection conn = dataSourceManager.getConnection(source);
+             java.sql.Statement st = conn.createStatement()) {
+            String sql = PgLogicalDialect.detectLive(conn).currentLsnSql();
+            try (java.sql.ResultSet rs = st.executeQuery(sql)) {
+                if (rs.next()) {
+                    current = rs.getString(1);
+                }
+            }
+        } catch (SQLException e) {
+            log.warn("Could not read the current PG/Kingbase WAL LSN for the external"
+                    + " baseline: {}", e.getMessage());
+            throw new IllegalArgumentException("error.cdc.external.probeFailed", e);
+        }
+        if (current != null && !current.isBlank()
+                && CdcPositionStore.compareLsn(lsn.trim(), current.trim()) > 0) {
+            throw new IllegalArgumentException("error.cdc.external.pgLsnFuture");
+        }
+    }
+
     /** LogMiner: reject a SCN the source's retained redo can no longer mine. */
     private void assertScnStillMineable(DatabaseConfig source, long scn) {
         try (Connection conn = dataSourceManager.getConnection(source)) {
@@ -726,6 +812,28 @@ public class CdcOperationsService {
                 throw new IllegalArgumentException("error.cdc.external.scnPurged");
             }
             long high = dialect.highWaterScn(conn);
+            if (dialect instanceof DmLogMinerDialect dm) {
+                // DM's archive high-water is the newest archived file boundary, which can
+                // trail the online redo group; a dump taken at the current source point has
+                // an SCN up to V$RLOG.FILE_LSN, and mining waits for the archives covering
+                // it. With no archives yet the high-water is -1, so FILE_LSN is the only
+                // upper bound that rejects a future/typo SCN.
+                long fileLsn;
+                try {
+                    fileLsn = dm.currentFileLsn(conn);
+                } catch (SQLException e) {
+                    if (high <= 0L) {
+                        throw e;
+                    }
+                    log.warn("Could not read V$RLOG.FILE_LSN for the external baseline on DM"
+                            + " ({}); validating against the archive high-water only",
+                            e.getMessage());
+                    fileLsn = DmLogMinerDialect.NO_FILE_LSN;
+                }
+                if (fileLsn > high) {
+                    high = fileLsn;
+                }
+            }
             if (high > 0L && scn > high) {
                 throw new IllegalArgumentException("error.cdc.external.scnFuture");
             }

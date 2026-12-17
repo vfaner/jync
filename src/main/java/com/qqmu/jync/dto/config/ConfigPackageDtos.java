@@ -316,7 +316,9 @@ public final class ConfigPackageDtos {
                                  String schemaSignatures,
                                  String projectionSignature,
                                  Boolean baselineDone,
-                                 String externalBaselineTables) {
+                                 String externalBaselineTables,
+                                 String baselineTables,
+                                 String baselineTableAnchors) {
     }
 
     public record MetadataSnapshotDto(Long projectId,

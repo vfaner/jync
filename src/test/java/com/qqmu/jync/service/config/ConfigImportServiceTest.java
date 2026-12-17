@@ -979,6 +979,8 @@ class ConfigImportServiceTest {
         position.setBinlogPos(1234L);
         position.setBaselineDone(true);
         position.setExternalBaselineTableNames(java.util.List.of("ORDERS"));
+        position.setBaselineTableNames(java.util.List.of("ORDERS"));
+        position.setBaselineTableAnchors("ORDERS\tmysql-bin.000042:1000");
         cdcPositions.save(position);
 
         byte[] pkg = export(true).bytes();
@@ -993,6 +995,9 @@ class ConfigImportServiceTest {
             assertThat(restored.getBinlogPos()).isEqualTo(1234L);
             assertThat(restored.isBaselineDone()).isTrue();
             assertThat(restored.getExternalBaselineTables()).isEqualTo("ORDERS");
+            assertThat(restored.getBaselineTables()).isEqualTo("ORDERS");
+            assertThat(restored.getBaselineTableAnchors())
+                    .isEqualTo("ORDERS\tmysql-bin.000042:1000");
         });
     }
 

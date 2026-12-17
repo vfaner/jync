@@ -536,6 +536,83 @@ class CdcEventStreamHandlerTest {
     }
 
     @Test
+    void aSkippedDdlAdvancesThePositionWithoutWaitingForAnXid() {
+        // Real MySQL 8.0 ROW binlog logs ALTER/CREATE as GTID + Query with no XID. Without
+        // advancing here the stored position stays at the previous transaction; an idle
+        // project then sits on an old binlog file the source can purge.
+        java.util.concurrent.atomic.AtomicReference<CdcPositionMark> advanced =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        handler.onEmptyTransaction(advanced::set);
+        RotateEventData rotate = new RotateEventData();
+        rotate.setBinlogFilename("binlog.000003");
+        rotate.setBinlogPosition(4L);
+        handler.onEvent(event(EventType.ROTATE, rotate, 100L));
+        QueryEventData ddl = new QueryEventData();
+        ddl.setSql("ALTER TABLE app.orders ADD COLUMN note INT");
+        ddl.setDatabase("app");
+
+        handler.onEvent(event(EventType.QUERY, ddl, 330L));
+
+        assertThat(advanced.get()).isNotNull();
+        assertThat(advanced.get().getFile()).isEqualTo("binlog.000003");
+        assertThat(advanced.get().getPos()).isEqualTo(330L);
+        assertThat(advanced.get().getGtidSet()).isEqualTo("uuid:1-7");
+        assertThat(stats.snapshot().get("skippedDdl")).isEqualTo(1L);
+        assertThat(sink.changes).isEmpty();
+    }
+
+    @Test
+    void anIgnoredDdlAdvancesThePositionWhenNothingIsBuffered() {
+        java.util.concurrent.atomic.AtomicReference<CdcPositionMark> advanced =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        handler.onEmptyTransaction(advanced::set);
+        QueryEventData ddl = new QueryEventData();
+        ddl.setSql("ALTER TABLE app.other_table ADD COLUMN note INT");
+        ddl.setDatabase("app");
+
+        handler.onEvent(event(EventType.QUERY, ddl, 340L));
+
+        assertThat(advanced.get()).isNotNull();
+        assertThat(advanced.get().getPos()).isEqualTo(340L);
+        assertThat(stats.snapshot().get("skippedDdl")).isEqualTo(0L);
+    }
+
+    @Test
+    void aCreateTableWithLeadingCommentIsStillReportedToTheAutoSyncSink() {
+        List<String> captured = new ArrayList<>();
+        CdcEventStreamHandler withSink = new CdcEventStreamHandler(config, "app", supplier,
+                new CdcRowMapper(), stats, () -> "uuid:1-7", sink, null, 0L,
+                CdcTransactionBudget.unlimited(), null, null,
+                (db, table, sql, file, position) -> {
+                    captured.add(db);
+                    captured.add(table);
+                });
+        QueryEventData ddl = new QueryEventData();
+        ddl.setSql("/* migration v2 */ CREATE\n  TABLE app.new_table (id BIGINT PRIMARY KEY)");
+        ddl.setDatabase("app");
+
+        withSink.onEvent(event(EventType.QUERY, ddl, 330L));
+
+        assertThat(captured).containsExactly("app", "new_table");
+    }
+
+    @Test
+    void aDdlDoesNotAdvanceOverRowsStillBufferedInAnOpenTransaction() {
+        java.util.concurrent.atomic.AtomicReference<CdcPositionMark> advanced =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        handler.onEmptyTransaction(advanced::set);
+        tableMap(11L, "app", "orders");
+        write(11L, row(1L, "a"));
+        QueryEventData ddl = new QueryEventData();
+        ddl.setSql("ALTER TABLE app.other_table ADD COLUMN note INT");
+        ddl.setDatabase("app");
+
+        handler.onEvent(event(EventType.QUERY, ddl, 340L));
+
+        assertThat(advanced.get()).isNull();
+    }
+
+    @Test
     void aSkippedDdlCarriesTheFileItWasSeenIn() {
         // The binlog position identifies the event only together with its file. A DDL that
         // follows a rotation must be filed in the new file, not whichever file the last
@@ -644,6 +721,23 @@ class CdcEventStreamHandlerTest {
     }
 
     @Test
+    void aCommitQueryFlushesNonTransactionalRowEvents() {
+        // MySQL 8.0.46 ROW binlog for a MyISAM table: GTID, Query(BEGIN), TABLE_MAP,
+        // WRITE_ROWS, Query(COMMIT) — no XID. The rows must be applied at that COMMIT and
+        // the position advanced to it, otherwise they wait for an unrelated InnoDB commit.
+        tableMap(11L, "app", "orders");
+        write(11L, row(1L, "myisam"));
+        QueryEventData commit = new QueryEventData();
+        commit.setSql("COMMIT");
+        handler.onEvent(event(EventType.QUERY, commit, 360L));
+
+        assertThat(sink.changes).hasSize(1);
+        assertThat(sink.changes.get(0).upserts()).hasSize(1);
+        assertThat(sink.marks).hasSize(1);
+        assertThat(sink.marks.get(0).getPos()).isEqualTo(360L);
+    }
+
+    @Test
     void beginAndCommitQueriesAreNoOps() {
         tableMap(11L, "app", "orders");
         write(11L, row(1L, "a"));
@@ -730,6 +824,33 @@ class CdcEventStreamHandlerTest {
         assertThatThrownBy(() -> query("SAVEPOINT s2"))
                 .isInstanceOf(CdcTransactionBudget.CdcTransactionTooLargeException.class)
                 .hasMessageContaining("savepoint");
+    }
+
+    @Test
+    void releasingASavepointReleasesItsSnapshotBudget() {
+        handler = new CdcEventStreamHandler(config, "app", supplier, new CdcRowMapper(), stats,
+                () -> "uuid:1-7", sink, null, 0L, new CdcTransactionBudget(2L, 0L));
+        tableMap(11L, "app", "orders");
+        write(11L, row(1L, "a"));
+        query("SAVEPOINT s1"); // 1 buffered row + 1 snapshot copy = 2
+        query("RELEASE SAVEPOINT s1"); // snapshot dropped: 1 row charged again
+        query("SAVEPOINT s2"); // 1 row + 1 copy = 2, must fit
+        xid(505L);
+
+        assertThat(sink.changes).hasSize(1);
+    }
+
+    @Test
+    void replacingASavepointNameDoesNotLeakSnapshotBudget() {
+        handler = new CdcEventStreamHandler(config, "app", supplier, new CdcRowMapper(), stats,
+                () -> "uuid:1-7", sink, null, 0L, new CdcTransactionBudget(2L, 0L));
+        tableMap(11L, "app", "orders");
+        write(11L, row(1L, "a"));
+        query("SAVEPOINT s"); // 2
+        query("SAVEPOINT s"); // replaces the old snapshot; still 2, not 3
+        xid(506L);
+
+        assertThat(sink.changes).hasSize(1);
     }
 
     @Test

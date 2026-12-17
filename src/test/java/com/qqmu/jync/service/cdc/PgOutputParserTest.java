@@ -88,7 +88,7 @@ class PgOutputParserTest {
     }
 
     @Test
-    void aBinaryTupleIsAnUnsupportedEventRatherThanAGuess() throws Exception {
+    void aBinaryTupleIsADecodeFailureRatherThanASilentSkip() throws Exception {
         PgOutputParser parser = new PgOutputParser();
         parser.parse(relation());
 
@@ -107,7 +107,7 @@ class PgOutputParserTest {
         PgTestDecodingParser.SlotLine line = parser.parse(bytes.toByteArray());
 
         assertThat(line.change.isSkipped()).isTrue();
-        assertThat(line.change.skip).isEqualTo(PgTestDecodingParser.Skip.UNSUPPORTED_EVENT);
+        assertThat(line.change.skip).isEqualTo(PgTestDecodingParser.Skip.DECODE_FAILURE);
     }
 
     @Test

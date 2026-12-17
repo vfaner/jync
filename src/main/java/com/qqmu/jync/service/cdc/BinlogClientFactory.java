@@ -1,14 +1,19 @@
 package com.qqmu.jync.service.cdc;
 
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import org.springframework.stereotype.Component;
 
 import com.github.shyiko.mysql.binlog.BinaryLogClient;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDeserializer;
+import com.github.shyiko.mysql.binlog.network.SSLMode;
 import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.model.CdcPosition;
+import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.util.CryptoUtil;
 
@@ -124,13 +129,185 @@ public class BinlogClientFactory {
     }
 
     private BinaryLogClient newClient(DatabaseConfig source) {
-        String host = source.getHost() == null || source.getHost().trim().isEmpty()
-                ? "localhost" : source.getHost().trim();
-        int port = resolvePort(source);
-        BinaryLogClient client = new BinaryLogClient(host, port,
+        Endpoint endpoint = endpointFor(source);
+        BinaryLogClient client = new BinaryLogClient(endpoint.host(), endpoint.port(),
                 source.getUsername(), cryptoUtil.decrypt(source.getPassword()));
+        client.setSSLMode(sslModeFor(source));
         client.setEventDeserializer(deserializer());
         return client;
+    }
+
+    /**
+     * The MySQL endpoint used by the binlog connection, resolved the same way JDBC resolves
+     * its URL: a custom JDBC URL overrides the host/port form fields. Using the form fields
+     * when a custom URL points elsewhere read the baseline GTID from one server and streamed
+     * from another — the source then rejected the fresh GTID set as PURGED immediately.
+     */
+    record Endpoint(String host, int port) {
+    }
+
+    static Endpoint endpointFor(DatabaseConfig source) {
+        String host = source == null ? null : source.getHost();
+        int port = resolvePort(source);
+        if (source != null && source.getCustomUrl() != null
+                && !source.getCustomUrl().isBlank()) {
+            Endpoint parsed = parseEndpoint(source.getCustomUrl(), source);
+            if (parsed != null) {
+                return parsed;
+            }
+        }
+        String resolvedHost = host == null || host.trim().isEmpty()
+                ? "localhost" : host.trim();
+        return new Endpoint(resolvedHost, port);
+    }
+
+    private static Endpoint parseEndpoint(String url, DatabaseConfig source) {
+        String trimmed = url.trim();
+        int schemeEnd = trimmed.indexOf("://");
+        if (schemeEnd < 0 || !trimmed.regionMatches(true, 0, "jdbc:", 0, 5)) {
+            return null;
+        }
+        String rest = trimmed.substring(schemeEnd + 3);
+        int slash = rest.indexOf('/');
+        int query = rest.indexOf('?');
+        int semi = rest.indexOf(';');
+        int end = rest.length();
+        for (int delimiter : new int[]{slash, query, semi}) {
+            if (delimiter >= 0 && delimiter < end) {
+                end = delimiter;
+            }
+        }
+        String authority = rest.substring(0, end);
+        int at = authority.lastIndexOf('@');
+        if (at >= 0) {
+            authority = authority.substring(at + 1);
+        }
+        if (authority.isEmpty() || authority.indexOf(',') >= 0) {
+            return null; // load-balanced URL: fall back to the configured host/port
+        }
+        String host;
+        int port = source.getType() == null
+                ? DatabaseType.MYSQL.getDefaultPort()
+                : source.getType().getDefaultPort();
+        if (authority.startsWith("[")) {
+            int close = authority.indexOf(']');
+            if (close <= 1) {
+                return null;
+            }
+            host = authority.substring(1, close);
+            if (close + 1 < authority.length()) {
+                if (authority.charAt(close + 1) != ':') {
+                    return null;
+                }
+                Integer parsed = parsePort(authority.substring(close + 2), port);
+                if (parsed == null) {
+                    return null;
+                }
+                port = parsed;
+            }
+        } else {
+            int colon = authority.lastIndexOf(':');
+            if (colon >= 0 && authority.indexOf(':') == colon) {
+                host = authority.substring(0, colon);
+                Integer parsed = parsePort(authority.substring(colon + 1), port);
+                if (parsed == null) {
+                    return null;
+                }
+                port = parsed;
+            } else {
+                host = authority;
+            }
+        }
+        return host.isBlank() ? null : new Endpoint(host, port);
+    }
+
+    private static Integer parsePort(String text, int fallback) {
+        if (text == null || text.isBlank()) {
+            return fallback;
+        }
+        try {
+            int parsed = Integer.parseInt(text.trim());
+            return parsed >= 1 && parsed <= 65535 ? parsed : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Mirrors the JDBC connection's TLS choice for the binlog replication connection.
+     * Managed MySQL such as RDS/Aurora can require TLS ({@code require_secure_transport=ON});
+     * the JDBC pool may be configured with {@code useSSL=true} / {@code sslMode=...} through
+     * the custom URL or extra parameters, while BinaryLogClient defaults to DISABLED and
+     * would otherwise be rejected by the same server. The preset URL's default
+     * {@code useSSL=false} stays in force unless the operator explicitly overrides it.
+     */
+    static SSLMode sslModeFor(DatabaseConfig source) {
+        Map<String, String> params = new LinkedHashMap<>();
+        collectConnectionParams(source == null ? null : source.getCustomUrl(), params);
+        collectConnectionParams(source == null ? null : source.getExtraParams(), params);
+        String explicit = params.get("sslmode");
+        if (explicit != null && !explicit.isBlank()) {
+            try {
+                return SSLMode.valueOf(explicit.trim().toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException ignored) {
+                // Let JDBC report an invalid value; keep a safe default for the stream.
+            }
+        }
+        Boolean useSsl = boolParam(params.get("usessl"));
+        Boolean requireSsl = boolParam(params.get("requiressl"));
+        Boolean verifyCert = boolParam(params.get("verifyservercertificate"));
+        boolean customUrl = source != null && source.getCustomUrl() != null
+                && !source.getCustomUrl().isBlank();
+        // Jync's preset MySQL URL carries useSSL=false; a custom URL without any SSL
+        // parameter leaves Connector/J's default sslMode=PREFERRED in force. Mirror that
+        // default so the binlog connection makes the same TLS decision as the JDBC pool.
+        if (useSsl == null && !customUrl) {
+            useSsl = Boolean.FALSE;
+        }
+        // Same precedence as Connector/J DefaultPropertySet's legacy translation:
+        // useSSL=false wins; verifyServerCertificate -> VERIFY_CA; requireSSL -> REQUIRED;
+        // useSSL=true alone -> PREFERRED (fall back to plaintext when the server has no TLS).
+        if (Boolean.FALSE.equals(useSsl)) {
+            return SSLMode.DISABLED;
+        }
+        if (Boolean.TRUE.equals(verifyCert)) {
+            return SSLMode.VERIFY_CA;
+        }
+        if (Boolean.TRUE.equals(requireSsl)) {
+            return SSLMode.REQUIRED;
+        }
+        if (Boolean.TRUE.equals(useSsl)) {
+            return SSLMode.PREFERRED;
+        }
+        return customUrl ? SSLMode.PREFERRED : SSLMode.DISABLED;
+    }
+
+    private static void collectConnectionParams(String text, Map<String, String> out) {
+        if (text == null || text.isBlank()) {
+            return;
+        }
+        for (String token : text.trim().split("[?&;]")) {
+            int eq = token.indexOf('=');
+            if (eq <= 0) {
+                continue;
+            }
+            String key = token.substring(0, eq).trim().toLowerCase(Locale.ROOT);
+            String value = token.substring(eq + 1).trim();
+            if (!key.isEmpty()) {
+                out.put(key, value);
+            }
+        }
+    }
+
+    private static Boolean boolParam(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        return switch (value.trim().toLowerCase(Locale.ROOT)) {
+            case "true", "1", "yes", "on" -> Boolean.TRUE;
+            case "false", "0", "no", "off" -> Boolean.FALSE;
+            default -> null;
+        };
     }
 
     private static EventDeserializer deserializer() {

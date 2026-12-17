@@ -859,14 +859,29 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                         return;
                     }
                     if (groupTarget != null) {
-                        // The binlog is server-wide: an untracked transaction interleaved
-                        // with tracked ones used to force a target commit here, so a source
-                        // with other schemas/tables writing never accumulated a group at
-                        // all. Keep folding instead: the group's own timer and row/txn caps
-                        // still commit it, and skipping this empty mark cannot skip rows —
-                        // the group's final mark covers exactly what it commits, so a crash
-                        // replays from a position at or before those rows.
-                        return;
+                        if (!supplier.peekDdlSeen()) {
+                            // The binlog is server-wide: an untracked transaction
+                            // interleaved with tracked ones used to force a target commit
+                            // here, so a source with other schemas/tables writing never
+                            // accumulated a group at all. Keep folding instead: the group's
+                            // own timer and row/txn caps still commit it, and skipping this
+                            // empty mark cannot skip rows — the group's final mark covers
+                            // exactly what it commits, so a crash replays from a position
+                            // at or before those rows.
+                            return;
+                        }
+                        // A DDL arrived after the group's pre-DDL transactions (and MySQL
+                        // logged it without an XID). Commit those rows first: the DDL's
+                        // position is about to be persisted, and advancing past rows still
+                        // sitting in an uncommitted group would lose them on a crash.
+                        try {
+                            flushGroupLocked();
+                        } catch (SQLException | RuntimeException e) {
+                            // flushGroupLocked has already rolled back and classified the
+                            // failure; disconnect so the next connection replays the group.
+                            disconnectQuietly(client);
+                            return;
+                        }
                     }
                 }
             }

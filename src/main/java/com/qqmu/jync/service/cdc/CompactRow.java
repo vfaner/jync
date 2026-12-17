@@ -96,6 +96,19 @@ final class CompactRow extends AbstractMap<String, Object> {
         return overflow != null && overflow.containsKey(key);
     }
 
+    /**
+     * Stores a value at its known schema position without the per-cell name hash. The
+     * caller must have built the value array from the same binding schema (CDC row
+     * decoders do); absent slots are counted exactly like {@link #put(String, Object)}.
+     */
+    void putDirect(int index, Object value) {
+        Object old = values[index];
+        if (old == ABSENT) {
+            present++;
+        }
+        values[index] = value;
+    }
+
     @Override
     public Object put(String key, Object value) {
         int idx = schemaIndex(key);

@@ -69,11 +69,12 @@ public final class CdcRowMapper {
                             + plans.size() + " columns (stale binding after DDL?)");
         }
         // Shared-schema array row: a buffered transaction holds thousands of these, and
-        // the dense array avoids a per-column map entry.
-        Map<String, Object> row = binding.rowSchema().newRow();
+        // the dense array avoids a per-column map entry. The schema order is the binding's
+        // source-column order, so fill it by position instead of hashing every column name.
+        CompactRow row = binding.rowSchema().newRow();
         for (int i = 0; i < binlogRow.length; i++) {
             ColumnPlan plan = plans.get(i);
-            row.put(plan.name(), mapValue(binlogRow[i], plan, stats));
+            row.putDirect(i, mapValue(binlogRow[i], plan, stats));
         }
         return spiller.spill(binding, row);
     }
@@ -91,13 +92,10 @@ public final class CdcRowMapper {
                     "binlog row has " + binlogRow.length + " cells but metadata has "
                             + plans.size() + " columns (stale binding after DDL?)");
         }
-        boolean[] pkFlags = binding.pkColumnFlags();
         Map<String, Object> row = binding.keyRowSchema().newRow();
-        for (int i = 0; i < binlogRow.length; i++) {
-            if (pkFlags[i]) {
-                ColumnPlan plan = plans.get(i);
-                row.put(plan.name(), mapValue(binlogRow[i], plan, stats));
-            }
+        for (int index : binding.pkColumnIndexes()) {
+            ColumnPlan plan = plans.get(index);
+            row.put(plan.name(), mapValue(binlogRow[index], plan, stats));
         }
         return row;
     }

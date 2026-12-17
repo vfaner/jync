@@ -290,14 +290,14 @@ public final class PgOutputParser {
             columns = keys;
             schema = relation.keySchema;
         }
-        Map<String, Object> values = schema.newRow();
+        CompactRow values = schema.newRow();
         Set<String> unchanged = null;
         for (int i = 0; i < count; i++) {
             Column column = columns.get(i);
             char kind = (char) (buf.get() & 0xFF);
             switch (kind) {
                 case 'n':
-                    values.put(column.name, null);
+                    values.putDirect(i, null);
                     break;
                 case 'u':
                     // Unchanged TOASTed value: absent from the row; the applier's partial
@@ -314,18 +314,19 @@ public final class PgOutputParser {
                     // through stringtype=unspecified on a PG target and lands as text on
                     // every other target, exactly like the baseline read. Dropping the
                     // row would lose every INSERT/UPDATE of a table with an array column.
-                    values.put(column.name, PgTestDecodingParser.coerceByType(raw,
+                    values.putDirect(i, PgTestDecodingParser.coerceByType(raw,
                             typeName(column.typeOid)));
                     break;
                 }
                 case 'b': {
                     // pgoutput binary tuples carry the type's send format, not text; the
                     // peek call does not request binary, so this is a configuration/protocol
-                    // mismatch — never guess a value.
+                    // mismatch — fail the row as a decode error instead of skipping it and
+                    // advancing the slot past data we never applied.
                     int length = buf.getInt();
                     buf.position(Math.min(buf.limit(), buf.position() + length));
                     return new Tuple(null, Set.of(),
-                            PgTestDecodingParser.ParsedChange.unsupportedEvent(
+                            PgTestDecodingParser.ParsedChange.decodeFailure(
                                     "pgoutput 二进制行格式暂不支持：" + relation.qualified()));
                 }
                 default:

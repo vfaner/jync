@@ -16,9 +16,10 @@ ORA-01291 / missing redo
 含义是持久化位点所在的源日志文件已经被清理。此时：
 
 - 重连、调 batch、重启消费者都不能恢复；
-- 先在源库/RDS 调大日志保留期，并确认磁盘空间；
+- 先在源库/RDS 调大**本地日志保留期**并确认空间；RDS/Aurora 的 OSS 日志备份保留（如 7 天）不等于本地 binlog 保留（默认可能只有 3 小时或 60 个文件，先到者生效），要为复制单独调大本地 binlog 保留；
 - 再停止任务，执行「重建基线」；
-- 基线完成后从新位点开始消费。
+- 基线完成后从新位点开始消费；全量耗时必须小于本地 binlog 保留期，否则加载期间锚点日志又会被清掉，Jync 会在基线标记完成前报 PURGED；
+- 若使用外部基线接入：dump 的 GTID 必须覆盖源库当前 `gtid_purged`，否则接入会被直接拒绝（dump 早于本地保留期）；MySQL 源若配置了自定义 JDBC URL，binlog 连接现在与 JDBC URL 的主机/端口和 TLS 参数保持一致，避免基线从一个实例读位点、流从另一个实例读而立即 PURGED。
 
 如果位点更新时间和源库保留期相比已经很旧，说明消费者不是“暂时慢”，而是已经停过一段时间。先查消费者在哪个节点持锁、节点是否存活、任务是否被错误状态停住。
 
@@ -89,7 +90,7 @@ SHOW BINARY LOGS;
 
 ### 5. 只同步部分表时是否已被过滤
 
-- **MySQL binlog**：binlog 是实例级的，未勾选表事件仍会发送；Jync 在行事件反序列化阶段直接丢弃，不解码行值、不分配行对象。无法减少源端网络发送量，可开启 MySQL 8.0.20+ 的 `binlog_transaction_compression=ON`（`SET PERSIST binlog_transaction_compression=ON`）或使用独立实例。
+- **MySQL binlog**：binlog 是实例级的，未勾选表事件仍会发送；Jync 在行事件反序列化阶段直接丢弃，不解码行值、不分配行对象。无法减少源端网络发送量，可开启 MySQL 8.0.20+ 的 `binlog_transaction_compression=ON`（`SET PERSIST binlog_transaction_compression=ON`）或使用独立实例。MySQL 源默认开启组提交（`sync.cdc.mysql.group-commit=true`，每 16 个源事务 / 2 万行 / 200ms 合并提交，跨事务按主键折叠）。RDS / Aurora 等强制 TLS 的实例在连接的 `extraParams` 或自定义 URL 中设置 `useSSL=true`（或 `sslMode=REQUIRED/VERIFY_CA/VERIFY_IDENTITY`），binlog 连接会跟随；跨故障切换建议开启 GTID。
 - **PostgreSQL / 金仓**：`pgoutput` / `syslogical_output` 通过 publication 只发布勾选表，由服务端过滤；补齐复制账号的 publication / 表所有权权限收益最大。回退 `test_decoding` 时服务端仍解码整库，Jync 在解析列值前跳过未勾选表。
 - **Oracle / 达梦 LogMiner**：显式选表 ≤ 900 张时条件下推至 `V$LOGMNR_CONTENTS`；超过 900 张时 SQL 仅保留 schema 过滤，会话在读取 `SQL_REDO` 和合并续片前跳过未选表。
 - **SQL Server CDC**：只读取勾选表的 capture instance，不扫描其他表的捕获实例。
@@ -107,6 +108,7 @@ SHOW BINARY LOGS;
 
 Jync 当前是**每个 CDC 项目单消费者线程**，默认一个源事务对应一次目标提交。目标提交延迟高、源端事务很碎时，单线程可能达到上限。可以考虑：
 
+- **MySQL 源**默认已开启 `sync.cdc.mysql.group-commit`：多个源事务按主键折叠后合并为一次目标提交。
 - **PostgreSQL 源**打开 `sync.cdc.pg.group-commit`：把一个 peek 批次内的多个源事务合并成一次目标提交（opt-in）。本地基准（2 万行、单行事务、PostgreSQL 目标）从每行一提交 2805 ms 降到每 16 行一提交 287 ms、每 200 行 79 ms；目标读者看到的是批次最终状态，失败整批幂等重放。
 - **PostgreSQL 源**流式已默认开启（`sync.cdc.pg.streaming=true`，仅 **pgoutput + 原生 PostgreSQL** 生效；金仓 `syslogical_output`、openGauss 及回退的 `test_decoding` 自动使用拉取，代理/驱动不支持 replication 协议时运行时自动降级为拉取）。默认 `plugin: auto` 在原生 PostgreSQL 权限允许时会自动优先 pgoutput，也可显式设为 `plugin: pgoutput`。流式用 `START_REPLICATION` 接收服务端主动推送的已解码变更，代替每 `idle-poll-ms` 一次的 peek 查询；低延迟场景不再受轮询间隔影响，源库也不再承担重复 peek 的解码开销。槽位点由目标提交后的 standby 反馈推进；空闲等待上限由 `streaming-idle-ms` 控制（默认 5 分钟，兼容超大事务提交前解码期间无消息推送）。本地基准（真实 PG 源 + H2 目标、长驻传输线程）：单事务延迟轮询约 480–510 ms → 流式约 11 ms；积压吞吐约 4.3k–5.8k → 6.7k–8.0k tx/s。
 - 拆分项目/按业务表拆成多个任务；

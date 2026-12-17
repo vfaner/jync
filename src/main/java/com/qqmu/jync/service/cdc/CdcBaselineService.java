@@ -1145,6 +1145,7 @@ public class CdcBaselineService {
                 if (logMinerAnchorScn != null) {
                     assertArchiveStillCovers(ctx.getSourceConfig(), logMinerAnchorScn);
                 }
+                assertBinlogStillCovers(ctx, projectId);
                 positionStore.markBaselineDone(projectId);
                 fanout.clearRebaselineMarks();
                 if (!loads.isEmpty()) {
@@ -1183,6 +1184,7 @@ public class CdcBaselineService {
             if (logMinerAnchorScn != null) {
                 assertArchiveStillCovers(ctx.getSourceConfig(), logMinerAnchorScn);
             }
+            assertBinlogStillCovers(ctx, projectId);
             markBaselineComplete(ctx, projectId);
             // The baseline just re-copied the source: rows landed in the target, so 上次同步
             // must move even when the stream afterwards sees no further changes. The change
@@ -1296,6 +1298,71 @@ public class CdcBaselineService {
      * privilege on V$ views, a PDB connection, a DM source — is just a missing diagnostic
      * and must not undo a full load that already completed.
      */
+    /**
+     * MySQL binlog companion of {@link #assertArchiveStillCovers}: the anchor is written
+     * before the full load, and the stream only starts after it. If the source purged the
+     * anchor (gtid_purged moved past the anchor GTID set, or the anchor file vanished from
+     * SHOW BINARY LOGS) while the load ran, the first connect fails with a generic 1236
+     * PURGED error after the whole baseline reported success. Detect the definite gap at
+     * the end of the load instead and name the retention problem. Unreadable diagnostics
+     * are skipped (best effort), except the definite gap itself.
+     */
+    void assertBinlogStillCovers(SyncContext ctx, long projectId) {
+        CdcPosition position = positionStore.find(projectId).orElse(null);
+        if (position == null || position.getBinlogFile() == null
+                || position.getBinlogFile().isBlank()) {
+            return;
+        }
+        String anchor = position.getBinlogFile() + ":" + position.getBinlogPos();
+        try (Connection conn = dataSourceManager.getConnection(ctx.getSourceConfig())) {
+            String gtid = position.getGtidSet();
+            if (gtid != null && !gtid.isBlank()) {
+                String purged = null;
+                try (Statement st = conn.createStatement();
+                     ResultSet rs = st.executeQuery("SELECT @@GLOBAL.gtid_purged")) {
+                    if (rs.next()) {
+                        purged = rs.getString(1);
+                    }
+                }
+                if (purged != null && !purged.isBlank()
+                        && !MysqlGtidSet.covers(gtid, purged)) {
+                    throw new IllegalStateException("The full load finished, but the source"
+                            + " has purged required binary logs since the binlog baseline"
+                            + " anchor " + anchor + " — local binlog retention"
+                            + " (binlog_expire_logs_seconds / expire_logs_days; on RDS/Aurora"
+                            + " the local binlog retention setting, not log-backup retention)"
+                            + " is shorter than the full-load duration, so changes after the"
+                            + " anchor can no longer be streamed. Increase local binlog"
+                            + " retention to cover the whole full load, then rebuild the"
+                            + " baseline.");
+                }
+            } else {
+                boolean listed = false;
+                try (Statement st = conn.createStatement();
+                     ResultSet rs = st.executeQuery("SHOW BINARY LOGS")) {
+                    while (rs.next()) {
+                        if (position.getBinlogFile().equals(rs.getString(1))) {
+                            listed = true;
+                            break;
+                        }
+                    }
+                }
+                if (!listed) {
+                    throw new IllegalStateException("The full load finished, but the source no"
+                            + " longer lists the binlog file required by the baseline anchor "
+                            + anchor + " — the source purged required binary logs while the"
+                            + " full load ran (local binlog retention is shorter than the"
+                            + " full-load duration). Increase local binlog retention, then"
+                            + " rebuild the baseline.");
+                }
+            }
+        } catch (SQLException | IllegalArgumentException e) {
+            log.warn("Could not check whether the source still covers the MySQL baseline"
+                    + " anchor {} ({}); the first stream connect will check again",
+                    anchor, e.getMessage());
+        }
+    }
+
     void assertArchiveStillCovers(DatabaseConfig source, long anchorScn) {
         Long floor;
         try (Connection conn = dataSourceManager.getConnection(source)) {

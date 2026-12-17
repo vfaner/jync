@@ -860,8 +860,9 @@ public class SyncProperties {
          * applied once at flush; a transaction carrying a spilled LOB is applied directly
          * after the rows folded so far. The target transaction is opened on the first
          * buffered transaction and committed when the group reaches its transaction/row
-         * limit or the flush interval elapses. Empty transactions flush the open group
-         * before advancing their position.
+         * limit or the flush interval elapses. Untracked/empty transactions are skipped
+         * while a group is open; the group's own final mark still covers exactly what it
+         * commits, so a replay never skips rows.
          */
         private boolean mysqlGroupCommit = true;
         /** Source transactions per group before an immediate commit. */

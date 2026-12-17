@@ -420,6 +420,89 @@ class CdcBaselineServiceTest {
         }
     }
 
+    @Test
+    void aBaselineWhoseBinlogAnchorWasPurgedDuringTheLoadFailsBeforeMarkingDone()
+            throws SQLException {
+        CdcPosition anchor = new CdcPosition();
+        anchor.setProjectId(7L);
+        anchor.setBinlogFile("mysql-bin.000003");
+        anchor.setBinlogPos(154L);
+        anchor.setGtidSet("3E11FA47-71CA-11E1-9E33-C80AA9429562:1-100");
+        when(positionStore.find(7L))
+                .thenReturn(java.util.Optional.empty(), java.util.Optional.of(anchor));
+        Connection conn = mock(Connection.class);
+        Statement st = mock(Statement.class);
+        when(conn.createStatement()).thenReturn(st);
+        when(st.executeQuery(any(String.class))).thenAnswer(inv -> {
+            String sql = inv.getArgument(0);
+            ResultSet rs = mock(ResultSet.class);
+            if (sql.contains("SHOW BINARY LOG STATUS") || sql.contains("SHOW MASTER STATUS")) {
+                when(rs.next()).thenReturn(true, false);
+                when(rs.getString("File")).thenReturn("mysql-bin.000003");
+                when(rs.getLong("Position")).thenReturn(154L);
+            } else if (sql.contains("gtid_mode")) {
+                when(rs.next()).thenReturn(true, false);
+                when(rs.getString(1)).thenReturn("ON");
+            } else if (sql.contains("gtid_executed")) {
+                when(rs.next()).thenReturn(true, false);
+                when(rs.getString(1)).thenReturn(
+                        "3E11FA47-71CA-11E1-9E33-C80AA9429562:1-200");
+            } else if (sql.contains("gtid_purged")) {
+                when(rs.next()).thenReturn(true, false);
+                when(rs.getString(1)).thenReturn(
+                        "3E11FA47-71CA-11E1-9E33-C80AA9429562:101-150");
+            }
+            return rs;
+        });
+        when(dataSourceManager.getConnection(any())).thenReturn(conn);
+        when(engine.runCycle(any(SyncContext.class))).thenReturn(new SyncResult());
+
+        assertThatThrownBy(() -> service.runBaseline(ctx(7L), () -> true))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("purged required binary logs");
+
+        verify(positionStore, never()).markBaselineDone(anyLong());
+        verify(taskStore).recordCdcFailure(eq(7L), contains("purged required binary logs"));
+    }
+
+    @Test
+    void aBaselineWithoutGtidFailsWhenItsAnchorFileWasPurgedDuringTheLoad()
+            throws SQLException {
+        CdcPosition anchor = new CdcPosition();
+        anchor.setProjectId(7L);
+        anchor.setBinlogFile("mysql-bin.000003");
+        anchor.setBinlogPos(154L);
+        when(positionStore.find(7L))
+                .thenReturn(java.util.Optional.empty(), java.util.Optional.of(anchor));
+        Connection conn = mock(Connection.class);
+        Statement st = mock(Statement.class);
+        when(conn.createStatement()).thenReturn(st);
+        when(st.executeQuery(any(String.class))).thenAnswer(inv -> {
+            String sql = inv.getArgument(0);
+            ResultSet rs = mock(ResultSet.class);
+            if (sql.contains("SHOW BINARY LOG STATUS") || sql.contains("SHOW MASTER STATUS")) {
+                when(rs.next()).thenReturn(true, false);
+                when(rs.getString("File")).thenReturn("mysql-bin.000003");
+                when(rs.getLong("Position")).thenReturn(154L);
+            } else if (sql.contains("gtid_mode")) {
+                when(rs.next()).thenReturn(true, false);
+                when(rs.getString(1)).thenReturn("OFF");
+            } else if (sql.contains("SHOW BINARY LOGS")) {
+                when(rs.next()).thenReturn(true, false);
+                when(rs.getString(1)).thenReturn("mysql-bin.000004");
+            }
+            return rs;
+        });
+        when(dataSourceManager.getConnection(any())).thenReturn(conn);
+        when(engine.runCycle(any(SyncContext.class))).thenReturn(new SyncResult());
+
+        assertThatThrownBy(() -> service.runBaseline(ctx(7L), () -> true))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("purged required binary logs");
+
+        verify(positionStore, never()).markBaselineDone(anyLong());
+    }
+
     // —— v1.6.0 LogMiner SCN 分支 ——
 
     @Test

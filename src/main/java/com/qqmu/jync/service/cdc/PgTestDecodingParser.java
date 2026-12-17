@@ -699,9 +699,9 @@ public final class PgTestDecodingParser {
             names.add(name);
             values.add(value);
         }
-        Map<String, Object> row = schemaFor(names).newRow();
+        CompactRow row = schemaFor(names).newRow();
         for (int j = 0; j < names.size(); j++) {
-            row.put(names.get(j), values.get(j));
+            row.putDirect(j, values.get(j));
         }
         return row;
     }

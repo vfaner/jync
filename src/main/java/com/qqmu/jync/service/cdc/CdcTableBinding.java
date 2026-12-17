@@ -65,6 +65,8 @@ public final class CdcTableBinding {
     private volatile List<CdcRowMapper.ColumnPlan> columnPlans;
     /** PK membership in {@link #columnPlans()} order, cached for the per-row key decoder. */
     private volatile boolean[] pkColumnFlags;
+    /** Indices of PK columns in {@link #columnPlans()} order, cached for key-only reads. */
+    private volatile int[] pkColumnIndexes;
     /** Case-insensitive column lookup, cached: the MQ codec canonicalizes every cell. */
     private volatile Map<String, ColumnMeta> columnByUpperName;
     /** Shared deterministic row layout for compact buffered rows. */
@@ -165,6 +167,29 @@ public final class CdcTableBinding {
             pkColumnFlags = flags;
         }
         return flags;
+    }
+
+    /** PK column positions in row-image order; lets DELETE/UPDATE-key reads skip non-key cells. */
+    public int[] pkColumnIndexes() {
+        int[] indexes = pkColumnIndexes;
+        if (indexes == null) {
+            boolean[] flags = pkColumnFlags();
+            int count = 0;
+            for (boolean flag : flags) {
+                if (flag) {
+                    count++;
+                }
+            }
+            indexes = new int[count];
+            int next = 0;
+            for (int i = 0; i < flags.length; i++) {
+                if (flags[i]) {
+                    indexes[next++] = i;
+                }
+            }
+            pkColumnIndexes = indexes;
+        }
+        return indexes;
     }
 
     /** Source JDBC type per column; immutable and cached. */

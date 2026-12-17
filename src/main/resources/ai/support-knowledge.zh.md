@@ -337,9 +337,10 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 - 账号需 REPLICATION SLAVE 与 REPLICATION CLIENT（MariaDB 10.5 起该权限名为 BINLOG MONITOR）。
 - 任何 MySQL 线协议内核（MariaDB、TiDB、OceanBase、GBase，或声明为 MySQL 的自定义连接）都能
   通过 MySQL 系列校验，但连接测试必须真的解出一条 binlog 事件才算通过。
-- binlog 保留 ≥ 24 小时；位点是 binlog 文件 + 偏移（含 GTID）。
+- binlog 保留 ≥ 24 小时；位点是 binlog 文件 + 偏移（含 GTID）。云数据库（RDS/Aurora 等）强制 TLS 时，在连接的 extraParams 或自定义 URL 设置 `useSSL=true`（或 `sslMode=REQUIRED/VERIFY_CA/VERIFY_IDENTITY`），Jync 的 binlog 连接会跟随该设置；自定义 JDBC URL 的主机/端口也会被 binlog 连接沿用（不再固定用表单 host/port）；跨故障切换建议源库开启 GTID。RDS/Aurora 的本地 binlog 保留默认可能只有 3 小时或 60 个文件（先到者生效），与 OSS 日志备份保留 7 天不是同一设置，需要单独调大并保证大于全量基线耗时。
 - 每个任务用 server_id = sync.cdc.server-id-offset（默认 612000）+ 项目 ID；
   同一源库上不要让两个实例的同一项目 ID 同时消费，否则会互相踢下线。
+- MySQL 源默认开启组提交（`sync.cdc.mysql.group-commit=true`，每 16 个事务 / 2 万行 / 200ms 提交一次），多事务按主键折叠后一次写入；表过滤在行事件反序列化阶段完成。
 
 ## 达梦 CDC 前提
 
@@ -418,12 +419,12 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 - 入口在任务详情，仅管理员可见；任务必须已停止、数据库单目标、日志 CDC。Redis 缓存目标与一源多目标不支持。助手只能解释，不能执行。
 - **位点是什么**：源端日志流里的一个位置（MySQL 是“binlog 文件名 + 字节偏移”），表示“这份目标数据已经包含到这一刻为止的变更”。Jync 不跑全量，启用后只回放该位置之后的变更；位置之前的行必须已经由你的 dump/备份工具写进目标。它不是行数、不是目标库位点，表进度也不会回填。
 - **前提**：先做一致性 dump，并在同一时刻记录源位点。常见做法：`mysqldump --single-transaction --source-data=2`（旧版本 `--master-data=2`）把 `CHANGE REPLICATION SOURCE`/`CHANGE MASTER` 的 FILE/POS/GTID 写进 dump 文件头；Percona XtraBackup 看 `xtrabackup_binlog_info`；或用 `FLUSH TABLES WITH READ LOCK` → `SHOW MASTER STATUS` → dump → `UNLOCK TABLES`。目标和位点必须来自同一份 dump。
-- **MySQL 示例**：文件名 `mysql-bin.000123`（只填 `SHOW BINARY LOGS` 的 File 名，不填路径）；位点 `4`（只填数字，范围 4 到该文件大小；不知道精确位点时用文件开头 4；位点=文件大小表示已到文件末尾，后续事件在下一个文件，Jync 会接着读）；GTID 可选，如 `3E11FA47-71CA-11E1-9E33-C80AA9429562:1-100`，Jync 会核对它是源库 `@@GLOBAL.gtid_executed` 的子集，即使填了 GTID，文件与位点仍会校验。
+- **MySQL 示例**：文件名 `mysql-bin.000123`（只填 `SHOW BINARY LOGS` 的 File 名，不填路径）；位点 `4`（只填数字，范围 4 到该文件大小；不知道精确位点时用文件开头 4；位点=文件大小表示已到文件末尾，后续事件在下一个文件，Jync 会接着读）；GTID 可选，如 `3E11FA47-71CA-11E1-9E33-C80AA9429562:1-100`，Jync 会核对它是源库 `@@GLOBAL.gtid_executed` 的子集且覆盖 `@@GLOBAL.gtid_purged`（否则 dump 早于本地 binlog 保留，启用会立即报 PURGED），即使填了 GTID，文件与位点仍会校验。
 - 不知道精确位点时：选一个**确定早于 dump**、且仍在 `SHOW BINARY LOGS` 里的文件，位点填 `4`（文件开头）；会重放一些 dump 已包含的变更，带主键表由 upsert 吸收。不要选晚于 dump 的点。
-- **MySQL 常见错误**：用 dump 之后的 `SHOW MASTER STATUS`（会漏掉 dump 期间的变更）；把位点填成行数、文件大小或 event 序号；文件和位点不是同一次查询的结果；binlog 已被 `PURGE`（报文件不存在）；GTID 与位点不是同一时刻。
-- PostgreSQL：填 `SELECT pg_current_wal_lsn();`（形如 `0/16B6C50`）或 slot 的 `confirmed_flush_lsn`；项目 slot 必须在 dump 前创建，填写值不能早于 `restart_lsn` / `confirmed_flush_lsn`，否则 dump 与 slot 之间有空档，会被拒绝。
-- SQL Server：填 `SELECT CONVERT(varchar(32), sys.fn_cdc_get_max_lsn(), 1)`（`0x` 开头、共 22 字符）；选中表必须已有 CDC 捕获实例，位点不能晚于源库当前最大 CDC LSN。
-- Oracle / 达梦：填 SCN 数字（Oracle `SELECT CURRENT_SCN FROM V$DATABASE`；达梦查询当前 SCN），不能早于源库仍可挖掘的最老 redo，也不能晚于当前 SCN。
+- **MySQL 常见错误**：用 dump 之后的 `SHOW MASTER STATUS`（会漏掉 dump 期间的变更）；把位点填成行数、文件大小或 event 序号；文件和位点不是同一次查询的结果；binlog 已被 `PURGE`（报文件不存在）；GTID 与位点不是同一时刻。RDS/Aurora 的 OSS 日志备份保留 7 天不等于本地 binlog 保留：本地默认可能只有 3 小时或 60 个文件，需单独调大；全量基线耗时超过本地保留时，基线结束前会报 PURGED。MySQL 8.3+ 带 tag 的 GTID（`uuid:tag:1-5`）同样支持。
+- PostgreSQL / 金仓：填 `SELECT pg_current_wal_lsn();`（形如 `0/16B6C50`）或 slot 的 `confirmed_flush_lsn`；项目 slot 必须在 dump 前创建（金仓同样使用 PG 复制槽，插件可以是 test_decoding 或 syslogical_output），填写值不能早于 `restart_lsn` / `confirmed_flush_lsn`，也不能晚于源库当前 WAL 位点，否则 dump 与 slot 之间会有空档或被拒绝。
+- SQL Server：填 `SELECT CONVERT(varchar(32), sys.fn_cdc_get_max_lsn(), 1)`（`0x` 开头、共 22 字符）；选中表必须已有在 dump 位点之前创建的 CDC 捕获实例（之后才创建的实例会被拒绝，因为中间的变更从未被捕获），位点不能晚于源库当前最大 CDC LSN，也不能早于捕获实例的 `fn_cdc_get_min_lsn()`（CDC 清理已删除该段变更时会被拒绝，提示调大 `cdc.cleanup` 保留或重建基线）。
+- Oracle / 达梦：填 SCN 数字（Oracle `SELECT CURRENT_SCN FROM V$DATABASE`；达梦可查 `SELECT MAX(FILE_LSN) FROM V$RLOG`，与归档 `NEXT_CHANGE#` 同一 LSN 空间），不能早于源库仍可挖掘的最老 redo，也不能晚于当前 SCN（达梦以归档高水位和在线 redo `V$RLOG.FILE_LSN` 的较大值为上限）。
 - 崖山：填现有唯一 YStream 服务的 `RESTART_POSITION`，必须完全一致。
 - 接入会清空旧位点、旧全量 checkpoint 和错误帽；校验或清理失败不会把基线标成完成。外部基线覆盖的表在 `project_table_status` 中显示 `COMPLETED` + `externalBaseline=true`，累计行数与 `fullLoadPercent` 为空；这不是 `NOT_STARTED`，不代表没有同步。旧的全表配置会从外部基线范围补出表名。之后要重灌请用「重建基线」；接入前请确认目标数据与位点一致，Jync 不做全量校验。
 

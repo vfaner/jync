@@ -1291,6 +1291,11 @@ public class ConfigImportService {
                             captureStrategyOf(projectSyncConfigs.get(dto.projectId()))));
             if (Boolean.TRUE.equals(position.isBaselineDone())) {
                 position.setExternalBaselineTables(dto.externalBaselineTables());
+                // Keep the baseline scope and per-table replay floors: losing them makes a
+                // restored MySQL project re-derive coverage from progress rows and replay
+                // pre-baseline DDL/rows for tables that received a targeted baseline.
+                position.setBaselineTables(dto.baselineTables());
+                position.setBaselineTableAnchors(dto.baselineTableAnchors());
             }
             cdcPositions.save(position);
         }

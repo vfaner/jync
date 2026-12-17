@@ -134,6 +134,20 @@ class PgLogicalCdcConsumerPluginTest {
     }
 
     @Test
+    void kingbaseInheritFallsBackToTestDecodingWhenPublicationCannotBeCreated()
+            throws Exception {
+        Connection conn = connectionWithSlot(null, false);
+        Statement st = conn.createStatement();
+        when(st.execute(contains("CREATE PUBLICATION")))
+                .thenThrow(new SQLException("permission denied to create publication"));
+        PgLogicalCdcConsumer consumer =
+                consumer(DatabaseType.KINGBASE, null, new SyncProperties());
+        consumer.resolvePluginIfNeeded(conn, "jync_1");
+        assertThat(consumer.decodingPlugin()).isEqualTo("test_decoding");
+        assertThat(consumer.binaryOutput()).isFalse();
+    }
+
+    @Test
     void kingbaseInheritKeepsSyslogicalWhenTheProbeFailsForSlotHeadroom() throws Exception {
         Connection conn = connectionWithSlot(null, false);
         Statement st = conn.createStatement();

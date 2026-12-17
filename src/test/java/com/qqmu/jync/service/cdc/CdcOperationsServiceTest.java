@@ -802,6 +802,109 @@ class CdcOperationsServiceTest {
     }
 
     @Test
+    void backfillRefusesAnOrdinaryBaselineWithoutAdoptionEvidence() {
+        Project project = project();
+        project.setSyncConfig("{\"captureStrategy\":\"BINLOG_CDC\"}");
+        CdcPosition position = new CdcPosition();
+        position.setProjectId(1L);
+        position.setBaselineDone(true);
+        when(positionStore.find(1L)).thenReturn(Optional.of(position));
+        com.qqmu.jync.repository.AuditEventRepository events =
+                org.mockito.Mockito.mock(com.qqmu.jync.repository.AuditEventRepository.class);
+        when(events.findFirstByActionAndDetailContainingOrderByOccurredAtDesc(
+                eq(AuditAction.PROJECT_CDC_REBASELINE), anyString()))
+                .thenReturn(Optional.of(com.qqmu.jync.model.AuditEvent.of("admin",
+                        AuditAction.PROJECT_CDC_REBASELINE,
+                        "{audit.detail.cdcRebaseline}|1|@rebaseline:rebuilt")));
+        ReflectionTestUtils.setField(service, "auditEvents", events);
+
+        assertThatThrownBy(() -> service.backfillExternalBaselineScope(1L))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("error.cdc.external.scopeNotEligible");
+        verify(positionStore, never()).backfillExternalBaselineScope(anyLong(), any());
+    }
+
+    @Test
+    void adoptionRejectsAGtidOlderThanTheSourceGtidPurged() throws SQLException {
+        Project project = project();
+        project.setSyncConfig("{\"captureStrategy\":\"BINLOG_CDC\"}");
+        source(DatabaseType.MYSQL);
+        SyncConfig config = new SyncConfig();
+        config.setTables(new java.util.LinkedHashSet<>(List.of("orders")));
+        when(contextFactory.parseConfig(project)).thenReturn(config);
+        Connection conn = org.mockito.Mockito.mock(Connection.class);
+        java.sql.Statement st = org.mockito.Mockito.mock(java.sql.Statement.class);
+        when(dataSourceManager.getConnection(any())).thenReturn(conn);
+        when(conn.createStatement()).thenReturn(st);
+        when(st.executeQuery(anyString())).thenAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            java.sql.ResultSet rs = org.mockito.Mockito.mock(java.sql.ResultSet.class);
+            if (sql.contains("SHOW BINARY LOGS")) {
+                when(rs.next()).thenReturn(true, false);
+                when(rs.getString(1)).thenReturn("mysql-bin.000123");
+                when(rs.getLong(2)).thenReturn(4096L);
+            } else if (sql.contains("gtid_executed")) {
+                when(rs.next()).thenReturn(true, false);
+                when(rs.getString(1)).thenReturn(
+                        "3E11FA47-71CA-11E1-9E33-C80AA9429562:1-200");
+            } else if (sql.contains("gtid_purged")) {
+                when(rs.next()).thenReturn(true, false);
+                when(rs.getString(1)).thenReturn(
+                        "3E11FA47-71CA-11E1-9E33-C80AA9429562:1-100");
+            }
+            return rs;
+        });
+
+        assertThatThrownBy(() -> service.adoptExternalBaseline(1L, "mysql-bin.000123",
+                2048L, "3E11FA47-71CA-11E1-9E33-C80AA9429562:101-150", null, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.cdc.external.gtidPurged");
+        verify(positionStore, never()).adoptExternalBaseline(anyLong(), any(), any(), any(),
+                any(), any(), any(), any());
+        verify(stateWriter, never()).resetProject(1L);
+    }
+
+    @Test
+    void adoptionAcceptsAGtidThatCoversTheSourceGtidPurged() throws SQLException {
+        Project project = project();
+        project.setSyncConfig("{\"captureStrategy\":\"BINLOG_CDC\"}");
+        source(DatabaseType.MYSQL);
+        SyncConfig config = new SyncConfig();
+        config.setTables(new java.util.LinkedHashSet<>(List.of("orders")));
+        when(contextFactory.parseConfig(project)).thenReturn(config);
+        when(clientFactory.serverIdFor(1L)).thenReturn(612001L);
+        Connection conn = org.mockito.Mockito.mock(Connection.class);
+        java.sql.Statement st = org.mockito.Mockito.mock(java.sql.Statement.class);
+        when(dataSourceManager.getConnection(any())).thenReturn(conn);
+        when(conn.createStatement()).thenReturn(st);
+        when(st.executeQuery(anyString())).thenAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            java.sql.ResultSet rs = org.mockito.Mockito.mock(java.sql.ResultSet.class);
+            if (sql.contains("SHOW BINARY LOGS")) {
+                when(rs.next()).thenReturn(true, false);
+                when(rs.getString(1)).thenReturn("mysql-bin.000123");
+                when(rs.getLong(2)).thenReturn(4096L);
+            } else if (sql.contains("gtid_executed")) {
+                when(rs.next()).thenReturn(true, false);
+                when(rs.getString(1)).thenReturn(
+                        "3E11FA47-71CA-11E1-9E33-C80AA9429562:1-200");
+            } else if (sql.contains("gtid_purged")) {
+                when(rs.next()).thenReturn(true, false);
+                when(rs.getString(1)).thenReturn(
+                        "3E11FA47-71CA-11E1-9E33-C80AA9429562:1-100");
+            }
+            return rs;
+        });
+
+        service.adoptExternalBaseline(1L, "mysql-bin.000123", 2048L,
+                "3E11FA47-71CA-11E1-9E33-C80AA9429562:1-150", null, null);
+
+        verify(positionStore).adoptExternalBaseline(1L, "mysql-bin.000123", 2048L,
+                "3E11FA47-71CA-11E1-9E33-C80AA9429562:1-150", 612001L, null, null,
+                Set.of("orders"));
+    }
+
+    @Test
     void adoptionRefusesAFileTheSourceDoesNotList() throws SQLException {
         Project project = project();
         project.setSyncConfig("{\"captureStrategy\":\"BINLOG_CDC\"}");
@@ -826,16 +929,94 @@ class CdcOperationsServiceTest {
     }
 
     @Test
-    void adoptionAcceptsAPostgresLsn() {
+    void adoptionAcceptsAPostgresLsn() throws SQLException {
         Project project = project();
         project.setSyncConfig("{\"captureStrategy\":\"PG_LOGICAL_CDC\"}");
         source(DatabaseType.POSTGRESQL);
         when(contextFactory.parseConfig(project)).thenReturn(new SyncConfig());
+        stubPgCurrentLsn("0/16B6C60");
 
         service.adoptExternalBaseline(1L, null, null, null, " 0/16B6C50 ", null);
 
         verify(positionStore).adoptExternalBaseline(1L, null, null, null, null,
                 "0/16B6C50", null, Set.of(CdcPosition.EXTERNAL_ALL_TABLES));
+    }
+
+    @Test
+    void adoptionRejectsAPostgresLsnAheadOfTheSourceWal() throws SQLException {
+        Project project = project();
+        project.setSyncConfig("{\"captureStrategy\":\"PG_LOGICAL_CDC\"}");
+        source(DatabaseType.POSTGRESQL);
+        when(contextFactory.parseConfig(project)).thenReturn(new SyncConfig());
+        stubPgCurrentLsn("0/16B6C40");
+
+        assertThatThrownBy(() -> service.adoptExternalBaseline(1L, null, null, null,
+                "0/16B6C50", null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.cdc.external.pgLsnFuture");
+        verify(positionStore, never()).adoptExternalBaseline(anyLong(), any(), any(), any(),
+                any(), any(), any(), any());
+        verify(stateWriter, never()).resetProject(1L);
+    }
+
+    private void stubPgCurrentLsn(String current) throws SQLException {
+        Connection conn = org.mockito.Mockito.mock(Connection.class);
+        java.sql.Statement st = org.mockito.Mockito.mock(java.sql.Statement.class);
+        when(dataSourceManager.getConnection(any())).thenReturn(conn);
+        when(conn.createStatement()).thenReturn(st);
+        when(st.executeQuery(anyString())).thenAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            java.sql.ResultSet rs = org.mockito.Mockito.mock(java.sql.ResultSet.class);
+            if (sql.contains("pg_type")) {
+                when(rs.next()).thenReturn(true);
+                when(rs.getLong(1)).thenReturn(1L);
+            } else if (sql.contains("pg_current_wal_lsn")
+                    || sql.contains("pg_current_xlog_location")) {
+                when(rs.next()).thenReturn(true);
+                when(rs.getString(1)).thenReturn(current);
+            } else {
+                when(rs.next()).thenReturn(false);
+            }
+            return rs;
+        });
+    }
+
+    @Test
+    void adoptionAcceptsADmScnUpToTheOnlineRedoLsn() throws SQLException {
+        Project project = project();
+        project.setSyncConfig("{\"captureStrategy\":\"LOGMINER_CDC\"}");
+        source(DatabaseType.DM);
+        when(contextFactory.parseConfig(project)).thenReturn(new SyncConfig());
+        Connection conn = org.mockito.Mockito.mock(Connection.class);
+        java.sql.Statement st = org.mockito.Mockito.mock(java.sql.Statement.class);
+        when(dataSourceManager.getConnection(any())).thenReturn(conn);
+        when(conn.createStatement()).thenReturn(st);
+        when(st.executeQuery(anyString())).thenAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            if (sql.contains("CURRENT_SCN")) {
+                throw new SQLException("invalid column CURRENT_SCN");
+            }
+            java.sql.ResultSet rs = org.mockito.Mockito.mock(java.sql.ResultSet.class);
+            if (sql.contains("V$RLOGFILE")) {
+                when(rs.next()).thenReturn(true, false);
+            } else if (sql.contains("MIN(FIRST_CHANGE#)")) {
+                when(rs.next()).thenReturn(true, false);
+                when(rs.getLong(1)).thenReturn(100L);
+            } else if (sql.contains("MAX(NEXT_CHANGE#)")) {
+                // Archive high-water lags the online redo: 800 is valid (online = 900).
+                when(rs.next()).thenReturn(true, false);
+                when(rs.getLong(1)).thenReturn(500L);
+            } else if (sql.contains("MAX(FILE_LSN)")) {
+                when(rs.next()).thenReturn(true, false);
+                when(rs.getLong(1)).thenReturn(900L);
+            }
+            return rs;
+        });
+
+        service.adoptExternalBaseline(1L, null, null, null, null, 800L);
+
+        verify(positionStore).adoptExternalBaseline(1L, null, null, null, null, null,
+                800L, Set.of(CdcPosition.EXTERNAL_ALL_TABLES));
     }
 
     @Test
@@ -853,6 +1034,16 @@ class CdcOperationsServiceTest {
                 .thenReturn(rs);
         when(rs.next()).thenReturn(true, false);
         when(rs.getString(1)).thenReturn("ORDERS");
+        when(rs.getString(2)).thenReturn("dbo_ORDERS");
+        when(rs.getString(3)).thenReturn("0x0000002a43d7e1a00000");
+        java.sql.PreparedStatement minPs = org.mockito.Mockito.mock(
+                java.sql.PreparedStatement.class);
+        when(conn.prepareStatement(org.mockito.ArgumentMatchers.contains("fn_cdc_get_min_lsn")))
+                .thenReturn(minPs);
+        java.sql.ResultSet min = org.mockito.Mockito.mock(java.sql.ResultSet.class);
+        when(minPs.executeQuery()).thenReturn(min);
+        when(min.next()).thenReturn(true);
+        when(min.getString(1)).thenReturn("0x0000002a43d7e1a00000");
         java.sql.ResultSet max = org.mockito.Mockito.mock(java.sql.ResultSet.class);
         when(st.executeQuery(org.mockito.ArgumentMatchers.contains("fn_cdc_get_max_lsn")))
                 .thenReturn(max);
@@ -863,6 +1054,68 @@ class CdcOperationsServiceTest {
 
         verify(positionStore).adoptExternalBaseline(1L, null, null, null, null,
                 "0x0000002a43d7e1a50030", null, Set.of(CdcPosition.EXTERNAL_ALL_TABLES));
+    }
+
+    @Test
+    void adoptionRejectsASqlServerCaptureInstanceCreatedAfterTheDumpPosition()
+            throws SQLException {
+        Project project = project();
+        project.setSyncConfig("{\"captureStrategy\":\"SQLSERVER_CDC\"}");
+        source(DatabaseType.SQLSERVER);
+        when(contextFactory.parseConfig(project)).thenReturn(new SyncConfig());
+        Connection conn = org.mockito.Mockito.mock(Connection.class);
+        java.sql.Statement st = org.mockito.Mockito.mock(java.sql.Statement.class);
+        java.sql.ResultSet rs = org.mockito.Mockito.mock(java.sql.ResultSet.class);
+        when(dataSourceManager.getConnection(any())).thenReturn(conn);
+        when(conn.createStatement()).thenReturn(st);
+        when(st.executeQuery(org.mockito.ArgumentMatchers.contains("cdc.change_tables")))
+                .thenReturn(rs);
+        when(rs.next()).thenReturn(true, false);
+        when(rs.getString(1)).thenReturn("ORDERS");
+        when(rs.getString(2)).thenReturn("dbo_ORDERS");
+        when(rs.getString(3)).thenReturn("0x0000002a43d7e1a50040");
+
+        assertThatThrownBy(() -> service.adoptExternalBaseline(1L, null, null, null,
+                "0000002A43D7E1A50030", null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.cdc.external.sqlserverCaptureNotAtPosition");
+        verify(positionStore, never()).adoptExternalBaseline(anyLong(), any(), any(), any(),
+                any(), any(), any(), any());
+    }
+
+    @Test
+    void adoptionRejectsASqlServerLsnOlderThanTheCapturedChanges() throws SQLException {
+        Project project = project();
+        project.setSyncConfig("{\"captureStrategy\":\"SQLSERVER_CDC\"}");
+        source(DatabaseType.SQLSERVER);
+        when(contextFactory.parseConfig(project)).thenReturn(new SyncConfig());
+        Connection conn = org.mockito.Mockito.mock(Connection.class);
+        java.sql.Statement st = org.mockito.Mockito.mock(java.sql.Statement.class);
+        java.sql.ResultSet rs = org.mockito.Mockito.mock(java.sql.ResultSet.class);
+        when(dataSourceManager.getConnection(any())).thenReturn(conn);
+        when(conn.createStatement()).thenReturn(st);
+        when(st.executeQuery(org.mockito.ArgumentMatchers.contains("cdc.change_tables")))
+                .thenReturn(rs);
+        when(rs.next()).thenReturn(true, false);
+        when(rs.getString(1)).thenReturn("ORDERS");
+        when(rs.getString(2)).thenReturn("dbo_ORDERS");
+        when(rs.getString(3)).thenReturn("0x0000002a43d7e1a00000");
+        java.sql.PreparedStatement minPs = org.mockito.Mockito.mock(
+                java.sql.PreparedStatement.class);
+        when(conn.prepareStatement(org.mockito.ArgumentMatchers.contains("fn_cdc_get_min_lsn")))
+                .thenReturn(minPs);
+        java.sql.ResultSet min = org.mockito.Mockito.mock(java.sql.ResultSet.class);
+        when(minPs.executeQuery()).thenReturn(min);
+        when(min.next()).thenReturn(true);
+        when(min.getString(1)).thenReturn("0x0000002a43d7e1a50040");
+
+        assertThatThrownBy(() -> service.adoptExternalBaseline(1L, null, null, null,
+                "0000002A43D7E1A50030", null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.cdc.external.sqlserverLsnPurged");
+        verify(positionStore, never()).adoptExternalBaseline(anyLong(), any(), any(), any(),
+                any(), any(), any(), any());
+        verify(stateWriter, never()).resetProject(1L);
     }
 
     @Test

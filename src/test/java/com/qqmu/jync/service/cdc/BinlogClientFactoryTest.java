@@ -103,4 +103,66 @@ class BinlogClientFactoryTest {
     void anExplicitPortWinsOverTheTypeDefault() {
         assertThat(BinlogClientFactory.resolvePort(mysqlSource())).isEqualTo(3307);
     }
+
+    @Test
+    void customJdbcUrlEndpointOverridesHostAndPortFields() {
+        DatabaseConfig source = mysqlSource();
+        source.setCustomUrl("jdbc:mysql://rds.example.com:13306/app?useSSL=true");
+        source.setHost("other-host");
+        source.setPort(3307);
+
+        BinlogClientFactory.Endpoint endpoint = BinlogClientFactory.endpointFor(source);
+        assertThat(endpoint.host()).isEqualTo("rds.example.com");
+        assertThat(endpoint.port()).isEqualTo(13306);
+
+        source.setCustomUrl("jdbc:mysql://user:pass@rds.example.com/app");
+        endpoint = BinlogClientFactory.endpointFor(source);
+        assertThat(endpoint.host()).isEqualTo("rds.example.com");
+        assertThat(endpoint.port()).isEqualTo(DatabaseType.MYSQL.getDefaultPort());
+
+        source.setCustomUrl("jdbc:mysql://[2001:db8::1]:3307/app");
+        endpoint = BinlogClientFactory.endpointFor(source);
+        assertThat(endpoint.host()).isEqualTo("2001:db8::1");
+        assertThat(endpoint.port()).isEqualTo(3307);
+
+        source.setCustomUrl("jdbc:mysql:loadbalance://h1:3306,h2:3306/app");
+        endpoint = BinlogClientFactory.endpointFor(source);
+        assertThat(endpoint.host()).isEqualTo("other-host");
+        assertThat(endpoint.port()).isEqualTo(3307);
+    }
+
+    @Test
+    void binlogConnectionMirrorsJdbcTlsParameters() {
+        DatabaseConfig source = mysqlSource();
+        assertThat(factory.createClient(source, 1L, null).getSSLMode())
+                .isEqualTo(com.github.shyiko.mysql.binlog.network.SSLMode.DISABLED);
+
+        source.setExtraParams("useSSL=true&requireSSL=true");
+        assertThat(factory.createClient(source, 1L, null).getSSLMode())
+                .isEqualTo(com.github.shyiko.mysql.binlog.network.SSLMode.REQUIRED);
+
+        source.setExtraParams("useSSL=true&verifyServerCertificate=true");
+        assertThat(factory.createClient(source, 1L, null).getSSLMode())
+                .isEqualTo(com.github.shyiko.mysql.binlog.network.SSLMode.VERIFY_CA);
+
+        // Connector/J maps useSSL=true alone to PREFERRED (use TLS when the server offers
+        // it, fall back plaintext otherwise), not REQUIRED.
+        source.setExtraParams("useSSL=true");
+        assertThat(factory.createClient(source, 1L, null).getSSLMode())
+                .isEqualTo(com.github.shyiko.mysql.binlog.network.SSLMode.PREFERRED);
+        source.setCustomUrl("jdbc:mysql://db.example.com:3307/app");
+        source.setExtraParams(null);
+        assertThat(factory.createClient(source, 1L, null).getSSLMode())
+                .isEqualTo(com.github.shyiko.mysql.binlog.network.SSLMode.PREFERRED);
+
+        source.setCustomUrl(null);
+        source.setExtraParams("sslMode=VERIFY_IDENTITY");
+        assertThat(factory.createClient(source, 1L, null).getSSLMode())
+                .isEqualTo(com.github.shyiko.mysql.binlog.network.SSLMode.VERIFY_IDENTITY);
+
+        source.setCustomUrl("jdbc:mysql://db.example.com:3307/app?useSSL=true");
+        source.setExtraParams("useSSL=false");
+        assertThat(factory.createClient(source, 1L, null).getSSLMode())
+                .isEqualTo(com.github.shyiko.mysql.binlog.network.SSLMode.DISABLED);
+    }
 }

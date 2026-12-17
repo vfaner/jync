@@ -1,26 +1,38 @@
-# Jync v2.7.5 · IoTDB 接入、CDC 按表过滤与中文提示完善
+# Jync v2.7.5 · IoTDB 接入、ETL 工作流与 CDC 加固
 
 ## 本版概要
 
-本版新增 Apache IoTDB 源库接入，重点优化“只同步部分表”时的 CDC 过滤与追平速度，并统一完善中文提示展示。
+本版新增 IoTDB 源库与 ETL 工作流 API 节点，并加固 MySQL / PG / 金仓 / 达梦 CDC。
 
 ## 新增
 
-- **Apache IoTDB 源库**：支持 2.0 表模型作为实时同步源（轮询 / 全表比对）和 ETL 源，按 `TIME + TAG` 复合主键读取，支持基线空 TAG 校验、类型映射与元数据批量读取。
-- **中文提示完善**：PostgreSQL / 金仓、SQL Server、Oracle / 达梦、崖山 YStream 的前置检查失败详情均已中文化；统一整理超时、连接回收、GaussDB 批量模式、空间不足、唯一约束冲突等排查建议，中英文界面分别显示；MySQL binlog 策略卡片补充“实例级 binlog”和事务压缩说明。
+- **Apache IoTDB 源库**：支持 2.0 表模型作为实时同步源和 ETL 源。
+- **ETL 工作流增强**：新增支持模板变量、加密请求头、超时取消和 URL 校验的 API / HTTP 节点，并支持自定义节点名称。
+- **工作流安全开关**：系统设置可全局关闭 HTTP 请求与 SQL 回写节点。
+- **中文提示完善**：补齐各引擎前置检查失败详情与常见错误排查建议。
 
 ## 优化
 
-- **CDC 按表过滤与提速**：MySQL binlog 在反序列化阶段直接跳过未勾选表行事件，并复用压缩事务解析器、缓存表绑定；PostgreSQL `test_decoding`、Oracle / 达梦 LogMiner、YStream 同样在客户端提前过滤。新增勾选表采用定向补基线，减少无谓解码、内存占用和追平时间。
-- **全量与读取热路径**：优化 CDC 行映射、pgoutput 解析、全量批量写入、表预览主键读取、Oracle 注释预加载、仪表盘资源采集缓存和元数据快照计算。
+- **CDC 按表过滤**：在反序列化或解码前过滤 MySQL、PG、金仓、达梦和 YStream 的未选表事件。
+- **MySQL CDC 热路径**：采用行映射直填、仅解码主键和压缩事务流式解析。
+- **按表基线**：新增勾选表只做定向补基线。
+- **全量与读取优化**：优化全量批量写入、表预览、Oracle 注释预加载、仪表盘采集和元数据快照。
+- **序列对齐**：支持识别默认值 `nextval` 引用的跨 schema 序列。
+- **工作流画布**：支持亮暗主题、点阵缩放和可搜索连接选择器。
 
 ## 修复
 
-- 修复外部基线通配范围及 MySQL 未知字符集/排序规则回退问题。
+- **外部基线**：补齐 MySQL GTID、PG 未来 LSN、SQL Server 保留范围与捕获实例时间、达梦 SCN 上界校验，并完善验证重跑与配置恢复。
+- **MySQL binlog**：修复非事务表 COMMIT、DDL / 管理语句位点、Savepoint 预算和自动同步新表识别问题。
+- **MySQL 连接**：binlog 连接跟随自定义 JDBC URL 的主机端口和 TLS 参数。
+- **达梦 CDC**：修复无归档锚点、DDL owner、BIT 字面量和探测权限问题。
+- **达梦源库与类型**：支持触发器自增、小写对象、过程 / 函数读取，并保留 BIT / TIME / NVARCHAR 与 CHAR / NCHAR 语义。
+- **工作流与页面**：修复 Thymeleaf 内联模板解析、字符截断、外部基线通配范围和 MySQL 未知字符集回退问题。
 
 ## 升级
 
 - 无需改表。
-- IoTDB 需自备 `iotdb-jdbc-2.0.10-jar-with-dependencies.jar`，服务端 `timestamp_precision` 须为 `ms`。
-- MySQL 8.0.20+ 可开启 `binlog_transaction_compression=ON` 降低传输量；PostgreSQL / 金仓建议给复制账号补齐 publication 权限以使用服务端按表过滤。
-- jar：备份 `data/` 后替换 `jync.jar` 重启；容器：拉取 `vfaner/jync:2.7.5` 或 `latest` 后重建。
+- IoTDB 需自备 JDBC 驱动并确保服务端 `timestamp_precision` 为 `ms`。
+- MySQL 8.0.20+ 可开启 `binlog_transaction_compression=ON` 降低传输量。
+- RDS / Aurora 强制 TLS 时在连接参数或自定义 URL 配置 `useSSL=true` 或 `sslMode=REQUIRED`。
+- jar 备份 `data/` 后替换 `jync.jar` 重启，容器拉取 `vfaner/jync:2.7.5` 或 `latest` 后重建。

@@ -1181,29 +1181,105 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     }
 
     private static boolean probeSyslogicalOutput(Connection conn) {
-        String slotName = "jync_probe_sys_" + Long.toHexString(System.nanoTime());
+        String suffix = Long.toHexString(System.nanoTime());
+        String slotName = "jync_probe_sys_" + suffix;
         if (!isSafeSlotName(slotName)) {
             slotName = "jync_probe_sys_" + System.currentTimeMillis();
         }
-        try (Statement st = conn.createStatement()) {
-            st.execute("SELECT pg_create_logical_replication_slot('" + slotName
-                    + "', '" + PLUGIN_SYSLOGICAL_OUTPUT + "')");
-            try {
-                st.execute("SELECT pg_drop_replication_slot('" + slotName + "')");
-            } catch (SQLException dropFailure) {
-                log.warn("Kingbase probe slot {} LEAKED (drop failed: {}) — drop it manually"
-                        + " with: SELECT pg_drop_replication_slot('{}')",
-                        slotName, dropFailure.getMessage(), slotName);
+        String pubName = "jync_probe_syspub_" + suffix;
+        if (!isSafeSlotName(pubName)) {
+            pubName = "jync_probe_syspub_" + System.currentTimeMillis();
+        }
+        boolean slotCreated = false;
+        boolean pubCreated = false;
+        try {
+            try (Statement st = conn.createStatement()) {
+                // Mirror the real runtime path: syslogical_output's binary peek is issued
+                // with a publication, and choosing it without CREATE PUBLICATION permission
+                // used to pass this probe and then fail the baseline. Test the actual
+                // statement before committing the project to the binary plugin.
+                st.execute("CREATE PUBLICATION " + quotePgIdentifier(pubName));
+                pubCreated = true;
+            } catch (SQLException | RuntimeException e) {
+                // test_decoding needs no publication, so a publication permission/DDL
+                // failure is exactly the case auto-resolution should fall back on.
+                log.debug("Kingbase syslogical_output probe publication failed: {}",
+                        e.getMessage());
+                return false;
             }
-            return true;
-        } catch (SQLException | RuntimeException e) {
-            log.debug("Kingbase syslogical_output probe failed: {}", e.getMessage());
-            // Only a genuinely missing/unsupported plugin means "fall back to
-            // test_decoding". Other failures (all replication slots in use, permission
-            // denied, transient connection trouble) must keep syslogical_output so the real
-            // slot creation below reports the actionable error instead of blaming a plugin
-            // that may be the only one this KingbaseES kernel ships.
-            return !isMissingPluginError(e);
+            try (Statement st = conn.createStatement()) {
+                st.execute("SELECT pg_create_logical_replication_slot('" + slotName
+                        + "', '" + PLUGIN_SYSLOGICAL_OUTPUT + "')");
+                slotCreated = true;
+            } catch (SQLException | RuntimeException e) {
+                log.debug("Kingbase syslogical_output probe failed: {}", e.getMessage());
+                // Only a genuinely missing/unsupported plugin means "fall back to
+                // test_decoding". Other failures (all replication slots in use, permission
+                // denied, transient connection trouble) must keep syslogical_output so the
+                // real slot creation below reports the actionable error instead of blaming
+                // a plugin that may be the only one this KingbaseES kernel ships.
+                return !isMissingPluginError(e);
+            }
+            try {
+                try (PreparedStatement peek = conn.prepareStatement(BINARY_PEEK_SQL)) {
+                    peek.setString(1, slotName);
+                    peek.setLong(2, 1);
+                    peek.setString(3, pubName);
+                    try (ResultSet rs = peek.executeQuery()) {
+                        while (rs.next()) {
+                            rs.getBytes(2);
+                        }
+                    }
+                }
+                try (Statement st = conn.createStatement()) {
+                    dropProbeSlot(st, slotName);
+                    slotCreated = false;
+                    st.execute("DROP PUBLICATION IF EXISTS " + quotePgIdentifier(pubName));
+                    pubCreated = false;
+                }
+                return true;
+            } catch (SQLException | RuntimeException e) {
+                log.debug("Kingbase syslogical_output probe binary peek failed: {}",
+                        e.getMessage());
+                // The slot was created, so the plugin exists; the binary peek/publication
+                // path itself is unusable here (for example a kernel with syslogical_output
+                // but without the binary-changes function). test_decoding is the safe
+                // fallback; cleanup runs in the finally below.
+                return false;
+            }
+        } finally {
+            if (slotCreated || pubCreated) {
+                try (Statement st = conn.createStatement()) {
+                    if (slotCreated) {
+                        try {
+                            dropProbeSlot(st, slotName);
+                        } catch (SQLException | RuntimeException ignored) {
+                            // The leak warning from dropProbeSlot already names the slot.
+                        }
+                    }
+                    if (pubCreated) {
+                        try {
+                            st.execute("DROP PUBLICATION IF EXISTS "
+                                    + quotePgIdentifier(pubName));
+                        } catch (SQLException | RuntimeException ignored) {
+                            // Empty probe publication; orphan cleanup is harmless.
+                        }
+                    }
+                } catch (SQLException | RuntimeException ignored) {
+                    // The original probe result is what the caller acts on.
+                }
+            }
+        }
+    }
+
+    private static void dropProbeSlot(Statement st, String slotName) throws SQLException {
+        try {
+            st.execute("SELECT pg_drop_replication_slot('" + slotName + "')");
+        } catch (SQLException dropFailure) {
+            log.warn("Kingbase probe slot {} LEAKED (drop failed: {}) — drop it manually"
+                    + " with: SELECT pg_drop_replication_slot('{}')",
+                    slotName, dropFailure.getMessage(), slotName);
+            throw dropFailure;
         }
     }
 

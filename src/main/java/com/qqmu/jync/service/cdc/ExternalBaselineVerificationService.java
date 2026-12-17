@@ -60,6 +60,8 @@ public class ExternalBaselineVerificationService {
     private final CdcPositionRepository positionRepository;
     private final ChangeLogRepository changeLogRepository;
     private final Set<Long> active = ConcurrentHashMap.newKeySet();
+    /** A request that arrived while a check was running (re-adoption / manual retry). */
+    private final Set<Long> pendingRerun = ConcurrentHashMap.newKeySet();
     private final ExecutorService executor = Executors.newFixedThreadPool(1, runnable -> {
         Thread thread = new Thread(runnable, "jync-baseline-verify");
         thread.setDaemon(true);
@@ -80,9 +82,14 @@ public class ExternalBaselineVerificationService {
         this.changeLogRepository = changeLogRepository;
     }
 
-    /** Starts the check unless one is already queued/running for this project. */
+    /**
+     * Starts the check. A request arriving while one is already queued/running (a second
+     * adoption or a manual retry) is remembered and runs once the active check exits,
+     * instead of being silently dropped and leaving the new baseline unverified.
+     */
     public void verifyAsync(Long projectId) {
         if (!active.add(projectId)) {
+            pendingRerun.add(projectId);
             return;
         }
         try {
@@ -120,10 +127,14 @@ public class ExternalBaselineVerificationService {
                     }
                 } finally {
                     active.remove(projectId);
+                    if (pendingRerun.remove(projectId)) {
+                        verifyAsync(projectId);
+                    }
                 }
             });
         } catch (RejectedExecutionException e) {
             active.remove(projectId);
+            pendingRerun.remove(projectId);
             finish(projectId, CdcPosition.VERIFY_ERROR, 1,
                     "verification executor refused the job", null);
         }

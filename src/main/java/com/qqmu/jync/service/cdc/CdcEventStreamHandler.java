@@ -262,7 +262,8 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
      */
     private final Deque<BinlogSavepoint> savepoints = new ArrayDeque<>();
 
-    private record BinlogSavepoint(String name, Map<String, TableChange> snapshot) {
+    private record BinlogSavepoint(String name, Map<String, TableChange> snapshot,
+                                   int heldRows) {
     }
 
     private String currentFile;
@@ -826,8 +827,36 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             return;
         }
         String upper = normalized.toUpperCase(Locale.ROOT);
-        if ("BEGIN".equals(upper) || "COMMIT".equals(upper) || "ROLLBACK".equals(upper)) {
+        if ("BEGIN".equals(upper)) {
             return; // transaction control, not DDL: the buffer stays
+        }
+        if ("COMMIT".equals(upper)) {
+            // Non-transactional tables (MyISAM/MEMORY) write row events and close the
+            // transaction with a Query("COMMIT"), not an XID (measured on MySQL 8.0.46:
+            // GTID, BEGIN, TABLE_MAP, WRITE_ROWS, COMMIT). Ignoring it left those rows
+            // buffered until an unrelated InnoDB XID, or discarded them at the next DDL;
+            // an idle stream never applied them at all.
+            onCommitQuery(header);
+            return;
+        }
+        if ("ROLLBACK".equals(upper)) {
+            // MySQL does not log rolled-back InnoDB transactions; if a standalone ROLLBACK
+            // query does appear, its rows are not committed and must not leak into the next
+            // transaction's buffer. Never clear a prepared XA branch's rows.
+            if (xaPrepared) {
+                if (trackedRowsWhilePrepared) {
+                    throw xaOrderingFailure("a transaction rolled back on tracked tables while"
+                            + " branch " + describeBranch() + " was prepared; the buffer can no"
+                            + " longer tell its rows from the branch's");
+                }
+                return;
+            }
+            clearBuffer();
+            if (xaBranchOpen) {
+                xaBranchOpen = false;
+                trackedRowsWhilePrepared = false;
+            }
+            return;
         }
         if (upper.startsWith("XA ROLLBACK")) {
             // 事务已被源端回滚:它的行事件在 XA PREPARE 时刻已写入 binlog 并进了
@@ -888,9 +917,13 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         if (!CdcDdlStatements.changesTableStructure(normalized)) {
             // GRANT / REVOKE / ANALYZE / FLUSH / account management: written to the binlog
             // as statements, but no tracked table's structure changed — no task, and the
-            // open transaction's buffered rows stay.
+            // open transaction's buffered rows stay. They are autocommit statements with no
+            // following XID, so advance past them when nothing is buffered; otherwise an
+            // idle stream that only saw administrative statements stays on an old binlog
+            // file the source may purge.
             log.debug("Ignoring non-structural statement in CDC stream (database {}): {}",
                     data.getDatabase(), normalized);
+            advancePastAutonomousDdl(header);
             return;
         }
         // The binlog is server-wide: another schema's DDL arrives on this stream too. It
@@ -906,6 +939,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         if (owningSchema != null && !owningSchema.equalsIgnoreCase(sourceSchema)) {
             log.debug("Ignoring DDL of schema {} in the CDC stream of {}: {}",
                     owningSchema, sourceSchema, normalized);
+            advancePastAutonomousDdl(header);
             return;
         }
         // Same for a table this project does not sync. Only a shape that names exactly one
@@ -930,6 +964,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             // table it names is covered by its baseline floor; one unanchored selected table
             // keeps the statement in the normal path.
             log.debug("Ignoring pre-baseline DDL for {}: {}", namedTables, normalized);
+            advancePastAutonomousDdl(header);
             return;
         }
         String singleTable = CdcDdlTaskService.exclusivelyNamedTable(normalized);
@@ -939,14 +974,14 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             // and invalidates every binding for nothing.
             log.debug("Ignoring unsupported DDL shape in CDC stream (database {}): {}",
                     data.getDatabase(), normalized);
+            advancePastAutonomousDdl(header);
             return;
         }
         if (!anySelectedNamedTable) {
             // A newly created table is the one DDL an auto-sync project must not ignore.
             // The consumer disconnects and reconciles; a failure in this side channel must
             // never stop the stream. DROP/RENAME of unsynced tables stay ignored.
-            if (singleTable != null && normalized.stripLeading()
-                    .toUpperCase(java.util.Locale.ROOT).startsWith("CREATE TABLE")) {
+            if (singleTable != null && CdcDdlStatements.isCreateTable(normalized)) {
                 try {
                     long createdPosition = header.getNextPosition() > 0
                             ? header.getNextPosition() : lastNextPosition;
@@ -959,6 +994,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                             singleTable, e.toString());
                 }
             }
+            advancePastAutonomousDdl(header);
             log.debug("Ignoring DDL for unsynced tables {}: {}", namedTables, normalized);
             return;
         }
@@ -984,6 +1020,51 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         }
         supplier.invalidate(null, null);
         clearBuffer();
+        advancePastAutonomousDdl(header);
+    }
+
+    /**
+     * MySQL logs an autonomous DDL statement (CREATE TABLE, ALTER TABLE, DROP TABLE, ...)
+     * as a GTID + Query pair with NO XID event after it. The persisted position otherwise
+     * stays at the previous transaction until some later DML commits, leaving an idle
+     * project on an old binlog file that the source can purge; the next restart would then
+     * report PURGED although no row was lost. Advancing past the DDL here is loss-free: the
+     * statement itself is handled above (or is ignored as out of scope), and a structural
+     * DDL always commits any open MySQL transaction first. Only advance when nothing is
+     * buffered and no XA branch is pending — a guard against unusual binlog shapes where
+     * a query appears inside a still-open transaction.
+     */
+    private void advancePastAutonomousDdl(EventHeaderV4 header) {
+        if (xaPrepared || xaBranchOpen || !buffered.isEmpty()) {
+            return;
+        }
+        long position = header.getNextPosition() > 0 ? header.getNextPosition() : lastNextPosition;
+        if (position <= 0) {
+            return;
+        }
+        emptyTransactionSink.accept(new CdcPositionMark(currentFile, position,
+                gtidSetSupplier.get()));
+    }
+
+    /**
+     * Transaction boundary delivered as a Query("COMMIT") event instead of an XID — the
+     * shape MySQL writes for non-transactional tables. Same XA safety rule as {@link #onXid}.
+     */
+    private void onCommitQuery(EventHeaderV4 header) {
+        long pos = header.getNextPosition() > 0 ? header.getNextPosition() : lastNextPosition;
+        if (xaPrepared) {
+            if (trackedRowsWhilePrepared) {
+                throw xaOrderingFailure("a transaction committed on tracked tables while"
+                        + " branch " + describeBranch() + " was prepared; the buffer can no"
+                        + " longer tell its rows from the branch's");
+            }
+            return;
+        }
+        flushTransaction(pos);
+        if (xaBranchOpen) {
+            xaBranchOpen = false;
+            trackedRowsWhilePrepared = false;
+        }
     }
 
     /** Contract 7: one XID = one sink call = one position mark; empty buffers never flush. */
@@ -1314,11 +1395,23 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         }
         int heldRows = bufferedRowCount();
         Map<String, TableChange> snapshot = snapshotBuffer();
-        // Saving the same name replaces the earlier savepoint; the snapshot copies still
-        // count toward the transaction budget so a savepoint-per-row source cannot OOM.
+        // Saving the same name replaces the earlier savepoint; release its duplicate-entry
+        // charge before charging the replacement so repeated SAVE/RELEASE cycles do not
+        // accumulate phantom rows against the transaction budget. The copies still count
+        // while held, so a savepoint-per-row source cannot OOM.
+        List<BinlogSavepoint> replaced = new ArrayList<>();
+        savepoints.removeIf(savepoint -> {
+            if (savepoint.name().equals(name)) {
+                replaced.add(savepoint);
+                return true;
+            }
+            return false;
+        });
+        for (BinlogSavepoint old : replaced) {
+            budget.releaseSavepointSnapshot(old.heldRows());
+        }
         budget.addSavepointSnapshot(heldRows);
-        savepoints.removeIf(savepoint -> savepoint.name().equals(name));
-        savepoints.push(new BinlogSavepoint(name, snapshot));
+        savepoints.push(new BinlogSavepoint(name, snapshot, heldRows));
     }
 
     private void releaseSqlSavepoint(String name) {
@@ -1328,6 +1421,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         // RELEASE drops the named savepoint and every savepoint created after it.
         while (!savepoints.isEmpty()) {
             BinlogSavepoint removed = savepoints.pop();
+            budget.releaseSavepointSnapshot(removed.heldRows());
             if (removed.name().equals(name)) {
                 return;
             }
@@ -1339,7 +1433,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             return;
         }
         while (!savepoints.isEmpty() && !savepoints.peek().name().equals(name)) {
-            savepoints.pop();
+            budget.releaseSavepointSnapshot(savepoints.pop().heldRows());
         }
         BinlogSavepoint target = savepoints.peek();
         if (target == null) {
