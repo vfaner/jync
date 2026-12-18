@@ -68,6 +68,8 @@ import com.qqmu.jync.repository.SyncProgressRepository;
 import com.qqmu.jync.repository.TaskMetricSampleRepository;
 import com.qqmu.jync.service.cdc.CdcConsumerManager;
 import com.qqmu.jync.service.cdc.CdcPositionStore;
+import com.qqmu.jync.service.cdc.DmRlogAppendLogic;
+import com.qqmu.jync.service.cdc.DmRlogAppendLogicException;
 import com.qqmu.jync.service.cdc.PgLogicalCdcConsumer;
 import com.qqmu.jync.service.cdc.YStreamServiceAdmin;
 import com.qqmu.jync.service.connection.DataSourceManager;
@@ -1907,6 +1909,7 @@ public class ProjectService {
             logEmptyWorkRefusal("start", project, config, "error.project.no.options");
             throw new IllegalStateException("error.project.no.options");
         }
+        verifyDmRlogAppendLogic(project, config);
         project.setEnabled(true);
         Project saved = projectRepository.save(project);
         taskStore.ensureTask(saved);
@@ -1930,6 +1933,37 @@ public class ProjectService {
             }
         } else if (kafkaSourceManager != null) {
             kafkaSourceManager.ensureStopped(project.getId());
+        }
+    }
+
+    /**
+     * DM LogMiner CDC allows {@code RLOG_APPEND_LOGIC=2} everywhere and 1 for a direct
+     * JDBC target (partial-column UPDATEs); fan-out/MQ/Redis targets still require 2.
+     * Checked once when Start is clicked, before the project is enabled. An unreadable
+     * parameter (missing privilege / unreachable source) degrades to a warning rather
+     * than turning a transient source problem into a start refusal.
+     */
+    private void verifyDmRlogAppendLogic(Project project, SyncConfig config) {
+        if (config == null
+                || config.getCaptureStrategyOrDefault() != CaptureStrategy.LOGMINER_CDC
+                || project.getSourceDbId() == null) {
+            return;
+        }
+        DatabaseConfig source = databaseConfigRepository.findById(project.getSourceDbId())
+                .orElse(null);
+        if (source == null || !DmRlogAppendLogic.mayBeDmSource(source)) {
+            return;
+        }
+        try (Connection conn = dataSourceManager.getConnection(source)) {
+            if (conn != null && DmRlogAppendLogic.isDmSource(conn, source)) {
+                DmRlogAppendLogic.requireAllowed(conn, project, config);
+            }
+        } catch (DmRlogAppendLogicException e) {
+            throw e;
+        } catch (SQLException | RuntimeException e) {
+            log.warn("Could not verify {} on DM source {} for project {}: {}",
+                    DmRlogAppendLogic.PARAM, source.getId(), project.getId(),
+                    e.getMessage());
         }
     }
 

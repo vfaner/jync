@@ -1,5 +1,6 @@
 package com.qqmu.jync.controller;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 import org.springframework.http.HttpStatus;
@@ -9,6 +10,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 import com.qqmu.jync.service.ai.AiDisabledException;
+import com.qqmu.jync.service.cdc.DmRlogAppendLogicException;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -44,6 +46,17 @@ public class ApiExceptionHandler {
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, Object>> onBadRequest(IllegalArgumentException e) {
         return ResponseEntity.badRequest().body(body(false, e.getMessage()));
+    }
+
+    @ExceptionHandler(DmRlogAppendLogicException.class)
+    public ResponseEntity<Map<String, Object>> onDmRlogAppendLogic(
+            DmRlogAppendLogicException e) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("success", false);
+        body.put("message", e.getMessage());
+        body.put("code", DmRlogAppendLogicException.CODE);
+        body.put("current", e.currentValue());
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
     }
 
     @ExceptionHandler(IllegalStateException.class)

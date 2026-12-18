@@ -16,6 +16,7 @@ import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.CdcPosition;
 import com.qqmu.jync.model.ChangeType;
 import com.qqmu.jync.model.DatabaseConfig;
+import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.service.connection.DataSourceManager;
@@ -87,6 +88,14 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
     private final CdcTargetRepairService targetRepair;
     private final SqlRedoParser parser = new SqlRedoParser();
     private final BindingSupplier supplier = new BindingSupplier();
+    /**
+     * DM {@code RLOG_APPEND_LOGIC=1} compatibility: an UPDATE whose redo omits unchanged
+     * columns is applied as a partial-column UPDATE on a direct JDBC target. Disabled for
+     * fan-out / event / cache targets, which need a complete row.
+     */
+    private final boolean dmPartialUpdateEnabled;
+    /** Set per opened session: true when the dialect is DM (custom DM connections too). */
+    private volatile boolean currentSessionDm;
 
     private volatile boolean running = true;
 
@@ -193,6 +202,10 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
         this.sessionFactory = sessionFactory;
         this.targetTransactions = targetTransactions;
         this.targetRepair = targetRepair;
+        // Target capability only: the per-session dialect check (DmLogMinerDialect) also
+        // gates partial updates, so an Oracle/CUSTOM-Oracle source never enters this path.
+        this.dmPartialUpdateEnabled = DmRlogAppendLogic.supportsPartialUpdate(
+                project, ctx == null ? null : ctx.getConfig());
         this.windowLogger = new CdcChangeWindowLogger(project.getId(), stats, stateWriter,
                 taskStore, properties.getCdc().getChangeWindowMs());
     }
@@ -277,6 +290,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     LogMinerSession session = sessionFactory.open(miningConn, conn, lastScn,
                             batchSize, resumeFloorScn, contentsFilter());
                     currentSession = session;
+                    currentSessionDm = session.isDmDialect();
                     long safeResumeScn = session.safeResumeScn();
                     advanceCeilingScn = safeResumeScn;
                     Long activeFloor = session.activeTransactionFloorScn();
@@ -840,61 +854,39 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     }
                     currentCsn = row.csn;
                 }
-                SqlRedoParser.ParsedChange parsed = parser.parse(op, row.sqlRedo, binding);
+                SqlRedoParser.ParsedChange parsed = parser.parse(op, row.sqlRedo, binding,
+                        dmPartialUpdateEnabled && session.isDmDialect());
                 if (parsed.op == null) {
-                    boolean missingColumns = !parsed.missingColumns.isEmpty();
-                    if (missingColumns) {
-                        // Out-of-line LOBs are structural: every change to the table will hit
-                        // this. Report them as their own class with a throttled warning, so a
-                        // hot table cannot flood the log and the operator still sees the drift.
-                        String tableKey = row.segOwner + "." + row.tableName;
-                        CdcRuntimeStats.MissingLobHit hit = stats.recordMissingLob(tableKey,
-                                properties.getLob().getMetricsLogIntervalMs());
-                        if (hit.warnDue()) {
-                            log.warn("{} change(s) on {} skipped so far: the redo text carries"
-                                    + " no value for column(s) {} (out-of-line LOB — LogMiner"
-                                    + " records the row without the LOB content). The target"
-                                    + " row keeps its previous version; run a full sync of the"
-                                    + " table (policy {}={}) to catch up.",
-                                    hit.count(), tableKey,
-                                    String.join(", ", parsed.missingColumns),
-                                    MISSING_LOB_POLICY_KEY, missingLobPolicy());
-                        }
-                        if (missingLobPolicyFail()) {
-                            // Fail loudly at the first such change and never advance the
-                            // position past it: the stream is now permanently incomplete.
-                            parseFailures.set(MAX_PARSE_FAILURES + 1);
-                            // The policy key leads the message: the park detail is
-                            // truncated downstream, and this is the part users search for.
-                            throw new IllegalStateException(MISSING_LOB_POLICY_KEY + "=fail: "
-                                    + tableKey + " change carries no value for column(s) "
-                                    + String.join(", ", parsed.missingColumns)
-                                    + " (out-of-line LOB). Applying it would NULL those"
-                                    + " target columns, so the project is parked here and"
-                                    + " the position is not advanced; run a full sync of "
-                                    + tableKey + " and set the policy back to skip to continue.");
-                        }
+                    if (!parsed.missingColumns.isEmpty()) {
+                        skipMissingColumns(row, parsed);
+                        continue;
                     }
-                    if (!missingColumns) {
-                        // A missing-column row is the structural, understood case above
-                        // (policy skip = keep running, warn, tally on the panel). Counting
-                        // it as a parse failure contradicted that policy: the tally only
-                        // clears on a successful flush, so six such rows — one transaction
-                        // on a table whose every change carries an out-of-line LOB — parked
-                        // the whole project as PARSE_STRIKE_OUT, leaving `skip` and `fail`
-                        // distinguishable only by first-row versus sixth-row parking.
-                        parseFailures.incrementAndGet();
-                    }
+                    parseFailures.incrementAndGet();
                     stats.addSkippedUnsupported(1);
-                    if (missingColumns) {
-                        // The throttled warning above already names the table and the tally.
-                        log.debug("Skipping {} row on {}.{}: {}", row.operation,
-                                row.segOwner, row.tableName, parsed.unsupportedReason);
-                    } else {
-                        log.warn("Skipping {} row on {}.{}: {} (sample: {})", row.operation,
-                                row.segOwner, row.tableName, parsed.unsupportedReason,
-                                truncate(row.sqlRedo, 120));
+                    log.warn("Skipping {} row on {}.{}: {} (sample: {})", row.operation,
+                            row.segOwner, row.tableName, parsed.unsupportedReason,
+                            truncate(row.sqlRedo, 120));
+                    continue;
+                }
+                if (!parsed.missingColumns.isEmpty()) {
+                    // DM RLOG_APPEND_LOGIC=1 partial UPDATE candidate (or, for Oracle, the
+                    // parser never produces one of these). A key move cannot be applied with
+                    // an UPDATE-by-old-key, and a changed out-of-line LOB value is missing
+                    // from redo; both keep the safe skip-and-count path.
+                    boolean keyMoved = parsed.previousKey != null
+                            && CdcPrimaryKey.changed(parsed.previousKey, parsed.row, binding);
+                    if (parsed.changedOutOfLineLob || keyMoved) {
+                        skipMissingColumns(row, parsed);
+                        continue;
                     }
+                    parseFailures.set(0);
+                    Map<String, Object> buffered = spiller().spill(binding, parsed.row);
+                    tx.partialUpsert(binding, buffered);
+                    budget.add(buffered);
+                    if (row.rowTime != null) {
+                        stats.touchEvent(row.rowTime.getTime());
+                    }
+                    applied++;
                     continue;
                 }
                 // H3 fix: a successfully parsed row resets the consecutive-failure counter.
@@ -1049,8 +1041,15 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
             throws Exception {
         try (CdcTargetTransaction target = targetTransactions.open(project, ctx)) {
             for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
-                    : tx.upserts().entrySet()) {
+                    : tx.fullUpserts().entrySet()) {
                 target.applyUpserts(e.getKey(), e.getValue());
+            }
+            for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
+                    : tx.partialUpserts().entrySet()) {
+                int missed = target.applyPartialUpdates(e.getKey(), e.getValue());
+                if (missed > 0) {
+                    recordMissedPartialUpdates(e.getKey(), missed);
+                }
             }
             for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
                     : tx.deletes().entrySet()) {
@@ -1185,6 +1184,65 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
         lastMatchExplicit = explicit;
         lastMatchResult = match;
         return match;
+    }
+
+    private String missingColumnHint() {
+        boolean dm = currentSessionDm || (ctx != null && ctx.getSourceConfig() != null
+                && ctx.getSourceConfig().getType() == DatabaseType.DM);
+        return dm ? "DM RLOG_APPEND_LOGIC≠2" : "missing Oracle ALL COLUMN LOGGING";
+    }
+
+    /**
+     * Records one change whose redo lacks binding columns (out-of-line LOB, Oracle MINIMAL
+     * supplemental logging, or a DM partial UPDATE that cannot be applied because the key
+     * moved / a LOB changed). Counts it, throttles the warning per table, and honours the
+     * fail policy before the caller moves on.
+     */
+    private void skipMissingColumns(LogMinerSession.Row row, SqlRedoParser.ParsedChange parsed) {
+        String tableKey = row.segOwner + "." + row.tableName;
+        CdcRuntimeStats.MissingLobHit hit = stats.recordMissingLob(tableKey,
+                properties.getLob().getMetricsLogIntervalMs());
+        String hint = missingColumnHint();
+        if (hit.warnDue()) {
+            log.warn("{} change(s) on {} skipped: redo missing column(s) {}"
+                    + " (out-of-line LOB or {}). Target kept; run a full sync after fixing"
+                    + " ({}={}).",
+                    hit.count(), tableKey,
+                    String.join(", ", parsed.missingColumns), hint,
+                    MISSING_LOB_POLICY_KEY, missingLobPolicy());
+        }
+        if (missingLobPolicyFail()) {
+            // Fail loudly at the first such change and never advance the position past it:
+            // the stream is now permanently incomplete.
+            parseFailures.set(MAX_PARSE_FAILURES + 1);
+            // The policy key leads the message: the park detail is truncated downstream,
+            // and this is the part users search for.
+            throw new IllegalStateException(MISSING_LOB_POLICY_KEY + "=fail: "
+                    + tableKey + " change carries no value for column(s) "
+                    + String.join(", ", parsed.missingColumns)
+                    + " (out-of-line LOB or " + hint + ")."
+                    + " Applying it would NULL those target columns; run a full sync of "
+                    + tableKey + " and set the policy back to skip to continue.");
+        }
+        stats.addSkippedUnsupported(1);
+        log.debug("Skipping {} row on {}.{}: {}", row.operation, row.segOwner,
+                row.tableName, parsed.unsupportedReason);
+    }
+
+    /** A partial UPDATE whose key matched no target row needs a full reload. */
+    private void recordMissedPartialUpdates(CdcTableBinding binding, int missed) {
+        String tableKey = binding.getDatabase() == null || binding.getDatabase().isBlank()
+                ? binding.getTable() : binding.getDatabase() + "." + binding.getTable();
+        CdcRuntimeStats.MissingLobHit hit = null;
+        for (int i = 0; i < missed; i++) {
+            hit = stats.recordMissingLob(tableKey,
+                    properties.getLob().getMetricsLogIntervalMs());
+            stats.addSkippedUnsupported(1);
+        }
+        if (hit != null && hit.warnDue()) {
+            log.warn("{} partial UPDATE(s) on {} matched no target row and were skipped;"
+                    + " run a full sync of the table to catch up.", missed, tableKey);
+        }
     }
 
     /** Configured policy; anything unrecognised is read as the default, {@code skip}. */

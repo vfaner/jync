@@ -169,6 +169,16 @@ public class ConnectionTestService {
                 log.warn("SQL Server CDC probe failed during connection test; reporting none", e);
             }
         }
+        if (cdcChecks != null) {
+            // DM RLOG_APPEND_LOGIC=1 is a supported partial-update mode for a direct JDBC
+            // project; the connection page is project-agnostic and must not show it as a
+            // warning. Incompatible targets and non-1/2 values are still caught at
+            // start/precheck (where a failure check is raised, not just a warning).
+            cdcChecks = cdcChecks.stream()
+                    .filter(c -> !(c.isWarning()
+                            && CdcProbeResult.DM_LOGIC_REDO.equals(c.getName())))
+                    .toList();
+        }
         TestResult result = TestResult.success(product, driver, conn.getCatalog(),
                 conn.getSchema(), System.currentTimeMillis() - start, cdcChecks);
         log.info("Connection test OK for '{}': {}", config.getName(), product);

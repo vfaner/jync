@@ -513,6 +513,35 @@ class SyncPrecheckServiceTest {
     }
 
     @Test
+    void dmPartialUpdateProbeWarningIsHiddenForJdbcAndErrorForFanout() throws Exception {
+        SyncConfig direct = cdcConfig(CaptureStrategy.LOGMINER_CDC);
+        execute(targetConn, "CREATE TABLE ORDERS (ID INT PRIMARY KEY, UPDATED_AT TIMESTAMP)");
+        TableMeta table = orders(column("ID", Types.INTEGER, "INTEGER"),
+                column("UPDATED_AT", Types.TIMESTAMP, "TIMESTAMP"));
+        givenPosition(cdcPosition(true, encodedLayouts(Map.of("PUBLIC.ORDERS",
+                CdcTableBinding.layoutSignature(table)))));
+        CdcProbeResult warning = CdcProbeResult.of(List.of(
+                CdcProbeResult.Check.warn("DM_LOGIC_REDO", "partial update mode")));
+
+        PrecheckReport report = cdcProject(direct, table, warning);
+
+        assertThat(check(report, "cdc.probe.DM_LOGIC_REDO")).isNull();
+        assertThat(check(report, "cdc.probe")).isNotNull();
+        assertThat(check(report, "cdc.probe").severity())
+                .isEqualTo(PrecheckReport.Severity.OK);
+        assertThat(report.passed()).isTrue();
+
+        SyncConfig fanout = cdcConfig(CaptureStrategy.LOGMINER_CDC);
+        fanout.setFanoutTargetDbIds(List.of(9L));
+        givenPosition(cdcPosition(true, encodedLayouts(Map.of("PUBLIC.ORDERS",
+                CdcTableBinding.layoutSignature(table)))));
+        PrecheckReport fanoutReport = cdcProject(fanout, table, warning);
+        assertThat(check(fanoutReport, "cdc.probe.DM_LOGIC_REDO").severity())
+                .isEqualTo(PrecheckReport.Severity.ERROR);
+        assertThat(fanoutReport.passed()).isFalse();
+    }
+
+    @Test
     void reportsCdcLayoutDriftForBinlog() throws Exception {
         SyncConfig config = cdcConfig(CaptureStrategy.BINLOG_CDC);
         TableMeta table = orders(column("ID", Types.INTEGER, "INTEGER"),

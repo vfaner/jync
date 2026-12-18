@@ -483,7 +483,7 @@ multi-instance startups are deduplicated by the execution lease).
 
 ## Dameng CDC prerequisites
 
-- DM8; ARCH_MODE=Y archive mode; RLOG_APPEND_LOGIC=2 (redo carries full before-images).
+- DM8; ARCH_MODE=Y archive mode; `RLOG_APPEND_LOGIC=2` (full before-images; recommended). If it can only be 1, direct JDBC targets use partial-column UPDATEs (changed columns only; the target row must exist; key moves/out-of-line LOBs still skip and count); fan-out, message-queue and Redis targets still require 2.
 - The account can read V$ARCHIVED_LOG, V$RLOG and V$TRX and execute DBMS_LOGMNR (V$RLOG serves the no-archive baseline anchor and on-demand switching; V$TRX detects open transactions).
 - Only archived files can be mined (adding the online redo fails with `-4546`). On DM8 8.1.2.128
   the archiver keeps up with redo: over 20 idle seconds `V$RLOG.FILE_LSN` and the archive
@@ -526,8 +526,8 @@ multi-instance startups are deduplicated by the execution lease).
   value. With the default `sync.cdc.pg.partial-lob-update=true`, a direct JDBC target gets a partial
   update: only the columns the stream carries are written, and the unchanged large column keeps its
   current value. When the target row is missing (the UPDATE matches 0 rows), the row cannot be
-  filled, so it is tallied per table under "missing LOB changes" and "tables with unrecoverable LOB
-  changes (skipped count)" on the CDC panel (also included in "unsupported events skipped" — do not
+  filled, so it is tallied per table under "changes skipped for missing redo columns" and "tables skipped for missing redo
+  columns (count)" on the CDC panel (also included in "unsupported events skipped" — do not
   add the two counters). INSERTs reusing an existing TOAST value, key-moving UPDATEs, and
   fan-out/Redis targets still skip the whole change and count it; switching the flag off restores
   that behaviour everywhere. The tally accumulates from this CDC consumer start; catch up with a
@@ -1863,19 +1863,19 @@ Users can paste a complete error into the AI assistant; there is no need to trim
 - `UPDATE with where condition is not yet supported within INSERT ON CONFLICT`: Vastbase rejects the unchanged-row guard. 2.4.5 writes the native statement without it and emulates guarded incremental windows with UPDATE + INSERT.
 - `unsupported literal: TIME'...'`: a Dameng LogMiner ANSI TIME literal. 2.4.5 supports it; upgrade and restart CDC.
 - `Skipping INSERT/UPDATE/DELETE row on schema.table: <reason>`: CDC deliberately skipped the row, so the target may miss that change. Act on the reason; do not retry blindly.
-- `OUT_CLOB` / `OUT_BLOB` (Dameng) or "missing LOB" on the panel: Dameng redo has no out-of-row LOB content — set `LOGMNR_PARSE_LOB=1` and `LOB_MAX_INROW_LEN=8000` for values up to 8 KB. On PostgreSQL, test_decoding can only print `unchanged-toast-datum` for a TOASTed value the UPDATE did not change; the default applies a partial update (only the carried columns, the large column keeps its target value), while a missing target row, INSERTs, key-moving UPDATEs and fan-out/Redis targets still skip and count — catch up with a single-table reload or a full load.
+- `OUT_CLOB` / `OUT_BLOB` (Dameng) or "missing redo columns" on the panel: Dameng redo has no out-of-row LOB content — set `LOGMNR_PARSE_LOB=1` and `LOB_MAX_INROW_LEN=8000` for values up to 8 KB. On PostgreSQL, test_decoding can only print `unchanged-toast-datum` for a TOASTed value the UPDATE did not change; the default applies a partial update (only the carried columns, the large column keeps its target value), while a missing target row, INSERTs, key-moving UPDATEs and fan-out/Redis targets still skip and count — catch up with a single-table reload or a full load.
 - "No-PK tables, baseline seeding only": the source really has no primary key, or metadata read the table under a different case and missed it. Check the key definition and the schema/table spelling; a genuinely keyless table is only seeded once.
 - `large objects cannot be used in auto-commit mode` / `Unable to access lob stream` on a PostgreSQL metadata store: releases up to 2.5 stored `@Lob String` values as `oid`, which cannot be read outside a transaction. 2.6 converts the legacy columns to `text` at startup. Stop all instances before upgrading; `spring.datasource.hikari.auto-commit: false` is a temporary workaround and should be removed afterwards. See the PostgreSQL metadata upgrade section.
 - Source `DATETIME(3)` becoming `DATETIME(6)`: MySQL-to-MySQL type mapping. The current version preserves the source precision and uses the full `information_schema.COLUMNS.COLUMN_TYPE` declaration (including `TIMESTAMP`, `TIME`, `ENUM`, `SET`, `BIT`, `GEOMETRY`); existing target columns are not altered automatically — rebuild the target table or wait for that column's next structural change.
 
 ## Dameng LogMiner skipped events and LOBs
 
-"Unsupported events skipped" is the total, and it includes "missing LOB changes"; do not add the two counters. For example, 5875 and 2035 means 2035 are LOB rows and about 3840 have other reasons.
+"Unsupported events skipped" is the total, and it includes "changes skipped for missing redo columns"; do not add the two counters. For example, 5875 and 2035 means 2035 are LOB rows and about 3840 have other reasons.
 
 - Read `Skipping <OP> row on <schema>.<table>: <reason>`. `unsupported literal` is an unparsed literal; `column ... not in binding` is redo/catalog mismatch; `where missing PK column` means the WHERE clause carried no primary key.
 - The LOB table list shows per-table counts. With `LOGMNR_PARSE_LOB=0` (default), CLOB/BLOB appear as `OUT_CLOB`/`OUT_BLOB`. `CALL SP_SET_PARA_VALUE(1,'LOGMNR_PARSE_LOB',1)` plus `LOB_MAX_INROW_LEN=8000` (restart if needed) makes values up to 8 KB minable.
 - LOB content above 8 KB or stored out of row is not in the archived redo; standard LogMiner cannot recover it. Split those tables into polling/ETL tasks, or move large LOBs to separate tables and keep a reference.
-- `sync.cdc.logminer.missing-lob-policy=skip` keeps the old target value and counts the skip; `fail` stops at the first missing LOB.
+- `sync.cdc.logminer.missing-lob-policy=skip` keeps the old target value and counts the skip; `fail` stops at the first missing redo-column change.
 - A LogMiner `PURGED` (ORA-01291) detail includes the resume SCN and oldest still-available redo. If the oldest is EARLIER than resume but a file is still missing, it is an archive gap/deleted file/thread/resetlogs issue — raising retention will not help; check `V$ARCHIVED_LOG` continuity. If the oldest is LATER than resume, retention is too short. Rows with `DELETED=YES` are no longer selected or counted in the floor.
 
 ## MySQL auto-increment synced to Dameng

@@ -1,6 +1,7 @@
 package com.qqmu.jync.service.metadata;
 
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -20,6 +21,7 @@ import com.qqmu.jync.dto.meta.ProcedureMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.dto.meta.ViewMeta;
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.model.ObjectType;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -42,6 +44,126 @@ public class OracleMetadataReader extends GenericMetadataReader {
     }
 
     private final ThreadLocal<PreloadedComments> preloadedComments = new ThreadLocal<>();
+
+    /**
+     * DM installs internal temp tables ({@code ##PLAN_TABLE}, {@code ##HISTOGRAMS_TABLE})
+     * and system-generated procedures in the default SYSDBA schema with {@code GENERATED='Y'}.
+     * They are not application objects; exclude them from listings and legacy selections.
+     */
+    private record DmExcluded(boolean dm, Set<String> routines) {
+        static final DmExcluded NOT_DM = new DmExcluded(false, Set.of());
+
+        boolean excludes(ObjectType type, String name) {
+            if (!dm || name == null) {
+                return false;
+            }
+            if (type == ObjectType.TABLE) {
+                return name.startsWith("##");
+            }
+            if (type == ObjectType.PROCEDURE || type == ObjectType.FUNCTION) {
+                return routines.contains(name.toUpperCase(Locale.ROOT));
+            }
+            return false;
+        }
+    }
+
+    private final ThreadLocal<Map<String, DmExcluded>> passDmExcluded = new ThreadLocal<>();
+
+    @Override
+    protected boolean isExcludedObject(Connection conn, String schema, ObjectType type,
+                                       String name) {
+        if (type != ObjectType.TABLE && type != ObjectType.PROCEDURE
+                && type != ObjectType.FUNCTION) {
+            return false;
+        }
+        return dmExcluded(conn, schema).excludes(type, name);
+    }
+
+    @Override
+    public List<String> listTableNames(Connection conn, String schema) throws SQLException {
+        List<String> names = super.listTableNames(conn, schema);
+        if (names.isEmpty() || !isDmProduct(conn)) {
+            return names;
+        }
+        List<String> kept = new ArrayList<>(names.size());
+        for (String name : names) {
+            if (!name.startsWith("##")) {
+                kept.add(name);
+            }
+        }
+        return kept;
+    }
+
+    @Override
+    public List<String> listProcedureNames(Connection conn, String schema) throws SQLException {
+        List<String> names = super.listProcedureNames(conn, schema);
+        if (names.isEmpty()) {
+            return names;
+        }
+        DmExcluded excluded = dmExcluded(conn, schema);
+        if (!excluded.dm() || excluded.routines().isEmpty()) {
+            return names;
+        }
+        List<String> kept = new ArrayList<>(names.size());
+        for (String name : names) {
+            if (!excluded.excludes(ObjectType.PROCEDURE, name)) {
+                kept.add(name);
+            }
+        }
+        return kept;
+    }
+
+    private DmExcluded dmExcluded(Connection conn, String schema) {
+        String key = schema == null ? "" : schema.toUpperCase(Locale.ROOT);
+        Map<String, DmExcluded> pass = passDmExcluded.get();
+        if (pass != null) {
+            DmExcluded cached = pass.get(key);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        DmExcluded loaded = loadDmExcluded(conn, schema);
+        if (pass != null) {
+            pass.put(key, loaded);
+        }
+        return loaded;
+    }
+
+    private DmExcluded loadDmExcluded(Connection conn, String schema) {
+        if (!isDmProduct(conn)) {
+            return DmExcluded.NOT_DM;
+        }
+        Set<String> routines = new LinkedHashSet<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT OBJECT_NAME FROM ALL_OBJECTS WHERE OWNER = NVL(?, USER)"
+                        + " AND OBJECT_TYPE IN ('PROCEDURE','FUNCTION') AND GENERATED = 'Y'")) {
+            MetadataTimeouts.apply(ps);
+            ps.setString(1, upperOrNull(schema));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String name = rs.getString(1);
+                    if (name != null) {
+                        routines.add(name.toUpperCase(Locale.ROOT));
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            log.debug("Could not read DM system routines for {}: {}", schema, e.getMessage());
+        }
+        return new DmExcluded(true, Set.copyOf(routines));
+    }
+
+    private boolean isDmProduct(Connection conn) {
+        try {
+            DatabaseMetaData md = conn.getMetaData();
+            String product = md == null ? null : md.getDatabaseProductName();
+            return product != null && product.toUpperCase(Locale.ROOT).contains("DM");
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not read database product name to filter DM system objects: {}",
+                    e.getMessage());
+            return false;
+        }
+    }
 
     @Override
     protected void preloadTableComments(Connection conn, String schema, List<String> tableNames) {
@@ -498,11 +620,15 @@ public class OracleMetadataReader extends GenericMetadataReader {
     protected void beginMetadataPass(Connection conn, String schema) {
         super.beginMetadataPass(conn, schema);
         identityPass.set(loadIdentityPass(conn, schema));
+        preloadedComments.remove();
+        passDmExcluded.set(new HashMap<>());
     }
 
     @Override
     protected void endMetadataPass() {
         identityPass.remove();
+        preloadedComments.remove();
+        passDmExcluded.remove();
         super.endMetadataPass();
     }
 

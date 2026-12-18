@@ -63,34 +63,60 @@ public class SqlRedoParser {
          * be deleted on the target or the old row stays behind forever.
          */
         public final Map<String, Object> previousKey;
+        /**
+         * True when an UPDATE's SET clause carried an out-of-line LOB marker
+         * ({@code OUT_CLOB}/{@code OUT_BLOB}): the new LOB value is not in redo, so a
+         * partial-column UPDATE must not pretend the row was fully applied.
+         */
+        public final boolean changedOutOfLineLob;
 
         private ParsedChange(Op op, Map<String, Object> row, String unsupportedReason,
-                             List<String> missingColumns, Map<String, Object> previousKey) {
+                             List<String> missingColumns, Map<String, Object> previousKey,
+                             boolean changedOutOfLineLob) {
             this.op = op;
             this.row = row;
             this.unsupportedReason = unsupportedReason;
             this.missingColumns = missingColumns == null ? List.of() : List.copyOf(missingColumns);
             this.previousKey = previousKey;
+            this.changedOutOfLineLob = changedOutOfLineLob;
         }
 
         public static ParsedChange unsupported(String reason) {
-            return new ParsedChange(null, null, reason, List.of(), null);
+            return new ParsedChange(null, null, reason, List.of(), null, false);
         }
 
         static ParsedChange missingValues(String reason, List<String> missingColumns) {
-            return new ParsedChange(null, null, reason, missingColumns, null);
+            return new ParsedChange(null, null, reason, missingColumns, null, false);
+        }
+
+        static ParsedChange partialUpdate(Map<String, Object> row, Map<String, Object> previousKey,
+                                          List<String> missingColumns, String reason,
+                                          boolean changedOutOfLineLob) {
+            return new ParsedChange(Op.UPDATE, row, reason, missingColumns, previousKey,
+                    changedOutOfLineLob);
         }
 
         static ParsedChange of(Op op, Map<String, Object> row) {
-            return new ParsedChange(op, row, null, List.of(), null);
+            return new ParsedChange(op, row, null, List.of(), null, false);
         }
 
         static ParsedChange of(Op op, Map<String, Object> row, Map<String, Object> previousKey) {
-            return new ParsedChange(op, row, null, List.of(), previousKey);
+            return new ParsedChange(op, row, null, List.of(), previousKey, false);
         }
     }
 
     public ParsedChange parse(Op op, String sqlRedo, CdcTableBinding binding) {
+        return parse(op, sqlRedo, binding, false);
+    }
+
+    /**
+     * @param allowPartialUpdate when the source is DM with {@code RLOG_APPEND_LOGIC=1}
+     *     and the target is direct JDBC: an UPDATE lacking unchanged columns is returned as
+     *     a partial-update candidate instead of a missing-column refusal. INSERT/DELETE and
+     *     every other caller keep the original strict behaviour.
+     */
+    public ParsedChange parse(Op op, String sqlRedo, CdcTableBinding binding,
+                              boolean allowPartialUpdate) {
         if (binding == null || binding.getMeta() == null || binding.pkNames().isEmpty()) {
             return ParsedChange.unsupported("no-pk table");
         }
@@ -102,7 +128,7 @@ public class SqlRedoParser {
                 case INSERT:
                     return parseInsert(sqlRedo, binding);
                 case UPDATE:
-                    return parseUpdate(sqlRedo, binding);
+                    return parseUpdate(sqlRedo, binding, allowPartialUpdate);
                 case DELETE:
                     return parseDelete(sqlRedo, binding);
                 default:
@@ -151,7 +177,8 @@ public class SqlRedoParser {
 
     // —— UPDATE ——
 
-    private ParsedChange parseUpdate(String sql, CdcTableBinding binding) {
+    private ParsedChange parseUpdate(String sql, CdcTableBinding binding,
+                                     boolean allowPartialUpdate) {
         // update "OWNER"."TABLE" set "C1" = v1, "C2" = v2, ... where "PK" = p1 and ...;
         int setIdx = indexOfWord(sql, "set");
         int whereIdx = indexOfWord(sql, "where");
@@ -209,6 +236,7 @@ public class SqlRedoParser {
             }
         }
         // SET overrides the old image.
+        boolean changedOutOfLineLob = false;
         for (Assignment a : parseAssignments(setPart)) {
             Integer sqlType = types.get(a.column);
             if (sqlType == null) {
@@ -218,6 +246,7 @@ public class SqlRedoParser {
                 // The WHERE old image already put the previous value in row; leaving it
                 // there would pass the missing-column check and write the stale value.
                 row.remove(a.column);
+                changedOutOfLineLob = true;
                 continue;                       // left out of the row → reported as missing
             }
             row.put(a.column, OracleLiteralConverters.convert(a.value, sqlType));
@@ -229,8 +258,16 @@ public class SqlRedoParser {
                 return ParsedChange.unsupported("update: where missing PK column " + pk);
             }
         }
-        ParsedChange incomplete = refuseIfColumnsAreMissing("update", binding, row);
-        return incomplete != null ? incomplete : ParsedChange.of(Op.UPDATE, row, previousKey);
+        List<String> missing = missingColumns(binding, row);
+        if (!missing.isEmpty()) {
+            String reason = missingColumnsReason("update", missing);
+            if (allowPartialUpdate) {
+                return ParsedChange.partialUpdate(row, previousKey, missing, reason,
+                        changedOutOfLineLob);
+            }
+            return ParsedChange.missingValues(reason, missing);
+        }
+        return ParsedChange.of(Op.UPDATE, row, previousKey);
     }
 
     /**
@@ -281,16 +318,25 @@ public class SqlRedoParser {
      */
     private static ParsedChange refuseIfColumnsAreMissing(String op, CdcTableBinding binding,
                                                           Map<String, Object> row) {
+        List<String> missing = missingColumns(binding, row);
+        if (missing.isEmpty()) {
+            return null;
+        }
+        return ParsedChange.missingValues(missingColumnsReason(op, missing), missing);
+    }
+
+    private static List<String> missingColumns(CdcTableBinding binding, Map<String, Object> row) {
         List<String> missing = new ArrayList<>();
         for (String column : binding.columnNames()) {
             if (!row.containsKey(column)) {
                 missing.add(column);
             }
         }
-        if (missing.isEmpty()) {
-            return null;
-        }
-        return ParsedChange.missingValues(op + ": redo text carries no value for column(s) "
+        return missing;
+    }
+
+    private static String missingColumnsReason(String op, List<String> missing) {
+        return op + ": redo text carries no value for column(s) "
                 + String.join(", ", missing)
                 + " — LogMiner renders only what the redo record holds. Out-of-line LOB"
                 + " content is never recorded (neither on Oracle nor on DM), and on Oracle an"
@@ -301,7 +347,7 @@ public class SqlRedoParser {
                 + " DM, set RLOG_APPEND_LOGIC=2, and also LOGMNR_PARSE_LOB=1 plus"
                 + " LOB_MAX_INROW_LEN=8000 to mine LOB values up to 8KB."
                 + " Larger or genuinely out-of-row LOB content is not in the redo log at all,"
-                + " regardless of those settings.", missing);
+                + " regardless of those settings.";
     }
 
     // —— DELETE ——

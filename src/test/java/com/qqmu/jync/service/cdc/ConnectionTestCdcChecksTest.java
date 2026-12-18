@@ -234,6 +234,47 @@ class ConnectionTestCdcChecksTest {
     }
 
     @Test
+    void connectionTestDoesNotShowTheDmPartialUpdateWarning() throws SQLException {
+        LogMinerCdcProbe probe = mock(LogMinerCdcProbe.class);
+        when(probe.probe(any(), org.mockito.ArgumentMatchers.anyList(), any()))
+                .thenReturn(CdcProbeResult.of(List.of(
+                        CdcProbeResult.Check.warn(CdcProbeResult.DM_LOGIC_REDO,
+                                "RLOG_APPEND_LOGIC=1 — partial-update mode"),
+                        CdcProbeResult.Check.of(CdcProbeResult.ORACLE_SOURCE, true, "DM"))));
+        Connection conn = mock(Connection.class);
+        when(conn.isValid(5)).thenReturn(true);
+        DatabaseMetaData md = mock(DatabaseMetaData.class);
+        when(md.getDatabaseProductName()).thenReturn("DM DBMS");
+        when(md.getDatabaseProductVersion()).thenReturn("8.1.2.128");
+        when(md.getDriverName()).thenReturn("DM JDBC Driver");
+        when(md.getDriverVersion()).thenReturn("8.1.2");
+        when(conn.getMetaData()).thenReturn(md);
+        DataSourceManager dsm = mock(DataSourceManager.class);
+        when(dsm.getConnection(any(DatabaseConfig.class))).thenReturn(conn);
+        ConnectionTestService service = new ConnectionTestService(dsm,
+                mock(com.qqmu.jync.service.connection.MongoConnectionTester.class),
+                new BinlogCdcProbe(streamReader), probe,
+                new PgLogicalReplicationCdcProbe(), new SqlServerCdcProbe(),
+                new YStreamCdcProbe(), new TargetDdlProbe(), new SyncProperties());
+
+        DatabaseConfig config = new DatabaseConfig();
+        config.setId(5L);
+        config.setName("dm-src");
+        config.setType(DatabaseType.DM);
+        config.setHost("localhost");
+        config.setPort(5236);
+        config.setDatabaseName("DAMENG");
+        config.setUsername("sync");
+
+        ConnectionTestService.TestResult result = service.test(config);
+
+        assertThat(result.getCdcChecks())
+                .noneMatch(c -> CdcProbeResult.DM_LOGIC_REDO.equals(c.getName()));
+        assertThat(result.getCdcChecks())
+                .anyMatch(c -> CdcProbeResult.ORACLE_SOURCE.equals(c.getName()));
+    }
+
+    @Test
     void mysqlTestCarriesCdcChecks() throws SQLException {
         ConnectionTestService service = serviceReturning(healthyMySqlConnection());
         ConnectionTestService.TestResult result = service.test(savedMysql());

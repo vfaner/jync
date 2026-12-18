@@ -66,10 +66,10 @@ public final class CdcProbeResult {
     // —— v1.9.0 DM8 checks (the DM counterpart of ④ and a DM-only archive-period check) ——
 
     /**
-     * DM's equivalent of per-table supplemental logging: the system parameter
-     * {@code RLOG_APPEND_LOGIC} must be 2. At 1 the redo carries only the columns an
-     * UPDATE actually changed, so every old image is incomplete and the upsert cannot
-     * apply it — a hard failure, not a warning (docs/dm-logminer-spike.md §1.1).
+     * DM's equivalent of per-table supplemental logging: {@code RLOG_APPEND_LOGIC=2}
+     * carries full old images; at 1 UPDATE redo carries only changed columns and the key,
+     * which Jync applies as a partial-column UPDATE on a direct JDBC target. The check is
+     * a warning in that supported mode and an error for other targets/values.
      */
     public static final String DM_LOGIC_REDO = "DM_LOGIC_REDO";
     /**
@@ -157,20 +157,28 @@ public final class CdcProbeResult {
     public static final class Check {
         private final String name;
         private final boolean passed;
+        /** Passed, but with a caveat the precheck/connection test should show as a warning. */
+        private final boolean warning;
         private final String detail;
 
-        private Check(String name, boolean passed, String detail) {
+        private Check(String name, boolean passed, boolean warning, String detail) {
             this.name = name;
             this.passed = passed;
+            this.warning = warning;
             this.detail = detail;
         }
 
         public static Check of(String name, boolean passed, String detail) {
-            return new Check(name, passed, detail);
+            return new Check(name, passed, false, detail);
+        }
+
+        public static Check warn(String name, String detail) {
+            return new Check(name, true, true, detail);
         }
 
         public String getName() { return name; }
         public boolean isPassed() { return passed; }
+        public boolean isWarning() { return warning; }
         public String getDetail() { return detail; }
     }
 
@@ -190,5 +198,10 @@ public final class CdcProbeResult {
 
     public List<Check> failures() {
         return checks.stream().filter(c -> !c.isPassed()).collect(Collectors.toList());
+    }
+
+    /** Passed checks that still deserve an operator warning (e.g. DM partial-update mode). */
+    public List<Check> warnings() {
+        return checks.stream().filter(Check::isWarning).collect(Collectors.toList());
     }
 }

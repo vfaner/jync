@@ -179,18 +179,23 @@ public class LogMinerCdcProbe {
              ResultSet rs = st.executeQuery("SELECT PARA_VALUE FROM V$DM_INI"
                      + " WHERE PARA_NAME='RLOG_APPEND_LOGIC'")) {
             String raw = rs.next() ? rs.getString(1) : null;
-            String value = raw == null ? null : raw.trim();
-            boolean ok = "2".equals(value);
-            String base = ok ? "RLOG_APPEND_LOGIC=2 (full old image in redo)"
-                    : "RLOG_APPEND_LOGIC=" + raw + " — only 2 writes the full old image;"
-                    + " without it an UPDATE's redo carries just the changed columns and"
-                    + " the upsert cannot apply the row; set it with CALL"
-                    + " SP_SET_PARA_VALUE(1,'RLOG_APPEND_LOGIC',2); then restart the"
-                    + " instance";
-            return CdcProbeResult.Check.of(CdcProbeResult.DM_LOGIC_REDO,
-                    // The LOB parameters are advisory: they do not block CDC, so the
-                    // RLOG verdict alone decides pass/fail, and their detail is appended.
-                    ok, base + dmLobAdvice(conn));
+            String value = raw == null ? "?" : raw.trim();
+            String advice = dmLobAdvice(conn);
+            if ("2".equals(value)) {
+                return CdcProbeResult.Check.of(CdcProbeResult.DM_LOGIC_REDO, true,
+                        "RLOG_APPEND_LOGIC=2 (full old image in redo)" + advice);
+            }
+            if ("1".equals(value)) {
+                return CdcProbeResult.Check.warn(CdcProbeResult.DM_LOGIC_REDO,
+                        "RLOG_APPEND_LOGIC=1 — partial updates are supported only for"
+                        + " direct JDBC targets; fan-out/MQ/Redis require 2; run CALL"
+                        + " SP_SET_PARA_VALUE(1,'RLOG_APPEND_LOGIC',2); then restart the"
+                        + " instance" + advice);
+            }
+            return CdcProbeResult.Check.of(CdcProbeResult.DM_LOGIC_REDO, false,
+                    "RLOG_APPEND_LOGIC=" + value + " — must be 2; UPDATE redo omits unchanged"
+                    + " columns; run CALL SP_SET_PARA_VALUE(1,'RLOG_APPEND_LOGIC',2); then"
+                    + " restart the instance" + advice);
         } catch (SQLException e) {
             return CdcProbeResult.Check.of(CdcProbeResult.DM_LOGIC_REDO, false, msg(e));
         }

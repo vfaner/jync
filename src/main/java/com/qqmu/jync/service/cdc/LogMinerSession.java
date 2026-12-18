@@ -169,6 +169,11 @@ public class LogMinerSession implements AutoCloseable {
         return activeTransactionKnown;
     }
 
+    /** True when this session mines with the DM dialect (partial-update compatibility). */
+    boolean isDmDialect() {
+        return dialect instanceof DmLogMinerDialect;
+    }
+
     /** True for the DM "nothing archived yet" poll; no cursor was ever opened. */
     public boolean isIdle() {
         return cursor == null && rows == null;

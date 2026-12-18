@@ -208,6 +208,23 @@ public class ChangeLogDetailsLocalizer {
             "^(.+) — the probe could not read the binlog stream$", Pattern.DOTALL);
     private static final String PROBE_POSITION_UNREADABLE =
             "the binlog position is unreadable, so no stream can be opened";
+    private static final Pattern DM_LOGIC_REDO_PARTIAL = Pattern.compile(
+            "^RLOG_APPEND_LOGIC=1 — partial updates are supported only for direct JDBC"
+                    + " targets; fan-out/MQ/Redis require 2; run CALL"
+                    + " SP_SET_PARA_VALUE\\(1,'RLOG_APPEND_LOGIC',2\\); then restart the"
+                    + " instance(; LOB: .*)?$");
+    private static final Pattern DM_LOGIC_REDO_MUST_TWO = Pattern.compile(
+            "^RLOG_APPEND_LOGIC=(.*?) — must be 2; UPDATE redo omits unchanged columns;"
+                    + " run CALL SP_SET_PARA_VALUE\\(1,'RLOG_APPEND_LOGIC',2\\); then restart"
+                    + " the instance(; LOB: .*)?$");
+    private static final Pattern DM_LOB_ADVICE_OK = Pattern.compile(
+            "^; LOB: LOGMNR_PARSE_LOB=1, LOB_MAX_INROW_LEN=(\\d+) \\(LOB values up to 8KB"
+                    + " are mineable; larger/out-of-row values remain OUT_CLOB/OUT_BLOB\\)$");
+    private static final Pattern DM_LOB_ADVICE = Pattern.compile(
+            "^; LOB: LOGMNR_PARSE_LOB=(.*?), LOB_MAX_INROW_LEN=(.*?) — CLOB/BLOB arrive as"
+                    + " OUT_CLOB/OUT_BLOB; set CALL SP_SET_PARA_VALUE\\(1,'LOGMNR_PARSE_LOB',1\\)"
+                    + " and SP_SET_PARA_VALUE\\(1,'LOB_MAX_INROW_LEN',8000\\), then restart the"
+                    + " instance \\(values above 8KB or out-of-row are still not in redo\\)$");
     /** One localized probe-detail shape: full match, groups map to message arguments. */
     private record ProbeRule(Pattern pattern, String key) {
     }
@@ -323,11 +340,6 @@ public class ChangeLogDetailsLocalizer {
                     + " ARCH_DEST=<path> stanza to dmarch\\.ini, set ARCH_INI=1 in dm\\.ini,"
                     + " restart the instance, then run ALTER SYSTEM SWITCH LOGFILE;$",
                     "log.detail.probe.dmArchMode"),
-            probeRule("^RLOG_APPEND_LOGIC=(.*?) — only 2 writes the full old image; without it"
-                    + " an UPDATE's redo carries just the changed columns and the upsert cannot"
-                    + " apply the row; set it with CALL"
-                    + " SP_SET_PARA_VALUE\\(1,'RLOG_APPEND_LOGIC',2\\); then restart the"
-                    + " instance$", "log.detail.probe.dmLogicRedo"),
             probeRule("^no archived redo yet — DM can only mine archived files, so nothing is"
                     + " mineable until a redo file is switched and archived; run ALTER SYSTEM"
                     + " SWITCH LOGFILE \\(or schedule a job that does\\)$",
@@ -1095,6 +1107,10 @@ public class ChangeLogDetailsLocalizer {
 
     /** CDC capability-probe failure details shown under the strategy card. */
     private String probeDetail(String details, Locale locale) {
+        String dm = dmLogicRedo(details, locale);
+        if (dm != null) {
+            return dm;
+        }
         Matcher m = PROBE_LOG_BIN.matcher(details);
         if (m.matches()) {
             return get(locale, "log.detail.probe.logBin", m.group(1));
@@ -1163,6 +1179,38 @@ public class ChangeLogDetailsLocalizer {
             }
         }
         return null;
+    }
+
+    private String dmLogicRedo(String details, Locale locale) {
+        Matcher partial = DM_LOGIC_REDO_PARTIAL.matcher(details);
+        if (partial.matches()) {
+            String base = get(locale, "log.detail.probe.dmLogicRedoPartial");
+            return base == null ? null : base + localizedDmLobSuffix(partial.group(1), locale);
+        }
+        Matcher mustTwo = DM_LOGIC_REDO_MUST_TWO.matcher(details);
+        if (mustTwo.matches()) {
+            String base = get(locale, "log.detail.probe.dmLogicRedo", mustTwo.group(1));
+            return base == null ? null
+                    : base + localizedDmLobSuffix(mustTwo.group(2), locale);
+        }
+        return null;
+    }
+
+    private String localizedDmLobSuffix(String suffix, Locale locale) {
+        if (suffix == null || suffix.isEmpty()) {
+            return "";
+        }
+        Matcher lobOk = DM_LOB_ADVICE_OK.matcher(suffix);
+        if (lobOk.matches()) {
+            String loc = get(locale, "log.detail.probe.dmLobAdviceOk", lobOk.group(1));
+            return loc == null ? suffix : loc;
+        }
+        Matcher lob = DM_LOB_ADVICE.matcher(suffix);
+        if (lob.matches()) {
+            String loc = get(locale, "log.detail.probe.dmLobAdvice", lob.group(1), lob.group(2));
+            return loc == null ? suffix : loc;
+        }
+        return suffix;
     }
 
     private String targetMissing(String text, Locale locale) {

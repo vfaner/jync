@@ -88,8 +88,9 @@
         </div>
 
         <div class="wf-main">
-        <!--/* 内置节点与节点设置移到画布上方横条：左栏专放任务面板，任务多时能显示
-               更多行；设置卡出现时与内置卡同一行，内置选项桌面端一行并排。 */-->
+        <!--/* 内置节点横条：左栏专放任务面板，任务多时能显示更多行。
+               节点设置改为独立弹窗（双击节点、右键菜单或画布工具栏打开），
+               不再把画布卡片向下撑开。 */-->
         <div class="wf-top">
         <div class="card wf-palette-card wf-builtin-card">
             <div class="card-head"><h2><svg class="ico"><use href="#diagram-3"/></svg>
@@ -115,115 +116,10 @@
                         <span class="wf-palette-desc" th:text="#{wf.kind.NOTIFY.desc}">Send an alert notification</span>
                     </li>
                 </ul>
-                <p class="help" th:text="#{wf.palette.builtinHint}">Drop one, select it, then edit its settings.</p>
+                <p class="help" th:text="#{wf.palette.builtinHint}">Drop one, then double-click or right-click it to edit its settings.</p>
             </div>
         </div>
 
-        <div class="card wf-palette-card wf-config-card" id="wf-node-config" hidden>
-            <div class="card-head"><h2><svg class="ico"><use href="#pencil"/></svg>
-                <span th:text="#{wf.node.config}">Node settings</span></h2></div>
-            <div class="card-body">
-                <div class="field" id="wf-config-name">
-                    <label for="wf-node-name" th:text="#{wf.node.name}">Node name</label>
-                    <input class="input" id="wf-node-name" maxlength="64"
-                           th:placeholder="#{wf.node.namePlaceholder}">
-                    <div class="help" th:text="#{wf.node.nameHint}">Leave blank to show the task or node type.</div>
-                </div>
-                <div class="field" id="wf-config-condition" hidden>
-                    <label for="wf-node-expr" th:text="#{wf.condition.expr}">Expression</label>
-                    <input class="input mono" id="wf-node-expr" maxlength="500"
-                           placeholder="rowsWritten > 0">
-                    <div class="help" th:text="#{wf.condition.hint}">Metric comparison.</div>
-                    <!--/* 指标名对运维是黑话：折叠展开每个指标的真实口径，
-                           默认收起以免窄栏被长文占满。 */-->
-                    <details class="wf-metrics-help">
-                        <summary th:text="#{wf.condition.metricsTitle}">Metric meanings</summary>
-                        <ul>
-                            <li th:text="#{wf.condition.metric.rowsRead}">rowsRead</li>
-                            <li th:text="#{wf.condition.metric.rowsWritten}">rowsWritten</li>
-                            <li th:text="#{wf.condition.metric.durationMs}">durationMs</li>
-                            <li th:text="#{wf.condition.metric.nodesSucceeded}">nodesSucceeded</li>
-                            <li th:text="#{wf.condition.metric.nodesFailed}">nodesFailed</li>
-                            <li th:text="#{wf.condition.metric.nodesTotal}">nodesTotal</li>
-                        </ul>
-                    </details>
-                </div>
-                <div class="field" id="wf-config-script" hidden>
-                    <label for="wf-node-script-conn" th:text="#{wf.script.connection}">Connection</label>
-                    <select class="input" id="wf-node-script-conn"
-                            th:attr="data-search-placeholder=#{wf.script.search},data-search-empty=#{wf.script.searchEmpty}">
-                        <option value="" th:text="#{wf.script.connectionPlaceholder}">Choose…</option>
-                        <optgroup th:if="${!#lists.isEmpty(scriptSourceConnections)}"
-                                  th:label="#{wf.script.sourceGroup}">
-                            <option th:each="connection : ${scriptSourceConnections}"
-                                    th:value="${connection.id}"
-                                    th:text="|${connection.name} (${#messages.msg('db.type.' + connection.type)})|">conn</option>
-                        </optgroup>
-                        <optgroup th:if="${!#lists.isEmpty(scriptTargetConnections)}"
-                                  th:label="#{wf.script.targetGroup}">
-                            <option th:each="connection : ${scriptTargetConnections}"
-                                    th:value="${connection.id}"
-                                    th:text="|${connection.name} (${#messages.msg('db.type.' + connection.type)})|">conn</option>
-                        </optgroup>
-                    </select>
-                    <label for="wf-node-script-sql" style="margin-top:10px"
-                           th:text="#{wf.script.sql}">SQL</label>
-                    <textarea class="input mono" id="wf-node-script-sql" rows="6"
-                              th:placeholder="#{wf.script.sqlPlaceholder}"></textarea>
-                    <div class="help" style="margin-top:6px" th:text="#{wf.script.hint}">Script nodes modify the selected connection's data.</div>
-                    <div class="help" id="wf-script-source-warning" hidden
-                         style="margin-top:6px;color:var(--warn);font-weight:600"
-                         th:text="#{wf.script.sourceWarning}">This connection is a source database of an ETL task in this workflow; running it modifies source data.</div>
-                </div>
-                <div class="field" id="wf-config-http" hidden>
-                    <label for="wf-node-http-method" th:text="#{wf.http.method}">Method</label>
-                    <select class="input" id="wf-node-http-method">
-                        <option value="POST">POST</option>
-                        <option value="PUT">PUT</option>
-                        <option value="PATCH">PATCH</option>
-                        <option value="DELETE">DELETE</option>
-                        <option value="GET">GET</option>
-                    </select>
-                    <label for="wf-node-http-url" style="margin-top:10px"
-                           th:text="#{wf.http.url}">URL</label>
-                    <input class="input mono" id="wf-node-http-url" maxlength="2048"
-                           th:placeholder="#{wf.http.urlPlaceholder}">
-                    <label for="wf-node-http-headers" style="margin-top:10px"
-                           th:text="#{wf.http.headers}">Headers</label>
-                    <textarea class="input mono" id="wf-node-http-headers" rows="3"
-                              th:placeholder="#{wf.http.headersPlaceholder}"></textarea>
-                    <button type="button" class="btn btn-ghost btn-sm" id="wf-node-http-headers-clear"
-                            hidden style="margin-top:4px" th:text="#{wf.http.headersClear}">Clear headers</button>
-                    <div class="help" th:text="#{wf.http.headersHint}">Headers are encrypted and never shown again.</div>
-                    <label for="wf-node-http-body" style="margin-top:10px"
-                           th:text="#{wf.http.body}">Body</label>
-                    <textarea class="input mono" id="wf-node-http-body" rows="6"
-                              th:placeholder="#{wf.http.bodyPlaceholder}"></textarea>
-                    <div class="help" th:text="#{wf.http.hint}">Supports ${workflow}, ${run}, ${status} placeholders; 2xx is success.</div>
-                </div>
-                <div class="field" id="wf-config-notify" hidden>
-                    <label for="wf-node-notify-msg" th:text="#{wf.notify.message}">Message</label>
-                    <textarea class="input" id="wf-node-notify-msg" rows="5"
-                              th:placeholder="#{wf.notify.placeholder}"></textarea>
-                    <div class="help" th:text="#{wf.notify.hint}">Sent to the alert webhook.</div>
-                    <!--/* 自定义 Webhook 是凭据：加密存储、不回显。已配置时输入框留空表示
-                           保持不变，✕ 清除后回退到告警通道。 */-->
-                    <label for="wf-node-notify-url" style="margin-top:10px"
-                           th:text="#{wf.notify.webhook}">Custom webhook (optional)</label>
-                    <div style="display:flex;gap:6px">
-                        <input class="input mono" id="wf-node-notify-url" type="password"
-                               autocomplete="off" maxlength="2048" style="flex:1"
-                               th:placeholder="#{wf.notify.webhookPlaceholder}">
-                        <button type="button" class="btn btn-ghost btn-sm"
-                                id="wf-node-notify-url-clear" hidden
-                                th:title="#{wf.notify.webhookClear}">
-                            <svg class="ico"><use href="#x-lg"/></svg>
-                        </button>
-                    </div>
-                    <div class="help" th:text="#{wf.notify.webhookHint}">Stored encrypted.</div>
-                </div>
-            </div>
-        </div>
         </div>
 
         <div class="card wf-canvas-card">
@@ -242,6 +138,11 @@
                             th:title="#{wf.autoLayoutHint}">
                         <svg class="ico"><use href="#diagram-3"/></svg>
                         <span th:text="#{wf.autoLayout}">Auto layout</span>
+                    </button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="wf-edit-selected"
+                            th:title="#{wf.node.edit}">
+                        <svg class="ico"><use href="#pencil"/></svg>
+                        <span th:text="#{wf.node.edit}">Edit node</span>
                     </button>
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-duplicate-selected"
                             th:title="#{wf.duplicateHint}">
@@ -292,6 +193,178 @@
     </div>
 
 </div>
+<div class="modal wf-config-modal" id="wf-node-config" role="dialog" aria-modal="true"
+     aria-hidden="true" aria-labelledby="wf-config-title">
+    <div class="modal-mask" data-wf-config-close></div>
+    <div class="modal-dialog wf-config-dialog">
+        <button type="button" class="modal-close" id="wf-node-config-close"
+                th:title="#{common.close}" th:aria-label="#{common.close}">×</button>
+        <div class="card-head">
+            <h2 id="wf-config-title"><svg class="ico"><use href="#pencil"/></svg>
+                <span th:text="#{wf.node.config}">Node settings</span></h2>
+            <span class="help wf-config-hint" th:text="#{wf.node.editHint}">Double-click or right-click a node to edit; changes apply immediately and persist when saved.</span>
+        </div>
+        <div class="card-body wf-config-body">
+                            <div class="field" id="wf-config-name">
+                                <label for="wf-node-name" th:text="#{wf.node.name}">Node name</label>
+                                <input class="input" id="wf-node-name" maxlength="64"
+                                       th:placeholder="#{wf.node.namePlaceholder}">
+                                <div class="help" th:text="#{wf.node.nameHint}">Leave blank to show the task or node type.</div>
+                            </div>
+                            <div class="field" id="wf-config-condition" hidden>
+                                <label for="wf-node-expr" th:text="#{wf.condition.expr}">Expression</label>
+                                <input class="input mono" id="wf-node-expr" maxlength="500"
+                                       placeholder="rowsWritten > 0">
+                                <div class="help" th:text="#{wf.condition.hint}">Metric comparison.</div>
+                                <!--/* 指标名对运维是黑话：折叠展开每个指标的真实口径，
+                                       默认收起以免窄栏被长文占满。 */-->
+                                <details class="wf-metrics-help">
+                                    <summary th:text="#{wf.condition.metricsTitle}">Metric meanings</summary>
+                                    <ul>
+                                        <li th:text="#{wf.condition.metric.rowsRead}">rowsRead</li>
+                                        <li th:text="#{wf.condition.metric.rowsWritten}">rowsWritten</li>
+                                        <li th:text="#{wf.condition.metric.durationMs}">durationMs</li>
+                                        <li th:text="#{wf.condition.metric.nodesSucceeded}">nodesSucceeded</li>
+                                        <li th:text="#{wf.condition.metric.nodesFailed}">nodesFailed</li>
+                                        <li th:text="#{wf.condition.metric.nodesTotal}">nodesTotal</li>
+                                    </ul>
+                                </details>
+                            </div>
+                            <div class="field" id="wf-config-script" hidden>
+                                <label for="wf-node-script-conn" th:text="#{wf.script.connection}">Connection</label>
+                                <select class="input" id="wf-node-script-conn"
+                                        th:attr="data-search-placeholder=#{wf.script.search},data-search-empty=#{wf.script.searchEmpty}">
+                                    <option value="" th:text="#{wf.script.connectionPlaceholder}">Choose…</option>
+                                    <optgroup th:if="${!#lists.isEmpty(scriptSourceConnections)}"
+                                              th:label="#{wf.script.sourceGroup}">
+                                        <option th:each="connection : ${scriptSourceConnections}"
+                                                th:value="${connection.id}"
+                                                th:text="|${connection.name} (${#messages.msg('db.type.' + connection.type)})|">conn</option>
+                                    </optgroup>
+                                    <optgroup th:if="${!#lists.isEmpty(scriptTargetConnections)}"
+                                              th:label="#{wf.script.targetGroup}">
+                                        <option th:each="connection : ${scriptTargetConnections}"
+                                                th:value="${connection.id}"
+                                                th:text="|${connection.name} (${#messages.msg('db.type.' + connection.type)})|">conn</option>
+                                    </optgroup>
+                                </select>
+                                <label for="wf-node-script-sql" style="margin-top:10px"
+                                       th:text="#{wf.script.sql}">SQL</label>
+                                <textarea class="input mono" id="wf-node-script-sql" rows="6"
+                                          th:placeholder="#{wf.script.sqlPlaceholder}"></textarea>
+                                <div class="help" style="margin-top:6px" th:text="#{wf.script.hint}">Script nodes modify the selected connection's data.</div>
+                                <div class="help" id="wf-script-source-warning" hidden
+                                     style="margin-top:6px;color:var(--warn);font-weight:600"
+                                     th:text="#{wf.script.sourceWarning}">This connection is a source database of an ETL task in this workflow; running it modifies source data.</div>
+                            </div>
+                            <div class="field" id="wf-config-http" hidden>
+                                <label for="wf-node-http-method" th:text="#{wf.http.method}">Method</label>
+                                <select class="input" id="wf-node-http-method">
+                                    <option value="POST">POST</option>
+                                    <option value="PUT">PUT</option>
+                                    <option value="PATCH">PATCH</option>
+                                    <option value="DELETE">DELETE</option>
+                                    <option value="GET">GET</option>
+                                </select>
+                                <label for="wf-node-http-url" style="margin-top:10px"
+                                       th:text="#{wf.http.url}">URL</label>
+                                <input class="input mono" id="wf-node-http-url" maxlength="2048"
+                                       th:placeholder="#{wf.http.urlPlaceholder}">
+                                <label for="wf-node-http-headers" style="margin-top:10px"
+                                       th:text="#{wf.http.headers}">Headers</label>
+                                <textarea class="input mono" id="wf-node-http-headers" rows="3"
+                                          th:placeholder="#{wf.http.headersPlaceholder}"></textarea>
+                                <button type="button" class="btn btn-ghost btn-sm" id="wf-node-http-headers-clear"
+                                        hidden style="margin-top:4px" th:text="#{wf.http.headersClear}">Clear headers</button>
+                                <div class="help" th:text="#{wf.http.headersHint}">Headers are encrypted and never shown again.</div>
+                                <label for="wf-node-http-body" style="margin-top:10px"
+                                       th:text="#{wf.http.body}">Body</label>
+                                <textarea class="input mono" id="wf-node-http-body" rows="6"
+                                          th:placeholder="#{wf.http.bodyPlaceholder}"></textarea>
+                                <div class="help" th:text="#{wf.http.hint}">Supports ${workflow}, ${run}, ${status} placeholders; 2xx is success.</div>
+                            </div>
+                            <div class="field" id="wf-config-notify" hidden>
+                                <label for="wf-node-notify-msg" th:text="#{wf.notify.message}">Message</label>
+                                <textarea class="input" id="wf-node-notify-msg" rows="5"
+                                          th:placeholder="#{wf.notify.placeholder}"></textarea>
+                                <div class="help" th:text="#{wf.notify.hint}">Sent to the alert webhook.</div>
+                                <!--/* 自定义 Webhook 是凭据：加密存储、不回显。已配置时输入框留空表示
+                                       保持不变，✕ 清除后回退到告警通道。 */-->
+                                <label for="wf-node-notify-url" style="margin-top:10px"
+                                       th:text="#{wf.notify.webhook}">Custom webhook (optional)</label>
+                                <div style="display:flex;gap:6px">
+                                    <input class="input mono" id="wf-node-notify-url" type="password"
+                                           autocomplete="off" maxlength="2048" style="flex:1"
+                                           th:placeholder="#{wf.notify.webhookPlaceholder}">
+                                    <button type="button" class="btn btn-ghost btn-sm"
+                                            id="wf-node-notify-url-clear" hidden
+                                            th:title="#{wf.notify.webhookClear}">
+                                        <svg class="ico"><use href="#x-lg"/></svg>
+                                    </button>
+                                </div>
+                                <div class="help" th:text="#{wf.notify.webhookHint}">Stored encrypted.</div>
+                            </div>
+        </div>
+        <div class="card-foot wf-config-foot">
+            <button type="button" class="btn btn-primary btn-sm" id="wf-node-config-done"
+                    th:text="#{wf.node.done}">Done</button>
+        </div>
+    </div>
+</div>
+
+<div class="wf-context-menu" id="wf-node-menu" role="menu" hidden>
+    <button type="button" id="wf-node-menu-edit" role="menuitem" th:text="#{wf.node.edit}">Edit node</button>
+    <button type="button" id="wf-node-menu-duplicate" role="menuitem" th:text="#{wf.duplicate}">Duplicate</button>
+    <button type="button" id="wf-node-menu-delete" role="menuitem" class="is-danger" th:text="#{wf.node.delete}">Delete node</button>
+</div>
+
+<div class="modal wf-config-modal wf-edge-modal" id="wf-edge-config" role="dialog" aria-modal="true"
+     aria-hidden="true" aria-labelledby="wf-edge-config-title">
+    <div class="modal-mask" data-wf-edge-close></div>
+    <div class="modal-dialog wf-config-dialog wf-edge-dialog">
+        <button type="button" class="modal-close" id="wf-edge-config-close"
+                th:title="#{common.close}" th:aria-label="#{common.close}">×</button>
+        <div class="card-head">
+            <h2 id="wf-edge-config-title"><svg class="ico"><use href="#diagram-3"/></svg>
+                <span th:text="#{wf.edge.config}">Edge settings</span></h2>
+            <span class="help wf-config-hint" th:text="#{wf.edge.editHint}">Changes apply immediately; save the workflow to persist.</span>
+        </div>
+        <div class="card-body wf-config-body">
+            <div class="field">
+                <label th:text="#{wf.edge.condition}">Edge type</label>
+                <div class="wf-edge-modal-seg" id="wf-edge-config-conditions" role="group"
+                     th:attr="aria-label=#{wf.edge.condition}">
+                    <button type="button" class="seg-btn" data-condition="SUCCESS"
+                            th:text="#{wf.edge.success}">Success</button>
+                    <button type="button" class="seg-btn" data-condition="FAILURE"
+                            th:text="#{wf.edge.failure}">Failure</button>
+                    <button type="button" class="seg-btn" data-condition="ALWAYS"
+                            th:text="#{wf.edge.always}">Always</button>
+                </div>
+            </div>
+        </div>
+        <div class="card-foot wf-config-foot wf-edge-foot">
+            <button type="button" class="btn btn-ghost btn-sm wf-edge-delete"
+                    id="wf-edge-config-delete" th:text="#{wf.edge.delete}">Delete edge</button>
+            <button type="button" class="btn btn-primary btn-sm" id="wf-edge-config-done"
+                    th:text="#{wf.node.done}">Done</button>
+        </div>
+    </div>
+</div>
+
+<div class="wf-context-menu" id="wf-edge-menu" role="menu" hidden>
+    <div class="wf-context-title" th:text="#{wf.edge.condition}">Edge type</div>
+    <button type="button" role="menuitemradio" data-condition="SUCCESS" aria-checked="false"
+            th:text="#{wf.edge.success}">Success</button>
+    <button type="button" role="menuitemradio" data-condition="FAILURE" aria-checked="false"
+            th:text="#{wf.edge.failure}">Failure</button>
+    <button type="button" role="menuitemradio" data-condition="ALWAYS" aria-checked="false"
+            th:text="#{wf.edge.always}">Always</button>
+    <div class="wf-context-sep"></div>
+    <button type="button" id="wf-edge-menu-delete" role="menuitem" class="is-danger"
+            th:text="#{wf.edge.delete}">Delete edge</button>
+</div>
+
 </th:block>
 <th:block th:fragment="scripts" th:remove="tag">
 <script th:inline="javascript">

@@ -1053,7 +1053,9 @@ public class GenericMetadataReader implements MetadataReader {
      * from all of them.
      */
     private static final Set<String> SYSTEM_CATALOGS = Set.of(
-            "MYSQL", "SYS", "INFORMATION_SCHEMA", "PERFORMANCE_SCHEMA");
+            "MYSQL", "SYS", "INFORMATION_SCHEMA", "PERFORMANCE_SCHEMA",
+            // OceanBase / TiDB / Doris built-in databases (MySQL-wire products).
+            "OCEANBASE", "METRICS_SCHEMA", "INSPECTION_SCHEMA");
 
     /**
      * Schemas/owners that ship database-engine objects rather than user data.
@@ -1079,8 +1081,14 @@ public class GenericMetadataReader implements MetadataReader {
             "DVSYS", "LBACSYS", "ANONYMOUS", "SYSMAN", "MGMT_VIEW",
             "OWBSYS", "OWBSYS_AUDIT", "ORACLE_OCM", "SYS$UMF",
             "FLOWS_FILES", "APEX_PUBLIC_USER", "APEX_INSTANCE_ADMIN_USER",
+            "OJVMSYS", "DBSFWUSER", "GSMCATUSER", "GGSYS",
+            // KingbaseES / openGauss built-in schemas.
+            "SYS_CATALOG", "SYS_HM", "SYSAUDIT", "SYSMAC", "XLOG_RECORD_READ",
+            "DBE_PERF", "DBE_PLDEBUGGER", "DBE_SQL_UTIL", "PKG_SERVICE", "SQLADVISOR",
+            "CSTORE", "DB4AI", "BLOCKCHAIN", "PG_BITMAPINDEX",
             // DB2 built-in schemas.
-            "SYSIBM", "SYSCAT", "SYSSTAT", "SYSFUN", "SYSPROC");
+            "SYSIBM", "SYSCAT", "SYSSTAT", "SYSFUN", "SYSPROC",
+            "SYSIBMADM", "SYSTOOLS", "SQLJ", "SYSIBMTS", "NULLID");
 
     /** Oracle APEX versioned schemas ({@code APEX_030200}, {@code APEX_040200}…) and
      *  old HTMLDB {@code FLOWS_} schemas. */
@@ -1088,7 +1096,9 @@ public class GenericMetadataReader implements MetadataReader {
             "APEX_", "FLOWS_",
             // PostgreSQL session temp schemas (pg_temp_<oid>) and TOAST namespaces; pg_toast
             // is covered by the same prefix. The un-suffixed pg_catalog is in the set.
-            "PG_TEMP", "PG_TOAST");
+            "PG_TEMP", "PG_TOAST",
+            // SAP HANA internal repository/BI/statistics schemas.
+            "_SYS_");
 
     /**
      * Filters out recycle-bin and engine-owned objects that must never be synced.

@@ -671,4 +671,24 @@ class SqlRedoParserTest {
         assertThat(c.op).isEqualTo(SqlRedoParser.Op.UPDATE);
         assertThat(c.row).containsEntry("IS NULL", "x");
     }
+
+    @Test
+    void dmPartialUpdateIsReturnedOnlyWhenExplicitlyAllowed() {
+        SqlRedoParser.ParsedChange strict = parser.parse(SqlRedoParser.Op.UPDATE,
+                "update \"SRC\".\"SPIKE_T\" set \"NOTE\" = 'new' where \"ID\" = '1';",
+                spikeBinding());
+        assertThat(strict.op).isNull();
+        assertThat(strict.missingColumns).containsExactly("NAME", "TS");
+
+        SqlRedoParser.ParsedChange partial = parser.parse(SqlRedoParser.Op.UPDATE,
+                "update \"SRC\".\"SPIKE_T\" set \"NOTE\" = 'new' where \"ID\" = '1';",
+                spikeBinding(), true);
+        assertThat(partial.op).isEqualTo(SqlRedoParser.Op.UPDATE);
+        assertThat(partial.row).containsEntry("ID", new java.math.BigDecimal("1"));
+        assertThat(partial.row).containsEntry("NOTE", "new");
+        assertThat(partial.missingColumns).containsExactly("NAME", "TS");
+        assertThat(partial.previousKey).containsEntry("ID",
+                new java.math.BigDecimal("1"));
+        assertThat(partial.changedOutOfLineLob).isFalse();
+    }
 }

@@ -40,6 +40,21 @@
   var taskScheduled = {};
   var retryInput = document.getElementById('wf-node-retry');
   var configCard = document.getElementById('wf-node-config');
+  var configClose = document.getElementById('wf-node-config-close');
+  var configDone = document.getElementById('wf-node-config-done');
+  var editSelectedBtn = document.getElementById('wf-edit-selected');
+  var nodeMenu = document.getElementById('wf-node-menu');
+  var nodeMenuEdit = document.getElementById('wf-node-menu-edit');
+  var nodeMenuDuplicate = document.getElementById('wf-node-menu-duplicate');
+  var nodeMenuDelete = document.getElementById('wf-node-menu-delete');
+  var edgeConfigCard = document.getElementById('wf-edge-config');
+  var edgeConfigClose = document.getElementById('wf-edge-config-close');
+  var edgeConfigDone = document.getElementById('wf-edge-config-done');
+  var edgeConfigDelete = document.getElementById('wf-edge-config-delete');
+  var edgeMenu = document.getElementById('wf-edge-menu');
+  var edgeMenuDelete = document.getElementById('wf-edge-menu-delete');
+  var edgeConfigIndex = -1;
+  var edgeMenuIndex = -1;
   var configCondition = document.getElementById('wf-config-condition');
   var configScript = document.getElementById('wf-config-script');
   var configHttp = document.getElementById('wf-config-http');
@@ -195,6 +210,7 @@
       if (!from || !to) return;
       var condition = edge.condition || 'SUCCESS';
       var group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+      group.setAttribute('data-edge-index', String(index));
       group.setAttribute('class', 'wf-edge-g'
         + (selected && selected.type === 'edge' && selected.index === index
           ? ' is-selected' : ''));
@@ -210,9 +226,24 @@
       hit.addEventListener('mousedown', function (event) {
         event.stopPropagation();
         // Selecting an edge is another operation: a half-started link must not keep
-        // following the pointer (and re-arming hover on the next release).
+        // following the pointer (and re-arming hover on the next release). Do not redraw
+        // the SVG here: replacing the hit path between clicks would prevent dblclick.
         disarm();
-        select({ type: 'edge', index: index });
+        select({ type: 'edge', index: index }, true);
+      });
+      hit.addEventListener('dblclick', function (event) {
+        event.preventDefault();
+        event.stopPropagation();
+        disarm();
+        select({ type: 'edge', index: index }, true);
+        openEdgeConfig(index);
+      });
+      hit.addEventListener('contextmenu', function (event) {
+        event.preventDefault();
+        event.stopPropagation();
+        disarm();
+        select({ type: 'edge', index: index }, true);
+        showEdgeMenu(event.clientX, event.clientY, index);
       });
       group.appendChild(hit);
       group.appendChild(line);
@@ -532,18 +563,9 @@
       && scriptTargetsWorkflowSource(scriptConn ? scriptConn.value : node.scriptConnectionId));
   }
 
-  /** Show the settings block of the selected node (all nodes can be renamed). */
-  function showNodeConfig(node) {
-    if (!configCard) return;
-    var picked = !!node;
-    var wasHidden = configCard.hidden;
-    configCard.hidden = !picked;
-    if (!picked) return;
-    if (wasHidden) {
-      // The settings card sits at the bottom of the left column; with a long task palette
-      // it can be below the fold when it appears, which reads as "nothing happened".
-      configCard.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    }
+  /** Fill the settings form for one node; all nodes can be renamed. */
+  function fillNodeConfig(node) {
+    if (!configCard || !node) return;
     if (nodeNameInput) nodeNameInput.value = node.name || '';
     configCondition.hidden = node.kind !== 'CONDITION';
     configScript.hidden = node.kind !== 'SCRIPT';
@@ -561,6 +583,124 @@
     syncHttpHeaders(node);
     notifyMsg.value = node.notifyMessage || '';
     syncNotifyUrl(node);
+  }
+
+  function isConfigOpen() {
+    return !!configCard && configCard.classList.contains('open');
+  }
+
+  /** Settings open in a fixed modal so a tall form never pushes the canvas down. */
+  function openNodeConfig(node) {
+    if (!node || !configCard) return;
+    if (isEdgeConfigOpen()) closeEdgeConfig();
+    if (!selected || selected.type !== 'node' || selected.key !== node.key) {
+      select({ type: 'node', key: node.key });
+    }
+    fillNodeConfig(node);
+    configCard.classList.add('open');
+    configCard.setAttribute('aria-hidden', 'false');
+    document.body.classList.add('wf-config-open');
+    if (nodeNameInput) {
+      try { nodeNameInput.focus({ preventScroll: true }); } catch (e) { nodeNameInput.focus(); }
+    }
+  }
+
+  function closeNodeConfig() {
+    if (!configCard) return;
+    configCard.classList.remove('open');
+    configCard.setAttribute('aria-hidden', 'true');
+    document.body.classList.remove('wf-config-open');
+  }
+
+  function hideNodeMenu() {
+    if (nodeMenu) nodeMenu.hidden = true;
+  }
+
+  function showNodeMenu(x, y) {
+    if (!nodeMenu) return;
+    hideEdgeMenu();
+    nodeMenu.hidden = false;
+    var rect = nodeMenu.getBoundingClientRect();
+    var left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+    var top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+    nodeMenu.style.left = left + 'px';
+    nodeMenu.style.top = top + 'px';
+  }
+
+  function isEdgeConfigOpen() {
+    return !!edgeConfigCard && edgeConfigCard.classList.contains('open');
+  }
+
+  function syncEdgeConfig() {
+    var condition = edgeConfigIndex >= 0 && edges[edgeConfigIndex]
+      ? (edges[edgeConfigIndex].condition || 'SUCCESS') : 'SUCCESS';
+    document.querySelectorAll('#wf-edge-config-conditions .seg-btn').forEach(function (btn) {
+      btn.classList.toggle('is-active', btn.getAttribute('data-condition') === condition);
+    });
+  }
+
+  function openEdgeConfig(index) {
+    if (!edgeConfigCard || !edges[index]) return;
+    if (isConfigOpen()) closeNodeConfig();
+    edgeConfigIndex = index;
+    select({ type: 'edge', index: index });
+    syncEdgeConfig();
+    edgeConfigCard.classList.add('open');
+    edgeConfigCard.setAttribute('aria-hidden', 'false');
+    document.body.classList.add('wf-config-open');
+  }
+
+  function closeEdgeConfig() {
+    if (!edgeConfigCard) return;
+    edgeConfigCard.classList.remove('open');
+    edgeConfigCard.setAttribute('aria-hidden', 'true');
+    document.body.classList.remove('wf-config-open');
+    edgeConfigIndex = -1;
+  }
+
+  function hideEdgeMenu() {
+    if (edgeMenu) edgeMenu.hidden = true;
+    edgeMenuIndex = -1;
+  }
+
+  function syncEdgeMenu() {
+    if (!edgeMenu) return;
+    var condition = edgeMenuIndex >= 0 && edges[edgeMenuIndex]
+      ? (edges[edgeMenuIndex].condition || 'SUCCESS') : 'SUCCESS';
+    edgeMenu.querySelectorAll('[data-condition]').forEach(function (btn) {
+      var active = btn.getAttribute('data-condition') === condition;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-checked', active ? 'true' : 'false');
+    });
+  }
+
+  function showEdgeMenu(x, y, index) {
+    if (!edgeMenu || !edges[index]) return;
+    hideNodeMenu();
+    edgeMenuIndex = index;
+    syncEdgeMenu();
+    edgeMenu.hidden = false;
+    var rect = edgeMenu.getBoundingClientRect();
+    var left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+    var top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+    edgeMenu.style.left = left + 'px';
+    edgeMenu.style.top = top + 'px';
+  }
+
+  function setEdgeCondition(index, condition) {
+    if (!edges[index]) return;
+    edges[index].condition = condition;
+    drawEdges();
+    syncEdgeToolbar();
+    if (isEdgeConfigOpen()) syncEdgeConfig();
+  }
+
+  function deleteEdgeAt(index) {
+    if (index < 0 || !edges[index]) return;
+    edges.splice(index, 1);
+    closeEdgeConfig();
+    hideEdgeMenu();
+    select(null);
   }
 
   /**
@@ -588,11 +728,16 @@
     notifyUrlClear.hidden = !stored;
   }
 
-  function select(value) {
+  function select(value, skipEdgeRedraw) {
     selected = value;
     world.querySelectorAll('.wf-node').forEach(function (el) {
       el.classList.toggle('is-selected',
         !!value && value.type === 'node' && el.getAttribute('data-key') === value.key);
+    });
+    svg.querySelectorAll('.wf-edge-g').forEach(function (group) {
+      var idx = parseInt(group.getAttribute('data-edge-index'), 10);
+      group.classList.toggle('is-selected',
+        !!value && value.type === 'edge' && idx === value.index);
     });
     // The toolbar's retry box follows the selected node; no node means no budget to edit.
     if (retryInput) {
@@ -608,14 +753,40 @@
       retryInput.disabled = !picked || isCondition;
       retryInput.value = picked ? String(picked.retry || 0) : '0';
     }
-    showNodeConfig(value && value.type === 'node' ? selectedNode() : null);
-    drawEdges();
+    if (isConfigOpen()) {
+      var pickedNode = value && value.type === 'node' ? selectedNode() : null;
+      if (pickedNode) fillNodeConfig(pickedNode);
+      else closeNodeConfig();
+    }
+    if (isEdgeConfigOpen()
+        && !(value && value.type === 'edge' && value.index === edgeConfigIndex)) {
+      closeEdgeConfig();
+    }
+    if (!skipEdgeRedraw) drawEdges();
     syncEdgeToolbar();
   }
 
   function bindNode(el, node, inPort, outPort) {
+    el.addEventListener('dblclick', function (event) {
+      if (event.target === inPort || event.target === outPort) return;
+      event.preventDefault();
+      event.stopPropagation();
+      hideNodeMenu();
+      disarm();
+      select({ type: 'node', key: node.key });
+      openNodeConfig(node);
+    });
+    el.addEventListener('contextmenu', function (event) {
+      if (event.target === inPort || event.target === outPort) return;
+      event.preventDefault();
+      event.stopPropagation();
+      disarm();
+      select({ type: 'node', key: node.key });
+      showNodeMenu(event.clientX, event.clientY);
+    });
     el.addEventListener('mousedown', function (event) {
       if (event.target === inPort || event.target === outPort) return;
+      if (event.button !== 0) { event.stopPropagation(); return; }
       event.stopPropagation();
       // Clicking a node body (to select or drag it) cancels a half-started link; clicking
       // an input port is handled above and must keep the link alive until mouseup.
@@ -952,6 +1123,95 @@
     });
   }
 
+  if (editSelectedBtn) {
+    editSelectedBtn.addEventListener('click', function () {
+      var node = selectedNode();
+      if (!node) { toast(label('noSelectionNode') || 'Select a node first'); return; }
+      openNodeConfig(node);
+    });
+  }
+  if (configClose) configClose.addEventListener('click', closeNodeConfig);
+  if (configDone) configDone.addEventListener('click', closeNodeConfig);
+  if (configCard) {
+    configCard.addEventListener('mousedown', function (event) {
+      if (event.target === configCard
+          || (event.target && event.target.hasAttribute
+              && event.target.hasAttribute('data-wf-config-close'))) {
+        closeNodeConfig();
+      }
+    });
+  }
+  if (nodeMenu) {
+    nodeMenu.addEventListener('mousedown', function (event) { event.stopPropagation(); });
+    if (nodeMenuEdit) {
+      nodeMenuEdit.addEventListener('click', function () {
+        hideNodeMenu();
+        var node = selectedNode();
+        if (node) openNodeConfig(node);
+      });
+    }
+    if (nodeMenuDuplicate) {
+      nodeMenuDuplicate.addEventListener('click', function () {
+        hideNodeMenu();
+        duplicateSelected();
+      });
+    }
+    if (nodeMenuDelete) {
+      nodeMenuDelete.addEventListener('click', function () {
+        hideNodeMenu();
+        deleteSelected();
+      });
+    }
+  }
+  if (edgeConfigClose) edgeConfigClose.addEventListener('click', closeEdgeConfig);
+  if (edgeConfigDone) edgeConfigDone.addEventListener('click', closeEdgeConfig);
+  if (edgeConfigDelete) {
+    edgeConfigDelete.addEventListener('click', function () {
+      deleteEdgeAt(edgeConfigIndex);
+    });
+  }
+  if (edgeConfigCard) {
+    edgeConfigCard.addEventListener('mousedown', function (event) {
+      if (event.target === edgeConfigCard
+          || (event.target && event.target.hasAttribute
+              && event.target.hasAttribute('data-wf-edge-close'))) {
+        closeEdgeConfig();
+      }
+    });
+    document.querySelectorAll('#wf-edge-config-conditions .seg-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (edgeConfigIndex >= 0) {
+          setEdgeCondition(edgeConfigIndex, btn.getAttribute('data-condition'));
+        }
+      });
+    });
+  }
+  if (edgeMenu) {
+    edgeMenu.addEventListener('mousedown', function (event) { event.stopPropagation(); });
+    edgeMenu.querySelectorAll('[data-condition]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var index = edgeMenuIndex;
+        hideEdgeMenu();
+        if (index >= 0) setEdgeCondition(index, btn.getAttribute('data-condition'));
+      });
+    });
+    if (edgeMenuDelete) {
+      edgeMenuDelete.addEventListener('click', function () {
+        var index = edgeMenuIndex;
+        hideEdgeMenu();
+        deleteEdgeAt(index);
+      });
+    }
+  }
+  document.addEventListener('mousedown', function (event) {
+    if (nodeMenu && !nodeMenu.hidden && !nodeMenu.contains(event.target)) hideNodeMenu();
+    if (edgeMenu && !edgeMenu.hidden && !edgeMenu.contains(event.target)) hideEdgeMenu();
+  }, true);
+  document.addEventListener('contextmenu', function (event) {
+    if (nodeMenu && !nodeMenu.hidden && !nodeMenu.contains(event.target)) hideNodeMenu();
+    if (edgeMenu && !edgeMenu.hidden && !edgeMenu.contains(event.target)) hideEdgeMenu();
+  }, true);
+
   // 连线类型：没有选中连线时设置“下一条连线”的类型；选中连线时直接修改它。
   document.querySelectorAll('#wf-edge-conditions .seg-btn').forEach(function (btn) {
     btn.addEventListener('click', function () {
@@ -1119,9 +1379,14 @@
   document.getElementById('wf-delete-selected').addEventListener('click', deleteSelected);
   document.addEventListener('keydown', function (event) {
     if (event.key === 'Escape') {
+      if (isConfigOpen()) { closeNodeConfig(); return; }
+      if (isEdgeConfigOpen()) { closeEdgeConfig(); return; }
+      hideNodeMenu();
+      hideEdgeMenu();
       disarm();
       return;
     }
+    if (isConfigOpen() || isEdgeConfigOpen()) return;
     if ((event.key === 'Delete' || event.key === 'Backspace')
         && event.target.tagName !== 'INPUT' && event.target.tagName !== 'TEXTAREA') {
       deleteSelected();

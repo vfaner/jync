@@ -33,6 +33,41 @@
     'error.project.no.objects': true
   };
 
+  var DM_RLOG_FIX_SQL = "CALL SP_SET_PARA_VALUE(1,'RLOG_APPEND_LOGIC',2);";
+
+  function copyDmRlogSql() {
+    var text = DM_RLOG_FIX_SQL;
+    function copied() { toast(t('cdc.dm.rlog.copied'), 'ok'); }
+    function fallback() {
+      var area = document.createElement('textarea');
+      area.value = text;
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      try { document.execCommand('copy'); copied(); } catch (e) { /* 用户可手工复制 */ }
+      document.body.removeChild(area);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(copied).catch(fallback);
+    } else {
+      fallback();
+    }
+  }
+
+  /** 达梦 RLOG_APPEND_LOGIC≠2：阻塞启动，给出明确的修复命令与后果。 */
+  function showDmRlogDialog(current) {
+    var value = current === null || current === undefined || current === ''
+        ? '?' : String(current);
+    var message = t('cdc.dm.rlog.message')
+        .replace('{0}', value)
+        .replace('{1}', DM_RLOG_FIX_SQL);
+    JyncDialog.choose('danger', t('cdc.dm.rlog.title'), message, [
+      { label: t('cdc.dm.rlog.copy'), cls: 'btn btn-ghost btn-sm', onClick: copyDmRlogSql },
+      { label: t('common.close'), cls: 'btn btn-primary btn-sm', primary: true }
+    ]);
+  }
+
 
   /** 带加载态的动作按钮，完成后可选刷新页面 */
   function bindActionButton(btn) {
@@ -48,6 +83,12 @@
         btn.innerHTML = busyLabel(btn);
 
         postJson(btn.dataset.action).then(function (payload) {
+          if (!payload.success && payload.code === 'DM_RLOG_APPEND_LOGIC') {
+            showDmRlogDialog(payload.current);
+            btn.disabled = false;
+            btn.innerHTML = original;
+            return;
+          }
           var text = payload.summary
             ? t(payload.message) + ' — ' + payload.summary
             : t(payload.message);
@@ -697,8 +738,10 @@
             body.appendChild(title);
             for (var i = 0; i < checks.length; i++) {
               var line = document.createElement('div');
-              line.className = 'test-line ' + (checks[i].passed ? 'cdc-ok' : 'cdc-fail');
-              line.textContent = (checks[i].passed ? '✓ ' : '✗ ')
+              line.className = 'test-line ' + (checks[i].warning ? 'cdc-warn'
+                      : (checks[i].passed ? 'cdc-ok' : 'cdc-fail'));
+              line.textContent = (checks[i].warning ? '⚠ '
+                      : (checks[i].passed ? '✓ ' : '✗ '))
                       + t('cdc.check.' + checks[i].name) + ' — ' + checks[i].detail;
               body.appendChild(line);
             }

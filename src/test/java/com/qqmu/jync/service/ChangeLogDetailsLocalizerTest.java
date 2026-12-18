@@ -755,4 +755,45 @@ class ChangeLogDetailsLocalizerTest {
         assertThat(localizer.localize(raw, Locale.ENGLISH)).isEqualTo(raw);
     }
 
+    @Test
+    void dmRlogAppendLogicProbeDetailIsTranslatedWithAndWithoutLobAdvice() {
+        String partial = "RLOG_APPEND_LOGIC=1 — partial updates are supported only for"
+                + " direct JDBC targets; fan-out/MQ/Redis require 2; run CALL"
+                + " SP_SET_PARA_VALUE(1,'RLOG_APPEND_LOGIC',2); then restart the instance";
+        assertThat(localizer.localize(partial, ZH))
+                .contains("RLOG_APPEND_LOGIC=1")
+                .contains("仅直连 JDBC 目标支持部分更新")
+                .contains("仅写改动列")
+                .contains("CALL SP_SET_PARA_VALUE(1,'RLOG_APPEND_LOGIC',2)");
+
+        String withLob = partial + "; LOB: LOGMNR_PARSE_LOB=0, LOB_MAX_INROW_LEN=900"
+                + " — CLOB/BLOB arrive as OUT_CLOB/OUT_BLOB; set CALL"
+                + " SP_SET_PARA_VALUE(1,'LOGMNR_PARSE_LOB',1) and"
+                + " SP_SET_PARA_VALUE(1,'LOB_MAX_INROW_LEN',8000), then restart the instance"
+                + " (values above 8KB or out-of-row are still not in redo)";
+        assertThat(localizer.localize(withLob, ZH))
+                .contains("仅直连 JDBC 目标支持部分更新")
+                .contains("LOGMNR_PARSE_LOB=0")
+                .contains("LOB_MAX_INROW_LEN=900")
+                .doesNotContain("CLOB/BLOB arrive");
+
+        String withLobOk = partial + "; LOB: LOGMNR_PARSE_LOB=1, LOB_MAX_INROW_LEN=8000"
+                + " (LOB values up to 8KB are mineable; larger/out-of-row values remain"
+                + " OUT_CLOB/OUT_BLOB)";
+        assertThat(localizer.localize(withLobOk, ZH))
+                .contains("仅直连 JDBC 目标支持部分更新")
+                .contains("LOGMNR_PARSE_LOB=1")
+                .contains("8000")
+                .doesNotContain("are mineable");
+
+        String mustTwo = "RLOG_APPEND_LOGIC=0 — must be 2; UPDATE redo omits unchanged"
+                + " columns; run CALL SP_SET_PARA_VALUE(1,'RLOG_APPEND_LOGIC',2); then restart"
+                + " the instance";
+        assertThat(localizer.localize(mustTwo, ZH))
+                .contains("RLOG_APPEND_LOGIC=0")
+                .contains("必须为 2")
+                .contains("UPDATE 缺少未修改列")
+                .contains("CALL SP_SET_PARA_VALUE(1,'RLOG_APPEND_LOGIC',2)");
+    }
+
 }

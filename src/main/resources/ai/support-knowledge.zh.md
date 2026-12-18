@@ -344,7 +344,7 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 
 ## 达梦 CDC 前提
 
-- DM8；ARCH_MODE=Y 归档模式；RLOG_APPEND_LOGIC=2（redo 含完整旧镜像）。
+- DM8；ARCH_MODE=Y 归档模式；`RLOG_APPEND_LOGIC=2`（redo 含完整旧镜像，推荐）。若只能为 1：直连 JDBC 目标自动使用部分更新模式（UPDATE 仅写改动列，目标行须已存在，主键变更/行外 LOB 仍跳过计数）；扇出、消息队列、Redis 目标仍需 2。
 - 账号可读 V$ARCHIVED_LOG、V$RLOG、V$TRX 并可执行 DBMS_LOGMNR（V$RLOG 用于无归档时的基线起点和按需切换，V$TRX 用于检测开放事务）。
 - 只能挖已归档文件（在线 redo 加入 `DBMS_LOGMNR` 报 -4546）。DM8 8.1.2.128 实测归档进程会持续追赶 redo：空闲 20 秒 `V$RLOG.FILE_LSN` 与归档高水位同步前进，新增行无需切换归档即可被挖掘；不要盲目定时执行 SWITCH LOGFILE。
 - 症状「达梦源改了一个值，目标一直没更新」：先对比 `MAX(V$RLOG.FILE_LSN)` 与 `MAX(V$ARCHIVED_LOG.NEXT_CHANGE#)`。高水位落后时才考虑切换归档；两者基本相等仍不更新，继续查位点、消费者与权限，不要归因于归档。
@@ -366,7 +366,7 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 - `sync.cdc.pg.streaming` 默认开启：仅 pgoutput + 原生 PostgreSQL 走 `START_REPLICATION` 推送，金仓 syslogical_output、openGauss 与 test_decoding 回退自动保持拉取；代理/驱动不支持 replication 协议（如 PgBouncer 启动参数拒绝、pg_hba 拒绝、max_wal_senders 满）时本次运行自动降级为拉取并在状态面板提示。流式空闲上限由 `sync.cdc.pg.streaming-idle-ms`（默认 5 分钟）控制，兼容超大事务提交前源端解码期间无消息推送；自动补列/自动同步新表检查在流式循环内周期执行。
 - PG 系内置扩展对象（例如金仓 `sys_stat_statements`、原生 PG `pg_stat_statements` 的视图/函数）通过 `pg_depend` 扩展归属自动识别，不会出现在可选对象列表，也不会进入结构同步/基线（旧配置里若已勾选会被跳过并标记为不可读，不会触发 DROP）；这些系统对象无需、通常也无法同步到其他数据库。
 - 人大金仓 KingbaseES 自带二进制输出插件 `syslogical_output`（协议等价 pgoutput v1，支持 publication 与 `pg_logical_slot_peek_binary_changes`）。源库为金仓时捕获策略卡显示为「人大金仓逻辑 CDC」，但底层仍复用 PG 逻辑解码引擎；解码插件可选 test_decoding 或 syslogical_output，跟随默认时首次建槽优先探测 syslogical_output，不支持/旧版本回退 test_decoding，已有复制槽保持原插件不会自动切换（切换需重建基线）。金仓目前为拉取读取，不使用 START_REPLICATION 流式；CDC 自检也会按金仓自己的插件验证。金仓 syslogical_output 存在内核缺陷：同一后端连接重复调用 peek 约 9 次会报 `out of relcacheCallbackList slots`；Jync 对金仓 syslogical 使用独立非池化源连接，每 6 次 peek 自动换新后端，避免周期性断开。
-- 大字段（TOAST，通常 >2KB 的 text/bytea/json）在 UPDATE 未变化时，test_decoding 只输出 `unchanged-toast-datum` 占位，逻辑流里没有真实值。Jync 默认（`sync.cdc.pg.partial-lob-update=true`）对直连 JDBC 目标执行「部分列更新」：只写流里有值的列，未变化的大字段保留目标原值；目标没有这一行（UPDATE 影响 0 行）时无法补值，按表计入面板「跳过缺失 LOB 变更」和「含无法还原 LOB 变更的表（跳过数）」，也计入「跳过不支持事件」总数（两个数字不要相加）。INSERT 复用已有 TOAST 值、主键发生变更、fan-out / Redis 目标仍整行跳过并计数；关闭该开关可回到整行跳过。计数从本次 CDC 消费启动开始累计；缺口用单表重载或全量补齐，经常出现可把大字段拆到附表，或该表改用轮询 / 定时全量。
+- 大字段（TOAST，通常 >2KB 的 text/bytea/json）在 UPDATE 未变化时，test_decoding 只输出 `unchanged-toast-datum` 占位，逻辑流里没有真实值。Jync 默认（`sync.cdc.pg.partial-lob-update=true`）对直连 JDBC 目标执行「部分列更新」：只写流里有值的列，未变化的大字段保留目标原值；目标没有这一行（UPDATE 影响 0 行）时无法补值，按表计入面板「redo 缺列而跳过的变更」和「redo 缺列的表（跳过次数）」，也计入「跳过不支持事件」总数（两个数字不要相加）。INSERT 复用已有 TOAST 值、主键发生变更、fan-out / Redis 目标仍整行跳过并计数；关闭该开关可回到整行跳过。计数从本次 CDC 消费启动开始累计；缺口用单表重载或全量补齐，经常出现可把大字段拆到附表，或该表改用轮询 / 定时全量。
 
 - `APPLY_STRIKE_OUT` 伴随 `duplicate key value violates unique constraint`：Jync 按主键 upsert，主键之外的唯一约束/唯一索引冲突不会被吸收；先核对源/目标唯一索引定义（PostgreSQL/金仓重点看部分唯一索引的 `WHERE` 谓词是否一致），再查目标是否有主键不同的重复行或源端发生过主键更新（key-move 可能先 upsert 新键再删旧键）。对齐索引或清理冲突行后重试/重建基线；这不是逻辑解码插件问题。
 
@@ -1184,19 +1184,19 @@ config/sync-settings.json；系统日志滚动保留 30 天
 - `INSERT ... ON CONFLICT ... DO UPDATE ... WHERE ... was aborted: UPDATE with where condition is not yet supported`：海量不接受“值未变化”守卫。2.4.5 起原生写入去掉该守卫，带安全余量的增量窗口改用 UPDATE + INSERT 模拟。
 - `unsupported literal: TIME'...'`：达梦 LogMiner 的 ANSI TIME 字面量；2.4.5 已支持 `TIME` / `TIMESTAMP WITH TIME ZONE` 等形态，升级并重启 CDC 即可。
 - `Skipping INSERT/UPDATE/DELETE row on schema.table: <原因>`：CDC 主动跳过该行，目标可能缺少这条变更；按冒号后的原因处理，不要把它当成网络抖动反复重试。
-- `OUT_CLOB` / `OUT_BLOB`（达梦）或状态页「跳过缺失 LOB 变更」：达梦是行外 LOB 正文不在 redo，设置 `LOGMNR_PARSE_LOB=1` 和 `LOB_MAX_INROW_LEN=8000` 后 8KB 以内可挖掘；PostgreSQL 是 test_decoding 对大字段（TOAST）未变化时只能给 `unchanged-toast-datum` 占位、没有真实值。默认会做部分列更新（只写流里有值的列，大字段保留目标原值）；目标缺行、INSERT、主键变更或 fan-out/Redis 目标仍整行跳过并计数，用单表重载或全量补齐。
+- `OUT_CLOB` / `OUT_BLOB`（达梦）或状态页「redo 缺列而跳过的变更」：达梦是行外 LOB 正文不在 redo，设置 `LOGMNR_PARSE_LOB=1` 和 `LOB_MAX_INROW_LEN=8000` 后 8KB 以内可挖掘；PostgreSQL 是 test_decoding 对大字段（TOAST）未变化时只能给 `unchanged-toast-datum` 占位、没有真实值。默认会做部分列更新（只写流里有值的列，大字段保留目标原值）；目标缺行、INSERT、主键变更或 fan-out/Redis 目标仍整行跳过并计数，用单表重载或全量补齐。
 - 「无主键表,仅基线播种」：要么源表确实没有主键，要么元数据表名大小写与实际不一致导致没读到主键。先核对源表主键定义，再看报错里的 schema 与表名大小写；真正无主键的表 CDC 只能做一次基线播种，后续变更不会跟踪。
 - `大型对象无法被用在自动确认事务模式` / `Unable to access lob stream`（PostgreSQL 元数据库）：旧版元数据库把 `@Lob String` 存成 `oid`，事务外读取失败；当前版本启动时会把旧 `oid` 列转换成 `text`。升级前必须停掉所有实例；临时加 `spring.datasource.hikari.auto-commit: false` 可绕过，升级后应删除。详见「PostgreSQL 元数据库升级」。
 - 源 `DATETIME(3)`、目标变成 `DATETIME(6)`：MySQL → MySQL 的同族类型映射。当前版本保留源精度并直接采用 `information_schema.COLUMNS.COLUMN_TYPE` 的完整声明（含 `TIMESTAMP`、`TIME`、`ENUM`、`SET`、`BIT`、`GEOMETRY`）；已存在的目标列不会自动改，重建目标表或等对应列结构变更时才会按新规则生成。
 
 ## 达梦 LogMiner 跳过事件与 LOB
 
-状态页的「跳过不支持事件」是 CDC 跳过的**总数**，其中包含「跳过缺失 LOB 变更」，两者不要相加；例如显示 5875 与 2035，表示其中 2035 条是 LOB，剩余约 3840 条是其他原因。
+状态页的「跳过不支持事件」是 CDC 跳过的**总数**，其中包含「redo 缺列而跳过的变更」，两者不要相加；例如显示 5875 与 2035，表示其中 2035 条是 LOB，剩余约 3840 条是其他原因。
 
 - 先看 WARN 日志 `Skipping <OP> row on <schema>.<table>: <原因>`。`unsupported literal` 是某种字面量没有解析；`column ... not in binding` 是 redo 列与当前元数据不一致；`where missing PK column` 是 redo 的 WHERE 没有主键。
 - LOB 表会显示每张表的跳过数。`LOGMNR_PARSE_LOB=0`（默认）时 CLOB/BLOB 以 `OUT_CLOB` / `OUT_BLOB` 出现；执行 `CALL SP_SET_PARA_VALUE(1,'LOGMNR_PARSE_LOB',1)` 与 `CALL SP_SET_PARA_VALUE(1,'LOB_MAX_INROW_LEN',8000)`（必要时重启）后，8KB 以内的 LOB 可以进入 CDC。
 - 超过 8KB 或真正行外存储的 LOB 内容不在归档 redo 里，标准 LogMiner 无法还原；把这几张表拆成轮询任务 / 定时 ETL，或把大 LOB 拆表、只保留引用。
-- `sync.cdc.logminer.missing-lob-policy=skip` 会保留目标旧值并计数；`fail` 会在第一条缺失 LOB 处停住，适合不能接受静默偏差的场景。
+- `sync.cdc.logminer.missing-lob-policy=skip` 会保留目标旧值并计数；`fail` 会在第一条 redo 缺列处停住，适合不能接受静默偏差的场景。
 - LogMiner 的 `PURGED`（ORA-01291）详情带 resume SCN 与 oldest still-available redo：最老 redo 早于 resume SCN 却仍缺文件，是归档空档/文件被删/其他 thread 或 resetlogs 分支，调大保留期无效，先查 `V$ARCHIVED_LOG` 连续性；最老 redo 晚于 resume SCN 才是保留期不足。`V$ARCHIVED_LOG` 中 `DELETED=YES` 的旧行不再参与选文件或计算下限。
 
 ## MySQL 自增同步到达梦

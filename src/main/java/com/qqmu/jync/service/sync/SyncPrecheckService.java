@@ -461,7 +461,27 @@ public class SyncPrecheckService {
                     PrecheckReport.Severity.ERROR, "CDC", failure.getName(),
                     "cdc.check." + failure.getName(), failure.getDetail()));
         }
-        if (failures.isEmpty()) {
+        List<CdcProbeResult.Check> warnings = probe.warnings();
+        boolean dmPartialSupported = com.qqmu.jync.service.cdc.DmRlogAppendLogic
+                .supportsPartialUpdate(ctx.getProject(), ctx.getConfig());
+        boolean hasVisibleWarning = false;
+        for (CdcProbeResult.Check warning : warnings) {
+            boolean dmRlog = com.qqmu.jync.service.cdc.CdcProbeResult.DM_LOGIC_REDO
+                    .equals(warning.getName());
+            if (dmRlog && dmPartialSupported) {
+                // RLOG_APPEND_LOGIC=1 is a supported partial-update mode for a direct
+                // JDBC target: not a precheck warning. Only an incompatible target (fan-out /
+                // MQ / Redis) is told to set 2.
+                continue;
+            }
+            PrecheckReport.Severity severity = dmRlog
+                    ? PrecheckReport.Severity.ERROR : PrecheckReport.Severity.WARN;
+            hasVisibleWarning = true;
+            checks.add(new PrecheckReport.Check("cdc.probe." + warning.getName(),
+                    severity, "CDC", warning.getName(),
+                    "cdc.check." + warning.getName(), warning.getDetail()));
+        }
+        if (failures.isEmpty() && !hasVisibleWarning) {
             checks.add(ok("cdc.probe", "CDC", ctx.projectName(),
                     "precheck.cdc.probeOk", null));
         }

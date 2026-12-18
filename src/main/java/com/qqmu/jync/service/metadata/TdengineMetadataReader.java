@@ -41,6 +41,10 @@ public class TdengineMetadataReader extends GenericMetadataReader {
     @Override
     public List<String> listTableNames(Connection conn, String schema) throws SQLException {
         String database = database(conn, schema);
+        if ("information_schema".equalsIgnoreCase(database)
+                || "performance_schema".equalsIgnoreCase(database)) {
+            return List.of();
+        }
         List<String> names = new ArrayList<>();
         try (Statement statement = conn.createStatement()) {
             collect(statement, "SELECT table_name FROM information_schema.ins_tables"

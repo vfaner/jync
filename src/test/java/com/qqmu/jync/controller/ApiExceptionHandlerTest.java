@@ -29,6 +29,19 @@ class ApiExceptionHandlerTest {
     }
 
     @Test
+    void dmRlogRefusalCarriesCodeAndCurrentValueForTheFixDialog() {
+        ResponseEntity<Map<String, Object>> response = handler.onDmRlogAppendLogic(
+                new com.qqmu.jync.service.cdc.DmRlogAppendLogicException("1"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(response.getBody()).containsEntry("success", false);
+        assertThat(response.getBody()).containsEntry("code", "DM_RLOG_APPEND_LOGIC");
+        assertThat(response.getBody()).containsEntry("current", "1");
+        assertThat(response.getBody()).containsEntry("message",
+                "error.cdc.dm.rlogAppendLogic");
+    }
+
+    @Test
     void badRequestAndConflictKeepTheirServiceMessages() {
         // 400/409 的文案本来就是给用户的 i18n key（服务层抛出），不受 500 收敛影响
         assertThat(handler.onBadRequest(new IllegalArgumentException("error.project.name.required"))

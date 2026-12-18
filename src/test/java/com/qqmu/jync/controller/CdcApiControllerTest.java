@@ -152,6 +152,19 @@ class CdcApiControllerTest {
      * 重试的半成功。503 + 固定 key,前端照常把 message 本地化成 toast。
      */
     @Test
+    void rebaselineWithDmRlogAppendLogicOneBecomes409WithFixDialogFields() throws Exception {
+        doThrow(new com.qqmu.jync.service.cdc.DmRlogAppendLogicException("1"))
+                .when(operations).rebaseline(1L);
+
+        mvc.perform(post("/api/projects/1/cdc-rebaseline").with(csrf()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.code").value("DM_RLOG_APPEND_LOGIC"))
+                .andExpect(jsonPath("$.current").value("1"))
+                .andExpect(jsonPath("$.message").value("error.cdc.dm.rlogAppendLogic"));
+    }
+
+    @Test
     void rebaselineThatResetButCouldNotRestartBecomes503() throws Exception {
         doThrow(new CdcRestartFailedException(new IllegalStateException("source unreachable")))
                 .when(operations).rebaseline(1L);

@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doThrow;
@@ -398,6 +399,32 @@ class CdcOperationsServiceTest {
      * "baseline rebuilt")+ 审计 PROJECT_CDC_REBASELINE。markCdcRunning 摘 ERROR 帽子
      * 必须在 ensureStarted 之前——致命 purge 停机后不摘帽子,ensureStarted 会静默跳过。
      */
+    @Test
+    void rebaselineRefusesDmLogMinerWhenRlogAppendLogicIsOneForAFanoutTarget()
+            throws Exception {
+        Project project = project();
+        project.setEnabled(true);
+        project.setSyncConfig("{\"captureStrategy\":\"LOGMINER_CDC\"}");
+        DatabaseConfig source = source(DatabaseType.DM);
+        SyncConfig config = new SyncConfig();
+        config.setFanoutTargetDbIds(List.of(9L));
+        when(contextFactory.parseConfig(project)).thenReturn(config);
+        Connection conn = org.mockito.Mockito.mock(Connection.class);
+        java.sql.Statement st = org.mockito.Mockito.mock(java.sql.Statement.class);
+        java.sql.ResultSet rs = org.mockito.Mockito.mock(java.sql.ResultSet.class);
+        when(dataSourceManager.getConnection(source)).thenReturn(conn);
+        when(conn.createStatement()).thenReturn(st);
+        when(st.executeQuery(contains("V$DM_INI"))).thenReturn(rs);
+        when(rs.next()).thenReturn(true);
+        when(rs.getString(1)).thenReturn("1");
+
+        assertThatThrownBy(() -> service.rebaseline(1L))
+                .isInstanceOf(DmRlogAppendLogicException.class)
+                .hasMessage("error.cdc.dm.rlogAppendLogic");
+        verify(cdcManager, never()).ensureStopped(anyLong());
+        verify(positionStore, never()).delete(anyLong());
+    }
+
     @Test
     void rebaselineRunsSequenceAndAudits() {
         Project stale = cdcProject("stale");

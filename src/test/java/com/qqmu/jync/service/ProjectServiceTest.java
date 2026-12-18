@@ -1657,6 +1657,105 @@ class ProjectServiceTest {
         verify(scheduler, never()).schedule(any());
     }
 
+    private Connection dmSourceConnection(String rlogAppendLogic) throws Exception {
+        Connection conn = mock(Connection.class);
+        Statement st = mock(Statement.class);
+        java.sql.ResultSet rs = mock(java.sql.ResultSet.class);
+        when(conn.createStatement()).thenReturn(st);
+        when(st.executeQuery(contains("V$DM_INI"))).thenReturn(rs);
+        when(rs.next()).thenReturn(true);
+        when(rs.getString(1)).thenReturn(rlogAppendLogic);
+        return conn;
+    }
+
+    private DatabaseConfig dmSource() {
+        DatabaseConfig source = new DatabaseConfig();
+        source.setId(10L);
+        source.setType(DatabaseType.DM);
+        when(databaseConfigRepository.findById(10L)).thenReturn(Optional.of(source));
+        return source;
+    }
+
+    @Test
+    void startRefusesDmLogMinerWhenRlogAppendLogicIsNeitherOneNorTwo() throws Exception {
+        Project project = storedProject(1L, false);
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(project));
+        SyncConfig config = pollingWithNoOptions();
+        config.setCaptureStrategy(com.qqmu.jync.model.CaptureStrategy.LOGMINER_CDC);
+        when(contextFactory.parseConfig(project)).thenReturn(config);
+        DatabaseConfig source = dmSource();
+        Connection conn = dmSourceConnection("0");
+        when(dataSourceManager.getConnection(source)).thenReturn(conn);
+
+        assertThatThrownBy(() -> service.start(1L, AccessGuard.system()))
+                .isInstanceOf(com.qqmu.jync.service.cdc.DmRlogAppendLogicException.class)
+                .hasMessage("error.cdc.dm.rlogAppendLogic");
+        assertThat(project.getEnabled()).isNotEqualTo(Boolean.TRUE);
+        verify(projectRepository, never()).save(any());
+        verify(cdcManager, never()).ensureStarted(any());
+    }
+
+    @Test
+    void startAllowsDmLogMinerRlogAppendLogicOneForADirectJdbcTarget() throws Exception {
+        Project project = storedProject(1L, false);
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(project));
+        when(projectRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        SyncConfig config = pollingWithNoOptions();
+        config.setCaptureStrategy(com.qqmu.jync.model.CaptureStrategy.LOGMINER_CDC);
+        when(contextFactory.parseConfig(project)).thenReturn(config);
+        when(cdcManager.strategyOf(project))
+                .thenReturn(com.qqmu.jync.model.CaptureStrategy.LOGMINER_CDC);
+        DatabaseConfig source = dmSource();
+        Connection conn = dmSourceConnection("1");
+        when(dataSourceManager.getConnection(source)).thenReturn(conn);
+
+        service.start(1L, AccessGuard.system());
+
+        assertThat(project.getEnabled()).isTrue();
+        verify(cdcManager).ensureStarted(project);
+    }
+
+    @Test
+    void oracleLogMinerStartDoesNotOpenTheDmParameterCheck() throws Exception {
+        Project project = storedProject(1L, false);
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(project));
+        when(projectRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        SyncConfig config = pollingWithNoOptions();
+        config.setCaptureStrategy(com.qqmu.jync.model.CaptureStrategy.LOGMINER_CDC);
+        when(contextFactory.parseConfig(project)).thenReturn(config);
+        when(cdcManager.strategyOf(project))
+                .thenReturn(com.qqmu.jync.model.CaptureStrategy.LOGMINER_CDC);
+        DatabaseConfig source = new DatabaseConfig();
+        source.setId(10L);
+        source.setType(DatabaseType.ORACLE);
+        when(databaseConfigRepository.findById(10L)).thenReturn(Optional.of(source));
+
+        service.start(1L, AccessGuard.system());
+
+        assertThat(project.getEnabled()).isTrue();
+        verify(dataSourceManager, never()).getConnection(any(DatabaseConfig.class));
+    }
+
+    @Test
+    void startAllowsDmLogMinerWhenRlogAppendLogicIsTwo() throws Exception {
+        Project project = storedProject(1L, false);
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(project));
+        when(projectRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        SyncConfig config = pollingWithNoOptions();
+        config.setCaptureStrategy(com.qqmu.jync.model.CaptureStrategy.LOGMINER_CDC);
+        when(contextFactory.parseConfig(project)).thenReturn(config);
+        when(cdcManager.strategyOf(project))
+                .thenReturn(com.qqmu.jync.model.CaptureStrategy.LOGMINER_CDC);
+        DatabaseConfig source = dmSource();
+        Connection conn = dmSourceConnection("2");
+        when(dataSourceManager.getConnection(source)).thenReturn(conn);
+
+        service.start(1L, AccessGuard.system());
+
+        assertThat(project.getEnabled()).isTrue();
+        verify(cdcManager).ensureStarted(project);
+    }
+
     @Test
     void syncNowRefusesAPollingProjectWhenEverySyncOptionIsOff() {
         Project project = storedProject(1L, false);

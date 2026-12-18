@@ -148,22 +148,39 @@ class LogMinerCdcProbeDmTest {
     }
 
     /**
-     * {@code RLOG_APPEND_LOGIC} must be 2. At 1 the UPDATE's WHERE clause carries only the key,
-     * the parser refuses the statement for missing columns, and the increment stalls — so this
-     * is a hard failure, not a warning (spike §1.1).
+     * At 1 the UPDATE's redo carries only the changed columns; Jync can apply those as
+     * partial-column updates on a direct JDBC target, so the probe warns instead of
+     * failing. Anything other than 1 or 2 stays a hard failure.
      */
     @Test
-    void logicRedoBelowTwoFailsInsteadOfDegradingTheOldImage() {
+    void logicRedoOneWarnsAboutPartialUpdateMode() {
         logicRedo = "1";
 
         CdcProbeResult result = probe.probe(conn, List.of());
 
         CdcProbeResult.Check check = byName(result, CdcProbeResult.DM_LOGIC_REDO);
-        assertThat(check.isPassed()).isFalse();
+        assertThat(result.passed()).isTrue();
+        assertThat(check.isPassed()).isTrue();
+        assertThat(check.isWarning()).isTrue();
         assertThat(check.getDetail())
                 .contains("RLOG_APPEND_LOGIC=1")
+                .contains("partial updates")
                 .contains("SP_SET_PARA_VALUE(1,'RLOG_APPEND_LOGIC',2)")
                 .contains("restart");
+    }
+
+    @Test
+    void logicRedoZeroFails() {
+        logicRedo = "0";
+
+        CdcProbeResult result = probe.probe(conn, List.of());
+
+        CdcProbeResult.Check check = byName(result, CdcProbeResult.DM_LOGIC_REDO);
+        assertThat(check.isPassed()).isFalse();
+        assertThat(check.isWarning()).isFalse();
+        assertThat(check.getDetail())
+                .contains("RLOG_APPEND_LOGIC=0")
+                .contains("must be 2");
     }
 
     @Test

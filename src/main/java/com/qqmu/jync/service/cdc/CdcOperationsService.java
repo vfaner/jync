@@ -993,6 +993,9 @@ public class CdcOperationsService {
         if (!CaptureStrategyParser.parse(project.getSyncConfig()).isLogCdc()) {
             throw new IllegalArgumentException("error.project.cdc.not.cdc");
         }
+        if (Boolean.TRUE.equals(project.getEnabled())) {
+            verifyDmRlogAppendLogic(project);
+        }
         // A drained process refuses every ensureStarted silently. Without this gate the
         // reset below would commit, the restart would no-op, and the UI/API would report
         // "baseline rebuilt" while no consumer exists and supervise is intentionally off.
@@ -1220,6 +1223,9 @@ public class CdcOperationsService {
         if (!CaptureStrategyParser.parse(project.getSyncConfig()).isLogCdc()) {
             throw new IllegalArgumentException("error.project.cdc.not.cdc");
         }
+        if (Boolean.TRUE.equals(project.getEnabled())) {
+            verifyDmRlogAppendLogic(project);
+        }
         // A drained process cannot start the resumed consumer; refuse before touching state
         // instead of reporting "resumed" for a start that silently no-ops.
         if (lockService.isDraining() || cdcManager.isDraining()) {
@@ -1269,6 +1275,36 @@ public class CdcOperationsService {
                 AuditDetail.of("audit.detail.cdcRebaseline", String.valueOf(projectId),
                         "@rebaseline:" + (restarted ? "resumed" : "resumePending")));
         return restarted;
+    }
+
+    /**
+     * Rejects an enabled DM LogMiner start/rebaseline unless {@code RLOG_APPEND_LOGIC=2},
+     * or 1 for a direct JDBC target (partial-column UPDATE mode); fan-out/MQ/Redis targets
+     * still require 2. Only called on explicit start/rebaseline, never in the streaming loop.
+     */
+    private void verifyDmRlogAppendLogic(Project project) {
+        if (project == null || project.getSourceDbId() == null
+                || CaptureStrategyParser.parse(project.getSyncConfig())
+                        != CaptureStrategy.LOGMINER_CDC) {
+            return;
+        }
+        DatabaseConfig source = databaseConfigRepository.findById(project.getSourceDbId())
+                .orElse(null);
+        if (source == null || !DmRlogAppendLogic.mayBeDmSource(source)) {
+            return;
+        }
+        com.qqmu.jync.dto.SyncConfig config = contextFactory.parseConfig(project);
+        try (Connection conn = dataSourceManager.getConnection(source)) {
+            if (conn != null && DmRlogAppendLogic.isDmSource(conn, source)) {
+                DmRlogAppendLogic.requireAllowed(conn, project, config);
+            }
+        } catch (DmRlogAppendLogicException e) {
+            throw e;
+        } catch (SQLException | RuntimeException e) {
+            log.warn("Could not verify {} on DM source {} for project {}: {}",
+                    DmRlogAppendLogic.PARAM, source.getId(), project.getId(),
+                    e.getMessage());
+        }
     }
 
 }

@@ -144,6 +144,7 @@ public class CdcApiController {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("name", check.getName());
             item.put("passed", check.isPassed());
+            item.put("warning", check.isWarning());
             item.put("detail", check.getDetail());
             checks.add(item);
         }
@@ -176,6 +177,8 @@ public class CdcApiController {
             return badRequest(e);
         } catch (CdcNotHolderException e) {
             return conflict(e);
+        } catch (com.qqmu.jync.service.cdc.DmRlogAppendLogicException e) {
+            return dmRlogConflict(e);
         } catch (CdcRestartFailedException e) {
             return unavailable(e);
         }
@@ -267,6 +270,8 @@ public class CdcApiController {
             return badRequest(e);
         } catch (CdcNotHolderException e) {
             return conflict(e);
+        } catch (com.qqmu.jync.service.cdc.DmRlogAppendLogicException e) {
+            return dmRlogConflict(e);
         } catch (CdcRestartFailedException e) {
             return unavailable(e);
         }
@@ -318,5 +323,17 @@ public class CdcApiController {
         body.put("success", false);
         body.put("message", String.valueOf(e.getMessage()));
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(body);
+    }
+
+    /** DM RLOG_APPEND_LOGIC refusal: the browser opens the fix-command dialog from code/current. */
+    private static ResponseEntity<Map<String, Object>> dmRlogConflict(
+            com.qqmu.jync.service.cdc.DmRlogAppendLogicException e) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", String.valueOf(e.getMessage()));
+        body.put("success", false);
+        body.put("message", String.valueOf(e.getMessage()));
+        body.put("code", com.qqmu.jync.service.cdc.DmRlogAppendLogicException.CODE);
+        body.put("current", e.currentValue());
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
     }
 }

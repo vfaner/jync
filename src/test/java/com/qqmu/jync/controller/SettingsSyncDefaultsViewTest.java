@@ -171,7 +171,7 @@ class SettingsSyncDefaultsViewTest {
         assertThat(page).contains("落盘目录");
         assertThat(page).contains("落盘容量上限");
         assertThat(page).contains("清理保留期");
-        assertThat(page).contains("LogMiner 缺失 LOB 策略");
+        assertThat(page).contains("LogMiner redo 缺列策略");
         assertThat(page).contains("65536");
         assertThat(page).contains("skip");
     }
@@ -184,7 +184,7 @@ class SettingsSyncDefaultsViewTest {
         assertThat(page).contains("Insert-first initial load");
         assertThat(page).contains("CDC engine parameters");
         assertThat(page).contains("Large objects and streaming");
-        assertThat(page).contains("LogMiner missing-LOB policy");
+        assertThat(page).contains("LogMiner redo missing-column policy");
         assertThat(page).contains("Row-count repair ceiling");
         assertThat(page).doesNotContain("全量加载性能");
         assertThat(page).doesNotContain("大字段与流式");
