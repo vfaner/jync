@@ -250,11 +250,11 @@ public class Db2Dialect extends AbstractSqlDialect {
                 + qualify(schema, procedure.getName()));
         String trimmed = body.trim();
         if (trimmed.toUpperCase().startsWith("CREATE")) {
-            stmts.add(trimmed);
+            stmts.add(rewriteRoutineHeader(trimmed, schema, procedure));
         } else {
             String params = procedure.getParameters().stream()
                     .filter(p -> !"RETURN".equalsIgnoreCase(p.getMode()))
-                    .map(p -> p.getMode() + " " + quoteIdentifier(p.getName()) + " " + p.getTypeName())
+                    .map(p -> p.getMode() + " " + quoteIdentifierWithCase(p.getName(), false) + " " + p.getTypeName())
                     .collect(Collectors.joining(", "));
             stmts.add("CREATE " + (procedure.isFunction() ? "FUNCTION " : "PROCEDURE ")
                     + qualify(schema, procedure.getName()) + " (" + params + ")\n"

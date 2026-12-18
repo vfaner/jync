@@ -202,7 +202,7 @@ public class HanaSqlDialect extends AbstractSqlDialect {
         }
         String statement = withoutTrailingSemicolon(body.trim())
                 .replaceFirst("(?i)^CREATE\\s+(PROCEDURE|FUNCTION)\\b", "CREATE OR REPLACE $1");
-        return List.of(statement);
+        return List.of(rewriteRoutineHeader(statement, schema, procedure));
     }
 
     @Override

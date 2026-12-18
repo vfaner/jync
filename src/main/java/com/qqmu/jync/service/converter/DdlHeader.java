@@ -169,8 +169,13 @@ public final class DdlHeader {
      * pasted override was refused as "no CREATE header".
      */
     private static String headerText(String sql) {
+        int start = headerStart(sql);
+        return start < 0 ? null : sql.substring(start);
+    }
+
+    private static int headerStart(String sql) {
         if (sql == null) {
-            return null;
+            return -1;
         }
         int i = 0;
         int n = sql.length();
@@ -181,19 +186,117 @@ public final class DdlHeader {
             if (i + 1 < n && sql.charAt(i) == '/' && sql.charAt(i + 1) == '*') {
                 int end = sql.indexOf("*/", i + 2);
                 if (end < 0) {
-                    return null;
+                    return -1;
                 }
                 i = end + 2;
             } else if (i + 1 < n && sql.charAt(i) == '-' && sql.charAt(i + 1) == '-') {
                 int end = sql.indexOf('\n', i + 2);
                 if (end < 0) {
-                    return null;
+                    return -1;
                 }
                 i = end + 1;
             } else {
                 break;
             }
         }
-        return sql.substring(i);
+        return i;
+    }
+
+    /**
+     * Replaces the object reference after the CREATE header's type keyword with
+     * {@code replacement}. The type and any CREATE prefixes are kept verbatim, as is the rest
+     * of the statement (parameters, body). Returns the input unchanged when no recognizable
+     * CREATE header is present.
+     */
+    public static String replaceObjectName(String sql, String replacement) {
+        if (sql == null || replacement == null || replacement.isBlank()) {
+            return sql;
+        }
+        int start = headerStart(sql);
+        if (start < 0) {
+            return sql;
+        }
+        String header = sql.substring(start);
+        Matcher matcher = CREATE_HEADER.matcher(header);
+        if (!matcher.find()) {
+            return sql;
+        }
+        int i = matcher.end();
+        int n = header.length();
+        while (i < n && Character.isWhitespace(header.charAt(i))) {
+            i++;
+        }
+        if (i >= n) {
+            return sql;
+        }
+        int pathStart = i;
+        for (int parts = 0; parts < 3; parts++) {
+            int[] next = skipIdentifier(header, i);
+            if (next == null) {
+                return sql;
+            }
+            i = next[1];
+            int probe = i;
+            while (probe < n && Character.isWhitespace(header.charAt(probe))) {
+                probe++;
+            }
+            if (probe < n && header.charAt(probe) == '.') {
+                probe++;
+                while (probe < n && Character.isWhitespace(header.charAt(probe))) {
+                    probe++;
+                }
+                i = probe;
+                continue;
+            }
+            int pathEnd = i;
+            return sql.substring(0, start) + header.substring(0, pathStart)
+                    + replacement + header.substring(pathEnd);
+        }
+        return sql;
+    }
+
+    /** Parses one identifier starting at {@code i}; returns {start, end} or null. */
+    private static int[] skipIdentifier(String text, int i) {
+        int n = text.length();
+        if (i >= n) {
+            return null;
+        }
+        int start = i;
+        char c = text.charAt(i);
+        if (c == '`' || c == '"') {
+            i++;
+            while (i < n) {
+                char ch = text.charAt(i);
+                if (ch == c) {
+                    if (i + 1 < n && text.charAt(i + 1) == c) {
+                        i += 2;
+                        continue;
+                    }
+                    return new int[] {start, i + 1};
+                }
+                i++;
+            }
+            return null;
+        }
+        if (c == '[') {
+            i++;
+            while (i < n) {
+                char ch = text.charAt(i);
+                if (ch == ']') {
+                    if (i + 1 < n && text.charAt(i + 1) == ']') {
+                        i += 2;
+                        continue;
+                    }
+                    return new int[] {start, i + 1};
+                }
+                i++;
+            }
+            return null;
+        }
+        while (i < n && !Character.isWhitespace(text.charAt(i)) && text.charAt(i) != '.'
+                && text.charAt(i) != '(' && text.charAt(i) != ';') {
+            i++;
+        }
+        return i == start ? null : new int[] {start, i};
     }
 }

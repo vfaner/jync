@@ -66,6 +66,64 @@ class TargetIdentifierCaseDialectTest {
     }
 
     @Test
+    void routineDefinitionsRewriteTheHeaderNameToTheTargetPolicy() {
+        com.qqmu.jync.dto.meta.ProcedureMeta pgProc = new com.qqmu.jync.dto.meta.ProcedureMeta();
+        pgProc.setName("foo");
+        pgProc.setRoutineType("FUNCTION");
+        pgProc.setDefinition("CREATE OR REPLACE FUNCTION public.foo(p integer)"
+                + " RETURNS void LANGUAGE plpgsql AS $$ BEGIN NULL; END $$");
+        String pg = new PostgresDialect().withTargetIdentifierCase(TargetIdentifierCase.UPPER)
+                .getCreateProcedureSql(pgProc, "PUBLIC", DatabaseType.POSTGRESQL).get(0);
+        assertThat(pg).startsWith("CREATE OR REPLACE FUNCTION \"PUBLIC\".\"FOO\""
+                + "(p integer)")
+                .doesNotContain("public.foo");
+
+        com.qqmu.jync.dto.meta.ProcedureMeta mssqlProc =
+                new com.qqmu.jync.dto.meta.ProcedureMeta();
+        mssqlProc.setName("foo");
+        mssqlProc.setRoutineType("PROCEDURE");
+        mssqlProc.setDefinition("CREATE PROCEDURE [dbo].[foo] @p INT AS SELECT 1");
+        var mssql = new SqlServerDialect()
+                .withTargetIdentifierCase(TargetIdentifierCase.UPPER)
+                .getCreateProcedureSql(mssqlProc, "dbo", DatabaseType.SQLSERVER);
+        assertThat(mssql).anySatisfy(stmt -> assertThat(stmt)
+                .isEqualTo("CREATE PROCEDURE [dbo].[FOO] @p INT AS SELECT 1"));
+
+        com.qqmu.jync.dto.meta.ProcedureMeta oracleProc =
+                new com.qqmu.jync.dto.meta.ProcedureMeta();
+        oracleProc.setName("foo");
+        oracleProc.setRoutineType("PROCEDURE");
+        oracleProc.setDefinition("PROCEDURE foo(p IN NUMBER) IS BEGIN NULL; END;");
+        String oracle = new OracleDialect()
+                .withTargetIdentifierCase(TargetIdentifierCase.LOWER)
+                .getCreateProcedureSql(oracleProc, "APP", DatabaseType.ORACLE).get(0);
+        assertThat(oracle).startsWith("CREATE OR REPLACE PROCEDURE \"APP\".\"foo\""
+                + "(p IN NUMBER) IS");
+    }
+
+    @Test
+    void routineParameterNamesKeepTheirSourceSpellingForTheBody() {
+        com.qqmu.jync.dto.meta.ProcedureMeta proc = new com.qqmu.jync.dto.meta.ProcedureMeta();
+        proc.setName("foo");
+        proc.setRoutineType("FUNCTION");
+        proc.setReturnType("void");
+        com.qqmu.jync.dto.meta.ProcedureMeta.ParamMeta param =
+                new com.qqmu.jync.dto.meta.ProcedureMeta.ParamMeta();
+        param.setName("p_id");
+        param.setMode("IN");
+        param.setTypeName("integer");
+        proc.setParameters(java.util.List.of(param));
+        proc.setDefinition("BEGIN RETURN p_id; END");
+        String stmt = new PostgresDialect()
+                .withTargetIdentifierCase(TargetIdentifierCase.UPPER)
+                .getCreateProcedureSql(proc, "PUBLIC", DatabaseType.POSTGRESQL).get(0);
+        assertThat(stmt).contains("\"PUBLIC\".\"FOO\"")
+                .contains("\"p_id\" integer")
+                .doesNotContain("\"P_ID\"")
+                .contains("p_id");
+    }
+
+    @Test
     void sqlServerExtendedPropertyCommentsUseTheConvertedObjectNames() {
         com.qqmu.jync.dto.meta.ColumnMeta col = new com.qqmu.jync.dto.meta.ColumnMeta();
         col.setName("id");

@@ -1081,7 +1081,7 @@ public class MySqlDialect extends AbstractSqlDialect {
         String trimmed = body.trim();
         // information_schema.ROUTINES stores only the body, without the CREATE header.
         String full = trimmed.toUpperCase().startsWith("CREATE")
-                ? trimmed
+                ? rewriteRoutineHeader(trimmed, schema, procedure)
                 : header + "\n" + trimmed;
         stmts.add(full);
         return stmts;
@@ -1096,7 +1096,7 @@ public class MySqlDialect extends AbstractSqlDialect {
         String params = proc.getParameters().stream()
                 .filter(p -> !"RETURN".equalsIgnoreCase(p.getMode()))
                 .map(p -> (isFunction ? "" : p.getMode() + " ")
-                        + quoteIdentifier(p.getName()) + " " + p.getTypeName())
+                        + quoteIdentifierWithCase(p.getName(), false) + " " + p.getTypeName())
                 .collect(Collectors.joining(", "));
         StringBuilder sb = new StringBuilder("CREATE ")
                 .append(isFunction ? "FUNCTION " : "PROCEDURE ")

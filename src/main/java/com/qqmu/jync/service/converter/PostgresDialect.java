@@ -454,9 +454,11 @@ public class PostgresDialect extends AbstractSqlDialect {
         List<String> stmts = new ArrayList<>();
         String upper = trimmed.toUpperCase();
         if (upper.startsWith("CREATE OR REPLACE")) {
-            stmts.add(trimmed);
+            stmts.add(rewriteRoutineHeader(trimmed, schema, procedure));
         } else if (upper.startsWith("CREATE")) {
-            stmts.add(trimmed.replaceFirst("(?i)^CREATE\\s+", "CREATE OR REPLACE "));
+            stmts.add(rewriteRoutineHeader(
+                    trimmed.replaceFirst("(?i)^CREATE\\s+", "CREATE OR REPLACE "),
+                    schema, procedure));
         } else {
             // A bare body from prosrc: wrap it in a plpgsql function definition.
             stmts.add(buildWrapper(procedure, schema, trimmed));
@@ -467,7 +469,7 @@ public class PostgresDialect extends AbstractSqlDialect {
     private String buildWrapper(ProcedureMeta proc, String schema, String body) {
         String params = proc.getParameters().stream()
                 .filter(p -> !"RETURN".equalsIgnoreCase(p.getMode()))
-                .map(p -> p.getMode() + " " + quoteIdentifier(p.getName()) + " " + p.getTypeName())
+                .map(p -> p.getMode() + " " + quoteIdentifierWithCase(p.getName(), false) + " " + p.getTypeName())
                 .collect(Collectors.joining(", "));
         boolean isFunction = proc.isFunction();
         StringBuilder sb = new StringBuilder("CREATE OR REPLACE ")

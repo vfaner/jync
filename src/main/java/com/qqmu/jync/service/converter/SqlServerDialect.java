@@ -436,7 +436,7 @@ public class SqlServerDialect extends AbstractSqlDialect {
                 isFunction ? "FUNCTION" : "PROCEDURE"));
         String trimmed = body.trim();
         if (trimmed.toUpperCase().startsWith("CREATE")) {
-            stmts.add(trimmed);
+            stmts.add(rewriteRoutineHeader(trimmed, schema, procedure));
         } else {
             String params = procedure.getParameters().stream()
                     .filter(p -> !"RETURN".equalsIgnoreCase(p.getMode()))

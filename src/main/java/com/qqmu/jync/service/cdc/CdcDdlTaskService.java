@@ -677,11 +677,9 @@ public class CdcDdlTaskService {
                     executionSchema(extra, connection), identifierQuote);
             statement = retargetTables(statement, targetTableMapper(config, extra),
                     identifierQuote, true);
-            if (rewriteAlterColumns(config, extra)
-                    && isAutoAddNullableColumn(statement, backslashEscapes)) {
-                statement = retargetAlterColumns(statement, config, extra, identifierQuote,
-                        backslashEscapes);
-            }
+            statement = retargetAlterColumns(statement, config, extra, identifierQuote,
+                    backslashEscapes);
+            statement = retargetIndexStatement(statement, config, extra, identifierQuote);
             if (com.qqmu.jync.util.DdlIfExists.isDropTableOrView(rawStatement)) {
                 statement = oracleFamily(extra)
                         ? com.qqmu.jync.util.DdlIfExists.remove(statement)
@@ -712,17 +710,6 @@ public class CdcDdlTaskService {
                 && type.getFamily() == DatabaseType.DialectFamily.ORACLE;
     }
 
-    private static boolean postgresFamily(DatabaseConfig target) {
-        DatabaseType type = target == null ? null : target.effectiveType();
-        return type != null
-                && type.getFamily() == DatabaseType.DialectFamily.POSTGRES;
-    }
-
-    /** PostgreSQL quotes preserve exact case even in AUTO; rewrite ALTER columns to match. */
-    private static boolean rewriteAlterColumns(SyncConfig config, DatabaseConfig target) {
-        return config.effectiveTargetIdentifierCase() != TargetIdentifierCase.AUTO
-                || postgresFamily(target);
-    }
 
     /**
      * Maps a source table name to the physical target name the sync itself creates: the
@@ -911,7 +898,8 @@ public class CdcDdlTaskService {
     static String retargetAlterColumns(String sql, SyncConfig config,
                                        DatabaseConfig target, String identifierQuote,
                                        boolean backslashEscapes) {
-        if (sql == null || config == null || target == null) {
+        if (sql == null || config == null || target == null
+                || identifierQuote == null || identifierQuote.isEmpty()) {
             return sql;
         }
         String statement = CdcDdlStatements.stripLeadingNoise(sql).trim();
@@ -956,7 +944,9 @@ public class CdcDdlTaskService {
                     || "SPATIAL".equals(upper) || "CONSTRAINT".equals(upper)
                     || "FOREIGN".equals(upper) || "CHECK".equals(upper)
                     || "PARTITION".equals(upper)) {
-                return clause;
+                String indexed = retargetIndexAlterClause(clause, config, target,
+                        identifierQuote);
+                return indexed == null ? clause : indexed;
             }
             if (clause.trim().toUpperCase(Locale.ROOT).startsWith("MODIFY")
                     && add.group(3).trim().startsWith("(")) {
@@ -992,6 +982,164 @@ public class CdcDdlTaskService {
                     + rename.group(5);
         }
         return null;
+    }
+
+    /**
+     * Rewrites CREATE / DROP INDEX statements under the target case policy: the index name
+     * always, and the column list when every item is a plain column reference (optionally
+     * with a prefix length or ASC/DESC). Expression indexes are left untouched.
+     */
+    static String retargetIndexStatement(String sql, SyncConfig config,
+                                         DatabaseConfig target, String identifierQuote) {
+        if (sql == null || config == null || target == null
+                || identifierQuote == null || identifierQuote.isEmpty()) {
+            return sql;
+        }
+        String statement = CdcDdlStatements.stripLeadingNoise(sql).trim();
+        java.util.regex.Matcher create = java.util.regex.Pattern
+                .compile("(?is)^(\\s*CREATE\\s+(?:UNIQUE\\s+|FULLTEXT\\s+|SPATIAL\\s+)?"
+                        + "INDEX\\s+)(" + IDENT + ")(\\s+ON\\s+)((?:" + IDENT
+                        + ")(?:\\s*\\.\\s*(?:" + IDENT + "))?)(\\s*)"
+                        + "(?:(USING\\s+[A-Za-z0-9_]+)\\s*)?(\\(.*)$")
+                .matcher(statement);
+        if (create.matches()) {
+            String rest = create.group(7);
+            int close = closingParen(rest);
+            if (close < 0) {
+                return sql;
+            }
+            String cols = retargetSimpleColumnList(rest.substring(1, close), config, target,
+                    identifierQuote);
+            if (cols == null) {
+                return sql;
+            }
+            String using = create.group(6) == null ? "" : create.group(6) + " ";
+            return create.group(1) + targetColumnIdentifier(
+                    unquoteIdentifier(create.group(2)), config, target, identifierQuote)
+                    + create.group(3) + create.group(4) + create.group(5) + using
+                    + "(" + cols + ")" + rest.substring(close + 1);
+        }
+        java.util.regex.Matcher drop = java.util.regex.Pattern
+                .compile("(?is)^(\\s*DROP\\s+INDEX\\s+)(" + IDENT + ")(\\s+ON\\s+.+)$")
+                .matcher(statement);
+        if (drop.matches()) {
+            return drop.group(1) + targetColumnIdentifier(
+                    unquoteIdentifier(drop.group(2)), config, target, identifierQuote)
+                    + drop.group(3);
+        }
+        return sql;
+    }
+
+    /** Rewrites an ADD INDEX / KEY / UNIQUE / PRIMARY KEY clause's name and plain columns. */
+    private static String retargetIndexAlterClause(String clause, SyncConfig config,
+                                                   DatabaseConfig target,
+                                                   String identifierQuote) {
+        java.util.regex.Matcher index = java.util.regex.Pattern
+                .compile("(?is)^(\\s*ADD\\s+(?:(?:UNIQUE|FULLTEXT|SPATIAL)\\s+)?"
+                        + "(?:INDEX|KEY)\\s+)(?:(" + IDENT + ")(\\s+))?(\\(.*)$")
+                .matcher(clause);
+        if (index.matches()) {
+            String rest = index.group(4);
+            int close = closingParen(rest);
+            if (close < 0) {
+                return null;
+            }
+            String cols = retargetSimpleColumnList(rest.substring(1, close), config, target,
+                    identifierQuote);
+            if (cols == null) {
+                return null;
+            }
+            String name = index.group(2) == null ? ""
+                    : targetColumnIdentifier(unquoteIdentifier(index.group(2)), config,
+                            target, identifierQuote) + index.group(3);
+            return index.group(1) + name + "(" + cols + ")" + rest.substring(close + 1);
+        }
+        java.util.regex.Matcher constraint = java.util.regex.Pattern
+                .compile("(?is)^(\\s*ADD\\s+(?:CONSTRAINT\\s+(" + IDENT + ")\\s+)?"
+                        + "(?:PRIMARY\\s+KEY|UNIQUE(?:\\s+(?:INDEX|KEY))?)\\s*)(\\(.*)$")
+                .matcher(clause);
+        if (constraint.matches()) {
+            String rest = constraint.group(3);
+            int close = closingParen(rest);
+            if (close < 0) {
+                return null;
+            }
+            String cols = retargetSimpleColumnList(rest.substring(1, close), config, target,
+                    identifierQuote);
+            if (cols == null) {
+                return null;
+            }
+            String head = constraint.group(1);
+            if (constraint.group(2) != null) {
+                String constraintName = targetColumnIdentifier(
+                        unquoteIdentifier(constraint.group(2)), config, target,
+                        identifierQuote);
+                head = clause.substring(0, constraint.start(2)) + constraintName
+                        + clause.substring(constraint.end(2), constraint.start(3));
+            }
+            return head + "(" + cols + ")" + rest.substring(close + 1);
+        }
+        return null;
+    }
+
+    /** Rewrites a comma-separated list of simple column references, or null if complex. */
+    private static String retargetSimpleColumnList(String body, SyncConfig config,
+                                                   DatabaseConfig target,
+                                                   String identifierQuote) {
+        List<String> parts = splitAlterClauses(body, true);
+        if (parts.isEmpty()) {
+            return null;
+        }
+        List<String> rewritten = new ArrayList<>(parts.size());
+        java.util.regex.Matcher simple = java.util.regex.Pattern
+                .compile("(?is)^(\\s*)(" + IDENT + ")(\\s*(?:\\(\\s*\\d+\\s*\\))?)"
+                        + "(\\s+(?:ASC|DESC))?(\\s*)$")
+                .matcher("");
+        for (String part : parts) {
+            simple.reset(part);
+            if (!simple.matches()) {
+                return null;
+            }
+            rewritten.add(simple.group(1) + targetColumnIdentifier(
+                    unquoteIdentifier(simple.group(2)), config, target, identifierQuote)
+                    + simple.group(3) + (simple.group(4) == null ? "" : simple.group(4))
+                    + simple.group(5));
+        }
+        return String.join(", ", rewritten);
+    }
+
+    /** Index of the closing parenthesis matching text.charAt(0)=='('; -1 when unbalanced. */
+    private static int closingParen(String text) {
+        int depth = 0;
+        char quote = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (quote != 0) {
+                if (c == quote) {
+                    if (quote != ']' && i + 1 < text.length() && text.charAt(i + 1) == quote) {
+                        i++;
+                    } else {
+                        quote = 0;
+                    }
+                } else if (quote != ']' && c == '\\' && i + 1 < text.length()) {
+                    i++;
+                }
+                continue;
+            }
+            if (c == '\'' || c == '"' || c == '`') {
+                quote = c;
+            } else if (c == '[') {
+                quote = ']';
+            } else if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+        return -1;
     }
 
     private static String targetColumnIdentifier(String sourceName, SyncConfig config,
@@ -1136,11 +1284,10 @@ public class CdcDdlTaskService {
             if (targetConfig != null) {
                 statement = retargetTables(statement,
                         targetTableMapper(targetConfig, target), identifierQuote, true);
-                if (rewriteAlterColumns(targetConfig, target)
-                        && isAutoAddNullableColumn(statement, backslashEscapes)) {
-                    statement = retargetAlterColumns(statement, targetConfig, target,
-                            identifierQuote, backslashEscapes);
-                }
+                statement = retargetAlterColumns(statement, targetConfig, target,
+                        identifierQuote, backslashEscapes);
+                statement = retargetIndexStatement(statement, targetConfig, target,
+                        identifierQuote);
             }
             if (dropStatement) {
                 // Oracle/DM/YashanDB have no DROP ... IF EXISTS: strip it and rely on the

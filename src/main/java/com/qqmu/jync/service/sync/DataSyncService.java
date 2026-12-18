@@ -601,7 +601,7 @@ public class DataSyncService {
                                                            SyncContext ctx,
                                                            String targetTable) {
         java.util.Map<String, String> casts = new java.util.LinkedHashMap<>();
-        String qualified = mssqlQualified(ctx.getTargetSchema(), targetTable);
+        String qualified = mssqlQualified(ctx, targetTable);
         String sql = "SELECT c.name, t.name, c.precision, c.scale FROM sys.columns c"
                 + " JOIN sys.types t ON c.user_type_id = t.user_type_id"
                 + " WHERE c.object_id = OBJECT_ID(?) AND c.is_identity = 1";
@@ -817,6 +817,11 @@ public class DataSyncService {
             return;
         }
         String pattern = stagingPrefix(ctx, targetTable) + "%";
+        if (ctx.getTargetDialect() != null) {
+            // The staging table is created through quoteIdentifier, so its physical spelling
+            // follows the project's target case policy (PostgreSQL catalogs are case-sensitive).
+            pattern = ctx.getTargetDialect().resolveTargetIdentifier(pattern);
+        }
         List<String> stale = new ArrayList<>();
         if (mysql) {
             String schema = ctx.getTargetSchema();
@@ -5121,8 +5126,13 @@ public class DataSyncService {
             return;
         }
         try {
+            List<String> destinationColumns = ctx.getTargetDialect() == null
+                    ? sqlColumns
+                    : sqlColumns.stream()
+                            .map(c -> ctx.getTargetDialect().resolveTargetIdentifier(c))
+                            .toList();
             SqlServerBulkCopyBridge.bulkCopyRows(targetConn,
-                    mssqlQualified(ctx.getTargetSchema(), targetTable), sqlColumns,
+                    mssqlQualified(ctx, targetTable), sqlColumns, destinationColumns,
                     typeByColumn, precisionScaleByColumn, buffered,
                     properties.getCopyTimeoutSeconds(), true, true);
             stats.inserted += buffered.size();
@@ -5582,13 +5592,19 @@ public class DataSyncService {
         return false;
     }
 
-    /** SQL Server 的多段名称：[schema].[table]，] 转义为 ]]。 */
-    private static String mssqlQualified(String schema, String table) {
+    /** SQL Server 的多段名称：[schema].[table]，按目标大小写策略解析 table，] 转义为 ]]。 */
+    private static String mssqlQualified(SyncContext ctx, String table) {
+        String schema = ctx == null ? null : ctx.getTargetSchema();
+        String resolved = table;
+        if (ctx != null && ctx.getTargetDialect() != null && table != null) {
+            resolved = ctx.getTargetDialect().resolveTargetIdentifier(table);
+        }
         StringBuilder sb = new StringBuilder();
         if (schema != null && !schema.isBlank()) {
             sb.append('[').append(schema.replace("]", "]]")).append("].");
         }
-        return sb.append('[').append(table.replace("]", "]]")).append(']').toString();
+        return sb.append('[').append((resolved == null ? "" : resolved).replace("]", "]]"))
+                .append(']').toString();
     }
 
     /**

@@ -901,12 +901,15 @@ public class OracleDialect extends AbstractSqlDialect {
         List<String> stmts = new ArrayList<>();
         String upper = trimmed.toUpperCase(Locale.ROOT);
         if (upper.startsWith("CREATE OR REPLACE")) {
-            stmts.add(trimmed);
+            stmts.add(rewriteRoutineHeader(trimmed, schema, procedure));
         } else if (upper.startsWith("CREATE")) {
             // Make it re-runnable: ALL_SOURCE stores "PROCEDURE x" without CREATE.
-            stmts.add(trimmed.replaceFirst("(?i)^CREATE\\s+", "CREATE OR REPLACE "));
+            stmts.add(rewriteRoutineHeader(
+                    trimmed.replaceFirst("(?i)^CREATE\\s+", "CREATE OR REPLACE "),
+                    schema, procedure));
         } else if (upper.startsWith("PROCEDURE") || upper.startsWith("FUNCTION")) {
-            stmts.add("CREATE OR REPLACE " + trimmed);
+            stmts.add(rewriteRoutineHeader("CREATE OR REPLACE " + trimmed, schema,
+                    procedure));
         } else {
             stmts.add("CREATE OR REPLACE " + (procedure.isFunction() ? "FUNCTION " : "PROCEDURE ")
                     + qualify(schema, procedure.getName()) + " AS\n" + trimmed);

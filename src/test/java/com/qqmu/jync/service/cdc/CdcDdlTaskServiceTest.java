@@ -193,7 +193,7 @@ class CdcDdlTaskServiceTest {
         try (Connection check = DriverManager.getConnection(
                 "jdbc:h2:mem:ddl_fan_extra;DB_CLOSE_DELAY=-1", "sa", "");
              Statement st = check.createStatement()) {
-            st.executeQuery("SELECT c FROM \"t\"").close();
+            st.executeQuery("SELECT \"c\" FROM \"t\"").close();
         }
         assertThat(log.getErrorDetail()).isNull();
         verify(changeLogRepository).save(log);
@@ -1171,6 +1171,65 @@ class CdcDdlTaskServiceTest {
                 "RENAME TABLE `tgt_db`.`orders` TO `tgt_db`.`archive`",
                 CdcDdlTaskServiceTest::mapOrders, "`"))
                 .isEqualTo("RENAME TABLE `tgt_db`.`orders_tgt` TO `tgt_db`.`archive`");
+    }
+
+    @Test
+    void indexDdlFollowsTheTargetCasePolicy() {
+        SyncConfig upper = new SyncConfig();
+        upper.setTargetIdentifierCase(com.qqmu.jync.model.TargetIdentifierCase.UPPER);
+        DatabaseConfig postgres = new DatabaseConfig();
+        postgres.setType(DatabaseType.POSTGRESQL);
+        assertThat(CdcDdlTaskService.retargetIndexStatement(
+                "CREATE INDEX idx_name ON \"public\".\"orders\" (name, age DESC)",
+                upper, postgres, "\""))
+                .isEqualTo("CREATE INDEX \"IDX_NAME\" ON \"public\".\"orders\""
+                        + " (\"NAME\", \"AGE\" DESC)");
+        assertThat(CdcDdlTaskService.retargetIndexStatement(
+                "CREATE INDEX idx_name ON \"public\".\"orders\" USING btree (name)",
+                upper, postgres, "\""))
+                .isEqualTo("CREATE INDEX \"IDX_NAME\" ON \"public\".\"orders\""
+                        + " USING btree (\"NAME\")");
+        assertThat(CdcDdlTaskService.retargetIndexStatement(
+                "DROP INDEX idx_name ON \"public\".\"orders\"", upper, postgres, "\""))
+                .isEqualTo("DROP INDEX \"IDX_NAME\" ON \"public\".\"orders\"");
+        assertThat(CdcDdlTaskService.retargetAlterColumns(
+                "ALTER TABLE t ADD INDEX idx_name (name, age)", upper, postgres, "\"",
+                false))
+                .isEqualTo("ALTER TABLE t ADD INDEX \"IDX_NAME\" (\"NAME\", \"AGE\")");
+        assertThat(CdcDdlTaskService.retargetAlterColumns(
+                "ALTER TABLE t ADD CONSTRAINT fk_name FOREIGN KEY (name) REFERENCES p(id)",
+                upper, postgres, "\"", false))
+                .contains("FOREIGN KEY (name)");
+        // Expression indexes are left untouched.
+        assertThat(CdcDdlTaskService.retargetIndexStatement(
+                "CREATE INDEX idx_lower ON t (lower(name))", upper, postgres, "\""))
+                .isEqualTo("CREATE INDEX idx_lower ON t (lower(name))");
+    }
+
+    @Test
+    void manualDropColumnFollowsTheTargetCasePolicy() throws Exception {
+        ChangeLog log = pendingLog();
+        log.setDetails(SyncStateWriter.SKIPPED_DDL_PREFIX + "ALTER TABLE src.t DROP COLUMN c");
+        when(changeLogRepository.findById(9L)).thenReturn(Optional.of(log));
+        when(projectRepository.findById(3L)).thenReturn(Optional.of(project()));
+        DatabaseConfig target = target();
+        target.setType(DatabaseType.POSTGRESQL);
+        when(databaseConfigRepository.findById(11L)).thenReturn(Optional.of(target));
+        SyncConfig config = new SyncConfig();
+        config.setTargetIdentifierCase(com.qqmu.jync.model.TargetIdentifierCase.UPPER);
+        when(contextFactory.parseConfig(any(Project.class))).thenReturn(config);
+        try (Connection h2 = DriverManager.getConnection(
+                "jdbc:h2:mem:ddl_drop_case;DB_CLOSE_DELAY=-1", "sa", "");
+             Statement st = h2.createStatement()) {
+            st.execute("DROP ALL OBJECTS");
+            st.execute("CREATE TABLE \"T\" (\"ID\" INT, \"C\" INT)");
+            when(dataSourceManager.getConnection(target)).thenReturn(h2);
+
+            service.executeDdl(9L, "ALTER TABLE src.t DROP COLUMN c", AccessGuard.system());
+
+            assertThat(log.getTargetDdlSql()).contains("\"T\"").contains("\"C\"");
+            assertThat(log.getDdlExecuted()).isTrue();
+        }
     }
 
     @Test

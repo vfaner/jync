@@ -17,6 +17,7 @@ public enum TargetIdentifierCase {
     UPPER,
     LOWER;
 
+    @com.fasterxml.jackson.annotation.JsonCreator
     public static TargetIdentifierCase parse(String raw) {
         if (raw == null || raw.isBlank()) {
             return AUTO;

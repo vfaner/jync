@@ -130,7 +130,7 @@ public class GenericSqlDialect extends AbstractSqlDialect {
         if (body == null || body.isBlank()) {
             return List.of();
         }
-        return List.of(body.trim());
+        return List.of(rewriteRoutineHeader(body.trim(), schema, procedure));
     }
 
     /**

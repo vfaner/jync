@@ -26,6 +26,36 @@ class TargetIdentifierCaseTest {
     }
 
     @Test
+    void targetIdentifierCaseRoundTripsThroughSyncConfigJson() throws Exception {
+        tools.jackson.databind.ObjectMapper mapper = new tools.jackson.databind.ObjectMapper();
+        SyncConfig config = new SyncConfig();
+        config.setTargetIdentifierCase(TargetIdentifierCase.LOWER);
+        String json = mapper.writeValueAsString(config);
+        assertThat(json).contains("\"targetIdentifierCase\":\"LOWER\"")
+                .doesNotContain("effectiveTargetIdentifierCase");
+        SyncConfig back = mapper.readValue(json, SyncConfig.class);
+        assertThat(back.getTargetIdentifierCase()).isEqualTo(TargetIdentifierCase.LOWER);
+        assertThat(back.effectiveTargetIdentifierCase()).isEqualTo(TargetIdentifierCase.LOWER);
+    }
+
+    @Test
+    void jsonAcceptsLowercaseAndAliasSpellings() throws Exception {
+        tools.jackson.databind.ObjectMapper mapper = new tools.jackson.databind.ObjectMapper();
+        SyncConfig lower = mapper.readValue(
+                "{\"targetIdentifierCase\":\"lower\"}", SyncConfig.class);
+        assertThat(lower.effectiveTargetIdentifierCase())
+                .isEqualTo(TargetIdentifierCase.LOWER);
+        SyncConfig keep = mapper.readValue(
+                "{\"targetIdentifierCase\":\"preserve\"}", SyncConfig.class);
+        assertThat(keep.effectiveTargetIdentifierCase())
+                .isEqualTo(TargetIdentifierCase.KEEP);
+        SyncConfig unknown = mapper.readValue(
+                "{\"targetIdentifierCase\":\"unexpected\"}", SyncConfig.class);
+        assertThat(unknown.effectiveTargetIdentifierCase())
+                .isEqualTo(TargetIdentifierCase.AUTO);
+    }
+
+    @Test
     void legacyPreserveFlagMapsToKeepAndNullMapsToAuto() {
         SyncConfig legacy = new SyncConfig();
         legacy.setPreserveTargetIdentifierCase(true);

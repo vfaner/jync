@@ -150,6 +150,29 @@ public class ConversionAssistService {
         return overview;
     }
 
+    /** Mirrors SyncContextFactory so mechanical DDL uses the project's target case policy. */
+    private static SqlDialect applyTargetDialectOptions(SqlDialect dialect, SyncConfig config) {
+        if (dialect == null || config == null) {
+            return dialect;
+        }
+        com.qqmu.jync.model.TargetIdentifierCase mode = config.effectiveTargetIdentifierCase();
+        boolean convert = mode == com.qqmu.jync.model.TargetIdentifierCase.UPPER
+                || mode == com.qqmu.jync.model.TargetIdentifierCase.LOWER;
+        if (mode == com.qqmu.jync.model.TargetIdentifierCase.KEEP || convert) {
+            SqlDialect configured = dialect.withPreserveIdentifierCase(true);
+            if (configured != null) {
+                dialect = configured;
+            }
+        }
+        if (convert) {
+            SqlDialect configured = dialect.withTargetIdentifierCase(mode);
+            if (configured != null) {
+                dialect = configured;
+            }
+        }
+        return dialect;
+    }
+
     private Summary summarize(String kind, String name, SyncConfig config) {
         Summary summary = new Summary();
         summary.kind = kind;
@@ -174,8 +197,8 @@ public class ConversionAssistService {
 
         MetadataReader reader =
                 readerFactory.forType(source.getType(), source.resolvedFamily());
-        SqlDialect targetDialect =
-                dialectFactory.forType(target.getType(), null, target.resolvedFamily());
+        SqlDialect targetDialect = applyTargetDialectOptions(
+                dialectFactory.forType(target.getType(), null, target.resolvedFamily()), config);
 
         Detail detail = new Detail();
         detail.kind = normalizeKind(kind);
@@ -421,13 +444,26 @@ public class ConversionAssistService {
         // The key is what apply looks up; the header is what actually runs. When they disagree,
         // applying X's override drops and recreates whatever the header names, X is never created,
         // and the sync still reports the change as done.
-        String headerName = DdlHeader.name(statement);
-        if (headerName != null && !objectName.equalsIgnoreCase(headerName)) {
-            throw new IllegalArgumentException("error.override.name.mismatch: found '"
-                    + headerName + "', keyed '" + objectName + "'");
-        }
-
         Project project = require(projectId);
+        SyncConfig config = projectService.loadConfig(project);
+        String headerName = DdlHeader.name(statement);
+        if (headerName != null) {
+            DatabaseConfig target = requireTarget(project);
+            SqlDialect dialect = applyTargetDialectOptions(
+                    dialectFactory.forType(target.getType(), null, target.resolvedFamily()),
+                    config);
+            String expected = dialect == null ? objectName
+                    : dialect.resolveTargetIdentifier(objectName);
+            boolean caseSensitive = dialect != null
+                    && (dialect.preservesIdentifierCase()
+                            || dialect.quotedIdentifiersCaseSensitive());
+            boolean matches = headerName.equals(expected)
+                    || (!caseSensitive && headerName.equalsIgnoreCase(expected));
+            if (!matches) {
+                throw new IllegalArgumentException("error.override.name.mismatch: found '"
+                        + headerName + "', expected '" + expected + "'");
+            }
+        }
         // The statement runs verbatim on the target connection, and schemas are server-level:
         // a header naming another schema writes the object there — possibly the source schema
         // itself when both connections share a server. Refuse it here rather than let the run
@@ -439,7 +475,6 @@ public class ConversionAssistService {
                     + headerSchema + "', target '" + targetSchema + "'");
         }
 
-        SyncConfig config = projectService.loadConfig(project);
         String key = normalizedKind + ":" + objectName;
         config.getDdlOverrides().put(key, statement);
         projectService.saveConfig(projectId, config, actor);

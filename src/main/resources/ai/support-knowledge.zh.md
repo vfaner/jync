@@ -105,7 +105,7 @@ sync.delete-compare-max-rows 可分页比较（默认 0 关闭，代价是每轮
   转换作用于目标表、字段、索引和视图/过程名，不改源库，也不改目标 schema。已有目标对象不会
   自动改名，需重建表/基线；目标库已有仅大小写不同的同名表，或转换后表名/字段名大小写冲突，会阻止同步
   （表名映射冲突在保存时也会拒绝）；视图/过程正文、手工 DDL 任务中无法识别的复杂 DDL 及覆盖语句中的对象名不自动改写
-  （常见 ALTER 列增删改/重命名会按策略改写列名），跨大小写目标请用转换复审或手写 DDL。ETL 任务以及 Kafka/Redis 事件/缓存目标不读取该设置（表名映射仍生效）。
+  （常见 ALTER 列增删改/重命名及简单索引名/列清单会按策略改写），跨大小写目标请用转换复审或手写 DDL。ETL 任务以及 Kafka/Redis 事件/缓存目标不读取该设置（表名映射仍生效）。
 - 表名仍可用「表名映射」逐表改名（映射后再应用大小写策略）；字段名不支持逐列改名，
   列清洗规则只改值、不改列名。
 - 2.4.5 起写 Vastbase 等目标前会读取目标目录里的实际列名并按其拼写生成 SQL，所以目标
@@ -522,7 +522,7 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 - preSql 在目标表创建后、写入方式的 DELETE 与取数之前执行，并立即提交；从检查点续跑时不会重放。APPEND 成功后保留检查点，所以 preSql 通常只在第一次运行执行；OVERWRITE 每次运行都会清检查点，preSql 每次都会执行。postSql 在写入完成后执行；两者共用变量替换与脚本校验。
 - 源连接与目标连接不能指向同一个物理库：同类型、同 host/端口/库/schema 的两条连接记录也会被拒绝（同服务器不同 schema 允许）。
 - 运行时还会向数据库本身确认物理身份：MySQL 用 server_uuid、PostgreSQL 用 system_identifier、Oracle 用 V$DATABASE.DBID、SQL Server 用 ServerName；Oracle 不再只比较 DB_UNIQUE_NAME，因此两个用同一镜像创建、都叫 FREE 但 DBID 不同的容器不会被误判为同库；Oracle 同时带上 CON_NAME 区分同一 CDB 的不同 PDB。PostgreSQL 的回退身份加入 postmaster 启动时间，SQL Server 优先用 database_guid（不再只靠可能重复的 ServerName）。若预检通过而执行报「源连接与目标连接必须不同」，先确认两侧 DBID 是否真的相同。
-- 目标 schema/表名按目标方言加引号：MySQL 反引号、PostgreSQL/Oracle/DM 双引号、SQL Server 方括号；Oracle 系按大写折叠，PostgreSQL 保留配置大小写。ETL 任务不读取实时同步里的「保持源端大小写」开关，Oracle / 达梦目标仍按大写建表写入。
+- 目标 schema/表名按目标方言加引号：MySQL 反引号、PostgreSQL/Oracle/DM 双引号、SQL Server 方括号；Oracle 系按大写折叠，PostgreSQL 保留配置大小写。ETL 任务不读取实时同步里的「目标表名/字段名大小写」设置，Oracle / 达梦目标仍按大写建表写入。
 - MongoDB 原生源按采样文档推断目标列；运行中遇到采样未覆盖的字段会中止并报错，不会静默丢字段。Oracle 预检中的 ORA-00942 只给警告：既可能是表不存在，也可能是账号看不到。
 
 ## ETL 写入 Kafka

@@ -69,6 +69,11 @@
         <div class="field" th:if="${!isRedisTarget and !isKafkaTarget}">
             <div class="label-row">
                 <label for="targetIdentifierCase" th:text="#{option.targetIdentifierCase}">Target identifier case</label>
+                <span class="tip-icon" tabindex="0" role="img"
+                      th:attr="aria-label=#{option.targetIdentifierCaseHelp},
+                               data-tip=#{option.targetIdentifierCaseHelp}">
+                    <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                </span>
             </div>
             <select class="select" id="targetIdentifierCase" name="targetIdentifierCase">
                 <option value="AUTO"
@@ -84,7 +89,7 @@
                         th:selected="${config.effectiveTargetIdentifierCase().name() == 'LOWER'}"
                         th:text="#{option.targetIdentifierCaseLower}">Lower case</option>
             </select>
-            <div class="help" th:text="#{option.targetIdentifierCaseHelp}">help</div>
+            <div class="help" th:text="#{option.targetIdentifierCaseHelpShort}">help</div>
         </div>
         <label class="switch">
             <input type="checkbox" name="cdcAutoAddColumns" value="true"

@@ -99,6 +99,22 @@ public final class SqlServerBulkCopyBridge {
                              List<Map<String, Object>> rows, int timeoutSeconds,
                              boolean keepIdentity, boolean tableLock)
             throws Exception {
+        bulkCopyRows(conn, qualifiedTable, columns, columns, typeByColumn,
+                precisionScaleByColumn, rows, timeoutSeconds, keepIdentity, tableLock);
+    }
+
+    /**
+     * Variant where {@code columns} are the source row-map keys/ordinals and
+     * {@code destinationColumns} are the physical target column names (after any project
+     * identifier case policy). The driver's destination mapping uses the latter.
+     */
+    public static void bulkCopyRows(Connection conn, String qualifiedTable, List<String> columns,
+                             List<String> destinationColumns,
+                             Map<String, Integer> typeByColumn,
+                             Map<String, int[]> precisionScaleByColumn,
+                             List<Map<String, Object>> rows, int timeoutSeconds,
+                             boolean keepIdentity, boolean tableLock)
+            throws Exception {
         Handles h = handles();
         Object copy = h.newCopy.newInstance(conn);
         // The caller decides the identity/lock semantics: the sync baseline needs
@@ -113,11 +129,12 @@ public final class SqlServerBulkCopyBridge {
         h.setBulkCopyOptions.invoke(copy, options);
         h.setDestination.invoke(copy, qualifiedTable);
         for (int i = 0; i < columns.size(); i++) {
-            h.addColumnMapping.invoke(copy, i + 1, columns.get(i));
+            h.addColumnMapping.invoke(copy, i + 1, destinationColumns.get(i));
         }
         Object data = Proxy.newProxyInstance(h.dataInterface.getClassLoader(),
                 new Class<?>[]{h.dataInterface},
-                new RowSource(columns, typeByColumn, precisionScaleByColumn, rows));
+                new RowSource(columns, destinationColumns, typeByColumn, precisionScaleByColumn,
+                        rows));
         h.writeToServer.invoke(copy, data);
     }
 
@@ -126,6 +143,7 @@ public final class SqlServerBulkCopyBridge {
     // off the compile classpath (runtime scope), so the test drives invoke() by name.
     static final class RowSource implements InvocationHandler {
         private final List<String> columns;
+        private final List<String> destinationColumns;
         private final List<Integer> types;
         private final List<int[]> precisionScale;
         private final Iterator<Map<String, Object>> iterator;
@@ -139,7 +157,15 @@ public final class SqlServerBulkCopyBridge {
         RowSource(List<String> columns, Map<String, Integer> typeByColumn,
                   Map<String, int[]> precisionScaleByColumn,
                   List<Map<String, Object>> rows) {
+            this(columns, columns, typeByColumn, precisionScaleByColumn, rows);
+        }
+
+        RowSource(List<String> columns, List<String> destinationColumns,
+                  Map<String, Integer> typeByColumn,
+                  Map<String, int[]> precisionScaleByColumn,
+                  List<Map<String, Object>> rows) {
             this.columns = columns;
+            this.destinationColumns = destinationColumns;
             this.iterator = rows.iterator();
             this.types = columns.stream().map(typeByColumn::get).toList();
             this.precisionScale = columns.stream()
@@ -162,7 +188,7 @@ public final class SqlServerBulkCopyBridge {
                 case "getColumnOrdinals":
                     return ordinals;
                 case "getColumnName":
-                    return columns.get((Integer) args[0] - 1);
+                    return destinationColumns.get((Integer) args[0] - 1);
                 case "getColumnType":
                     return types.get((Integer) args[0] - 1);
                 case "getPrecision":

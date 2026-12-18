@@ -9,6 +9,7 @@ import java.util.stream.Collectors;
 
 import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.dto.meta.IndexMeta;
+import com.qqmu.jync.dto.meta.ProcedureMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.TargetIdentifierCase;
@@ -128,6 +129,18 @@ public abstract class AbstractSqlDialect implements SqlDialect {
      */
     protected String normalizeBareIdentifier(String name) {
         return name;
+    }
+
+    /**
+     * Rewrites the routine name in a CREATE/PROCEDURE/FUNCTION header to the target schema
+     * and case-policy-quoted name, leaving parameters and body untouched.
+     */
+    protected String rewriteRoutineHeader(String sql, String schema, ProcedureMeta procedure) {
+        if (sql == null || procedure == null || procedure.getName() == null
+                || procedure.getName().isBlank()) {
+            return sql;
+        }
+        return DdlHeader.replaceObjectName(sql, qualify(schema, procedure.getName()));
     }
 
     @Override
