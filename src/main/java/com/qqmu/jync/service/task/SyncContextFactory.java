@@ -136,8 +136,11 @@ public class SyncContextFactory {
                 .targetSchema(targetSchema)
                 .sourceReader(sourceReader)
                 .targetReader(targetReader)
+                // Source metadata reports the real spelling (quoted lower/mixed-case
+                // Oracle/DM tables included). Preserve it when quoting source SQL; only the
+                // target folds bare names by default (applyTargetDialectOptions).
                 .sourceDialect(dialectFactory.forType(source.getType(), sourceMajorVersion,
-                                sourceFamily))
+                                sourceFamily).withPreserveIdentifierCase(true))
                 .targetDialect(applyTargetDialectOptions(
                         dialectFactory.forType(target.getType(), targetMajorVersion,
                                 targetFamily),
@@ -196,7 +199,7 @@ public class SyncContextFactory {
                 .sourceSchema(resolveSchema(source, sourceReader))
                 .sourceReader(sourceReader)
                 .sourceDialect(dialectFactory.forType(source.getType(), sourceMajorVersion,
-                        sourceFamily))
+                        sourceFamily).withPreserveIdentifierCase(true))
                 .batchSize(properties.getBatchSize())
                 .build();
     }

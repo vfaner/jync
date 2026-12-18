@@ -673,6 +673,27 @@ class SqlRedoParserTest {
     }
 
     @Test
+    void doubleQuotesAndEscapedQuotesInsideValuesSurviveParsing() {
+        SqlRedoParser.ParsedChange insert = parser.parse(SqlRedoParser.Op.INSERT,
+                "insert into \"SRC\".\"SPIKE_T\"(\"ID\",\"NAME\",\"NOTE\",\"TS\")"
+                        + " values ('1','say \"hi\"','it''s \"ok\" \\ end',"
+                        + "TO_TIMESTAMP('12-10月-26 04.29.23.261316 上午'));",
+                spikeBinding());
+        assertThat(insert.op).isEqualTo(SqlRedoParser.Op.INSERT);
+        assertThat(insert.row.get("NAME")).isEqualTo("say \"hi\"");
+        assertThat(insert.row.get("NOTE")).isEqualTo("it's \"ok\" \\ end");
+
+        SqlRedoParser.ParsedChange update = parser.parse(SqlRedoParser.Op.UPDATE,
+                "update \"SRC\".\"SPIKE_T\" set \"NOTE\" = 'he said \"x\" and it''s'"
+                        + " where \"ID\" = '1' and \"NAME\" = 'say \"hi\"'"
+                        + " and \"NOTE\" = 'old' and \"TS\" ="
+                        + " TO_TIMESTAMP('12-10月-26 04.29.23.261316 上午');",
+                spikeBinding());
+        assertThat(update.op).isEqualTo(SqlRedoParser.Op.UPDATE);
+        assertThat(update.row.get("NOTE")).isEqualTo("he said \"x\" and it's");
+    }
+
+    @Test
     void dmPartialUpdateIsReturnedOnlyWhenExplicitlyAllowed() {
         SqlRedoParser.ParsedChange strict = parser.parse(SqlRedoParser.Op.UPDATE,
                 "update \"SRC\".\"SPIKE_T\" set \"NOTE\" = 'new' where \"ID\" = '1';",

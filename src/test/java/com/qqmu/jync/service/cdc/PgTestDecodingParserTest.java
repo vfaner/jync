@@ -174,6 +174,16 @@ class PgTestDecodingParserTest {
     }
 
     @Test
+    void doubleQuotesInsideQuotedValuesAndEscapedIdentifiersSurvive() {
+        PgTestDecodingParser.SlotLine line = parser.parse(
+                "table public.\"Orders\": INSERT: \"Order\"\"ID\"[integer]:1"
+                        + " \"Memo\"[text]:'say \"hi\" and it''s ok'");
+        assertThat(line.change.qualifiedTable).isEqualTo("public.Orders");
+        assertThat(line.change.row.get("Order\"ID")).isEqualTo(1);
+        assertThat(line.change.row.get("Memo")).isEqualTo("say \"hi\" and it's ok");
+    }
+
+    @Test
     void quotedStringWithDoubledQuoteUnescapes() {
         PgTestDecodingParser.SlotLine line = parser.parse(
                 "table public.t: INSERT: id[integer]:1 body[text]:'it''s a test'");
