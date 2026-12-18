@@ -66,7 +66,7 @@
                        会被静默丢弃(见 app.js 与保存逻辑)。目标表名只对勾选的表有意义。 */-->
                 <div class="pick map-row" th:each="tbl : ${sourceObjects.tables}"
                      th:with="selected=${config.includesTable(tbl)},
-                              mapped=${config.targetTableName(tbl)}">
+                              mapped=${config.explicitTargetTableName(tbl)}">
                     <label class="map-source">
                         <input type="checkbox" name="tables" th:value="${tbl}"
                                th:checked="${selected}">

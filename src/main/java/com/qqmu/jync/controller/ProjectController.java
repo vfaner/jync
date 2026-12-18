@@ -2082,7 +2082,20 @@ public class ProjectController {
                 }
                 config.setAutoSyncNewTables(autoSync);
                 config.setCdcAutoAddColumns(form.isCdcAutoAddColumns());
-                config.setPreserveTargetIdentifierCase(form.isPreserveTargetIdentifierCase());
+                if (form.getTargetIdentifierCase() != null
+                        && !form.getTargetIdentifierCase().isBlank()) {
+                    com.qqmu.jync.model.TargetIdentifierCase mode =
+                            com.qqmu.jync.model.TargetIdentifierCase.parse(
+                                    form.getTargetIdentifierCase());
+                    config.setTargetIdentifierCase(mode);
+                    config.setPreserveTargetIdentifierCase(mode
+                            == com.qqmu.jync.model.TargetIdentifierCase.KEEP);
+                } else {
+                    // Legacy clients submit only the old Oracle-only checkbox.
+                    config.setTargetIdentifierCase(null);
+                    config.setPreserveTargetIdentifierCase(
+                            form.isPreserveTargetIdentifierCase());
+                }
                 // A strategy switch away from binlog leaves no fan-out to run; stale extra
                 // targets would otherwise sit in the config and surprise a later switch back.
                 CaptureStrategy effectiveForFanout = strategyParam != null

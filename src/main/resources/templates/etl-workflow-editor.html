@@ -14,6 +14,8 @@
             <a class="btn btn-ghost btn-sm" th:href="@{/etl/workflows}">
                 <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{wf.back}">Back</span>
             </a>
+            <span class="badge badge-warn wf-dirty-badge" id="wf-dirty-badge" hidden
+                  th:text="#{dirty.badge}">Unsaved</span>
             <button type="button" class="btn btn-primary btn-sm" id="wf-save">
                 <svg class="ico"><use href="#check-lg"/></svg><span th:text="#{wf.save}">Save</span>
             </button>
@@ -47,6 +49,18 @@
                         <input type="checkbox" id="wf-clear-schedules">
                         <span th:text="#{wf.editor.clearSchedules}">Clear member schedules</span>
                     </label>
+                </div>
+                <div class="field">
+                    <label for="wf-concurrency" th:text="#{wf.concurrency}">When still running</label>
+                    <select class="input" id="wf-concurrency">
+                        <option value="SKIP"
+                                th:selected="${workflow == null or workflow.concurrencyPolicyOrDefault().name() == 'SKIP'}"
+                                th:text="#{wf.concurrencySkip}">Skip</option>
+                        <option value="QUEUE"
+                                th:selected="${workflow != null and workflow.concurrencyPolicyOrDefault().name() == 'QUEUE'}"
+                                th:text="#{wf.concurrencyQueue}">Queue one</option>
+                    </select>
+                    <div class="help" th:text="#{wf.concurrencyHint}">What a scheduled trigger does while running.</div>
                 </div>
             </div>
             <div class="field">
@@ -106,6 +120,15 @@
                         <span class="badge badge-mute" th:text="#{wf.kind.SCRIPT}">Script</span>
                         <span class="wf-palette-desc" th:text="#{wf.kind.SCRIPT.desc}">Run SQL on a connection</span>
                     </li>
+                    <li draggable="true" data-kind="QUERY" th:if="${workflowScriptEnabled}"
+                        th:title="#{wf.kind.queryHint}">
+                        <span class="badge badge-mute" th:text="#{wf.kind.QUERY}">Query</span>
+                        <span class="wf-palette-desc" th:text="#{wf.kind.QUERY.desc}">Read-only SELECT variable</span>
+                    </li>
+                    <li draggable="true" data-kind="WAIT" th:title="#{wf.kind.waitHint}">
+                        <span class="badge badge-info" th:text="#{wf.kind.WAIT}">Wait</span>
+                        <span class="wf-palette-desc" th:text="#{wf.kind.WAIT.desc}">Delay before continuing</span>
+                    </li>
                     <li draggable="true" data-kind="HTTP" th:if="${workflowHttpEnabled}"
                         th:title="#{wf.kind.httpHint}">
                         <span class="badge badge-info" th:text="#{wf.kind.HTTP}">HTTP</span>
@@ -127,12 +150,23 @@
                 <h2><svg class="ico"><use href="#diagram-3"/></svg>
                     <span th:text="#{wf.title}">Canvas</span></h2>
                 <div class="card-head-tools">
+                    <button type="button" class="btn btn-ghost btn-sm" id="wf-undo"
+                            th:title="#{wf.undo}" disabled><svg class="ico"><use href="#arrow-counterclockwise"/></svg></button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="wf-redo"
+                            th:title="#{wf.redo}" disabled><svg class="ico"><use href="#arrow-clockwise"/></svg></button>
+                    <input class="input wf-node-search" id="wf-node-search" type="search" autocomplete="off"
+                           th:placeholder="#{wf.searchNodes}" th:title="#{wf.searchNodesHint}">
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-zoom-in"
                             th:title="#{wf.zoomIn}"><svg class="ico"><use href="#arrows-angle-expand"/></svg></button>
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-zoom-out"
                             th:title="#{wf.zoomOut}"><svg class="ico"><use href="#arrows-angle-contract"/></svg></button>
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-zoom-reset"
                             th:title="#{wf.zoomReset}"><svg class="ico"><use href="#arrow-clockwise"/></svg></button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="wf-fit-view"
+                            th:title="#{wf.fitViewHint}">
+                        <svg class="ico"><use href="#arrows-angle-contract"/></svg>
+                        <span th:text="#{wf.fitView}">Fit</span>
+                    </button>
                     <!--/* 按依赖分层重排所有节点坐标；保存后坐标照常持久化。 */-->
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-auto-layout"
                             th:title="#{wf.autoLayoutHint}">
@@ -170,6 +204,9 @@
                             th:text="#{wf.edge.always}">Always</button>
                 </div>
                 <span class="help" style="margin:0;font-size:12px" th:text="#{wf.edge.hint}">hint</span>
+                <span class="badge badge-danger" id="wf-cycle-warn" hidden
+                      th:text="#{wf.cycleWarning}">Dependency cycle</span>
+                <span class="small muted" id="wf-search-status" hidden></span>
                 <!--/* 选中节点后可设失败重试次数；0 表示跑一次即算最终结果。
                        条件节点是确定性判断，不展示重试输入，改为一行说明。 */-->
                 <span id="wf-retry-wrap" style="display:inline-flex;align-items:center;gap:8px">
@@ -179,7 +216,7 @@
                            th:attr="aria-label=#{wf.node.retry},title=#{wf.node.retryHint}">
                 </span>
                 <span class="help" id="wf-retry-hint" hidden style="margin:0;font-size:12px"
-                      th:text="#{wf.node.retryConditionHint}">Condition nodes never retry</span>
+                      th:text="#{wf.node.retryFixedHint}">Conditions and waits never retry</span>
             </div>
             <div class="wf-canvas" id="wf-canvas">
                 <div class="wf-world" id="wf-world">
@@ -187,6 +224,9 @@
                 </div>
                 <p class="wf-canvas-empty" id="wf-canvas-empty" th:text="#{wf.canvas.empty}">
                     Canvas is empty.</p>
+                <div class="wf-minimap" id="wf-minimap" th:title="#{wf.fitView}">
+                    <svg id="wf-minimap-svg" viewBox="0 0 160 100" preserveAspectRatio="none"></svg>
+                </div>
             </div>
         </div>
         </div>
@@ -215,6 +255,7 @@
                                 <label for="wf-node-expr" th:text="#{wf.condition.expr}">Expression</label>
                                 <input class="input mono" id="wf-node-expr" maxlength="500"
                                        placeholder="rowsWritten > 0">
+                                <div class="help" id="wf-node-expr-status" hidden></div>
                                 <div class="help" th:text="#{wf.condition.hint}">Metric comparison.</div>
                                 <!--/* 指标名对运维是黑话：折叠展开每个指标的真实口径，
                                        默认收起以免窄栏被长文占满。 */-->
@@ -227,6 +268,10 @@
                                         <li th:text="#{wf.condition.metric.nodesSucceeded}">nodesSucceeded</li>
                                         <li th:text="#{wf.condition.metric.nodesFailed}">nodesFailed</li>
                                         <li th:text="#{wf.condition.metric.nodesTotal}">nodesTotal</li>
+                                        <li th:text="#{wf.condition.metric.httpStatus}">httpStatus</li>
+                                        <li th:text="#{wf.condition.metric.httpElapsedMs}">httpElapsedMs</li>
+                                        <li th:text="#{wf.condition.metric.scriptRows}">scriptRows</li>
+                                        <li th:text="#{wf.condition.metric.hour}">hour / minute / ...</li>
                                     </ul>
                                 </details>
                             </div>
@@ -252,7 +297,14 @@
                                        th:text="#{wf.script.sql}">SQL</label>
                                 <textarea class="input mono" id="wf-node-script-sql" rows="6"
                                           th:placeholder="#{wf.script.sqlPlaceholder}"></textarea>
-                                <div class="help" style="margin-top:6px" th:text="#{wf.script.hint}">Script nodes modify the selected connection's data.</div>
+                                <div class="help" style="margin-top:6px" id="wf-script-hint" th:text="#{wf.script.hint}">Script nodes modify the selected connection's data.</div>
+                                <div class="help" style="margin-top:6px" id="wf-query-hint" hidden th:text="#{wf.query.sqlHint}">Only SELECT/WITH.</div>
+                                <div id="wf-config-query-output" hidden style="margin-top:10px">
+                                    <label for="wf-node-query-output" th:text="#{wf.query.output}">Output variable</label>
+                                    <input class="input mono" id="wf-node-query-output" maxlength="64"
+                                           placeholder="value">
+                                    <div class="help" th:text="#{wf.query.outputHint}">Used as ${var.name} downstream.</div>
+                                </div>
                                 <div class="help" id="wf-script-source-warning" hidden
                                      style="margin-top:6px;color:var(--warn);font-weight:600"
                                      th:text="#{wf.script.sourceWarning}">This connection is a source database of an ETL task in this workflow; running it modifies source data.</div>
@@ -281,7 +333,41 @@
                                        th:text="#{wf.http.body}">Body</label>
                                 <textarea class="input mono" id="wf-node-http-body" rows="6"
                                           th:placeholder="#{wf.http.bodyPlaceholder}"></textarea>
-                                <div class="help" th:text="#{wf.http.hint}">Supports ${workflow}, ${run}, ${status} placeholders; 2xx is success.</div>
+                                <div class="help" th:text="#{wf.http.hint}">Supports placeholders; 2xx is success.</div>
+                                <label for="wf-node-http-expect-status" style="margin-top:10px"
+                                       th:text="#{wf.http.expectStatus}">Expected statuses</label>
+                                <input class="input mono" id="wf-node-http-expect-status" maxlength="64"
+                                       placeholder="200,201">
+                                <div class="help" th:text="#{wf.http.expectStatusHint}">Blank accepts any 2xx.</div>
+                                <label for="wf-node-http-extract-name" style="margin-top:10px"
+                                       th:text="#{wf.http.extractName}">Extract variable</label>
+                                <input class="input mono" id="wf-node-http-extract-name" maxlength="64"
+                                       placeholder="orderId">
+                                <label for="wf-node-http-extract-path" style="margin-top:8px"
+                                       th:text="#{wf.http.extractPath}">JSON path</label>
+                                <input class="input mono" id="wf-node-http-extract-path" maxlength="256"
+                                       placeholder="data.orderId">
+                                <div class="help" th:text="#{wf.http.extractHint}">Reads first 64 KiB.</div>
+                                <label for="wf-node-http-assert-path" style="margin-top:10px"
+                                       th:text="#{wf.http.assertPath}">Assertion path</label>
+                                <input class="input mono" id="wf-node-http-assert-path" maxlength="256"
+                                       placeholder="status">
+                                <label for="wf-node-http-assert-value" style="margin-top:8px"
+                                       th:text="#{wf.http.assertValue}">Expected value</label>
+                                <input class="input mono" id="wf-node-http-assert-value" maxlength="512"
+                                       placeholder="ok">
+                                <div class="help" th:text="#{wf.http.assertHint}">Mismatch fails the node.</div>
+                                <div style="display:flex;align-items:center;gap:8px;margin-top:12px">
+                                    <button type="button" class="btn btn-ghost btn-sm" id="wf-http-test"
+                                            th:text="#{wf.http.test}">Test request</button>
+                                    <span class="small muted" id="wf-http-test-result" aria-live="polite"></span>
+                                </div>
+                            </div>
+                            <div class="field" id="wf-config-wait" hidden>
+                                <label for="wf-node-wait-seconds" th:text="#{wf.wait.seconds}">Delay seconds</label>
+                                <input class="input" id="wf-node-wait-seconds" type="number" min="1" max="86400"
+                                       step="1" value="5">
+                                <div class="help" th:text="#{wf.wait.hint}">1–86400 seconds.</div>
                             </div>
                             <div class="field" id="wf-config-notify" hidden>
                                 <label for="wf-node-notify-msg" th:text="#{wf.notify.message}">Message</label>
@@ -303,6 +389,16 @@
                                     </button>
                                 </div>
                                 <div class="help" th:text="#{wf.notify.webhookHint}">Stored encrypted.</div>
+                                <label for="wf-node-notify-format" style="margin-top:10px"
+                                       th:text="#{wf.notify.format}">Format</label>
+                                <select class="input" id="wf-node-notify-format">
+                                    <option value="AUTO" th:text="#{wf.notify.formatAuto}">Auto</option>
+                                    <option value="GENERIC" th:text="#{alert.format.generic}">Generic</option>
+                                    <option value="WE_COM" th:text="#{alert.format.weCom}">WeCom</option>
+                                    <option value="DING_TALK" th:text="#{alert.format.dingTalk}">DingTalk</option>
+                                    <option value="FEISHU" th:text="#{alert.format.feishu}">Feishu</option>
+                                </select>
+                                <div class="help" th:text="#{wf.notify.formatHint}">AUTO follows channel defaults.</div>
                             </div>
         </div>
         <div class="card-foot wf-config-foot">
@@ -370,6 +466,8 @@
 <script th:inline="javascript">
     window.wfInitial = /*[[${graphJson}]]*/ '{"nodes":[],"edges":[]}';
     window.wfSaveUrl = /*[[@{/etl/workflows/save}]]*/ '/etl/workflows/save';
+    window.wfHttpTestUrl = /*[[@{/etl/workflows/http-test}]]*/ '/etl/workflows/http-test';
+    window.wfConditionCheckUrl = /*[[@{/etl/workflows/condition-check}]]*/ '/etl/workflows/condition-check';
     window.wfWorkflowId = /*[[${workflow != null ? workflow.id : ''}]]*/ '';
     window.wfLabels = {
         scheduled: /*[[#{wf.palette.scheduled}]]*/ 'Own schedule',
@@ -380,8 +478,15 @@
         task: /*[[#{wf.kind.TASK}]]*/ 'ETL',
         condition: /*[[#{wf.kind.CONDITION}]]*/ 'Condition',
         script: /*[[#{wf.kind.SCRIPT}]]*/ 'SQL / write-back',
+        query: /*[[#{wf.kind.QUERY}]]*/ 'Query',
+        wait: /*[[#{wf.kind.WAIT}]]*/ 'Wait',
         http: /*[[#{wf.kind.HTTP}]]*/ 'API / HTTP',
         notify: /*[[#{wf.kind.NOTIFY}]]*/ 'Notify',
+        httpTesting: /*[[#{wf.http.testing}]]*/ 'Sending…',
+        condInvalid: /*[[#{wf.condInvalid}]]*/ 'Invalid expression',
+        condValid: /*[[#{wf.condValid}]]*/ 'Expression OK',
+        searchNoMatch: /*[[#{wf.searchNoMatch}]]*/ 'No matching node',
+        httpTestStoredHeaders: /*[[#{wf.http.testStoredHeaders}]]*/ 'Stored headers are not sent in a test',
         duplicateTaskRefused: /*[[#{wf.duplicate.taskRefused}]]*/ 'Tasks cannot be duplicated',
         duplicateWebhookNotCopied: /*[[#{wf.duplicate.webhookNotCopied}]]*/ 'Copy uses the global alert channel',
         noSelection: /*[[#{wf.noSelection}]]*/ 'Select a node or an edge first',
@@ -390,7 +495,9 @@
         httpHeadersPlaceholder: /*[[#{wf.http.headersPlaceholder}]]*/ 'One per line',
         httpHeadersSetPlaceholder: /*[[#{wf.http.headersSetPlaceholder}]]*/ 'Headers are configured',
         duplicateHttpHeadersNotCopied: /*[[#{wf.duplicate.httpHeadersNotCopied}]]*/ 'Copy does not include stored headers',
-        copySuffix: /*[[#{wf.node.copySuffix}]]*/ ' copy'
+        duplicateTaskExists: /*[[#{wf.duplicate.taskExists}]]*/ 'This task is already on the canvas',
+        copySuffix: /*[[#{wf.node.copySuffix}]]*/ ' copy',
+        unsavedWarn: /*[[#{dirty.title}]]*/ 'Configuration has unsaved changes'
     };
 </script>
 <script th:src="@{/js/etl-workflow.js(v=${assetVersion})}"></script>

@@ -91,4 +91,25 @@ class SyncContextFactorySchemaFoldingTest {
         MySqlDialect mysql = new MySqlDialect();
         assertThat(factory.applyTargetDialectOptions(mysql, config)).isSameAs(mysql);
     }
+
+    @Test
+    void explicitTargetCaseConvertsTablesAndColumnsButNotTheSchema() {
+        SyncConfig config = new SyncConfig();
+        config.setTargetIdentifierCase(com.qqmu.jync.model.TargetIdentifierCase.UPPER);
+        com.qqmu.jync.service.converter.SqlDialect upper =
+                factory.applyTargetDialectOptions(new OracleDialect(), config);
+        assertThat(upper.quoteIdentifier("user_info")).isEqualTo("\"USER_INFO\"");
+        assertThat(upper.qualify("MySchema", "orders"))
+                .isEqualTo("\"MySchema\".\"ORDERS\"");
+
+        config.setTargetIdentifierCase(com.qqmu.jync.model.TargetIdentifierCase.LOWER);
+        com.qqmu.jync.service.converter.SqlDialect lower =
+                factory.applyTargetDialectOptions(new OracleDialect(), config);
+        assertThat(lower.quoteIdentifier("USER_INFO")).isEqualTo("\"user_info\"");
+
+        config.setTargetIdentifierCase(com.qqmu.jync.model.TargetIdentifierCase.KEEP);
+        com.qqmu.jync.service.converter.SqlDialect keep =
+                factory.applyTargetDialectOptions(new OracleDialect(), config);
+        assertThat(keep.quoteIdentifier("user_info")).isEqualTo("\"user_info\"");
+    }
 }

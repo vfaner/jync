@@ -249,7 +249,8 @@ class EtlWorkflowViewTest {
         assertThat(html).contains("A dependency failed")
                 .contains("dim-date")
                 .contains("/etl/42")
-                .contains("data-refresh-url=\"/etl/workflows/runs/9/card\"")
+                // A finished run never changes again: do not attach the 5-second refresh loop.
+                .doesNotContain("data-refresh-url=\"/etl/workflows/runs/9/card\"")
                 // Only the newest five runs are listed; the rest lives in the change log.
                 .contains("Showing the latest 1 of 6 runs")
                 .contains("View full history")
@@ -335,6 +336,46 @@ class EtlWorkflowViewTest {
                 .andReturn().getResponse().getContentAsString();
         assertThat(chinese).contains("已成功").contains("执行失败").contains("已阻断")
                 .doesNotContain("??wf.");
+    }
+
+    @Test
+    void aRunningRunKeepsTheMonitorRefreshAndAFinishedOneStopsIt() throws Exception {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(7L);
+        workflow.setName("live");
+        workflow.setOwnerUsername("admin");
+        EtlWorkflowRun running = new EtlWorkflowRun();
+        running.setId(21L);
+        running.setWorkflowId(7L);
+        running.setStatus(EtlWorkflowRunStatus.RUNNING);
+        running.setStartedAt(Instant.parse("2026-12-18T01:00:00Z"));
+        when(workflowService.findById(7L)).thenReturn(Optional.of(workflow));
+        when(workflowService.runsOf(anyLong(),
+                org.mockito.ArgumentMatchers.<Instant>isNull(),
+                org.mockito.ArgumentMatchers.anyInt()))
+                .thenReturn(List.of(running));
+        when(workflowService.nodeRunsOf(21L)).thenReturn(List.of());
+        when(workflowRunner.runOf(21L)).thenReturn(Optional.of(running));
+        when(workflowRunner.isRunning(7L)).thenReturn(true);
+        when(workflowService.graph(7L)).thenReturn(new EtlWorkflowService.GraphSnapshot(
+                workflow,
+                List.of(node(1L, 7L, 42L, 40, 40)),
+                List.of(),
+                java.util.Map.of(42L, "dim-date")));
+
+        String runningPage = page("/etl/workflows/7");
+        assertThat(runningPage)
+                .contains("data-refresh-url=\"/etl/workflows/runs/21/card\"")
+                .contains("bindCardRefresh('wf-run-card'");
+
+        running.setStatus(EtlWorkflowRunStatus.SUCCESS);
+        running.setFinishedAt(Instant.parse("2026-12-18T01:00:05Z"));
+        String finishedFragment = mvc.perform(get("/etl/workflows/runs/21/card").with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(finishedFragment)
+                .contains("id=\"wf-run-card\"")
+                .doesNotContain("data-refresh-url");
     }
 
     @Test

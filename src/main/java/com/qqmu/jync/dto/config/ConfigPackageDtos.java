@@ -349,7 +349,8 @@ public final class ConfigPackageDtos {
                                  Boolean enabled,
                                  String ownerUsername,
                                  List<EtlWorkflowNodeDto> nodes,
-                                 List<EtlWorkflowEdgeDto> edges) {
+                                 List<EtlWorkflowEdgeDto> edges,
+                                 String concurrencyPolicy) {
     }
 
     public record EtlWorkflowNodeDto(Long id,
@@ -365,7 +366,15 @@ public final class ConfigPackageDtos {
                                      String httpMethod,
                                      String httpUrl,
                                      String httpBody,
-                                     String notifyMessage) {
+                                     String notifyMessage,
+                                     Integer delaySeconds,
+                                     String queryOutputName,
+                                     String notifyFormat,
+                                     String httpExpectStatus,
+                                     String httpExtractName,
+                                     String httpExtractPath,
+                                     String httpAssertPath,
+                                     String httpAssertValue) {
 
         /** Pre-kind packages carry a null kind, which is a TASK node. */
         public EtlWorkflowNodeKind kindOrDefault() {

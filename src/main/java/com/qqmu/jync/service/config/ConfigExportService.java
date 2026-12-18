@@ -357,7 +357,11 @@ public class ConfigExportService {
                         node.kindOrDefault(), node.getConditionExpr(),
                         node.getScriptConnectionId(), node.getScriptSql(),
                         node.getHttpMethod(), node.getHttpUrl(), node.getHttpBody(),
-                        node.getNotifyMessage()));
+                        node.getNotifyMessage(), node.getDelaySeconds(),
+                        node.getQueryOutputName(), node.getNotifyFormat(),
+                        node.getHttpExpectStatus(), node.getHttpExtractName(),
+                        node.getHttpExtractPath(), node.getHttpAssertPath(),
+                        node.getHttpAssertValue()));
             }
             java.util.List<ConfigPackageDtos.EtlWorkflowEdgeDto> edges = new java.util.ArrayList<>();
             for (EtlWorkflowEdge edge : edgesByWorkflow.getOrDefault(workflow.getId(),
@@ -367,7 +371,8 @@ public class ConfigExportService {
             }
             out.add(new ConfigPackageDtos.EtlWorkflowDto(workflow.getId(), workflow.getName(),
                     workflow.getDescription(), workflow.getCronExpression(),
-                    workflow.getEnabled(), workflow.getOwnerUsername(), nodes, edges));
+                    workflow.getEnabled(), workflow.getOwnerUsername(), nodes, edges,
+                    workflow.concurrencyPolicyOrDefault().name()));
         }
         return out;
     }

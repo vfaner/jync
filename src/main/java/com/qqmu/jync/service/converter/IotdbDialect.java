@@ -11,6 +11,7 @@ import java.util.List;
 import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.model.TargetIdentifierCase;
 import com.qqmu.jync.service.iotdb.IotdbJdbcSupport;
 
 /**
@@ -40,6 +41,14 @@ public class IotdbDialect extends PollingSourceDialect {
 
     public IotdbDialect() {
         super(DatabaseType.IOTDB, '"', true);
+    }
+
+    @Override
+    public SqlDialect withTargetIdentifierCase(TargetIdentifierCase identifierCase) {
+        IotdbDialect copy = new IotdbDialect();
+        copy.targetIdentifierCase = identifierCase == null
+                ? TargetIdentifierCase.AUTO : identifierCase;
+        return copy;
     }
 
     @Override

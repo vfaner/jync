@@ -10,6 +10,7 @@ import com.qqmu.jync.dto.meta.ProcedureMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.dto.meta.ViewMeta;
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.model.TargetIdentifierCase;
 
 /**
  * Generates DDL and DML in one product's dialect.
@@ -288,12 +289,46 @@ public interface SqlDialect {
     }
 
     /**
+     * Target-side table/column/index identifier case policy. Only the target dialect gets
+     * this setting; source dialects always preserve the metadata spelling.
+     */
+    default SqlDialect withTargetIdentifierCase(TargetIdentifierCase identifierCase) {
+        return this;
+    }
+
+    /**
+     * Quotes a schema name without applying the target table/column case policy. Schema
+     * names are resolved separately and keep their configured/resolved spelling.
+     */
+    default String quoteSchemaIdentifier(String schema) {
+        return quoteIdentifier(schema);
+    }
+
+    /**
      * Whether this dialect quotes identifiers exactly as the source spells them. Catalog
      * lookups must use the same rule: folding a preserved lower-case name to upper case
      * finds no object and makes an existing table look missing.
      */
     default boolean preservesIdentifierCase() {
         return false;
+    }
+
+    /**
+     * Whether quoted target identifiers are case-sensitive in this product. PostgreSQL and
+     * its derivatives preserve the case of every quoted identifier, so catalog lookups must
+     * match exact names and two spellings differing only by case are two distinct tables.
+     */
+    default boolean quotedIdentifiersCaseSensitive() {
+        return false;
+    }
+
+    /**
+     * Resolves a target object name to the identifier the target actually stores: applies
+     * the project's target case policy and the product's own bare-name folding (Oracle/
+     * Dameng uppercase by default). Used for catalog/liveness comparisons, not for display.
+     */
+    default String resolveTargetIdentifier(String name) {
+        return name;
     }
 
     /**

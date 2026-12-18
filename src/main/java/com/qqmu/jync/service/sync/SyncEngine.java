@@ -292,8 +292,16 @@ public class SyncEngine {
             // stops here, before any structure or data change is attempted.
             List<String> mappingConflicts = ctx.getConfig().tableMappingConflicts(
                     sourceMeta.getTables().stream().map(TableMeta::getName).toList());
-            if (!mappingConflicts.isEmpty()) {
+            List<String> columnConflicts = ctx.getConfig()
+                    .targetColumnConflicts(sourceMeta.getTables());
+            if (!mappingConflicts.isEmpty() || !columnConflicts.isEmpty()) {
                 for (String conflict : mappingConflicts) {
+                    log.error("Project '{}': {}", ctx.projectName(), conflict);
+                    result.addError(conflict);
+                    stateWriter.recordLog(ctx.projectId(), ObjectType.TABLE, ctx.projectName(),
+                            ChangeType.ERROR, conflict, false, 0);
+                }
+                for (String conflict : columnConflicts) {
                     log.error("Project '{}': {}", ctx.projectName(), conflict);
                     result.addError(conflict);
                     stateWriter.recordLog(ctx.projectId(), ObjectType.TABLE, ctx.projectName(),
@@ -311,7 +319,7 @@ public class SyncEngine {
                     ctx.effectiveTargetType(), ctx.getTargetDialect(),
                     sourceMeta.getTables().stream()
                             .filter(t -> ctx.getConfig().includesTable(t.getName())).toList(),
-                    ctx.getConfig()::targetTableName);
+                    ctx.getConfig()::targetTableName, ctx.getConfig()::targetColumnName);
             if (!identifierViolations.isEmpty()) {
                 Set<String> offendingNames = new HashSet<>();
                 for (IdentifierPreflight.Violation violation : identifierViolations) {
@@ -921,8 +929,7 @@ public class SyncEngine {
      * Oracle, SQL Server) keep the case-insensitive key.
      */
     private static String targetTableKey(SyncContext ctx, String name) {
-        return ctx.targetPreservesIdentifierCase()
-                ? name : name.toUpperCase(java.util.Locale.ROOT);
+        return ctx.targetTableKey(name);
     }
 
     /**
@@ -1168,7 +1175,7 @@ public class SyncEngine {
         String schema = ctx.getTargetSchema();
         String schemaPart = schema == null || schema.isBlank()
                 ? "" : schema.toUpperCase(Locale.ROOT);
-        return ctx.projectId() + ":" + schemaPart + ":" + targetTable.toUpperCase(Locale.ROOT);
+        return ctx.projectId() + ":" + schemaPart + ":" + ctx.targetTableKey(targetTable);
     }
 
     /**
@@ -1436,7 +1443,7 @@ public class SyncEngine {
                 knownTargetTables = java.util.concurrent.ConcurrentHashMap.newKeySet();
                 for (String name : ctx.getTargetReader()
                         .listTableNames(target, ctx.getTargetSchema())) {
-                    knownTargetTables.add(targetTableKey(ctx, name));
+                    knownTargetTables.add(ctx.existingTargetTableKey(name));
                 }
             } catch (SQLException e) {
                 log.debug("Could not list target tables for project '{}'; falling back to per-table"

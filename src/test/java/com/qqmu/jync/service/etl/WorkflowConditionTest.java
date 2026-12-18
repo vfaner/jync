@@ -90,4 +90,39 @@ class WorkflowConditionTest {
         assertThatThrownBy(() -> WorkflowCondition.validate("tableRows > 0 OR rowsRead > 0"))
                 .hasMessageStartingWith("error.etl.workflow.condition.metric:");
     }
+
+    @Test
+    void parenthesesOverridePrecedence() {
+        assertThat(WorkflowCondition.evaluate(
+                "rowsRead > 0 AND (nodesFailed > 0 OR nodesSucceeded == 2)", METRICS))
+                .isTrue();
+        assertThat(WorkflowCondition.evaluate(
+                "(rowsWritten == 5 OR rowsRead == 0) AND nodesFailed == 0", METRICS))
+                .isFalse();
+        assertThatThrownBy(() -> WorkflowCondition.validate("(rowsWritten > 0"))
+                .hasMessage("error.etl.workflow.condition.invalid");
+    }
+
+    @Test
+    void variablesCompareAsNumbersOrDefaultToText() {
+        Map<String, String> vars = Map.of("var.value", "ok", "var.count", "12");
+        assertThat(WorkflowCondition.evaluate(
+                "var.value == \"ok\" AND var.count > 10", METRICS, vars)).isTrue();
+        assertThat(WorkflowCondition.evaluate(
+                "var.value == 'no'", METRICS, vars)).isFalse();
+        assertThat(WorkflowCondition.evaluate(
+                "var.missing != \"x\"", METRICS, vars)).isTrue();
+        assertThatThrownBy(() -> WorkflowCondition.validate("unknownVar > 0"))
+                .hasMessageStartingWith("error.etl.workflow.condition.metric:");
+    }
+
+    @Test
+    void httpMetricsAndTimeMetricsAreAvailable() {
+        Map<String, Long> metrics = Map.of("httpstatus", 200L, "httpelapsedms", 25L,
+                "scriptrows", 9L, "hour", 3L);
+        assertThat(WorkflowCondition.evaluate(
+                "httpStatus == 200 AND httpElapsedMs < 50 AND scriptRows == 9 AND hour == 3",
+                metrics)).isTrue();
+    }
+
 }

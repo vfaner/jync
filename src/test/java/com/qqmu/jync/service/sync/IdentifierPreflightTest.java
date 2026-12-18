@@ -135,6 +135,20 @@ class IdentifierPreflightTest {
     }
 
     @Test
+    void aColumnNameIsMeasuredAfterTargetCaseConversion() {
+        List<IdentifierPreflight.Violation> violations = IdentifierPreflight.check(
+                DatabaseType.ORACLE, new OracleDialect(11), List.of(table("T", "id")),
+                name -> name, name -> "A_VERY_LONG_TARGET_COLUMN_NAME_X");
+
+        assertThat(violations).singleElement()
+                .satisfies(v -> assertThat(v.getMessage())
+                        .contains("A_VERY_LONG_TARGET_COLUMN_NAME_X").contains("column"));
+        assertThat(IdentifierPreflight.check(DatabaseType.ORACLE, new OracleDialect(11),
+                List.of(table("T", "A_VERY_LONG_SOURCE_COLUMN_NAME_X")), name -> name,
+                name -> "id")).isEmpty();
+    }
+
+    @Test
     void multibyteNamesCountAsUtf8Bytes() {
         // Ten CJK characters are 30 bytes in UTF-8; eleven are 33 and do not fit.
         assertThat(check(DatabaseType.ORACLE, new OracleDialect(11), table("表".repeat(10))))

@@ -96,11 +96,16 @@ public class TablePreviewService {
         // The declared family, not the bare type: a CUSTOM connection carries GENERIC and
         // would otherwise preview through the generic reader and the generic dialect.
         MetadataReader reader = readerFactory.forType(config.getType(), config.resolvedFamily());
-        SqlDialect dialect = dialectFactory.forType(config.getType(), null, config.resolvedFamily());
+        // The actual table/column names came from the dictionary on either side; quoting
+        // them verbatim keeps quoted lower-case Oracle/DM objects and case-converted
+        // targets addressable without folding them a second time.
+        SqlDialect dialect = preserveCase(
+                dialectFactory.forType(config.getType(), null, config.resolvedFamily()));
+        SyncConfig syncConfig = parseConfig(project);
         try (Connection conn = dataSourceManager.getConnection(config)) {
             String schema = resolveSchema(config, reader, conn);
             String requested = side == Side.TARGET
-                    ? parseConfig(project).targetTableName(table) : table;
+                    ? syncConfig.targetTableName(table) : table;
             String actualTable = resolveTableName(conn, reader, schema, requested);
             List<String> primaryKeys = primaryKeys(conn, reader, schema, actualTable);
             return read(conn, dialect, schema, actualTable, primaryKeys, config.getName(),
@@ -136,10 +141,10 @@ public class TablePreviewService {
                     sourceConfig.resolvedFamily());
             MetadataReader targetReader = readerFactory.forType(targetConfig.getType(),
                     targetConfig.resolvedFamily());
-            SqlDialect sourceDialect = dialectFactory.forType(sourceConfig.getType(), null,
-                    sourceConfig.resolvedFamily());
-            SqlDialect targetDialect = dialectFactory.forType(targetConfig.getType(), null,
-                    targetConfig.resolvedFamily());
+            SqlDialect sourceDialect = preserveCase(dialectFactory.forType(
+                    sourceConfig.getType(), null, sourceConfig.resolvedFamily()));
+            SqlDialect targetDialect = preserveCase(dialectFactory.forType(
+                    targetConfig.getType(), null, targetConfig.resolvedFamily()));
             SyncConfig syncConfig = parseConfig(project);
             try (Connection sourceConn = dataSourceManager.getConnection(sourceConfig);
                  Connection targetConn = dataSourceManager.getConnection(targetConfig)) {
@@ -363,7 +368,8 @@ public class TablePreviewService {
             return failed(TableRowCount.Status.ERROR, started);
         }
         MetadataReader reader = readerFactory.forType(config.getType(), config.resolvedFamily());
-        SqlDialect dialect = dialectFactory.forType(config.getType(), null, config.resolvedFamily());
+        SqlDialect dialect = preserveCase(
+                dialectFactory.forType(config.getType(), null, config.resolvedFamily()));
         try (Connection conn = dataSourceManager.getConnection(config)) {
             if (control.isCancelled()) {
                 return failed(TableRowCount.Status.ERROR, started);
@@ -618,19 +624,49 @@ public class TablePreviewService {
      */
     private String resolveTableName(Connection conn, MetadataReader reader, String schema,
                                     String requested) throws SQLException {
-        for (String name : reader.listTableNames(conn, schema)) {
-            if (name.equalsIgnoreCase(requested)) {
-                return name;
-            }
+        String matched = matchName(reader.listTableNames(conn, schema), requested);
+        if (matched != null) {
+            return matched;
         }
         // Only query the view dictionary when no table matched: a preview of a normal
         // table otherwise pays a second schema-wide listing query on each side.
-        for (String name : reader.listViewNames(conn, schema)) {
-            if (name.equalsIgnoreCase(requested)) {
+        matched = matchName(reader.listViewNames(conn, schema), requested);
+        if (matched != null) {
+            return matched;
+        }
+        throw new IllegalStateException("error.preview.table.unknown");
+    }
+
+    /** Quotes target catalog names as reported; tolerates mocks returning null. */
+    private static SqlDialect preserveCase(SqlDialect dialect) {
+        if (dialect == null) {
+            return null;
+        }
+        SqlDialect configured = dialect.withPreserveIdentifierCase(true);
+        return configured == null ? dialect : configured;
+    }
+
+    /**
+     * Exact spelling first: on a case-sensitive target (PostgreSQL, Oracle with preserved
+     * case) "orders" and "Orders" are two different tables and the preview must read the one
+     * the policy created. The case-insensitive fallback keeps default-folded catalogs
+     * (Oracle uppercase, MySQL lowercase storage) resolving as before.
+     */
+    private static String matchName(java.util.List<String> names, String requested) {
+        if (names == null || requested == null) {
+            return null;
+        }
+        for (String name : names) {
+            if (requested.equals(name)) {
                 return name;
             }
         }
-        throw new IllegalStateException("error.preview.table.unknown");
+        for (String name : names) {
+            if (name != null && name.equalsIgnoreCase(requested)) {
+                return name;
+            }
+        }
+        return null;
     }
 
     /** Uses the configured schema, or asks the database what the connection's default is. */

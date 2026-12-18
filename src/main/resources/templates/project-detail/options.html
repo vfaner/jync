@@ -66,15 +66,26 @@
                 <span class="help" th:text="#{option.autoSyncNewTablesHelp}">help</span>
             </span>
         </label>
-        <label class="switch" th:if="${!isRedisTarget and !isKafkaTarget and isOracleTarget}">
-            <input type="checkbox" name="preserveTargetIdentifierCase" value="true"
-                   th:checked="${config.preserveTargetIdentifierCase}">
-            <span class="track"></span>
-            <span class="switch-text">
-                <strong><span th:text="#{option.preserveTargetIdentifierCase}">Preserve source identifier case</span></strong>
-                <span class="help" th:text="#{option.preserveTargetIdentifierCaseHelp}">help</span>
-            </span>
-        </label>
+        <div class="field" th:if="${!isRedisTarget and !isKafkaTarget}">
+            <div class="label-row">
+                <label for="targetIdentifierCase" th:text="#{option.targetIdentifierCase}">Target identifier case</label>
+            </div>
+            <select class="select" id="targetIdentifierCase" name="targetIdentifierCase">
+                <option value="AUTO"
+                        th:selected="${config.effectiveTargetIdentifierCase().name() == 'AUTO'}"
+                        th:text="#{option.targetIdentifierCaseAuto}">Follow target default</option>
+                <option value="KEEP"
+                        th:selected="${config.effectiveTargetIdentifierCase().name() == 'KEEP'}"
+                        th:text="#{option.targetIdentifierCaseKeep}">Keep source case</option>
+                <option value="UPPER"
+                        th:selected="${config.effectiveTargetIdentifierCase().name() == 'UPPER'}"
+                        th:text="#{option.targetIdentifierCaseUpper}">Upper case</option>
+                <option value="LOWER"
+                        th:selected="${config.effectiveTargetIdentifierCase().name() == 'LOWER'}"
+                        th:text="#{option.targetIdentifierCaseLower}">Lower case</option>
+            </select>
+            <div class="help" th:text="#{option.targetIdentifierCaseHelp}">help</div>
+        </div>
         <label class="switch">
             <input type="checkbox" name="cdcAutoAddColumns" value="true"
                    th:checked="${config.cdcAutoAddColumns}">

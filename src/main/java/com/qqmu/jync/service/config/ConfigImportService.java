@@ -471,6 +471,14 @@ public class ConfigImportService {
                 workflow.setCronExpression(dto.cronExpression());
                 workflow.setEnabled(dto.enabled());
                 workflow.setOwnerUsername(dto.ownerUsername());
+                try {
+                    workflow.setConcurrencyPolicy(
+                            com.qqmu.jync.model.EtlWorkflowConcurrencyPolicy.parse(
+                                    dto.concurrencyPolicy()));
+                } catch (IllegalArgumentException e) {
+                    throw new ConfigPackageException(
+                            "error.config.import.workflowNodeInvalid");
+                }
                 EtlWorkflow saved = etlWorkflows.save(workflow);
                 Map<Long, Long> nodeIds = new HashMap<>();
                 if (dto.nodes() != null) {
@@ -504,7 +512,8 @@ public class ConfigImportService {
                         } else {
                             // Built-in nodes have no task; the sentinel keeps the legacy
                             // NOT NULL column satisfiable.
-                            if (kind == com.qqmu.jync.model.EtlWorkflowNodeKind.SCRIPT
+                            if ((kind == com.qqmu.jync.model.EtlWorkflowNodeKind.SCRIPT
+                                    || kind == com.qqmu.jync.model.EtlWorkflowNodeKind.QUERY)
                                     && !workflowScriptEnabled) {
                                 throw new ConfigPackageException(
                                         "error.etl.workflow.script.disabled");
@@ -530,8 +539,9 @@ public class ConfigImportService {
                             }
                             entity.setConditionExpr(node.conditionExpr());
                             Long scriptConnection = map(databaseIds, node.scriptConnectionId());
-                            if (kind == com.qqmu.jync.model.EtlWorkflowNodeKind.SCRIPT
-                                    && scriptConnection != null) {
+                            boolean sqlKind = kind == com.qqmu.jync.model.EtlWorkflowNodeKind.SCRIPT
+                                    || kind == com.qqmu.jync.model.EtlWorkflowNodeKind.QUERY;
+                            if (sqlKind && scriptConnection != null) {
                                 // The editor refuses a native Mongo connection for SCRIPT
                                 // (no JDBC behind it); a hand-edited package must not slip
                                 // past that and fail on every run instead.
@@ -543,8 +553,32 @@ public class ConfigImportService {
                                             "error.config.import.workflowNodeInvalid");
                                 }
                             }
-                            entity.setScriptConnectionId(scriptConnection);
-                            entity.setScriptSql(node.scriptSql());
+                            entity.setScriptConnectionId(sqlKind ? scriptConnection : null);
+                            entity.setScriptSql(sqlKind ? node.scriptSql() : null);
+                            entity.setQueryOutputName(
+                                    kind == com.qqmu.jync.model.EtlWorkflowNodeKind.QUERY
+                                            ? node.queryOutputName() : null);
+                            entity.setDelaySeconds(
+                                    kind == com.qqmu.jync.model.EtlWorkflowNodeKind.WAIT
+                                            ? node.delaySeconds() : null);
+                            entity.setNotifyFormat(
+                                    kind == com.qqmu.jync.model.EtlWorkflowNodeKind.NOTIFY
+                                            ? node.notifyFormat() : null);
+                            entity.setHttpExpectStatus(
+                                    kind == com.qqmu.jync.model.EtlWorkflowNodeKind.HTTP
+                                            ? node.httpExpectStatus() : null);
+                            entity.setHttpExtractName(
+                                    kind == com.qqmu.jync.model.EtlWorkflowNodeKind.HTTP
+                                            ? node.httpExtractName() : null);
+                            entity.setHttpExtractPath(
+                                    kind == com.qqmu.jync.model.EtlWorkflowNodeKind.HTTP
+                                            ? node.httpExtractPath() : null);
+                            entity.setHttpAssertPath(
+                                    kind == com.qqmu.jync.model.EtlWorkflowNodeKind.HTTP
+                                            ? node.httpAssertPath() : null);
+                            entity.setHttpAssertValue(
+                                    kind == com.qqmu.jync.model.EtlWorkflowNodeKind.HTTP
+                                            ? node.httpAssertValue() : null);
                             entity.setHttpMethod(kind
                                     == com.qqmu.jync.model.EtlWorkflowNodeKind.HTTP
                                     ? com.qqmu.jync.service.etl.EtlWorkflowService
@@ -835,7 +869,9 @@ public class ConfigImportService {
                             requirePresent(node.taskId());
                             require(taskIds, node.taskId());
                         } else if (node.kindOrDefault()
-                                == com.qqmu.jync.model.EtlWorkflowNodeKind.SCRIPT) {
+                                == com.qqmu.jync.model.EtlWorkflowNodeKind.SCRIPT
+                                || node.kindOrDefault()
+                                == com.qqmu.jync.model.EtlWorkflowNodeKind.QUERY) {
                             requirePresent(node.scriptConnectionId());
                             require(databaseIds, node.scriptConnectionId());
                         }
@@ -969,12 +1005,36 @@ public class ConfigImportService {
             case SCRIPT -> node.scriptConnectionId() == null
                     || blank(node.scriptSql())
                     || node.scriptSql().length() > 100_000;
+            case QUERY -> node.scriptConnectionId() == null
+                    || blank(node.scriptSql())
+                    || node.scriptSql().length() > 100_000
+                    || !com.qqmu.jync.service.etl.EtlWorkflowNodeActions
+                            .isReadOnlyQuery(node.scriptSql())
+                    || (node.queryOutputName() != null && !node.queryOutputName().isBlank()
+                        && !node.queryOutputName().matches("[A-Za-z_][A-Za-z0-9_]{0,63}"));
+            case WAIT -> node.delaySeconds() == null
+                    || node.delaySeconds() < 1 || node.delaySeconds() > 86_400;
             case HTTP -> !validHttpUrl(node.httpUrl())
                     || !com.qqmu.jync.service.etl.EtlWorkflowService
                             .isAllowedHttpMethod(node.httpMethod())
-                    || node.httpBody() != null && node.httpBody().length() > 100_000;
+                    || node.httpBody() != null && node.httpBody().length() > 100_000
+                    || node.httpExpectStatus() != null && !node.httpExpectStatus().isBlank()
+                        && !node.httpExpectStatus().trim().matches("\\d{3}(,\\d{3})*")
+                    || (blank(node.httpExtractName()) != blank(node.httpExtractPath()))
+                    || (!blank(node.httpExtractName())
+                        && !node.httpExtractName().matches("[A-Za-z_][A-Za-z0-9_]{0,63}"))
+                    || (node.httpExtractPath() != null
+                        && node.httpExtractPath().length() > 256)
+                    || (node.httpAssertPath() != null
+                        && node.httpAssertPath().length() > 256)
+                    || (node.httpAssertValue() != null
+                        && node.httpAssertValue().length() > 512);
             case NOTIFY -> blank(node.notifyMessage())
-                    || node.notifyMessage().length() > 4_000;
+                    || node.notifyMessage().length() > 4_000
+                    || (node.notifyFormat() != null && !node.notifyFormat().isBlank()
+                        && !java.util.Set.of("AUTO", "GENERIC", "WE_COM", "DING_TALK", "FEISHU")
+                            .contains(node.notifyFormat().trim().toUpperCase(
+                                    java.util.Locale.ROOT)));
             default -> false;
         };
         if (invalid) {

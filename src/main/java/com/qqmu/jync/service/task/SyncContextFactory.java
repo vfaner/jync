@@ -12,6 +12,7 @@ import com.qqmu.jync.dto.RedisProjectionConfig;
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.model.TargetIdentifierCase;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.service.connection.DataSourceManager;
@@ -372,11 +373,23 @@ public class SyncContextFactory {
      * defaults are "off", and a dialect that has nothing to change returns itself.
      */
     SqlDialect applyTargetDialectOptions(SqlDialect dialect, SyncConfig config) {
-        return dialect
+        SqlDialect configured = dialect
                 // sync.lob.oracle-empty-string-as-empty-clob reaches every bind path through
                 // the dialect; only Oracle acts on it.
-                .withEmptyStringAsLob(properties.getLob().isOracleEmptyStringAsEmptyClob())
-                .withPreserveIdentifierCase(config.isPreserveTargetIdentifierCase());
+                .withEmptyStringAsLob(properties.getLob().isOracleEmptyStringAsEmptyClob());
+        TargetIdentifierCase mode = config == null
+                ? TargetIdentifierCase.AUTO : config.effectiveTargetIdentifierCase();
+        boolean convertCase = mode == TargetIdentifierCase.UPPER
+                || mode == TargetIdentifierCase.LOWER;
+        if (mode == TargetIdentifierCase.KEEP || convertCase) {
+            // Oracle/DM fold bare identifiers to upper case; KEEP and explicit conversion
+            // must bypass that folding before quoting/transforming.
+            configured = configured.withPreserveIdentifierCase(true);
+        }
+        if (convertCase) {
+            configured = configured.withTargetIdentifierCase(mode);
+        }
+        return configured;
     }
 
     /** Uses the configured schema, or asks the database what the connection's default is. */

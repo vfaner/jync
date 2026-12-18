@@ -2,6 +2,7 @@ package com.qqmu.jync.service.converter;
 
 import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.model.TargetIdentifierCase;
 
 /**
  * 崖山 YashanDB 原生 DDL 风格。
@@ -23,17 +24,33 @@ final class YashanDialect extends OracleDialect {
 
     @Override
     public SqlDialect withServerMajorVersion(Integer majorVersion) {
-        return new YashanDialect(majorVersion, emptyStringAsLob(), preservesIdentifierCase());
+        YashanDialect copy = new YashanDialect(majorVersion, emptyStringAsLob(), preservesIdentifierCase());
+        copy.targetIdentifierCase = targetIdentifierCase;
+        return copy;
     }
 
     @Override
     public SqlDialect withEmptyStringAsLob(boolean enabled) {
-        return new YashanDialect(majorVersion(), enabled, preservesIdentifierCase());
+        YashanDialect copy = new YashanDialect(majorVersion(), enabled, preservesIdentifierCase());
+        copy.targetIdentifierCase = targetIdentifierCase;
+        return copy;
     }
 
     @Override
     public SqlDialect withPreserveIdentifierCase(boolean preserve) {
-        return new YashanDialect(majorVersion(), emptyStringAsLob(), preserve);
+        YashanDialect copy = new YashanDialect(majorVersion(), emptyStringAsLob(), preserve);
+        copy.targetIdentifierCase = targetIdentifierCase;
+        return copy;
+    }
+
+    @Override
+    public SqlDialect withTargetIdentifierCase(TargetIdentifierCase identifierCase) {
+        TargetIdentifierCase mode = identifierCase == null
+                ? TargetIdentifierCase.AUTO : identifierCase;
+        boolean preserve = preservesIdentifierCase() || mode != TargetIdentifierCase.AUTO;
+        YashanDialect copy = new YashanDialect(majorVersion(), emptyStringAsLob(), preserve);
+        copy.targetIdentifierCase = mode;
+        return copy;
     }
 
     @Override

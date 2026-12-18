@@ -67,7 +67,15 @@ public class EtlWorkflowNode {
     @Column(name = "script_connection_id")
     private Long scriptConnectionId;
 
-    /** SCRIPT: one SQL statement (the driver's multi-statement support still applies). */
+    /** QUERY: variable name receiving the first column of the first returned row. */
+    @Column(name = "query_output_name", length = 64)
+    private String queryOutputName;
+
+    /** WAIT: fixed delay in seconds (1..86400). */
+    @Column(name = "delay_seconds")
+    private Integer delaySeconds;
+
+    /** SCRIPT/QUERY: one SQL statement (the driver's multi-statement support still applies). */
     @JdbcType(LongTextJdbcType.class)
     @Column(name = "script_sql", length = Integer.MAX_VALUE)
     private String scriptSql;
@@ -75,6 +83,28 @@ public class EtlWorkflowNode {
     /** HTTP: request method (POST/PUT/PATCH/DELETE/GET). */
     @Column(name = "http_method", length = 10)
     private String httpMethod;
+
+    /** HTTP: optional comma-separated exact success statuses; blank means any 2xx. */
+    @Column(name = "http_expect_status", length = 64)
+    private String httpExpectStatus;
+
+    /** HTTP: optional output variable name and JSON dotted path to extract from the response. */
+    @Column(name = "http_extract_name", length = 64)
+    private String httpExtractName;
+
+    @Column(name = "http_extract_path", length = 256)
+    private String httpExtractPath;
+
+    /** HTTP: optional JSON path assertion and its expected string value. */
+    @Column(name = "http_assert_path", length = 256)
+    private String httpAssertPath;
+
+    @Column(name = "http_assert_value", length = 512)
+    private String httpAssertValue;
+
+    /** NOTIFY: AUTO (own webhook generic / global channel format), GENERIC or product format. */
+    @Column(name = "notify_format", length = 16)
+    private String notifyFormat;
 
     /** HTTP: target URL; {@code ${workflow}}, {@code ${run}} and {@code ${status}} expand. */
     @Column(name = "http_url", length = 2048)

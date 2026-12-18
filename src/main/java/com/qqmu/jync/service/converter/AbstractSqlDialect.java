@@ -11,6 +11,7 @@ import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.dto.meta.IndexMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.model.TargetIdentifierCase;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -26,6 +27,9 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public abstract class AbstractSqlDialect implements SqlDialect {
 
+    /** Target table/column/index identifier case policy; AUTO leaves dialect defaults. */
+    protected TargetIdentifierCase targetIdentifierCase = TargetIdentifierCase.AUTO;
+
     /**
      * A whole default of the form {@code nextval(...)} (optionally with a trailing cast).
      * Anchored on purpose: a literal default such as {@code 'nextval(foo)'} merely contains
@@ -37,6 +41,19 @@ public abstract class AbstractSqlDialect implements SqlDialect {
 
     @Override
     public String quoteIdentifier(String name) {
+        return quoteIdentifierWithCase(name, true);
+    }
+
+    /**
+     * Schema qualifiers are not part of the table/column case policy. They keep the
+     * configured/resolved spelling while tables and columns may be converted.
+     */
+    @Override
+    public String quoteSchemaIdentifier(String schema) {
+        return quoteIdentifierWithCase(schema, false);
+    }
+
+    protected String quoteIdentifierWithCase(String name, boolean applyCasePolicy) {
         if (name == null) {
             return null;
         }
@@ -47,11 +64,30 @@ public abstract class AbstractSqlDialect implements SqlDialect {
         if (isSafelyWrapped(name, q)) {
             return name;
         }
+        String base = applyCasePolicy
+                ? targetIdentifierCase.apply(name) : name;
         // Any other embedded quote char is doubled, which is how every symmetric-quote
         // product escapes it inside a quoted identifier. Stripping it instead would
         // silently rename the object: a column really named a"b would become ab.
-        String escaped = normalizeBareIdentifier(name).replace(String.valueOf(q), "" + q + q);
+        String escaped = normalizeBareIdentifier(base).replace(String.valueOf(q), "" + q + q);
         return q + escaped + q;
+    }
+
+    @Override
+    public SqlDialect withTargetIdentifierCase(TargetIdentifierCase identifierCase) {
+        TargetIdentifierCase mode = identifierCase == null
+                ? TargetIdentifierCase.AUTO : identifierCase;
+        if (mode == targetIdentifierCase) {
+            return this;
+        }
+        try {
+            AbstractSqlDialect copy = getClass().getDeclaredConstructor().newInstance();
+            copy.targetIdentifierCase = mode;
+            return copy;
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Dialect " + getClass().getSimpleName()
+                    + " cannot carry a target identifier-case policy", e);
+        }
     }
 
     /**
@@ -94,6 +130,14 @@ public abstract class AbstractSqlDialect implements SqlDialect {
         return name;
     }
 
+    @Override
+    public String resolveTargetIdentifier(String name) {
+        if (name == null) {
+            return null;
+        }
+        return normalizeBareIdentifier(targetIdentifierCase.apply(name));
+    }
+
     protected abstract char quoteChar();
 
     @Override
@@ -101,7 +145,7 @@ public abstract class AbstractSqlDialect implements SqlDialect {
         if (schema == null || schema.isBlank()) {
             return quoteIdentifier(name);
         }
-        return quoteIdentifier(schema) + "." + quoteIdentifier(name);
+        return quoteSchemaIdentifier(schema) + "." + quoteIdentifier(name);
     }
 
     @Override

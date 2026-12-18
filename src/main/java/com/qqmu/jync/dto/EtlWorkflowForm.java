@@ -22,6 +22,8 @@ public class EtlWorkflowForm {
     private String description;
     private String cronExpression;
     private boolean enabled;
+    /** SKIP (default) or QUEUE scheduled firings while a run is active. */
+    private String concurrencyPolicy;
     /**
      * Editor option: move the schedule ownership to the workflow by clearing the member
      * tasks' own cron expressions (their enabled flag stays, manual runs unaffected).
@@ -49,10 +51,14 @@ public class EtlWorkflowForm {
         private String kind;
         /** CONDITION expression, e.g. {@code rowsWritten > 0}. */
         private String conditionExpr;
-        /** SCRIPT target connection. */
+        /** SCRIPT/QUERY target connection. */
         private Long scriptConnectionId;
-        /** SCRIPT statement. */
+        /** SCRIPT/QUERY statement. */
         private String scriptSql;
+        /** QUERY output variable name (default value). */
+        private String queryOutputName;
+        /** WAIT delay in seconds. */
+        private Integer delaySeconds;
         /** HTTP node: request method. */
         private String httpMethod;
         /** HTTP node: target URL. */
@@ -61,6 +67,16 @@ public class EtlWorkflowForm {
         private String httpHeaders;
         /** HTTP node: request body template. */
         private String httpBody;
+        /** HTTP node: optional exact success statuses, e.g. 200,201. */
+        private String httpExpectStatus;
+        /** HTTP node: optional variable name and JSON path to extract from the response. */
+        private String httpExtractName;
+        private String httpExtractPath;
+        /** HTTP node: optional JSON path assertion and expected value. */
+        private String httpAssertPath;
+        private String httpAssertValue;
+        /** NOTIFY node: AUTO / GENERIC / WE_COM / DING_TALK / FEISHU. */
+        private String notifyFormat;
         /** NOTIFY message; supports ${workflow}, ${run}, ${status}. */
         private String notifyMessage;
         /**

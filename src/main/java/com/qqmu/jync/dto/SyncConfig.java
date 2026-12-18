@@ -14,6 +14,8 @@ import java.util.Set;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.qqmu.jync.model.CaptureStrategy;
+import com.qqmu.jync.model.TargetIdentifierCase;
+import com.qqmu.jync.dto.meta.TableMeta;
 
 import lombok.Getter;
 import lombok.Setter;
@@ -127,6 +129,75 @@ public class SyncConfig {
      * Turning it on for an existing project requires recreating the target objects.
      */
     private boolean preserveTargetIdentifierCase;
+
+    /**
+     * Target table/column/index identifier case policy. Null keeps the legacy behavior:
+     * {@link #preserveTargetIdentifierCase}=true means KEEP, false follows the target
+     * dialect's default (AUTO).
+     */
+    private TargetIdentifierCase targetIdentifierCase;
+
+    /**
+     * Effective target identifier case policy, including legacy configs that only stored
+     * {@link #preserveTargetIdentifierCase}.
+     */
+    @JsonIgnore
+    public TargetIdentifierCase effectiveTargetIdentifierCase() {
+        if (targetIdentifierCase != null) {
+            return targetIdentifierCase;
+        }
+        return preserveTargetIdentifierCase ? TargetIdentifierCase.KEEP
+                : TargetIdentifierCase.AUTO;
+    }
+
+    /** Converts one target table/column identifier according to the effective policy. */
+    public String targetIdentifierName(String name) {
+        return effectiveTargetIdentifierCase().apply(name);
+    }
+
+    /** Target column name after applying the project's identifier case policy. */
+    public String targetColumnName(String sourceColumn) {
+        return targetIdentifierName(sourceColumn);
+    }
+
+    /**
+     * Detects source columns that would collide after the target case conversion (or
+     * already collide case-insensitively in Jync's target lookup maps). Such a table
+     * cannot be materialized safely: the DDL would fail or one column would shadow the other.
+     */
+    public List<String> targetColumnConflicts(Collection<TableMeta> tables) {
+        if (tables == null || tables.isEmpty()) {
+            return List.of();
+        }
+        List<String> conflicts = new ArrayList<>();
+        for (TableMeta table : tables) {
+            if (table == null || !includesTable(table.getName())
+                    || table.getColumns() == null || table.getColumns().isEmpty()) {
+                continue;
+            }
+            LinkedHashMap<String, String> firstByUpper = new LinkedHashMap<>();
+            List<String> collided = new ArrayList<>();
+            String targetTable = targetTableName(table.getName());
+            for (var column : table.getColumns()) {
+                if (column == null || column.getName() == null) {
+                    continue;
+                }
+                String target = targetColumnName(column.getName());
+                String key = target.toUpperCase(Locale.ROOT);
+                if (firstByUpper.putIfAbsent(key, column.getName()) != null
+                        && !collided.contains(column.getName())) {
+                    collided.add(column.getName());
+                }
+            }
+            if (!collided.isEmpty()) {
+                conflicts.add("Table \"" + table.getName() + "\" (target \"" + targetTable
+                        + "\"): column(s) " + collided + " collide after target identifier"
+                        + " case conversion");
+            }
+        }
+        return conflicts;
+    }
+
     /** Source tables known when auto-sync was enabled, plus every table it auto-added. */
     private List<String> autoSyncKnownTables;
     /** Tables the operator removed from auto-sync; they are never added again. */
@@ -372,7 +443,8 @@ public class SyncConfig {
         return !objectSelectionExplicit || !selection.isEmpty();
     }
 
-    public String targetTableName(String sourceTable) {
+    /** Explicit mapping value as configured by the operator, before case conversion. */
+    public String explicitTargetTableName(String sourceTable) {
         for (Map.Entry<String, String> e : tableNameMapping.entrySet()) {
             if (e.getKey().equalsIgnoreCase(sourceTable)
                     && e.getValue() != null && !e.getValue().isBlank()) {
@@ -380,6 +452,10 @@ public class SyncConfig {
             }
         }
         return sourceTable;
+    }
+
+    public String targetTableName(String sourceTable) {
+        return targetIdentifierName(explicitTargetTableName(sourceTable));
     }
 
     /**

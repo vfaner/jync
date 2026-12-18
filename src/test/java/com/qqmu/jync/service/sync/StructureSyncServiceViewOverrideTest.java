@@ -174,6 +174,36 @@ class StructureSyncServiceViewOverrideTest {
         assertThat(outcome.error).doesNotContain("already exists");
     }
 
+    @Test
+    @DisplayName("a case policy makes the override header match the converted target name")
+    void anOverrideHeaderMustUseTheTargetCaseUnderACasePolicy() {
+        SyncConfig config = new SyncConfig();
+        config.setTargetIdentifierCase(com.qqmu.jync.model.TargetIdentifierCase.UPPER);
+        config.getDdlOverrides().put("VIEW:orders", "CREATE VIEW orders AS SELECT 1");
+        ViewMeta source = new ViewMeta();
+        source.setName("orders");
+        source.setDefinition("SELECT 1");
+        ChangeEvent event = ChangeEvent.of(ObjectType.VIEW, ChangeType.CREATE, "orders",
+                "view create", source);
+        Project project = new Project();
+        project.setId(12L);
+        project.setName("P");
+        SyncContext ctx = SyncContext.builder()
+                .project(project)
+                .config(config)
+                .targetDialect(new com.qqmu.jync.service.converter.PostgresDialect()
+                        .withTargetIdentifierCase(
+                                com.qqmu.jync.model.TargetIdentifierCase.UPPER))
+                .targetSchema("PUBLIC")
+                .batchSize(50)
+                .build();
+
+        StructureSyncService.ApplyOutcome outcome = structure.apply(target, event, ctx);
+
+        assertThat(outcome.applied).isFalse();
+        assertThat(outcome.error).contains("orders").contains("ORDERS");
+    }
+
     private static ViewMeta view() {
         ViewMeta view = new ViewMeta();
         view.setName("V_X");

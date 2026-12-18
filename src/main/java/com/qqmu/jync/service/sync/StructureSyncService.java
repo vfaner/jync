@@ -215,6 +215,55 @@ public class StructureSyncService {
         return created;
     }
 
+    /**
+     * Existing target table that differs from the requested physical name only by case,
+     * or null when the exact name exists, no variant exists, or the target folds case.
+     * Only consulted when the target matches quoted identifiers case-sensitively
+     * (PostgreSQL and Oracle-family case-preserving modes).
+     */
+    private static String caseVariantTargetTable(Connection targetConn, SyncContext ctx,
+                                                 String targetTable) {
+        if (ctx == null || !ctx.targetQuotedIdentifiersCaseSensitive()
+                || ctx.getTargetReader() == null || ctx.getTargetDialect() == null) {
+            return null;
+        }
+        try {
+            String physical = ctx.getTargetDialect().resolveTargetIdentifier(targetTable);
+            if (physical == null || physical.isBlank()) {
+                return null;
+            }
+            List<String> existing = ctx.getTargetReader().listTableNames(targetConn,
+                    ctx.getTargetSchema());
+            if (existing == null || existing.isEmpty()) {
+                return null;
+            }
+            String variant = null;
+            for (String name : existing) {
+                if (name == null) {
+                    continue;
+                }
+                if (name.equals(physical)) {
+                    return null;
+                }
+                if (variant == null && name.equalsIgnoreCase(physical)) {
+                    variant = name;
+                }
+            }
+            if (variant == null) {
+                return null;
+            }
+            return "Target already has table '" + variant + "', which differs only in case from"
+                    + " the expected target table '" + physical + "'. Rename or drop the"
+                    + " existing table, or change the target identifier case setting; creating '"
+                    + physical + "' beside it would leave two same-named tables.";
+        } catch (SQLException | RuntimeException e) {
+            // Metadata unavailable: keep the previous behaviour and let the target decide.
+            log.debug("Could not check target table case variants for {}: {}", targetTable,
+                    e.toString());
+            return null;
+        }
+    }
+
     /** Records an index that could not be created with its table, de-duplicated by index name. */
     private void queueFailedIndex(long projectId, TableMeta sourceTable, IndexMeta index) {
         String key = pendingKey(projectId, sourceTable.getName());
@@ -391,6 +440,15 @@ public class StructureSyncService {
             // and re-logged every cycle without ever converging.
             pendingIndexes.remove(pendingKey(ctx.projectId(), table.getName()));
             return ApplyOutcome.ok("Dropped table " + targetTable);
+        }
+
+        // A case-sensitive target can hold "orders" and "ORDERS" side by side. When the project
+        // changes its case policy (or a pre-created table has a different spelling), blindly
+        // issuing CREATE would leave a second table next to the populated one and the sync
+        // would write to an empty twin. Refuse instead and name both spellings.
+        String caseConflict = caseVariantTargetTable(targetConn, ctx, targetTable);
+        if (caseConflict != null) {
+            return ApplyOutcome.failed(caseConflict);
         }
 
         // Tables have no override: the review/override feature only covers views and routines,
@@ -795,12 +853,13 @@ public class StructureSyncService {
                         + "', but this project writes to '" + targetSchema
                         + "'. Remove the schema prefix or change it to the target schema.");
             }
-            String mismatch = overrideNameMismatch(override, view.getName());
+            String expectedTarget = dialect.resolveTargetIdentifier(view.getName());
+            String mismatch = overrideNameMismatch(override, view.getName(), dialect);
             if (mismatch != null) {
                 // The statement runs verbatim: a header naming another view would drop and
                 // recreate that view while this change is recorded as applied.
                 return ApplyOutcome.failed("DDL override for VIEW " + view.getName()
-                        + " creates '" + mismatch + "', not '" + view.getName()
+                        + " creates '" + mismatch + "', not '" + expectedTarget
                         + "'. Key the override to the object it creates.");
             }
             statements = viewOverrideStatements(dialect, override, targetSchema, view);
@@ -881,13 +940,14 @@ public class StructureSyncService {
                         + "', but this project writes to '" + targetSchema
                         + "'. Remove the schema prefix or change it to the target schema.");
             }
-            String mismatch = overrideNameMismatch(override, proc.getName());
+            String expectedTarget = dialect.resolveTargetIdentifier(proc.getName());
+            String mismatch = overrideNameMismatch(override, proc.getName(), dialect);
             if (mismatch != null) {
                 // Same hazard as the view path: the drop and the CREATE follow the header, so a
                 // different name destroys that routine and leaves this one uncreated.
                 return ApplyOutcome.failed("DDL override for " + proc.getRoutineType() + " "
                         + proc.getName() + " creates '" + mismatch + "', not '"
-                        + proc.getName() + "'. Key the override to the object it creates.");
+                        + expectedTarget + "'. Key the override to the object it creates.");
             }
             statements = routineOverrideStatements(dialect, override, targetSchema, proc);
         } else {
@@ -1013,12 +1073,24 @@ public class StructureSyncService {
     }
 
     /** The name the override actually creates when it does not match the event's object. */
-    private static String overrideNameMismatch(String override, String expected) {
+    private static String overrideNameMismatch(String override, String expected,
+                                               SqlDialect dialect) {
         String declared = DdlHeader.name(override);
         if (declared == null || declared.isBlank() || expected == null) {
             return null;
         }
-        return declared.equalsIgnoreCase(expected) ? null : declared;
+        String targetExpected = dialect == null
+                ? expected : dialect.resolveTargetIdentifier(expected);
+        if (declared.equals(targetExpected)) {
+            return null;
+        }
+        boolean caseSensitive = dialect != null
+                && (dialect.preservesIdentifierCase()
+                        || dialect.quotedIdentifiersCaseSensitive());
+        if (!caseSensitive && declared.equalsIgnoreCase(targetExpected)) {
+            return null;
+        }
+        return declared;
     }
 
     /**

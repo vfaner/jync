@@ -16,6 +16,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -173,10 +174,10 @@ class CdcDdlTaskServiceTest {
              Connection extraConn = DriverManager.getConnection(
                         "jdbc:h2:mem:ddl_fan_extra;DB_CLOSE_DELAY=-1", "sa", "")) {
             try (Statement st = primaryConn.createStatement()) {
-                st.execute("CREATE TABLE t (id INT)");
+                st.execute("CREATE TABLE \"t\" (id INT)");
             }
             try (Statement st = extraConn.createStatement()) {
-                st.execute("CREATE TABLE t (id INT)");
+                st.execute("CREATE TABLE \"t\" (id INT)");
             }
             when(dataSourceManager.getConnection(primary)).thenReturn(primaryConn);
             when(dataSourceManager.getConnection(extra)).thenReturn(extraConn);
@@ -192,7 +193,7 @@ class CdcDdlTaskServiceTest {
         try (Connection check = DriverManager.getConnection(
                 "jdbc:h2:mem:ddl_fan_extra;DB_CLOSE_DELAY=-1", "sa", "");
              Statement st = check.createStatement()) {
-            st.executeQuery("SELECT c FROM t").close();
+            st.executeQuery("SELECT c FROM \"t\"").close();
         }
         assertThat(log.getErrorDetail()).isNull();
         verify(changeLogRepository).save(log);
@@ -1170,6 +1171,75 @@ class CdcDdlTaskServiceTest {
                 "RENAME TABLE `tgt_db`.`orders` TO `tgt_db`.`archive`",
                 CdcDdlTaskServiceTest::mapOrders, "`"))
                 .isEqualTo("RENAME TABLE `tgt_db`.`orders_tgt` TO `tgt_db`.`archive`");
+    }
+
+    @Test
+    void quotedTableNamesAreRequotedToTheTargetQuoteStyleWhenUnchanged() {
+        assertThat(CdcDdlTaskService.retargetTables(
+                "ALTER TABLE \"tgt_db\".`Orders` ADD COLUMN c INT", name -> name, "\""))
+                .isEqualTo("ALTER TABLE \"tgt_db\".\"Orders\" ADD COLUMN c INT");
+        assertThat(CdcDdlTaskService.retargetTables(
+                "ALTER TABLE `tgt_db`.[Orders] ADD COLUMN c INT", name -> name, "`"))
+                .isEqualTo("ALTER TABLE `tgt_db`.`Orders` ADD COLUMN c INT");
+        // An unquoted name stays unquoted so Oracle-style folding still applies.
+        assertThat(CdcDdlTaskService.retargetTables(
+                "ALTER TABLE tgt_db.orders ADD COLUMN c INT", name -> name, "\""))
+                .isEqualTo("ALTER TABLE tgt_db.orders ADD COLUMN c INT");
+    }
+
+    @Test
+    void autoAddedColumnsFollowTheTargetIdentifierCasePolicy() {
+        SyncConfig upper = new SyncConfig();
+        upper.setTargetIdentifierCase(com.qqmu.jync.model.TargetIdentifierCase.UPPER);
+        DatabaseConfig postgres = new DatabaseConfig();
+        postgres.setType(DatabaseType.POSTGRESQL);
+        assertThat(CdcDdlTaskService.retargetAlterColumns(
+                "ALTER TABLE \"public\".\"orders\" ADD COLUMN note VARCHAR(64),"
+                        + " ADD COLUMN amount INT",
+                upper, postgres, "\"", false))
+                .isEqualTo("ALTER TABLE \"public\".\"orders\" ADD COLUMN \"NOTE\""
+                        + " VARCHAR(64), ADD COLUMN \"AMOUNT\" INT");
+
+        SyncConfig auto = new SyncConfig();
+        DatabaseConfig oracle = new DatabaseConfig();
+        oracle.setType(DatabaseType.ORACLE);
+        assertThat(CdcDdlTaskService.retargetAlterColumns(
+                "ALTER TABLE t ADD COLUMN c INT", auto, oracle, "\"", false))
+                .isEqualTo("ALTER TABLE t ADD COLUMN \"C\" INT");
+
+        SyncConfig lower = new SyncConfig();
+        lower.setTargetIdentifierCase(com.qqmu.jync.model.TargetIdentifierCase.LOWER);
+        assertThat(CdcDdlTaskService.retargetAlterColumns(
+                "ALTER TABLE \"public\".orders ADD COLUMN C INT", lower, postgres,
+                "\"", false))
+                .isEqualTo("ALTER TABLE \"public\".orders ADD COLUMN \"c\" INT");
+
+        assertThat(CdcDdlTaskService.retargetAlterColumns(
+                "ALTER TABLE t DROP COLUMN c", upper, postgres, "\"", false))
+                .isEqualTo("ALTER TABLE t DROP COLUMN \"C\"");
+        assertThat(CdcDdlTaskService.retargetAlterColumns(
+                "ALTER TABLE t CHANGE COLUMN c c_new INT", upper, postgres, "\"", false))
+                .isEqualTo("ALTER TABLE t CHANGE COLUMN \"C\" \"C_NEW\" INT");
+        assertThat(CdcDdlTaskService.retargetAlterColumns(
+                "ALTER TABLE t RENAME COLUMN c TO d", upper, postgres, "\"", false))
+                .isEqualTo("ALTER TABLE t RENAME COLUMN \"C\" TO \"D\"");
+        // Unknown clause shapes stay untouched as a whole.
+        assertThat(CdcDdlTaskService.retargetAlterColumns(
+                "ALTER TABLE t ADD CONSTRAINT fk FOREIGN KEY (c) REFERENCES o(id)",
+                upper, postgres, "\"", false))
+                .isEqualTo("ALTER TABLE t ADD CONSTRAINT fk FOREIGN KEY (c) REFERENCES o(id)");
+    }
+
+    @Test
+    void aCaseOnlyTargetConversionIsAppliedToTableReferences() {
+        assertThat(CdcDdlTaskService.retargetTables(
+                "ALTER TABLE `tgt_db`.`orders` ADD COLUMN c INT",
+                name -> name.toUpperCase(Locale.ROOT), "`"))
+                .isEqualTo("ALTER TABLE `tgt_db`.`ORDERS` ADD COLUMN c INT");
+        assertThat(CdcDdlTaskService.retargetTables(
+                "DROP TABLE IF EXISTS `tgt_db`.`ORDERS`",
+                name -> name.toLowerCase(Locale.ROOT), "`"))
+                .isEqualTo("DROP TABLE IF EXISTS `tgt_db`.`orders`");
     }
 
     @Test

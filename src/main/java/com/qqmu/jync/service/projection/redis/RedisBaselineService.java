@@ -135,7 +135,7 @@ public class RedisBaselineService {
                               RedisRowSerializer serializer, int pageSize,
                               BooleanSupplier lockRenewer) throws SQLException {
         String sourceName = table.getName();
-        String targetName = ctx.getConfig().targetTableName(sourceName);
+        String targetName = ctx.getConfig().explicitTargetTableName(sourceName);
         List<String> pkColumns = table.getPrimaryKeys();
         ColumnCleanser cleanser = ColumnCleanser.forTable(ctx.getConfig(), sourceName);
         List<Object> lastPk = null;

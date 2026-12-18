@@ -153,6 +153,18 @@ class DataSyncServiceBulkMergeSqlTest {
     }
 
     @Test
+    void sqlServerStagingMatchesIdentityColumnsAfterTargetCaseConversion() {
+        com.qqmu.jync.service.converter.SqlDialect upper = new com.qqmu.jync.service.converter
+                .SqlServerDialect().withTargetIdentifierCase(
+                        com.qqmu.jync.model.TargetIdentifierCase.UPPER);
+        String sql = DataSyncService.stagingCreateSql(upper, "dbo", "STG", "orders",
+                List.of("id", "name"), Map.of("ID", "int"));
+
+        assertThat(sql).isEqualTo("SELECT CAST([ID] AS int) AS [ID], [NAME] INTO"
+                + " [dbo].[STG] FROM [dbo].[ORDERS] WHERE 1=0");
+    }
+
+    @Test
     void sqlServerKeyOnlyTableOmitsTheMatchedClause() {
         String sql = DataSyncService.stagingMergeSql(mssql, null, "ORDERS", "STAGE",
                 List.of("ID"), List.of("ID"));

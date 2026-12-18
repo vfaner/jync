@@ -75,7 +75,7 @@ final class KafkaSourceTableBindings {
             // first seen by a DELETE, or the producer added a field). Re-read/alter.
             cache.remove(sourceTable);
         }
-        String targetTable = config.targetTableName(sourceTable);
+        String targetTable = config.explicitTargetTableName(sourceTable);
         CdcTableBinding binding;
         if (ctx.getProject().getTargetKindOrDefault() == SyncTargetKind.REDIS) {
             binding = CdcTableBinding.of("kafka", sourceTable,

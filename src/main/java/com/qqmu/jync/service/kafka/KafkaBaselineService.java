@@ -242,7 +242,7 @@ public class KafkaBaselineService {
     private static com.qqmu.jync.service.cdc.CdcTableBinding binding(
             TableMeta table, SyncContext ctx, String sourceName) {
         return com.qqmu.jync.service.cdc.CdcTableBinding.of(ctx.getSourceSchema(), sourceName,
-                table, ctx.getConfig().targetTableName(sourceName), null);
+                table, ctx.getConfig().explicitTargetTableName(sourceName), null);
     }
 
     private KafkaTarget requireTarget(Project project) {

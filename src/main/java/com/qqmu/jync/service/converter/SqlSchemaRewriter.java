@@ -54,7 +54,7 @@ public final class SqlSchemaRewriter {
             return sql;
         }
         String replacement = targetDialect == null
-                ? targetSchema : targetDialect.quoteIdentifier(targetSchema);
+                ? targetSchema : targetDialect.quoteSchemaIdentifier(targetSchema);
         StringBuilder out = new StringBuilder(sql.length() + 16);
         int i = 0;
         int n = sql.length();

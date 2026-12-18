@@ -50,7 +50,7 @@
                         <col style="width:150px">
                         <col style="width:150px">
                         <col style="width:210px">
-                        <col style="width:168px" th:if="${canWrite}">
+                        <col style="width:258px" th:if="${canWrite}">
                     </colgroup>
                     <thead>
                     <tr>
@@ -99,6 +99,21 @@
                                             th:disabled="${runningIds.contains(wf.id)}"
                                             th:title="#{wf.run}">
                                         <svg class="ico"><use href="#play-fill"/></svg>
+                                    </button>
+                                </form>
+                                <form method="post" style="display:inline"
+                                      th:action="@{/etl/workflows/{id}/toggle(id=${wf.id})}">
+                                    <input type="hidden" name="enabled" th:value="${!wf.enabled}">
+                                    <button type="submit" class="btn-icon"
+                                            th:title="${wf.enabled} ? #{wf.disable} : #{wf.enable}">
+                                        <svg class="ico"><use href="#toggles"/></svg>
+                                    </button>
+                                </form>
+                                <form method="post" style="display:inline"
+                                      th:action="@{/etl/workflows/{id}/duplicate(id=${wf.id})}">
+                                    <button type="submit" class="btn-icon"
+                                            th:title="#{wf.duplicateWorkflowHint}">
+                                        <svg class="ico"><use href="#box-arrow-in-down-left"/></svg>
                                     </button>
                                 </form>
                                 <a class="btn-icon" th:href="@{/etl/workflows/{id}/edit(id=${wf.id})}"

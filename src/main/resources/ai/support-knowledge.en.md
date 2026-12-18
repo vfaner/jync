@@ -1062,7 +1062,7 @@ consume the JDBC pool.
 - A workflow does not take over a member task's own cron: a task with an enabled schedule keeps
   firing on it, interleaving with workflow runs and sharing the same resume watermark. The editor
   badges such tasks ("own schedule"), warns on save, and offers "clear member cron on save" to hand
-  scheduling to the workflow (clears the member crons, keeps their enabled flag).
+  scheduling to the workflow (clears the member crons and marks the tasks disabled; workflow node execution does not depend on that flag).
 
 ## Same-family type fidelity (auto-created targets)
 
@@ -1884,7 +1884,7 @@ Users can paste a complete error into the AI assistant; there is no need to trim
 - Non-key auto-increment columns, or non-integer types (for example NUMBER identity from an Oracle-family source), keep the `SEQ_<table>_<column>` + `TRG_<table>_<column>` trigger emulation; not showing "auto-increment" in the dictionary is then expected. Existing tables are not converted automatically; recreate them and re-baseline to get the native attribute.
 - DM rejects modifying an `AUTO_INCREMENT` column (`attempt to modify auto-increment column`, error -2664), so a type change on such a column fails and stays in the change log; recreate the target table (or change it by a target-side method DM allows) instead of retrying MODIFY. Do not recommend native DM IDENTITY: explicit ID inserts are rejected.
 - If the SEQ/TRG objects are missing, check whether Sync structure is enabled, whether the target table was pre-created with structure sync off, whether the MySQL AUTO_INCREMENT flag was read from metadata, and whether this is an old baseline. Rebuild the baseline to reload.
-- DM folds bare identifiers to upper case by default. If the source (e.g. MySQL lower-case) and application SQL rely on the same spelling, enable "Preserve source identifier case" under the project's sync options: Jync then creates and writes objects with the source/mapped spelling in double quotes, and application queries must quote the same case. The switch is shown for Oracle-family targets only and is off by default, and does not rename existing upper-case objects — recreate the target tables and re-baseline. Do not suggest changing a global DM parameter to lowercase.
+- Target identifier case is selected under the project's sync options ("Target identifier case"): follow the target default (Oracle/Dameng/YashanDB fold bare names to upper case; others keep the source spelling), keep source case, upper case, or lower case. It applies to target tables, columns, indexes and view/routine names, never to the source or the target schema. Existing target objects are not renamed — recreate/rebuild the baseline; an existing target table differing only by case (on case-sensitive targets such as Oracle/Dameng/YashanDB/PostgreSQL) or table/column collisions after conversion are blocked; view/routine body identifiers, identifiers inside complex DDL shapes in manual tasks, and override statements are not rewritten automatically (ordinary ALTER column clauses do follow the policy; otherwise use conversion review or write that DDL manually). ETL tasks and Kafka/Redis event/cache targets ignore this setting (table name mapping still applies). Do not suggest changing a global DM parameter to lowercase.
 
 ## LogMiner ORA-01291 keeps failing after rebuilds
 

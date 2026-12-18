@@ -733,4 +733,143 @@ class EtlWorkflowServiceTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("error.etl.workflow.http.headersInvalid");
     }
+
+    @Test
+    void waitQueryAndHttpSettingsArePersistedAndExported() {
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setName("extras");
+        form.setConcurrencyPolicy("QUEUE");
+        EtlWorkflowForm.Node wait = new EtlWorkflowForm.Node();
+        wait.setKey("w");
+        wait.setKind("WAIT");
+        wait.setDelaySeconds(15);
+        EtlWorkflowForm.Node query = new EtlWorkflowForm.Node();
+        query.setKey("q");
+        query.setKind("QUERY");
+        query.setScriptConnectionId(5L);
+        query.setScriptSql("SELECT 1");
+        query.setQueryOutputName("cnt");
+        EtlWorkflowForm.Node http = new EtlWorkflowForm.Node();
+        http.setKey("h");
+        http.setKind("HTTP");
+        http.setHttpMethod("POST");
+        http.setHttpUrl("https://example.com/cb");
+        http.setHttpExpectStatus("200,201");
+        http.setHttpExtractName("id");
+        http.setHttpExtractPath("data.id");
+        http.setHttpAssertPath("status");
+        http.setHttpAssertValue("ok");
+        EtlWorkflowForm.Node notify = new EtlWorkflowForm.Node();
+        notify.setKey("n");
+        notify.setKind("NOTIFY");
+        notify.setNotifyMessage("done");
+        notify.setNotifyFormat("DING_TALK");
+        form.getNodes().addAll(List.of(wait, query, http, notify));
+
+        EtlWorkflow saved = service.save(form, AccessGuard.system());
+
+        assertThat(saved.getConcurrencyPolicy())
+                .isEqualTo(com.qqmu.jync.model.EtlWorkflowConcurrencyPolicy.QUEUE);
+        ArgumentCaptor<EtlWorkflowNode> cap = ArgumentCaptor.forClass(EtlWorkflowNode.class);
+        verify(nodes, times(4)).save(cap.capture());
+        assertThat(cap.getAllValues()).anySatisfy(n -> {
+            assertThat(n.getKind()).isEqualTo(EtlWorkflowNodeKind.WAIT);
+            assertThat(n.getDelaySeconds()).isEqualTo(15);
+        });
+        assertThat(cap.getAllValues()).anySatisfy(n -> {
+            assertThat(n.getKind()).isEqualTo(EtlWorkflowNodeKind.QUERY);
+            assertThat(n.getQueryOutputName()).isEqualTo("cnt");
+        });
+        assertThat(cap.getAllValues()).anySatisfy(n -> {
+            assertThat(n.getKind()).isEqualTo(EtlWorkflowNodeKind.HTTP);
+            assertThat(n.getHttpExpectStatus()).isEqualTo("200,201");
+            assertThat(n.getHttpExtractName()).isEqualTo("id");
+            assertThat(n.getHttpAssertValue()).isEqualTo("ok");
+        });
+        assertThat(cap.getAllValues()).anySatisfy(n -> {
+            assertThat(n.getKind()).isEqualTo(EtlWorkflowNodeKind.NOTIFY);
+            assertThat(n.getNotifyFormat()).isEqualTo("DING_TALK");
+        });
+        when(workflows.findById(saved.getId())).thenReturn(Optional.of(saved));
+        when(nodes.findByWorkflowIdOrderByIdAsc(saved.getId()))
+                .thenReturn(cap.getAllValues());
+        when(edges.findByWorkflowIdOrderByIdAsc(saved.getId())).thenReturn(List.of());
+        assertThat(service.exportJson(saved.getId()))
+                .contains("\"concurrencyPolicy\":\"QUEUE\"")
+                .contains("\"delaySeconds\":15")
+                .contains("\"queryOutputName\":\"cnt\"")
+                .contains("\"notifyFormat\":\"DING_TALK\"")
+                .contains("\"httpExpectStatus\":\"200,201\"");
+    }
+
+    @Test
+    void aQueryNodeRefusesNonSelectSql() {
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setName("bad-query");
+        EtlWorkflowForm.Node query = new EtlWorkflowForm.Node();
+        query.setKey("q");
+        query.setKind("QUERY");
+        query.setScriptConnectionId(5L);
+        query.setScriptSql("DELETE FROM t");
+        form.getNodes().add(query);
+
+        assertThatThrownBy(() -> service.save(form, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.workflow.query.sql");
+    }
+
+    @Test
+    void duplicateCopiesTheGraphDisabledAndNeverCopiesSecrets() {
+        EtlWorkflow source = new EtlWorkflow();
+        source.setId(3L);
+        source.setName("daily");
+        source.setCronExpression("0 0 2 * * ?");
+        source.setEnabled(true);
+        when(workflows.findById(3L)).thenReturn(Optional.of(source));
+        EtlWorkflowNode node = new EtlWorkflowNode();
+        node.setId(11L);
+        node.setWorkflowId(3L);
+        node.setKind(EtlWorkflowNodeKind.CONDITION);
+        node.setTaskId(EtlWorkflowNode.NO_TASK);
+        node.setConditionExpr("rowsWritten > 0");
+        node.setNotifyWebhookUrlEnc("secret");
+        when(nodes.findByWorkflowIdOrderByIdAsc(3L)).thenReturn(List.of(node));
+        when(edges.findByWorkflowIdOrderByIdAsc(3L)).thenReturn(List.of());
+        when(workflows.findByName(any())).thenReturn(Optional.empty());
+
+        EtlWorkflow copy = service.duplicate(3L, AccessGuard.system());
+
+        assertThat(copy.getName()).isEqualTo("daily (copy)");
+        assertThat(copy.getEnabled()).isFalse();
+        assertThat(copy.getCronExpression()).isEqualTo("0 0 2 * * ?");
+        ArgumentCaptor<EtlWorkflowNode> cap = ArgumentCaptor.forClass(EtlWorkflowNode.class);
+        verify(nodes).save(cap.capture());
+        assertThat(cap.getValue().getKind()).isEqualTo(EtlWorkflowNodeKind.CONDITION);
+        assertThat(cap.getValue().getNotifyWebhookUrlEnc()).isNull();
+    }
+
+    @Test
+    void setEnabledRequiresAValidCronAndClearsQueuedMarkersWhenDisabling() {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(4L);
+        workflow.setName("wf");
+        workflow.setEnabled(false);
+        when(workflows.findById(4L)).thenReturn(Optional.of(workflow));
+        when(nodes.findByWorkflowIdOrderByIdAsc(4L)).thenReturn(List.of(new EtlWorkflowNode()));
+
+        assertThatThrownBy(() -> service.setEnabled(4L, true, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.cron.required");
+        workflow.setCronExpression("0 0 2 * * ?");
+        workflow.setQueuedAt(Instant.now());
+        workflow.setQueuedTrigger("SCHEDULE");
+        assertThat(service.setEnabled(4L, true, AccessGuard.system()).getEnabled()).isTrue();
+        workflow.setConcurrencyPolicy(
+                com.qqmu.jync.model.EtlWorkflowConcurrencyPolicy.QUEUE);
+        workflow.setQueuedAt(Instant.now());
+        service.setEnabled(4L, false, AccessGuard.system());
+        assertThat(workflow.getQueuedAt()).isNull();
+        assertThat(workflow.getEnabled()).isFalse();
+    }
+
 }

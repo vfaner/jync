@@ -4,9 +4,11 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
 
@@ -248,6 +250,10 @@ public class SyncPrecheckService {
             checks.add(error("structure.mapping-conflict", PROJECT, ctx.projectName(),
                     "precheck.structure.mappingConflict", conflict));
         }
+        for (String conflict : config.targetColumnConflicts(sourceMeta.getTables())) {
+            checks.add(error("structure.column-conflict", PROJECT, ctx.projectName(),
+                    "precheck.structure.columnConflict", conflict));
+        }
 
         List<ChangeEvent> events;
         try {
@@ -288,11 +294,46 @@ public class SyncPrecheckService {
                              List<PrecheckReport.Check> checks) {
         SyncConfig config = ctx.getConfig();
         DatabaseType targetType = ctx.effectiveTargetType();
+        Set<String> targetTableNames = null;
+        if (ctx.targetQuotedIdentifiersCaseSensitive() && ctx.getTargetReader() != null) {
+            try {
+                List<String> names = ctx.getTargetReader()
+                        .listTableNames(targetConn, ctx.getTargetSchema());
+                if (names != null) {
+                    targetTableNames = new HashSet<>(names);
+                }
+            } catch (SQLException | RuntimeException e) {
+                log.debug("Could not list target tables for case-variant precheck: {}",
+                        e.toString());
+            }
+        }
         for (TableMeta table : sourceMeta.getTables()) {
             if (!config.includesTable(table.getName())) {
                 continue;
             }
             String targetTable = config.targetTableName(table.getName());
+            String caseVariant = null;
+            String expectedPhysical = targetTable;
+            if (targetTableNames != null && ctx.getTargetDialect() != null) {
+                String physical = ctx.getTargetDialect().resolveTargetIdentifier(targetTable);
+                if (physical != null) {
+                    expectedPhysical = physical;
+                }
+                if (physical != null && !targetTableNames.contains(physical)) {
+                    for (String existing : targetTableNames) {
+                        if (existing != null && existing.equalsIgnoreCase(physical)) {
+                            caseVariant = existing;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (caseVariant != null) {
+                checks.add(error("target.table.caseConflict", "TABLE", table.getName(),
+                        "precheck.target.caseConflict",
+                        "existing " + caseVariant + ", expected " + expectedPhysical));
+                continue;
+            }
             try {
                 if (!TargetTableVerifier.tableExists(targetConn, ctx.getTargetSchema(),
                         targetTable, targetType, ctx.targetPreservesIdentifierCase())) {

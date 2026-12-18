@@ -211,18 +211,44 @@ public class EtlScheduler {
 
     private void triggerWorkflow(Long workflowId, String triggerType) {
         if (workflowRunner.isRunning(workflowId)) {
-            log.info("ETL workflow {} schedule fired while a run is still active; skipping",
-                    workflowId);
+            workflowRepository.findById(workflowId)
+                    .ifPresent(workflow -> handleBusyWorkflow(workflow, triggerType));
             return;
         }
         workflowRepository.findById(workflowId).ifPresent(workflow -> {
             try {
                 workflowRunner.start(workflow, triggerType);
             } catch (RuntimeException e) {
-                log.warn("Scheduled ETL workflow {} could not start: {}", workflowId,
-                        e.getMessage());
+                if (workflowRunner.isRunning(workflowId)) {
+                    handleBusyWorkflow(workflow, triggerType);
+                } else {
+                    log.warn("Scheduled ETL workflow {} could not start: {}", workflowId,
+                            e.getMessage());
+                }
             }
         });
+    }
+
+    /** SKIP (default) logs and forgets; QUEUE remembers at most one pending scheduled firing. */
+    private void handleBusyWorkflow(com.qqmu.jync.model.EtlWorkflow workflow,
+                                    String triggerType) {
+        if (workflow.concurrencyPolicyOrDefault()
+                == com.qqmu.jync.model.EtlWorkflowConcurrencyPolicy.QUEUE
+                && ("SCHEDULE".equals(triggerType) || "MISFIRE".equals(triggerType))) {
+            if (workflow.getQueuedAt() == null) {
+                workflow.setQueuedAt(java.time.Instant.now());
+                workflow.setQueuedTrigger(triggerType);
+                workflowRepository.save(workflow);
+                log.info("ETL workflow {} schedule fired while running; queued one pending run ({})",
+                        workflow.getId(), triggerType);
+            } else {
+                log.info("ETL workflow {} schedule fired while running and a queued run is "
+                        + "already pending; skipping", workflow.getId());
+            }
+            return;
+        }
+        log.info("ETL workflow {} schedule fired while a run is still active; skipping",
+                workflow.getId());
     }
 
     /** Converges the registered trigger with the task's current enabled flag and cron. */

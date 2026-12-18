@@ -1,15 +1,23 @@
 package com.qqmu.jync.service.etl;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -31,6 +39,9 @@ import com.qqmu.jync.service.alert.AlertConfigService;
 import com.qqmu.jync.service.alert.AlertNotifier;
 import com.qqmu.jync.service.connection.DataSourceManager;
 import com.qqmu.jync.util.CryptoUtil;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -77,8 +88,24 @@ public class EtlWorkflowNodeActions {
     }
 
     /** What one HTTP execution did, for the monitor's per-node detail. */
-    public record HttpResult(int statusCode, long elapsedMs) {
+    public record HttpResult(int statusCode, long elapsedMs, Map<String, String> outputVars) {
+        public HttpResult(int statusCode, long elapsedMs) {
+            this(statusCode, elapsedMs, Map.of());
+        }
     }
+
+    /**
+     * First row of a QUERY node: the first column value, every result column mapped to a
+     * safe variable name, and elapsed time.
+     */
+    public record QueryResult(String value, Map<String, String> outputVars, long elapsedMs) {
+        public QueryResult(String value, long elapsedMs) {
+            this(value, Map.of(), elapsedMs);
+        }
+    }
+
+    private static final ObjectMapper JSON = JsonMapper.builderWithJackson2Defaults().build();
+    private static final int HTTP_BODY_LIMIT = 64 * 1024;
 
     public EtlWorkflowNodeActions(DatabaseConfigService databaseConfigs,
                                   DataSourceManager dataSourceManager,
@@ -193,6 +220,12 @@ public class EtlWorkflowNodeActions {
     public HttpResult runHttp(EtlWorkflowNode node, Long nodeRunId,
                               com.qqmu.jync.model.EtlWorkflow workflow,
                               String workflowName, Long runId, String runStatus) {
+        return runHttp(node, nodeRunId, workflow, baseContext(workflowName, runId, runStatus));
+    }
+
+    public HttpResult runHttp(EtlWorkflowNode node, Long nodeRunId,
+                              com.qqmu.jync.model.EtlWorkflow workflow,
+                              Map<String, String> context) {
         if (featureSwitches != null && !featureSwitches.httpEnabled()) {
             throw new IllegalStateException("error.etl.workflow.http.disabled");
         }
@@ -204,7 +237,7 @@ public class EtlWorkflowNodeActions {
         if (rawUrl.isEmpty()) {
             throw new IllegalStateException("error.etl.workflow.http.url");
         }
-        String url = expand(rawUrl, workflowName, runId, runStatus);
+        String url = expand(rawUrl, context);
         try {
             URI uri = URI.create(url);
             String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
@@ -217,9 +250,9 @@ public class EtlWorkflowNodeActions {
         if (alertConfig != null) {
             alertConfig.validateWebhookUrl(url);
         }
-        List<String[]> headers = parseHeaders(node, workflowName, runId, runStatus);
+        List<String[]> headers = parseHeaders(node, context);
         String rawBody = node.getHttpBody() == null ? ""
-                : expand(node.getHttpBody(), workflowName, runId, runStatus);
+                : expand(node.getHttpBody(), context);
         long startedAt = System.nanoTime();
         HttpRequest request;
         try {
@@ -248,26 +281,33 @@ public class EtlWorkflowNodeActions {
                     : "error.etl.workflow.http.requestInvalid:"
                             + detail.replaceAll("[\\r\\n]+", " ").trim());
         }
-        // The response body is never consumed, so discard it instead of buffering an
-        // arbitrarily large reply in memory.
-        CompletableFuture<HttpResponse<Void>> future =
-                HTTP.sendAsync(request, HttpResponse.BodyHandlers.discarding());
+        // Read at most 64 KiB: enough for assertions/extraction while keeping an arbitrarily
+        // large reply out of the JVM heap.
+        CompletableFuture<HttpResponse<InputStream>> future =
+                HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
         if (nodeRunId != null) {
             runningHttp.put(nodeRunId, future);
         }
         try {
-            HttpResponse<Void> response = future.get(
+            HttpResponse<InputStream> response = future.get(
                     httpTimeoutSeconds > 0 ? httpTimeoutSeconds + 5L : 60L,
                     TimeUnit.SECONDS);
             long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw new IllegalStateException("error.etl.workflow.http.failed:HTTP "
-                        + response.statusCode());
+            String responseBody;
+            try (InputStream in = response.body()) {
+                responseBody = in == null ? "" : readBounded(in, HTTP_BODY_LIMIT);
+            } catch (IOException readFailure) {
+                throw new IllegalStateException("error.etl.workflow.http.disconnected");
             }
+            int status = response.statusCode();
+            if (!expectedStatusMatches(status, node.getHttpExpectStatus())) {
+                throw new IllegalStateException("error.etl.workflow.http.failed:HTTP " + status);
+            }
+            Map<String, String> outputVars = verifyResponse(node, responseBody);
             log.info("Workflow HTTP call succeeded: workflow={} nodeRun={} node={} method={} "
                     + "status={} elapsedMs={}", workflow == null ? null : workflow.getId(),
-                    nodeRunId, node.getNodeName(), method, response.statusCode(), elapsedMs);
-            return new HttpResult(response.statusCode(), elapsedMs);
+                    nodeRunId, node.getNodeName(), method, status, elapsedMs);
+            return new HttpResult(status, elapsedMs, outputVars);
         } catch (TimeoutException e) {
             future.cancel(true);
             throw new IllegalStateException("error.etl.workflow.http.timeout");
@@ -316,8 +356,7 @@ public class EtlWorkflowNodeActions {
         }
     }
 
-    private List<String[]> parseHeaders(EtlWorkflowNode node, String workflowName,
-                                        Long runId, String runStatus) {
+    private List<String[]> parseHeaders(EtlWorkflowNode node, Map<String, String> context) {
         List<String[]> out = new ArrayList<>();
         String enc = node.getHttpHeadersEnc();
         if (enc == null || enc.isBlank()) {
@@ -340,10 +379,8 @@ public class EtlWorkflowNodeActions {
             }
             // Expand each part separately and reject line breaks afterwards: a workflow
             // name containing a newline must not be able to inject extra header lines.
-            String name = expand(line.substring(0, colon).trim(),
-                    workflowName, runId, runStatus);
-            String value = expand(line.substring(colon + 1).trim(),
-                    workflowName, runId, runStatus);
+            String name = expand(line.substring(0, colon).trim(), context);
+            String value = expand(line.substring(colon + 1).trim(), context);
             if (!name.matches("[A-Za-z0-9!#$%&'*+.^_`|~-]+")
                     || value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0) {
                 throw new IllegalStateException("error.etl.workflow.http.headersInvalid");
@@ -363,36 +400,386 @@ public class EtlWorkflowNodeActions {
         return true;
     }
 
-    private static String expand(String template, String workflowName, Long runId,
-                                 String runStatus) {
-        return expandTemplate(template, workflowName, runId, runStatus);
+    private static String expand(String template, Map<String, String> context) {
+        return expandTemplate(template, context);
+    }
+
+    /** Legacy three-variable context, kept for callers/tests that predate the richer map. */
+    static Map<String, String> baseContext(String workflowName, Long runId, String runStatus) {
+        Map<String, String> context = new HashMap<>();
+        context.put("workflow", workflowName == null ? "" : workflowName);
+        context.put("run", runId == null ? "" : String.valueOf(runId));
+        context.put("status", runStatus == null ? "" : runStatus);
+        return context;
     }
 
     /**
-     * Replaces the three workflow placeholders in one pass. Sequential {@code replace}
-     * calls would re-scan a substituted workflow name, so a name containing literal
-     * {@code ${run}} would silently turn into the run id in URLs/headers/messages.
+     * Replaces workflow placeholders in one pass. Sequential {@code replace} calls would
+     * re-scan a substituted workflow name, so a name containing literal {@code ${run}} would
+     * silently turn into the run id in URLs/headers/messages. Unknown placeholders stay
+     * verbatim. Supports workflow/run/status/predecessorStatus/node/error/elapsedMs/var.*.
      */
     static String expandTemplate(String template, String workflowName, Long runId,
                                  String runStatus) {
+        return expandTemplate(template, baseContext(workflowName, runId, runStatus));
+    }
+
+    static String expandTemplate(String template, Map<String, String> context) {
         String text = template == null ? "" : template;
         Matcher matcher = TEMPLATE_VARIABLE.matcher(text);
         StringBuilder out = new StringBuilder(text.length());
         while (matcher.find()) {
-            String value = switch (matcher.group(1)) {
-                case "workflow" -> workflowName == null ? "" : workflowName;
-                case "run" -> runId == null ? "" : String.valueOf(runId);
-                case "status" -> runStatus == null ? "" : runStatus;
-                default -> matcher.group();
-            };
-            matcher.appendReplacement(out, Matcher.quoteReplacement(value));
+            String key = matcher.group(1);
+            String value = context == null ? null : context.get(key);
+            matcher.appendReplacement(out,
+                    Matcher.quoteReplacement(value == null ? matcher.group() : value));
         }
         matcher.appendTail(out);
         return out.toString();
     }
 
     private static final Pattern TEMPLATE_VARIABLE =
-            Pattern.compile("\\$\\{(workflow|run|status)\\}");
+            Pattern.compile("\\$\\{([A-Za-z][A-Za-z0-9_.]*)\\}");
+
+    /** Sends a test request from the editor using the current (unsaved) node fields. */
+    public HttpResult runHttpTest(EtlWorkflowNode node, String plainHeaders) {
+        EtlWorkflowNode copy = new EtlWorkflowNode();
+        copy.setHttpMethod(node.getHttpMethod());
+        copy.setHttpUrl(node.getHttpUrl());
+        copy.setHttpBody(node.getHttpBody());
+        copy.setHttpExpectStatus(node.getHttpExpectStatus());
+        copy.setHttpExtractName(node.getHttpExtractName());
+        copy.setHttpExtractPath(node.getHttpExtractPath());
+        copy.setHttpAssertPath(node.getHttpAssertPath());
+        copy.setHttpAssertValue(node.getHttpAssertValue());
+        if (plainHeaders != null && !plainHeaders.isBlank()) {
+            EtlWorkflowService.validateHeaderLines(plainHeaders);
+            if (crypto == null) {
+                throw new IllegalStateException("error.etl.workflow.http.headersUnavailable");
+            }
+            copy.setHttpHeadersEnc(crypto.encrypt(plainHeaders.trim()));
+        }
+        Map<String, String> context = baseContext("workflow", 1L, "SUCCESS");
+        context.put("predecessorStatus", "SUCCESS");
+        context.put("node", "test");
+        context.put("error", "");
+        context.put("elapsedMs", "0");
+        return runHttp(copy, null, null, context);
+    }
+
+    /** Runs a read-only SELECT/WITH query and returns the first column of its first row. */
+    public QueryResult runQuery(EtlWorkflowNode node, Long nodeRunId,
+                                com.qqmu.jync.model.EtlWorkflow workflow,
+                                EtlConnectionProvider sharedConnections) throws SQLException {
+        if (featureSwitches != null && !featureSwitches.scriptEnabled()) {
+            throw new IllegalStateException("error.etl.workflow.script.disabled");
+        }
+        DatabaseConfig config = scriptConnection(node);
+        requireOwnerMayUse(config, workflow);
+        String sql = node.getScriptSql() == null ? "" : node.getScriptSql().trim();
+        if (!isReadOnlyQuery(sql)) {
+            throw new IllegalStateException("error.etl.workflow.query.sql");
+        }
+        long startedAt = System.nanoTime();
+        EtlConnections owned = sharedConnections == null
+                ? new EtlConnections(dataSourceManager) : null;
+        EtlConnectionProvider provider = sharedConnections != null
+                ? sharedConnections : owned;
+        try (Connection connection = provider.open(config);
+             Statement statement = connection.createStatement()) {
+            if (scriptTimeoutSeconds > 0) {
+                statement.setQueryTimeout(scriptTimeoutSeconds);
+            }
+            boolean autoCommit = connection.getAutoCommit();
+            if (autoCommit) {
+                connection.setAutoCommit(false);
+            }
+            boolean readOnlyChanged = false;
+            try {
+                if (!connection.isReadOnly()) {
+                    connection.setReadOnly(true);
+                    readOnlyChanged = true;
+                }
+            } catch (SQLException | RuntimeException ignored) {
+                // Some drivers reject read-only mode; the SQL shape check still applies.
+            }
+            if (nodeRunId != null) {
+                running.put(nodeRunId, statement);
+            }
+            try (ResultSet rs = statement.executeQuery(sql)) {
+                ResultSetMetaData md = rs.getMetaData();
+                int columnCount = md.getColumnCount();
+                List<String> rawLabels = new ArrayList<>();
+                for (int i = 1; i <= columnCount; i++) {
+                    String label = md.getColumnLabel(i);
+                    if (label == null || label.isBlank()) {
+                        label = md.getColumnName(i);
+                    }
+                    rawLabels.add(label);
+                }
+                List<String> names = uniqueQueryVariableNames(rawLabels);
+                Map<String, String> vars = new LinkedHashMap<>();
+                boolean hasRow = rs.next();
+                String firstValue = "";
+                for (int i = 1; i <= columnCount; i++) {
+                    String text = hasRow ? rs.getString(i) : null;
+                    if (text == null) {
+                        text = "";
+                    }
+                    if (i == 1) {
+                        firstValue = text;
+                    }
+                    if (i - 1 < names.size()) {
+                        vars.put(names.get(i - 1), text);
+                    }
+                }
+                connection.commit();
+                QueryResult result = new QueryResult(firstValue, vars,
+                        (System.nanoTime() - startedAt) / 1_000_000L);
+                log.info("Workflow query executed: workflow={} nodeRun={} node={} "
+                        + "connection={} columns={} elapsedMs={}",
+                        workflow == null ? null : workflow.getId(), nodeRunId,
+                        node.getNodeName(), config.getName(), vars.size(), result.elapsedMs());
+                return result;
+            } catch (SQLException | RuntimeException e) {
+                try {
+                    connection.rollback();
+                } catch (SQLException rollback) {
+                    e.addSuppressed(rollback);
+                }
+                throw e;
+            } finally {
+                if (readOnlyChanged) {
+                    try {
+                        connection.setReadOnly(false);
+                    } catch (SQLException | RuntimeException ignored) {
+                        // The pool resets/evicts a connection whose state cannot be reset.
+                    }
+                }
+                if (autoCommit) {
+                    try {
+                        connection.setAutoCommit(true);
+                    } catch (SQLException ignored) {
+                        // Pool discards a connection whose session state cannot be reset.
+                    }
+                }
+                if (nodeRunId != null) {
+                    running.remove(nodeRunId);
+                }
+            }
+        } finally {
+            if (owned != null) {
+                owned.close();
+            }
+        }
+    }
+
+    /**
+     * Converts SQL result labels into safe workflow variable names. Invalid characters
+     * become underscores, a leading digit gets a prefix, blank labels become col_N, and
+     * case-only duplicate labels receive _2/_3 suffixes so a query with "status, STATUS"
+     * does not overwrite itself.
+     */
+    static List<String> uniqueQueryVariableNames(List<String> labels) {
+        List<String> out = new ArrayList<>();
+        java.util.Set<String> used = new java.util.HashSet<>();
+        int index = 0;
+        for (String raw : labels == null ? List.<String>of() : labels) {
+            index++;
+            String base = sanitizeQueryVariableName(raw, index);
+            String candidate = base;
+            int suffix = 2;
+            while (!used.add(candidate.toLowerCase(Locale.ROOT))) {
+                String tail = "_" + suffix++;
+                String stem = base.length() + tail.length() > 64
+                        ? base.substring(0, 64 - tail.length()) : base;
+                candidate = stem + tail;
+            }
+            out.add(candidate);
+        }
+        return out;
+    }
+
+    static String sanitizeQueryVariableName(String raw, int index) {
+        String text = raw == null ? "" : raw.trim();
+        if (text.isEmpty()) {
+            return "col_" + index;
+        }
+        StringBuilder name = new StringBuilder();
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            name.append((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9') || c == '_' ? c : '_');
+        }
+        String result = name.toString();
+        if (result.isEmpty()) {
+            return "col_" + index;
+        }
+        if (Character.isDigit(result.charAt(0))) {
+            result = "_" + result;
+        }
+        if (result.length() > 64) {
+            result = result.substring(0, 64);
+        }
+        return result;
+    }
+
+    public static boolean isReadOnlyQuery(String sql) {
+        String normalized = sql == null ? "" : sql.trim();
+        while (normalized.startsWith("--") || normalized.startsWith("/*")) {
+            if (normalized.startsWith("--")) {
+                int nl = normalized.indexOf('\n');
+                normalized = nl < 0 ? "" : normalized.substring(nl + 1).trim();
+            } else {
+                int end = normalized.indexOf("*/");
+                normalized = end < 0 ? "" : normalized.substring(end + 2).trim();
+            }
+        }
+        String body = normalized.endsWith(";")
+                ? normalized.substring(0, normalized.length() - 1).trim() : normalized;
+        if (body.indexOf(';') >= 0) {
+            // One statement only: "SELECT 1; DELETE ..." must never pass as a query.
+            return false;
+        }
+        String lower = body.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("select")) {
+            return lower.length() == 6 || !Character.isLetterOrDigit(lower.charAt(6));
+        }
+        if (lower.startsWith("with")) {
+            return lower.length() == 4 || !Character.isLetterOrDigit(lower.charAt(4));
+        }
+        return false;
+    }
+
+    /** Extracts/asserts response fields; throws with an i18n key on a broken expectation. */
+    private Map<String, String> verifyResponse(EtlWorkflowNode node, String body) {
+        String extractName = trimToNull(node.getHttpExtractName());
+        String extractPath = trimToNull(node.getHttpExtractPath());
+        String assertPath = trimToNull(node.getHttpAssertPath());
+        Map<String, String> vars = new HashMap<>();
+        boolean needJson = (extractName != null && extractPath != null)
+                || assertPath != null;
+        if (!needJson) {
+            return vars;
+        }
+        if (extractName != null && extractPath == null) {
+            throw new IllegalStateException("error.etl.workflow.http.extractInvalid");
+        }
+        if (extractPath != null && extractName == null) {
+            throw new IllegalStateException("error.etl.workflow.http.extractInvalid");
+        }
+        JsonNode root;
+        try {
+            root = JSON.readTree(body == null || body.isBlank() ? "null" : body);
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("error.etl.workflow.http.responseNotJson");
+        }
+        if (extractName != null) {
+            JsonNode value = jsonPath(root, extractPath);
+            if (value == null) {
+                throw new IllegalStateException("error.etl.workflow.http.extractMissing:"
+                        + extractPath);
+            }
+            vars.put(extractName, nodeText(value));
+        }
+        if (assertPath != null) {
+            JsonNode value = jsonPath(root, assertPath);
+            if (value == null) {
+                throw new IllegalStateException("error.etl.workflow.http.assertMissing:"
+                        + assertPath);
+            }
+            String expected = node.getHttpAssertValue() == null ? "" : node.getHttpAssertValue();
+            String actual = nodeText(value);
+            if (!expected.isEmpty() && !expected.equals(actual)) {
+                String shortActual = actual.length() > 80 ? actual.substring(0, 80) + "…" : actual;
+                throw new IllegalStateException("error.etl.workflow.http.assertFailed:"
+                        + expected + " / " + shortActual);
+            }
+        }
+        return vars;
+    }
+
+    private static JsonNode jsonPath(JsonNode root, String path) {
+        if (root == null || path == null || path.isBlank()) {
+            return null;
+        }
+        String clean = path.trim();
+        if (clean.startsWith("$.")) {
+            clean = clean.substring(2);
+        } else if (clean.startsWith("$")) {
+            clean = clean.substring(1);
+        }
+        JsonNode current = root;
+        for (String part : clean.split("\\.")) {
+            if (part.isEmpty()) {
+                continue;
+            }
+            if (current == null || current.isMissingNode() || current.isNull()) {
+                return null;
+            }
+            if (current.isArray() && part.matches("\\d+")) {
+                current = current.get(Integer.parseInt(part));
+            } else {
+                current = current.path(part);
+            }
+            if (current == null || current.isMissingNode()) {
+                return null;
+            }
+        }
+        return current;
+    }
+
+    private static String nodeText(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return "";
+        }
+        if (node.isString()) {
+            return node.asString("");
+        }
+        if (node.isValueNode()) {
+            return node.asString(node.toString());
+        }
+        return node.toString();
+    }
+
+    private static boolean expectedStatusMatches(int status, String expected) {
+        if (expected == null || expected.isBlank()) {
+            return status >= 200 && status < 300;
+        }
+        for (String part : expected.split(",")) {
+            String trimmed = part.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            try {
+                if (Integer.parseInt(trimmed) == status) {
+                    return true;
+                }
+            } catch (NumberFormatException e) {
+                throw new IllegalStateException("error.etl.workflow.http.statusInvalid");
+            }
+        }
+        return false;
+    }
+
+    private static String readBounded(InputStream in, int limit) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[4096];
+        int remaining = limit;
+        while (remaining > 0) {
+            int read = in.read(buffer, 0, Math.min(buffer.length, remaining));
+            if (read < 0) {
+                break;
+            }
+            out.write(buffer, 0, read);
+            remaining -= read;
+        }
+        return out.toString(java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    private static String trimToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
 
     /**
      * Asks a running SCRIPT statement to stop. The workflow coordinator owns the executor
@@ -500,26 +887,32 @@ public class EtlWorkflowNodeActions {
      */
     public void runNotify(EtlWorkflowNode node, String workflowName, Long runId,
                           String runStatus) {
+        runNotify(node, baseContext(workflowName, runId, runStatus));
+    }
+
+    public void runNotify(EtlWorkflowNode node, Map<String, String> context) {
         String url;
         AlertWebhookFormat format;
         String own = node.getNotifyWebhookUrlEnc();
-        if (own != null && !own.isBlank()) {
+        boolean custom = own != null && !own.isBlank();
+        AlertWebhookFormat configured = null;
+        if (custom) {
             try {
                 url = crypto.decrypt(own);
             } catch (RuntimeException e) {
                 // The crypto key changed after the node was saved; the URL is unreadable.
                 throw new IllegalStateException("error.etl.workflow.notify.urlUndecryptable");
             }
-            format = AlertWebhookFormat.GENERIC;
         } else {
             url = alertConfig.webhookUrlOrNull();
             if (url == null) {
                 throw new IllegalStateException("error.etl.workflow.notify.channel");
             }
             AlertConfig config = alertConfig.load();
-            format = config.getFormat();
+            configured = config.getFormat();
         }
-        String text = message(node.getNotifyMessage(), workflowName, runId, runStatus);
+        format = notifyFormat(node.getNotifyFormat(), custom, configured);
+        String text = message(node.getNotifyMessage(), context);
         // Use the per-call verdict: lastDelivery() is a JVM-wide slot shared with ordinary
         // alerts and other concurrent workflow nodes, so a concurrent delivery could
         // attribute its result (or a missing reason) to this node.
@@ -534,8 +927,21 @@ public class EtlWorkflowNodeActions {
         }
     }
 
-    private static String message(String template, String workflowName, Long runId,
-                                  String runStatus) {
-        return expandTemplate(template, workflowName, runId, runStatus);
+    private static String message(String template, Map<String, String> context) {
+        return expandTemplate(template, context);
+    }
+
+    /** Resolves the node's notify format; AUTO means generic for a custom URL else alert config. */
+    static AlertWebhookFormat notifyFormat(String raw, boolean custom,
+                                           AlertWebhookFormat configured) {
+        if (raw == null || raw.isBlank() || "AUTO".equalsIgnoreCase(raw.trim())) {
+            return custom ? AlertWebhookFormat.GENERIC
+                    : (configured == null ? AlertWebhookFormat.GENERIC : configured);
+        }
+        try {
+            return AlertWebhookFormat.valueOf(raw.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("error.etl.workflow.notify.format");
+        }
     }
 }

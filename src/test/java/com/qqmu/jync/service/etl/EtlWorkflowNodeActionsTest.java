@@ -237,4 +237,100 @@ class EtlWorkflowNodeActionsTest {
     private static Map<Long, Statement> running(EtlWorkflowNodeActions actions) {
         return (Map<Long, Statement>) ReflectionTestUtils.getField(actions, "running");
     }
+
+    @Test
+    void httpNodeAssertsAndExtractsAResponseField() throws Exception {
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/order", exchange -> {
+            byte[] response = "{\"status\":\"ok\",\"data\":{\"orderId\":42}}"
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(201, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            EtlWorkflowNodeActions actions = new EtlWorkflowNodeActions(
+                    null, null, null, null, null, null, new SyncProperties());
+            EtlWorkflowNode node = new EtlWorkflowNode();
+            node.setHttpMethod("POST");
+            node.setHttpUrl("http://127.0.0.1:" + server.getAddress().getPort() + "/api/order");
+            node.setHttpBody("{}");
+            node.setHttpExpectStatus("201");
+            node.setHttpAssertPath("status");
+            node.setHttpAssertValue("ok");
+            node.setHttpExtractName("orderId");
+            node.setHttpExtractPath("data.orderId");
+
+            EtlWorkflowNodeActions.HttpResult result = actions.runHttp(
+                    node, null, workflow(null), "wf", 9L, "SUCCESS");
+
+            assertThat(result.statusCode()).isEqualTo(201);
+            assertThat(result.outputVars()).containsEntry("orderId", "42");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void httpNodeFailsWhenAnAssertionDoesNotMatch() throws Exception {
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/bad", exchange -> {
+            byte[] response = "{\"status\":\"failed\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            EtlWorkflowNodeActions actions = new EtlWorkflowNodeActions(
+                    null, null, null, null, null, null, new SyncProperties());
+            EtlWorkflowNode node = new EtlWorkflowNode();
+            node.setHttpMethod("POST");
+            node.setHttpUrl("http://127.0.0.1:" + server.getAddress().getPort() + "/bad");
+            node.setHttpAssertPath("status");
+            node.setHttpAssertValue("ok");
+
+            assertThatThrownBy(() -> actions.runHttp(
+                    node, null, workflow(null), "wf", 9L, "SUCCESS"))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageStartingWith("error.etl.workflow.http.assertFailed:");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void queryNodesAcceptOnlyReadOnlySelectsAndNotifyFormatParses() {
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery("SELECT 1")).isTrue();
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery("-- c\nwith x as (select 1) select * from x"))
+                .isTrue();
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery("UPDATE t SET x = 1")).isFalse();
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery("selectx")).isFalse();
+        assertThat(EtlWorkflowNodeActions.notifyFormat("ding_talk", true, null))
+                .isEqualTo(com.qqmu.jync.model.AlertWebhookFormat.DING_TALK);
+        assertThat(EtlWorkflowNodeActions.notifyFormat("AUTO", true,
+                com.qqmu.jync.model.AlertWebhookFormat.FEISHU))
+                .isEqualTo(com.qqmu.jync.model.AlertWebhookFormat.GENERIC);
+        assertThat(EtlWorkflowNodeActions.notifyFormat(null, false,
+                com.qqmu.jync.model.AlertWebhookFormat.FEISHU))
+                .isEqualTo(com.qqmu.jync.model.AlertWebhookFormat.FEISHU);
+    }
+
+
+    @Test
+    void queryResultsBecomeSafeUniqueColumnVariables() {
+        assertThat(EtlWorkflowNodeActions.uniqueQueryVariableNames(
+                java.util.List.of("status", "total", "status", "2nd value", "")))
+                .containsExactly("status", "total", "status_2", "_2nd_value", "col_5");
+        assertThat(EtlWorkflowNodeActions.uniqueQueryVariableNames(
+                java.util.List.of("status", "STATUS", "status_2")))
+                .containsExactly("status", "STATUS_2", "status_2_2");
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery("SELECT 1; DELETE FROM t")).isFalse();
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery("SELECT 1;")).isTrue();
+    }
+
 }

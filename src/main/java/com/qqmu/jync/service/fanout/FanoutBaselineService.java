@@ -136,11 +136,11 @@ public final class FanoutBaselineService {
             Set<String> existing = new HashSet<>();
             for (String name : ctx.getTargetReader()
                     .listTableNames(conn, ctx.getTargetSchema())) {
-                existing.add(name.toUpperCase(Locale.ROOT));
+                existing.add(ctx.existingTargetTableKey(name));
             }
             for (TableMeta table : tables) {
                 String targetName = ctx.getConfig().targetTableName(table.getName());
-                if (existing.contains(targetName.toUpperCase(Locale.ROOT))) {
+                if (existing.contains(ctx.targetTableKey(targetName))) {
                     continue;
                 }
                 com.qqmu.jync.dto.ChangeEvent create = com.qqmu.jync.dto.ChangeEvent.of(ObjectType.TABLE, ChangeType.CREATE,

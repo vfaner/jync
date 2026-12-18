@@ -12,6 +12,7 @@ import com.qqmu.jync.dto.meta.ProcedureMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.dto.meta.ViewMeta;
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.model.TargetIdentifierCase;
 
 /**
  * Oracle-family dialect (Oracle, 达梦 DM in Oracle-compatibility mode, 崖山 YashanDB).
@@ -87,20 +88,38 @@ public class OracleDialect extends AbstractSqlDialect {
 
     @Override
     public SqlDialect withServerMajorVersion(Integer majorVersion) {
-        return new OracleDialect(majorVersion, emptyStringAsLob, oracleProduct,
+        OracleDialect copy = new OracleDialect(majorVersion, emptyStringAsLob, oracleProduct,
                 preserveIdentifierCase, dmProduct);
+        copy.targetIdentifierCase = targetIdentifierCase;
+        return copy;
     }
 
     @Override
     public SqlDialect withEmptyStringAsLob(boolean enabled) {
-        return new OracleDialect(majorVersion, enabled, oracleProduct,
+        OracleDialect copy = new OracleDialect(majorVersion, enabled, oracleProduct,
                 preserveIdentifierCase, dmProduct);
+        copy.targetIdentifierCase = targetIdentifierCase;
+        return copy;
     }
 
     @Override
     public SqlDialect withPreserveIdentifierCase(boolean preserve) {
-        return new OracleDialect(majorVersion, emptyStringAsLob, oracleProduct, preserve,
-                dmProduct);
+        OracleDialect copy = new OracleDialect(majorVersion, emptyStringAsLob, oracleProduct,
+                preserve, dmProduct);
+        copy.targetIdentifierCase = targetIdentifierCase;
+        return copy;
+    }
+
+    @Override
+    public SqlDialect withTargetIdentifierCase(TargetIdentifierCase identifierCase) {
+        TargetIdentifierCase mode = identifierCase == null
+                ? TargetIdentifierCase.AUTO : identifierCase;
+        // Explicit case control must bypass Oracle's bare-name upper folding.
+        boolean preserve = preserveIdentifierCase || mode != TargetIdentifierCase.AUTO;
+        OracleDialect copy = new OracleDialect(majorVersion, emptyStringAsLob, oracleProduct,
+                preserve, dmProduct);
+        copy.targetIdentifierCase = mode;
+        return copy;
     }
 
     @Override
@@ -118,15 +137,23 @@ public class OracleDialect extends AbstractSqlDialect {
         if (type == DatabaseType.DM) {
             // DM speaks the Oracle grammar but has its own native type names; the dedicated
             // subclass renders DDL in the spellings a DM DBA expects (see DmDialect).
-            return new DmDialect(majorVersion, emptyStringAsLob, preserveIdentifierCase);
+            DmDialect copy = new DmDialect(majorVersion, emptyStringAsLob,
+                    preserveIdentifierCase);
+            copy.targetIdentifierCase = targetIdentifierCase;
+            return copy;
         }
         if (type == DatabaseType.YASHANDB) {
             // Same reasoning as DM: YashanDB accepts NUMBER/VARCHAR2 but also has native
             // integer/VARCHAR spellings its dictionary and tooling prefer (see YashanDialect).
-            return new YashanDialect(majorVersion, emptyStringAsLob, preserveIdentifierCase);
+            YashanDialect copy = new YashanDialect(majorVersion, emptyStringAsLob,
+                    preserveIdentifierCase);
+            copy.targetIdentifierCase = targetIdentifierCase;
+            return copy;
         }
-        return new OracleDialect(majorVersion, emptyStringAsLob, type == DatabaseType.ORACLE,
-                preserveIdentifierCase, false);
+        OracleDialect copy = new OracleDialect(majorVersion, emptyStringAsLob,
+                type == DatabaseType.ORACLE, preserveIdentifierCase, false);
+        copy.targetIdentifierCase = targetIdentifierCase;
+        return copy;
     }
 
     /**

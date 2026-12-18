@@ -1,6 +1,7 @@
 package com.qqmu.jync.service.converter;
 
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.model.TargetIdentifierCase;
 
 /**
  * Read-only dialect for engines that have no log-based CDC and no dialect family of their own
@@ -27,6 +28,14 @@ public class PollingSourceDialect extends GenericSqlDialect {
         this.type = type;
         this.quote = quote;
         this.offsetPaging = offsetPaging;
+    }
+
+    @Override
+    public SqlDialect withTargetIdentifierCase(TargetIdentifierCase identifierCase) {
+        PollingSourceDialect copy = new PollingSourceDialect(type, quote, offsetPaging);
+        copy.targetIdentifierCase = identifierCase == null
+                ? TargetIdentifierCase.AUTO : identifierCase;
+        return copy;
     }
 
     @Override

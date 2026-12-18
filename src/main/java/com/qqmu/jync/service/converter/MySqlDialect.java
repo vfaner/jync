@@ -21,6 +21,7 @@ import com.qqmu.jync.dto.meta.ProcedureMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.dto.meta.ViewMeta;
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.model.TargetIdentifierCase;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -103,7 +104,17 @@ public class MySqlDialect extends AbstractSqlDialect {
 
     @Override
     public SqlDialect withServerMajorVersion(Integer majorVersion) {
-        return new MySqlDialect(connectorJSentinel, majorVersion);
+        MySqlDialect copy = new MySqlDialect(connectorJSentinel, majorVersion);
+        copy.targetIdentifierCase = targetIdentifierCase;
+        return copy;
+    }
+
+    @Override
+    public SqlDialect withTargetIdentifierCase(TargetIdentifierCase identifierCase) {
+        MySqlDialect copy = new MySqlDialect(connectorJSentinel, majorVersion);
+        copy.targetIdentifierCase = identifierCase == null
+                ? TargetIdentifierCase.AUTO : identifierCase;
+        return copy;
     }
 
     /**
@@ -128,8 +139,10 @@ public class MySqlDialect extends AbstractSqlDialect {
 
     @Override
     public SqlDialect forProduct(DatabaseType type) {
-        return new MySqlDialect(type == null || type.needsConnectorJStreamingSentinel(),
-                majorVersion);
+        MySqlDialect copy = new MySqlDialect(
+                type == null || type.needsConnectorJStreamingSentinel(), majorVersion);
+        copy.targetIdentifierCase = targetIdentifierCase;
+        return copy;
     }
 
     /**

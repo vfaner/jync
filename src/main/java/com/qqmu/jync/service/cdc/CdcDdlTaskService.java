@@ -26,6 +26,7 @@ import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.model.SyncProgress;
+import com.qqmu.jync.model.TargetIdentifierCase;
 import com.qqmu.jync.repository.ChangeLogRepository;
 import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.ProjectRepository;
@@ -543,6 +544,11 @@ public class CdcDdlTaskService {
         if (identifier.find()) {
             rest = rest.substring(identifier.end()).trim();
         }
+        return splitAlterClauses(rest, backslashEscapes);
+    }
+
+    /** Splits the clause list of an ALTER TABLE statement on top-level commas. */
+    static List<String> splitAlterClauses(String rest, boolean backslashEscapes) {
         List<String> clauses = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         char quote = 0;
@@ -669,7 +675,13 @@ public class CdcDdlTaskService {
             String identifierQuote = com.qqmu.jync.util.JdbcUtil.identifierQuote(connection);
             String statement = targetize(rawStatement,
                     executionSchema(extra, connection), identifierQuote);
-            statement = retargetTables(statement, config::targetTableName, identifierQuote);
+            statement = retargetTables(statement, targetTableMapper(config, extra),
+                    identifierQuote, true);
+            if (rewriteAlterColumns(config, extra)
+                    && isAutoAddNullableColumn(statement, backslashEscapes)) {
+                statement = retargetAlterColumns(statement, config, extra, identifierQuote,
+                        backslashEscapes);
+            }
             if (com.qqmu.jync.util.DdlIfExists.isDropTableOrView(rawStatement)) {
                 statement = oracleFamily(extra)
                         ? com.qqmu.jync.util.DdlIfExists.remove(statement)
@@ -698,6 +710,36 @@ public class CdcDdlTaskService {
         DatabaseType type = target == null ? null : target.effectiveType();
         return type != null
                 && type.getFamily() == DatabaseType.DialectFamily.ORACLE;
+    }
+
+    private static boolean postgresFamily(DatabaseConfig target) {
+        DatabaseType type = target == null ? null : target.effectiveType();
+        return type != null
+                && type.getFamily() == DatabaseType.DialectFamily.POSTGRES;
+    }
+
+    /** PostgreSQL quotes preserve exact case even in AUTO; rewrite ALTER columns to match. */
+    private static boolean rewriteAlterColumns(SyncConfig config, DatabaseConfig target) {
+        return config.effectiveTargetIdentifierCase() != TargetIdentifierCase.AUTO
+                || postgresFamily(target);
+    }
+
+    /**
+     * Maps a source table name to the physical target name the sync itself creates: the
+     * project's mapping plus target case policy, including Oracle-family folding of bare
+     * names under AUTO. Passing this to {@link #retargetTables} with quoteAll keeps DDL tasks
+     * addressing the exact object the write path uses.
+     */
+    private static java.util.function.UnaryOperator<String> targetTableMapper(
+            SyncConfig config, DatabaseConfig target) {
+        return source -> {
+            String mapped = config.targetTableName(source);
+            if (mapped != null && target != null && oracleFamily(target)
+                    && config.effectiveTargetIdentifierCase() == TargetIdentifierCase.AUTO) {
+                mapped = mapped.toUpperCase(Locale.ROOT);
+            }
+            return mapped;
+        };
     }
 
     /**
@@ -815,7 +857,10 @@ public class CdcDdlTaskService {
             String identifierQuote = com.qqmu.jync.util.JdbcUtil.identifierQuote(connection);
             String statement = targetize(sql, executionSchema(target, connection),
                     identifierQuote);
-            statement = retargetTables(statement, config::targetTableName, identifierQuote);
+            statement = retargetTables(statement, targetTableMapper(config, target),
+                    identifierQuote, true);
+            statement = retargetAlterColumns(statement, config, target, identifierQuote,
+                    backslash);
             new DdlExecutor(connection).executeIdempotentCreate(statement);
             entry.setTargetDdlSql(statement);
             entry.setDdlExecuted(true);
@@ -853,6 +898,117 @@ public class CdcDdlTaskService {
             log.warn("Auto-apply of CDC DDL for project {} failed; leaving the task"
                     + " pending: {}", entry.getProjectId(), e.toString());
         }
+    }
+
+    /**
+     * Rewrites column identifiers in simple ALTER TABLE clauses into the project's target
+     * case policy, quoted for the target connection. Only the leading identifier positions
+     * of ADD/DROP/MODIFY/ALTER/CHANGE/RENAME COLUMN are touched; expressions, defaults and
+     * unrecognized clauses are left exactly as written. Without this, an unquoted source
+     * column on a case-converted target (for example PG UPPER creating "NEW_COL") landed as
+     * a differently-cased column the write path never addressed.
+     */
+    static String retargetAlterColumns(String sql, SyncConfig config,
+                                       DatabaseConfig target, String identifierQuote,
+                                       boolean backslashEscapes) {
+        if (sql == null || config == null || target == null) {
+            return sql;
+        }
+        String statement = CdcDdlStatements.stripLeadingNoise(sql).trim();
+        java.util.regex.Matcher head = java.util.regex.Pattern
+                .compile("(?is)^(\\s*ALTER\\s+TABLE\\s+(?:IF\\s+(?:NOT\\s+)?EXISTS\\s+)?"
+                        + "(?:" + IDENT + ")(?:\\s*\\.\\s*(?:" + IDENT + "))?\\s+)(.+)$")
+                .matcher(statement);
+        if (!head.matches()) {
+            return sql;
+        }
+        List<String> clauses = splitAlterClauses(head.group(2).trim(), backslashEscapes);
+        if (clauses.isEmpty()) {
+            return sql;
+        }
+        List<String> rewritten = new ArrayList<>(clauses.size());
+        boolean changed = false;
+        for (String clause : clauses) {
+            String converted = retargetAlterClause(clause, config, target, identifierQuote);
+            if (converted == null) {
+                return sql;
+            }
+            if (!converted.equals(clause)) {
+                changed = true;
+            }
+            rewritten.add(converted);
+        }
+        return changed ? head.group(1) + String.join(", ", rewritten) : sql;
+    }
+
+    /** One ALTER clause; null when the clause shape is not one this rewriter understands. */
+    private static String retargetAlterClause(String clause, SyncConfig config,
+                                              DatabaseConfig target, String identifierQuote) {
+        java.util.regex.Matcher add = java.util.regex.Pattern
+                .compile("(?is)^(\\s*(?:ADD|DROP|MODIFY|ALTER)\\s+(?:COLUMN\\s+)?)("
+                        + IDENT + ")(.*)$")
+                .matcher(clause);
+        if (add.matches()) {
+            String token = unquoteIdentifier(add.group(2));
+            String upper = token.toUpperCase(Locale.ROOT);
+            if ("INDEX".equals(upper) || "KEY".equals(upper) || "UNIQUE".equals(upper)
+                    || "PRIMARY".equals(upper) || "FULLTEXT".equals(upper)
+                    || "SPATIAL".equals(upper) || "CONSTRAINT".equals(upper)
+                    || "FOREIGN".equals(upper) || "CHECK".equals(upper)
+                    || "PARTITION".equals(upper)) {
+                return clause;
+            }
+            if (clause.trim().toUpperCase(Locale.ROOT).startsWith("MODIFY")
+                    && add.group(3).trim().startsWith("(")) {
+                return null;
+            }
+            return add.group(1) + targetColumnIdentifier(token, config, target,
+                    identifierQuote) + add.group(3);
+        }
+        java.util.regex.Matcher change = java.util.regex.Pattern
+                .compile("(?is)^(\\s*CHANGE\\s+(?:COLUMN\\s+)?)(" + IDENT + ")(\\s+)("
+                        + IDENT + ")(.*)$")
+                .matcher(clause);
+        if (change.matches()) {
+            return change.group(1)
+                    + targetColumnIdentifier(unquoteIdentifier(change.group(2)), config,
+                            target, identifierQuote)
+                    + change.group(3)
+                    + targetColumnIdentifier(unquoteIdentifier(change.group(4)), config,
+                            target, identifierQuote)
+                    + change.group(5);
+        }
+        java.util.regex.Matcher rename = java.util.regex.Pattern
+                .compile("(?is)^(\\s*RENAME\\s+COLUMN\\s+)(" + IDENT
+                        + ")(\\s+TO\\s+)(" + IDENT + ")(.*)$")
+                .matcher(clause);
+        if (rename.matches()) {
+            return rename.group(1)
+                    + targetColumnIdentifier(unquoteIdentifier(rename.group(2)), config,
+                            target, identifierQuote)
+                    + rename.group(3)
+                    + targetColumnIdentifier(unquoteIdentifier(rename.group(4)), config,
+                            target, identifierQuote)
+                    + rename.group(5);
+        }
+        return null;
+    }
+
+    private static String targetColumnIdentifier(String sourceName, SyncConfig config,
+                                                 DatabaseConfig target, String identifierQuote) {
+        TargetIdentifierCase mode = config.effectiveTargetIdentifierCase();
+        String name = mode.apply(sourceName);
+        if (mode == TargetIdentifierCase.AUTO) {
+            // Oracle / Dameng / YashanDB fold bare identifiers to upper case by default;
+            // explicit KEEP/UPPER/LOWER modes already disabled that folding in the dialect.
+            DatabaseType type = target.effectiveType();
+            DatabaseType.DialectFamily family = type == null
+                    ? target.resolvedFamily() : type.getFamily();
+            if (family == DatabaseType.DialectFamily.ORACLE) {
+                name = name.toUpperCase(Locale.ROOT);
+            }
+        }
+        return com.qqmu.jync.util.JdbcUtil.quotedIdentifier(identifierQuote, name);
     }
 
     /**
@@ -978,8 +1134,13 @@ public class CdcDdlTaskService {
             statement = targetize(statement, executionSchema(target, connection),
                     identifierQuote);
             if (targetConfig != null) {
-                statement = retargetTables(statement, targetConfig::targetTableName,
-                        identifierQuote);
+                statement = retargetTables(statement,
+                        targetTableMapper(targetConfig, target), identifierQuote, true);
+                if (rewriteAlterColumns(targetConfig, target)
+                        && isAutoAddNullableColumn(statement, backslashEscapes)) {
+                    statement = retargetAlterColumns(statement, targetConfig, target,
+                            identifierQuote, backslashEscapes);
+                }
             }
             if (dropStatement) {
                 // Oracle/DM/YashanDB have no DROP ... IF EXISTS: strip it and rely on the
@@ -1507,6 +1668,18 @@ public class CdcDdlTaskService {
     static String retargetTables(String sql,
                                  java.util.function.UnaryOperator<String> mapping,
                                  String identifierQuote) {
+        return retargetTables(sql, mapping, identifierQuote, false);
+    }
+
+    /**
+     * @param quoteAll when true every table reference is rendered with the target quote even
+     *                 if its spelling is unchanged; production DDL tasks use it so the
+     *                 physical name (including Oracle AUTO uppercase folding) is quoted
+     *                 exactly like the sync's own statements
+     */
+    static String retargetTables(String sql,
+                                 java.util.function.UnaryOperator<String> mapping,
+                                 String identifierQuote, boolean quoteAll) {
         if (sql == null || mapping == null) {
             return sql;
         }
@@ -1515,13 +1688,15 @@ public class CdcDdlTaskService {
                 .compile("(?is)^(\\s*DROP\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?)(.+)$")
                 .matcher(statement);
         if (drop.matches()) {
-            return drop.group(1) + mapTableList(drop.group(2), mapping, identifierQuote);
+            return drop.group(1) + mapTableList(drop.group(2), mapping, identifierQuote,
+                    quoteAll);
         }
         java.util.regex.Matcher rename = java.util.regex.Pattern
                 .compile("(?is)^(\\s*RENAME\\s+TABLE\\s+)(.+)$")
                 .matcher(statement);
         if (rename.matches()) {
-            return rename.group(1) + mapRenamePairs(rename.group(2), mapping, identifierQuote);
+            return rename.group(1) + mapRenamePairs(rename.group(2), mapping, identifierQuote,
+                    quoteAll);
         }
         java.util.regex.Matcher single = java.util.regex.Pattern
                 .compile("(?is)^(\\s*" + SINGLE_TABLE_HEAD + ")(.+)$")
@@ -1529,13 +1704,14 @@ public class CdcDdlTaskService {
         if (!single.matches()) {
             return sql;
         }
-        return single.group(1) + mapLeadingTable(single.group(2), mapping, identifierQuote);
+        return single.group(1) + mapLeadingTable(single.group(2), mapping, identifierQuote,
+                quoteAll);
     }
 
     /** Maps the table reference at the start of {@code text}, keeping the rest untouched. */
     private static String mapLeadingTable(String text,
                                           java.util.function.UnaryOperator<String> mapping,
-                                          String identifierQuote) {
+                                          String identifierQuote, boolean quoteAll) {
         java.util.regex.Matcher matcher = java.util.regex.Pattern
                 .compile("(?is)^(\\s*)((?:" + IDENT + "\\s*\\.\\s*)?)(" + IDENT + ")(.*)$")
                 .matcher(text);
@@ -1543,17 +1719,17 @@ public class CdcDdlTaskService {
             return text;
         }
         return matcher.group(1) + matcher.group(2)
-                + mappedIdentifier(matcher.group(3), mapping, identifierQuote)
+                + mappedIdentifier(matcher.group(3), mapping, identifierQuote, quoteAll)
                 + matcher.group(4);
     }
 
     /** Maps every table reference of a {@code DROP TABLE} list, one by one. */
     private static String mapTableList(String list,
                                        java.util.function.UnaryOperator<String> mapping,
-                                       String identifierQuote) {
+                                       String identifierQuote, boolean quoteAll) {
         List<String> items = splitTopLevel(list);
         for (int i = 0; i < items.size(); i++) {
-            items.set(i, mapLeadingTable(items.get(i), mapping, identifierQuote));
+            items.set(i, mapLeadingTable(items.get(i), mapping, identifierQuote, quoteAll));
         }
         return String.join(",", items);
     }
@@ -1561,7 +1737,7 @@ public class CdcDdlTaskService {
     /** Maps both sides of every {@code old TO new} pair of a RENAME TABLE statement. */
     private static String mapRenamePairs(String list,
                                          java.util.function.UnaryOperator<String> mapping,
-                                         String identifierQuote) {
+                                         String identifierQuote, boolean quoteAll) {
         List<String> pairs = splitTopLevel(list);
         for (int i = 0; i < pairs.size(); i++) {
             java.util.regex.Matcher pair = java.util.regex.Pattern
@@ -1573,9 +1749,11 @@ public class CdcDdlTaskService {
                 continue;
             }
             pairs.set(i, pair.group(1)
-                    + mapQualifiedRef(pair.group(2) + pair.group(3), mapping, identifierQuote)
+                    + mapQualifiedRef(pair.group(2) + pair.group(3), mapping, identifierQuote,
+                            quoteAll)
                     + pair.group(4)
-                    + mapQualifiedRef(pair.group(5) + pair.group(6), mapping, identifierQuote)
+                    + mapQualifiedRef(pair.group(5) + pair.group(6), mapping, identifierQuote,
+                            quoteAll)
                     + pair.group(7));
         }
         return String.join(",", pairs);
@@ -1584,7 +1762,7 @@ public class CdcDdlTaskService {
     /** Maps the name part of one (optionally schema-qualified) table reference. */
     private static String mapQualifiedRef(String ref,
                                           java.util.function.UnaryOperator<String> mapping,
-                                          String identifierQuote) {
+                                          String identifierQuote, boolean quoteAll) {
         java.util.regex.Matcher matcher = java.util.regex.Pattern
                 .compile("(?is)^(\\s*)((?:" + IDENT + "\\s*\\.\\s*)?)(" + IDENT + ")(\\s*)$")
                 .matcher(ref);
@@ -1592,19 +1770,55 @@ public class CdcDdlTaskService {
             return ref;
         }
         return matcher.group(1) + matcher.group(2)
-                + mappedIdentifier(matcher.group(3), mapping, identifierQuote)
+                + mappedIdentifier(matcher.group(3), mapping, identifierQuote, quoteAll)
                 + matcher.group(4);
     }
 
     private static String mappedIdentifier(String raw,
                                            java.util.function.UnaryOperator<String> mapping,
-                                           String identifierQuote) {
+                                           String identifierQuote, boolean quoteAll) {
         String name = unquoteIdentifier(raw);
         String mapped = mapping.apply(name);
-        if (mapped == null || mapped.isBlank() || mapped.equalsIgnoreCase(name)) {
+        // Compare exact spelling: the project's case policy can map "orders" to "ORDERS"
+        // (or back), and treating that as "unchanged" would leave the DDL addressing the
+        // old spelling instead of the converted target table.
+        if (mapped == null || mapped.isBlank()) {
             return raw;
         }
+        if (mapped.equals(name) && !quoteAll) {
+            return requoteIfTargetStyleDiffers(raw, name, identifierQuote);
+        }
         return com.qqmu.jync.util.JdbcUtil.quotedIdentifier(identifierQuote, mapped.trim());
+    }
+
+    /**
+     * A source statement may quote a table with its own product's delimiter (MySQL backticks,
+     * SQL Server brackets, ANSI double quotes). Running that verbatim on another product's
+     * target fails even when the name itself is unchanged, so rewrite the delimiters while
+     * keeping an unquoted source name untouched (Oracle/DM default folding depends on it).
+     */
+    private static String requoteIfTargetStyleDiffers(String raw, String name,
+                                                      String identifierQuote) {
+        if (raw == null || identifierQuote == null || identifierQuote.isEmpty()
+                || raw.length() < 2) {
+            return raw;
+        }
+        char first = raw.charAt(0);
+        char last = raw.charAt(raw.length() - 1);
+        String sourceQuote;
+        if (first == '`' && last == '`') {
+            sourceQuote = "`";
+        } else if (first == '"' && last == '"') {
+            sourceQuote = "\"";
+        } else if (first == '[' && last == ']') {
+            sourceQuote = "[";
+        } else {
+            return raw;
+        }
+        if (sourceQuote.equals(identifierQuote)) {
+            return raw;
+        }
+        return com.qqmu.jync.util.JdbcUtil.quotedIdentifier(identifierQuote, name);
     }
 
     /**

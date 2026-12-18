@@ -7,7 +7,7 @@
   已成功 / 执行失败 / 已跳过。失败行直接给出原因，并链到任务与其运行历史。
 */-->
 <div th:fragment="card" class="card" id="wf-run-card"
-     th:attr="data-refresh-url=${selectedRun != null}
+     th:attr="data-refresh-url=${selectedRun != null and selectedRun.statusOrDefault.name() == 'RUNNING'}
                ? @{/etl/workflows/runs/{id}/card(id=${selectedRun.id})} : null">
     <div class="card-head">
         <h2><svg class="ico"><use href="#activity"/></svg>
@@ -126,6 +126,15 @@
                             <a class="btn-icon" th:if="${nr.etlRunId != null}"
                                th:href="@{/etl/runs/{id}(id=${nr.etlRunId})}"
                                th:title="#{wf.run.id}"><svg class="ico"><use href="#clock-history"/></svg></a>
+                            <form method="post" style="display:inline"
+                                  th:if="${wfNodeRerunAllowed and selectedRun != null}"
+                                  th:action="@{/etl/workflows/{id}/runs/{runId}/rerun-node/{nodeRunId}(id=${wfMonitorId},runId=${selectedRun.id},nodeRunId=${nr.id})}"
+                                  th:attr="data-confirm=#{wf.node.rerunConfirm}">
+                                <button type="submit" class="btn-icon"
+                                        th:title="#{wf.node.rerunTip}">
+                                    <svg class="ico"><use href="#arrow-repeat"/></svg>
+                                </button>
+                            </form>
                         </div>
                     </td>
                 </tr>

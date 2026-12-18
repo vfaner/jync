@@ -416,11 +416,11 @@ class ProjectDetailModeGatingViewTest {
 
     @Test
     @WithMockUser(roles = "ADMIN")
-    void anOracleFamilyTargetOffersTheIdentifierCaseSwitch() throws Exception {
+    void aJdbcTargetOffersTheIdentifierCaseSelect() throws Exception {
         stubProject(SyncTargetKind.JDBC, CaptureStrategy.POLLING, false);
         stubTargetType(DatabaseType.DM);
 
-        assertThat(renderDetail()).contains("name=\"preserveTargetIdentifierCase\"");
+        assertThat(renderDetail()).contains("name=\"targetIdentifierCase\"");
     }
 
     @Test
@@ -470,11 +470,12 @@ class ProjectDetailModeGatingViewTest {
 
     @Test
     @WithMockUser(roles = "ADMIN")
-    void aNonOracleTargetDoesNotOfferTheIdentifierCaseSwitch() throws Exception {
+    void aMysqlTargetAlsoOffersTheIdentifierCaseSelect() throws Exception {
         stubProject(SyncTargetKind.JDBC, CaptureStrategy.POLLING, false);
         stubTargetType(DatabaseType.MYSQL);
 
-        assertThat(renderDetail()).doesNotContain("preserveTargetIdentifierCase");
+        assertThat(renderDetail()).contains("name=\"targetIdentifierCase\"")
+                .doesNotContain("preserveTargetIdentifierCase");
     }
 
     private void stubTargetType(DatabaseType type) {

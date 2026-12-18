@@ -36,6 +36,15 @@
   var taskNames = {};
   var taskKinds = {};
   var taskSourceIds = {};
+  var dirty = false;
+  var dirtyBadge = document.getElementById('wf-dirty-badge');
+  var undoBtn = document.getElementById('wf-undo');
+  var redoBtn = document.getElementById('wf-redo');
+  var cycleWarn = document.getElementById('wf-cycle-warn');
+  var searchInput = document.getElementById('wf-node-search');
+  var searchStatus = document.getElementById('wf-search-status');
+  var minimap = document.getElementById('wf-minimap');
+  var minimapSvg = document.getElementById('wf-minimap-svg');
 
   var taskScheduled = {};
   var retryInput = document.getElementById('wf-node-retry');
@@ -64,6 +73,21 @@
   var scriptConn = document.getElementById('wf-node-script-conn');
   var scriptSql = document.getElementById('wf-node-script-sql');
   var scriptSourceWarning = document.getElementById('wf-script-source-warning');
+  var scriptHint = document.getElementById('wf-script-hint');
+  var queryHint = document.getElementById('wf-query-hint');
+  var configQueryOutput = document.getElementById('wf-config-query-output');
+  var queryOutputInput = document.getElementById('wf-node-query-output');
+  var configWait = document.getElementById('wf-config-wait');
+  var waitSecondsInput = document.getElementById('wf-node-wait-seconds');
+  var httpExpectStatus = document.getElementById('wf-node-http-expect-status');
+  var httpExtractName = document.getElementById('wf-node-http-extract-name');
+  var httpExtractPath = document.getElementById('wf-node-http-extract-path');
+  var httpAssertPath = document.getElementById('wf-node-http-assert-path');
+  var httpAssertValue = document.getElementById('wf-node-http-assert-value');
+  var httpTestBtn = document.getElementById('wf-http-test');
+  var httpTestResult = document.getElementById('wf-http-test-result');
+  var notifyFormat = document.getElementById('wf-node-notify-format');
+  var exprStatus = document.getElementById('wf-node-expr-status');
   var scriptConnPicker = null;
   var httpMethod = document.getElementById('wf-node-http-method');
   var httpUrl = document.getElementById('wf-node-http-url');
@@ -95,11 +119,19 @@
       scriptConnectionId: node.scriptConnectionId != null
         ? String(node.scriptConnectionId) : '',
       scriptSql: node.scriptSql || '',
+      queryOutputName: node.queryOutputName || 'value',
+      delaySeconds: node.delaySeconds != null ? String(node.delaySeconds) : '5',
       httpMethod: node.httpMethod || 'POST',
       httpUrl: node.httpUrl || '',
       httpBody: node.httpBody || '',
+      httpExpectStatus: node.httpExpectStatus || '',
+      httpExtractName: node.httpExtractName || '',
+      httpExtractPath: node.httpExtractPath || '',
+      httpAssertPath: node.httpAssertPath || '',
+      httpAssertValue: node.httpAssertValue || '',
       httpHeadersSet: node.httpHeadersSet === true,
       notifyMessage: node.notifyMessage || '',
+      notifyFormat: node.notifyFormat || 'AUTO',
       // 服务端只说「有没有」，不给密文；undefined 的 notifyWebhookUrl 保存时原样保留。
       notifyWebhookSet: node.notifyWebhookSet === true
     });
@@ -125,11 +157,98 @@
     return n > 10 ? 10 : n;
   }
 
+  /** Marks the editor as having unsaved changes; the badge and beforeunload use it. */
+  function markDirty() {
+    if (dirty) return;
+    dirty = true;
+    if (dirtyBadge) dirtyBadge.hidden = false;
+  }
+
+  function clearDirty() {
+    dirty = false;
+    if (dirtyBadge) dirtyBadge.hidden = true;
+  }
+
+  /** Undo/redo snapshots hold the graph (nodes + edges); canvas pan/zoom is not history. */
+  var history = [];
+  var historyPos = -1;
+  var historyTimer = null;
+
+  function snapshotGraph() {
+    return JSON.stringify({ nodes: nodes, edges: edges });
+  }
+
+  function updateHistoryButtons() {
+    if (undoBtn) undoBtn.disabled = historyPos <= 0;
+    if (redoBtn) redoBtn.disabled = historyPos < 0 || historyPos >= history.length - 1;
+  }
+
+  function commitHistory() {
+    if (historyTimer) { clearTimeout(historyTimer); historyTimer = null; }
+    var snap = snapshotGraph();
+    if (historyPos >= 0 && history[historyPos] === snap) {
+      updateHistoryButtons();
+      return;
+    }
+    history = history.slice(0, historyPos + 1);
+    history.push(snap);
+    historyPos = history.length - 1;
+    if (history.length > 50) {
+      history.shift();
+      historyPos -= 1;
+    }
+    updateHistoryButtons();
+  }
+
+  function scheduleHistory() {
+    if (historyTimer) clearTimeout(historyTimer);
+    historyTimer = setTimeout(function () { historyTimer = null; commitHistory(); }, 350);
+  }
+
+  function restoreHistory(index) {
+    if (index < 0 || index >= history.length) return;
+    if (historyTimer) { clearTimeout(historyTimer); historyTimer = null; }
+    historyPos = index;
+    var parsed = JSON.parse(history[index]);
+    nodes = parsed.nodes || [];
+    edges = parsed.edges || [];
+    selected = null;
+    pendingFrom = null;
+    disarm();
+    closeNodeConfig();
+    closeEdgeConfig();
+    hideNodeMenu();
+    hideEdgeMenu();
+    render();
+    updateHistoryButtons();
+    markDirty();
+  }
+
+  function undo() {
+    if (historyTimer) { clearTimeout(historyTimer); historyTimer = null; }
+    if (historyPos > 0) restoreHistory(historyPos - 1);
+  }
+
+  function redo() {
+    if (historyTimer) { clearTimeout(historyTimer); historyTimer = null; }
+    if (historyPos < history.length - 1) restoreHistory(historyPos + 1);
+  }
+
+  function postHeaders() {
+    var headers = { 'Content-Type': 'application/json' };
+    var token = document.querySelector('meta[name="_csrf"]');
+    var header = document.querySelector('meta[name="_csrf_header"]');
+    if (token && header) headers[header.content] = token.content;
+    return headers;
+  }
+
   /** Localized label of a built-in node kind; TASK falls back to its task name. */
   function kindLabel(kind) {
     var labels = window.wfLabels || {};
     if (kind === 'CONDITION') return labels.condition || 'Condition';
     if (kind === 'SCRIPT') return labels.script || 'Script';
+    if (kind === 'QUERY') return labels.query || 'Query';
+    if (kind === 'WAIT') return labels.wait || 'Wait';
     if (kind === 'HTTP') return labels.http || 'API / HTTP';
     if (kind === 'NOTIFY') return labels.notify || 'Notify';
     return labels.task || 'ETL';
@@ -181,6 +300,7 @@
     // Zooming while a link is armed changes the world-to-screen mapping; recompute the
     // preview from the last pointer position so it stays anchored to the output port.
     if (pendingFrom && linkLast) updatePreview(linkLast.x, linkLast.y);
+    renderMinimap();
   }
 
   function nodeEl(key) {
@@ -272,6 +392,8 @@
       ensurePreview();
       if (linkLast) updatePreview(linkLast.x, linkLast.y);
     }
+    updateCycleWarning();
+    renderMinimap();
   }
 
   function syncEdgeToolbar() {
@@ -295,8 +417,9 @@
       el.style.top = node.y + 'px';
       var kind = document.createElement('span');
       kind.className = 'badge ' + (node.kind === 'CONDITION' ? 'badge-warn'
-        : node.kind === 'SCRIPT' ? 'badge-mute'
-        : node.kind === 'NOTIFY' ? 'badge-info' : 'badge-brand');
+        : node.kind === 'SCRIPT' || node.kind === 'QUERY' ? 'badge-mute'
+        : node.kind === 'WAIT' || node.kind === 'NOTIFY' || node.kind === 'HTTP'
+          ? 'badge-info' : 'badge-brand');
       kind.textContent = node.kind && node.kind !== 'TASK'
         ? kindLabel(node.kind) : (taskKinds[node.taskId] || 'ETL');
       if (node.kind === 'TASK' || !node.kind) {
@@ -338,6 +461,9 @@
   function render() {
     renderNodes();
     drawEdges();
+    if (searchInput && searchInput.value.trim()) {
+      applySearch();
+    }
     var current = selectedNode();
     if (current && current.kind === 'SCRIPT') {
       updateScriptWarning(current);
@@ -568,20 +694,40 @@
     if (!configCard || !node) return;
     if (nodeNameInput) nodeNameInput.value = node.name || '';
     configCondition.hidden = node.kind !== 'CONDITION';
-    configScript.hidden = node.kind !== 'SCRIPT';
+    var sqlNode = node.kind === 'SCRIPT' || node.kind === 'QUERY';
+    configScript.hidden = !sqlNode;
+    configQueryOutput.hidden = node.kind !== 'QUERY';
+    if (scriptHint) scriptHint.hidden = node.kind !== 'SCRIPT';
+    if (queryHint) queryHint.hidden = node.kind !== 'QUERY';
+    if (configWait) configWait.hidden = node.kind !== 'WAIT';
     configHttp.hidden = node.kind !== 'HTTP';
     configNotify.hidden = node.kind !== 'NOTIFY';
     exprInput.value = node.conditionExpr || '';
+    var exprValue = node.conditionExpr || '';
+    if (exprStatus) exprStatus.hidden = true;
+    if (node.kind === 'CONDITION' && exprValue.trim()) validateConditionLive(exprValue.trim());
     scriptConn.value = node.scriptConnectionId || '';
     if (scriptConnPicker) scriptConnPicker.refresh();
     scriptSql.value = node.scriptSql || '';
+    if (queryOutputInput) queryOutputInput.value = node.queryOutputName || 'value';
+    if (waitSecondsInput) waitSecondsInput.value = node.delaySeconds || '5';
     updateScriptWarning(node);
     if (httpMethod) httpMethod.value = node.httpMethod || 'POST';
     if (httpUrl) httpUrl.value = node.httpUrl || '';
     if (httpHeaders) httpHeaders.value = node.httpHeaders !== undefined ? node.httpHeaders : '';
+    if (httpExpectStatus) httpExpectStatus.value = node.httpExpectStatus || '';
+    if (httpExtractName) httpExtractName.value = node.httpExtractName || '';
+    if (httpExtractPath) httpExtractPath.value = node.httpExtractPath || '';
+    if (httpAssertPath) httpAssertPath.value = node.httpAssertPath || '';
+    if (httpAssertValue) httpAssertValue.value = node.httpAssertValue || '';
     if (httpBody) httpBody.value = node.httpBody || '';
+    if (httpTestResult) {
+      httpTestResult.textContent = '';
+      httpTestResult.className = 'small muted';
+    }
     syncHttpHeaders(node);
     notifyMsg.value = node.notifyMessage || '';
+    if (notifyFormat) notifyFormat.value = node.notifyFormat || 'AUTO';
     syncNotifyUrl(node);
   }
 
@@ -689,7 +835,11 @@
 
   function setEdgeCondition(index, condition) {
     if (!edges[index]) return;
-    edges[index].condition = condition;
+    if (edges[index].condition !== condition) {
+      edges[index].condition = condition;
+      markDirty();
+      commitHistory();
+    }
     drawEdges();
     syncEdgeToolbar();
     if (isEdgeConfigOpen()) syncEdgeConfig();
@@ -698,6 +848,8 @@
   function deleteEdgeAt(index) {
     if (index < 0 || !edges[index]) return;
     edges.splice(index, 1);
+    markDirty();
+    commitHistory();
     closeEdgeConfig();
     hideEdgeMenu();
     select(null);
@@ -717,11 +869,13 @@
     if (httpHeadersClear) httpHeadersClear.hidden = !stored;
   }
 
-  function syncNotifyUrl(node) {
+  function syncNotifyUrl(node, keepValue) {
     if (!notifyUrl) return;
     var stored = !!(node && node.notifyWebhookSet && node.notifyWebhookUrl === undefined);
-    notifyUrl.value = node && node.notifyWebhookUrl !== undefined
-      ? node.notifyWebhookUrl : '';
+    if (!keepValue) {
+      notifyUrl.value = node && node.notifyWebhookUrl !== undefined
+        ? node.notifyWebhookUrl : '';
+    }
     notifyUrl.placeholder = stored
       ? ((window.wfLabels && window.wfLabels.webhookSetPlaceholder) || '')
       : notifyUrlBlankPlaceholder;
@@ -745,12 +899,12 @@
         ? nodes.filter(function (n) { return n.key === value.key; })[0] : null;
       // A condition is deterministic: hide the input and explain instead of showing a
       // disabled "0" that looks like a bug.
-      var isCondition = !!picked && picked.kind === 'CONDITION';
+      var fixedNode = !!picked && (picked.kind === 'CONDITION' || picked.kind === 'WAIT');
       var retryWrap = document.getElementById('wf-retry-wrap');
       var retryHint = document.getElementById('wf-retry-hint');
-      if (retryWrap) retryWrap.hidden = !picked || isCondition;
-      if (retryHint) retryHint.hidden = !isCondition;
-      retryInput.disabled = !picked || isCondition;
+      if (retryWrap) retryWrap.hidden = !picked || fixedNode;
+      if (retryHint) retryHint.hidden = !fixedNode;
+      retryInput.disabled = !picked || fixedNode;
       retryInput.value = picked ? String(picked.retry || 0) : '0';
     }
     if (isConfigOpen()) {
@@ -796,16 +950,23 @@
       var startY = event.clientY;
       var originX = node.x;
       var originY = node.y;
+      var moved = false;
       function move(ev) {
-        node.x = Math.round((originX + (ev.clientX - startX) / view.z) / 10) * 10;
-        node.y = Math.round((originY + (ev.clientY - startY) / view.z) / 10) * 10;
+        var nextX = Math.round((originX + (ev.clientX - startX) / view.z) / 10) * 10;
+        var nextY = Math.round((originY + (ev.clientY - startY) / view.z) / 10) * 10;
+        if (nextX === node.x && nextY === node.y) return;
+        node.x = nextX;
+        node.y = nextY;
         el.style.left = node.x + 'px';
         el.style.top = node.y + 'px';
+        moved = true;
+        markDirty();
         drawEdges();
       }
       function up() {
         document.removeEventListener('mousemove', move);
         document.removeEventListener('mouseup', up);
+        if (moved) commitHistory();
       }
       document.addEventListener('mousemove', move);
       document.addEventListener('mouseup', up);
@@ -827,6 +988,8 @@
       });
       if (!duplicate) {
         edges.push({ from: from, to: node.key, condition: edgeCondition });
+        markDirty();
+        commitHistory();
       }
       disarm();
       drawEdges();
@@ -1032,13 +1195,185 @@
     applyView();
   });
 
+  /** Scales and centers the view so every node is visible (used by the toolbar and auto layout). */
+  function fitView() {
+    if (!nodes.length) {
+      view = { x: 40, y: 30, z: 1 };
+      applyView();
+      return;
+    }
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    nodes.forEach(function (node) {
+      var el = nodeEl(node.key);
+      var h = el ? el.offsetHeight : 58;
+      minX = Math.min(minX, node.x);
+      minY = Math.min(minY, node.y);
+      maxX = Math.max(maxX, node.x + NODE_W);
+      maxY = Math.max(maxY, node.y + h);
+    });
+    var rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    var pad = 40;
+    var w = Math.max(1, maxX - minX);
+    var h = Math.max(1, maxY - minY);
+    var z = Math.min(1.3, Math.max(0.4,
+      Math.min((rect.width - pad * 2) / w, (rect.height - pad * 2) / h)));
+    view.z = z;
+    view.x = (rect.width - w * z) / 2 - minX * z;
+    view.y = (rect.height - h * z) / 2 - minY * z;
+    applyView();
+  }
+
+  /** Simple Kahn check; the server still owns the authoritative validation. */
+  function graphHasCycle() {
+    var indeg = {};
+    var adj = {};
+    var i;
+    for (i = 0; i < nodes.length; i++) {
+      indeg[nodes[i].key] = 0;
+      adj[nodes[i].key] = [];
+    }
+    for (i = 0; i < edges.length; i++) {
+      var from = edges[i].from, to = edges[i].to;
+      if (indeg[from] === undefined || indeg[to] === undefined) continue;
+      adj[from].push(to);
+      indeg[to] += 1;
+    }
+    var queue = [];
+    Object.keys(indeg).forEach(function (k) { if (indeg[k] === 0) queue.push(k); });
+    var visited = 0;
+    for (i = 0; i < queue.length; i++) {
+      visited++;
+      adj[queue[i]].forEach(function (next) {
+        indeg[next] -= 1;
+        if (indeg[next] === 0) queue.push(next);
+      });
+    }
+    return visited !== nodes.length;
+  }
+
+  function updateCycleWarning() {
+    if (!cycleWarn) return;
+    cycleWarn.hidden = !graphHasCycle();
+  }
+
+  function applySearch() {
+    if (!searchInput) return;
+    var q = searchInput.value.trim().toLowerCase();
+    var hits = [];
+    world.querySelectorAll('.wf-node').forEach(function (el) {
+      var key = el.getAttribute('data-key');
+      var node = nodes.filter(function (n) { return n.key === key; })[0];
+      var hay = node ? (nameOf(node) + ' ' + defaultNameOf(node) + ' '
+        + (node.kind || 'TASK')).toLowerCase() : '';
+      var hit = !!q && hay.indexOf(q) >= 0;
+      el.classList.toggle('is-search-hit', hit);
+      if (hit && node) hits.push(node);
+    });
+    if (searchStatus) {
+      searchStatus.hidden = !q;
+      if (q) {
+        searchStatus.textContent = hits.length
+          ? String(hits.length)
+          : (label('searchNoMatch') || '—');
+      }
+    }
+    return hits;
+  }
+
+  function centerNode(node) {
+    if (!node) return;
+    var el = nodeEl(node.key);
+    var h = el ? el.offsetHeight : 58;
+    var rect = canvas.getBoundingClientRect();
+    view.x = rect.width / 2 - (node.x + NODE_W / 2) * view.z;
+    view.y = rect.height / 2 - (node.y + h / 2) * view.z;
+    applyView();
+  }
+
+  function renderMinimap() {
+    if (!minimapSvg) return;
+    var rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    var vx = -view.x / view.z;
+    var vy = -view.y / view.z;
+    var vw = rect.width / view.z;
+    var vh = rect.height / view.z;
+    var minX = vx, minY = vy, maxX = vx + vw, maxY = vy + vh;
+    nodes.forEach(function (node) {
+      var el = nodeEl(node.key);
+      var h = el ? el.offsetHeight : 58;
+      minX = Math.min(minX, node.x);
+      minY = Math.min(minY, node.y);
+      maxX = Math.max(maxX, node.x + NODE_W);
+      maxY = Math.max(maxY, node.y + h);
+    });
+    var pad = 40;
+    minX -= pad; minY -= pad; maxX += pad; maxY += pad;
+    var W = 160, H = 100;
+    var scale = Math.min(W / Math.max(1, maxX - minX), H / Math.max(1, maxY - minY));
+    var ox = (W - (maxX - minX) * scale) / 2;
+    var oy = (H - (maxY - minY) * scale) / 2;
+    minimapSvg.__map = { minX: minX, minY: minY, scale: scale, ox: ox, oy: oy };
+    var ns = 'http://www.w3.org/2000/svg';
+    minimapSvg.innerHTML = '';
+    var vp = document.createElementNS(ns, 'rect');
+    vp.setAttribute('class', 'wf-minimap-viewport');
+    vp.setAttribute('x', (ox + (vx - minX) * scale).toFixed(1));
+    vp.setAttribute('y', (oy + (vy - minY) * scale).toFixed(1));
+    vp.setAttribute('width', Math.max(4, vw * scale).toFixed(1));
+    vp.setAttribute('height', Math.max(4, vh * scale).toFixed(1));
+    minimapSvg.appendChild(vp);
+    nodes.forEach(function (node) {
+      var el = nodeEl(node.key);
+      var h = el ? el.offsetHeight : 58;
+      var r = document.createElementNS(ns, 'rect');
+      r.setAttribute('class', 'wf-minimap-node'
+        + (selected && selected.type === 'node' && selected.key === node.key ? ' is-selected' : ''));
+      r.setAttribute('x', (ox + (node.x - minX) * scale).toFixed(1));
+      r.setAttribute('y', (oy + (node.y - minY) * scale).toFixed(1));
+      r.setAttribute('width', Math.max(3, NODE_W * scale).toFixed(1));
+      r.setAttribute('height', Math.max(2, h * scale).toFixed(1));
+      minimapSvg.appendChild(r);
+    });
+  }
+
+  // Live syntax check for the condition expression (server parser is authoritative).
+  var exprValidateTimer = null;
+  function validateConditionLive(expr) {
+    if (!exprStatus) return;
+    if (!expr || !expr.trim()) {
+      exprStatus.hidden = true;
+      return;
+    }
+    if (exprValidateTimer) clearTimeout(exprValidateTimer);
+    exprValidateTimer = setTimeout(function () {
+      exprValidateTimer = null;
+      fetch(window.wfConditionCheckUrl || '/etl/workflows/condition-check', {
+        method: 'POST', headers: postHeaders(), body: JSON.stringify({ expr: expr })
+      }).then(function (r) { return r.json(); }).then(function (b) {
+        var node = selectedNode();
+        if (!node || node.kind !== 'CONDITION' || exprInput.value.trim() !== expr) return;
+        exprStatus.hidden = false;
+        exprStatus.className = 'help ' + (b && b.ok ? 'wf-ok' : 'wf-bad');
+        exprStatus.textContent = (b && b.ok) ? label('condValid')
+          : ((b && b.error) || label('condInvalid'));
+      }).catch(function () { /* offline check is only a hint */ });
+    }, 350);
+  }
+
   // 节点失败重试次数：作用于当前选中的节点，范围 0–10，与服务端保存时的收敛一致。
   if (retryInput) {
     retryInput.addEventListener('change', function () {
       if (!selected || selected.type !== 'node') { return; }
       var node = nodes.filter(function (n) { return n.key === selected.key; })[0];
       if (!node) { return; }
-      node.retry = normalizeRetry(retryInput.value);
+      var nextRetry = normalizeRetry(retryInput.value);
+      if (node.retry !== nextRetry) {
+        node.retry = nextRetry;
+        markDirty();
+        commitHistory();
+      }
       retryInput.value = String(node.retry);
       var keep = selected;
       renderNodes();
@@ -1047,48 +1382,91 @@
   }
 
   // 节点设置写回当前选中的节点对象；保存时随整图 JSON 提交。
+  function touched() {
+    markDirty();
+    scheduleHistory();
+  }
   if (nodeNameInput) {
     nodeNameInput.addEventListener('input', function () {
       var node = selectedNode();
       if (!node) return;
       node.name = nodeNameInput.value;
       updateNodeTitle(node);
+      touched();
     });
   }
   if (exprInput) {
     exprInput.addEventListener('input', function () {
       var node = selectedNode();
-      if (node && node.kind === 'CONDITION') node.conditionExpr = exprInput.value;
+      if (node && node.kind === 'CONDITION') {
+        node.conditionExpr = exprInput.value;
+        touched();
+        validateConditionLive(exprInput.value.trim());
+      }
     });
     scriptConn.addEventListener('change', function () {
       var node = selectedNode();
-      if (node && node.kind === 'SCRIPT') {
+      if (node && (node.kind === 'SCRIPT' || node.kind === 'QUERY')) {
         node.scriptConnectionId = scriptConn.value;
         updateScriptWarning(node);
+        markDirty();
+        commitHistory();
       }
     });
     scriptSql.addEventListener('input', function () {
       var node = selectedNode();
-      if (node && node.kind === 'SCRIPT') node.scriptSql = scriptSql.value;
+      if (node && (node.kind === 'SCRIPT' || node.kind === 'QUERY')) {
+        node.scriptSql = scriptSql.value;
+        touched();
+      }
     });
+    if (queryOutputInput) {
+      queryOutputInput.addEventListener('input', function () {
+        var node = selectedNode();
+        if (node && node.kind === 'QUERY') {
+          node.queryOutputName = queryOutputInput.value;
+          touched();
+        }
+      });
+    }
+    if (waitSecondsInput) {
+      waitSecondsInput.addEventListener('input', function () {
+        var node = selectedNode();
+        if (node && node.kind === 'WAIT') {
+          node.delaySeconds = waitSecondsInput.value;
+          touched();
+        }
+      });
+    }
     if (httpMethod) {
       httpMethod.addEventListener('change', function () {
         var node = selectedNode();
-        if (node && node.kind === 'HTTP') node.httpMethod = httpMethod.value;
+        if (node && node.kind === 'HTTP') {
+          node.httpMethod = httpMethod.value;
+          markDirty();
+          commitHistory();
+        }
       });
       httpUrl.addEventListener('input', function () {
         var node = selectedNode();
-        if (node && node.kind === 'HTTP') node.httpUrl = httpUrl.value;
+        if (node && node.kind === 'HTTP') {
+          node.httpUrl = httpUrl.value;
+          touched();
+        }
       });
       httpBody.addEventListener('input', function () {
         var node = selectedNode();
-        if (node && node.kind === 'HTTP') node.httpBody = httpBody.value;
+        if (node && node.kind === 'HTTP') {
+          node.httpBody = httpBody.value;
+          touched();
+        }
       });
       httpHeaders.addEventListener('input', function () {
         var node = selectedNode();
         if (node && node.kind === 'HTTP') {
           node.httpHeaders = httpHeaders.value;
           syncHttpHeaders(node);
+          touched();
         }
       });
       httpHeadersClear.addEventListener('click', function () {
@@ -1097,20 +1475,100 @@
           node.httpHeaders = '';
           node.httpHeadersSet = false;
           syncHttpHeaders(node);
+          markDirty();
+          commitHistory();
         }
       });
+      [[httpExpectStatus, 'httpExpectStatus'], [httpExtractName, 'httpExtractName'],
+       [httpExtractPath, 'httpExtractPath'], [httpAssertPath, 'httpAssertPath'],
+       [httpAssertValue, 'httpAssertValue']].forEach(function (pair) {
+        if (!pair[0]) return;
+        pair[0].addEventListener('input', function () {
+          var node = selectedNode();
+          if (node && node.kind === 'HTTP') {
+            node[pair[1]] = pair[0].value;
+            touched();
+          }
+        });
+      });
+      if (httpTestBtn) {
+        httpTestBtn.addEventListener('click', function () {
+          var node = selectedNode();
+          if (!node || node.kind !== 'HTTP') return;
+          var payload = {
+            kind: 'HTTP',
+            httpMethod: httpMethod.value,
+            httpUrl: httpUrl.value,
+            httpHeaders: httpHeaders.value,
+            httpBody: httpBody.value,
+            httpExpectStatus: httpExpectStatus ? httpExpectStatus.value : '',
+            httpExtractName: httpExtractName ? httpExtractName.value : '',
+            httpExtractPath: httpExtractPath ? httpExtractPath.value : '',
+            httpAssertPath: httpAssertPath ? httpAssertPath.value : '',
+            httpAssertValue: httpAssertValue ? httpAssertValue.value : ''
+          };
+          if (!httpHeaders.value.trim() && node.httpHeadersSet
+              && node.httpHeaders === undefined) {
+            toast(label('httpTestStoredHeaders') || 'Stored headers are not sent in a test');
+          }
+          var labelOld = httpTestBtn.textContent;
+          httpTestBtn.disabled = true;
+          httpTestBtn.textContent = label('httpTesting') || '…';
+          if (httpTestResult) {
+            httpTestResult.className = 'small muted';
+            httpTestResult.textContent = label('httpTesting') || '…';
+          }
+          fetch(window.wfHttpTestUrl || '/etl/workflows/http-test', {
+            method: 'POST', headers: postHeaders(), body: JSON.stringify(payload)
+          }).then(function (r) {
+            return r.json().then(function (b) { return { status: r.status, body: b }; });
+          }).then(function (res) {
+            var b = res.body || {};
+            if (!b.ok) {
+              if (httpTestResult) {
+                httpTestResult.className = 'small wf-bad';
+                httpTestResult.textContent = '✗ ' + (b.error || ('HTTP ' + res.status));
+              }
+              return;
+            }
+            var vars = b.outputVars || {};
+            var varNames = Object.keys(vars);
+            var text = '✓ HTTP ' + b.status + ' · ' + b.elapsedMs + ' ms';
+            if (varNames.length) {
+              text += ' · ' + varNames.map(function (k) { return k + '=' + vars[k]; }).join(', ');
+            }
+            if (httpTestResult) {
+              httpTestResult.className = 'small wf-ok';
+              httpTestResult.textContent = text;
+            }
+          }).catch(function (err) {
+            if (httpTestResult) {
+              httpTestResult.className = 'small wf-bad';
+              httpTestResult.textContent = '✗ ' + String(err && err.message ? err.message : err);
+            }
+          }).then(function () {
+            httpTestBtn.disabled = false;
+            httpTestBtn.textContent = labelOld;
+          });
+        });
+      }
     }
     notifyMsg.addEventListener('input', function () {
       var node = selectedNode();
-      if (node && node.kind === 'NOTIFY') node.notifyMessage = notifyMsg.value;
+      if (node && node.kind === 'NOTIFY') {
+        node.notifyMessage = notifyMsg.value;
+        touched();
+      }
     });
     notifyUrl.addEventListener('input', function () {
       var node = selectedNode();
       if (node && node.kind === 'NOTIFY') {
         // 一旦动过输入框，值就以输入为准（清空文本 = 清除已存地址）；没动过保持
-        // undefined，保存时服务端沿用已存密文。
+        // undefined，保存时服务端沿用已存密文。keepValue=true：不要回写输入框，
+        // 否则光标会被重置到末尾。
         node.notifyWebhookUrl = notifyUrl.value;
-        syncNotifyUrl(node);
+        syncNotifyUrl(node, true);
+        touched();
       }
     });
     notifyUrlClear.addEventListener('click', function () {
@@ -1119,10 +1577,21 @@
         node.notifyWebhookUrl = '';
         node.notifyWebhookSet = false;
         syncNotifyUrl(node);
+        markDirty();
+        commitHistory();
       }
     });
+    if (notifyFormat) {
+      notifyFormat.addEventListener('change', function () {
+        var node = selectedNode();
+        if (node && node.kind === 'NOTIFY') {
+          node.notifyFormat = notifyFormat.value;
+          markDirty();
+          commitHistory();
+        }
+      });
+    }
   }
-
   if (editSelectedBtn) {
     editSelectedBtn.addEventListener('click', function () {
       var node = selectedNode();
@@ -1217,7 +1686,11 @@
     btn.addEventListener('click', function () {
       var value = btn.getAttribute('data-condition');
       if (selected && selected.type === 'edge' && edges[selected.index]) {
-        edges[selected.index].condition = value;
+        if (edges[selected.index].condition !== value) {
+          edges[selected.index].condition = value;
+          markDirty();
+          commitHistory();
+        }
         drawEdges();
       } else {
         edgeCondition = value;
@@ -1287,6 +1760,9 @@
       }
     });
     render();
+    fitView();
+    markDirty();
+    commitHistory();
   }
 
   /**
@@ -1348,11 +1824,19 @@
       conditionExpr: src.conditionExpr || '',
       scriptConnectionId: src.scriptConnectionId || '',
       scriptSql: src.scriptSql || '',
+      queryOutputName: src.queryOutputName || 'value',
+      delaySeconds: src.delaySeconds || '5',
       httpMethod: src.httpMethod || 'POST',
       httpUrl: src.httpUrl || '',
       httpBody: src.httpBody || '',
+      httpExpectStatus: src.httpExpectStatus || '',
+      httpExtractName: src.httpExtractName || '',
+      httpExtractPath: src.httpExtractPath || '',
+      httpAssertPath: src.httpAssertPath || '',
+      httpAssertValue: src.httpAssertValue || '',
       httpHeadersSet: false,
-      notifyMessage: src.notifyMessage || ''
+      notifyMessage: src.notifyMessage || '',
+      notifyFormat: src.notifyFormat || 'AUTO'
     };
     // Text the user just typed (not stored ciphertext) is part of the visible node
     // settings and belongs on the copy too; only server-held secrets stay behind.
@@ -1363,6 +1847,8 @@
       copy.notifyWebhookUrl = src.notifyWebhookUrl;
     }
     nodes.push(copy);
+    markDirty();
+    commitHistory();
     render();
     select({ type: 'node', key: copy.key });
     // 密文不下发浏览器，副本拿不到自定义 Webhook/请求头：不说一声用户会以为带过来了。
@@ -1387,8 +1873,12 @@
       return;
     }
     if (isConfigOpen() || isEdgeConfigOpen()) return;
+    var target = event.target || {};
+    var tag = target.tagName || '';
     if ((event.key === 'Delete' || event.key === 'Backspace')
-        && event.target.tagName !== 'INPUT' && event.target.tagName !== 'TEXTAREA') {
+        && !event.ctrlKey && !event.metaKey && !event.altKey
+        && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT'
+        && !target.isContentEditable) {
       deleteSelected();
     }
   });
@@ -1407,9 +1897,13 @@
       edges = edges.filter(function (edge) {
         return edge.from !== key && edge.to !== key;
       });
+      markDirty();
+      commitHistory();
       render();
     } else {
       edges.splice(selected.index, 1);
+      markDirty();
+      commitHistory();
       drawEdges();
     }
     select(null);
@@ -1442,6 +1936,15 @@
     var builtinKind = event.dataTransfer.getData('text/wf-kind');
     if (!taskId && !builtinKind) return;
     event.preventDefault();
+    if (taskId) {
+      var already = nodes.some(function (n) {
+        return (!n.kind || n.kind === 'TASK') && String(n.taskId) === String(taskId);
+      });
+      if (already) {
+        toast(label('duplicateTaskExists'));
+        return;
+      }
+    }
     // Dropping a new node is a fresh operation: an armed link must not survive the
     // re-render (its armed port element is rebuilt, so the state would be invisible).
     disarm();
@@ -1462,11 +1965,19 @@
         conditionExpr: builtinKind === 'CONDITION' ? 'rowsWritten > 0' : '',
         scriptConnectionId: '',
         scriptSql: '',
+        queryOutputName: 'value',
+        delaySeconds: builtinKind === 'WAIT' ? '5' : '',
         httpMethod: 'POST',
         httpUrl: '',
         httpBody: '',
+        httpExpectStatus: '',
+        httpExtractName: '',
+        httpExtractPath: '',
+        httpAssertPath: '',
+        httpAssertValue: '',
         httpHeadersSet: false,
-        notifyMessage: ''
+        notifyMessage: '',
+        notifyFormat: 'AUTO'
       });
     } else {
       nodes.push({
@@ -1480,18 +1991,34 @@
         conditionExpr: '',
         scriptConnectionId: '',
         scriptSql: '',
+        queryOutputName: 'value',
+        delaySeconds: '',
         httpMethod: 'POST',
         httpUrl: '',
         httpBody: '',
+        httpExpectStatus: '',
+        httpExtractName: '',
+        httpExtractPath: '',
+        httpAssertPath: '',
+        httpAssertValue: '',
         httpHeadersSet: false,
-        notifyMessage: ''
+        notifyMessage: '',
+        notifyFormat: 'AUTO'
       });
     }
+    markDirty();
+    commitHistory();
     render();
   });
 
   var saveBtn = document.getElementById('wf-save');
   var saveInFlight = false;
+
+  function numberOrNull(value) {
+    if (value === '' || value == null) return null;
+    var n = parseInt(value, 10);
+    return isNaN(n) ? null : n;
+  }
 
   function uiText(key) {
     if (window.JyncUI && window.JyncUI.t) {
@@ -1530,6 +2057,7 @@
       description: document.getElementById('wf-description').value,
       cronExpression: document.getElementById('wf-cron').value,
       enabled: document.getElementById('wf-enabled').checked,
+      concurrencyPolicy: (document.getElementById('wf-concurrency') || {}).value || 'SKIP',
       clearNodeSchedules: clearSchedules,
       nodes: nodes.map(function (node) {
         var kind = node.kind || 'TASK';
@@ -1539,17 +2067,26 @@
           out.taskId = Number(node.taskId);
         } else if (kind === 'CONDITION') {
           out.conditionExpr = node.conditionExpr || '';
-        } else if (kind === 'SCRIPT') {
+        } else if (kind === 'SCRIPT' || kind === 'QUERY') {
           out.scriptConnectionId = node.scriptConnectionId
             ? Number(node.scriptConnectionId) : null;
           out.scriptSql = node.scriptSql || '';
+          if (kind === 'QUERY') out.queryOutputName = node.queryOutputName || 'value';
+        } else if (kind === 'WAIT') {
+          out.delaySeconds = numberOrNull(node.delaySeconds);
         } else if (kind === 'HTTP') {
           out.httpMethod = node.httpMethod || 'POST';
           out.httpUrl = node.httpUrl || '';
           out.httpBody = node.httpBody || '';
           out.httpHeaders = node.httpHeaders === undefined ? null : node.httpHeaders;
+          out.httpExpectStatus = node.httpExpectStatus || '';
+          out.httpExtractName = node.httpExtractName || '';
+          out.httpExtractPath = node.httpExtractPath || '';
+          out.httpAssertPath = node.httpAssertPath || '';
+          out.httpAssertValue = node.httpAssertValue || '';
         } else if (kind === 'NOTIFY') {
           out.notifyMessage = node.notifyMessage || '';
+          out.notifyFormat = node.notifyFormat || 'AUTO';
           // null = 保留服务端已存密文；'' = 清除；文本 = 重新设置。
           out.notifyWebhookUrl = node.notifyWebhookUrl === undefined
             ? null : node.notifyWebhookUrl;
@@ -1587,6 +2124,7 @@
           showSaveError(uiText('error.unexpected'));
           return;
         }
+        clearDirty();
         window.location.href = saveUrl.substring(0, saveUrl.length - '/save'.length)
           + '/' + body.id + '/edit';
       });
@@ -1628,8 +2166,85 @@
     submitWorkflowSave(clearSchedules);
   });
 
+  ['wf-name', 'wf-description', 'wf-cron', 'wf-enabled', 'wf-clear-schedules',
+    'wf-concurrency'].forEach(function (id) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('input', markDirty);
+    el.addEventListener('change', markDirty);
+  });
+  window.addEventListener('beforeunload', function (event) {
+    if (!dirty) return undefined;
+    event.preventDefault();
+    event.returnValue = label('unsavedWarn') || '';
+    return event.returnValue;
+  });
+
+  var fitViewBtn = document.getElementById('wf-fit-view');
+  if (fitViewBtn) fitViewBtn.addEventListener('click', fitView);
+  if (undoBtn) undoBtn.addEventListener('click', undo);
+  if (redoBtn) redoBtn.addEventListener('click', redo);
+  if (searchInput) {
+    searchInput.addEventListener('input', applySearch);
+    searchInput.addEventListener('keydown', function (event) {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      var hits = applySearch();
+      if (hits && hits.length) {
+        var first = hits[0];
+        centerNode(first);
+        select({ type: 'node', key: first.key });
+      }
+    });
+  }
+  if (minimap && minimapSvg) {
+    minimap.addEventListener('mousedown', function (event) {
+      event.stopPropagation();
+      function jump(ev) {
+        var map = minimapSvg.__map;
+        if (!map) return;
+        var r = minimapSvg.getBoundingClientRect();
+        var x = ((ev.clientX - r.left) / Math.max(1, r.width)) * 160;
+        var y = ((ev.clientY - r.top) / Math.max(1, r.height)) * 100;
+        var worldX = (x - map.ox) / map.scale + map.minX;
+        var worldY = (y - map.oy) / map.scale + map.minY;
+        var rect = canvas.getBoundingClientRect();
+        view.x = rect.width / 2 - worldX * view.z;
+        view.y = rect.height / 2 - worldY * view.z;
+        applyView();
+      }
+      jump(event);
+      function move(ev) { jump(ev); }
+      function up() {
+        document.removeEventListener('mousemove', move);
+        document.removeEventListener('mouseup', up);
+      }
+      document.addEventListener('mousemove', move);
+      document.addEventListener('mouseup', up);
+    });
+  }
+  document.addEventListener('keydown', function (event) {
+    var target = event.target || {};
+    var tag = target.tagName || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+        || target.isContentEditable) {
+      return;
+    }
+    if (!(event.ctrlKey || event.metaKey)) return;
+    var key = String(event.key || '').toLowerCase();
+    if (key === 'z') {
+      event.preventDefault();
+      if (event.shiftKey) redo(); else undo();
+    } else if (key === 'y') {
+      event.preventDefault();
+      redo();
+    }
+  });
   scriptConnPicker = enhanceScriptConnPicker(scriptConn);
   applyView();
   syncEdgeToolbar();
   render();
+  commitHistory();
+  updateCycleWarning();
+  renderMinimap();
 })();

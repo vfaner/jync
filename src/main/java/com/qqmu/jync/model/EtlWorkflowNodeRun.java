@@ -76,4 +76,8 @@ public class EtlWorkflowNodeRun {
 
     @Column(name = "etl_run_id")
     private Long etlRunId;
+
+    /** Built-in node output variables as a small JSON object, e.g. {"value":"42"}. */
+    @Column(name = "output_vars", length = 4000)
+    private String outputVars;
 }

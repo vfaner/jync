@@ -34,6 +34,11 @@ public class PostgresDialect extends AbstractSqlDialect {
         return DatabaseType.DialectFamily.POSTGRES;
     }
 
+    @Override
+    public boolean quotedIdentifiersCaseSensitive() {
+        return true;
+    }
+
     /**
      * Whether this product keeps the PG-only types (interval, network types, xml and the
      * built-in array types) as native columns. Only products whose connection URL is

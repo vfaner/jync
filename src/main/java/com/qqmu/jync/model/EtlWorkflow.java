@@ -4,12 +4,17 @@ import java.time.Instant;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import lombok.Getter;
 import lombok.Setter;
@@ -46,6 +51,19 @@ public class EtlWorkflow {
     @Column(nullable = false)
     private Boolean enabled = false;
 
+    /** Scheduled trigger behavior while the workflow already has a RUNNING run. */
+    @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "concurrency_policy", length = 16)
+    private EtlWorkflowConcurrencyPolicy concurrencyPolicy = EtlWorkflowConcurrencyPolicy.SKIP;
+
+    /** One pending scheduled firing remembered while QUEUE is active. */
+    @Column(name = "queued_at")
+    private Instant queuedAt;
+
+    @Column(name = "queued_trigger", length = 16)
+    private String queuedTrigger;
+
     @Column(name = "owner_username", length = 64)
     private String ownerUsername;
 
@@ -54,6 +72,10 @@ public class EtlWorkflow {
 
     @Column(name = "updated_at")
     private Instant updatedAt;
+
+    public EtlWorkflowConcurrencyPolicy concurrencyPolicyOrDefault() {
+        return concurrencyPolicy == null ? EtlWorkflowConcurrencyPolicy.SKIP : concurrencyPolicy;
+    }
 
     @PrePersist
     void onCreate() {

@@ -31,6 +31,23 @@
             <a class="btn btn-ghost btn-sm" th:href="@{/etl/workflows/{id}/export(id=${workflow.id})}">
                 <svg class="ico"><use href="#download"/></svg><span th:text="#{wf.export}">Export</span>
             </a>
+            <form method="post" style="display:inline"
+                  th:action="@{/etl/workflows/{id}/duplicate(id=${workflow.id})}">
+                <button type="submit" class="btn btn-ghost btn-sm"
+                        th:title="#{wf.duplicateWorkflowHint}">
+                    <svg class="ico"><use href="#box-arrow-in-down-left"/></svg>
+                    <span th:text="#{wf.duplicateWorkflow}">Duplicate</span>
+                </button>
+            </form>
+            <form method="post" style="display:inline"
+                  th:action="@{/etl/workflows/{id}/toggle(id=${workflow.id})}">
+                <input type="hidden" name="enabled" th:value="${!workflow.enabled}">
+                <button type="submit" class="btn btn-ghost btn-sm"
+                        th:title="${workflow.enabled} ? #{wf.disable} : #{wf.enable}">
+                    <svg class="ico"><use href="#toggles"/></svg>
+                    <span th:text="${workflow.enabled} ? #{wf.disable} : #{wf.enable}">Toggle</span>
+                </button>
+            </form>
             <a class="btn btn-ghost btn-sm" th:href="@{/etl/workflows}">
                 <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{wf.back}">Back</span>
             </a>
@@ -117,7 +134,7 @@
 </div>
 </th:block>
 <th:block th:fragment="scripts" th:remove="tag">
-<script th:if="${selectedRun != null}">
+<script th:if="${selectedRun != null and selectedRun.statusOrDefault.name() == 'RUNNING'}">
     (function () {
         if (window.JyncUI && window.JyncUI.bindCardRefresh) {
             window.JyncUI.bindCardRefresh('wf-run-card', null);

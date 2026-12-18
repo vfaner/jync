@@ -130,7 +130,9 @@ public final class TargetTableVerifier {
                 new String[] {"TABLE"})) {
             while (rs.next()) {
                 String reported = rs.getString("TABLE_NAME");
-                if (reported != null && reported.equalsIgnoreCase(tableName)) {
+                if (reported != null && (preserveCase
+                        ? reported.equals(tableName)
+                        : reported.equalsIgnoreCase(tableName))) {
                     return true;
                 }
             }

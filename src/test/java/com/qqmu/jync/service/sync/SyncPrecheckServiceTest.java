@@ -205,6 +205,25 @@ class SyncPrecheckServiceTest {
     }
 
     @Test
+    void reportsColumnsThatCollideAfterTargetCaseConversion() throws Exception {
+        SyncConfig config = cdcConfig(CaptureStrategy.POLLING);
+        config.setTargetIdentifierCase(com.qqmu.jync.model.TargetIdentifierCase.UPPER);
+        TableMeta table = new TableMeta();
+        table.setName("ORDERS");
+        table.setColumns(List.of(column("id", Types.INTEGER, "INTEGER"),
+                column("ID", Types.INTEGER, "INTEGER")));
+        table.setPrimaryKeys(List.of("id"));
+        table.setApproximateRowCount(10L);
+        PrecheckReport report = cdcProject(config, table, CdcProbeResult.of(List.of()));
+
+        PrecheckReport.Check conflict = check(report, "structure.column-conflict");
+        assertThat(conflict).isNotNull();
+        assertThat(conflict.severity()).isEqualTo(PrecheckReport.Severity.ERROR);
+        assertThat(conflict.detail()).contains("id").contains("ID");
+        assertThat(report.passed()).isFalse();
+    }
+
+    @Test
     void reportsMissingTargetTableAsErrorWhenStructureSyncOff() throws Exception {
         SyncConfig config = config(false);
         context(config);
@@ -275,6 +294,30 @@ class SyncPrecheckServiceTest {
         assertThat(check(report, "target.table.missing")).isNotNull();
         assertThat(check(report, "target.table.missing").severity())
                 .isEqualTo(PrecheckReport.Severity.WARN);
+    }
+
+    @Test
+    void reportsAnExistingTargetTableThatDiffersOnlyByCase() throws Exception {
+        SyncConfig config = config(true);
+        config.setTargetIdentifierCase(com.qqmu.jync.model.TargetIdentifierCase.LOWER);
+        context(config);
+        when(ctx.getTargetDialect().quotedIdentifiersCaseSensitive()).thenReturn(true);
+        when(ctx.getTargetDialect().resolveTargetIdentifier("orders")).thenReturn("orders");
+        when(ctx.getTargetReader().listTableNames(targetConn, SCHEMA))
+                .thenReturn(List.of("ORDERS"));
+        TableMeta table = orders(column("ID", Types.INTEGER, "INTEGER"),
+                column("UPDATED_AT", Types.TIMESTAMP, "TIMESTAMP"));
+        DatabaseMeta meta = sourceWith(table);
+        when(syncEngine.readSourceMetadata(sourceConn, ctx, false)).thenReturn(meta);
+        stubNoStructureEvents(meta, config);
+
+        PrecheckReport report = service().precheck(PROJECT_ID);
+
+        PrecheckReport.Check conflict = check(report, "target.table.caseConflict");
+        assertThat(conflict).isNotNull();
+        assertThat(conflict.severity()).isEqualTo(PrecheckReport.Severity.ERROR);
+        assertThat(conflict.detail()).contains("ORDERS").contains("orders");
+        assertThat(report.passed()).isFalse();
     }
 
     @Test

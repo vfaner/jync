@@ -38,6 +38,8 @@ public class SyncConfigForm {
     private boolean autoSyncNewTables;
     private boolean cdcAutoAddColumns;
     private boolean preserveTargetIdentifierCase;
+    /** Target table/column/index identifier case policy (AUTO/KEEP/UPPER/LOWER). */
+    private String targetIdentifierCase;
 
     private Long pollIntervalMs;
     private String cronExpression;

@@ -842,4 +842,127 @@ class EtlWorkflowRunnerTest {
         run.setStatus(EtlWorkflowRunStatus.RUNNING);
         return run;
     }
+
+    @Test
+    void aWaitNodeSleepsThenSucceeds() {
+        EtlWorkflowNode wait = builtin(1L, EtlWorkflowNodeKind.WAIT, null);
+        wait.setDelaySeconds(1);
+        graph(List.of(wait), List.of());
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
+        assertThat(nodeRunStore.get(0).getDetail()).isEqualTo("wf.node.wait.result:1");
+    }
+
+    @Test
+    void aQueryOutputFeedsTheNextHttpNodeContext() throws Exception {
+        EtlWorkflowNode query = builtin(1L, EtlWorkflowNodeKind.QUERY, null);
+        query.setNodeName("query-node");
+        query.setScriptConnectionId(5L);
+        query.setScriptSql("SELECT 42");
+        query.setQueryOutputName("value");
+        EtlWorkflowNode http = builtin(2L, EtlWorkflowNodeKind.HTTP, null);
+        http.setHttpMethod("POST");
+        http.setHttpUrl("https://example.com/cb");
+        graph(List.of(query, http), List.of(edge(1L, 2L)));
+        EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
+        when(actions.runQuery(org.mockito.ArgumentMatchers.eq(query),
+                anyLong(), any(),
+                org.mockito.ArgumentMatchers.nullable(EtlConnectionProvider.class)))
+                .thenReturn(new EtlWorkflowNodeActions.QueryResult("42",
+                        Map.of("status", "OK", "total", "3", "MODE", "READY"), 7));
+        java.util.concurrent.atomic.AtomicReference<Map<String, String>> ctx =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        when(actions.runHttp(org.mockito.ArgumentMatchers.eq(http), anyLong(), any(),
+                org.mockito.ArgumentMatchers.anyMap())).thenAnswer(invocation -> {
+                    ctx.set(invocation.getArgument(3));
+                    return new EtlWorkflowNodeActions.HttpResult(200, 3,
+                            Map.of("result", "ok"));
+                });
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                runner, "nodeActions", actions);
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
+        assertThat(ctx.get())
+                .containsEntry("workflow", "wf")
+                .containsEntry("run", "1")
+                .containsEntry("status", "SUCCESS")
+                .containsEntry("predecessorStatus", "SUCCESS")
+                .containsEntry("node", "query-node")
+                .containsEntry("var.value", "42")
+                .containsEntry("var.status", "OK")
+                .containsEntry("var.total", "3")
+                .containsEntry("var.MODE", "READY")
+                // Case-folded alias lets conditions write var.mode even when the label is MODE.
+                .containsEntry("var.mode", "READY");
+        EtlWorkflowNodeRun httpRow = nodeRunStore.stream()
+                .filter(nr -> nr.getNodeId().equals(2L)).findFirst().orElseThrow();
+        assertThat(httpRow.getOutputVars()).contains("\"result\":\"ok\"");
+    }
+
+    @Test
+    void aFailureBranchNotifyReceivesFailedNodeAndError() {
+        EtlWorkflowNode task = node(1L, 10L);
+        EtlWorkflowNode notify = builtin(2L, EtlWorkflowNodeKind.NOTIFY, null);
+        notify.setNotifyMessage("failed");
+        graph(List.of(task, notify),
+                List.of(edge(1L, 2L, com.qqmu.jync.model.EtlWorkflowEdgeCondition.FAILURE)));
+        com.qqmu.jync.model.EtlTask etlTask = new com.qqmu.jync.model.EtlTask();
+        etlTask.setId(10L);
+        etlTask.setName("load-orders");
+        when(tasks.findById(10L)).thenReturn(Optional.of(etlTask));
+        when(taskService.execute(anyLong(), any()))
+                .thenReturn(EtlRunResult.failure(0, 0, EtlRunResult.Side.TARGET, "boom"));
+        EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
+        java.util.concurrent.atomic.AtomicReference<Map<String, String>> ctx =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        org.mockito.Mockito.doAnswer(invocation -> {
+            ctx.set(invocation.getArgument(1));
+            return null;
+        }).when(actions).runNotify(org.mockito.ArgumentMatchers.eq(notify),
+                org.mockito.ArgumentMatchers.anyMap());
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                runner, "nodeActions", actions);
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.FAILED);
+        assertThat(ctx.get())
+                .containsEntry("status", "FAILED")
+                .containsEntry("predecessorStatus", "FAILED")
+                .containsEntry("node", "load-orders")
+                .containsEntry("error", "boom");
+    }
+
+    @Test
+    void rerunFromANodeReusesUnrelatedSuccessBranches() {
+        graph(List.of(node(1L, 10L), node(2L, 20L), node(3L, 30L)),
+                List.of(edge(1L, 2L)));
+        when(taskService.execute(anyLong(), any())).thenAnswer(invocation -> {
+            executionOrder.add(invocation.getArgument(0));
+            return EtlRunResult.success(1, 1);
+        });
+        EtlWorkflowRun first = runner.start(workflow(), "MANUAL");
+        EtlWorkflowNodeRun firstNodeRun = nodeRunStore.stream()
+                .filter(nr -> nr.getRunId().equals(first.getId())
+                        && nr.getTaskId().equals(10L))
+                .findFirst().orElseThrow();
+        executionOrder.clear();
+
+        EtlWorkflowRun second = runner.rerunFrom(workflow(), first.getId(),
+                firstNodeRun.getId());
+
+        assertThat(second.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
+        assertThat(executionOrder).containsExactlyInAnyOrder(10L, 20L);
+        EtlWorkflowNodeRun reused = nodeRunStore.stream()
+                .filter(nr -> nr.getRunId().equals(second.getId())
+                        && nr.getTaskId().equals(30L))
+                .findFirst().orElseThrow();
+        assertThat(reused.getStatus()).isEqualTo(EtlWorkflowNodeStatus.SUCCESS);
+        assertThat(reused.getDetail()).isEqualTo("wf.node.reused:" + first.getId());
+    }
+
 }

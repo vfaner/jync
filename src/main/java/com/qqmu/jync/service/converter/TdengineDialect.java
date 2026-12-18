@@ -1,6 +1,7 @@
 package com.qqmu.jync.service.converter;
 
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.model.TargetIdentifierCase;
 
 /**
  * TDengine read-only dialect: backtick identifiers and {@code LIMIT / OFFSET} paging.
@@ -13,6 +14,14 @@ public class TdengineDialect extends PollingSourceDialect {
 
     public TdengineDialect() {
         super(DatabaseType.TDENGINE, '`', true);
+    }
+
+    @Override
+    public SqlDialect withTargetIdentifierCase(TargetIdentifierCase identifierCase) {
+        TdengineDialect copy = new TdengineDialect();
+        copy.targetIdentifierCase = identifierCase == null
+                ? TargetIdentifierCase.AUTO : identifierCase;
+        return copy;
     }
 
     @Override

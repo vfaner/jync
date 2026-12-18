@@ -488,10 +488,12 @@ public class SequenceAlignmentService {
                 targetTable);
         String sourceSeq;
         String targetSeq;
+        String targetColumn = ctx.getConfig() == null
+                ? column : ctx.getConfig().targetColumnName(column);
         try {
             sourceSeq = lookupSequence(sourceConn, sourceQualified, column,
                     ref.schema(), sourceName);
-            targetSeq = lookupSequence(targetConn, targetQualified, column,
+            targetSeq = lookupSequence(targetConn, targetQualified, targetColumn,
                     ctx.getTargetSchema(), targetTable);
         } catch (SQLException e) {
             failedProblem(problems, ref, column, e);

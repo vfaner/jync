@@ -516,7 +516,7 @@ public class DataSyncService {
             String select = columns.stream()
                     .map(column -> {
                         String quoted = dialect.quoteIdentifier(column);
-                        String cast = castTypes == null ? null : castTypes.get(column);
+                        String cast = castTypeFor(castTypes, column);
                         return cast == null ? quoted
                                 : "CAST(" + quoted + " AS " + cast + ") AS " + quoted;
                     })
@@ -533,6 +533,28 @@ public class DataSyncService {
         }
         return "CREATE UNLOGGED TABLE " + stage + " AS SELECT " + columnList + " FROM "
                 + target + " WITH NO DATA";
+    }
+
+    /**
+     * SQL Server's sys.columns reports the physical target column spelling (after any case
+     * policy), while source metadata carries the source spelling. Match the cast type
+     * case-insensitively so a case-converted identity column is still CAST away.
+     */
+    private static String castTypeFor(java.util.Map<String, String> castTypes,
+                                      String column) {
+        if (castTypes == null || castTypes.isEmpty() || column == null) {
+            return null;
+        }
+        String direct = castTypes.get(column);
+        if (direct != null) {
+            return direct;
+        }
+        for (java.util.Map.Entry<String, String> entry : castTypes.entrySet()) {
+            if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(column)) {
+                return entry.getValue();
+            }
+        }
+        return null;
     }
 
     /**
@@ -2329,12 +2351,14 @@ public class DataSyncService {
         Object bound = cursor;
         if (cursor instanceof Timestamp) {
             int scale = targetCursorScale(targetConn, ctx.projectId(), ctx.getTargetSchema(),
-                    ctx.getConfig().targetTableName(table.getName()), strategy.getColumn(),
+                    ctx.getConfig().targetTableName(table.getName()),
+                    ctx.getConfig().targetColumnName(strategy.getColumn()),
                     mysqlFamily(ctx), targetDbId(ctx));
             bound = truncateToScale((Timestamp) cursor, scale);
         } else if (cursor instanceof LocalDateTime) {
             int scale = targetCursorScale(targetConn, ctx.projectId(), ctx.getTargetSchema(),
-                    ctx.getConfig().targetTableName(table.getName()), strategy.getColumn(),
+                    ctx.getConfig().targetTableName(table.getName()),
+                    ctx.getConfig().targetColumnName(strategy.getColumn()),
                     mysqlFamily(ctx), targetDbId(ctx));
             bound = truncateToScale((LocalDateTime) cursor, scale);
         }
@@ -8678,8 +8702,11 @@ public class DataSyncService {
                     && !sqlServerIdentityBelow(targetConn, qualified, maxId)) {
                 return;
             }
+            String targetColumn = ctx.getConfig() == null
+                    ? identityColumn.getName()
+                    : ctx.getConfig().targetColumnName(identityColumn.getName());
             String sql = family == DatabaseType.DialectFamily.POSTGRES
-                    ? postgresIdentityReseedSql(qualified, identityColumn.getName(), maxId)
+                    ? postgresIdentityReseedSql(qualified, targetColumn, maxId)
                     : sqlServerIdentityReseedSql(qualified, maxId);
             try (Statement statement = targetConn.createStatement()) {
                 statement.execute(sql);

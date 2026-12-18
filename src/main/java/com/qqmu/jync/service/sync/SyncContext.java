@@ -164,11 +164,51 @@ public class SyncContext {
     }
 
     /**
-     * Whether target object names keep the source spelling (Oracle/DM option). Catalog
-     * lookups that otherwise fold to upper case must use the name verbatim when this is on.
+     * Whether target object names must be matched exactly in the catalog: either the dialect
+     * preserves the source spelling on demand (Oracle/DM/YashanDB options) or it quotes every
+     * identifier case-sensitively (PostgreSQL and derivatives). Catalog lookups that
+     * otherwise fold to upper case must use the name verbatim when this is on.
      */
     public boolean targetPreservesIdentifierCase() {
-        return targetDialect != null && targetDialect.preservesIdentifierCase();
+        return targetDialect != null
+                && (targetDialect.preservesIdentifierCase()
+                        || targetDialect.quotedIdentifiersCaseSensitive());
+    }
+
+    /**
+     * Whether two target spellings differing only by case can be two distinct physical
+     * tables, so an existing case variant must never be silently joined by a new CREATE.
+     * Oracle-family products and PostgreSQL quote every identifier case-sensitively; MySQL
+     * and SQL Server are left out because their case folding depends on server settings.
+     */
+    public boolean targetQuotedIdentifiersCaseSensitive() {
+        return targetDialect != null
+                && (targetDialect.quotedIdentifiersCaseSensitive()
+                        || resolveTargetFamily() == DatabaseType.DialectFamily.ORACLE);
+    }
+
+    /**
+     * Key used to compare a target table name with the target catalog's table listing.
+     * Case-sensitive targets keep the exact physical spelling; products that fold names
+     * (MySQL, SQL Server default collation, Oracle default folding) compare upper-cased.
+     */
+    public String targetTableKey(String targetTableName) {
+        String resolved = targetDialect == null
+                ? targetTableName : targetDialect.resolveTargetIdentifier(targetTableName);
+        return existingTargetTableKey(resolved);
+    }
+
+    /**
+     * Key for a table name as returned by the target catalog. The name is already the
+     * physical spelling, so it must not pass through bare-name folding again (which would
+     * conflate a quoted lower-case "orders" with the uppercase "ORDERS" on Oracle).
+     */
+    public String existingTargetTableKey(String listedTableName) {
+        if (listedTableName == null) {
+            return null;
+        }
+        return targetQuotedIdentifiersCaseSensitive()
+                ? listedTableName : listedTableName.toUpperCase(java.util.Locale.ROOT);
     }
 
     /**

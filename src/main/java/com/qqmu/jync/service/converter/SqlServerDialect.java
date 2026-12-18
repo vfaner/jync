@@ -141,7 +141,7 @@ public class SqlServerDialect extends AbstractSqlDialect {
     }
 
     @Override
-    public String quoteIdentifier(String name) {
+    protected String quoteIdentifierWithCase(String name, boolean applyCasePolicy) {
         if (name == null) {
             return null;
         }
@@ -150,9 +150,10 @@ public class SqlServerDialect extends AbstractSqlDialect {
         if (isSafelyWrapped(name, '[', ']')) {
             return name;
         }
+        String base = applyCasePolicy ? targetIdentifierCase.apply(name) : name;
         // Inside brackets only ] needs escaping (doubled); [ is literal there. Stripping
         // brackets instead would silently rename an identifier that contains one.
-        return "[" + name.replace("]", "]]") + "]";
+        return "[" + base.replace("]", "]]") + "]";
     }
 
     @Override
@@ -338,9 +339,12 @@ public class SqlServerDialect extends AbstractSqlDialect {
                                        String comment) {
         String schemaName = schema == null || schema.isBlank() ? "dbo" : schema;
         String schemaLiteral = sqlServerLiteral(schemaName);
-        String tableLiteral = sqlServerLiteral(table);
+        // sys.objects/sys.columns compare the physical object names; apply the target case
+        // policy so comments land on the table/column the sync actually created.
+        String tableLiteral = sqlServerLiteral(resolveTargetIdentifier(table));
         boolean columnLevel = column != null && !column.isBlank();
-        String columnLiteral = columnLevel ? sqlServerLiteral(column) : null;
+        String columnLiteral = columnLevel
+                ? sqlServerLiteral(resolveTargetIdentifier(column)) : null;
 
         StringBuilder exists = new StringBuilder(
                 "SELECT 1 FROM sys.extended_properties ep "

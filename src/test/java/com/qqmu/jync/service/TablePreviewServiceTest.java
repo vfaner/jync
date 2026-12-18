@@ -430,6 +430,25 @@ class TablePreviewServiceTest {
     }
 
     @Test
+    void targetPreviewPrefersTheExactCaseTableWhenCaseVariantsExist() throws SQLException {
+        try (Statement st = connection.createStatement()) {
+            st.execute("CREATE TABLE \"orders\" (\"id\" BIGINT PRIMARY KEY,"
+                    + " \"name\" VARCHAR(16))");
+            st.execute("INSERT INTO \"orders\" VALUES (1, 'lower')");
+            st.execute("CREATE TABLE \"ORDERS\" (\"ID\" BIGINT PRIMARY KEY,"
+                    + " \"NAME\" VARCHAR(16))");
+            st.execute("INSERT INTO \"ORDERS\" VALUES (2, 'upper')");
+        }
+        project.setSyncConfig("{\"targetIdentifierCase\":\"LOWER\"}");
+
+        TablePreview preview = service.preview(1L, "ORDERS", TablePreviewService.Side.TARGET);
+
+        assertThat(preview.table()).isEqualTo("orders");
+        assertThat(preview.columns()).containsExactly("id", "name");
+        assertThat(preview.rows()).containsExactly(List.of("1", "lower"));
+    }
+
+    @Test
     void rowCountComparesBothSidesAndReturnsTheirExactCounts() throws SQLException {
         createOrders(3);
         try (Statement st = connection.createStatement()) {

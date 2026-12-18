@@ -19,7 +19,9 @@ public enum EtlWorkflowNodeKind {
     TASK,
     CONDITION,
     SCRIPT,
+    QUERY,
     HTTP,
+    WAIT,
     NOTIFY;
 
     public static EtlWorkflowNodeKind parse(String value) {

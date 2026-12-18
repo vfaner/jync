@@ -59,6 +59,17 @@ public final class IdentifierPreflight {
     public static List<Violation> check(DatabaseType targetType, SqlDialect dialect,
                                         Collection<TableMeta> tables,
                                         UnaryOperator<String> targetTableName) {
+        return check(targetType, dialect, tables, targetTableName, null);
+    }
+
+    /**
+     * @param targetColumnName the same source-to-target column conversion the write path
+     *                         applies (case policy); null keeps the source spelling
+     */
+    public static List<Violation> check(DatabaseType targetType, SqlDialect dialect,
+                                        Collection<TableMeta> tables,
+                                        UnaryOperator<String> targetTableName,
+                                        UnaryOperator<String> targetColumnName) {
         int limit = limit(targetType, dialect);
         if (limit <= 0 || tables == null || tables.isEmpty()) {
             return List.of();
@@ -90,10 +101,15 @@ public final class IdentifierPreflight {
                 if (column == null || column.getName() == null) {
                     continue;
                 }
-                int columnLength = measure(column.getName(), bytes);
+                String targetColumn = targetColumnName == null
+                        ? column.getName() : targetColumnName.apply(column.getName());
+                if (targetColumn == null || targetColumn.isBlank()) {
+                    targetColumn = column.getName();
+                }
+                int columnLength = measure(targetColumn, bytes);
                 if (columnLength > limit) {
                     violations.add(new Violation(table.getName(), "Table '" + table.getName()
-                            + "': column '" + column.getName() + "' is " + columnLength + unit
+                            + "': column '" + targetColumn + "' is " + columnLength + unit
                             + "; " + targetType.name() + " allows at most " + limit));
                 }
             }
