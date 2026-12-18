@@ -336,6 +336,9 @@ public final class WorkflowCondition {
             }
             String name = ident.text().toLowerCase(Locale.ROOT);
             boolean variable = name.startsWith("var.");
+            if (variable && (name.length() <= 4 || name.endsWith("."))) {
+                throw new IllegalArgumentException("error.etl.workflow.condition.invalid");
+            }
             if (!variable && !METRICS.contains(name)) {
                 throw new IllegalArgumentException(
                         "error.etl.workflow.condition.metric:" + ident.text());

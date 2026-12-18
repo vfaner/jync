@@ -1158,12 +1158,16 @@ public class EtlWorkflowRunner {
                                 || definition.getQueryOutputName().isBlank()
                                 ? "value" : definition.getQueryOutputName().trim();
                         Map<String, String> vars = new LinkedHashMap<>();
-                        if (result.outputVars() != null) {
-                            vars.putAll(result.outputVars());
+                        Map<String, String> columns = result.outputVars();
+                        // Preserve a real result column that happens to share the alias name;
+                        // otherwise the alias goes first so the output budget keeps it even
+                        // for a very wide SELECT.
+                        if (columns == null || !columns.containsKey(outputName)) {
+                            vars.put(outputName, result.value());
                         }
-                        // Preserve a real result column that happens to share the alias
-                        // name; putIfAbsent keeps "SELECT status, value" from losing value.
-                        vars.putIfAbsent(outputName, result.value());
+                        if (columns != null) {
+                            vars.putAll(columns);
+                        }
                         nodeRun.setOutputVars(writeOutputVars(vars));
                         String preview = result.value() == null ? "" : result.value();
                         if (preview.length() > 80) {
@@ -1528,12 +1532,20 @@ public class EtlWorkflowRunner {
         int seconds = definition.getDelaySeconds() == null ? 1
                 : Math.max(1, Math.min(86_400, definition.getDelaySeconds()));
         long deadline = System.nanoTime() + seconds * 1_000_000_000L;
+        long lastSharedCheck = 0L;
         while (true) {
             if (guard.isLeaseLost(workflowKey(workflowId))) {
                 skip(nodeRun, "error.etl.workflow.leaseLost");
                 return;
             }
-            if (cancelled(nodeRun)) {
+            boolean localCancel = cancelRequested.contains(nodeRun.getRunId());
+            boolean sharedCancel = false;
+            long now = System.currentTimeMillis();
+            if (!localCancel && now - lastSharedCheck >= 1_000L) {
+                lastSharedCheck = now;
+                sharedCancel = runs.existsByIdAndCancelRequestedAtIsNotNull(nodeRun.getRunId());
+            }
+            if (localCancel || sharedCancel) {
                 skip(nodeRun, CANCEL_REASON);
                 return;
             }
@@ -1566,9 +1578,19 @@ public class EtlWorkflowRunner {
     private void startQueuedIfAny(Long workflowId) {
         try {
             EtlWorkflow workflow = workflows.findById(workflowId).orElse(null);
-            if (workflow == null || !Boolean.TRUE.equals(workflow.getEnabled())
-                    || workflow.concurrencyPolicyOrDefault() != EtlWorkflowConcurrencyPolicy.QUEUE
-                    || workflow.getQueuedAt() == null) {
+            if (workflow == null) {
+                return;
+            }
+            if (!Boolean.TRUE.equals(workflow.getEnabled())
+                    || workflow.concurrencyPolicyOrDefault() != EtlWorkflowConcurrencyPolicy.QUEUE) {
+                if (workflow.getQueuedAt() != null) {
+                    workflow.setQueuedAt(null);
+                    workflow.setQueuedTrigger(null);
+                    workflows.save(workflow);
+                }
+                return;
+            }
+            if (workflow.getQueuedAt() == null) {
                 return;
             }
             String trigger = workflow.getQueuedTrigger() == null

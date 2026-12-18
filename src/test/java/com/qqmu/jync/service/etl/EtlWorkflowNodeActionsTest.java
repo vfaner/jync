@@ -331,6 +331,8 @@ class EtlWorkflowNodeActionsTest {
                 .containsExactly("status", "STATUS_2", "status_2_2");
         assertThat(EtlWorkflowNodeActions.isReadOnlyQuery("SELECT 1; DELETE FROM t")).isFalse();
         assertThat(EtlWorkflowNodeActions.isReadOnlyQuery("SELECT 1;")).isTrue();
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery("SELECT 'a;b' FROM t")).isTrue();
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery("SELECT 1 /* ; */ FROM t")).isTrue();
     }
 
 }

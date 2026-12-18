@@ -300,7 +300,7 @@
     // Zooming while a link is armed changes the world-to-screen mapping; recompute the
     // preview from the last pointer position so it stays anchored to the output port.
     if (pendingFrom && linkLast) updatePreview(linkLast.x, linkLast.y);
-    renderMinimap();
+    scheduleMinimap();
   }
 
   function nodeEl(key) {
@@ -393,7 +393,7 @@
       if (linkLast) updatePreview(linkLast.x, linkLast.y);
     }
     updateCycleWarning();
-    renderMinimap();
+    scheduleMinimap();
   }
 
   function syncEdgeToolbar() {
@@ -1289,6 +1289,19 @@
     view.x = rect.width / 2 - (node.x + NODE_W / 2) * view.z;
     view.y = rect.height / 2 - (node.y + h / 2) * view.z;
     applyView();
+  }
+
+  var minimapFrame = 0;
+  function scheduleMinimap() {
+    if (!minimapSvg || minimapFrame) return;
+    if (typeof window.requestAnimationFrame !== 'function') {
+      renderMinimap();
+      return;
+    }
+    minimapFrame = window.requestAnimationFrame(function () {
+      minimapFrame = 0;
+      renderMinimap();
+    });
   }
 
   function renderMinimap() {
@@ -2224,6 +2237,7 @@
     });
   }
   document.addEventListener('keydown', function (event) {
+    if (isConfigOpen() || isEdgeConfigOpen()) return;
     var target = event.target || {};
     var tag = target.tagName || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'

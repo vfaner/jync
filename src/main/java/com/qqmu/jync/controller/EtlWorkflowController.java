@@ -686,8 +686,11 @@ public class EtlWorkflowController {
         model.addAttribute("wfMonitorId", workflowId);
         boolean canRerun = false;
         try {
+            // Reuse the cached graph's workflow row; polling the monitor every 5s must not
+            // add another metadata read for the rerun permission check.
             EtlWorkflow monitorWorkflow = workflowId == null ? null
-                    : service.findById(workflowId).orElse(null);
+                    : (snapshot != null ? snapshot.workflow()
+                            : service.findById(workflowId).orElse(null));
             canRerun = monitorWorkflow != null
                     && AccessGuard.current().canWrite()
                     && AccessGuard.current().canEdit(monitorWorkflow.getOwnerUsername())

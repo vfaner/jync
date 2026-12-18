@@ -281,25 +281,38 @@ public class EtlWorkflowNodeActions {
                     : "error.etl.workflow.http.requestInvalid:"
                             + detail.replaceAll("[\\r\\n]+", " ").trim());
         }
-        // Read at most 64 KiB: enough for assertions/extraction while keeping an arbitrarily
-        // large reply out of the JVM heap.
-        CompletableFuture<HttpResponse<InputStream>> future =
-                HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
+        // Only consume the response body when an assertion/extraction needs it. Most HTTP
+        // notifications need no body at all, and discarding it avoids buffering 64 KiB or
+        // blocking on a slow response stream when nothing reads it.
+        boolean needBody = needsResponseBody(node);
+        CompletableFuture<?> future = needBody
+                ? HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream())
+                : HTTP.sendAsync(request, HttpResponse.BodyHandlers.discarding());
         if (nodeRunId != null) {
             runningHttp.put(nodeRunId, future);
         }
         try {
-            HttpResponse<InputStream> response = future.get(
+            Object rawResponse = future.get(
                     httpTimeoutSeconds > 0 ? httpTimeoutSeconds + 5L : 60L,
                     TimeUnit.SECONDS);
             long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
-            String responseBody;
-            try (InputStream in = response.body()) {
-                responseBody = in == null ? "" : readBounded(in, HTTP_BODY_LIMIT);
-            } catch (IOException readFailure) {
-                throw new IllegalStateException("error.etl.workflow.http.disconnected");
+            int status;
+            String responseBody = "";
+            if (needBody) {
+                @SuppressWarnings("unchecked")
+                HttpResponse<InputStream> response =
+                        (HttpResponse<InputStream>) rawResponse;
+                status = response.statusCode();
+                try (InputStream in = response.body()) {
+                    responseBody = in == null ? "" : readBounded(in, HTTP_BODY_LIMIT);
+                } catch (IOException readFailure) {
+                    throw new IllegalStateException("error.etl.workflow.http.disconnected");
+                }
+            } else {
+                @SuppressWarnings("unchecked")
+                HttpResponse<Void> response = (HttpResponse<Void>) rawResponse;
+                status = response.statusCode();
             }
-            int status = response.statusCode();
             if (!expectedStatusMatches(status, node.getHttpExpectStatus())) {
                 throw new IllegalStateException("error.etl.workflow.http.failed:HTTP " + status);
             }
@@ -443,6 +456,16 @@ public class EtlWorkflowNodeActions {
 
     /** Sends a test request from the editor using the current (unsaved) node fields. */
     public HttpResult runHttpTest(EtlWorkflowNode node, String plainHeaders) {
+        String testUrl = node.getHttpUrl() == null ? "" : node.getHttpUrl().trim();
+        if (testUrl.length() > 2048) {
+            throw new IllegalArgumentException("error.etl.workflow.http.urlTooLong");
+        }
+        if (node.getHttpBody() != null && node.getHttpBody().length() > 100_000) {
+            throw new IllegalArgumentException("error.etl.workflow.http.bodyTooLong");
+        }
+        if (plainHeaders != null && plainHeaders.length() > 10_000) {
+            throw new IllegalArgumentException("error.etl.workflow.http.headersTooLong");
+        }
         EtlWorkflowNode copy = new EtlWorkflowNode();
         copy.setHttpMethod(node.getHttpMethod());
         copy.setHttpUrl(node.getHttpUrl());
@@ -491,9 +514,6 @@ public class EtlWorkflowNodeActions {
                 statement.setQueryTimeout(scriptTimeoutSeconds);
             }
             boolean autoCommit = connection.getAutoCommit();
-            if (autoCommit) {
-                connection.setAutoCommit(false);
-            }
             boolean readOnlyChanged = false;
             try {
                 if (!connection.isReadOnly()) {
@@ -503,6 +523,21 @@ public class EtlWorkflowNodeActions {
             } catch (SQLException | RuntimeException ignored) {
                 // Some drivers reject read-only mode; the SQL shape check still applies.
             }
+            if (autoCommit) {
+                try {
+                    connection.setAutoCommit(false);
+                } catch (SQLException e) {
+                    if (readOnlyChanged) {
+                        try {
+                            connection.setReadOnly(false);
+                        } catch (SQLException | RuntimeException ignored) {
+                            // ignored, pool resets
+                        }
+                    }
+                    throw e;
+                }
+            }
+            statement.setMaxRows(1);
             if (nodeRunId != null) {
                 running.put(nodeRunId, statement);
             }
@@ -549,18 +584,18 @@ public class EtlWorkflowNodeActions {
                 }
                 throw e;
             } finally {
-                if (readOnlyChanged) {
-                    try {
-                        connection.setReadOnly(false);
-                    } catch (SQLException | RuntimeException ignored) {
-                        // The pool resets/evicts a connection whose state cannot be reset.
-                    }
-                }
                 if (autoCommit) {
                     try {
                         connection.setAutoCommit(true);
                     } catch (SQLException ignored) {
                         // Pool discards a connection whose session state cannot be reset.
+                    }
+                }
+                if (readOnlyChanged) {
+                    try {
+                        connection.setReadOnly(false);
+                    } catch (SQLException | RuntimeException ignored) {
+                        // The pool resets/evicts a connection whose state cannot be reset.
                     }
                 }
                 if (nodeRunId != null) {
@@ -624,6 +659,57 @@ public class EtlWorkflowNodeActions {
         return result;
     }
 
+    /** Index of a semicolon outside quotes and comments, or -1. */
+    static int statementSeparator(String sql) {
+        char quote = 0;
+        boolean lineComment = false;
+        boolean blockComment = false;
+        for (int i = 0; i < sql.length(); i++) {
+            char c = sql.charAt(i);
+            if (lineComment) {
+                if (c == '\n' || c == '\r') lineComment = false;
+                continue;
+            }
+            if (blockComment) {
+                if (c == '*' && i + 1 < sql.length() && sql.charAt(i + 1) == '/') {
+                    blockComment = false;
+                    i++;
+                }
+                continue;
+            }
+            if (quote != 0) {
+                if (c == quote) {
+                    if (i + 1 < sql.length() && sql.charAt(i + 1) == quote) {
+                        i++;
+                    } else {
+                        quote = 0;
+                    }
+                } else if (c == '\\' && i + 1 < sql.length()) {
+                    i++;
+                }
+                continue;
+            }
+            if (c == '-' && i + 1 < sql.length() && sql.charAt(i + 1) == '-') {
+                lineComment = true;
+                i++;
+                continue;
+            }
+            if (c == '/' && i + 1 < sql.length() && sql.charAt(i + 1) == '*') {
+                blockComment = true;
+                i++;
+                continue;
+            }
+            if (c == '\'' || c == '"') {
+                quote = c;
+                continue;
+            }
+            if (c == ';') {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     public static boolean isReadOnlyQuery(String sql) {
         String normalized = sql == null ? "" : sql.trim();
         while (normalized.startsWith("--") || normalized.startsWith("/*")) {
@@ -635,11 +721,15 @@ public class EtlWorkflowNodeActions {
                 normalized = end < 0 ? "" : normalized.substring(end + 2).trim();
             }
         }
-        String body = normalized.endsWith(";")
-                ? normalized.substring(0, normalized.length() - 1).trim() : normalized;
-        if (body.indexOf(';') >= 0) {
-            // One statement only: "SELECT 1; DELETE ..." must never pass as a query.
-            return false;
+        String body = normalized;
+        int sep = statementSeparator(body);
+        if (sep >= 0) {
+            String tail = body.substring(sep + 1).trim();
+            if (!tail.isEmpty()) {
+                // One statement only: "SELECT 1; DELETE ..." must never pass as a query.
+                return false;
+            }
+            body = body.substring(0, sep).trim();
         }
         String lower = body.toLowerCase(Locale.ROOT);
         if (lower.startsWith("select")) {
@@ -651,22 +741,26 @@ public class EtlWorkflowNodeActions {
         return false;
     }
 
+    private static boolean needsResponseBody(EtlWorkflowNode node) {
+        String extractName = trimToNull(node.getHttpExtractName());
+        String extractPath = trimToNull(node.getHttpExtractPath());
+        return (extractName != null && extractPath != null)
+                || trimToNull(node.getHttpAssertPath()) != null;
+    }
+
     /** Extracts/asserts response fields; throws with an i18n key on a broken expectation. */
     private Map<String, String> verifyResponse(EtlWorkflowNode node, String body) {
         String extractName = trimToNull(node.getHttpExtractName());
         String extractPath = trimToNull(node.getHttpExtractPath());
         String assertPath = trimToNull(node.getHttpAssertPath());
         Map<String, String> vars = new HashMap<>();
+        if ((extractName == null) != (extractPath == null)) {
+            throw new IllegalStateException("error.etl.workflow.http.extractInvalid");
+        }
         boolean needJson = (extractName != null && extractPath != null)
                 || assertPath != null;
         if (!needJson) {
             return vars;
-        }
-        if (extractName != null && extractPath == null) {
-            throw new IllegalStateException("error.etl.workflow.http.extractInvalid");
-        }
-        if (extractPath != null && extractName == null) {
-            throw new IllegalStateException("error.etl.workflow.http.extractInvalid");
         }
         JsonNode root;
         try {
